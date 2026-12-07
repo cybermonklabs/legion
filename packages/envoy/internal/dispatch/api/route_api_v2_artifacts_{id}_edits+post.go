@@ -21,7 +21,7 @@ var _ = declareRow(func(s *server) routeRow {
 			"member a replace does not take, 400 FIND_CROSSES_SPAN for a find that would lose a span's text or a link, " +
 			"or cut a bold or italic span on a space, 400 INSERT_DOES_NOT_FIT for an insert's markdown or a moved block " +
 			"that the block holding its anchor cannot hold there, 400 NOT_DOCUMENT, 404 ARTIFACT_NOT_FOUND. " +
-			specWriterDocumentText("an edit of its spec or Verification document"),
+			specWriterDocumentText("an edit of its spec or Verification document") + " " + earlierVersionIndexOwedText,
 		Handler:  s.editArtifactV2,
 		Resource: "edits", Kind: kindCollection,
 		Body: requestBody{Kind: bodyJSON, Type: editArtifactInput{}},
@@ -50,7 +50,7 @@ var _ = declareRow(func(s *server) routeRow {
 			apicode.Refusal{Condition: apicode.InsertParentCannotHold, Code: apicode.InsertDoesNotFit},
 			apicode.Refusal{Condition: apicode.EditPreconditionMalformed, Code: apicode.InvalidPrecondition},
 			apicode.Refusal{Condition: apicode.ConditionalEditsQueued, Code: apicode.EditQueueFull},
-			specWriterNotArchitectRefusal,
+			specWriterNotArchitectRefusal, earlierVersionIndexOwedRefusal,
 		),
 	}
 })

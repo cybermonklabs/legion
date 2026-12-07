@@ -20,6 +20,12 @@ type API interface {
 	SeedText(ctx context.Context, artifactID, markdown string, actor model.Actor) (string, error)
 	ReplaceText(ctx context.Context, artifactID, markdown string, actor model.Actor, precondition *model.EditPrecondition) (string, error)
 	IndexDocumentReferences(ctx context.Context, artifactID string, version int, markdown string) (model.ReferenceChanges, graphstore.Uncaused, error)
+	// WriteAfterPayingOwedBlockIndex pays any owed block index on artifactID before running write;
+	// see Service.WriteAfterPayingOwedBlockIndex.
+	WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID string, write func(check bool) (raced bool)) error
+	// OwesBlockIndex reports under tx's owner lock whether artifactID still owes its block index;
+	// see Service.OwesBlockIndex.
+	OwesBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string) (bool, error)
 	RebuildDocument(ctx context.Context, artifactID string, markdown *string, actor model.Actor) (RebuildReport, VersionResult, error)
 	InjectSchemaInvalidForTest(ctx context.Context, artifactID string) error
 	InjectUnknownElementForTest(ctx context.Context, artifactID string) error

@@ -409,10 +409,10 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	// The token an upload names is held to what an upload can mean before anything is written:
 	// the token of the version it replaces alone, in the shape every edit's precondition takes.
 	// A document's is its live tree's, which the document write checks; a file's or an image's is
-	// its standing version's (model.FileVersionToken), which storeArtifact checks. A token nothing
-	// would read is refused rather than taken and dropped, because the caller believes its write
-	// was conditional. A replacement that names none is taken unchecked, as it was before #3000,
-	// and a document's is counted (storeArtifact).
+	// its standing version's (model.FileVersionToken), which storeArtifactInTransaction checks. A
+	// token nothing would read is refused rather than taken and dropped, because the caller
+	// believes its write was conditional. A replacement that names none is taken unchecked, as it
+	// was before #3000, and a document's is counted (storeArtifactInTransaction).
 	if input.precondition != nil {
 		if refusal := docs.ValidateUploadPrecondition(*input.precondition); refusal != nil {
 			s.writeHandlerError(w, r, refusal)
@@ -421,10 +421,10 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	}
 	input.contentType = storedType
 	// Whether the credential is a person's, for the check of who writes an issue's spec or
-	// Verification document (refuseSpecWriter), read before storeArtifact opens its transaction.
-	// Every upload to an issue reads it, a file's too: a file named verification.md takes the slug
-	// that reads as the issue's Verification document (documentPlays). An upload to a project or to
-	// a session reads nothing for it.
+	// Verification document (refuseSpecWriter), read before storeArtifactInTransaction opens its
+	// transaction. Every upload to an issue reads it, a file's too: a file named verification.md
+	// takes the slug that reads as the issue's Verification document (documentPlays). An upload to
+	// a project or to a session reads nothing for it.
 	writer := specWriter{actor: actor}
 	if target.IssueKey != nil {
 		writer = s.specWriterOf(r, actor)
@@ -696,11 +696,11 @@ func fileUploadPreconditionBody(r *http.Request, kind, name, named string, stand
 // by storeArtifact and, before its object, by refuseUploadBeforeItsObject, so a first upload
 // arrives naming none and passes. It runs twice, the same check each time:
 // before the upload's object is written, from the pool (putUploadedFile, its version read by
-// newestFileVersion), so an upload refused there leaves no object, and in storeArtifact's
-// transaction under the owner's lock, which decides, its version the one that transaction loaded
-// with the artifact. An upload the first passed and the second refuses, because another upload
-// replaced the version between them, leaves an object no row names, as putUploadedFile's other
-// refusals can.
+// newestFileVersion), so an upload refused there leaves no object, and in
+// storeArtifactInTransaction's transaction under the owner's lock, which decides, its version the
+// one that transaction loaded with the artifact. An upload the first passed and the second
+// refuses, because another upload replaced the version between them, leaves an object no row
+// names, as putUploadedFile's other refusals can.
 func (s *server) refuseFileBase(w http.ResponseWriter, r *http.Request, kind, name string, base *model.EditPrecondition, standing model.Version) bool {
 	if base == nil {
 		return false
@@ -718,8 +718,8 @@ func (s *server) refuseFileBase(w http.ResponseWriter, r *http.Request, kind, na
 }
 
 // uploadNoTokenRefusal refuses an upload that names a token where the artifact has none for it
-// to name, with no live token beside it: a first upload under a name the owner holds nothing
-// under names a version that is not there (storeArtifact, the one statement of that rule), a
+// to name, with no live token beside it: a first upload under a name the owner holds nothing under
+// names a version that is not there (storeArtifactInTransaction, the one statement of that rule), a
 // repair's live tree renders no markdown and has no token at all, and a file's version stored
 // with no hash has none. No reader can be sent to `dispatch doc-read` for a current token,
 // because nothing can print one, so each is told to send the upload again naming none, which is
@@ -786,9 +786,9 @@ func (s *server) queueFileVersion(
 // newestFileVersion is the newest version of the file or image artifactID of the given kind, with
 // its token (model.StateFileTokens), for the check putUploadedFile makes from the pool, where the
 // lookup that found the artifact read no versions. An artifact holding no version answers a
-// version with no token. The check that decides runs in storeArtifact's transaction on the
-// versions that transaction loaded with the artifact under the owner's lock, and reads nothing
-// more.
+// version with no token. The check that decides runs in storeArtifactInTransaction's transaction
+// on the versions that transaction loaded with the artifact under the owner's lock, and reads
+// nothing more.
 func newestFileVersion(ctx context.Context, q queryer, kind, artifactID string) (model.Version, error) {
 	version, err := scanVersion(q.QueryRow(ctx, `
 		select `+versionColumns+`
@@ -816,6 +816,40 @@ func (s *server) personScoped(r *http.Request, actor model.Actor) bool {
 	return actor.Kind != "user" && s.callerHoldsScope(r, model.ScopePerson)
 }
 
+// earlierVersionIndexOwedRetryAfter is the Retry-After, in whole seconds, of a version write's 409
+// EARLIER_VERSION_INDEX_OWED (docs.ErrBlockIndexOwed): the requested next version was not written,
+// and what the caller waits for is a payment of an earlier version's block index another
+// transaction is making or a pass that failed for a reason of its own, no budget this caller spent,
+// so the wait is the shortest HTTP can ask for, as CHECK_CONTENDED's is (checkContendedRetryAfter).
+const earlierVersionIndexOwedRetryAfter = 1
+
+// uploadedDocumentID is the id of the document an upload of kind under name writes over, found as
+// the upload's transaction finds it, by the name or slug under its owner
+// (lookupArtifactByNameOrSlug), on the pool and with no lock, so that its owed block index is paid
+// before that transaction opens (storeArtifact). The transaction finds it again under the owner's
+// lock. It is the empty string for an upload that creates its document, which finds nothing, for a
+// retired document, which storeArtifactInTransaction refuses without paying its debt, and for any
+// artifact that is no document, which has no block index.
+func (s *server) uploadedDocumentID(ctx context.Context, kind string, target artifactTarget, name string) (string, error) {
+	if kind != "doc" {
+		return "", nil
+	}
+	artifact, err := lookupArtifactByNameOrSlug(ctx, s.deps.Store.Pool, target, name)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return "", nil
+	case err != nil:
+		return "", err
+	case artifact.Kind != "doc" || artifact.Retired:
+		return "", nil
+	}
+	return artifact.ID, nil
+}
+
+// storeArtifact stores an upload, paying any owed block index on an existing non-retired document
+// before opening its transaction (docs.Service.WriteAfterPayingOwedBlockIndex; payment cannot run
+// inside the upload's transaction because that transaction holds the owner's lock and the pool
+// refuses store.ErrNestedAcquire). Every other upload runs storeArtifactInTransaction once.
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -825,6 +859,34 @@ func (s *server) storeArtifact(
 	target artifactTarget,
 	answer uploadAnswer,
 ) {
+	document, err := s.uploadedDocumentID(r.Context(), kind, target, input.name)
+	switch {
+	case err != nil:
+		s.writeHandlerError(w, r, err)
+	case document == "":
+		s.storeArtifactInTransaction(w, r, input, writer, kind, target, answer, false)
+	default:
+		if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), document, func(check bool) bool {
+			return s.storeArtifactInTransaction(w, r, input, writer, kind, target, answer, check)
+		}); err != nil {
+			s.writeHandlerError(w, r, err)
+		}
+	}
+}
+
+// storeArtifactInTransaction is one try of an upload's transaction, from its begin to its answer.
+// With check, it rechecks docs.Service.OwesBlockIndex under the owner's lock and reports raced
+// true to roll back and retry if another write left a debt since the payment.
+func (s *server) storeArtifactInTransaction(
+	w http.ResponseWriter,
+	r *http.Request,
+	input artifactUploadInput,
+	writer specWriter,
+	kind string,
+	target artifactTarget,
+	answer uploadAnswer,
+	check bool,
+) (raced bool) {
 	actor := writer.actor
 	checksum := sha256.Sum256(input.content)
 	sha := hex.EncodeToString(checksum[:])
@@ -1022,6 +1084,18 @@ func (s *server) storeArtifact(
 		if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, input.name); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
+		}
+	}
+	// Under the owner's lock and before writing the new version, recheck whether another write
+	// left an owed block index since the payment before this try (docs.Service.OwesBlockIndex).
+	if check && kind == "doc" && !created && !converted {
+		owes, err := s.deps.Docs.OwesBlockIndex(r.Context(), tx, artifact.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if owes {
+			return true
 		}
 	}
 
@@ -1254,6 +1328,7 @@ func (s *server) storeArtifact(
 	} else {
 		WriteJSON(w, http.StatusCreated, responsePayload)
 	}
+	return false
 }
 
 func (s *server) getArtifact(w http.ResponseWriter, r *http.Request) {
@@ -2074,6 +2149,22 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
+	// Pay any owed block index before opening the edit's transaction
+	// (docs.Service.WriteAfterPayingOwedBlockIndex; the edit's transaction holds the owner's lock
+	// from requireOpenOwnerStatus on, where a nested payment hits store.ErrNestedAcquire).
+	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), artifact.ID, func(check bool) bool {
+		return s.applyEditsInTransaction(w, r, input, actor, personScoped, artifact, writer, release, check)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
+	}
+}
+
+// applyEditsInTransaction is one try of applyEdits' transaction, from its begin to its answer.
+// With check, it rechecks docs.Service.OwesBlockIndex under the owner's lock and reports raced
+// true to roll back and retry if another write left a debt since the payment.
+func (s *server) applyEditsInTransaction(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor,
+	personScoped bool, artifact model.Artifact, writer specWriter, release func(), check bool,
+) (raced bool) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2092,6 +2183,16 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if err := refuseRetiredUnderOwnerLock(r.Context(), tx, artifact, artifact.Name); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
+	}
+	if check {
+		owes, err := s.deps.Docs.OwesBlockIndex(r.Context(), tx, artifact.ID)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		if owes {
+			return true
+		}
 	}
 	// The check of who writes an issue's spec or Verification document, under the owner's lock and
 	// before ApplyOps, so an edit that would change nothing is refused too.
@@ -2220,6 +2321,7 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
+	return false
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project
