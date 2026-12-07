@@ -94,6 +94,11 @@ const tables = [
   "issue_external_links",
   "issues",
   "projects",
+  // Each project's delivery-rank setting (migration 20261201141645_project_rank_order), a row of
+  // which every project create writes. No foreign key reaches it, so the closure below does not
+  // find it: a row a scenario left would refuse the next scenario's create of the same project key
+  // with 409 PROJECT_EXISTS.
+  "project_rank_orders",
   "people",
   // The cross-project priority and its tuple log (INFRA-2947, migration
   // 20261112024320_priority_nodes). No foreign key reaches either table, so the closure below
