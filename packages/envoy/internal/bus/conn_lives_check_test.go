@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"sync"
 	"testing"
-	"time"
 
 	"github.com/nats-io/nats.go"
 
@@ -13,12 +12,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-// shortReconnectWait is the reconnect wait (WithReconnectWait) of each client of this package's
-// tests whose row waits for nats.go to reconnect it: after a cut, a held handshake, a stopped or a
-// restarted server. Every row that sets it waits for the reconnect it needs, and no verdict reads
-// how long a reconnect took: the shortened wait only brings the reconnect sooner.
-const shortReconnectWait = 10 * time.Millisecond
 
 // A connection life ends as soon as its status listener receives a drop report. nats.go drops a
 // report its listener has no room for, so the connection watch compares the reconnect count the
