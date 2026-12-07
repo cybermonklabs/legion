@@ -9,7 +9,7 @@ Send each finding to the brief's destination.
 ## Start
 
 1. At each start, read the brief.
-   When it names no activation record, outside-reply citation, merge path, destination for findings or list page caps, act on nothing here, and report the gap on the report issue.
+   When it names no activation record, outside-reply citation, merge path, destination for findings, list page caps or technical-review author, act on nothing here, and report the gap on the report issue.
 
 2. At each fresh start, before triage and intake, read the opt-in heading on the default branch and the activation record, then subscribe to the fork lane.
    Each turn skips its reconcile while the published journal holds a list unit registered less than half the tick interval earlier, complete or not.

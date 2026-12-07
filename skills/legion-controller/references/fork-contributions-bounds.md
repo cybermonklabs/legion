@@ -22,8 +22,8 @@ Read no unfiltered list where a filtered read answers the question.
 
 - The required checks, at steps 5 and 14, by name: the `required_status_checks` of `gh api repos/<owner>/<name>/rules/branches/<base>`, then for each name one `gh api 'repos/<owner>/<name>/commits/<sha>/check-runs?check_name=<check>&per_page=100'`.
 
-- Step 14 reads, in one query, the owner's effective decision, the technical review (the review App's latest review, beside the verdict on the fork record), the code-owner approval (`reviewDecision`) and the merge path's state.
-  `<app>` is the review App's bot login of the brief, `<app-slug>[bot]`, the form the `author:` filter takes.
+- Step 14 reads, in one query, the owner's effective decision, the technical review (the latest review by its author, beside the verdict on the fork record), the code-owner approval (`reviewDecision`) and the merge path's state.
+  `<app>` is the brief's technical-review author: the bot login the route's writes post as, `<app-slug>[bot]`, the form the `author:` filter takes.
   In the answer, `author.login` drops the `[bot]`:
 
 ```text
