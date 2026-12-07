@@ -1253,10 +1253,27 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		fake.Set(keptEnd)
 		testwait.Receive(t, "the broker introspection to enter the slow broker stand-in", started)
 
-		// Inside the second after keptEnd the socket still delivers frames.
+		// Inside the second after keptEnd the socket still delivers frames. The hold is armed
+		// before "inside" is queued, so it catches the writer either at the idle pick after it
+		// has written "inside" or at a pick before it took "inside", with "inside" still on the
+		// hub's queue. In that second case the hold is armed again while the writer is held, so
+		// it catches the writer's next pick and none the writer has already passed, and the
+		// writer is let go: it takes "inside", writes it, and is held at the idle pick after it.
+		// Each hold is armed while the writer has yet to take "inside", so the writer always
+		// comes to a pick the hold catches, and no wait for the hold can last forever.
 		fake.Set(keptEnd.Add(500 * time.Millisecond))
+		writer.holdNext()
 		if !socket.Send(liveRefusal("inside", "INVALID_FRAME", "inside the grace second")) {
 			t.Fatal("the socket refused a frame inside the second after the kept answer ended")
+		}
+		if state := writer.waitHeld(t); state == pickTaken || len(socket.queue) > 0 {
+			t.Logf("the writer was held at %d before it took \"inside\", and is held again at the pick after it", state)
+			writer.holdNext()
+			writer.release()
+			if after := writer.waitHeld(t); after != pickIdle || len(socket.queue) != 0 {
+				t.Fatalf("the writer was held at %d with %d frames queued, want its idle pick after \"inside\" with none queued",
+					after, len(socket.queue))
+			}
 		}
 		client.refusal(t, "inside", "INVALID_FRAME")
 
@@ -1264,12 +1281,20 @@ func TestABrokerTokensLiveSocketCheckIsBoundedAfterItsKeptAnswerEnds(t *testing.
 		// stand-in is still held, queue a frame after the deadline, and let the writer go: the
 		// context must already be cancelled with errCredentialExpired so no frame goes out and
 		// the socket closes with contracts.LiveSocketMaxAgeClose without waiting on the broker.
+		// The hold is armed while the writer is held at its idle pick after "inside", so it
+		// catches the writer's next pick and none the writer has already passed. The writer is
+		// let go once "wake" is queued: it takes "wake", writes it, finds nothing queued at its
+		// next pick, and is held there, so the wait for the hold cannot last forever.
 		writer.holdNext()
 		if !socket.Send(liveRefusal("wake", "INVALID_FRAME", "wake before deadline")) {
 			t.Fatal("the socket refused the wake frame")
 		}
+		writer.release()
 		client.refusal(t, "wake", "INVALID_FRAME")
-		writer.waitHeld(t)
+		if state := writer.waitHeld(t); state != pickIdle || len(socket.queue) != 0 {
+			t.Fatalf("after \"wake\" the writer was held at %d with %d frames queued, want its idle pick with none queued",
+				state, len(socket.queue))
+		}
 		fake.Set(keptEnd.Add(check))
 		// The check's deadline on the fake clock ends the socket here. The stand-in holds the
 		// introspection until release() or until the introspection's own context ends, which
