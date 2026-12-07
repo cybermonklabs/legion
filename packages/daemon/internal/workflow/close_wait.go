@@ -810,7 +810,8 @@ func (e *Engine) judgeCloseNoting(ctx context.Context, tx pgx.Tx, issue record.I
 
 // storeWait writes the stored wait of view where it differs from the one the row holds, with the
 // row that publishes it, the notices of D11 that come at once, and the read again on the backoff
-// of a read that did not decide (readAgainSince). withdrawn is what judgeCloseNoting names once.
+// of a read that did not decide (readAgainSince). withdrawn is what judgeCloseNoting or
+// judgeOpenChange names once.
 func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, view closeView, withdrawn []record.WaitWithdrawal) error {
 	now := e.now()
 	old, err := storedWaitOf(issue)
@@ -850,9 +851,8 @@ func (e *Engine) storeWait(ctx context.Context, tx pgx.Tx, issue record.Issue, v
 // counts after the entry with a basis naming no merge commit of the newest merge (Unread), and
 // each check Dispatch answers unknown because it could not place a result or could not make the
 // read (not_placed, read_failed). The earliest of their since sets the backoff (closeReadAgain).
-// Both judges that wait for a fresh read ask it of the wait they store: the close of an issue in
-// verifying (storeWait) and an open next change, which ends with no pull request only at a fresh
-// read (judgeOpenChange).
+// storeWait asks it for the close of an issue in verifying and for an open next change
+// (judgeOpenChange), which ends with no pull request only at a fresh read.
 func readAgainSince(view closeView, stored record.StoredWait) (time.Time, bool) {
 	var since time.Time
 	found := false

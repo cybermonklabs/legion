@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"time"
@@ -617,12 +616,11 @@ func (e *Engine) startChangeIfDue(ctx context.Context, tx pgx.Tx, key string) (b
 // joins the change where the change has not passed its last step, so the change's work takes it;
 // one that comes later waits for the change after it. Where the change opened no pull request of
 // its own and each reason it carries is resolved, the change ends (endChange). Otherwise the
-// stored wait is written again, with the withdrawals a version has still to say (waitOf carries
-// them, and this one's are appended), and close-wait.md's row is queued where it changed. A read
-// that did not decide is read again on the backoff the close in verifying reads it on
-// (readAgainSince, closeReadAgain): the change ends only at a fresh read (changeResolved), and no
-// other event need come to read the checks, so without it a change whose last reason is resolved
-// stays open.
+// stored wait is written as the close in verifying writes it (storeWait): again, with the
+// withdrawals a version has still to say (waitOf carries them, and this one's are appended),
+// close-wait.md's row queued where it changed, and a read that did not decide read again on the
+// backoff, since the change ends only at a fresh read (changeResolved) and no other event need
+// come to read the checks, so without it a change whose last reason is resolved stays open.
 func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Issue, withdrawn []record.WaitWithdrawal) error {
 	view, err := e.closeWait(ctx, tx, issue)
 	if err != nil {
@@ -648,37 +646,7 @@ func (e *Engine) judgeOpenChange(ctx context.Context, tx pgx.Tx, issue record.Is
 	if none && changeResolved(issue, view) {
 		return e.endChange(ctx, tx, issue, withdrawn)
 	}
-	old, err := storedWaitOf(issue)
-	if err != nil {
-		return err
-	}
-	now := e.now()
-	stored := e.waitOf(issue, view, old, now)
-	stored.Withdrawn = append(stored.Withdrawn, withdrawn...)
-	if err := e.tellAtOnce(ctx, tx, issue, old, stored, view.wait); err != nil {
-		return err
-	}
-	if since, again := readAgainSince(view, stored); again {
-		if err := e.askCloseReadAt(ctx, tx, issue, closeReadAgain(now, since)); err != nil {
-			return err
-		}
-	}
-	before, err := json.Marshal(old)
-	if err != nil {
-		return err
-	}
-	after, err := json.Marshal(stored)
-	if err != nil {
-		return err
-	}
-	if string(before) == string(after) {
-		return nil
-	}
-	issue.CloseWait = after
-	if err := e.WriteIssue(ctx, tx, issue); err != nil {
-		return err
-	}
-	return e.publishWait(ctx, tx, issue)
+	return e.storeWait(ctx, tx, issue, view, withdrawn)
 }
 
 // joinReasons is reasons joining the issue's open change, which has not passed its last step

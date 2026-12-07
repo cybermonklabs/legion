@@ -1076,11 +1076,11 @@ func TestAnOperatorsRequestEndsOnAPersonsOwnDone(t *testing.T) {
 
 // A next change a request starts from done, which ends with no pull request, opens the check of
 // its own generation, even where the issue's check of its merge closed under an older binary that
-// wrote no generation on it (opened_generation and generation 0). The change's start gives that
-// check the generation the change leaves (StartNextChange), so at the change's end the check of the
-// merge is another generation's and the check of the change's generation opens (endChange,
-// openCheck). Read as every generation's check, the old check stood for the change's, nothing
-// opened one, and the close, which waits for a check of the issue's generation, waited for good.
+// wrote no generation on it (opened_generation and generation 0). The change's start leaves that
+// check as it is: naming no generation, it counts for none (record.ProductionCheck.CountsFor), so
+// at the change's end the check of the change's generation opens (endChange, openCheck). Read as
+// every generation's check, the old check stood for the change's, nothing opened one, and the
+// close, which waits for a check of the issue's generation, waited for good.
 func TestAChangeFromDoneOpensTheCheckOfItsGenerationOverAnOlderBinarysCheck(t *testing.T) {
 	t.Parallel()
 	rig := newWaitRig(t, claim.RoleTester)
