@@ -26,7 +26,7 @@ import {
   hookMessageIds,
   messageIdsOf,
 } from "../src/codex/codex-message-id"
-import { processStarted } from "../src/codex/codex-session-record"
+import { processStarted } from "../src/session-identity"
 
 const scratch = temporaryDirectories("codex-admission")
 const host = { pid: process.pid, started: processStarted(process.pid) ?? "" }

@@ -233,7 +233,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
       return recovering
     },
     commandRefusal: CODEX_COMMAND_REFUSAL,
-    async prepare(rendered, checkRecipient, startHandoff) {
+    async prepare(rendered, checkRecipient, startHandoff, frame) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
@@ -277,6 +277,7 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         canRecover: state.canRecover,
         checkRecipient: check,
         dispatch: () => options.dispatch(ACCEPT_TIMEOUT_MS),
+        frame,
         handle: state.handle,
         handled: state.handled,
         rendered,

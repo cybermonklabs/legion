@@ -34,11 +34,11 @@ import { dispatchPrompt } from "../src/codex/codex-message-id"
 import {
   codexArguments,
   codexSessionRecordFile,
-  processStarted,
   readCodexSessionRecord,
   resumedSessionRecord,
 } from "../src/codex/codex-session-record"
 import { CODEX_ADMISSION_REFUSAL, createCodexUserTurnRouter } from "../src/codex/codex-user-turns"
+import { processStarted } from "../src/session-identity"
 import { readUserTurnState, userTurnState, userTurnStateFile } from "../src/user-turn-state"
 
 const codex = z.string().min(1).parse(process.env["LEGION_TEST_CODEX"])

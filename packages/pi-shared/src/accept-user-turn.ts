@@ -1,4 +1,5 @@
 import type { AcceptedMessageDelivery } from "@legion/contracts";
+import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
 import {
   type DispatchDelivery,
   messageDelivery,
@@ -100,10 +101,14 @@ export type AcceptedUserTurnDelivery = {
     }
 );
 
+export type UserTurnAcceptFrame = Pick<ConsumerFrame, "storedAt" | "receivedAtMonotonicMs">;
+
 /** What a host supplies to the accept step; everything about it that differs between hosts. */
 export interface UserTurnAcceptOptions {
   /** The frame as the host rendered it. */
   readonly rendered: RenderInboundResult;
+  /** The relay frame's store time and monotonic receipt stamp, when it came through the relay. */
+  readonly frame?: UserTurnAcceptFrame | undefined;
   /** Whether this session has already handled the attempt `key` names (`handledAttemptKey`):
    *  the Oh My Pi extension reads its transcript's entries, the Claude Code plugin its state
    *  file. */
@@ -525,6 +530,13 @@ async function freshUserTurn(
   if (client === undefined) return keptCard(options, delivery, key);
   let recipientMoved = false;
   let answer: AcceptedMessageDelivery;
+  const { frame } = options;
+  const elapsedMs =
+    frame === undefined ? undefined : performance.now() - frame.receivedAtMonotonicMs;
+  const timing =
+    frame !== undefined && elapsedMs !== undefined && Number.isFinite(elapsedMs) && elapsedMs >= 0
+      ? { envoy_stored_at: frame.storedAt, plugin_receipt_to_accept_ms: elapsedMs }
+      : undefined;
   try {
     answer = await client.acceptMessageDelivery(
       delivery.id,
@@ -541,6 +553,7 @@ async function freshUserTurn(
           }
         },
         writeReceipt: "required",
+        timing,
       }
     );
   } catch (error) {
