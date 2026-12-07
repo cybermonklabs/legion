@@ -8,6 +8,8 @@
 # passes only when every job ALWAYS_RUN and SAME_HEAD name succeeded: `changes`, which plans the
 # run's requested targets into the shard, browser and lint jobs, and each of those jobs, since every
 # job runs on every run and the remote cache, not a selection, decides which targets run again.
+# The one exception is a formal-models-deep dispatch, which runs the formal models alone: SKIPPED
+# names the jobs its `if:` leaves out, each of which must have skipped.
 #
 # A skip run is the one run on which the jobs SAME_HEAD names do not run: a pull_request run whose
 # `changes` published `same_head_run`, the id of another run of the pull request at this head that
@@ -57,14 +59,20 @@
 #                result, in the shape `toJSON(needs)` would give it.
 #   EVENT        `github.event_name`: on a merge group the remedy for a runner shutdown is adding
 #                the pull request to the queue again, and elsewhere re-running the job.
-#   ALWAYS_RUN   a JSON array of the jobs no `changes` output gates, `changes` among them:
-#                ci-ok-classes.sh reads it off ci.yaml's jobs, and check-workflow-files.sh (rule
-#                16) refuses a job of that file, but those CI_OK_EXEMPT names, whose `if:` tests an
-#                output of `changes` but in the skip term.
+#   ALWAYS_RUN   a JSON array of the jobs no `changes` output gates that this run runs, `changes`
+#                among them: ci-ok-classes.sh reads it off ci.yaml's jobs (always_run, or deep_run
+#                on a formal-models-deep dispatch, which runs the formal models alone), and
+#                check-workflow-files.sh (rule 16) refuses a job of that file, but those
+#                CI_OK_EXEMPT names, whose `if:` tests an output of `changes` but in the skip term.
 #   SAME_HEAD    a JSON array of the jobs whose `if:` tests no output of `changes` but in the skip
 #                term, none of them in ALWAYS_RUN: ci-ok-classes.sh reads it off ci.yaml's jobs
-#                too. Held to success as ALWAYS_RUN's on every run but a skip run, and to a skip
-#                on that.
+#                too (same_head; `[]` on a formal-models-deep dispatch, which is never a skip run).
+#                Held to success as ALWAYS_RUN's on every run but a skip run, and to a skip on that.
+#   SKIPPED      optional, `[]` where unset: a JSON array of the jobs this run's own kind leaves out
+#                by their `if:`, each held to a skip: on a formal-models-deep dispatch the jobs of
+#                the shard plan, which holds no target there (not_deep), and on every other run the
+#                job of such a dispatch alone (deep_only). A skip of one of them is no fault, and
+#                any other result is: the job ran on a run its `if:` was not for.
 #   GH_TOKEN     the job's github.token, with `checks: write` (or `checks: read`): a job that ends
 #                `failure` is asked about on the commit's check runs, where the runner's shutdown
 #                annotation tells a platform kill from a fault of the change (runner-shutdown.sh);
@@ -73,9 +81,10 @@
 #                which is the expression ci.yaml's ci-ok job and the ci-ok-report action both
 #                already pass.
 #   GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them: the run those check runs are of.
-# A job of NEEDS that neither list names fails (ci-ok does not know what to make of its result),
-# and so does a job either names that is absent from NEEDS. It prints every job's result, and an
-# `::error::` for each failure naming the job, its result and why.
+# A job of NEEDS that none of ALWAYS_RUN, SAME_HEAD and SKIPPED names fails (ci-ok does not know
+# what to make of its result), and so does a job ALWAYS_RUN or SAME_HEAD names that is absent from
+# NEEDS. It prints every job's result, and an `::error::` for each failure naming the job, its
+# result and why.
 #
 # Run from anywhere:
 #   NEEDS=... EVENT=... ALWAYS_RUN=... SAME_HEAD=... GH_TOKEN=... HEAD_SHA=... .github/scripts/ci-ok.sh
@@ -134,6 +143,11 @@ else
   held='[]'
   judged=$(jq -c --argjson same "$SAME_HEAD" '. + $same' <<<"$ALWAYS_RUN")
 fi
+SKIPPED=${SKIPPED:-[]}
+if ! jq -e 'type == "array" and all(.[]; type == "string")' <<<"$SKIPPED" >/dev/null 2>&1; then
+  echo "::error::SKIPPED is not a JSON array of job names: $SKIPPED"
+  exit 1
+fi
 
 # Which of this run's failures were a runner shutdown rather than a fault of the change: the
 # platform takes the machine away under a running job, GitHub reports that job `failure`, and
@@ -184,6 +198,10 @@ def rows($job; $raw):
       ["info", "\($job): \($result)"],
       (select($result != "success")
        | ["error", "\($job) ended \($result); every job runs on every run, so ci-ok passes only when it succeeded, and \(cut_off($job; $result))"])
+    elif ($skipped | any(. == $job)) then
+      ["info", "\($job): \($result) (its if: leaves it out of this run)"],
+      (select($result != "skipped")
+       | ["error", "\($job) ended \($result), where its if: leaves it out of this run: a formal-models-deep dispatch runs the formal models alone, so the jobs of the shard plan skip it, and the job of such a dispatch skips every other run; read the job's if: and the run's inputs"])
     else
       ["info", "\($job): \($result) (not a job ci-ok holds to success)"],
       ["error", "\($job) ended \($result), and ci-ok does not know what to make of it; leave every output of changes out of its if:, since every job runs on every run, or name it in CI_OK_EXEMPT when it is outside ci-ok's accounting"]
@@ -194,7 +212,8 @@ def rows($job; $raw):
 | @tsv
 JQ
 rows=$(jq -r --arg event "$EVENT" --argjson always "$judged" --argjson held "$held" \
-  --arg same_head_run "$same_head_run" --argjson shutdown "$shutdown" "$program" <<<"$NEEDS")
+  --argjson skipped "$SKIPPED" --arg same_head_run "$same_head_run" --argjson shutdown "$shutdown" \
+  "$program" <<<"$NEEDS")
 
 errors=()
 while IFS=$'\t' read -r level text; do

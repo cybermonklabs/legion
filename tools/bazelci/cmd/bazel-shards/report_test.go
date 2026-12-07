@@ -72,9 +72,9 @@ func TestPlantedSkip(t *testing.T) {
 const skipsConfigurations = `{
   "held_back_suites": {"envoy-go": "envoy_go", "envoy-go-race-api": "envoy_go_race_api"},
   "configurations": [
-    {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": [],
+    {"name": "arm64-envoy", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--test_timeout=1200"],
      "pattern_sets": [{"from": "envoy-go/legs", "patterns": ["//packages/envoy/..."]}]},
-    {"name": "arm64-race-4200", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race"],
+    {"name": "arm64-race-3000", "architecture": "arm64", "job": "shard", "command": "test", "flags": ["--config=race", "--test_timeout=3000"],
      "pattern_sets": [{"from": "envoy-go-race-api/legs", "patterns": ["//packages/envoy/internal/dispatch/api:api_test"]}]}
   ]
 }
@@ -101,10 +101,15 @@ type skipsTarget struct {
 
 func newSkipsFixture(t *testing.T) *skipsFixture {
 	t.Helper()
-	// A test environment with no home, as a Bazel test outside the ci configuration has, gives go
-	// no default build cache or module cache.
-	if _, err := os.UserCacheDir(); err != nil && os.Getenv("GOCACHE") == "" {
-		t.Setenv("GOCACHE", filepath.Join(os.TempDir(), "report-skips-gocache"))
+	// The fixture's go test -c and the report's go tool test2json build into the go command's
+	// build cache: the Go SDK of go.work's go line holds no built test2json in its pkg/tool, so go
+	// tool builds it from the SDK's sources, which the go tool's runfiles hold, and a go that
+	// cannot write its cache finds no such tool. The ci configuration passes the job's GOCACHE
+	// (.bazelrc), which the sandbox mounts read-only, and a Bazel test outside it has none: under
+	// Bazel such a test's go builds into a cache of its own under TEST_TMPDIR, empty at the
+	// start. A test environment with no home gives go no default module cache either.
+	if tmp := os.Getenv("TEST_TMPDIR"); tmp != "" && !writableDir(os.Getenv("GOCACHE")) {
+		t.Setenv("GOCACHE", filepath.Join(tmp, "report-skips-gocache"))
 	}
 	if _, err := os.UserHomeDir(); err != nil && os.Getenv("GOPATH") == "" && os.Getenv("GOMODCACHE") == "" {
 		t.Setenv("GOMODCACHE", filepath.Join(os.TempDir(), "report-skips-gomodcache"))
@@ -142,6 +147,19 @@ func newSkipsFixture(t *testing.T) *skipsFixture {
 	f.uuid = stream.Started.UUID
 	f.execLog = filepath.Join(cold, "execution-log.binpb.zst")
 	return f
+}
+
+// writableDir answers whether dir names a directory a file can be made in.
+func writableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".writable-")
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return os.Remove(probe.Name()) == nil
 }
 
 func writeSkipsFile(t *testing.T, path string, data []byte, mode os.FileMode) {
@@ -382,7 +400,7 @@ func TestReportSkipsTakesEachJobsNewestAttempt(t *testing.T) {
 	}
 }
 
-// A pull request that holds envoy-go-race-api back plans no arm64-race-4200 group: that report has
+// A pull request that holds envoy-go-race-api back plans no arm64-race-3000 group: that report has
 // nothing to count, and passes. Where the plan does give the suite a group, a results artifact that
 // did not arrive is missing evidence, and fails that report, while envoy-go's report still counts.
 func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
@@ -396,7 +414,7 @@ func TestReportSkipsHeldBackSuiteIsNoFailureButMissingEvidenceIs(t *testing.T) {
 	if status, stdout, stderr := f.report(f.plan(t, envoy)); status != 0 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
 		t.Fatalf("held back: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
-	planned := f.plan(t, envoy, arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	planned := f.plan(t, envoy, arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	if status, stdout, stderr := f.report(planned); status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") {
 		t.Fatalf("planned with no results: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
@@ -477,7 +495,7 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 	f.flat = true
 	f.collect(t, "arm64-1", 1, "arm64-envoy",
 		skipsTarget{holdrecordTest, f.log(t, holdrecordTest, "internal/holdrecord", "")})
-	plan := f.plan(t, arm64Entry(1, testGroup("arm64-envoy", holdrecordTest)), arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	plan := f.plan(t, arm64Entry(1, testGroup("arm64-envoy", holdrecordTest)), arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	status, stdout, stderr := f.report(plan)
 	if status != 1 || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
 		!strings.Contains(stderr, "no results artifact of that job (bazel-results-shard-arm64-2-<attempt>) was downloaded") {
@@ -486,7 +504,7 @@ func TestReportSkipsFlattenedArtifactLeavesAnotherPlannedJobMissing(t *testing.T
 }
 
 // A request plans only its source job's pattern sets, so a configuration it leaves out ran no test
-// in the run, whichever sources its sets come from; here arm64-race-4200 holds a set of test, a
+// in the run, whichever sources its sets come from; here arm64-race-3000 holds a set of test, a
 // source no lane holds back, beside envoy-go-race-api's, and a request of envoy-go plans no group
 // of it. The reading of a pull request's plan, which leaves out only what a lane holds back,
 // refuses that plan, and a merge group's plan leaves out no configuration at all. A replacement of
@@ -513,23 +531,23 @@ func TestReportSkipsReadsWhatARequestOrReplacementPlanLeavesOut(t *testing.T) {
 
 	status, stdout, stderr := f.reportWith(request, f.results, "--event-name", "workflow_dispatch", "--dispatch-mode", "request", "--requested-job", "envoy-go")
 	if status != 0 || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
-		!strings.Contains(stdout, "envoy-go-race-api (arm64-race-4200): the request of envoy-go plans no group of it, so it ran no test in this run") {
+		!strings.Contains(stdout, "envoy-go-race-api (arm64-race-3000): the request of envoy-go plans no group of it, so it ran no test in this run") {
 		t.Fatalf("the request of envoy-go: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
 	status, stdout, stderr = f.report(request)
-	if status != 1 || !strings.Contains(stderr, "envoy-go-race-api (arm64-race-4200): the plan runs no group of it, and no lane holds back its pattern set from test/race") {
+	if status != 1 || !strings.Contains(stderr, "envoy-go-race-api (arm64-race-3000): the plan runs no group of it, and no lane holds back its pattern set from test/race") {
 		t.Fatalf("the same plan read as a pull request's: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
 	status, stdout, stderr = f.reportWith(request, f.results, "--event-name", "merge_group")
-	if status != 1 || !strings.Contains(stderr, "envoy-go-race-api (arm64-race-4200): the plan runs no group of it, and the plan of a merge_group run leaves out no configuration that gives a target") {
+	if status != 1 || !strings.Contains(stderr, "envoy-go-race-api (arm64-race-3000): the plan runs no group of it, and the plan of a merge_group run leaves out no configuration that gives a target") {
 		t.Fatalf("the same plan read as a merge group's: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
 
 	api := f.apiPackage(t)
-	replaced := f.plan(t, arm64Entry(1, envoyGroup), arm64Entry(2, testGroup("arm64-race-4200", dispatchAPITest)))
+	replaced := f.plan(t, arm64Entry(1, envoyGroup), arm64Entry(2, testGroup("arm64-race-3000", dispatchAPITest)))
 	original := t.TempDir()
 	f.collectAs(t, invocation{results: original, run: replacedRun, event: "merge_group"}, "arm64-1", 1, "arm64-envoy", envoy...)
-	f.collectAs(t, invocation{results: original, run: replacedRun, event: "merge_group"}, "arm64-2", 1, "arm64-race-4200", api)
+	f.collectAs(t, invocation{results: original, run: replacedRun, event: "merge_group"}, "arm64-2", 1, "arm64-race-3000", api)
 	reconcile := []string{"--event-name", "workflow_dispatch", "--dispatch-mode", "replacement", "--requested-job", "browser-report",
 		"--replaces-plan", replaced, "--replaces-run", strconv.FormatInt(replacedRun, 10)}
 	status, stdout, stderr = f.reportWith(f.plan(t), t.TempDir(), append(reconcile, "--source", fmt.Sprintf("%d=%s", replacedRun, original))...)
@@ -557,7 +575,7 @@ const (
 
 // familyFixture is a replacement's family over the plan of its replaced merge group: arm64-envoy
 // split over arm64-1 (holdrecord, proxyrules' ordinary test, and ledgerTest, which no report
-// counts) and arm64-2 (proxyrules' expected skips), and arm64-race-4200 in arm64-3, with each run's
+// counts) and arm64-2 (proxyrules' expected skips), and arm64-race-3000 in arm64-3, with each run's
 // results downloaded apart.
 type familyFixture struct {
 	*skipsFixture
@@ -575,7 +593,7 @@ func newFamilyFixture(t *testing.T) *familyFixture {
 	ff.entries = []entry{
 		arm64Entry(1, testGroup("arm64-envoy", holdrecordTest, ledgerTest, proxyrulesTest)),
 		arm64Entry(2, testGroup("arm64-envoy", proxyrulesAirlockTest)),
-		arm64Entry(3, testGroup("arm64-race-4200", dispatchAPITest)),
+		arm64Entry(3, testGroup("arm64-race-3000", dispatchAPITest)),
 	}
 	ff.replaced = f.plan(t, ff.entries...)
 	ff.logs = map[int][]skipsTarget{
@@ -655,8 +673,8 @@ func TestReplacementReportUsesNewestCompleteSources(t *testing.T) {
 
 	status, stdout, stderr := ff.read(t, arm64TwoRun, "shard:arm64-2", replacedRun, arm64ThreeRun)
 	if status != 1 || !strings.Contains(stdout, "arm64-2 from run 47000000012, the newest of 1 runs that hold it complete") || !strings.Contains(stdout, "\ndatabase_skips=0\n") ||
-		!strings.Contains(stderr, "envoy-go-race-api (arm64-race-4200): the replaced run's plan gives shard-arm64-3 a group of it, and no run of the replacement's family holds its invocation arm64-race-4200-0000 complete: "+
-			"bazel-results-shard-arm64-3-1 holds no invocation arm64-race-4200-0000; run 47000000013's build events end before Bazel's last message") {
+		!strings.Contains(stderr, "envoy-go-race-api (arm64-race-3000): the replaced run's plan gives shard-arm64-3 a group of it, and no run of the replacement's family holds its invocation arm64-race-3000-0000 complete: "+
+			"bazel-results-shard-arm64-3-1 holds no invocation arm64-race-3000-0000; run 47000000013's build events end before Bazel's last message") {
 		t.Fatalf("no replacement of arm64-3 has ended complete: exit %d\nstdout:\n%s\nstderr:\n%s", status, stdout, stderr)
 	}
 

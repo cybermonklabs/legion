@@ -60,7 +60,7 @@ export PLAYWRIGHT_BLOB_OUTPUT_DIR=$blobs
 two_builds=(env DISPATCH_E2E_WEB_DIST_B="$previous/web" bun run e2e:multiprocess:run -- two-builds.multiprocess)
 dashboard=(env DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" bun run e2e:multiprocess:run --)
 sign_in=(env DISPATCH_E2E_PG_STALL_DIR="$TEST_TMPDIR/pg-stall" DISPATCH_E2E_PROCESSES=2 DISPATCH_E2E_SIGNIN=oidc
-  bunx playwright test --config e2e/playwright.config.ts)
+  bun x playwright test --config e2e/playwright.config.ts)
 
 # run <name> <selection>...: one run of the leg over <selection>, with its blob report, its traces
 # and its log named <name>, then its row check. Its output goes to the log as before and to a file
@@ -90,8 +90,10 @@ if [ "$status" -eq 0 ]; then
   run sign-in "${sign_in[@]}" || status=$?
 fi
 # merge-reports exits 1 on a report that holds a failed row as on one it could not write, so the
-# file is what says the merge ran; the runs' own status above is the leg's.
-bunx playwright merge-reports --reporter=json "$blobs" > /dev/null || true
+# file is what says the merge ran; the runs' own status above is the leg's. The merge, like the
+# sign-in selection above, runs Playwright through the target's own Bun (`bun x`), since the
+# target holds no bunx.
+bun x playwright merge-reports --reporter=json "$blobs" > /dev/null || true
 if [ ! -f "$PLAYWRIGHT_JSON_OUTPUT_FILE" ]; then
   echo "::error::playwright merge-reports wrote no $PLAYWRIGHT_JSON_OUTPUT_FILE from $blobs" >&2
   [ "$status" -ne 0 ] || status=1

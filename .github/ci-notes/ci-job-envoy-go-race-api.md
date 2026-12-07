@@ -2,7 +2,7 @@
 
 The derivation of how internal/dispatch/api's tests split into groups, measured while the
 envoy-go-race-api job ran them in legs of its own. Its targets run in the shard jobs now, in the
-configuration arm64-race-4200 of `.github/ci/configurations.json`, whose pattern set comes from
+configuration arm64-race-3000 of `.github/ci/configurations.json`, whose pattern set comes from
 envoy-go-race-api/legs. A value's own arithmetic stays beside the value.
 
 ## Why the API's tests run in three legs

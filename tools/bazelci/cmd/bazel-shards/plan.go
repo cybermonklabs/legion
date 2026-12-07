@@ -2,14 +2,17 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -27,6 +30,10 @@ type shardPlan struct {
 	Shard             []entry            `json:"shard"`
 	Browser           []entry            `json:"browser"`
 	Lint              []entry            `json:"lint"`
+	// LabelCount is how many labels the plan holds, and Unlisted how many of them the cold-seconds
+	// file holds no row of; plan prints both, and the plan file holds neither.
+	LabelCount int `json:"-"`
+	Unlisted   int `json:"-"`
 }
 
 // previousBuild is the effective previous build of the two-build tests, from a dispatch override
@@ -61,6 +68,9 @@ type entry struct {
 	Architecture string  `json:"architecture"`
 	RunsOn       string  `json:"runs_on"`
 	Groups       []group `json:"groups"`
+	// ColdSeconds is the cold seconds of its labels summed: the Bazel time plan predicts for the
+	// entry in a run that reads no cache. The plan file does not hold it.
+	ColdSeconds float64 `json:"-"`
 }
 
 // group is the labels of one configuration an entry runs, with that configuration's command.
@@ -80,25 +90,27 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	flags := flag.NewFlagSet("bazel-shards plan", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	configs := flags.String("configurations", "", "the configuration file (.github/ci/configurations.json)")
+	cold := flags.String("cold-seconds", "", "the cold seconds of each configuration's labels (.github/ci/cold-seconds.tsv), by which the shard labels are placed")
 	shardsX64 := flags.Int("shards-x64", 0, "the number of x86-64 shard entries")
 	shardsArm64 := flags.Int("shards-arm64", 0, "the number of arm64 shard entries")
 	out := flags.String("out", "", "the shard plan to write; its label files go in <stem>-labels beside it")
 	base := flags.String("base", "", "the base of the base-reading checks: the commit .github/scripts/edited-migrations-base.sh printed in the changes job")
-	registryMode := flags.String("registry-mode", "", "head, or merged-range only for a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
+	registryMode := flags.String("registry-mode", "", "head, or merged-range for a merge group and a dispatch of main: the normalized mode of tools/moves/registry's TestRegistryMoves")
 	previous := flags.String("two-builds-previous", "", "a dispatch's two-builds-previous: the commit or tag the two-build tests take as the previous build")
-	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back the held-back sources whatever its labels, trusted large-PR approvals and full runs include them")
-	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review")
+	eventName := flags.String("event-name", "", "the GitHub event: pull_request holds back the held-back sources whatever its labels, a trusted large-PR approval includes them, neither requests the worker image, full runs request every target, and a formal-models-deep workflow_dispatch requests none")
+	eventPath := flags.String("event-path", "", "the GitHub event payload, required for pull_request and pull_request_review, and read for a workflow_dispatch's formal-models-deep")
 	dispatchMode := flags.String("dispatch-mode", "", "a workflow_dispatch's normalized mode, which it requires: all, request, release, replacement, deep or refused")
 	requestedJob := flags.String("requested-job", "", "the job a dispatch names: the source job of a request, the lost unit of a replacement")
 	replacesPlan := flags.String("replaces-plan", "", "a replacement's replaced run's shard plan, with its label files beside it; every unit but changes takes it")
 	githubOutput := flags.String("github-output", "", "the GitHub output file the run's scheduling outputs are appended to ($GITHUB_OUTPUT)")
 	root := flags.String("root", defaultRoot(), "the root of the checkout")
 	bazel := flags.String("bazel", "bazel", "the Bazel command the queries run")
+	summary := flags.String("summary", "", "a file each entry's predicted cold Bazel seconds are appended to as a Markdown table, such as $GITHUB_STEP_SUMMARY")
 	if err := flags.Parse(args); err != nil {
 		return 2
 	}
-	if flags.NArg() != 0 || *configs == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
-		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
+	if flags.NArg() != 0 || *configs == "" || *cold == "" || *out == "" || *shardsX64 < 1 || *shardsArm64 < 1 {
+		fmt.Fprintf(stderr, "bazel-shards plan: takes --configurations, --cold-seconds, --out, and --shards-x64 and --shards-arm64 of at least 1, and no argument\n%s", usage)
 		return 2
 	}
 	if *base == "" {
@@ -119,6 +131,11 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
 		return 2
 	}
+	costs, err := readColdSeconds(fromWorkingDirectory(*cold), file)
+	if err != nil {
+		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+		return 2
+	}
 	policy, err := readRunPolicy(*eventName, *eventPath)
 	if err != nil {
 		fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
@@ -127,6 +144,7 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 	opts := planOptions{
 		root:         *root,
 		shards:       map[string]int{"x86-64": *shardsX64, "arm64": *shardsArm64},
+		cold:         costs,
 		base:         *base,
 		registryMode: *registryMode,
 		previous:     *previous,
@@ -148,6 +166,9 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		p, err = emptyPlan(*root, *base, *registryMode)
 	case run.mode == "replacement" && run.job != "changes":
 		p, err = replay(fromWorkingDirectory(*replacesPlan), run.job, opts)
+		if err == nil {
+			costReplayed(p, file, costs)
+		}
 	default:
 		if d.query == nil {
 			scratch, err := os.MkdirTemp("", "bazel-shards-")
@@ -183,18 +204,25 @@ func runPlan(args []string, stderr io.Writer, d deps) int {
 		for _, g := range e.Groups {
 			count += g.Count
 		}
-		fmt.Fprintf(stderr, "bazel-shards: %s (%s): %d labels in %d configuration groups\n", e.Entry, e.RunsOn, count, len(e.Groups))
+		fmt.Fprintf(stderr, "bazel-shards: %s (%s): %d labels in %d configuration groups, %.0f predicted cold Bazel seconds\n", e.Entry, e.RunsOn, count, len(e.Groups), e.ColdSeconds)
+	}
+	if *summary != "" {
+		if err := writeSummary(fromWorkingDirectory(*summary), *cold, p); err != nil {
+			fmt.Fprintf(stderr, "bazel-shards plan: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
 
 // registryModes are the values of --registry-mode: TestRegistryMoves's head mode, and its
-// committed-range mode only for a dispatch of main.
+// committed-range mode for a merge group and a dispatch of main.
 var registryModes = []string{"head", "merged-range"}
 
 type planOptions struct {
 	root         string
 	shards       map[string]int // the shard entries of each architecture
+	cold         *coldSeconds   // the cost of each label, by which the shard labels are placed
 	base         string         // the commit --base names
 	registryMode string
 	previous     string
@@ -239,7 +267,8 @@ func emptyPlan(root, base, registryMode string) (*shardPlan, error) {
 	return &shardPlan{Head: head, CIBaseSHA: ciBase, RegistryMode: registryMode, Shard: []entry{}, Browser: []entry{}, Lint: []entry{}}, nil
 }
 
-// plan reads git, queries each configuration and splits the labels into the jobs' entries.
+// plan reads git, queries each configuration and places the labels in the jobs' entries, the
+// shard labels by their cold seconds.
 func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*shardPlan, error) {
 	p, err := emptyPlan(opts.root, opts.base, opts.registryMode)
 	if err != nil {
@@ -268,6 +297,13 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 	flagsOf := map[string][]string{}
 	var total time.Duration
 	for i, c := range file.Configurations {
+		if opts.policy.formalModelsDeep {
+			// A formal-models-deep dispatch runs the formal models alone at the depth deep, in
+			// ci.yaml's formal-models-deep job, which reads no Bazel cache: no shard, browser or
+			// lint job of the run has a target to run, and each skips on such a dispatch.
+			fmt.Fprintf(log, "bazel-shards: %s not planned: a formal-models-deep dispatch runs the formal models alone\n", c.Name)
+			continue
+		}
 		selected := c
 		selected.PatternSets = nil
 		var froms []string
@@ -275,7 +311,9 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			job := sourceJob(set)
 			switch {
 			case opts.policy.sources != nil && !slices.Contains(opts.policy.sources, job):
-			case opts.policy.pullRequest && file.HeldBackSuites[job] != "":
+			case opts.policy.pullRequest && set.From == workerImageSet:
+				fmt.Fprintf(log, "bazel-shards: %s (%s) left out: no pull request's plan requests the worker image, whatever its labels or approval\n", set.From, c.Name)
+			case opts.policy.holdBack && file.HeldBackSuites[job] != "":
 				fmt.Fprintf(log, "bazel-shards: %s (%s) held back on a pull request; a request of %s at the pull request's head plans it\n", set.From, c.Name, job)
 			default:
 				selected.PatternSets = append(selected.PatternSets, set)
@@ -351,20 +389,36 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 		}
 	}
 
+	// Each label's cold seconds, and how many labels have no row of their own.
+	costOf := func(c configurations.Configuration, label string) float64 {
+		seconds, listed := opts.cold.cost(c, label)
+		p.LabelCount++
+		if !listed {
+			p.Unlisted++
+		}
+		return seconds
+	}
+
 	if opts.request != "" {
 		// A request's entries: each configuration's own sorted labels, a shard configuration's in
-		// contiguous runs over its architecture's shard entries, each run an entry named after the
-		// requested job, the configuration and the run's number, and a browser or lint
-		// configuration whole as run 1. No other configuration, source, head or run moves a name.
+		// contiguous runs over its architecture's shard entries (share, not place: no label's cold
+		// seconds move another label), each run an entry named after the requested job, the
+		// configuration and the run's number, and a browser or lint configuration whole as run 1.
+		// No other configuration, source, head or run moves a name.
 		names := sortedKeys(labelsOf)
 		for _, arch := range architectures {
 			for _, name := range names {
-				if c := byName[name]; c.Job != "shard" || c.Architecture != arch {
+				c := byName[name]
+				if c.Job != "shard" || c.Architecture != arch {
 					continue
 				}
 				for n := 1; n <= opts.shards[arch]; n++ {
 					if mine := share(labelsOf[name], opts.shards[arch], n); len(mine) != 0 {
-						p.Shard = append(p.Shard, entry{Entry: requestedEntry(opts.request, name, n), Architecture: arch, RunsOn: runners[arch], Groups: []group{groupOf(name, mine)}})
+						e := entry{Entry: requestedEntry(opts.request, name, n), Architecture: arch, RunsOn: runners[arch], Groups: []group{groupOf(name, mine)}}
+						for _, label := range mine {
+							e.ColdSeconds += costOf(c, label)
+						}
+						p.Shard = append(p.Shard, e)
 					}
 				}
 			}
@@ -376,6 +430,9 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 					continue
 				}
 				e := entry{Entry: requestedEntry(opts.request, name, 1), Architecture: c.Architecture, RunsOn: runners[c.Architecture], Groups: []group{groupOf(name, labelsOf[name])}}
+				for _, label := range labelsOf[name] {
+					e.ColdSeconds += costOf(c, label)
+				}
 				if job == "lint" {
 					p.Lint = append(p.Lint, e)
 				} else {
@@ -384,29 +441,34 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			}
 		}
 	} else {
-		// The shards: each architecture's (label, configuration) pairs, sorted, in contiguous runs.
+		// The shards: each architecture's (configuration, label) items, longest first, each to the
+		// entry with the fewest cold seconds so far.
 		for _, arch := range architectures {
-			var pairs [][2]string
+			var items []item
 			for _, c := range file.Configurations {
 				if c.Job == "shard" && c.Architecture == arch {
 					for _, label := range labelsOf[c.Name] {
-						pairs = append(pairs, [2]string{label, c.Name})
+						items = append(items, item{label: label, configuration: c.Name, seconds: costOf(c, label)})
 					}
 				}
 			}
-			slices.SortFunc(pairs, func(a, b [2]string) int { return slices.Compare(a[:], b[:]) })
-			for n := 1; n <= opts.shards[arch]; n++ {
-				mine := share(pairs, opts.shards[arch], n)
+			if len(items) != 0 && opts.shards[arch] < 1 {
+				return nil, fmt.Errorf("the %s shard configurations hold %d labels, and the plan has no %s shard entry", arch, len(items), arch)
+			}
+			for n, mine := range place(items, opts.shards[arch]) {
 				if len(mine) == 0 {
 					continue
 				}
+				e := entry{Entry: fmt.Sprintf("%s-%d", arch, n+1), Architecture: arch, RunsOn: runners[arch]}
 				byConfiguration := map[string][]string{}
-				for _, pair := range mine {
-					byConfiguration[pair[1]] = append(byConfiguration[pair[1]], pair[0])
+				for _, it := range mine {
+					byConfiguration[it.configuration] = append(byConfiguration[it.configuration], it.label)
+					e.ColdSeconds += it.seconds
 				}
-				e := entry{Entry: fmt.Sprintf("%s-%d", arch, n), Architecture: arch, RunsOn: runners[arch]}
 				for _, name := range sortedKeys(byConfiguration) {
-					e.Groups = append(e.Groups, groupOf(name, byConfiguration[name]))
+					labels := byConfiguration[name]
+					slices.Sort(labels)
+					e.Groups = append(e.Groups, groupOf(name, labels))
 				}
 				p.Shard = append(p.Shard, e)
 			}
@@ -430,6 +492,9 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			slices.Sort(names)
 			for _, name := range names {
 				e.Groups = append(e.Groups, groupOf(name, labelsOf[name]))
+				for _, label := range labelsOf[name] {
+					e.ColdSeconds += costOf(byName[name], label)
+				}
 			}
 			if job == "lint" {
 				p.Lint = append(p.Lint, *e)
@@ -438,6 +503,7 @@ func plan(file *configurations.File, opts planOptions, d deps, log io.Writer) (*
 			}
 		}
 	}
+	fmt.Fprintf(log, "bazel-shards: %d of the plan's %d labels have no row in %s; each of them costs its configuration's median row, or its architecture's where the configuration has none\n", p.Unlisted, p.LabelCount, opts.cold.path)
 	admissionStart := time.Now()
 	p.DispatchAdmission, err = admissionOf(file, opts.root, query, d.inputs)
 	if err != nil {
@@ -509,8 +575,33 @@ func replay(replaced, unit string, opts planOptions) (*shardPlan, error) {
 	return &p, nil
 }
 
+// costReplayed gives each entry of a replayed plan the cold seconds of its labels, and the plan
+// its label counts, as plan gives the entries it places, so the log and the summary predict a
+// replacement's entry as they do any other. It moves no label.
+func costReplayed(p *shardPlan, file *configurations.File, costs *coldSeconds) {
+	byName := map[string]configurations.Configuration{}
+	for _, c := range file.Configurations {
+		byName[c.Name] = c
+	}
+	for _, entries := range [][]entry{p.Shard, p.Browser, p.Lint} {
+		for i := range entries {
+			for _, g := range entries[i].Groups {
+				for _, label := range g.Labels {
+					seconds, listed := costs.cost(byName[g.Configuration], label)
+					entries[i].ColdSeconds += seconds
+					p.LabelCount++
+					if !listed {
+						p.Unlisted++
+					}
+				}
+			}
+		}
+	}
+}
+
 // share is entry n (from 1) of the given number of contiguous runs of equal count, the first ones
-// one longer, as bazel/bazel-select.sh's share splits a unit's labels over its legs.
+// one longer, as bazel/bazel-select.sh's share splits a unit's labels over its legs. A request's
+// shard entries take it, so that no label's cold seconds move another into another entry.
 func share[T any](items []T, entries, n int) []T {
 	used := min(entries, len(items))
 	if n > used {
@@ -523,6 +614,173 @@ func share[T any](items []T, entries, n int) []T {
 		length++
 	}
 	return items[start : start+length]
+}
+
+// item is one label of one configuration, with its cold seconds.
+type item struct {
+	label, configuration string
+	seconds              float64
+}
+
+// place splits the items over the given number of entries, longest processing time first: it
+// takes them by seconds, the most first, then by label, then by configuration, and gives each to
+// the entry with the fewest seconds so far, the lowest-numbered one where several tie. It returns
+// each entry's items, in the order it gave them.
+func place(items []item, entries int) [][]item {
+	sorted := slices.Clone(items)
+	slices.SortFunc(sorted, func(a, b item) int {
+		return cmp.Or(cmp.Compare(b.seconds, a.seconds), strings.Compare(a.label, b.label), strings.Compare(a.configuration, b.configuration))
+	})
+	placed := make([][]item, entries)
+	totals := make([]float64, entries)
+	for _, it := range sorted {
+		least := 0
+		for n := range totals {
+			if totals[n] < totals[least] {
+				least = n
+			}
+		}
+		placed[least] = append(placed[least], it)
+		totals[least] += it.seconds
+	}
+	return placed
+}
+
+// coldSecondsHeader is the first line of the cold-seconds file after its comments.
+const coldSecondsHeader = "configuration\tlabel\tseconds\tsource"
+
+// coldSeconds is the cold-seconds file: the cold Bazel seconds of each (configuration, label) it
+// has a row of, and the median rows a label with no row costs.
+type coldSeconds struct {
+	path    string
+	seconds map[[2]string]float64 // by configuration and label
+	// The median row of each configuration with a row, and of each architecture.
+	configurationMedian, architectureMedian map[string]float64
+}
+
+// readColdSeconds reads the cold-seconds file of the configurations of file: lines that start
+// with # are comments, the first other line is coldSecondsHeader, and each line after it is one
+// row, four fields separated by tabs: a configuration of file, a label, its seconds (a number of
+// 0 or more) and where they come from. It refuses a row of any other shape, a second row of one
+// (configuration, label), and a file with no row of an architecture a configuration runs on.
+func readColdSeconds(path string, file *configurations.File) (*coldSeconds, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("the cold-seconds file: %v", err)
+	}
+	architectureOf := map[string]string{}
+	for _, c := range file.Configurations {
+		architectureOf[c.Name] = c.Architecture
+	}
+	s := &coldSeconds{path: path, seconds: map[[2]string]float64{}, configurationMedian: map[string]float64{}, architectureMedian: map[string]float64{}}
+	byConfiguration, byArchitecture := map[string][]float64{}, map[string][]float64{}
+	var lines []string
+	if text := strings.TrimSuffix(string(raw), "\n"); text != "" {
+		lines = strings.Split(text, "\n")
+	}
+	header := false
+	for n, line := range lines {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		if !header {
+			if line != coldSecondsHeader {
+				return nil, fmt.Errorf("%s: line %d is %q; the first line that is no comment must be the header %q", path, n+1, line, coldSecondsHeader)
+			}
+			header = true
+			continue
+		}
+		fields := strings.Split(line, "\t")
+		if len(fields) != 4 {
+			return nil, fmt.Errorf("%s: line %d holds %d tab-separated fields, not the 4 of %q", path, n+1, len(fields), coldSecondsHeader)
+		}
+		configuration, label, text, source := fields[0], fields[1], fields[2], fields[3]
+		architecture, ok := architectureOf[configuration]
+		if !ok {
+			return nil, fmt.Errorf("%s: line %d names the configuration %q, which the configuration file does not hold", path, n+1, configuration)
+		}
+		if !strings.HasPrefix(label, "//") || strings.ContainsAny(label, " \r") {
+			return nil, fmt.Errorf("%s: line %d names %q, which is no label of the repository", path, n+1, label)
+		}
+		seconds, err := strconv.ParseFloat(text, 64)
+		if err != nil || seconds < 0 || math.IsInf(seconds, 0) || math.IsNaN(seconds) {
+			return nil, fmt.Errorf("%s: line %d gives %s of %s %q seconds, not a number of 0 or more", path, n+1, label, configuration, text)
+		}
+		if strings.TrimSpace(source) == "" {
+			return nil, fmt.Errorf("%s: line %d names no source of the seconds of %s of %s", path, n+1, label, configuration)
+		}
+		key := [2]string{configuration, label}
+		if _, ok := s.seconds[key]; ok {
+			return nil, fmt.Errorf("%s: line %d is a second row of %s of %s", path, n+1, label, configuration)
+		}
+		s.seconds[key] = seconds
+		byConfiguration[configuration] = append(byConfiguration[configuration], seconds)
+		byArchitecture[architecture] = append(byArchitecture[architecture], seconds)
+	}
+	if !header {
+		return nil, fmt.Errorf("%s holds no header %q", path, coldSecondsHeader)
+	}
+	for _, c := range file.Configurations {
+		if len(byArchitecture[c.Architecture]) == 0 {
+			return nil, fmt.Errorf("%s holds no row of an %s configuration, so a label of %s, which has no row, has no cost", path, c.Architecture, c.Name)
+		}
+	}
+	for name, values := range byConfiguration {
+		s.configurationMedian[name] = median(values)
+	}
+	for architecture, values := range byArchitecture {
+		s.architectureMedian[architecture] = median(values)
+	}
+	return s, nil
+}
+
+// cost is the cold seconds of label in the configuration c: its row's, else the median row of c,
+// else the median row of c's architecture. listed says whether it has a row.
+func (s *coldSeconds) cost(c configurations.Configuration, label string) (seconds float64, listed bool) {
+	if seconds, ok := s.seconds[[2]string{c.Name, label}]; ok {
+		return seconds, true
+	}
+	if seconds, ok := s.configurationMedian[c.Name]; ok {
+		return seconds, false
+	}
+	return s.architectureMedian[c.Architecture], false
+}
+
+// median is the middle of the values, or the mean of the middle two of an even number.
+func median(values []float64) float64 {
+	sorted := slices.Sorted(slices.Values(values))
+	middle := len(sorted) / 2
+	if len(sorted)%2 == 1 {
+		return sorted[middle]
+	}
+	return (sorted[middle-1] + sorted[middle]) / 2
+}
+
+// writeSummary appends to the file at path a Markdown table of each entry's predicted cold Bazel
+// seconds, as a job summary shows them.
+func writeSummary(path, cold string, p *shardPlan) error {
+	var b strings.Builder
+	b.WriteString("### Each entry's predicted cold Bazel seconds\n\n")
+	fmt.Fprintf(&b, "The cold seconds of an entry's labels, from %s, summed: what its Bazel commands take in a run that reads no cache. ", cold)
+	fmt.Fprintf(&b, "%d of the plan's %d labels have no row there; each of them costs its configuration's median row, or its architecture's where the configuration has none.\n\n", p.Unlisted, p.LabelCount)
+	b.WriteString("| Entry | Runner | Labels | Configuration groups | Predicted cold Bazel seconds |\n| --- | --- | ---: | ---: | ---: |\n")
+	for _, e := range p.entries() {
+		count := 0
+		for _, g := range e.Groups {
+			count += len(g.Labels)
+		}
+		fmt.Fprintf(&b, "| %s | %s | %d | %d | %.0f |\n", e.Entry, e.RunsOn, count, len(e.Groups), e.ColdSeconds)
+	}
+	b.WriteString("\n")
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(b.String()); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
 }
 
 func sortedKeys(m map[string][]string) []string {

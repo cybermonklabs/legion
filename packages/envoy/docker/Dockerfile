@@ -46,14 +46,18 @@ COPY packages/envoy/internal/dispatch/pmdoc/gen/package.json packages/envoy/inte
 COPY docs/site/package.json docs/site/package.json
 COPY scripts/package.json scripts/package.json
 # What this stage installs, because the SPA build and the contract codegen that follow read no
-# more: packages/dispatch, packages/contracts, packages/proof-editor, and the scripts workspace,
-# which supplies what scripts/third-party-notices.ts imports (that script is imported by
-# packages/dispatch/web/vite.config.ts): zod and the two spdx packages. Every manifest is still
-# copied above: the lockfile resolves against all of them. Each pattern begins with ./ because Bun
-# reads a pattern without one as a package name, and the four packages are named
-# @sjawhar/dispatch, @legion/contracts, @legion/proof-editor and @legion/scripts. Remove
+# more: packages/dispatch, packages/contracts, packages/proof-editor, the scripts workspace, which
+# supplies what scripts/third-party-notices.ts imports (that script is imported by
+# packages/dispatch/web/vite.config.ts): zod and the two spdx packages, and the root workspace,
+# whose devDependencies put prosemirror-model in the root's node_modules: that vite.config.ts
+# dedupes it (resolve.dedupe), which Vite resolves from the build's own root upward, and
+# packages/dispatch's manifest names no prosemirror-model, so only the root's is found. Every
+# manifest is still copied above: the lockfile resolves against all of them. Each pattern begins
+# with ./ because Bun reads a pattern without one as a package name, and the four packages are
+# named @sjawhar/dispatch, @legion/contracts, @legion/proof-editor and @legion/scripts. Remove
 # `--filter './scripts'` and `bun run build:web` below fails with `Cannot find package
-# 'spdx-expression-parse'`.
+# 'spdx-expression-parse'`; remove `--filter './'` and it fails with Rollup's `failed to resolve
+# import "prosemirror-model"` from @milkdown/prose.
 # --frozen-lockfile stays immediately after install:
 # .github/scripts/check-bun-workspace-manifests.sh matches `bun install --frozen-lockfile`, and a
 # flag written between the two takes this install out of that check's sight, silently.
@@ -63,6 +67,7 @@ COPY scripts/package.json scripts/package.json
 # the image never ships, which packages/proof-editor reaches through proof-sdk and nothing
 # copies out of this stage.
 RUN bun install --frozen-lockfile --ignore-scripts \
+    --filter './' \
     --filter './scripts' \
     --filter './packages/dispatch' \
     --filter './packages/contracts' \

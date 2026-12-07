@@ -7,9 +7,10 @@
 // ($BUILD_WORKSPACE_DIRECTORY) and the directory relative paths start from
 // ($BUILD_WORKING_DIRECTORY):
 //
-//	bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file>
-//	                  --base <commit> --registry-mode <head|merged-range>
-//	                  [--event-name <event>] [--event-path <payload>]
+//	bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n>
+//	                  --shards-arm64 <n> --out <file> --base <commit>
+//	                  --registry-mode <head|merged-range> [--event-name <event>]
+//	                  [--event-path <payload>] [--summary <file>]
 //	                  [--dispatch-mode <mode>] [--requested-job <job>] [--replaces-plan <file>]
 //	                  [--two-builds-previous <commit or tag>] [--github-output <file>]
 //	                  [--root <checkout>] [--bazel <command>]
@@ -43,9 +44,16 @@
 // names is omitted before querying, whatever labels the payload carries: no lane:<suffix>, full-ci
 // or large-pr label enables one, and the log names for each omitted set the request of its source
 // at the pull request's head that plans it. A pull_request_review must be a trusted approval of a
-// non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests all targets. Merge
-// groups, schedules and local plans with no event name request all targets and read no label. The
-// event and payload are explicit flags: no changed path selects a target.
+// non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests every held-back suite.
+// Neither event requests the worker image's pattern set, worker-image/worker-image
+// (//packages/daemon:worker_image and //.github/ci/jobs:worker-image_steps, in the configuration
+// x86-64-worker-image): it is no held-back suite, and no label, approval or request at a pull
+// request's head adds it. Merge groups, schedules, dispatches and local plans with no event name
+// request all targets, the worker image's among them, and read no label, but a workflow_dispatch
+// whose payload's input formal-models-deep is true (a JSON true or "true"; another value but
+// false, "false" or null is refused) requests none: such a run runs the formal models alone at
+// the depth deep, in ci.yaml's formal-models-deep job, and its shard, browser and lint jobs skip.
+// The event and payload are explicit flags: no changed path selects a target.
 //
 // A workflow_dispatch requires --dispatch-mode, the normalized mode the changes job's admission
 // (.github/scripts/ci-request.sh) or replacement selector (.github/scripts/ci-replacement.sh)
@@ -82,18 +90,24 @@
 // compatibility evidence (dispatch_admission, below) is complete in each run that queries,
 // whatever the run plans.
 //
-// The shard configurations' labels of one architecture, as (label, configuration) pairs sorted by
-// label, are split over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64
-// arm64 ones) in contiguous runs of equal count, the first runs one longer, as
-// bazel/bazel-select.sh's leg verb splits a unit's labels over its legs; an entry with no label is
-// left out. Each browser configuration goes whole to its browser job (alone, multiprocess,
-// embedder, visual), and each lint configuration to the lint job.
+// The shard configurations' labels of one architecture, as (configuration, label) items, are
+// placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
+// ones) longest processing time first: taken by their cold seconds, the most first, then by label,
+// then by configuration, each item goes to the entry with the fewest cold seconds so far, the
+// lowest-numbered of those that tie; an entry with no label is left out. An item's cold seconds
+// are its row of the cold-seconds file (below), else the median row of its configuration, else
+// the median row of its architecture; plan prints how many labels have no row. Each browser
+// configuration goes whole to its browser job (alone, multiprocess, embedder, visual), and each
+// lint configuration to the lint job. plan prints each entry's predicted cold Bazel seconds, its
+// labels' cold seconds summed, and with --summary appends them to that file as a Markdown table;
+// the shard plan holds none of these seconds.
 //
 // A request's entries are request_<source job>_<configuration>_<n>, each the one group of one
 // configuration: a shard configuration's own labels, sorted, each once, split over its
-// architecture's shard entries in contiguous runs as above, n counting the runs from 1 in decimal
-// with no padding, an empty run left out; a browser or lint configuration whole, as n 1. So no
-// other configuration, source, head or run changes a requested entry's name or labels. Requested
+// architecture's shard entries in contiguous runs of equal count, the first runs one longer (by
+// their order, not by their cold seconds), n counting the runs from 1 in decimal with no padding,
+// an empty run left out; a browser or lint configuration whole, as n 1. So no other
+// configuration, source, head or run changes a requested entry's name or labels. Requested
 // shard entries are in the order of their architectures, then of their configurations' names, and
 // requested browser entries in their browser jobs' order, then of their configurations' names.
 //
@@ -116,9 +130,9 @@
 // main, a dispatch's migration-base, else its merge base with main off main). A full commit is
 // written as it is; another name must resolve in the checkout. A run without a base never reaches
 // plan: the base helper keeps its existing failure for a dispatch of main with no migration-base.
-// --registry-mode is the normalized check operation, not another base: merged-range only for a
-// dispatch of main, head for every other run, merge groups included. Only that check's
-// configuration declares its value.
+// --registry-mode is the normalized check operation, not another base: merged-range for a merge
+// group and a dispatch of main, head for every other run. Only that check's configuration declares
+// its value.
 // A dispatch's two-builds-previous input reaches the
 // plan as --two-builds-previous: the plan refuses a name that is no commit of the checkout, a
 // commit outside the history of the checked-out commit and one older than the release
@@ -157,7 +171,23 @@
 // its value from the workflow (`${{ ... }}`) is refused, a bare --test_env passes only a variable
 // the job sets that names a service, a tool or the runner (the same string on every runner of one
 // architecture), and a tag's --test_filter is not written but computed (a --test_filter beside a
-// tag is refused).
+// tag is refused). Each shard configuration states --test_timeout, one whole number of seconds or
+// Bazel's four comma-separated ones (short, moderate, long, eternal), each under 3600, the shard
+// job's timeout-minutes of 60, so Bazel ends a hung test before the runner ends the job: a shard
+// configuration that states none, whose eternal tests would take Bazel's default of 3600, one with
+// a value of 3600 or more, and one with a value that is no whole number are refused.
+//
+// # The cold-seconds file
+//
+// The file --cold-seconds names (.github/ci/cold-seconds.tsv) is text: each line that starts
+// with # is a comment, the first other line is the header, the four words configuration, label,
+// seconds and source separated by tabs, and each line after it is a row of those four fields: a
+// configuration of the configuration file, a label, the label's cold seconds in that
+// configuration (a number of 0 or more: the Bazel seconds it adds to its entry in a run that reads
+// no cache) and where they were read. The file's comments say how its seconds were measured. plan
+// refuses, before any query, a file it cannot read, a row of any other shape, a configuration the
+// configuration file does not hold, a second row of one (configuration, label), and a file with
+// no row of an architecture a configuration runs on, whose median a label could need.
 //
 // # The shard plan
 //
@@ -257,7 +287,7 @@
 // module's one skip counter, and runs no test. envoy-go's report reads the Go test logs of the
 // configuration arm64-envoy in internal/cipher and every package under it, cmd/cipherd and
 // internal/holdrecord, and hands the counter each package that has one, as ./<dir>.
-// envoy-go-race-api's reads arm64-race-4200's logs in internal/dispatch/api, and hands it
+// envoy-go-race-api's reads arm64-race-3000's logs in internal/dispatch/api, and hands it
 // ./internal/dispatch/api/. Each report runs on its own, and a failure of one leaves the other to
 // run.
 //
@@ -286,12 +316,13 @@
 //
 // What a report whose configuration no group of the plan runs answers depends on the plan, which
 // --event-name, --dispatch-mode and --requested-job name as plan takes them (each optional; with
-// no event, the reading of a pull request's plan). A pull request's plan leaves out only a
-// configuration whose every pattern set a lane holds back, so there the report passes only where
-// the configuration file names it as a shard configuration and holds back each of its sets. A
-// request, the release comparison and a deep or refused dispatch plan only what they name, so a
-// configuration they leave out ran nothing, and the report passes. Every other plan is a whole
-// one, which leaves out no configuration that gives a target, so the report fails.
+// no event, the reading of a pull request's plan). A pull request's plan leaves out, of the
+// configurations a report reads, only one whose every pattern set it holds back, so there the
+// report passes only where the configuration file names it as a shard configuration and holds
+// back each of its sets. A request, the release comparison and a deep or refused dispatch plan only
+// what they name, so a configuration they leave out ran nothing, and the report passes. Every other
+// plan is a whole one, which leaves out no configuration a report reads that gives a target, so the
+// report fails.
 //
 // A replacement of a unit but changes (Decision 36) runs the one unit its replaced merge-group run
 // lost, so the work the reports owe is the replaced run's plan, --replaces-plan, and its
@@ -319,8 +350,9 @@
 //
 // Exit codes: 0 done, a request's refusal for no target to run among them; 1 a refusal (a refused
 // replacement among them), a failure of git, the query, the download or a write, a group's Bazel
-// command that failed, or a report-skips report that failed; 2 a usage or configuration file
-// error, a dispatch flag its event or mode refuses and a request of no source job among them.
+// command that failed, or a report-skips report that failed; 2 a usage error, or an error of the
+// configuration file or the cold-seconds file, a dispatch flag its event or mode refuses and a
+// request of no source job among them.
 package main
 
 import (
@@ -350,7 +382,7 @@ type deps struct {
 	retryWait time.Duration
 }
 
-const usage = "usage: bazel-shards plan --configurations <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file>] [--two-builds-previous <commit or tag>] [--github-output <file>] [--root <checkout>] [--bazel <command>]\n" +
+const usage = "usage: bazel-shards plan --configurations <file> --cold-seconds <file> --shards-x64 <n> --shards-arm64 <n> --out <file> --base <commit> --registry-mode <head|merged-range> [--event-name <event>] [--event-path <payload>] [--summary <file>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file>] [--two-builds-previous <commit or tag>] [--github-output <file>] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards run --plan <file> --job <shard|browser|lint> --entry <name> --keep <dir> --results <dir> --cache <dir> [--disk-cache <dir>] [--audit] [--root <checkout>] [--bazel <command>]\n" +
 	"       bazel-shards tagged-tests --tag <tag> [--root <checkout>] <target or directory>...\n" +
 	"       bazel-shards report-skips --plan <file> --configurations <file> --results <dir> [--event-name <event>] [--dispatch-mode <all|request|release|replacement|deep|refused>] [--requested-job <job>] [--replaces-plan <file> --replaces-run <id> --source <id>=<dir>...] [--root <checkout>]\n"

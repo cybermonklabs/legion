@@ -25,11 +25,13 @@ go_library(
 go_test(
     name = "blockers_test",
     srcs = [
+        "admission_rank_test.go",
         "blockers_test.go",
         "claim_mirror_test.go",
         "main_test.go",
         "mirror_test.go",
         "slots_test.go",
+        "waited_on_test.go",
     ],
     data = [
         "//packages/daemon/internal/intake:all_files",  # keep

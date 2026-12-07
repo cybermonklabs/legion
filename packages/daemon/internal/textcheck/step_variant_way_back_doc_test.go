@@ -1,11 +1,5 @@
 package textcheck
 
-// internal/store's step_variant_way_back_test.go reads only the copy in its own directory; this
-// file holds that copy to the guide. textcheck_test's data holds the copy, the guide and the
-// rollback files (//packages/daemon/internal/store:step_variant_way_back_extract.txt,
-// //:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel), so a change to one of them
-// reaches this test.
-
 import "testing"
 
 // The way back of the release that names the variant on each step record stands in the guide,

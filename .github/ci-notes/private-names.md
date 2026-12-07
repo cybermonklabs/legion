@@ -16,12 +16,12 @@ The term list, PRIVATE_NAME_TERMS, is a secret, and a pull request could print a
 it can change reads. On `pull_request`, `pull_request_review` and `merge_group` GitHub runs the
 pull request's own workflow files, and a push or a dispatched run of any branch runs that
 branch's, so no job a pull request can change holds a secret, and every other job reads one only
-from a GitHub Environment that admits main alone (.github/scripts/check-workflow-secrets.py
-refuses any other job that names a secret but GITHUB_TOKEN). The checks a pull request's own
-workflow files run that check private names (the lint configuration's
+from a GitHub Environment that admits main alone. The checks a pull request's own workflow
+files run that check private names run the check public-only (PRIVATE_NAME_PUBLIC_ONLY=yes): the
+rules the script spells, on every event, with no list. They are the lint configuration's
 `//.github/scripts:check_private_names_public` and `//packages/claude-envoy:check_private_names_public`,
-ci.yaml's and docs-site.yaml's private-names jobs, and both pr-title jobs) run the check public-only
-(PRIVATE_NAME_PUBLIC_ONLY=yes): the rules the script spells, on every event, with no list.
+`//packages/claude-envoy:pack` over the packed plugin's tarball, `//docs/site:build` over the
+built site, ci.yaml's private-names job, docs-site.yaml's build job, and both pr-title jobs.
 
 This workflow is where the list meets a pull request. GitHub takes its file, and every file it
 runs, from main: the trigger is `pull_request_target`, and both scripts come from main's commit.
@@ -35,8 +35,9 @@ pull_request_target and environment branch protections changes"). So a pull requ
 this file runs main's copy of it, and the private-names Environment, which admits main alone,
 admits the run.
 
-The types are the ones on which the head or the text can change: `opened`, `synchronize`,
-`reopened`, `ready_for_review` (ci.yaml's four) and `edited` (pr-title.yaml's one). A draft is
+The types are the ones on which the head or the text can change, `opened`, `synchronize` and
+`reopened` (ci.yaml's three) and `edited` (pr-title.yaml's one), and `ready_for_review`, which
+starts the check on a draft .github/scripts/private-names-sweep.sh passes over. A draft is
 checked too: the run is seconds long. `branches: [main]` keeps it to pull requests into main.
 
 From 2026-12-02 GitHub blocks `pull_request_target` in a public repository unless an Actions
@@ -139,5 +140,3 @@ main's runs read the Environment copies.
    and a bare clone of its own, and runs trusted/'s check-private-names.sh over.
 
 No step runs a file of candidate/, installs a dependency or uses an action but actions/checkout.
-.github/scripts/check-workflow-secrets.py holds this job to that shape, step by step, so a change
-that would run the head's code, or read the list in another job, is refused before it can merge.

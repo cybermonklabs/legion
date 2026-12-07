@@ -51,4 +51,5 @@ go_test(
         "//tools:go.mod",  # keep
     ],
     embed = [":manifest"],
+    deps = ["//tools/internal/testcheckout"],
 )

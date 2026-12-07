@@ -92,9 +92,11 @@ export PLAYWRIGHT_BLOB_OUTPUT_NAME="report-alone-$project.zip"
 # name it would record no row and keep its run directory whether it passed or failed.
 #
 # The suite's own status is carried in a file rather than in `$?` or in PIPESTATUS,
-# for the reason dispatch-browser-shard-suite.sh gives at length.
+# for the reason dispatch-browser-shard-suite.sh gives at length. Playwright runs through the
+# target's own Bun (`bun x`): the browser image carries no bunx, and the target's runfiles hold
+# @bun's bun alone, whose directory dispatch-browser-target.sh puts first on the container's PATH.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 \
+{ bun x playwright test --config e2e/playwright.config.ts --project="$project" --workers=1 \
     --reporter=list,blob,json,./e2e/failure-reporter.ts --output "$out/test-results" 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0

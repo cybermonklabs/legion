@@ -28,6 +28,7 @@ go_test(
         "natsgrant_live_test.go",
         "natsgrant_test.go",
         "privatehub_test.go",
+        "room_subjects_test.go",
         "session_fixture_test.go",
         "task_bucket_test.go",
     ],

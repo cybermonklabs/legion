@@ -2,10 +2,10 @@
 
 The derivation of how internal/daemon's tests split into the groups of
 `packages/daemon/internal/daemon/test_groups.bzl`, measured while the daemon-go job ran them in legs
-of its own. Its targets run in the shard jobs now, in the configurations of
-`.github/ci/configurations.json` whose pattern sets come from daemon-go (x86-64-daemon,
-x86-64-race-900, x86-64-race-1800 and x86-64-stamped). A value's own arithmetic stays beside the
-value.
+of its own, and how the merge-order unit reads main's history. The daemon-go job's targets run
+in the shard jobs now, in the configurations of `.github/ci/configurations.json` whose pattern
+sets come from daemon-go (x86-64-daemon, x86-64-race-900, x86-64-race-1800 and x86-64-stamped).
+A value's own arithmetic stays beside the value.
 
 ## Why internal/daemon's tests run in three legs
 
@@ -54,5 +54,25 @@ later without a hand edit:
 
 To rebalance, move test names between groups in `packages/daemon/internal/daemon/test_groups.bzl`
 based on each target's test times in the `test.xml` and `test.log` files the shard jobs keep in
-their `bazel-kept-shard-*` artifacts (each Go test runs with `-test.v=test2json` under
-`--config=ci`).
+their `bazel-results-shard-<entry>-<attempt>` artifacts (each Go test runs with
+`-test.v=test2json` under `--config=ci`; docs/testing/which-tests-a-ci-job-ran.md says how to read
+them). Read a scheduled run's: it runs every target again, where another run's served target
+keeps the times of the run that wrote its cache entry.
+
+## How the merge-order unit reads main's history
+
+The configuration `x86-64-stamped` (the pattern set `daemon-go/merge-order`,
+`//packages/daemon/internal/api:api_merge_order_test`) runs with `--stamp` and
+`--workspace_status_command=bazel/go/contract-order-status.sh`. That script prints
+`STABLE_DAEMON_CONTRACT_ORDER` from `scripts/daemon-contract-order.sh --stamp HEAD`, which reads
+HEAD's history back to main's first-parent line and main's own history, and fails in a shallow
+clone, naming what the clone lacks; Bazel then fails the configuration's command.
+
+The shard job checks out one commit deep, so its step "Fetch the git history this entry's
+configurations read, and read the worker image's stamp" (`.github/workflows/ci.yaml#shard`)
+fetches that history first, with no blob, in each entry whose plan groups run
+`bazel/go/contract-order-status.sh` as their workspace status command, as `x86-64-stamped` does,
+or hold `x86-64-worker-image`, whose stamp reads the same order
+(.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
+The daemon-go job fetched it the same way before the shard plan, in its step "Fetch history for
+HEAD's contract entries in main's merge order".

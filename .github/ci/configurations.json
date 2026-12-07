@@ -25,7 +25,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,1800"],
       "pattern_sets": [
         {
           "from": "broker-client/broker-client",
@@ -37,9 +37,7 @@
         },
         {
           "from": "ci-images/ci-images",
-          "patterns": [
-            "//.github/ci/jobs:ci-images_steps"
-          ]
+          "patterns": ["//.github/ci/jobs:ci-images_steps"]
         },
         {
           "from": "claude-envoy/claude-envoy",
@@ -145,16 +143,11 @@
         },
         {
           "from": "proof-sdk-offline/proof-sdk-offline",
-          "patterns": [
-            "//.github/ci/jobs:proof_sdk_offline_test"
-          ]
+          "patterns": ["//.github/ci/jobs:proof_sdk_offline_test"]
         },
         {
           "from": "sessions-script/sessions-script",
-          "patterns": [
-            "//scripts/sessions:bun_test",
-            "//.github/ci/jobs:sessions-script_steps"
-          ]
+          "patterns": ["//scripts/sessions:bun_test", "//.github/ci/jobs:sessions-script_steps"]
         },
         {
           "from": "test/test",
@@ -164,13 +157,13 @@
             "//bazel/bun:tool_row_test",
             "//bazel/dispatch:all",
             "-//.github/scripts:ci_citations_test",
+            "-//.github/scripts:check_azure_cli_lock_test",
             "-//.github/scripts:check_private_names_port_test",
             "-//.github/scripts:release_push_fold_check",
             "-//.github/scripts:check_ci_images_package",
             "-//.github/scripts:check_workflow_files",
             "-//.github/scripts:actionlint",
             "-//.github/scripts:testcontainers_links",
-            "-//.github/scripts:check_workflow_secrets",
             "//.github/actions/architecture-check:check_test",
             "//.github/actions/setup-bazel:remote_cache_test",
             "//scripts:daemon_contract_order_test",
@@ -194,9 +187,7 @@
         },
         {
           "from": "tool-fallback-arm/tool-fallback-arm",
-          "patterns": [
-            "//.github/ci/jobs:tool_fallback_arm_test"
-          ]
+          "patterns": ["//.github/ci/jobs:tool_fallback_arm_test"]
         },
         {
           "from": "tooling-checks/tooling-checks",
@@ -205,6 +196,7 @@
             "//packages/claude-envoy:bun_test_build_inputs",
             "//.github/scripts:release_push_fold_check",
             "//scripts:bun_test_semantic_line_breaks_guides",
+            "//scripts:typecheck_guide_layout",
             "//scripts/dispatch:lint",
             "//scripts/dispatch:typecheck",
             "//scripts/github-apps:lint",
@@ -225,6 +217,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=ACTIONLINT_IMAGE=ghcr.io/cybermonklabs/legion/ci@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667"
       ],
       "pattern_sets": [
@@ -234,27 +227,7 @@
             "//.github/scripts:check_workflow_files",
             "//.github/scripts:actionlint",
             "//.github/scripts:testcontainers_links",
-            "//.github/scripts:check_workflow_secrets",
             "//.github/ci/jobs:ci-filters_steps"
-          ]
-        }
-      ]
-    },
-    {
-      "name": "arm64-airlock-model",
-      "architecture": "arm64",
-      "job": "shard",
-      "command": "test",
-      "flags": [
-        "--test_timeout=600",
-        "--test_env=AIRLOCK_MODEL"
-      ],
-      "pattern_sets": [
-        {
-          "from": "airlock-lean/airlock-lean",
-          "patterns": [
-            "//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
-            "//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test"
           ]
         }
       ]
@@ -267,11 +240,7 @@
       "flags": [
         "--test_timeout=1200",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true",
-        "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1",
-        "--test_env=QUINT",
-        "--test_env=QUINT_HOME",
-        "--test_env=QUINT_VERSION",
-        "--test_env=QUINT_EVALUATOR_VERSION"
+        "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1"
       ],
       "pattern_sets": [
         {
@@ -329,9 +298,6 @@
             "-//packages/envoy/internal/dispatch/refs:refs_benchdb_build",
             "-//packages/envoy/internal/dispatch/sessionanswers:sessionanswers_benchdb_build",
             "-//packages/envoy/internal/dispatch/store:store_benchdb_build",
-            "-//packages/envoy/internal/cipher/proxyrules:proxyrules_airlock_test",
-            "-//packages/envoy/internal/cipher/proxyrules:proxyrules_fuzz_test",
-            "-//packages/envoy/internal/cipher/proxyrules:airlock_model",
             "-//packages/envoy/internal/smoke:all",
             "-//packages/envoy/scripts/...",
             "-//packages/envoy/deploy/scripts:all",
@@ -355,8 +321,7 @@
       "flags": [
         "--test_timeout=900",
         "--test_env=LEGION_E2E_ENVOY_STACK=1",
-        "--test_env=LEGION_E2E_DISPATCH_STACK=1",
-        "--test_env=LEGION_ENVOY_STACK_BIN"
+        "--test_env=LEGION_E2E_DISPATCH_STACK=1"
       ],
       "pattern_sets": [
         {
@@ -378,6 +343,7 @@
             "//packages/envoy-client:bun_test_design_gate_advice",
             "//packages/envoy-client:bun_test_dispatch_keyed_resend",
             "//packages/envoy-client:bun_test_moved_approval_advice",
+            "//packages/envoy-client:bun_test_typed_block_insert",
             "//packages/envoy-client:bun_test_result_role",
             "//.github/ci/jobs:envoy-session-stall_steps"
           ]
@@ -389,10 +355,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=GO_TEST_TIMEOUT=10m"
-      ],
+      "flags": ["--test_timeout=900", "--test_env=GO_TEST_TIMEOUT=10m"],
       "pattern_sets": [
         {
           "from": "envoy-go-race/forced-order",
@@ -406,13 +369,38 @@
       ]
     },
     {
+      "name": "arm64-formal-models",
+      "architecture": "arm64",
+      "job": "shard",
+      "command": "test",
+      "flags": ["--test_timeout=1500"],
+      "pattern_sets": [
+        {
+          "from": "formal-models/formal-models",
+          "patterns": [
+            "//tests/models:validate_test",
+            "//tests/models:fixture_sim_test",
+            "//.github/ci/jobs:formal-models_steps"
+          ]
+        },
+        {
+          "from": "formal-models/fixture",
+          "patterns": ["//tests/models:fixture_ci_test"]
+        },
+        {
+          "from": "formal-models/airlock",
+          "patterns": ["//tests/models:airlock_ci_test"]
+        }
+      ]
+    },
+    {
       "name": "arm64-memory",
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
       "flags": [
         "--config=memory",
-        "--test_timeout=3600",
+        "--test_timeout=1800",
         "--local_test_jobs=1",
         "--test_env=DISPATCH_TEST_DATABASE_URL"
       ],
@@ -433,10 +421,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--config=multiprocess",
-        "--test_timeout=1200"
-      ],
+      "flags": ["--config=multiprocess", "--test_timeout=1200"],
       "tag": "multiprocess",
       "pattern_sets": [
         {
@@ -453,10 +438,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--config=multiprocess",
-        "--test_timeout=1200"
-      ],
+      "flags": ["--config=multiprocess", "--test_timeout=1200"],
       "tag": "multiprocess",
       "pattern_sets": [
         {
@@ -541,13 +523,8 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "startup_flags": [
-        "--host_jvm_args=-Xmx1g"
-      ],
-      "flags": [
-        "--config=race",
-        "--test_timeout=1800"
-      ],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800"],
       "pattern_sets": [
         {
           "from": "envoy-go-race/listener",
@@ -595,17 +572,12 @@
       ]
     },
     {
-      "name": "arm64-race-4200",
+      "name": "arm64-race-3000",
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "startup_flags": [
-        "--host_jvm_args=-Xmx1g"
-      ],
-      "flags": [
-        "--config=race",
-        "--test_timeout=4200"
-      ],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=3000"],
       "pattern_sets": [
         {
           "from": "envoy-go-race-api/legs",
@@ -623,14 +595,8 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "startup_flags": [
-        "--host_jvm_args=-Xmx1g"
-      ],
-      "flags": [
-        "--config=race",
-        "--test_timeout=3600",
-        "--test_env=RACE_MEM_LIMIT_KB=8388608"
-      ],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800", "--test_env=RACE_MEM_LIMIT_KB=8388608"],
       "run_under": ".github/scripts/race_memory.py",
       "pattern_sets": [
         {
@@ -649,10 +615,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--config=serverchange",
-        "--test_timeout=900"
-      ],
+      "flags": ["--config=serverchange", "--test_timeout=900"],
       "tag": "serverchange",
       "pattern_sets": [
         {
@@ -669,9 +632,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=1800"
-      ],
+      "flags": ["--test_timeout=1800"],
       "pattern_sets": [
         {
           "from": "typecheck/typecheck",
@@ -688,9 +649,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=360"
-      ],
+      "flags": ["--test_timeout=360"],
       "pattern_sets": [
         {
           "from": "envoy-go/natslive-plain",
@@ -706,17 +665,8 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=600"
-      ],
+      "flags": ["--test_timeout=600"],
       "pattern_sets": [
-        {
-          "from": "airlock-lean/model",
-          "patterns": [
-            "//packages/envoy/internal/cipher/proxyrules:airlock_model",
-            "//.github/ci/jobs:airlock-lean_steps"
-          ]
-        },
         {
           "from": "envoy-go/alone",
           "patterns": [
@@ -746,9 +696,7 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=900"
-      ],
+      "flags": ["--test_timeout=900"],
       "pattern_sets": [
         {
           "from": "envoy-go/skips",
@@ -792,14 +740,13 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
       ],
       "pattern_sets": [
         {
           "from": "dispatch-two-builds/dispatch-two-builds",
-          "patterns": [
-            "//.github/ci/jobs:dispatch-two-builds_steps"
-          ]
+          "patterns": ["//.github/ci/jobs:dispatch-two-builds_steps"]
         },
         {
           "from": "docs/docs",
@@ -821,9 +768,7 @@
         },
         {
           "from": "tool-fallback/tool-fallback",
-          "patterns": [
-            "//.github/ci/jobs:tool_fallback_test"
-          ]
+          "patterns": ["//.github/ci/jobs:tool_fallback_test"]
         }
       ]
     },
@@ -832,15 +777,11 @@
       "architecture": "arm64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_env=CI_BASE_SHA"
-      ],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=CI_BASE_SHA"],
       "pattern_sets": [
         {
           "from": "ci-images/ci-images",
-          "patterns": [
-            "//.github/scripts:check_ci_images_package"
-          ]
+          "patterns": ["//.github/scripts:check_ci_images_package"]
         }
       ]
     },
@@ -858,9 +799,7 @@
       "pattern_sets": [
         {
           "from": "text-checks/registry",
-          "patterns": [
-            "//tools/moves/registry:registry_test"
-          ]
+          "patterns": ["//tools/moves/registry:registry_test"]
         }
       ]
     },
@@ -869,21 +808,15 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_env=CI_BASE_SHA"
-      ],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=CI_BASE_SHA"],
       "pattern_sets": [
         {
           "from": "envoy-go-build/differential",
-          "patterns": [
-            "//packages/envoy/internal/dispatch/pmdoc/gen:differential"
-          ]
+          "patterns": ["//packages/envoy/internal/dispatch/pmdoc/gen:differential"]
         },
         {
           "from": "envoy-go-build/edited-migrations",
-          "patterns": [
-            "//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check"
-          ]
+          "patterns": ["//packages/envoy/internal/pgmigrate/cmd/edited-migrations:check"]
         }
       ]
     },
@@ -893,6 +826,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=DISPATCH_E2E_PG_CONNECTIONS=1012",
         "--test_env=DISPATCH_E2E_FILE_STORE_ENDPOINT=http://127.0.0.1:18333",
         "--test_env=DISPATCH_E2E_FILE_STORE_BUCKET=dispatch-e2e-files",
@@ -918,7 +852,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "build",
-      "flags": [],
+      "flags": ["--test_timeout=60,300,900,1800"],
       "pattern_sets": [
         {
           "from": "envoy-go-build/compile-only",
@@ -948,9 +882,7 @@
         },
         {
           "from": "text-checks/capture-build",
-          "patterns": [
-            "//tools/bazelci/cmd/bazel-capture:bazel-capture"
-          ]
+          "patterns": ["//tools/bazelci/cmd/bazel-capture:bazel-capture"]
         }
       ]
     },
@@ -992,15 +924,11 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_env=DATABASE_URL"
-      ],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=DATABASE_URL"],
       "pattern_sets": [
         {
           "from": "docs/site",
-          "patterns": [
-            "//docs/site:build"
-          ]
+          "patterns": ["//docs/site:build"]
         }
       ]
     },
@@ -1040,9 +968,7 @@
       "pattern_sets": [
         {
           "from": "envoy-smoke/heldport-image",
-          "patterns": [
-            "//packages/envoy/infra/host/heldportwrapper:heldport_image"
-          ]
+          "patterns": ["//packages/envoy/infra/host/heldportwrapper:heldport_image"]
         }
       ]
     },
@@ -1051,16 +977,11 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_env=HOME"
-      ],
+      "flags": ["--test_timeout=60,300,900,1800", "--test_env=HOME"],
       "pattern_sets": [
         {
           "from": "browser-image/browser-image",
-          "patterns": [
-            "//:browser_image",
-            "//.github/ci/jobs:browser-image_steps"
-          ]
+          "patterns": ["//:browser_image", "//.github/ci/jobs:browser-image_steps"]
         }
       ]
     },
@@ -1070,6 +991,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=MERGE_WINDOW_IMAGE=legion-merge-window:ci"
       ],
       "pattern_sets": [
@@ -1088,6 +1010,7 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1800",
         "--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222"
       ],
       "pattern_sets": [
@@ -1129,14 +1052,8 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "startup_flags": [
-        "--host_jvm_args=-Xmx1g"
-      ],
-      "flags": [
-        "--config=race",
-        "--test_timeout=1800",
-        "--test_env=LEGION_KEPT_PROPERTY_RUNS=8"
-      ],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=1800", "--test_env=LEGION_KEPT_PROPERTY_RUNS=8"],
       "pattern_sets": [
         {
           "from": "daemon-go/race-daemon",
@@ -1153,14 +1070,8 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "startup_flags": [
-        "--host_jvm_args=-Xmx1g"
-      ],
-      "flags": [
-        "--config=race",
-        "--test_timeout=900",
-        "--test_env=LEGION_KEPT_PROPERTY_RUNS=8"
-      ],
+      "startup_flags": ["--host_jvm_args=-Xmx1g"],
+      "flags": ["--config=race", "--test_timeout=900", "--test_env=LEGION_KEPT_PROPERTY_RUNS=8"],
       "pattern_sets": [
         {
           "from": "daemon-go/race",
@@ -1188,9 +1099,7 @@
       "pattern_sets": [
         {
           "from": "envoy-smoke/smoke",
-          "patterns": [
-            "//packages/envoy/internal/smoke:smoke_test"
-          ]
+          "patterns": ["//packages/envoy/internal/smoke:smoke_test"]
         }
       ]
     },
@@ -1199,17 +1108,11 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=1200",
-        "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci"
-      ],
+      "flags": ["--test_timeout=1200", "--test_env=ENVOY_SMOKE_IMAGE=legion-envoy-smoke:ci"],
       "pattern_sets": [
         {
           "from": "envoy-smoke/smoke-image",
-          "patterns": [
-            "//packages/envoy:smoke_image",
-            "//.github/ci/jobs:envoy-smoke_steps"
-          ]
+          "patterns": ["//packages/envoy:smoke_image", "//.github/ci/jobs:envoy-smoke_steps"]
         }
       ]
     },
@@ -1226,9 +1129,7 @@
       "pattern_sets": [
         {
           "from": "daemon-go/merge-order",
-          "patterns": [
-            "//packages/daemon/internal/api:api_merge_order_test"
-          ]
+          "patterns": ["//packages/daemon/internal/api:api_merge_order_test"]
         }
       ]
     },
@@ -1237,15 +1138,11 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=1800"
-      ],
+      "flags": ["--test_timeout=1800"],
       "pattern_sets": [
         {
           "from": "envoy-go-build/vet-darwin",
-          "patterns": [
-            "//packages/envoy:go_vet_darwin"
-          ]
+          "patterns": ["//packages/envoy:go_vet_darwin"]
         }
       ]
     },
@@ -1254,9 +1151,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=2400"
-      ],
+      "flags": ["--test_timeout=2400"],
       "pattern_sets": [
         {
           "from": "envoy-go-claim-model/envoy-go-claim-model",
@@ -1272,9 +1167,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=600"
-      ],
+      "flags": ["--test_timeout=600"],
       "pattern_sets": [
         {
           "from": "envoy-go-build/envoy-go-build",
@@ -1304,9 +1197,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=900"
-      ],
+      "flags": ["--test_timeout=900"],
       "pattern_sets": [
         {
           "from": "envoy-go-checks/envoy-go-checks",
@@ -1340,10 +1231,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--test_timeout=900",
-        "--test_env=HOME"
-      ],
+      "flags": ["--test_timeout=900", "--test_env=HOME"],
       "pattern_sets": [
         {
           "from": "plugin-pack/plugin-pack",
@@ -1379,10 +1267,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--config=twobuild",
-        "--test_timeout=1800"
-      ],
+      "flags": ["--config=twobuild", "--test_timeout=1800"],
       "tag": "twobuild",
       "pattern_sets": [
         {
@@ -1399,10 +1284,7 @@
       "architecture": "x86-64",
       "job": "shard",
       "command": "test",
-      "flags": [
-        "--config=twobuild-same",
-        "--test_timeout=1800"
-      ],
+      "flags": ["--config=twobuild-same", "--test_timeout=1800"],
       "tag": "twobuild",
       "pattern_sets": [
         {
@@ -1420,19 +1302,16 @@
       "job": "shard",
       "command": "test",
       "flags": [
+        "--test_timeout=60,300,900,1200",
         "--test_env=HOME",
         "--test_env=LEGION_REVISION=0000000000000000000000000000000000000000",
-        "--test_env=LEGION_CONTRACT_ORDER",
         "--test_env=PI_LEGION_VERSION=",
         "--test_env=PI_ENVOY_VERSION="
       ],
       "pattern_sets": [
         {
           "from": "worker-image/worker-image",
-          "patterns": [
-            "//packages/daemon:worker_image",
-            "//.github/ci/jobs:worker-image_steps"
-          ]
+          "patterns": ["//packages/daemon:worker_image", "//.github/ci/jobs:worker-image_steps"]
         }
       ]
     },
@@ -1503,9 +1382,7 @@
       "pattern_sets": [
         {
           "from": "dispatch-browser/multiprocess",
-          "patterns": [
-            "//packages/dispatch:e2e_multiprocess"
-          ]
+          "patterns": ["//packages/dispatch:e2e_multiprocess"]
         }
       ]
     },
@@ -1523,9 +1400,7 @@
       "pattern_sets": [
         {
           "from": "dispatch-browser/visual",
-          "patterns": [
-            "//packages/dispatch:e2e_visual"
-          ]
+          "patterns": ["//packages/dispatch:e2e_visual"]
         }
       ]
     },
@@ -1547,6 +1422,7 @@
             "//.github/scripts:check_zod_version",
             "//.github/scripts:check_gh_version",
             "//.github/scripts:check_gitleaks_version",
+            "//.github/scripts:check_azure_cli_lock_test",
             "//.github/scripts:check_image_trigger_paths",
             "//.github/scripts:ci_bazel_jobs_test",
             "//.github/scripts:check_ci_images_tree",
@@ -1565,6 +1441,7 @@
             "//.github/scripts:quality_class_check",
             "//.github/scripts:check_private_names_public",
             "//packages/dispatch:census_names",
+            "//packages/dispatch:census_guidance_scripts",
             "//packages/dispatch:check_editor_imports"
           ]
         },
@@ -1582,9 +1459,7 @@
         },
         {
           "from": "claude-envoy/private-names",
-          "patterns": [
-            "//packages/claude-envoy:check_private_names_public"
-          ]
+          "patterns": ["//packages/claude-envoy:check_private_names_public"]
         }
       ]
     },
@@ -1593,9 +1468,7 @@
       "architecture": "arm64",
       "job": "lint",
       "command": "test",
-      "flags": [
-        "--test_env=CI_BASE_SHA"
-      ],
+      "flags": ["--test_env=CI_BASE_SHA"],
       "pattern_sets": [
         {
           "from": "lint/base-reading-steps",
@@ -1606,9 +1479,7 @@
         },
         {
           "from": "dispatch-ui/clones",
-          "patterns": [
-            "//packages/dispatch:check_clones"
-          ]
+          "patterns": ["//packages/dispatch:check_clones"]
         }
       ]
     }

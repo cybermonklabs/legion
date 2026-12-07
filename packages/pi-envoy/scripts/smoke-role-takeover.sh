@@ -8,7 +8,7 @@
 #
 # It builds natsd (packages/envoy/internal/testnats/cmd/natsd) and the listener
 # (packages/envoy/cmd/listener) from this checkout with `go build`, or starts them from the
-# directory `LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets (`--base-rev`
+# directory `LEGION_ENVOY_STACK_BIN` names, which its Bazel target's envoy_stack tool sets (`--base-rev`
 # and `--listener-bin` still choose the listener), and runs both on loopback ports of its own,
 # exactly as packages/envoy-client/test/envoy-stack.ts does, and then drives each row with real
 # client processes:

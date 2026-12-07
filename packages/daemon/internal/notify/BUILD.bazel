@@ -29,6 +29,7 @@ go_test(
         "publish_request_test.go",
         "role_holder_test.go",
         "session_test.go",
+        "transport_test.go",
     ],
     data = glob(["testdata/**"]) + [
         "//packages/contracts:fixtures/subject-project.json",  # keep

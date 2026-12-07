@@ -7,12 +7,27 @@ import (
 	"strings"
 )
 
+// workerImageSet is the pattern set of the worker image's targets, //packages/daemon:worker_image
+// and //.github/ci/jobs:worker-image_steps, which the configuration x86-64-worker-image holds. No
+// plan of a pull request requests it: not a pull_request, whatever its labels, and not a trusted
+// pull_request_review approval, which requests every held-back suite. It is no held-back suite,
+// and no label or request at a pull request's head adds it. A merge group, a schedule, a dispatch
+// and a local plan request it.
+const workerImageSet = "worker-image/worker-image"
+
 // runPolicy changes only membership. A requested target keeps its configuration's flags,
 // tagged filter and environment in every event.
 type runPolicy struct {
-	// pullRequest holds back every pattern set of a source the configuration file's
-	// held_back_suites names. No label enables one.
+	// pullRequest is a pull_request or a trusted pull_request_review approval: the plan leaves
+	// out workerImageSet.
 	pullRequest bool
+	// holdBack is a pull_request alone: the plan also leaves out every pattern set of a source the
+	// configuration file's held_back_suites names. No label enables one.
+	holdBack bool
+	// formalModelsDeep is a workflow_dispatch whose input formal-models-deep is true: the run
+	// runs the formal models alone at the depth deep (ci.yaml's formal-models-deep job), so it
+	// requests no target.
+	formalModelsDeep bool
 	// sources are the only source jobs whose pattern sets the run plans; nil plans every source.
 	sources []string
 }
@@ -22,13 +37,15 @@ type runPolicy struct {
 // labels select nothing: lane:, full-ci and large-pr hold back exactly what no label does.
 func readRunPolicy(name, path string) (runPolicy, error) {
 	switch name {
-	case "", "merge_group", "schedule", "workflow_dispatch":
+	case "", "merge_group", "schedule":
 		return runPolicy{}, nil
+	case "workflow_dispatch":
+		return readDispatchPolicy(path)
 	case "pull_request":
 		if _, err := readPullRequestEvent(name, path); err != nil {
 			return runPolicy{}, err
 		}
-		return runPolicy{pullRequest: true}, nil
+		return runPolicy{pullRequest: true, holdBack: true}, nil
 	case "pull_request_review":
 	default:
 		return runPolicy{}, fmt.Errorf("unsupported run policy event %q", name)
@@ -50,7 +67,38 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 	if !strings.EqualFold(review.State, "approved") || event.PullRequest.Draft || !large || !trusted {
 		return runPolicy{}, fmt.Errorf("pull_request_review is not a trusted approval of a non-draft large-pr")
 	}
-	return runPolicy{}, nil
+	// A trusted approval requests every held-back suite, and still not the worker image.
+	return runPolicy{pullRequest: true}, nil
+}
+
+// readDispatchPolicy reads a workflow_dispatch payload's input formal-models-deep, a boolean that
+// GitHub writes as a JSON boolean or as the string "true" or "false". A dispatch whose payload is
+// not named requests every target, as a local plan does.
+func readDispatchPolicy(path string) (runPolicy, error) {
+	if path == "" {
+		return runPolicy{}, nil
+	}
+	var event struct {
+		Inputs map[string]json.RawMessage `json:"inputs"`
+	}
+	raw, err := os.ReadFile(fromWorkingDirectory(path))
+	if err != nil {
+		return runPolicy{}, fmt.Errorf("workflow_dispatch event: %w", err)
+	}
+	if err := json.Unmarshal(raw, &event); err != nil {
+		return runPolicy{}, fmt.Errorf("workflow_dispatch event: %w", err)
+	}
+	deep, ok := event.Inputs["formal-models-deep"]
+	if !ok {
+		return runPolicy{}, nil
+	}
+	switch string(deep) {
+	case `true`, `"true"`:
+		return runPolicy{formalModelsDeep: true}, nil
+	case `false`, `"false"`, `null`:
+		return runPolicy{}, nil
+	}
+	return runPolicy{}, fmt.Errorf("workflow_dispatch event: input formal-models-deep is %s, not a boolean", deep)
 }
 
 // pullRequestEvent is what the policy reads of a pull_request or pull_request_review payload.

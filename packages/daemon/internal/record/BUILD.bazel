@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "accepted_parent.go",
         "admission_block.go",
+        "admission_rank.go",
         "agents.go",
         "branch_refusals.go",
         "children_first.go",
@@ -30,6 +31,7 @@ go_library(
         "news_holders.go",
         "observed.go",
         "outbox.go",
+        "outbox_cap_prompt.go",
         "owning_architect.go",
         "p0_start.go",
         "parked_decision.go",
@@ -47,6 +49,7 @@ go_library(
         "resting_roots.go",
         "run_retro.go",
         "settled_heads.go",
+        "slot_binding.go",
         "slot_rule.go",
         "slots_reading.go",
         "status_write.go",
@@ -82,6 +85,7 @@ go_test(
     timeout = "eternal",  # keep
     srcs = [
         "accepted_ancestor_chain_test.go",
+        "admission_rank_test.go",
         "agents_test.go",
         "all_phases_test.go",
         "architect_entry_test.go",
@@ -158,6 +162,7 @@ go_test(
         "plan_test.go",
         "priority_test.go",
         "production_check_test.go",
+        "production_checks_test.go",
         "pull_request_tasks_test.go",
         "record_test.go",
         "released_held_test.go",

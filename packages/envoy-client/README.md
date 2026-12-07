@@ -382,11 +382,12 @@ to 558.0 s outside its row, most of it that start (the tester's Job infra-6556-t
 `listener` built from this checkout (from `packages/envoy`,
 `go build -o <dir>/ ./internal/testnats/cmd/natsd ./cmd/listener`): each stack starts those two
 and builds nothing, and refuses to start when the value is not absolute or either binary is not a
-regular file there. The `envoy-session-stall` job links the two once into such a directory in a
-step before its Bazel step, which passes the variable to each target it runs
-(`--test_env=LEGION_ENVOY_STACK_BIN`), so none of those suites links them beside rows that read
-real clocks. The three scripts' guards are sized on stacks started that way, so run them as the
-job does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command above. A start
+regular file there. Under Bazel, each target that starts a stack of these two alone holds the
+`envoy_stack` tool (`bazel/tools/defs.bzl`): the two built by Bazel in one directory
+(`//packages/envoy:envoy_stack_bin`), which the variable names, so none of those suites links them
+beside rows that read real clocks. The three scripts' guards are sized on stacks started that way,
+so run them as Bazel does: link the two first and add `LEGION_ENVOY_STACK_BIN=<dir>` to each command
+above. A start
 that builds the two itself can take longer under load than the guard leaves it.
 
 `@legion/envoy-client/test/dispatch-stack` (Bun only, not built, in `test/`) is the same shape for
@@ -397,26 +398,28 @@ answers its URL and the agent bearer token it minted for the run. Among the test
 `src/__tests__/design-gate-advice.live.test.ts` proves the design-gate clause end to end,
 `src/__tests__/moved-approval-advice.live.test.ts` proves the moved-approval line of a document
 write's advice the same way, `src/__tests__/comment-mention.live.test.ts` proves a comment's
-`--mention`, and `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
-role its session holds on the issue, not the role the call names, and what the CLI prints of it;
-each is the real CLI writing to that server, the server's record and the client's sentence
-together. They share `@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in
-`test/`), which holds the real CLI's `docEdit` and `read`, `runAs` (one run of the CLI as the
-session a row names, with its exit status and both streams), `holdRoles` (an issue's role holders,
-published as the Legion daemon publishes them), the person's and the machine's writes, and the
-issue and document a row writes about; each file keeps the constants and the sentences that are
-its own. The CLI each row runs is this checkout's entry `bin/dispatch.ts`, or the built `dispatch`
-whose absolute path `DISPATCH_CLI_ENTRY` names, such as another tree's build for a negative
-control. A test that uses this stack runs only with `LEGION_E2E_DISPATCH_STACK=1`, and it needs
-`DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with the variable set it fails rather than skips.
-So, to run them here:
+`--mention`, `src/__tests__/result-role.live.test.ts` proves that a recorded result stores the
+role its session holds on the issue, not the role the call names, and what the CLI prints of it,
+and `src/__tests__/typed-block-insert.live.test.ts` proves that `dispatch doc-edit`'s insert
+anchored on a paragraph of a requirement lands inside that requirement; each is the real CLI
+writing to that server, the server's record and the client's sentence together. They share
+`@legion/envoy-client/test/dispatch-cli-live` (Bun only, not built, in `test/`), which holds the
+real CLI's `docEdit`, `docEditOps` (one edit of the operations a row names) and `read`, `runAs`
+(one run of the CLI as the session a row names, with its exit status and both streams),
+`holdRoles` (an issue's role holders, published as the Legion daemon publishes them), the
+person's and the machine's writes, and the issue and document a row writes about; each file keeps
+the constants and the sentences that are its own. The CLI each row runs is this checkout's entry
+`bin/dispatch.ts`, or the built `dispatch` whose absolute path `DISPATCH_CLI_ENTRY` names, such as
+another tree's build for a negative control. A test that uses this stack runs only with
+`LEGION_E2E_DISPATCH_STACK=1`, and it needs `DISPATCH_TEST_DATABASE_URL` and `go` on `PATH`; with
+the variable set it fails rather than skips. So, to run them here:
 
 ```sh
 cd packages/envoy-client
 LEGION_E2E_DISPATCH_STACK=1 DISPATCH_TEST_DATABASE_URL="$LEGION_TEST_PG_DSN" \
   bun test src/__tests__/design-gate-advice.live.test.ts \
   src/__tests__/moved-approval-advice.live.test.ts src/__tests__/comment-mention.live.test.ts \
-  src/__tests__/result-role.live.test.ts
+  src/__tests__/result-role.live.test.ts src/__tests__/typed-block-insert.live.test.ts
 ```
 
 ## The listener's relay socket
@@ -1207,7 +1210,7 @@ target's origin and the body as one redacted line, as for any gateway's page.
 
 Successful write responses may include `advice`. The executor preserves that object as
 `details.advice` and appends short pointers after the subscription/follow suffix: a primary spec
-with no decision blocks, three or more session writes without a human response (with stronger
+with no ask blocks, three or more session writes without a human response (with stronger
 wording from six), a write while the issue is still in triage, and up to two still-open asks owned
 by the session. Ask replies do not trigger the write-cadence pointer and suppress an open-ask
 pointer when replying to that ask; a status-setting issue update does not trigger the triage
@@ -2356,7 +2359,7 @@ arguments and asks Dispatch nothing.
 own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
 than that walk), parent and labels, as one JSON object and nothing else.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
-name (the document's latest, `approval.latest_version`) holds a decision block open. It reads the
+name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown
 and the owner's asks (the issue's for an issue document, since the artifact route refuses those),
 and judges each block by its `state` on every line of the version that opens it, so a line quoting

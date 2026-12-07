@@ -1,11 +1,5 @@
 package textcheck
 
-// The list of every reader of an issue's pull request stands here, beside the list of the readers
-// of phase.RoleFor (role_for_readers_test.go), for the same reason: it reads every Go file of
-// packages/daemon, test files included, for the test names the list points at, and
-// textcheck_test's data holds them (//packages/daemon:tree in BUILD.bazel), so a change to any of
-// them reaches it.
-
 import (
 	"go/ast"
 	"slices"
@@ -183,12 +177,12 @@ var pullRequestReaders = map[readerSite]pullRequestReader{
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/pullrequest.go", fn: "Engine.pullRequestMissing"}: {reads: []string{"PullRequestRowOnBranch"}, class: itsBranch, part: "P5",
 		test: "TestAMissingPullRequestIsOfTheCompletingTask"},
-	{file: "internal/workflow/resume.go", fn: "Engine.sweepMerged"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",
+	{file: "internal/workflow/resume.go", fn: "Engine.sweepMerged"}: {reads: []string{"MergePullRequestRow", "MergePullRequestRow"}, class: theMerge, part: "P4",
 		test: "TestTheMergeOfAnIssueIsItsMergingTasksPullRequest"},
 	{file: "internal/workflow/retro.go", fn: "Engine.taskPullRequest"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
 		test: "TestAStartReadsItsTasksPullRequestOnce"},
-	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P7",
-		test: "TestAStartReadsItsTasksPullRequestOnce"},
+	{file: "internal/workflow/retro_hold.go", fn: "Engine.StartHeldRetro"}: {reads: []string{"scopePullRequestRow"}, class: itsScope, part: "INFRA-6539 slice 1",
+		test: "TestTheReleaseOfAHeldParentOfTwoTasksNamesTheMergingTasksPullRequest"},
 	{file: "internal/workflow/review.go", fn: "Engine.askMergeState"}: {reads: []string{"PullRequestRow"}, class: theIssues, part: "P5",
 		test: "TestTheReadAfterACompletionJudgesTheCompletingTasksPullRequest"},
 	{file: "internal/workflow/run_end.go", fn: "Engine.mergeCanLand"}: {reads: []string{"MergePullRequestRow"}, class: theMerge, part: "P4",

@@ -31,7 +31,9 @@ It places what the suite reads from the checkout, under one lock on the runner, 
 - The contracts' dist, which Playwright's Node runner reads (#why-every-job-that-runs-the-suite-builds-contracts-first), is built by `bun run build:dispatch` when the contracts' sources differ from the ones it was last built from.
 
 It refuses a `DISPATCH_E2E_PG_CONNECTIONS` other than what the `connections` binary prints (#the-values-a-browser-target-reads-fixed-in-its-configuration).
-It exports the binaries' paths, the JSON report's path (#what-a-leg-keeps-after-its-run), and a `HOME` and a `TMPDIR` under the test's own `$TEST_TMPDIR`.
+It exports the binaries' paths, the JSON report's path (#what-a-leg-keeps-after-its-run), a `HOME` under the test's own `$TEST_TMPDIR`, and a `TMPDIR` of the leg's own under `/tmp`, which it mounts into the browser image at its own path and removes when the leg ends.
+The harness puts each stack's Postgres socket under `TMPDIR` (`packages/dispatch/e2e/harness-postgres.ts#socketUrl`), and a unix socket's path holds at most 107 bytes, which a path under `$TEST_TMPDIR` passes (168 bytes in run 47736009707).
+Each suite runs Playwright through the target's own Bun, `bun x playwright`: the target holds the pinned Bun and no `bunx`, and the browser image carries none.
 
 Where a leg runs:
 

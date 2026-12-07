@@ -130,7 +130,7 @@ def check_bun_test_steps(path: Path, root: object, problem, census: Census) -> N
         if not anchors:
             continue
         census.jobs += 1
-        last, label, line = anchors[-1]
+        last, label, line = max(anchors)
         uploads = [(index, step) for index, step in enumerate(steps.value)
                    if scalar(mapping_get(step, "uses")) == UPLOAD_ACTION]
         after = [(index, step) for index, step in uploads if index > last]

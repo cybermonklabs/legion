@@ -276,13 +276,14 @@ func planCheckout(t *testing.T, file *configurations.File, messages ...string) (
 
 // planArgs is one run of `bazel-shards plan` as the changes job runs it, over a checkout and a
 // configuration file, with --base, registry mode head, its shard counts (six x86-64 and four
-// arm64 where zero) and the run's own flags last; outputs adds --github-output, a file of the
-// run's own that is empty when the run starts, as GitHub's is.
+// arm64 where zero), a cold-seconds file that costs every label of the configuration file the
+// same (evenColdSeconds) where cold is empty, and the run's own flags last; outputs adds
+// --github-output, a file of the run's own that is empty when the run starts, as GitHub's is.
 type planArgs struct {
-	root, configs, base string
-	x64, arm64          int
-	outputs             bool
-	flags               []string
+	root, configs, base, cold string
+	x64, arm64                int
+	outputs                   bool
+	flags                     []string
 }
 
 // planRun is what one run left: its exit status and log, whether it wrote its plan, the plan read
@@ -310,7 +311,14 @@ func runPlanCommand(t *testing.T, a planArgs, d deps) planRun {
 	t.Helper()
 	dir := t.TempDir()
 	r := planRun{out: filepath.Join(dir, "shard-plan.json")}
-	args := []string{"plan", "--root", a.root, "--configurations", a.configs,
+	if a.cold == "" {
+		file, err := configurations.Read(a.configs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.cold = evenColdSeconds(t, *file)
+	}
+	args := []string{"plan", "--root", a.root, "--configurations", a.configs, "--cold-seconds", a.cold,
 		"--shards-x64", strconv.Itoa(cmp.Or(a.x64, 6)), "--shards-arm64", strconv.Itoa(cmp.Or(a.arm64, 4)),
 		"--base", a.base, "--registry-mode", "head", "--out", r.out}
 	output := filepath.Join(dir, "github-output")
@@ -560,12 +568,12 @@ func TestRequestedEntryNamesAreConfigurationLocal(t *testing.T) {
 	x64 := shard("x86-64", "x86-64", []string{"--test_timeout=300"}, set("alpha/unit", "//alpha/..."), set("beta/unit", "//beta/..."))
 	slow := shard("x86-64-timeout-900", "x86-64", []string{"--test_timeout=900"},
 		set("alpha/slow", "//slow:a_test", "//slow:b_test", "//slow:c_test"), set("alpha/again", "//slow:b_test"))
-	arm := shard("arm64", "arm64", []string{}, set("alpha/arm", "//arm/..."))
+	arm := shard("arm64", "arm64", []string{"--test_timeout=300"}, set("alpha/arm", "//arm/..."))
 	web := configurations.Configuration{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test",
 		Flags: []string{"--test_env=LANG=C.UTF-8"}, PatternSets: []configurations.PatternSet{set("alpha/web", "//web:one", "//web:two")}}
 	lint := configurations.Configuration{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
 		PatternSets: []configurations.PatternSet{set("alpha/lint", "//lint:a", "//lint:b", "//lint:c")}}
-	early := shard("x86-64-early", "x86-64", []string{}, set("alpha/early", "//aaa/..."))
+	early := shard("x86-64-early", "x86-64", []string{"--test_timeout=300"}, set("alpha/early", "//aaa/..."))
 
 	reversed := func(prefix string, n int) []target {
 		out := labels(prefix, n)
@@ -684,11 +692,11 @@ func TestRequestRefusesNoRunnableTargets(t *testing.T) {
 	set := func(from string, patterns ...string) configurations.PatternSet {
 		return configurations.PatternSet{From: from, Patterns: patterns}
 	}
-	x64 := configurations.Configuration{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{},
+	x64 := configurations.Configuration{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 		PatternSets: []configurations.PatternSet{set("fast/unit", "//fast/..."), set("quiet/unit", "//quiet/..."), set("broken/unit", "//broken/...")}}
-	arm := configurations.Configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{},
+	arm := configurations.Configuration{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 		PatternSets: []configurations.PatternSet{set("quiet/arm", "//quietarm/...")}}
-	memory := configurations.Configuration{Name: "arm64-memory", Architecture: "arm64", Job: "shard", Command: "test", Tag: "memory", Flags: []string{"--config=memory"},
+	memory := configurations.Configuration{Name: "arm64-memory", Architecture: "arm64", Job: "shard", Command: "test", Tag: "memory", Flags: []string{"--config=memory", "--test_timeout=300"},
 		PatternSets: []configurations.PatternSet{set("tagged/unit", "//tagged:tagged_test")}}
 	file := configurations.File{Configurations: []configurations.Configuration{x64, arm, memory}}
 	configs := filepath.Join(root, "configurations.json")
@@ -814,7 +822,7 @@ func TestRequestPlansOnlyThePreview(t *testing.T) {
 // TestRequestReportNeed: a request's browser_report_planned is true where its plan holds browser
 // work or a group of a configuration whose database skips report.go's skipSuites counts, read
 // from the plan and from no list of source jobs: requests of envoy-go and envoy-go-race-api (their
-// arm64-envoy and arm64-race-4200 groups), dispatch-browser and dispatch-browser-pr plan it, and
+// arm64-envoy and arm64-race-3000 groups), dispatch-browser and dispatch-browser-pr plan it, and
 // a request of text-checks does not. A source of another name whose sets feed arm64-envoy plans
 // it, and envoy-go does not where its sets feed only another configuration.
 func TestRequestReportNeed(t *testing.T) {
@@ -835,7 +843,7 @@ func TestRequestReportNeed(t *testing.T) {
 
 	t.Run("no list of source jobs", func(t *testing.T) {
 		shard := func(name, from, pattern string) configurations.Configuration {
-			return configurations.Configuration{Name: name, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{},
+			return configurations.Configuration{Name: name, Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 				PatternSets: []configurations.PatternSet{{From: from, Patterns: []string{pattern}}}}
 		}
 		renamed := configurations.File{Configurations: []configurations.Configuration{

@@ -23,6 +23,7 @@ import (
 // variable; render it while it is unset, and every unset row fails; render it into the listener
 // or the front door too, and requireOnlyTheAppEnvDiffers fails on that object.
 func TestDispatchRendersTheTrustedProxyRangesInEachMode(t *testing.T) {
+	t.Parallel()
 	ranges := []string{"10.129.0.0/23", "2001:db8:100::/48", "192.0.2.7/32"}
 	const joined = "10.129.0.0/23,2001:db8:100::/48,192.0.2.7/32"
 	withLists := dispatchArgsWith(func(a *gcp.DispatchArgs) {
@@ -122,6 +123,7 @@ func appSpecWithout(t *testing.T, m *pulumitest.Mocks, names ...string) map[stri
 //
 // Control: drop any one of the four checks, and its rows register Dispatch and fail.
 func TestDispatchRefusesTrustedProxyRangesItCannotUse(t *testing.T) {
+	t.Parallel()
 	seed, _ := testnats.User(t)
 	with := func(base func() *gcp.DispatchArgs, ranges ...string) func() *gcp.DispatchArgs {
 		return editedDispatchArgs(base, func(a *gcp.DispatchArgs) { a.TrustedProxyRanges = ranges })

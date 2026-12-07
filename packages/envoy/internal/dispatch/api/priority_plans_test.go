@@ -81,8 +81,8 @@ func TestPrioritiesReadKeepsItsPlans(t *testing.T) {
 	// (priorityMembersFilled), so each reads it here, before the read that sets the baseline: every
 	// run held then sends the read's own statements over the stored membership, the corpus's fill
 	// having run (seedSpeedCorpus).
-	requirePriorityMembersRead(t, baselineServer, true, "the speed corpus, the baseline's connection")
-	requirePriorityMembersRead(t, heldServer, true, "the speed corpus, the held connection")
+	requirePriorityMembersRead(t, baselineServer, true, true, "the speed corpus, the baseline's connection")
+	requirePriorityMembersRead(t, heldServer, true, true, "the speed corpus, the held connection")
 
 	reads := []struct {
 		name    string

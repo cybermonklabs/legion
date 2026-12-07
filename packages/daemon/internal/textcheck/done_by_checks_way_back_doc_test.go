@@ -1,10 +1,5 @@
 package textcheck
 
-// This test reads the done-by-checks migration through migrations.WayBack, as the other ways back
-// of this package do, and the guide and the rollback files under ../../../.., which
-// textcheck_test's data holds (//:docs/kubernetes.md and //:reads_daemon_textcheck in BUILD.bazel),
-// so a change to one of them reaches this test.
-
 import "testing"
 
 // The way back of the release that closes an issue when its checks pass stands in two files: the

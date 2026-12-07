@@ -1,11 +1,5 @@
 package textcheck
 
-// This test reads the look id's migration through migrations.WayBack, and internal/store's
-// look_id_way_back_test.go and migration_20261127171352_test.go, which run that migration's way
-// back, read no text outside their package. The guide and the rollback files are read here, and
-// textcheck_test's data holds them (//:docs/kubernetes.md and //:reads_daemon_textcheck in
-// BUILD.bazel), so a change to one of them reaches this test.
-
 import "testing"
 
 // The way back of the release whose look report gives its look id stands in two files: the header

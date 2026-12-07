@@ -108,17 +108,17 @@ needs() {
   echo "$doc"
 }
 
-# run_ci_ok <needs> [<event>] [<always run>] [<same head>]: sets out and status. The event
-# defaults to pull_request, the always-run list to the three jobs above and the same-head list to
-# none. The GitHub half of the environment is the ci-ok job's own, pointed at the stand-in above:
-# the head its check runs are on, the run they must belong to, and gh-read.sh's retry delay turned
-# off. ci_ok is the script judged: the real one, or a control's copy.
+# run_ci_ok <needs> [<event>] [<always run>] [<same head>] [<skipped>]: sets out and status. The
+# event defaults to pull_request, the always-run list to the three jobs above and the same-head
+# and skipped lists to none. The GitHub half of the environment is the ci-ok job's own, pointed at
+# the stand-in above: the head its check runs are on, the run they must belong to, and gh-read.sh's
+# retry delay turned off. ci_ok is the script judged: the real one, or a control's copy.
 ci_ok=$script_dir/ci-ok.sh
 run_ci_ok() {
   set +e
   out=$(PATH="$work/bin:$PATH" GH_TOKEN=t GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=41 \
     GH_RETRY_SECONDS=0 HEAD_SHA=abc123 NEEDS=$1 EVENT=${2:-pull_request} \
-    ALWAYS_RUN=${3:-$always_run} SAME_HEAD=${4:-[]} "$ci_ok" 2>&1)
+    ALWAYS_RUN=${3:-$always_run} SAME_HEAD=${4:-[]} SKIPPED=${5:-} "$ci_ok" 2>&1)
   status=$?
   set -e
 }
@@ -304,36 +304,76 @@ check "warns that it could not tell a shutdown from a failure" \
 
 echo "case: the real ci.yaml holds every job ci-ok needs to success"
 # ci-ok's needs: are the jobs of the always-run and same-head lists ci-ok-classes.sh reads off the
-# jobs' if:s, no job's if: tests an output of changes but in the skip term, which the plan's five
-# work jobs carry, and the verdict step hands ci-ok.sh the event and those two lists alone.
+# jobs' if:s with the job a formal-models-deep dispatch runs alone, no job's if: tests an output of
+# changes but in the skip term, which the plan's five work jobs carry, and the verdict step hands
+# ci-ok.sh the event and, by the dispatch's input, the lists of one kind of run.
 real_workflow="$script_dir/../workflows/ci.yaml"
 real_classes=$("$script_dir/ci-ok-classes.sh" "$real_workflow")
 real_always=$(jq -c .always_run <<<"$real_classes")
 real_same=$(jq -c .same_head <<<"$real_classes")
 real_judged=$(jq -c '.always_run + .same_head | sort' <<<"$real_classes")
+real_deep_run=$(jq -c .deep_run <<<"$real_classes")
+real_deep_only=$(jq -c .deep_only <<<"$real_classes")
+real_not_deep=$(jq -c .not_deep <<<"$real_classes")
 check "no job of ci.yaml is unclassified" "$(is "$(jq -c .unclassified <<<"$real_classes")" '{}')"
-check "the always-run and same-head jobs are ci-ok's needs" \
-  "$(is "$real_judged" "$(yq -o=json '.jobs["ci-ok"].needs | sort' "$real_workflow" | jq -c .)")"
+check "the always-run and same-head jobs and the deep dispatch's own job are ci-ok's needs" \
+  "$(is "$(jq -c '.always_run + .same_head + .deep_only | sort' <<<"$real_classes")" "$(yq -o=json '.jobs["ci-ok"].needs | sort' "$real_workflow" | jq -c .)")"
 check "changes alone runs on every run, and the skip term holds back the plan's five work jobs" \
   "$(is "$(jq -c '[.always_run, (.same_head | sort)]' <<<"$real_classes")" \
     '[["changes"],["browser","browser-report","lint","priority-conflicts","shard"]]')"
-check "the verdict step hands ci-ok.sh the event and the two lists, and no other class" \
-  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, .SAME_HEAD, has("SELECTED_BY"), has("PULL_REQUEST_ONLY")]' "$real_workflow" | jq -c .)" \
-    '["${{ github.event_name }}","${{ steps.classes.outputs.always_run }}","${{ steps.classes.outputs.same_head }}",false,false]')"
-check_runs changes shard browser lint browser-report priority-conflicts
-real_needs=$(jq -c 'map({key: ., value: {result: "success", outputs: {}}}) | from_entries' <<<"$real_judged")
-run_ci_ok "$real_needs" merge_group "$real_always" "$real_same"
-check "every one of them succeeding passes" "$(is "$status" 0)"
+check "a formal-models-deep dispatch holds changes, priority-conflicts and its own job" \
+  "$(is "$(jq -c '.deep_run | sort' <<<"$real_classes")" '["changes","formal-models-deep","priority-conflicts"]')"
+check "and skips the plan's jobs, which every other run holds" \
+  "$(is "$(jq -c '[.not_deep, .deep_only] | map(sort)' <<<"$real_classes")" '[["browser","browser-report","lint","shard"],["formal-models-deep"]]')"
+check "the verdict step hands ci-ok.sh the event and one kind of run's lists, and no other class" \
+  "$(is "$(yq -o=json '.jobs["ci-ok"].steps[] | select(.id == "verdict") | .env | [.EVENT, .ALWAYS_RUN, .SAME_HEAD, .SKIPPED, has("SELECTED_BY"), has("PULL_REQUEST_ONLY"), has("MERGE_GROUP_ONLY")]' "$real_workflow" | jq -c .)" \
+    '["${{ github.event_name }}","${{ inputs.formal-models-deep && steps.classes.outputs.deep_run || steps.classes.outputs.always_run }}","${{ inputs.formal-models-deep && '"'[]'"' || steps.classes.outputs.same_head }}","${{ inputs.formal-models-deep && steps.classes.outputs.not_deep || steps.classes.outputs.deep_only }}",false,false,false]')"
+check_runs changes shard browser lint browser-report priority-conflicts formal-models-deep
+real_needs=$(jq -c 'map({key: ., value: {result: "success", outputs: {}}}) | from_entries
+  + {"formal-models-deep": {result: "skipped", outputs: {}}}' <<<"$real_judged")
+run_ci_ok "$real_needs" merge_group "$real_always" "$real_same" "$real_deep_only"
+check "every one of them succeeding passes, the deep dispatch's job skipped" "$(is "$status" 0)"
 check "  and the pass line names them all" \
   "$(contains "$out" '^changes, shard, browser, lint, browser-report and priority-conflicts succeeded$')"
-run_ci_ok "$(jq -c '.browser.result = "failure"' <<<"$real_needs")" merge_group "$real_always" "$real_same"
+check "  and says the skip is its if:'s" "$(contains "$out" '^formal-models-deep: skipped (its if: leaves it out of this run)$')"
+run_ci_ok "$(jq -c '.browser.result = "failure"' <<<"$real_needs")" merge_group "$real_always" "$real_same" "$real_deep_only"
 check "one of them failing fails" "$(is "$status" 1)"
 check "  and names it" "$(contains "$out" '^::error::browser ended failure; every job runs on every run')"
+run_ci_ok "$(jq -c '.["formal-models-deep"].result = "success"' <<<"$real_needs")" pull_request "$real_always" "$real_same" "$real_deep_only"
+check "the deep dispatch's job run on another event fails" "$(is "$status" 1)"
+check "  and says its if: leaves it out" "$(contains "$out" "^::error::formal-models-deep ended success, where its if: leaves it out of this run")"
+run_ci_ok "$real_needs" pull_request "$real_always" "$real_same"
+check "a verdict handed no skipped list does not know what to make of the deep job" "$(is "$status" 1)"
+check "  and says so" "$(contains "$out" '^::error::formal-models-deep ended skipped, and ci-ok does not know what to make of it')"
+
+echo "case: a formal-models-deep dispatch of the real ci.yaml"
+# The plan holds no target, so shard, browser, lint and browser-report skip; changes,
+# priority-conflicts and the deep job must succeed. Such a dispatch is never a skip run, so the
+# verdict step hands ci-ok.sh no same-head job.
+deep_needs=$(jq -c '(.deep_run | map({key: ., value: {result: "success", outputs: {}}}) | from_entries)
+  + (.not_deep | map({key: ., value: {result: "skipped", outputs: {}}}) | from_entries)' <<<"$real_classes")
+run_ci_ok "$deep_needs" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+check "passes with the plan's jobs skipped" "$(is "$status" 0)"
+check "  and names the jobs it held to success" "$(contains "$out" '^changes, formal-models-deep and priority-conflicts succeeded$')"
+check "  and the skips" "$(contains "$out" '^shard: skipped (its if: leaves it out of this run)$')"
+run_ci_ok "$(jq -c '.["formal-models-deep"].result = "failure"' <<<"$deep_needs")" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+check "fails where the deep job failed" "$(is "$status" 1)"
+check "  and names it" "$(contains "$out" '^::error::formal-models-deep ended failure; every job runs on every run')"
+run_ci_ok "$(jq -c '.["formal-models-deep"].result = "skipped"' <<<"$deep_needs")" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+check "fails where the deep job skipped" "$(is "$status" 1)"
+run_ci_ok "$(jq -c '.shard.result = "success"' <<<"$deep_needs")" workflow_dispatch "$real_deep_run" '[]' "$real_not_deep"
+check "fails where a job of the plan ran" "$(is "$status" 1)"
+check "  and says its if: leaves it out" "$(contains "$out" '^::error::shard ended success, where its if: leaves it out of this run')"
+
+echo "case: a skipped list that is no JSON array of names"
+run_ci_ok "$(needs changes=success shard=success lint=success)" pull_request "$always_run" '[]' '{"shard": true}'
+check "refuses it" "$(is "$status" 1)"
+check "  and says why" "$(contains "$out" '^::error::SKIPPED is not a JSON array of job names')"
 
 echo "case: a run whose changes wrote no same_head_run holds each same-head job to success"
 # The skip term holds on every run but a skip run, so a same-head job that skipped there skipped
 # for another reason, and a verdict that accepted it would pass with nothing tested.
-run_ci_ok "$(jq -c '.lint.result = "skipped"' <<<"$real_needs")" pull_request "$real_always" "$real_same"
+run_ci_ok "$(jq -c '.lint.result = "skipped"' <<<"$real_needs")" pull_request "$real_always" "$real_same" "$real_deep_only"
 check "fails" "$(is "$status" 1)"
 check "names the skipped same-head job as it names an always-run one" \
   "$(contains "$out" '^::error::lint ended skipped; every job runs on every run, so ci-ok passes only when it succeeded')"
@@ -373,7 +413,7 @@ skip_run_needs=$(jq -c --arg id "$same_head_id" \
   'with_entries(.value.result = "skipped") | .changes = {result: "success", outputs: {same_head_run: $id}}' <<<"$real_needs")
 # run_skip_run <needs>: sets out and status, as run_ci_ok does, for a pull_request run judged
 # with the real ci.yaml's classes.
-run_skip_run() { run_ci_ok "$1" pull_request "$real_always" "$real_same"; }
+run_skip_run() { run_ci_ok "$1" pull_request "$real_always" "$real_same" "$real_deep_only"; }
 # same_head_error <ERE>: an ::error:: line names run same_head_id and matches the ERE.
 same_head_error() {
   { grep '^::error::' <<<"$out" || true; } | grep -E -- "\\b$same_head_id\\b" | grep -Eqi -- "$1" && echo true || echo false

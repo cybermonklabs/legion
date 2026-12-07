@@ -1,10 +1,5 @@
 package textcheck
 
-// This test reads the roll forward's header through migrations.WayBack, whose embedded files reach
-// textcheck_test through its dependency on //packages/daemon/internal/store/migrations, and the
-// guide and the rollback files, which textcheck_test's data holds (//:docs/kubernetes.md and
-// //:reads_daemon_textcheck in BUILD.bazel), so a change to one of them reaches this test.
-
 import (
 	"fmt"
 	"slices"

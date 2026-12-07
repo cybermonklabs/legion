@@ -27,8 +27,10 @@
 #      workflow file, counting every tree of nested calls. This check follows only the calls to
 #      this repository's own workflows (`./.github/workflows/…`) and counts a call to another
 #      repository's workflow as one call. That limit keeps four below GitHub's cap for a surprise.
-#      ci.yaml calls none today: each of its jobs runs its Bazel targets itself
-#      (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs);
+#      ci.yaml calls one: each of its jobs runs its Bazel targets itself
+#      (.github/ci-notes/ci.md#the-router-every-check-a-pull-request-or-the-merge-queue-runs), but
+#      formal-models-deep, which calls ci-job-formal-models.yaml on a formal-models-deep dispatch
+#      (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth);
 #   6. a job whose `env:`, or one of whose steps' `env:`, sets JOB_TIMEOUT_MINUTES to anything but
 #      the job's timeout-minutes (GitHub's default of 360 where the job sets none), and a step whose
 #      `env:` sets STEP_TIMEOUT_MINUTES to anything but that step's own timeout-minutes.
@@ -101,16 +103,16 @@
 #      `bun run` of a script whose name starts with `test`, other than under
 #      .github/scripts/bun_test_run.py, which keeps bun's JUnit report with a marker of the run's
 #      start and bun's exit status beside it; a job with no step that uses
-#      ./.github/actions/bun-test-reports-upload after its last bun test ends; the first such
-#      upload step if its name is not "Keep the bun test reports", its `if:` is not `always()`, or
-#      its `check-run-id` is not `${{ job.check_run_id }}`; and, once such a job exists, that
+#      ./.github/actions/bun-test-reports-upload after its last bun test; the first such upload
+#      step if its name is not "Keep the bun test reports", its `if:` is not `always()`, or its
+#      `check-run-id` is not `${{ job.check_run_id }}`; and, once such a job exists, that
 #      action's own upload-artifact step when it does not upload `bun-test-reports/` as
 #      `bun-test-reports-<check-run-id>` with its hidden files. A step's refusal names the file,
 #      job, step number and name, and line. An action's refusal names its file and line, or only
 #      its file if it cannot be read. The rule is
 #      .github/scripts/bun_test_steps.py, whose head lists the forms it does not read; the names
-#      it holds steps and the action to are bun_test_record.py's, which every reader of the
-#      record imports, so they have one spelling.
+#      it holds steps and the action to are defined by bun_test_record.py and imported by the
+#      Python readers. The native Bun runner's report-path copy is held by its runner cases.
 #  11. in every action file of this repository (a file named action.yml or action.yaml at any depth
 #      under .github/actions), a `${{` in any value outside the three fields that take an
 #      expression: everything under `runs`, an input's `default` and an output's `value`. So the
@@ -911,8 +913,7 @@ for annotation in router_problems:
 if problems:
     for annotation in problems:
         print(annotation)
-    # Flush stdout before the stderr summary: when both share a pipe without PYTHONUNBUFFERED and
-    # the annotations cross Python's 8 KiB buffer, stderr can land mid-line in the middle of them.
+    # Keep the stderr summary out of buffered stdout annotation lines.
     sys.stdout.flush()
     print(
         f"{len(problems)} problem(s) across the {len(targets)} workflow file(s) under {WORKFLOWS}"

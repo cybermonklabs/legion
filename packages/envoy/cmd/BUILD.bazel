@@ -1,3 +1,5 @@
+load("//bazel/go:defs.bzl", "CONTEXT_EXCLUDED")  # keep
+
 # The directory of the envoy module's commands, a package only for the aggregate of its packages
 # below, which the tests that read every command's source hold (bazel/tree-aggregates.sh).
 
@@ -5,6 +7,16 @@
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# This package's files an image build's context keeps (bazel/go/defs.bzl, context_files).
+filegroup(
+    name = "context_files",
+    srcs = glob(
+        ["**"],
+        exclude = CONTEXT_EXCLUDED,
+    ),
     visibility = ["//visibility:public"],
 )
 

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The Bazel command of a test that asks Bazel about the tree it runs in: bazel/test-inventory.sh,
-# .github/scripts/ci-bazel-jobs.test.sh and .github/scripts/check-image-trigger-paths.sh, as their
-# targets of the lint configuration run them (each passes this file as BAZEL). The Bazel that runs
+# The Bazel command of a test that asks Bazel about the tree it runs in: bazel/test-inventory.sh
+# and .github/scripts/ci-bazel-jobs.test.sh, as their targets of the lint configuration run them
+# (each passes this file as BAZEL). The Bazel that runs
 # the test holds its server's lock until the test ends, so a `bazel` the test starts with that
 # server's output base would wait for it for ever. This one runs a server of its own, in an output
 # base of its own beside the user's caches, the same for every test of one checkout, so the second

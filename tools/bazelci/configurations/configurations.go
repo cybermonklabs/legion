@@ -9,6 +9,7 @@ import (
 	"os"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -45,6 +46,12 @@ var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobu
 
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 var laneName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+
+// shardJobSeconds is the shard job's timeout-minutes in ci.yaml, 60, in seconds. A shard
+// configuration states a --test_timeout, and each of its values is under it, so Bazel's deadline
+// ends a hung test, and names it, before the runner cancels the job. With none stated, an eternal
+// test would take Bazel's default of 3600 seconds, the job's own end.
+const shardJobSeconds = 60 * 60
 
 // Read reads the configuration file and refuses a configuration the plan cannot run as written.
 func Read(path string) (*File, error) {
@@ -142,6 +149,28 @@ func (c Configuration) validate() error {
 	for _, word := range append(append(slices.Clone(c.StartupFlags), c.Flags...), c.RunUnder) {
 		if strings.Contains(word, "${{") {
 			return fmt.Errorf("has %q, which takes its value from the workflow at run time: a configuration's flags are the same in every run", word)
+		}
+	}
+	if c.Job == "shard" {
+		stated := false
+		for _, flag := range c.Flags {
+			value, ok := strings.CutPrefix(flag, "--test_timeout=")
+			if !ok {
+				continue
+			}
+			stated = true
+			for field := range strings.SplitSeq(value, ",") {
+				seconds, err := strconv.Atoi(field)
+				if err != nil {
+					return fmt.Errorf("has %s, whose seconds are no whole number", flag)
+				}
+				if seconds >= shardJobSeconds {
+					return fmt.Errorf("has %s and runs in the job shard, which ends at %d seconds (its timeout-minutes): a shard configuration's --test_timeout is under that, so Bazel ends a hung test before the job ends", flag, shardJobSeconds)
+				}
+			}
+		}
+		if !stated {
+			return fmt.Errorf("runs in the job shard and states no --test_timeout: Bazel's default for an eternal test is %d seconds, the job's own end, so a shard configuration states one whose every value is under that", shardJobSeconds)
 		}
 	}
 	if len(c.PatternSets) == 0 {

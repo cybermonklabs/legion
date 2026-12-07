@@ -3,6 +3,12 @@
 // and refuses expressions, shells and uses steps outside its supported subset.
 // Exit 0 means success, 1 means failure, and 2 means unsupported input.
 //
+// github.token is the content of the file CI_COMPOSITE_GITHUB_TOKEN_FILE names,
+// read when an expression reads it: the Bazel test that runs this command holds
+// the path in its key and the token in no argument, environment value or input.
+// Off CI no file is the empty token. Under GITHUB_ACTIONS a missing or empty
+// token fails, and an unreadable file fails everywhere.
+//
 // Usage: ci-composite <action directory> [<input>=<value>...]
 package main
 

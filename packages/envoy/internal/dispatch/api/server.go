@@ -49,6 +49,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/sessionanswers"
@@ -152,6 +153,12 @@ type Deps struct {
 	// builds it of Renames and MergeWindowRepos, so it attributes by the same pairs renamedRepo and
 	// resolveIssueRef read, and owes the merge window the reads the process's own Attributor does.
 	Attributor *delivery.Attributor
+	// MergeWindowRepos is the repositories the merge window runs for in this process, as DepsInput
+	// names them, and none where it does not run; MergeWindowQueueCaps is each one's queue cap
+	// (DepsInput.MergeWindowQueueCaps). GET /api/v1/merge-window/repos/{owner}/{name}/tail plans
+	// the removal of a queue's tail for these repositories alone, with that cap.
+	MergeWindowRepos     []string
+	MergeWindowQueueCaps mergewindow.QueueCaps
 	// OIDC verifies a JWT-shaped bearer as a Kubernetes pod's projected
 	// service-account token; nil is the unconfigured deployment, where a
 	// JWT-shaped bearer is only ever an unknown personal token. A configured
@@ -285,6 +292,11 @@ type Deps struct {
 	// it empty, which is one identity for every such build and is why a deploy is what it is
 	// for rather than a key anything depends on being unique.
 	BuildCommit string
+	// QuestionMapETagKeys are the 32-byte AES-256 keys derived from DISPATCH_SIGNING_KEY under
+	// QuestionMapETagKeyInfo that seal and open GET /api/v1/references/questions ETags
+	// (question_map_etag.go): the first seals, and any opens during key rotation. Nil disables
+	// question-map ETags.
+	QuestionMapETagKeys [][]byte
 	// DashboardAssets is the store of the files every dashboard build published, its source maps
 	// among them, which GET /api/v2/source-maps/{file} reads (getSourceMap). routes.BuildAppContext
 	// adapts the router's asset store to it; nil, as in the Go test rigs that build no store,
@@ -304,7 +316,7 @@ type Deps struct {
 	// of the session (agentStreamWatchInterval) and its retry after a failed relay call
 	// (agentStreamRetry), a going run's window and its stream's deadline (startGoingRun,
 	// streamGoingAnswer), the since read's wait (sinceHorizon), the bounded closure read's start,
-	// budget and context bound (boundedClosure), a failed feed's retry (endEventsAfterFailure), a
+	// budget and context bound (inClosureRead), a failed feed's retry (endEventsAfterFailure), a
 	// test-hook call's timeout and its poll (testHookFanout.call), the moment each agent-state
 	// cutoff is judged against (parseAgentStateCutoff refuses a cutoff that stands more than
 	// agentStateCutoffSkew ahead of this clock's reading) and the time each access-log line records
@@ -323,7 +335,9 @@ type Deps struct {
 	// agent-state cutoff - a Clear, a read mark or a dismissal mark: the agent-state write and an
 	// agent mark under /api/v2, the Inbox's read and dismissal, a thread's read mark, and the
 	// /api/v2 thread and Inbox marks - judges it against Clock's now plus agentStateCutoffSkew
-	// (parseAgentStateCutoff). Nil, which every deployment leaves it, is clock.Real(), for a
+	// (parseAgentStateCutoff). GET /api/v1/merge-window/repos/{owner}/{name}/tail makes its plan at
+	// Clock's now, which the window's bounds on its reads of GitHub and of the queue are judged
+	// from (delivery.ReadWindowTail). Nil, which every deployment leaves it, is clock.Real(), for a
 	// server Register builds and for one built directly alike (server.clock); a test passes a
 	// clocktest.Fake and moves it.
 	Clock clock.Clock
@@ -394,8 +408,13 @@ type DepsInput struct {
 	// MergeWindowRepos is the repositories the merge window runs for, as the boot reads
 	// DISPATCH_MERGE_WINDOW_REPOS, and none where the window does not run (cmd/dispatch's main):
 	// Deps.Attributor owes the window a read of an open pull request of one of them whose link an
-	// issue write changes (delivery.Attributor.WithMergeWindow). None is the window off.
+	// issue write changes (delivery.Attributor.WithMergeWindow), and the tail route serves these
+	// alone (Deps.MergeWindowRepos). None is the window off.
 	MergeWindowRepos []string
+	// MergeWindowQueueCaps is each repository's merge queue cap, as the boot reads
+	// DISPATCH_MERGE_WINDOW_QUEUE_CAPS (cmd/dispatch's main); a repository it does not name has
+	// none. See Deps.MergeWindowQueueCaps.
+	MergeWindowQueueCaps mergewindow.QueueCaps
 
 	// App is the loaded GitHub App credentials (nil when unconfigured);
 	// GitHubAPIBase overrides the GitHub API origin (DISPATCH_GITHUB_API_BASE).
@@ -454,6 +473,8 @@ type DepsInput struct {
 	DashboardEntry string
 	// BuildCommit is the commit this process was built from; see Deps.BuildCommit.
 	BuildCommit string
+	// QuestionMapETagKeys are the derived AES-256 keys for question-map ETags; see Deps.QuestionMapETagKeys.
+	QuestionMapETagKeys [][]byte
 	// DashboardAssets is the store of every dashboard build's files; see Deps.DashboardAssets.
 	DashboardAssets DashboardAssets
 	// Clock is the clock the API's timers and the listener client's window run on, and the deploy
@@ -546,6 +567,8 @@ func NewDeps(input DepsInput) (Deps, error) {
 		Architecture:           architecture.NewImporter(input.Store, github, input.Events),
 		Renames:                input.Renames,
 		Attributor:             delivery.NewAttributor(input.Renames).WithMergeWindow(input.MergeWindowRepos),
+		MergeWindowRepos:       input.MergeWindowRepos,
+		MergeWindowQueueCaps:   input.MergeWindowQueueCaps,
 		OIDC:                   input.OIDC,
 		BrokerTokens:           input.BrokerTokens,
 		AgentStream:            input.AgentStream,
@@ -566,6 +589,7 @@ func NewDeps(input DepsInput) (Deps, error) {
 		AnswersLatency:         input.AnswersLatency,
 		DashboardEntry:         input.DashboardEntry,
 		BuildCommit:            input.BuildCommit,
+		QuestionMapETagKeys:    input.QuestionMapETagKeys,
 		DashboardAssets:        input.DashboardAssets,
 		Clock:                  input.Clock,
 		ParentStatusRule:       input.ParentStatusRule,
@@ -775,6 +799,11 @@ type server struct {
 	deliveryHub *deliveryHub
 	// liveSockets is every open GET /ws/live socket, which the test hooks close.
 	liveSockets liveSocketSet
+	// deliveryAcceptLatency measures how long a delivery attempt took to be accepted.
+	deliveryAcceptLatency *metrics.Histogram
+	// agentFrameRelayLatency measures how long a session's published output took to reach the
+	// Dispatch live socket writer.
+	agentFrameRelayLatency *metrics.Histogram
 	// liveKinds starts a live socket's subscriptions to the views beside the delivery views, by
 	// kind (live_subscriptions.go); a kind it does not hold is refused.
 	liveKinds map[string]liveKind
@@ -888,6 +917,10 @@ type server struct {
 	// priorities read reads its member issues from once the fill is done (priorityMembersFilled):
 	// a done read is kept for the process's life, a not-done one for a second.
 	priorityMembers fillRecordRead
+	// priorityMembersFields is the same of the fill of the issue fields priority_members stores,
+	// which the priorities read takes from the table rather than from issues once that fill is
+	// done too (priorityMembersFieldsFilled).
+	priorityMembersFields fillRecordRead
 	// issueResolved is what this process has read of the fill of issue_resolved, which a listing
 	// that names an `advances` key reads each row's repository, priority and component owner from
 	// once the fill is done (issueResolvedFilled): a done read is kept for the process's life, a
@@ -909,6 +942,16 @@ type server struct {
 	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
 	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
 	commitPulls delivery.CommitPullReads
+	// questionMapSeal seals and opens GET /api/v1/references/questions ETags from
+	// Deps.QuestionMapETagKeys (question_map_etag.go).
+	questionMapSeal questionMapETagSeal
+	// questionBlocksCache is the parsed-blocks cache the question-map reads keep version blocks in:
+	// refs.DefaultQuestionBlocksCache(), the process's own, or a test's own that isolates one
+	// server's cache counters.
+	questionBlocksCache *refs.QuestionBlocksCache
+	// questionMapHooks holds test-only synchronization hooks inside readSourceQuestionMap; nil in
+	// production.
+	questionMapHooks *questionMapReadHooks
 }
 
 // warnedProductionRun keys server.warnedUnmatchedRuns: one deploy run under one configured set of
@@ -1208,6 +1251,29 @@ func (h *relatedMeaningSlot) release() {
 	h.slots.relatedWork.Release(1)
 }
 
+const (
+	deliveryAcceptSeconds  = "envoy_dispatch_delivery_accept_seconds"
+	agentFrameRelaySeconds = "envoy_dispatch_agent_frame_relay_seconds"
+)
+
+func registerDeliveryAcceptLatency(registry *metrics.Registry) *metrics.Histogram {
+	if registry == nil {
+		return nil
+	}
+	return registry.NewHistogram(
+		deliveryAcceptSeconds, "Seconds from a Dispatch delivery attempt's creation to acceptance.",
+		[]float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60})
+}
+
+func registerAgentFrameRelayLatency(registry *metrics.Registry) *metrics.Histogram {
+	if registry == nil {
+		return nil
+	}
+	return registry.NewHistogram(
+		agentFrameRelaySeconds, "Seconds from a session publishing live output to Dispatch relaying it over a live socket.",
+		[]float64{0.001, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10})
+}
+
 // register is Register, answering the server it mounted, whose delivery hub and event stream
 // relay a test waits out before its database closes. It is also called with an empty Deps, as
 // TestTheDeploymentsRelatedCheckAllowanceIsTheDocumentedBound does, so it must stay cheap and must
@@ -1222,7 +1288,7 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	}
 	s := &server{deps: deps, lifetime: lifetime, listAnswers: newListAnswerCache(), rosters: rosterCache{
 		ttl: cmp.Or(deps.RouteRosterTTL, routeRosterTTL), silenceTTL: routeRosterSilenceTTL,
-	}}
+	}, questionMapSeal: newQuestionMapETagSeal(deps.QuestionMapETagKeys), questionBlocksCache: refs.DefaultQuestionBlocksCache()}
 	s.natsExit.ctx, s.natsExit.expire = context.WithCancel(context.Background())
 	s.sourceMapReads = semaphore.NewWeighted(maxSourceMapReads)
 	// The search log key, made once for this server: crypto/rand.Read answers no error, since it
@@ -1244,6 +1310,8 @@ func register(mux RouteMux, lifetime context.Context, deps Deps) *server {
 	s.unguardedFileReplacements = registerUnguardedFileReplacements(deps.Metrics)
 	s.resultRolesNamed = registerResultRolesNamed(deps.Metrics)
 	s.searchRecordFailures = registerSearchRecordFailures(deps.Metrics)
+	s.deliveryAcceptLatency = registerDeliveryAcceptLatency(deps.Metrics)
+	s.agentFrameRelayLatency = registerAgentFrameRelayLatency(deps.Metrics)
 	s.deliveryHub = newDeliveryHub(s, lifetime, hubClockOf{s.clock()})
 	if deps.TestHooksEnabled && deps.Store != nil {
 		s.testHooks = startTestHookFanout(s, lifetime)
@@ -1342,7 +1410,8 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		// through the decoder (v2Body, v2Upload), and never r.FormValue.
 		handler = s.readV2Upload(decoder, handler)
 	}
-	if keyedMethod(route) {
+	keyedWrite := keyedMethod(route)
+	if keyedWrite {
 		handler = s.keyedWrites(route, handler)
 		// Just outside the keyed layer, so an approve-only token's keyed answer of an ask that is no
 		// approval request is refused before the layer looks its key up, claims it or replays what
@@ -1368,6 +1437,16 @@ func (s *server) routeHandler(route apiRoute) http.HandlerFunc {
 		handler = s.readV2Body(decoder, handler)
 	}
 	if route.Method != http.MethodGet {
+		// A write made for a run of the command bar: the one reader of its header, inside the
+		// checks below, so a caller they refuse is told that first, and outside the keyed
+		// layer and the upload's spool, so a run it refuses claims no key and costs no body
+		// (withinGoingRun). A refused request whose key already holds an answer still reaches
+		// the keyed layer, which answers it from that key alone and never runs its handler
+		// (answerRefusedRun): so a retry after its run ended reads the write it made, and no
+		// handler runs a write for a run this check did not admit. Inside the keyed layer the
+		// replay would come first by itself, but a refused run would then claim its key, and
+		// the same intent sent again without the header would be answered the key reused.
+		handler = s.withinGoingRun(handler, keyedWrite)
 		// Outside the keyed layer and the upload's spool, so a write to another project's
 		// object, into another session's own rows, or by a machine's credential that names no
 		// person claims no idempotency key and costs no body (withinProjectScope,
@@ -1978,7 +2057,8 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		}
 		// Recorded: the actor a handler writes and compares carries no credential, as a stored
 		// actor decoded from JSON carries none (model.Actor.Recorded). It keeps the Proven mark
-		// brokerTokenActor set, since the credential, not the body, named this session.
+		// brokerTokenActor set, with or without an owner, since the credential, not the body,
+		// named this session.
 		actor := authenticated.Recorded()
 		if supplied != nil {
 			actor.Origin = supplied.Origin
@@ -1988,10 +2068,10 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// and never from a body). That pair is what R14 calls "a session the server itself
 		// proved theirs", and the store ties the two with an alias_of tuple on the next write
 		// (graphstore.aliases). The act names the session the credential proved, exactly as
-		// actingPerson names the agent that acted for a person, and says it was proved
-		// (SessionProven), as every act naming a session the credential proved does; the actor's
-		// kind and id are left as they were, so every stored author, every event and every reader
-		// keeps the shape it has.
+		// actingPerson names the agent that acted for a person, and is SessionProven for the same
+		// reason actingPerson's is: the credential, not the request, named that session. The
+		// actor's kind and id are left as they were, so every stored author, every event and
+		// every reader keeps the shape it has.
 		//
 		// A session named in a request body earns none of this: the branch below, which every
 		// credential that proves no session of its own takes, records the session the caller
@@ -2021,7 +2101,8 @@ func bearerSessionActor(r *http.Request, authenticated model.Actor, supplied *mo
 		// No Credential: this actor is one a handler records and compares, and a stored actor
 		// was decoded from JSON, which carries none (model.Actor.Recorded). A layer that needs
 		// the request's own credential reads it from optionalActor (callerHoldsScope).
-		// Not Proven: the body named this session and the credential proved none.
+		// Not Proven, whatever the body says: the body named this session and the credential
+		// proved none.
 	}, nil
 }
 
@@ -2619,7 +2700,7 @@ func countExceededError(code apicode.Code, field string, count, limit int) *apiE
 // blockBoundError is what a route answers an itemblocks.Check with: nil where the body broke no
 // rule, else the refusal the typed error words, under the code that rule is refused by. A bound
 // broken (itemblocks.CapExceeded names the block, itemblocks.CountExceeded the count) carries
-// CAP_EXCEEDED, the code every cap refusal carries; a body holding a decision block
+// CAP_EXCEEDED, the code every cap refusal carries; a body holding an ask block
 // (itemblocks.DecisionBlock) carries DECISION_BLOCK_IN_BODY, since what it is refused for is
 // what it holds rather than how long it is. Every route that checks a body calls this one
 // helper, so a route added later cannot word the same refusal differently.

@@ -18,6 +18,7 @@ go_test(
     name = "conflicts_test",
     srcs = [
         "export_test.go",
+        "gitrepo_argv_test.go",
         "maintain_test.go",
         "method_test.go",
         "worker_test.go",
@@ -26,5 +27,6 @@ go_test(
     deps = [
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/testexec",
     ],
 )

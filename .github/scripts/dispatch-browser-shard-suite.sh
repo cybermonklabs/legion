@@ -228,8 +228,10 @@ esac
 # below are written. The `||` writes the status and lets the pipeline succeed. Each side
 # of a pipeline is its own subshell, so a variable set in the left-hand one does not
 # survive it, which is why the status goes into a file; the script exits on it at the end.
+# Playwright runs through the target's own Bun (`bun x`): the browser image carries no bunx, and
+# the target's runfiles hold @bun's bun alone.
 rm -f "$RUNNER_TEMP/suite-status"
-{ bunx playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
+{ bun x playwright test --config e2e/playwright.config.ts $projects $lane_grep $lane_files --shard=$shard/$legs --workers 4 \
     --reporter=list,blob,json,./e2e/failure-reporter.ts,./e2e/shard-reporter.ts --output "$out/test-results" 2>&1 ||
     echo "$?" > "$RUNNER_TEMP/suite-status"; } | tee "$RUNNER_TEMP/playwright-log.txt"
 status=0

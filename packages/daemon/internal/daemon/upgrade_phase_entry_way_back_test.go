@@ -37,9 +37,7 @@ import (
 // blocks, which the two tests below hold to the headers and internal/textcheck's
 // TestTheWayBackExtractIsTheGuidesWayBackBlock and
 // TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock hold equal to the blocks the guide
-// carries. The split keeps docs/kubernetes.md out of this package's test data: a test that reads
-// the guide needs the guide in its Bazel target's data, so a documentation-only edit would rerun
-// every test of that target, and only a test that does not read the guide at all stays out of it.
+// carries.
 //
 // Finding a block in the guide — the fenced block holding the one line only that rollback's
 // block holds, wherever the edits above it move it — is those other tests' job, on the guide
@@ -56,9 +54,7 @@ const (
 	claimHandshakeMigrationFile          = "internal/store/migrations/20261114020537_claim_entry_handshake.up.sql"
 	entryVerbatimMigrationFile           = "internal/store/migrations/20261114061900_phase_entry_verbatim.up.sql"
 	reviewedHeadMigrationFile            = "internal/store/migrations/20261116234034_phase_reviewed_head.up.sql"
-	// wayBackExtract, the copy of the phase entry's block, and architectEntryWayBackExtract, the
-	// copy of contract 146's, are read from this package's own directory, where each file sits
-	// beside the code it is about and is in the test's data through the package's all_files.
+	// wayBackExtract and architectEntryWayBackExtract are read from this package's own directory.
 	wayBackExtract               = "upgrade_way_back_extract.txt"
 	architectEntryWayBackExtract = "upgrade_architect_entry_way_back_extract.txt"
 	// wayBackGuideFile is the guide the extracts copy. The failures below name it, so a failing

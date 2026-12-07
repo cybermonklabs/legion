@@ -55,7 +55,7 @@ func newModesFixture(t *testing.T) *modesFixture {
 				PatternSets: []configurations.PatternSet{set("fast/unit", "//fast/..."), set("dispatch-two-builds/pair", "//pair:go_test"), quietSet}},
 			{Name: "arm64-envoy", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
 				PatternSets: []configurations.PatternSet{set("envoy-go/legs", "//envoy/...")}},
-			{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{},
+			{Name: "arm64", Architecture: "arm64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=300"},
 				PatternSets: []configurations.PatternSet{set("fast/arm", "//zarm/...")}},
 			{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{"--test_env=LANG=C.UTF-8"},
 				PatternSets: []configurations.PatternSet{set("dispatch-browser/embedder", "//web:embedder"), set("dispatch-browser-pr/embedder", "//web:preview_steps", "//web:embedder")}},

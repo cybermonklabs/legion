@@ -9,6 +9,7 @@ go_library(
         "//packages/envoy/internal/clock",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/auth",
+        "@com_github_google_uuid//:uuid",
     ],
 )
 
@@ -17,7 +18,9 @@ go_test(
     srcs = ["accesslog_test.go"],
     embed = [":accesslog"],
     deps = [
+        "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/accesslog/accesslogtest",
         "//packages/envoy/internal/logtest",
+        "@com_github_google_uuid//:uuid",
     ],
 )
