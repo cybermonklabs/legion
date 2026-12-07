@@ -1887,12 +1887,20 @@ var dispatchTestParallelism = 8
 
 // TestMain runs the package's tests, or, run by a memory test with memoryTestServeEnv set, is that
 // test's Dispatch server. It sets the package's default -parallel (dispatchTestParallelism) before
-// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and
-// makes Open's template under storetest.MainEager, before running the tests, so no test pays for
-// the template. Only TestMain makes a server of a copy a test starts: without it, such a copy runs
-// the tests, each of which starts copies that run them again. dispatchCopy refuses to start a copy
-// in such a process (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a
-// build by name.
+// parsing the command line, so an explicit -parallel still wins. It starts selected builds, and,
+// before running the tests, makes Open's template and the package's one filled template,
+// restoreTemplate (TestKeywordVersionsRestoreWritesEachWholeVectorBack), under
+// storetest.MainEager, so no test pays for them: made by that test's OpenFilled, restoreTemplate's
+// write and fill of the short specs would be in the test's own time. So making it here moves them
+// out of that test, and saves no work. Every run of the binary that runs the tests pays for it, 0.45
+// to 0.7 s in the pod, where the write and the fill took about 0.35 s in the test's first leaf: the
+// rest is the template's copy of Open's and storetest's checks of it. That is paid by a run of
+// other tests by name too, such as the run of the rows whose bound is on time alone in CI's step
+// "Test the rows whose bound is on time, alone" (.github/workflows/ci-job-envoy-go.yaml). A copy
+// run as the server makes neither template: it runs main and exits before MainEager. Only TestMain
+// makes a server of a copy a test starts: without it, such a copy runs the tests, each of which
+// starts copies that run them again. dispatchCopy refuses to start a copy in such a process
+// (dispatchCopyRefusal), and TestACopyStartedAsTheServerRunsMain fails in such a build by name.
 func TestMain(m *testing.M) {
 	if os.Getenv(memoryTestServeEnv) == "1" {
 		main()
@@ -1906,7 +1914,7 @@ func TestMain(m *testing.M) {
 	flag.Parse()
 	os.Exit(cmdtest.Run(func() int {
 		wait := startDispatchEarlyBuilds()
-		code := storetest.MainEager(m)
+		code := storetest.MainEager(m, restoreTemplate)
 		wait()
 		if dir := newerBuildOverlay.dir; dir != "" {
 			if err := os.RemoveAll(dir); err != nil {
@@ -2760,15 +2768,16 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 // writes each issue version the pass narrowed whole again and deletes every mark. The test runs the
 // subcommand as the binary does (runKeywordVersionsRestore) over a fixture of short specs that
 // holds each kind of version the pass and the restore handle, and a comment, a message and an ask
-// (textversionstest.WriteVersionKinds). It has four leaves over one database, each starting from
-// the state the one before it leaves, so each runs only where the one before it passed.
+// (textversionstest.WriteVersionKinds), filled with every row whole (textversions.FillToHorizon):
+// a clone of restoreTemplate, which the binary writes and fills once, before the tests. It has four
+// leaves over that one database, each starting from the state the one before it leaves, so each
+// runs only where the one before it passed.
 //
-// The first fills the fixture with every row whole (textversions.FillToHorizon) and sweeps it
-// (textversions.SweepToEnd): the sweep narrows replaced versions and marks them 'version', and
-// keeps whole, marked 'row', the rows of the version whose stored document vector differs and of
-// the version with no markdown. At each cut of the fixture the relation a search at a past time
-// reads (store.TextVersions) answers the same issue versions with the same vectors after the sweep
-// as with every row whole.
+// The first sweeps the fixture (textversions.SweepToEnd): the sweep narrows replaced versions and
+// marks them 'version', and keeps whole, marked 'row', the rows of the version whose stored
+// document vector differs and of the version with no markdown. At each cut of the fixture the
+// relation a search at a past time reads (store.TextVersions) answers the same issue versions with
+// the same vectors after the sweep as with every row whole.
 //
 // The second registers a live process of this build (processes.Register), whose pass would narrow
 // each version again, beside none of an earlier build: the restore exits 1 naming that process's
@@ -2795,7 +2804,7 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 // emptied (stale=0): every mark carries the token of the cursor row the fill wrote.
 func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 	t.Parallel()
-	database := storetest.Open(t)
+	database := storetest.OpenFilled(t, restoreTemplate)
 	parent := t
 	// What a leaf leaves for the ones after it: the md5 of each row's vector with every row whole
 	// and after the sweep, the fixture's cuts and the issue versions at each with every row whole,
@@ -2813,11 +2822,6 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 
 	if !t.Run("the sweep narrows each replaced version and every cut answers as with each row whole", func(t *testing.T) {
 		ctx := t.Context()
-		textversionstest.SeedProject(t, database)
-		kinds := textversionstest.WriteVersionKinds(t, database, events.NewBroker())
-		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
-			t.Fatalf("fill the fixture: %v", err)
-		}
 		whole = textversionstest.RowVectors(t, database)
 		cuts = keywordFixtureCuts(t, database)
 		atCuts = issueVersionsAtCuts(t, database, cuts)
@@ -2835,7 +2839,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		for _, special := range []struct {
 			what    string
 			version textversionstest.SpecVersion
-		}{{"a differing stored document vector", kinds.Differing}, {"no markdown", kinds.NoMarkdown}} {
+		}{{"a differing stored document vector", restoreKinds.Differing}, {"no markdown", restoreKinds.NoMarkdown}} {
 			marks := keywordSpecVersionMarks(t, database, special.version)
 			if len(marks) == 0 || slices.ContainsFunc(marks, func(mark string) bool { return !strings.HasSuffix(mark, "=row") }) {
 				t.Errorf("the issue rows that name the version with %s (%+v) are marked %v; want one or more, each 'row'", special.what, special.version, marks)
