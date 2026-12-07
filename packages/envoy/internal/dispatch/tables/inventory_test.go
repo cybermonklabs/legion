@@ -408,9 +408,9 @@ func goListDirs(t *testing.T, root, pattern string) []string {
 	}
 	var dirs []string
 	for _, pkg := range pkgs {
-		rel, ok := strings.CutPrefix(pkg, "example.com/fixture/")
+		rel, ok := strings.CutPrefix(pkg.ImportPath, "example.com/fixture/")
 		if !ok {
-			t.Fatalf("go list %s gave %s, outside the fixture's module", pattern, pkg)
+			t.Fatalf("go list %s gave %s, outside the fixture's module", pattern, pkg.ImportPath)
 		}
 		dirs = append(dirs, EnvoyTree+"/"+rel)
 	}
@@ -436,7 +436,11 @@ func startEachPatternLoads(t *testing.T, dir string, patterns []string) func() {
 	done := make(chan listed, 1)
 	ctx, args := t.Context(), append([]string{"-find"}, patterns...)
 	go func() {
-		matches, err := goList(ctx, dir, "Match", args)
+		pkgs, err := goList(ctx, dir, "Match", args)
+		var matches []string
+		for _, pkg := range pkgs {
+			matches = append(matches, pkg.Match...)
+		}
 		done <- listed{matches, err}
 	}()
 	return func() {
@@ -461,8 +465,15 @@ func startsWith(prefix string) func(string) bool {
 	return func(s string) bool { return strings.HasPrefix(s, prefix) }
 }
 
-// goList runs go list -json=<field>,EmbedFiles with args in dir and gives the value of field in
-// each package that go list prints: a string field's value, or each element of a list field. It
+// listedPackage holds the fields of a package that goList's callers name: go list prints only the
+// fields that -json names, so a field that the call does not name stays empty.
+type listedPackage struct {
+	ImportPath string
+	Match      []string
+}
+
+// goList runs go list -json=<field>,EmbedFiles with args in dir and gives each package that go list
+// prints, with field, ImportPath or Match, filled in, and empty where the package has none. It
 // names the fields because, with -f or with a -json that names no field, go list fills every field
 // of each package, the build info of each main package among them, for which it runs git status
 // --porcelain and git log -1 on the checkout; where -json names neither Stale nor StaleReason it
@@ -472,7 +483,7 @@ func startsWith(prefix string) func(string) bool {
 // where -json names EmbedFiles or names no field: there a pattern that matches no file is the
 // package's error, and it fails the listing as it does under -f (cmd/go/internal/list runList,
 // SuppressEmbedFiles, and cmd/go/internal/load (*Package).load, which calls resolveEmbed).
-func goList(ctx context.Context, dir, field string, args []string) ([]string, error) {
+func goList(ctx context.Context, dir, field string, args []string) ([]listedPackage, error) {
 	cmd := exec.CommandContext(ctx, "go", append([]string{"list", "-json=" + field + ",EmbedFiles"}, args...)...)
 	cmd.Dir = dir
 	out, err := cmd.Output()
@@ -483,29 +494,15 @@ func goList(ctx context.Context, dir, field string, args []string) ([]string, er
 	if err != nil {
 		return nil, fmt.Errorf("go list: %w", err)
 	}
-	var values []string
+	var pkgs []listedPackage
 	for dec := json.NewDecoder(bytes.NewReader(out)); ; {
-		var pkg map[string]any
+		var pkg listedPackage
 		if err := dec.Decode(&pkg); errors.Is(err, io.EOF) {
-			return values, nil
+			return pkgs, nil
 		} else if err != nil {
 			return nil, fmt.Errorf("go list printed what does not parse: %w", err)
 		}
-		switch value := pkg[field].(type) {
-		case nil: // go list leaves out a field that is empty.
-		case string:
-			values = append(values, value)
-		case []any:
-			for _, elem := range value {
-				s, ok := elem.(string)
-				if !ok {
-					return nil, fmt.Errorf("go list printed %s holding %v, not a string", field, elem)
-				}
-				values = append(values, s)
-			}
-		default:
-			return nil, fmt.Errorf("go list printed %s as %v, neither a string nor a list", field, value)
-		}
+		pkgs = append(pkgs, pkg)
 	}
 }
 

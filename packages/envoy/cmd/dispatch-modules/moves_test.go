@@ -691,10 +691,9 @@ func TestARenameMapsSectionPassesCheck(t *testing.T) {
 		// No nest of the notes fills identity's role once apicode left api's directory, so its rows
 		// import a scratch claim of platform inside api's scratch claim, with the rows' results.
 		requireScratchNest(t, p)
-		loaded := loads()
-		for run := 1; run <= 2; run++ {
-			if problems := loaded[run-1]; len(problems) > 0 {
-				t.Errorf("the load check of run %d at the move's head names %q; want none", run, problems)
+		for i, problems := range loads() {
+			if len(problems) > 0 {
+				t.Errorf("the load check of run %d at the move's head names %q; want none", i+1, problems)
 			}
 		}
 	})

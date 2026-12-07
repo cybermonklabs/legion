@@ -34,9 +34,9 @@ type policy struct {
 	// file, packages/envoy/dispatchwire/events/<module>.go.
 	eventsFiles map[string]bool
 	closures    map[string][]string
-	// fileModules holds fileModule's answer for each file that Refusals has been asked of, since a
-	// caller asks Refusals once for each import of a file. Neither it nor closures is guarded by a
-	// lock, so a policy is not safe for concurrent use.
+	// fileModules is where fileModule keeps its answer for each file it has been asked of, since a
+	// caller asks Refusals, which asks fileModule, once for each import of a file. Neither it nor
+	// closures is guarded by a lock, so a policy is not safe for concurrent use.
 	fileModules map[string]fileModuleAnswer
 }
 
@@ -110,14 +110,9 @@ func newPolicy(set *tables.Set, fsys fs.FS, modulePath string) (*policy, error) 
 // A file that no module's claim decides is under no rule. It fails where two notes' claims decide
 // the file alike.
 func (p *policy) Refusals(file, imp string) ([]string, error) {
-	answer, ok := p.fileModules[file]
-	if !ok {
-		answer.module, answer.err = p.fileModule(file)
-		p.fileModules[file] = answer
-	}
-	owner := answer.module
-	if answer.err != nil || owner == "" {
-		return nil, answer.err
+	owner, err := p.fileModule(file)
+	if err != nil || owner == "" {
+		return nil, err
 	}
 	dir := path.Dir(file)
 	target, own := p.packageDir(imp)
@@ -188,11 +183,9 @@ func (p *policy) Rules() []string {
 			names = append(names, usecasePrefix+op)
 		}
 	}
-	wire, code := false, false
+	wire := len(p.wireFamilies) > 0 || len(p.eventsFiles) > 0
+	code := false
 	for _, c := range p.claims {
-		if c.Kind == tables.DirectoryClaim && c.Path == tables.WireRoot+"/"+c.Module || c.Path == tables.WireRoot+"/events/"+c.Module+".go" {
-			wire = true
-		}
 		if _, ok := tables.EnvoyRel(c.Path); ok && (c.Kind == tables.DirectoryClaim || tables.IsNonTestGo(c.Path)) {
 			code = true
 		}
@@ -214,13 +207,20 @@ func (p *policy) Rules() []string {
 // covers it. Below packages/envoy/dispatchwire a file outside a claimed directory directly under
 // the root (the kit's, lib's, or a module's own family) is held only by a claim of the file itself.
 func (p *policy) fileModule(file string) (string, error) {
-	if rest, ok := strings.CutPrefix(path.Dir(file), tables.WireRoot+"/"); ok {
-		top, _, _ := strings.Cut(rest, "/")
-		if _, claimed := p.dirClaims[tables.WireRoot+"/"+top]; !claimed && !p.claimsFile(file) {
-			return "", nil
+	answer, ok := p.fileModules[file]
+	if !ok {
+		held := true
+		if rest, below := strings.CutPrefix(path.Dir(file), tables.WireRoot+"/"); below {
+			top, _, _ := strings.Cut(rest, "/")
+			_, claimed := p.dirClaims[tables.WireRoot+"/"+top]
+			held = claimed || p.claimsFile(file)
 		}
+		if held {
+			answer.module, answer.err = p.set.ModuleOf(file)
+		}
+		p.fileModules[file] = answer
 	}
-	return p.set.ModuleOf(file)
+	return answer.module, answer.err
 }
 
 func (p *policy) claimsFile(file string) bool {

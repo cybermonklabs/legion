@@ -1,7 +1,8 @@
 package main
 
 // The files of testdata/golangci are the real executables' outputs, which prove's reader and
-// version rule must read. They were captured in the official image golang:1.27.3 at the digest
+// version rule must read. They were captured, the three golist files apart, in the official image
+// golang:1.27.3 at the digest
 // sha256:e519d3b0a5b285e5aa53ab9eef02bc6bbb9cb04608389b743a136a9ce75f0d1e (go1.27.3 linux/amd64),
 // with GOTOOLCHAIN=local GOFLAGS= GOWORK=off, and golangci-lint v2.15.0 installed by
 //
@@ -32,10 +33,9 @@ package main
 // bff7e8e4c6e1d78b4d97dd589098572fe5058f27: prove takes a custom build of GolangciVersion as well
 // as the stock build, which the lint step passes by --golangci-lint.
 //
-// The three golist files were captured again once loadContext came to name its fields: by
-// go1.27.3 linux/amd64 in an issue pod of Legion, not in the image, with GOTOOLCHAIN=local GOFLAGS=
-// GOWORK=off, over the same module made again from this description. Each field they hold has the
-// value that the image's go list -e -json -deps printed.
+// The three golist files were captured by go1.27.3 linux/amd64 outside that image, with
+// GOTOOLCHAIN=local GOFLAGS= GOWORK=off, over the same module made again from this description.
+// Each field they hold has the value that the image's go list -e -json -deps printed.
 //
 // typecheck.json.out is copied from tools/quality/internal/tools/testdata/golangci/, where
 // TestGolangciTypecheckIsUnreadable reads it: what `GOWORK=off golangci-lint run --config
