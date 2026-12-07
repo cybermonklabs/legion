@@ -35,6 +35,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/answer"
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
@@ -403,6 +404,18 @@ func (f *fakeGrants) accessMints() int {
 	defer f.mu.Unlock()
 	return f.accessCalls
 }
+
+// RegisterEpochWrite, RenewEpochWrite and EndEpochWrite answer a zero registration and no error:
+// no grant of the fake carries a Legion epoch, so the proxy registers none of their writes.
+func (f *fakeGrants) RegisterEpochWrite(context.Context, requests.AirlockConnection) (epochfence.Registration, error) {
+	return epochfence.Registration{}, nil
+}
+
+func (f *fakeGrants) RenewEpochWrite(context.Context, string, requests.AirlockConnection) (bool, error) {
+	return false, nil
+}
+
+func (f *fakeGrants) EndEpochWrite(context.Context, string) error { return nil }
 
 // seenRequest is one request the stand-in service received, as the rows read it: the record the
 // stand-in package keeps, since the service behind the bound host is that package's.

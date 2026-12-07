@@ -26,6 +26,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxy"
@@ -102,6 +103,18 @@ func (gcpAirlockGrant) AirlockRules() proxyrules.Rules {
 		Names: []proxyrules.Binding{{Name: gcpAirlockName, Kind: gcpAirlockKind, Way: proxyrules.WayMint}},
 	}
 }
+
+// RegisterEpochWrite, RenewEpochWrite and EndEpochWrite answer a zero registration and no error:
+// the one grant above carries no Legion epoch, so the proxy registers none of its writes.
+func (gcpAirlockGrant) RegisterEpochWrite(context.Context, requests.AirlockConnection) (epochfence.Registration, error) {
+	return epochfence.Registration{}, nil
+}
+
+func (gcpAirlockGrant) RenewEpochWrite(context.Context, string, requests.AirlockConnection) (bool, error) {
+	return false, nil
+}
+
+func (gcpAirlockGrant) EndEpochWrite(context.Context, string) error { return nil }
 
 // TestGCPSecretListReachesSecretManagerThroughTheAirlockOverGRPC: `agent-secrets secret list`,
 // built from this package and run as its own process, with the grant's placeholder in

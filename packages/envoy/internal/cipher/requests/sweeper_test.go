@@ -181,7 +181,7 @@ func TestSweeperTickDeletesExpiredBrowserSessions(t *testing.T) {
 // TestSweeperLogsEachSweepsFailureOnceUntilItSucceedsAgain drives and fails under, held apart from
 // the table in sweeper.go, so a sweep dropped from that table fails the test rather than
 // shrinking it.
-const sweepsOfATick = 7
+const sweepsOfATick = 8
 
 // sweepLines renders the sweeps' own lines among records, each sweep's failure line and
 // SweepRecoveredMessage, as "LEVEL message sweep=<name>", leaving out a failure's error, whose
@@ -346,6 +346,46 @@ func TestSweeperEndsLapsedEnrollments(t *testing.T) {
 	sweeper.Tick(ctx)
 	if after := snapshot(); after != before {
 		t.Fatalf("a second Tick changed audit/events/live grants/live enrollments from %v to %v", before, after)
+	}
+}
+
+// TestTheSweepDeletesEndedEpochWrites pins that one Tick deletes the airlock's writes of a Legion
+// epoch that no raise waits for any more, on the database's clock: an answered write, and an
+// unanswered one at or past its cut_by + 10 s. An unanswered write before its cut_by + 10 s is
+// still open, and a raise of its account and project waits for it, so the Tick keeps it.
+func TestTheSweepDeletesEndedEpochWrites(t *testing.T) {
+	t.Parallel()
+	m, enr, key, _ := newFixture(t)
+	ctx := context.Background()
+	granted, err := m.Create(ctx, enr, signRequest(t, m, key, "automatic", "AUTO_TOKEN"), "")
+	if err != nil || granted.GrantID == nil {
+		t.Fatalf("Create(AUTO_TOKEN) = %+v, %v, want a grant", granted, err)
+	}
+	write := func(cutBy string, answered bool) string {
+		t.Helper()
+		var id string
+		if err := m.Store.Pool.QueryRow(ctx, `insert into legion_epoch_writes (id, account, project, epoch, grant_id, cut_by, answered)
+			values (gen_random_uuid(), 'legion-system/legion-daemon', 'INFRA', 4, $1, `+cutBy+`, $2) returning id::text`, *granted.GrantID, answered).Scan(&id); err != nil {
+			t.Fatalf("insert a write whose cut_by is %s: %v", cutBy, err)
+		}
+		return id
+	}
+	answered := write(`now() + interval '10 seconds'`, true)
+	pastItsCut := write(`now() - interval '11 seconds'`, false)
+	open := write(`now() + interval '10 seconds'`, false)
+
+	sweeper := &Sweeper{Enrollments: &enroll.Service{Store: m.Store}, Machine: m, MachineLogins: &machine.Service{Store: m.Store}, OAuth: oauthstore.New(m.Store.Pool)}
+	sweeper.Tick(ctx)
+	rows, err := m.Store.Pool.Query(ctx, `select id::text from legion_epoch_writes`)
+	if err != nil {
+		t.Fatalf("read the writes: %v", err)
+	}
+	left, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the writes: %v", err)
+	}
+	if !slices.Equal(left, []string{open}) {
+		t.Fatalf("after the tick the writes %v are left; want the open one, %s, alone: the answered one %s and the one past its cut %s deleted", left, open, answered, pastItsCut)
 	}
 }
 

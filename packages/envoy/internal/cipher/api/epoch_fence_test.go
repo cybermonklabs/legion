@@ -540,10 +540,12 @@ func TestAWriteWithNoEpochIsServedAsBefore(t *testing.T) {
 
 // TestARequestMadeWithAnEpochStoresItOnItsGrant: a request a daemon's pod makes at epoch 5 stores
 // the project and the epoch on its row (requests.legion_project and legion_epoch), which its grant
-// carries through its request; a later part puts them on the grant's AirlockConnection. A request
-// at epoch 5 is handed back no live grant of no epoch or of epoch 4, and joins no pending request
-// of either; one at epoch 5 is handed back the grant, and joins the pending request, of epoch 5,
-// and one of no epoch those of no epoch.
+// carries through its request, and its grant's AirlockConnection carries them, with the fence's
+// account of the daemon's login, as does the read of the enrollment's other grants
+// (ProxyGrantsOfEnrollment) that a call carried under another grant reads. A request at epoch 5 is
+// handed back no live grant of no epoch or of epoch 4, and joins no pending request of either; one
+// at epoch 5 is handed back the grant, and joins the pending request, of epoch 5, and one of no
+// epoch those of no epoch.
 func TestARequestMadeWithAnEpochStoresItOnItsGrant(t *testing.T) {
 	t.Parallel()
 	ts := newTestServer(t)
@@ -600,6 +602,46 @@ func TestARequestMadeWithAnEpochStoresItOnItsGrant(t *testing.T) {
 		}
 		if got := storedEpoch(t, pending(t, pod, "INFRA/5").RequestID); got != "INFRA/5" {
 			t.Errorf("the pending request stores the epoch %s, want INFRA/5", got)
+		}
+	})
+
+	t.Run("its grant's AirlockConnection carries them, and so does a read of the enrollment's other grants", func(t *testing.T) {
+		// A server of its own, behind whose airlock WORKER_TOKEN is released: the connection is
+		// read by the placeholder a release names.
+		proxied := newProxiedTestServer(t, []string{"WORKER_TOKEN"}, func(*api.Deps) {})
+		proxiedDaemon := proxied.serviceLogin(t)
+		proxied.raised(t, daemonAccount, "INFRA/5")
+		pod := proxied.enrolPod(t, proxiedDaemon, "", "airlock-epoch")
+		connectionOf := func(t *testing.T, epoch ...string) requests.AirlockConnection {
+			t.Helper()
+			status, body := requestWrite(t, proxied, pod, "WORKER_TOKEN", "").send(t, epoch...)
+			created := decode[wireCreateRequestResponse](t, body)
+			if status != http.StatusOK || created.GrantID == nil {
+				t.Fatalf("WORKER_TOKEN at %v = %d %s, want 200 with a grant", epoch, status, body)
+			}
+			status, body = proxied.session(t, pod.key, pod.id, http.MethodPost, "/v1/grants/"+*created.GrantID+"/values", nil)
+			released := decode[wireAirlockValues](t, body)
+			if status != http.StatusOK || released.Airlock == nil {
+				t.Fatalf("the release of grant %s = %d %s, want 200 behind the airlock", *created.GrantID, status, body)
+			}
+			conn, err := proxied.machine.AirlockConnection(context.Background(), released.Airlock.ProxyPassword)
+			if err != nil || conn.GrantID != *created.GrantID {
+				t.Fatalf("the connection of grant %s's placeholder = %+v, %v", *created.GrantID, conn, err)
+			}
+			return conn
+		}
+		account, _ := epochfence.Account(daemonAccount)
+		atFive := connectionOf(t, "INFRA/5")
+		if want := (epochfence.Epoch{Project: "INFRA", Value: 5}); atFive.Account != account || atFive.Epoch == nil || *atFive.Epoch != want {
+			t.Errorf("the connection of the grant at INFRA/5 carries account %q and epoch %v, want %q and %v", atFive.Account, atFive.Epoch, account, want)
+		}
+		none := connectionOf(t)
+		if none.Account != account || none.Epoch != nil {
+			t.Errorf("the connection of the grant of no epoch carries account %q and epoch %v, want %q and none", none.Account, none.Epoch, account)
+		}
+		others, err := proxied.machine.ProxyGrantsOfEnrollment(context.Background(), pod.id, none.GrantID, []string{"WORKER_TOKEN"})
+		if err != nil || len(others) != 1 || others[0].GrantID != atFive.GrantID || others[0].Account != account || others[0].Epoch == nil || *others[0].Epoch != *atFive.Epoch {
+			t.Errorf("the enrollment's other grants beside %s = %+v, %v; want the grant %s at INFRA/5 of %s", none.GrantID, others, err, atFive.GrantID, account)
 		}
 	})
 

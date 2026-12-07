@@ -1,7 +1,6 @@
 package api
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -12,12 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/machine"
 )
 
-// legionEpochRaiseBound is how long a raise of a Legion epoch works before it gives up: 25
-// seconds, below the 30 the daemon's client gives each call to the broker
+// legionEpochRaiseBound is how long a raise of a Legion epoch works before it gives up, its drain
+// included: 25 seconds, below the 30 the daemon's client gives each call to the broker
 // (packages/daemon/internal/daemon/kubernetes.go, secretsBrokerClient). The handler holds it on its
-// own context rather than through bounded, whose rows TestEachBoundedRouteEndsBeforeItsCallersGiveUp
-// holds to a caller's timeout that a constant of this module names, where the daemon's is another
-// module's.
+// own context, taken on the server's clock, which the drain also sleeps on, rather than through
+// bounded, whose rows TestEachBoundedRouteEndsBeforeItsCallersGiveUp hold to a caller's timeout
+// that a constant of this module names, where the daemon's is another module's.
 const legionEpochRaiseBound = 25 * time.Second
 
 // legionEpochRaised is POST /v1/legion-epoch/raise's answer: the fence the caller's account holds
@@ -33,8 +32,10 @@ type legionEpochRaised struct {
 	// The ids of the pending requests of a lower epoch of the caller's account and project that
 	// the raise ended, each cancelled; empty for a retry.
 	RequestsEnded []string `json:"requests_ended"`
-	// The ids of the airlock's writes of a lower epoch that the raise waited for before it
-	// answered; this broker's airlock registers no write, so the list is empty.
+	// The ids of the airlock's writes of a lower epoch of the caller's account and project that
+	// the raise waited for before it answered (epochfence.Drain): the ones registered when its
+	// drain began, each answered by its service or 10 s past its cut by the time the raise
+	// answers. A retry names those its first raise left open; empty where there were none.
 	WaitedFor []string `json:"waited_for"`
 }
 
@@ -57,10 +58,21 @@ type legionEpochRaised struct {
 // Every other raise moves the fence in one transaction (epochfence.Raise) that also revokes each
 // live grant and ends each pending request of a lower epoch of that account and project, with the
 // audit rows and grant-log lines a session's own revoke and cancel write, under the actor
-// legion-epoch:<project>/<epoch>, and one legion_epoch.raised row. The answer is 200
-// legionEpochRaised. The raise works for at most 25 seconds (legionEpochRaiseBound) and is then a
-// 500, which a retry with the same epoch repeats safely. Each raise is logged at Info, naming the
-// service, the account, the project, the epoch and what it revoked and ended.
+// legion-epoch:<project>/<epoch>, and one legion_epoch.raised row.
+//
+// Then, a retry too, it drains the airlock (epochfence.Drain): it waits for each write the
+// airlock registered of a lower epoch of that account and project, on any broker process, until
+// each is answered by its service or is 10 s past its cut_by, polling every 250 ms on the
+// database's clock. No write of a lower epoch registers or renews its cut once the raise has
+// committed, and the airlock cuts each by its own clock 10 s after its last renewal, so the drain
+// ends within 21 s of the last of them. A cut write may still have applied at its service: the
+// airlock answers it unknown, never fenced. The answer is 200 legionEpochRaised, naming the writes
+// it waited for. The raise and its drain work for at most 25 seconds (legionEpochRaiseBound): a
+// drain that passes it answers 503 EPOCH_DRAIN_INCOMPLETE, naming the writes still open, with the
+// fence already moved, and a retry with the same epoch waits for them again; a raise that passes it
+// before its drain is a 500, which a retry repeats safely. Each raise is logged at Info, naming the
+// service, the account, the project, the epoch, what it revoked and ended and how many writes it
+// waited for, and a drain that passed the bound at Warn, naming the writes still open.
 //
 // From the raise's commit on, each of the daemon's five fenced writes that sends a lower epoch of
 // the project is refused 409 STALE_EPOCH and writes nothing (readEpoch, writeEpochRefusal): a
@@ -83,7 +95,7 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 		writeError(w, http.StatusBadRequest, "EPOCH_INPUT", fmt.Sprintf("the login %s proved no Kubernetes ServiceAccount, so it holds no Legion epoch fence", caller.Subject))
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), legionEpochRaiseBound)
+	ctx, cancel := s.clock.WithTimeout(r.Context(), legionEpochRaiseBound)
 	defer cancel()
 	raised, err := epochfence.Raise(ctx, s.deps.Machine.Store.Pool, account, *epoch, s.deps.Machine)
 	var refusal *epochfence.Refusal
@@ -95,12 +107,24 @@ func (s *server) raiseLegionEpoch(w http.ResponseWriter, r *http.Request, caller
 		writeInternal(w, "raise the Legion epoch", err)
 		return
 	}
+	waited, err := epochfence.Drain(ctx, s.deps.Machine.Store.Pool, account, *epoch, epochfence.Clock{Waits: s.clock})
+	var incomplete *epochfence.DrainIncomplete
+	switch {
+	case errors.As(err, &incomplete):
+		slog.Warn("broker: a Legion epoch raise's drain reached its bound with older airlock writes still open", "service", caller.Service, "account", account,
+			"project", raised.Project, "epoch", raised.Epoch, "retry", raised.Retry, "open", incomplete.Open)
+		writeError(w, http.StatusServiceUnavailable, "EPOCH_DRAIN_INCOMPLETE", incomplete.Error())
+		return
+	case err != nil:
+		writeInternal(w, "drain the airlock's writes of the older epochs", err)
+		return
+	}
 	slog.Info("broker: raised a Legion epoch", "service", caller.Service, "account", account, "project", raised.Project, "epoch", raised.Epoch,
-		"retry", raised.Retry, "grants_revoked", len(raised.GrantsRevoked), "requests_ended", len(raised.RequestsEnded))
+		"retry", raised.Retry, "grants_revoked", len(raised.GrantsRevoked), "requests_ended", len(raised.RequestsEnded), "waited_for", len(waited))
 	writeJSON(w, http.StatusOK, legionEpochRaised{
 		Project: raised.Project, Epoch: raised.Epoch,
 		GrantsRevoked: append([]string{}, raised.GrantsRevoked...), RequestsEnded: append([]string{}, raised.RequestsEnded...),
-		WaitedFor: []string{},
+		WaitedFor: append([]string{}, waited...),
 	})
 }
 

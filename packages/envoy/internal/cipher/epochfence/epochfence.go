@@ -8,6 +8,11 @@
 // a lower epoch commits after a raise commits. A write with no header, and a write whose login
 // proved no ServiceAccount, are served as before: the fence is off until a daemon raises.
 //
+// The airlock's writes are fenced too, in legion_epoch_writes: each write of a grant of an epoch
+// registers before a byte of it leaves the airlock (Register), its cut moves while its request is
+// still written and the fence still holds its epoch (Renew), GitHub's status line ends it (End),
+// and a raise waits for each write of a lower epoch to end before it answers (Drain).
+//
 // It imports only pgx and internal/contracts, so each package whose transaction makes a fenced
 // write can import it; the revocation a raise makes is the request machine's, which it reaches
 // through Revoker.

@@ -44,6 +44,7 @@ import (
 
 	"golang.org/x/sync/semaphore"
 
+	"github.com/sjawhar/envoy/internal/cipher/epochfence"
 	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/cipher/hold"
@@ -136,6 +137,20 @@ type GrantSource interface {
 	// runtime, so the proxy reads them on each request and each CONNECT rather than once at
 	// boot (requests.Machine.AirlockRules).
 	AirlockRules() proxyrules.Rules
+	// RegisterEpochWrite registers one call of a grant of a Legion epoch whose method is not GET,
+	// HEAD or OPTIONS before a byte of it leaves (serveBound), in the broker's database, which a
+	// raise on any broker process reads (epochfence.Register): the registration's id and cut_by.
+	// An epoch below its account's fence is the *epochfence.Refusal of StaleEpoch, which this port
+	// answers 409 STALE_EPOCH, and any other error is a registration that did not happen, which
+	// it answers 503; neither sends anything.
+	RegisterEpochWrite(ctx context.Context, grant requests.AirlockConnection) (epochfence.Registration, error)
+	// RenewEpochWrite moves the cut of the registered write id of grant while the fence of grant's
+	// account still holds grant's epoch (epochfence.Renew), and answers whether the move
+	// committed: only a committed renewal moves the call's own deadline.
+	RenewEpochWrite(ctx context.Context, id string, grant requests.AirlockConnection) (bool, error)
+	// EndEpochWrite marks the registered write id answered, at its service's status line
+	// (epochfence.End).
+	EndEpochWrite(ctx context.Context, id string) error
 }
 
 // Options is what a Server is built from.
@@ -247,14 +262,22 @@ type Options struct {
 	// GitHubMeter is the process's meter of its GitHub calls (githubmeter), whose
 	// AirlockTransport is the transport every request to GitHub's API hosts (GitHubAPIHost and
 	// uploads.github.com) goes out on, below every other transport of serveBound's chain, each
-	// under its consumer, airlock:<the name it is carried under>:<its grant's runner>. Nil counts
-	// nothing.
+	// under its consumer, airlock:<the name it is carried under>:<its grant's runner>; the one just
+	// above it is a write's deadline check (epochWriteTransport), which sends nothing past the
+	// write's cut. Nil counts nothing.
 	GitHubMeter *githubmeter.Meter
 	// DPoPKey is the pod's own key, which the proxy signs the DPoP proof of each request to a
 	// host whose binding is a dpop block with (mintedTransport): made at the broker's start, held
 	// in this process alone, and the key every token this pod mints for a minted capability's
 	// grant is bound to. Nil refuses every request to such a host, since no proof can be made.
 	DPoPKey *ecdsa.PrivateKey
+	// BeforeEpochWrite is a test's hook: the transport of a write of a grant of a Legion epoch
+	// calls it just before each check of the write's deadline, before it sends the request and
+	// before it hands on each read of its body (epochWriteTransport), and the check reads the time
+	// it answers in place of Clock's. A row moves that time alone past the deadline, as a process
+	// paused there would find it, while the cut's timer on Clock stays where it was. Nil, every
+	// deployment's, reads Clock; no setting reaches it.
+	BeforeEpochWrite func() time.Time
 }
 
 // Server is the broker's proxy port: one HTTP CONNECT proxy whose password is a placeholder of a
@@ -270,6 +293,8 @@ type Server struct {
 	clock  clock.Clock
 	// dpopKey is Options.DPoPKey.
 	dpopKey *ecdsa.PrivateKey
+	// beforeEpochWrite is Options.BeforeEpochWrite.
+	beforeEpochWrite func() time.Time
 	// grantReadBound is how long the grant reads and the hold check of one proxied request may
 	// take from the moment its handler starts, those of one check of a carried call from the
 	// check's start, and each of the two reads that come after a request's body or an upstream
@@ -427,6 +452,7 @@ func New(o Options) *Server {
 		values:         map[string]*grantValues{},
 		access:         map[accessKey]*accessHeld{},
 	}
+	s.beforeEpochWrite = o.BeforeEpochWrite
 	if o.HashBudget <= 0 {
 		o.HashBudget = hashedBodyBudget
 	}

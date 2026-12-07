@@ -99,6 +99,15 @@ const (
 	codeChannelNotAllowed = "CHANNEL_NOT_ALLOWED"
 	// serveBound: a request carrying an App token's placeholder outside its GitHub API routes.
 	codeAppTokenRefused = "APP_TOKEN_REFUSED"
+	// serveBound: a write of a grant of a Legion epoch, a call whose method is not GET, HEAD or
+	// OPTIONS, whose epoch is below the fence of its account (epochfence.Register): a later leader
+	// raised it. Refused 409 before any byte of it leaves the proxy.
+	codeStaleEpoch = "STALE_EPOCH"
+	// serveBound's 504: a write of a grant of a Legion epoch that its service had not answered by
+	// its cut, 10 s after its registration or its last renewal that committed, on the proxy's own
+	// clock (epochWrite). It may have reached its service, so it is answered and logged
+	// Cipher-Proxy-Forwarded: unknown, never fenced.
+	codeEpochWriteCut = "EPOCH_WRITE_CUT"
 )
 
 // answerWriter is one answer of the proxy port as it is written: its id, which it sets in the
@@ -228,6 +237,16 @@ func leaving(w http.ResponseWriter, r *http.Request) *http.Request {
 // a nil answerWriter.
 func (w *answerWriter) mayHaveLeft() bool {
 	return w != nil && w.left.Load()
+}
+
+// mayHaveSent marks the command's request as one that may have reached its service, whatever its
+// transport reached: a write of a grant of a Legion epoch that its cut ended (EPOCH_WRITE_CUT) is
+// answered Cipher-Proxy-Forwarded: unknown, a write cut before its transport held a connection
+// included (serveBound's ErrorHandler).
+func (w *answerWriter) mayHaveSent() {
+	if w != nil {
+		w.left.Store(true)
+	}
 }
 
 // WriteHeader records the answer's status and sets its id header. A 1xx informational answer

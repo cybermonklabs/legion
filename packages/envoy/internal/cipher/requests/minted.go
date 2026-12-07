@@ -137,7 +137,8 @@ func (kind *MintedKind) liveMinted(grant oauthstore.MintedGrant, err error) (oau
 // the kind's word, a colon and the uuid, its session, the check run of the CI job it was made for
 // (checkRunOf), its end, the Minted mark, its runner RunnerMinted, and the kind's one name with
 // its one slot, whose placeholder is the one presented. It belongs to no enrollment, so the
-// enrollment id is empty, and the proxy names its calls by the grant alone.
+// enrollment id is empty, and the proxy names its calls by the grant alone; nor to any Legion
+// epoch, so its Account and Epoch are empty and no write of it registers with the fence.
 func (m *Machine) mintedConnection(ctx context.Context, kind *MintedKind, presented string) (AirlockConnection, error) {
 	if kind == nil || kind.Grants == nil {
 		return AirlockConnection{}, ErrGrantNotLive
