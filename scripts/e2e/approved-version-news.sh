@@ -434,13 +434,14 @@ news_base() {
 }
 
 # control_compat TREE writes into TREE, the scratch copy of the base that part one's control
-# builds, the base's version of each of the four seams this checkout's part-one driver calls
+# builds, the base's version of each of the five seams this checkout's part-one driver calls
 # that an older base lacks, each a test file of package daemon of the control's own under
 # //go:build e2e, so the base's own packages and any daemon built from them carry none. The
-# head defines all four beside the tests that use them (basis_stays_scratch_dispatch_test.go and
-# seed_at_test.go), files the control does not copy. Each seam's Go is a file under scripts/e2e/lib
-# whose name ends .go.txt, which no Go tool reads there, and the control copies it where TREE's
-# package daemon defines no function of that name. seedTransact, the seed's transaction
+# head defines four beside the tests that use them (basis_stays_scratch_dispatch_test.go and
+# seed_at_test.go) and versionNewsStartWorker in approved_version_news_start_live_test.go, files
+# the control does not copy. Each seam's Go is a file under scripts/e2e/lib whose name ends
+# .go.txt, which no Go tool reads there, and the control copies it where TREE's package daemon
+# defines no function of that name. seedTransact, the seed's transaction
 # (approved-version-news-control-transact.go.txt), opens a commit scope
 # (intake.WithCommitHooks), runs the write in one transaction on the base's Pool and runs the hooks
 # once it committed, as the seed did before #4533 moved it onto store.Transact, which the base
@@ -451,9 +452,14 @@ news_base() {
 # returns the base's constant api.DaemonAPIVersion, which #5399 made a function of the registry.
 # seedIssueAt, which writes a member's record standing in a phase
 # (approved-version-news-control-seed.go.txt), writes the record in that phase, since the base's
-# record holds the phase it is given where the head computes it from the plan rows and runs. Where
-# the base's record package has no TodaysRole, the copied seed asks phase.RoleFor, its name there.
-# The transcript names each file written and each seam TREE already defines.
+# record holds the phase it is given where the head computes it from the plan rows and runs.
+# versionNewsStartWorker, which starts a member's phase worker as the promotion of a mid-phase
+# member starts it (approved-version-news-control-start.go.txt), calls the base's own
+# workflow.Engine.StartPromotedWorker with the issue, where the head's reads the scope of the
+# role's step (Engine.PromotedScope) and starts the worker on that scope. Where the base's record
+# package has no TodaysRole, the copied seed asks phase.RoleFor, its name there: the one line of a
+# copied driver file the control changes. The transcript names each file written, each seam TREE
+# already defines and that change.
 control_compat() {
   local tree=$1 daemon_dir seam fn source file use
   daemon_dir=$tree/packages/daemon/internal/daemon
@@ -461,7 +467,8 @@ control_compat() {
     "seedTransact approved-version-news-control-transact.go.txt approved_version_news_control_transact_live_test.go takes its transaction through" \
     "recordTaskAt approved-version-news-control-task.go.txt approved_version_news_control_task_live_test.go calls" \
     "versionNewsPluginContract approved-version-news-control-contract.go.txt approved_version_news_control_contract_live_test.go registers its claims' contract through" \
-    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through"; do
+    "seedIssueAt approved-version-news-control-seed.go.txt approved_version_news_control_seed_live_test.go seeds its members through" \
+    "versionNewsStartWorker approved-version-news-control-start.go.txt approved_version_news_control_start_live_test.go starts each member's phase worker through"; do
     read -r fn source file use <<<"$seam"
     if grep -q -E "^func $fn\\(" "$daemon_dir"/*.go 2>/dev/null; then
       note "the base's package daemon defines $fn, so the control writes no file for it"
@@ -470,14 +477,7 @@ control_compat() {
       note "wrote $daemon_dir/$file: the base's package daemon defines no $fn, which part one's driver $use"
     fi
   done
-  # Only the copied driver's calls change. The control still runs the base's worker start code.
   local copied_seed=$daemon_dir/approved_version_news_seed_live_test.go
-  if grep -q -E '^func .*StartPromotedWorker\(.*role claim\.Role\) error \{' \
-    "$tree/packages/daemon/internal/workflow/effects.go" 2>/dev/null; then
-    sed -i -E 's/if _, err := (engine\.StartPromotedWorker\(.*), false\);/if err := \1);/' "$copied_seed" ||
-      fail "could not adapt StartPromotedWorker calls in $copied_seed"
-    note "adapted the copied seed's StartPromotedWorker calls to the base's signature"
-  fi
   if ! grep -q -E '^func TodaysRole\(' "$tree/packages/daemon/internal/record"/*.go 2>/dev/null; then
     sed -i -E 's/record\.TodaysRole\(/phase.RoleFor(/g' "$copied_seed" ||
       fail "could not adapt the copied seed's TodaysRole calls in $copied_seed"

@@ -267,14 +267,15 @@ func (r *versionNewsLive) seedTree(ctx context.Context, tx pgx.Tx, engine *workf
 // waiting line finds it once the tree's gate is open: that start queues the child's plain architect
 // start, which hands the role no entry and no task, beside the rows of the child's move into
 // planning. The child is then recorded again in the phase it stands in. Each is recorded there with
-// its task where that phase stands (recordTaskAt). A member's phase worker is
-// started as the promotion of a mid-phase member starts it (workflow.Engine.StartPromotedWorker),
-// which raises that role's entry on the phase the member stands in, with the phase's resume task
-// as the entry's work. Each start queues its role's start on the outbox, and each but the child
-// architect's writes its role's phases row. A role that is none of these has no start on that
-// path, and is refused. The starts run in one fact (workflow.Engine.OpenFact), settled in tx once
-// they are applied (workflow.Engine.SettleFact), as the fact admission's promotion applies is: the
-// engine moves, closes or starts a step's run only inside a fact's settle.
+// its task where that phase stands (recordTaskAt). A member's phase worker is started as the
+// promotion of a mid-phase member starts it (versionNewsStartWorker, through
+// workflow.Engine.StartPromotedWorker), which raises that role's entry on the phase the member
+// stands in, with the phase's resume task as the entry's work. Each start queues its role's start
+// on the outbox, and each but the child architect's writes its role's phases row. A role that is
+// none of these has no start on that path, and is refused. The starts run in one fact
+// (workflow.Engine.OpenFact), settled in tx once they are applied (workflow.Engine.SettleFact), as
+// the fact admission's promotion applies is: the engine moves, closes or starts a step's run only
+// inside a fact's settle.
 func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *workflow.Engine, issue record.Issue, roles []claim.Role) error {
 	ctx = engine.OpenFact(ctx)
 	for _, role := range roles {
@@ -299,11 +300,7 @@ func startRoles(ctx context.Context, tx pgx.Tx, records record.Store, engine *wo
 				return err
 			}
 		case role == record.TodaysRole(issue.Phase):
-			s, err := engine.PromotedScope(ctx, tx, issue, role)
-			if err != nil {
-				return fmt.Errorf("read the scope the %s of %s starts on: %w", role, issue.Key, err)
-			}
-			if _, err := engine.StartPromotedWorker(ctx, tx, s, role, false, nil); err != nil {
+			if err := versionNewsStartWorker(ctx, tx, engine, issue, role); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", role, issue.Key, err)
 			}
 		default:
@@ -428,7 +425,7 @@ func (r *versionNewsLive) seedHolderRow(ctx context.Context, tx pgx.Tx, engine *
 // stands approved at version 1 of each document tree registers, read in a savepoint of tx that is
 // rolled back once the row is read (toldInSavepoint), so nothing of it stays. In the savepoint it
 // writes the gate rows a person's approval of each of those versions leaves on root, then raises a
-// worker's entry on member (workflow's Engine.enter, through Engine.StartPromotedWorker), which
+// worker's entry on member (workflow's Engine.enter, through versionNewsStartWorker), which
 // writes the row from the gate as it stands. The worker is the planner, the holder of every
 // issue's first working phase: its raise writes the row, and each later holder of the issue
 // inherits it.
@@ -451,11 +448,7 @@ func (r *versionNewsLive) toldByStartPath(ctx context.Context, tx pgx.Tx, engine
 			return versionNewsTold{}, fmt.Errorf("stand %s at planning for the planner's start: %w", member.Key, err)
 		}
 		fact := engine.OpenFact(ctx)
-		s, err := engine.PromotedScope(fact, probe, planning, claim.RolePlanner)
-		if err != nil {
-			return versionNewsTold{}, fmt.Errorf("read the scope the planner of %s starts on: %w", member.Key, err)
-		}
-		if _, err := engine.StartPromotedWorker(fact, probe, s, claim.RolePlanner, false, nil); err != nil {
+		if err := versionNewsStartWorker(fact, probe, engine, planning, claim.RolePlanner); err != nil {
 			return versionNewsTold{}, fmt.Errorf("raise the planner's entry on %s: %w", member.Key, err)
 		}
 		if err := engine.SettleFact(fact, probe); err != nil {
