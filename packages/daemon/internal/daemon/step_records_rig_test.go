@@ -480,13 +480,17 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // reboot boots the stopped daemon again on the same store, the same Dispatch and the same ports.
 // Each pane outlives the daemon, as a tmux pane does: the new daemon re-observes each live claim
 // rather than launching it again, and each pane's shim connects to it with the boot token it has
-// held since its launch, its turn and its session as they were.
+// held since its launch, its turn and its session as they were. A pane whose process exited
+// (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
+// new daemon launches its claim again, and relaunched comes up in that launch.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
-		c.reconnect()
+		if !c.exited.Load() {
+			c.reconnect()
+		}
 	}
 }
 
@@ -1247,6 +1251,9 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
+	// (attach), which a restart reconnects nothing of (reboot).
+	exited atomic.Bool
 }
 
 // worker is role's claimant on the walk's issue (workerOf).
@@ -1321,6 +1328,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
+	c.exited.Store(false)
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -1823,7 +1831,8 @@ func (c *stepClaimant) totalsLocked() shimwire.Totals {
 // totals unasked, the read number raised by 1. The fake then answers the next probe of this claim
 // gone (fake.Runtime.ScriptProbeOf), and the connection closes, so the claim's machine probes and
 // relaunches the claim. It returns once the daemon has launched the claim at a higher generation,
-// which relaunched connects.
+// which relaunched connects. Until then the pane is exited, which a restart reconnects nothing
+// of (reboot).
 func (c *stepClaimant) exit(final bool) {
 	t := c.r.t
 	t.Helper()
@@ -1838,6 +1847,7 @@ func (c *stepClaimant) exit(final bool) {
 	rt := c.r.rt
 	rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
 	c.closeConn()
+	c.exited.Store(true)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
 		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.Generation > before
