@@ -85,11 +85,9 @@ jobs:
     # why: .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64
     runs-on: ubuntu-24.04-arm
     # Above the sum of its steps' own timeouts, 48 minutes: the filter generation's 9
-    # (ci-filters-generate.sh stops this tree's run at 300 s and kills it 15 s later, and bounds the
-    # base's fetch at 65 s, its install at 125 s and its contract files within what is left of the
-    # 300 s, so it ends within 505 s), 6 for writing this tree's contract files, 3 each for the three
-    # cache restores, the checkout, the Go install, Bun's setup and install, the merge base, the
-    # upload and the paths filter, and 1 each for the ref, the scope and the statement of what
+    # (ci-filters-generate.sh says why), 6 for writing this tree's contract files, 3 each for the
+    # three cache restores, the checkout, the Go install, Bun's setup and install, the merge base,
+    # the upload and the paths filter, and 1 each for the ref, the scope and the statement of what
     # decided each slow suite.
     timeout-minutes: 49
     outputs:
@@ -234,8 +232,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
         run: .github/scripts/go-install-archive.sh packages/daemon/go.mod
-      # The module and build caches `bun run contracts` compiles the Dispatch server from, read
-      # only: the generation's own go commands run over an empty module cache of their own.
       # why: .github/ci-notes/ci.md#the-changes-job-writes-the-contract-files-before-it-computes-the-filters
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         timeout-minutes: 3
@@ -253,9 +249,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 3
         run: bun install --frozen-lockfile
-      # The listings the generation below reads compile the files `bun run contracts` writes, so
-      # they are written first, under the Go installed above; the generation fails open when they
-      # are missing.
       # why: .github/ci-notes/ci.md#the-changes-job-writes-the-contract-files-before-it-computes-the-filters
       - name: Write the generated contract files
         continue-on-error: true
@@ -346,11 +339,7 @@ jobs:
       actions: read
       checks: write
     steps:
-      # The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
-      # merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
-      # edited-migrations-base.sh that one runs for main's commit under the group and its fetch
-      # helper (.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the
-      # ci-ok-report action, so the .github cone is the whole checkout it needs.
+      # why: .github/ci-notes/ci.md#what-the-priority-conflicts-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github

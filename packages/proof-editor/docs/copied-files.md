@@ -160,7 +160,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     In `src/lib.ts`: the comment on `documentRef` naming `otherIssueRefusal`, and the pass of `documentRef` to `blockSchemaPlugins`.
     In the suites: `src/tests/block-schema.test.ts`'s cases for the ask attribute, the attribute markdown never carries, the reading, the ask or decision holding readings, and the refusal of another issue; and `src/tests/typed-block-commands.test.ts`'s insert case, whose ask holds no `state`.
 
-54. `src/block-schema.ts` re-exports the `BlockSchema` types from `@legion/contracts` in place of declaring them, with a comment saying why.
+54. `src/block-schema.ts` re-exports the `BlockSchema` types from `@legion/contracts/generated/block-schema`, which `bun run contracts` writes, in place of declaring them, with a comment saying why.
 
 55. `src/lib-remark-directive-plugin.ts` calls `boundBlockNesting()` from `./block-nesting` as it loads, and its comments say why.
 

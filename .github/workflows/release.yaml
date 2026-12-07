@@ -363,14 +363,10 @@ jobs:
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
 
+      # why: .github/ci-notes/release.md#why-pi_envoy_build-points-its-extensions-at-the-packed-bundle
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
         run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
           jq '.omp.extensions = ["dist/envoy.js"]' \
             packages/pi-envoy/package.json > tmp.json \
             && mv tmp.json packages/pi-envoy/package.json
@@ -384,14 +380,10 @@ jobs:
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-envoy
 
+      # why: .github/ci-notes/release.md#why-a-plugin-build-reads-repositoryurl-back-out-of-its-tarball
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # Read repository.url back out of the tarball the publish job will hand npm, not out of
-          # the working tree the step above wrote: npm refuses a publish with provenance whose url
-          # is not the publishing repository's, so this is the check that catches a regression at
-          # the moment it would refuse the publish, here in the build job rather than in the job
-          # holding the credentials.
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-envoy/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'
@@ -513,15 +505,10 @@ jobs:
         if: steps.version.outputs.skip != 'true'
         run: .github/scripts/release-pi-legion-extensions.sh
 
+      # why: .github/ci-notes/release.md#why-pi_legion_build-points-the-manifest-at-the-publishing-repository
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
-          # gives: npm refuses a publish with
-          # provenance whose repository.url is not the publishing repository's, case for case, and
-          # the publish job packs nothing of its own. The committed manifest keeps today's
-          # repository; this writes whichever one the job runs in, and this job's tree is
-          # discarded.
           url=$(.github/scripts/repo-paths.sh repository_url)
           jq --arg u "$url" '.repository.url = $u' \
             packages/pi-legion/package.json > tmp.json \
@@ -532,11 +519,10 @@ jobs:
         run: rm -f ./*.tgz && bun pm pack
         working-directory: packages/pi-legion
 
+      # why: .github/ci-notes/release.md#why-a-plugin-build-reads-repositoryurl-back-out-of-its-tarball
       - name: Check the packed tarball names the publishing repository
         if: steps.version.outputs.skip != 'true'
         run: |
-          # pi_envoy_build's check, over this package's tarball: the packed manifest, which is
-          # what npm verifies the provenance against, must name the publishing repository.
           url=$(.github/scripts/repo-paths.sh repository_url)
           tar -xzOf packages/pi-legion/*.tgz package/package.json \
             | jq -e --arg u "$url" '.repository.url == $u'

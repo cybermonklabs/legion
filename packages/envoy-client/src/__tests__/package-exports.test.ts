@@ -10,8 +10,10 @@ interface PackageManifest {
 const manifest = JSON.parse(
   readFileSync(new URL("../../package.json", import.meta.url), "utf-8")
 ) as PackageManifest;
+// The build script writes the generated contracts first (`bun run --cwd ../.. contracts && `), then
+// runs `bun build` over the entries.
 const buildEntries = manifest.scripts.build
-  .match(/^bun build (.+) --outdir /)?.[1]
+  .match(/(?:^|&& )bun build (.+) --outdir /)?.[1]
   .split(" ")
   .filter((entry) => entry.endsWith(".ts"));
 

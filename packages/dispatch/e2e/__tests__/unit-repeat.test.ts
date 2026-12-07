@@ -1523,8 +1523,16 @@ driverRow(
     // to a child it waits for, so the tool heard nothing until its deadline. Here the workflow's
     // own step text runs from a script file under `bash -e`, as the runner runs it, over a copy
     // of the package whose one row spins, and the driver sends SIGINT to that bash alone once the
-    // row has begun. The report must name the SIGINT and the row, well before the deadline.
-    const directory = scratch();
+    // row has begun. The report must name the SIGINT and the row, well before the deadline. The
+    // copy stands at packages/dispatch under a root whose `contracts` script does nothing, as its
+    // own `build:contracts` does: the package's `test:harness` runs `bun run --cwd ../.. contracts`
+    // before its tests.
+    const root = scratch();
+    await Bun.write(
+      join(root, "package.json"),
+      `${JSON.stringify({ name: "cancelled-step-root", private: true, scripts: { contracts: "true" } })}\n`
+    );
+    const directory = join(root, "packages", "dispatch");
     const mark = join(directory, "row-began");
     const rows = join(directory, "e2e", "__tests__");
     const tools = join(directory, "e2e", "tools");

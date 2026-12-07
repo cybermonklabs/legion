@@ -4,6 +4,7 @@
 --- a/src/block-schema.ts
 +++ b/src/block-schema.ts
 @@ -1,27 +1,127 @@
++import { PARENT_ATTRIBUTE } from "@legion/contracts";
 +import type {
 +  BlockAttributeKind,
 +  BlockAttributeSchema,
@@ -12,8 +13,7 @@
 +  BlockSchema,
 +  BlockSchemaElement,
 +  BlockTypeSchema,
-+} from "@legion/contracts";
-+import { PARENT_ATTRIBUTE } from "@legion/contracts";
++} from "@legion/contracts/generated/block-schema";
 +import {
 +  type DOMOutputSpec,
 +  DOMParser,

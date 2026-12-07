@@ -7,9 +7,11 @@ import { goModPins, goPinProblem } from "./pins";
 // Each generator's pin (docs/contracts.md, "Generators and their versions"). The Go pins are read
 // from what `go mod edit -json` prints for a go.mod, whose captures beside this file are the
 // parser's fixtures: testdata/pins-*.mod, and the JSON go 1.27.3 printed for each
-// (`GOWORK=off go mod edit -json pins-<name>.mod`). The first rows hold the captures to what the
-// go on this host prints, the next read them, and the rows through the command plant each .mod as
-// the pin of a fixture tree's step (scripts/contracts/fixture.ts).
+// (`GOWORK=off go mod edit -json pins-<name>.mod`). The first rows hold that the pins read from
+// what the go on this host prints are the pins read from each capture: builds of one go version
+// print the JSON differently (one prints `"Exclude": null` for a list another omits), so the
+// bytes are no test of the pins. The next rows read the captures, and the rows through the
+// command plant each .mod as the pin of a fixture tree's step (scripts/contracts/fixture.ts).
 
 const testdata = join(import.meta.dir, "testdata");
 const capture = (name: string) => readFileSync(join(testdata, `${name}.json`), "utf8");
@@ -22,7 +24,7 @@ const OAPI_TOOL = `${OAPI_MODULE}/cmd/oapi-codegen`;
 
 describe("the go mod edit -json captures", () => {
   for (const name of ["pins-single", "pins-block", "pins-not-required"]) {
-    test(`${name}.json is what go mod edit -json prints for ${name}.mod`, () => {
+    test(`go mod edit -json prints for ${name}.mod the pins ${name}.json holds`, () => {
       const done = Bun.spawnSync({
         cmd: ["go", "mod", "edit", "-json", `${name}.mod`],
         cwd: testdata,
@@ -31,7 +33,8 @@ describe("the go mod edit -json captures", () => {
         stderr: "pipe",
       });
       expect(done.stderr.toString()).toBe("");
-      expect(done.stdout.toString()).toBe(capture(name));
+      expect(done.exitCode).toBe(0);
+      expect(goModPins(done.stdout.toString())).toEqual(goModPins(capture(name)));
     });
   }
 });

@@ -267,6 +267,22 @@ The pack's prepack runs `bun run contracts` before it bundles the plugin, as pi-
 does (docs/contracts.md), and the command's emitter steps compile the Dispatch server: the job
 installs the Go packages/envoy/go.mod pins, with no cache, as pi_legion_build does.
 
+## Why pi_envoy_build points its extensions at the packed bundle
+
+The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts (dev
+sessions) load the source without a build. The published tarball ships only the self-contained
+dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other omp.extensions. Nothing
+restores the manifest: this job's tree is discarded, and no job commits a version, so the
+committed manifest keeps whatever it last held.
+
+## Why a plugin build reads repository.url back out of its tarball
+
+pi_envoy_build and pi_legion_build each read repository.url back out of the tarball the publish
+job will hand npm, not out of the working tree the step before wrote: the packed manifest is what
+npm verifies the provenance against, and npm refuses a publish with provenance whose url is not
+the publishing repository's. So this is the check that catches a regression at the moment it
+would refuse the publish, here in the build job rather than in the job holding the credentials.
+
 ## Why pi_legion_build installs Go
 
 The pack's prepack runs pi-legion's `build`, which runs `bun run contracts` first
@@ -286,6 +302,14 @@ $PI_LEGION_VERSION_ARGS names (the workflow's `env:` says why each is there).
 This release's own changelog entries, as in pi_envoy_build and for the reasons given
 there: the fragments this release's own commits first added, and the `notes` line
 fold-notes prints says whether there were any.
+
+## Why pi_legion_build points the manifest at the publishing repository
+
+As in pi_envoy_build, and for the reason .github/scripts/release-pi-envoy-manifest-repository.sh
+gives: npm refuses a publish with provenance whose repository.url is not the publishing
+repository's, case for case, and the publish job packs nothing of its own. The committed manifest
+keeps today's repository; this writes whichever one the job runs in, and this job's tree is
+discarded.
 
 ## What claude_envoy_build packs and why it builds the plugin first
 

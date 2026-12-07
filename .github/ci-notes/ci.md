@@ -2094,6 +2094,14 @@ ci-ok-report step's, the step every job ci-ok judges ends with. The script's fet
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
 
+## What the priority-conflicts job checks out
+
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
+edited-migrations-base.sh that one runs for main's commit under the group and its fetch helper
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the ci-ok-report action, so
+the .github cone is the whole checkout it needs.
+
 ## What the changes job selects, and the two terms every job carries
 
 Selects the jobs that read what this change touched. Skipped on a draft pull request, so no
