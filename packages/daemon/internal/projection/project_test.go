@@ -1527,7 +1527,7 @@ func TestTheServedStateNamesTheRunningDeploymentRole(t *testing.T) {
 		return record.Issue{Key: key, Project: project, Tree: key, Phase: p, Status: "in_progress",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Rank: key,
 			Running: []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: running,
-				Phase: at, Agent: claim.Agent(running)}},
+				Phase: at, Agent: claim.Agent(running), RunsAsAgent: claim.Agent(running)}},
 			ObservedStepRole: running}
 	}
 	held := issue("LEGION-71", phase.Held, checker)

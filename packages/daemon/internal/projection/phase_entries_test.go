@@ -25,7 +25,9 @@ import (
 // The row of a role the issue has moved past is read by nothing: LEGION-20's planner stands on
 // an entry of its own and the issue's view carries its implementer's. At step the two numbers are
 // the role's of the issue's running step, which the plan names and no phase does: LEGION-70's
-// checker.
+// checker, whose given number is read from the running step's worker (record.StepWorkerOfRunning):
+// its row names no step, so the claim is the one its plan name runs on (RunsAsAgent), the
+// checker's own, as a read of the plan rows names it.
 func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	const project = "LEGION"
 	issue := func(key string, p phase.Phase, status string) record.Issue {
@@ -34,7 +36,7 @@ func TestProjectShowsThePhaseEntryAndTheEntryTheRoleWasGiven(t *testing.T) {
 	}
 	atStep := issue("LEGION-70", phase.Step, "in_progress")
 	atStep.Running = []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}, Role: "checker",
-		Phase: phase.Step, Agent: "checker"}}
+		Phase: phase.Step, Agent: "checker", RunsAsAgent: "checker"}}
 	store := projectionStore{
 		issues: []record.Issue{
 			issue("LEGION-20", phase.Implementing, "in_progress"),
