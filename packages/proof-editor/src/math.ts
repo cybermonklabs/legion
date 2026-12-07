@@ -59,9 +59,8 @@ export function canonicalInlineSource(source: string, cell = false): string {
   let line = trimInlineSource(withoutComments(source));
   // The one line can close a `\verb` a line ending cut, at its end: trim that line too.
   if (/[\n\r]/.test(line)) line = trimInlineSource(oneLineSource(line));
-  // The braces change which text groups hold their dollars, so they come before the dollars.
-  line = escapedDollars(verbBraces(respelledVerbs(line, cell), cell));
-  return cell && line.includes("|") ? cellVerts(line) : line;
+  line = escapedDollars(trimInlineSource(respelledVerbs(line, cell)));
+  return settledOpenVerbs(cell && line.includes("|") ? cellVerts(line) : line);
 }
 
 /** `source` with each dollar unescapedDollars finds written with a backslash before it. */
@@ -230,7 +229,8 @@ interface VerbToken {
  * none closes it.
  */
 function verbContent(source: string, verb: VerbToken): string {
-  return source.slice(verb.at + verb.width, verb.end < 0 ? verb.lineEnd : verb.end - verb.width);
+  const width = /[\ud800-\udbff]/.test(verb.delimiter) ? 2 : verb.width;
+  return source.slice(verb.at + width, verb.end < 0 ? verb.lineEnd : verb.end - verb.width);
 }
 
 // The units the `.` of KaTeX's verb patterns does not match.
@@ -255,6 +255,14 @@ function lineTerminatorFrom(source: string, from: number): number {
  * line feed.
  */
 function eachVerb(source: string, visit: (verb: VerbToken) => void): void {
+  scanVerbs(source, false, visit);
+}
+
+/**
+ * Reads eachVerb's tokens. When respelling, an unclosed verb's delimiter is already treated as
+ * its replacement: it escapes nothing and starts no comment in the written form.
+ */
+function scanVerbs(source: string, respelling: boolean, visit: (verb: VerbToken) => void): void {
   if (!source.includes("\\verb")) return;
   // The line that holds a token's content, and the last offset in it of each unit, read once it is
   // needed.
@@ -298,6 +306,11 @@ function eachVerb(source: string, visit: (verb: VerbToken) => void): void {
         index = verb.end - 1;
         continue;
       }
+      if (respelling) {
+        index = opener.at + opener.width - 1;
+        escaped = false;
+        continue;
+      }
     }
     escaped = char === "\\" && !escaped;
   }
@@ -313,72 +326,81 @@ function verbRegions(source: string): Map<number, number> | undefined {
   return regions;
 }
 
-// The order in which a `\verb` that no backslash or dollar may delimit takes another delimiter.
+// The list of canonical verb delimiters, in preference order.
 const verbDelimiters = "|!+/:;=";
 
 /**
- * `source` with each `\verb` that its delimiter cannot hold in the canonical form delimited by
- * `freeVerbDelimiter` of its content: one whose delimiter is a dollar, and one whose delimiter is a
- * backslash and whose content holds a dollar. In a table cell (`cell`) no delimiter puts a
- * backslash right before a `|`, which the cell would read as KaTeX's double bar: a backslash takes
- * no content that starts with `|`, and a `|` none that ends in an odd run of backslashes, as the
- * source wrote it or here. There a verb is split between each `|` of its content and the odd run of
- * backslashes right before it, and each part takes a delimiter by the same rules; one whose
- * delimiter is a high surrogate is not, since its content starts with the low one. There too a
- * `\verb` that no delimiter closes takes another where its delimiter is a space or a letter of
- * `Vert` and its content holds such a `|`, since the `\Vert ` `cellVerts` writes for that `|` would
- * close it. No delimiter taken here is one of a `\verb` earlier on its line that no delimiter
- * closes, which it would close on the next read. A dollar left in a content is escaped as in any
- * verb region.
+ * Writes every verb's delimiter by pmdoc's CanonicalInlineSource list, cell and open-set rules.
+ * A closed verb in a cell is split at each odd-backslash bar in its content.
  */
 function respelledVerbs(source: string, cell: boolean): string {
+  const verbs: VerbToken[] = [];
+  const removed = new Set<number>();
+  scanVerbs(source, true, (verb) => {
+    verbs.push(verb);
+    if (verbLineTerminator.test(verb.delimiter)) {
+      removed.add(verb.at);
+      if (verb.end >= 0) removed.add(verb.end - verb.width);
+    }
+  });
+  if (verbs.length === 0) return source;
+  // Only a terminator that survives respelling ends an unclosed verb's written line.
+  const endings: number[] = [];
+  for (let at = 0; at < source.length; at++) {
+    if (verbLineTerminator.test(source.charAt(at)) && !removed.has(at)) endings.push(at);
+  }
+  endings.push(source.length);
   let respelled = "";
   let written = 0;
-  let scanned = 0;
+  let line = 0;
   const open = new Set<string>();
-  eachVerb(source, (verb) => {
-    if (verbLineTerminator.test(source.slice(scanned, verb.start))) open.clear();
-    scanned = verb.start;
-    let content = verbContent(source, verb);
+  for (const verb of verbs) {
+    while (endings[line] < verb.start) {
+      open.clear();
+      line++;
+    }
+    let content =
+      verb.end < 0
+        ? source.slice(
+            verb.at + (/[\ud800-\udbff]/.test(verb.delimiter) ? 2 : verb.width),
+            endings[line]
+          )
+        : verbContent(source, verb);
     const closed = verb.end >= 0;
     const oddEnd = (text: string) => backslashesBefore(text, text.length) % 2 === 1;
-    let respell = true;
-    switch (verb.delimiter) {
-      case "$":
-        break;
-      case "\\":
-        respell = content.includes("$") || (cell && content.startsWith("|"));
-        break;
-      case "|":
-        respell = cell && closed && oddEnd(content);
-        break;
-      default:
-        respell =
-          cell &&
-          oddBarIn(content) >= 0 &&
-          (closed ? !/[\ud800-\udbff]/.test(verb.delimiter) : " Vert".includes(verb.delimiter));
-    }
+    const respell =
+      !verbDelimiters.includes(verb.delimiter) ||
+      open.has(verb.delimiter) ||
+      content.includes(verb.delimiter) ||
+      (cell && closed && (oddBarIn(content) >= 0 || (verb.delimiter === "|" && oddEnd(content))));
     if (!respell) {
       if (!closed) open.add(verb.delimiter);
-      return;
+      continue;
     }
     respelled += source.slice(written, verb.at);
-    written = verb.at + verb.width;
+    written = verb.at + (/[\ud800-\udbff]/.test(verb.delimiter) ? 2 : verb.width);
     if (!closed) {
       const delimiter = freeVerbDelimiter(content, true, open);
       respelled += delimiter;
       open.add(delimiter);
-      return;
+      continue;
     }
     for (let first = true; content !== "" || first; first = false) {
       const split = cell ? oddBarIn(content) : -1;
       const part = content.slice(0, split < 0 ? content.length : split);
       content = content.slice(part.length);
-      const delimiter = freeVerbDelimiter(part, !cell || !oddEnd(part), open);
+      const barAllowed = !cell || !oddEnd(part);
+      const delimiter =
+        verbDelimiters.includes(verb.delimiter) &&
+        !open.has(verb.delimiter) &&
+        !part.includes(verb.delimiter) &&
+        (verb.delimiter !== "|" || barAllowed)
+          ? verb.delimiter
+          : freeVerbDelimiter(part, barAllowed, open);
       respelled += `${first ? "" : source.slice(verb.start, verb.at)}${delimiter}${part}${delimiter}`;
     }
-    written = verb.end;
-  });
+    written = verb.end + (/[\ud800-\udbff]/.test(verb.delimiter) ? 1 : 0);
+  }
   return written === 0 ? source : respelled + source.slice(written);
 }
 
@@ -419,29 +441,71 @@ function freeVerbDelimiter(content: string, bar: boolean, taken?: Set<string>): 
 }
 
 /**
- * `source` with `{}` after each verb region whose closing delimiter is a backslash where a
- * backslash follows it, a written one before a dollar that Markdown reads bare included, or in a
- * table cell (`cell`) a `|`, and after each whose closing delimiter is a backslash or White_Space
- * where it ends the source.
+ * Chooses an unclosed verb's fallback from its written content, after later verbs and cell bars
+ * have their final spelling. Listed delimiters stay; earlier listed open verbs reserve theirs.
+ * Reading suffixes backwards visits each content unit once.
  */
-function verbBraces(source: string, cell: boolean): string {
-  let braced = "";
-  let written = 0;
+function settledOpenVerbs(source: string): string {
+  const verbs: (VerbToken & { taken: number })[] = [];
+  let taken = 0;
+  let lineEnd = -1;
+  let fallback = false;
   eachVerb(source, (verb) => {
-    if (verb.end < 0) return;
-    if (verb.end === source.length) {
-      if (verb.delimiter !== "\\" && !whiteSpace.test(verb.delimiter)) return;
-    } else {
-      const next = source.charAt(verb.end);
-      const bareDollar = next === "$" && backslashesBefore(source, verb.end) % 2 === 0;
-      if (verb.delimiter !== "\\" || (next !== "\\" && !bareDollar && (!cell || next !== "|"))) {
-        return;
-      }
+    if (verb.end >= 0) return;
+    if (verb.lineEnd !== lineEnd) {
+      taken = 0;
+      lineEnd = verb.lineEnd;
     }
-    braced += `${source.slice(written, verb.end)}{}`;
-    written = verb.end;
+    verbs.push({ ...verb, taken });
+    const index = verbDelimiters.indexOf(verb.delimiter);
+    if (index >= 0) taken |= 1 << index;
+    else fallback = true;
   });
-  return written === 0 ? source : braced + source.slice(written);
+  if (!fallback) return source;
+  const held = new Set<string>();
+  let scanned = source.length;
+  let end = -1;
+  let changed = false;
+  for (let index = verbs.length - 1; index >= 0; index--) {
+    const verb = verbs[index];
+    if (verb.lineEnd !== end) {
+      held.clear();
+      end = verb.lineEnd;
+      scanned = verb.lineEnd;
+    }
+    for (const char of source.slice(verb.at + verb.width, scanned)) held.add(char);
+    if (!verbDelimiters.includes(verb.delimiter)) {
+      let delimiter = "";
+      for (let at = 0; at < verbDelimiters.length; at++) {
+        const candidate = verbDelimiters.charAt(at);
+        if (!held.has(candidate) && (verb.taken & (1 << at)) === 0) {
+          delimiter = candidate;
+          break;
+        }
+      }
+      if (delimiter === "") {
+        for (let code = 0xa1; ; code++) {
+          const char = String.fromCodePoint(code);
+          if (!held.has(char) && !whiteSpace.test(char) && (code < 0xd800 || code > 0xdfff)) {
+            delimiter = char;
+            break;
+          }
+        }
+      }
+      changed ||= delimiter !== verb.delimiter;
+      verb.delimiter = delimiter;
+    }
+    held.add(verb.delimiter);
+    scanned = verb.at;
+  }
+  if (!changed) return source;
+  let result = "";
+  let written = 0;
+  for (const verb of verbs) {
+    result += source.slice(written, verb.at) + verb.delimiter;
+    written = verb.at + verb.width;
+  }
+  return result + source.slice(written);
 }
 
 interface VerbOpener {
@@ -514,8 +578,7 @@ interface InlineDollar {
  * holds only its own units: where a `}` of a verb region's content closes the group, that region
  * holds each dollar after the group's end as any verb region does. A run of backslashes counts
  * every unit here, a verb region's too, as Markdown's dollar rule reads it: a `$` it reads as
- * escaped needs no backslash, and one it reads bare gets one. A `\verb` that no `(` or `)` closes
- * yet reads to the end, since a parenthesis written after it would close it on the next read.
+ * escaped needs no backslash, and one it reads bare gets one.
  */
 function unescapedDollars(source: string): InlineDollar[] {
   const dollars: InlineDollar[] = [];
@@ -526,8 +589,6 @@ function unescapedDollars(source: string): InlineDollar[] {
   const verbs: VerbToken[] = [];
   eachVerb(source, (verb) => {
     if (verb.end >= 0) verbs.push(verb);
-    else if (verb.delimiter === "(" || verb.delimiter === ")")
-      verbs.push({ ...verb, end: source.length });
   });
   const pending = [-1];
   let backslashes = 0;

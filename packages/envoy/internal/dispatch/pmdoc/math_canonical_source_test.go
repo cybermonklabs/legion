@@ -266,16 +266,16 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`}$a$`, false, `}\(a\)`},
 		{`\verb|%|` + "\nx", false, `\verb|%| x`},
 		{`\verb*|%|` + "\nx", false, `\verb*|%| x`},
-		{`\verb%a%` + "\nx", false, `\verb%a% x`},
+		{`\verb%a%` + "\nx", false, `\verb|a| x`},
 		{"a\\verb|x|%c\nb", false, `a\verb|x|b`},
 		{`\\verb|%|` + "\nx", false, `\\verb|x`},
 		{`\\\verb|%|` + "\nx", false, `\\\verb|%| x`},
 		{`\verb|%|`, false, `\verb|%|`},
 		{`\text{\verb|{| $a$}`, false, `\text{\verb|{| \(a\)}`},
-		{`\verb*b\ab%c` + "\nd", false, `\verb*b\abd`},
-		{`\verb*b\ab%c` + "\n@d", false, `\verb*b\ab@d`},
-		{`\verb😀%😀` + "\nx", false, `\verb😀%😀 x`},
-		{`\verb*😀%😀` + "\nx", false, `\verb*😀%😀 x`},
+		{`\verb*b\ab%c` + "\nd", false, `\verb*|\a|d`},
+		{`\verb*b\ab%c` + "\n@d", false, `\verb*|\a|@d`},
+		{`\verb😀%😀` + "\nx", false, `\verb|%| x`},
+		{`\verb*😀%😀` + "\nx", false, `\verb*|%| x`},
 		{`\verb|%` + "\nx", false, `\verb|x`},
 		{`\verbx%c` + "\nb", false, `\verbx b`},
 		{`\verb|a` + "\u2028%|\nx", false, "\\verb|a\u2028x"},
@@ -292,8 +292,8 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		// the group, holds each dollar after the group as any verb region does.
 		{`\text{\verb|}$a$|}`, false, `\text{\verb|}\$a\$|}`},
 		{`\text{\verb|}$a$|}`, true, `\text{\verb|}\$a\$|}`},
-		{`\text{\verb}+{$$x}}`, false, `\text{\verb}+{\$\$x}}`},
-		{`\text{\verb}+{$$x}}`, true, `\text{\verb}+{\$\$x}}`},
+		{`\text{\verb}+{$$x}}`, false, `\text{\verb|+{\$\$x|}`},
+		{`\text{\verb}+{$$x}}`, true, `\text{\verb|+{\$\$x|}`},
 		{`\text{\verb|}$|}`, false, `\text{\verb|}\$|}`},
 		{`\text{\verb|}$|}`, true, `\text{\verb|}\$|}`},
 		{`\text {if $x$}`, false, `\text {if \(x\)}`},
@@ -304,52 +304,48 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\text{a$b}`, false, `\text{a$b}`},
 		{`\text{a $b$`, false, `\text{a \(b\)`},
 		// A verb's closing backslash escapes nothing after it, so a comment or a `\verb` follows.
-		{`\verb\x\%c` + "\nb", false, `\verb\x\b`},
-		{`\verb*\x\%c` + "\nb", false, `\verb*\x\b`},
-		{`\verb\x\\verb|%|c` + "\nb", false, `\verb\x\{}\verb|%|c b`},
-		{`\verb*\x\\verb*|%|c` + "\nb", false, `\verb*\x\{}\verb*|%|c b`},
-		// A verb whose backslash or White_Space delimiter ends the source takes `{}` after it, as
-		// does one whose closing backslash a backslash follows, a written one before a bare dollar
-		// included, or in a table cell a `|`.
-		{`\verb\a\`, false, `\verb\a\{}`},
-		{`\verb*\a\`, false, `\verb*\a\{}`},
-		{`\verb\a\ `, false, `\verb\a\{}`},
-		{`\verb*\a\ `, false, `\verb*\a\{}`},
-		{`\verb a `, false, `\verb a {}`},
-		{`\verb* a `, false, `\verb* a {}`},
-		{"\\verb\ta\t", false, "\\verb\ta\t{}"},
-		{`\verb\\`, false, `\verb\\{}`},
-		{`\verb\a\\\`, false, `\verb\a\{}\\`},
-		{`\verb\a\\`, false, `\verb\a\{}`},
-		{`\verb\a\\ `, false, `\verb\a\{}\space`},
-		{`\verb\a\\$`, false, `\verb\a\{}\$`},
-		{`\verb*\a\\$`, false, `\verb*\a\{}\$`},
-		{`\verb\\$`, false, `\verb\\{}\$`},
-		{`\verb\a\|b`, true, `\verb\a\{}|b`},
-		{`\verb*\a\|b`, true, `\verb*\a\{}|b`},
-		{`\verb\a\|b`, false, `\verb\a\|b`},
-		// A line ending folds no byte of a verb, its whitespace delimiters included.
-		{`\verb a ` + "\nb", false, `\verb a  b`},
-		{`\verb  ` + "\nb", false, `\verb   b`},
-		// KaTeX reads a line terminator after `\verb` or `\verb*` as its delimiter. One line holds
-		// no LF or CR, so a verb that one of them delimits takes another delimiter, and a verb that
-		// U+2028 delimits stays. The fold reads the verbs once: a `\verb` a line ending left
-		// unclosed is folded with it, and a later verb that a line ending delimits takes another.
+		{`\verb\x\%c` + "\nb", false, `\verb|x|b`},
+		{`\verb*\x\%c` + "\nb", false, `\verb*|x|b`},
+		{`\verb\x\\verb|%|c` + "\nb", false, `\verb|x|\verb|%|c b`},
+		{`\verb*\x\\verb*|%|c` + "\nb", false, `\verb*|x|\verb*|%|c b`},
+		// Every verb takes a listed delimiter, including one whose delimiter ends the source or
+		// stands before a backslash, a dollar or a cell bar.
+		{`\verb\a\`, false, `\verb|a|`},
+		{`\verb*\a\`, false, `\verb*|a|`},
+		{`\verb\a\ `, false, `\verb|a|`},
+		{`\verb*\a\ `, false, `\verb*|a|`},
+		{`\verb a `, false, `\verb|a|`},
+		{`\verb* a `, false, `\verb*|a|`},
+		{"\\verb\ta\t", false, `\verb|a|`},
+		{`\verb\\`, false, `\verb||`},
+		{`\verb\a\\\`, false, `\verb|a|\\`},
+		{`\verb\a\\`, false, `\verb|a|`},
+		{`\verb\a\\ `, false, `\verb|a|\space`},
+		{`\verb\a\\$`, false, `\verb|a|\$`},
+		{`\verb*\a\\$`, false, `\verb*|a|\$`},
+		{`\verb\\$`, false, `\verb||\$`},
+		{`\verb\a\|b`, true, `\verb|a||b`},
+		{`\verb*\a\|b`, true, `\verb*|a||b`},
+		{`\verb\a\|b`, false, `\verb|a||b`},
+		// A fold leaves the verb's content intact, and its whitespace delimiter is respelled.
+		{`\verb a ` + "\nb", false, `\verb|a| b`},
+		{`\verb  ` + "\nb", false, `\verb|| b`},
+		// KaTeX reads a line terminator after `\verb` or `\verb*` as its delimiter. Every such
+		// delimiter is respelled; LF and CR outside verb regions fold to spaces.
 		{"\\verb*\na\n", false, `\verb*|a|`},
 		{"\\verb\na\nb", false, `\verb|a|b`},
-		{"\\verb\u2028)\u2028", false, "\\verb\u2028)\u2028{}"},
-		{"\\verb\u2028)\u2028x", false, "\\verb\u2028)\u2028x"},
-		{"\\verb\n{\\verb*\r\t\r\n)", false, "\\verb {\\verb*|\t| )"},
+		{"\\verb\u2028)\u2028", false, `\verb|)|`},
+		{"\\verb\u2028)\u2028x", false, `\verb|)|x`},
+		{"\\verb\n{\\verb*\r\t\r\n)", false, "\\verb!{\\verb*|\t|!)"},
 		// No delimiter the fold takes is that of a `\verb` earlier on the joined line that no
 		// delimiter closes on its own line, up to a U+2028 or U+2029 the joined line keeps.
 		{"\\verb|x\n\\verb\na\n", false, `\verb|x \verb!a!`},
 		{"\\verb|x\n\\verb\na\n", true, `\verb|x \verb!a!`},
 		{"\\verb|x\u2028\\verb\na\n", false, "\\verb|x\u2028\\verb|a|"},
 		{"\\verb|x\u2028\n\\verb\na\n", false, `\verb|x \verb!a!`},
-		{"\\verb|x\\verb\u2028b\u2028\n\\verb\na\n", false, "\\verb|x\\verb\u2028b\u2028 \\verb|a|"},
-		// A `\verb` whose delimiter is a dollar, or a backslash with a dollar in its content, takes
-		// the first of `|!+/:;=` its content does not hold, and a dollar left in it is written
-		// `\$`; where the content holds all seven it takes the first code point from U+00A1 on.
+		{"\\verb|x\\verb\u2028b\u2028\n\\verb\na\n", false, `\verb!x\verb|b| \verb|a|`},
+		// A dollar left in a verb's content is written `\$`; where the content holds all seven
+		// listed delimiters it takes the first code point from U+00A1 on.
 		{`\verb\a$b\`, false, `\verb|a\$b|`},
 		{`\verb*\a$b\`, false, `\verb*|a\$b|`},
 		{`\verb$a$`, false, `\verb|a|`},
@@ -366,11 +362,10 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		// cell would read with that backslash as a double bar.
 		{`\verb$a\$`, false, `\verb|a\|`},
 		{`\verb$a\$`, true, `\verb!a\!`},
-		// There no delimiter puts a backslash right before a `|`: a backslash takes no content that
-		// starts with `|`, and a `|` none that ends in an odd run of backslashes.
+		// In a table cell no delimiter puts a backslash right before a `|`.
 		{`\verb\|x\`, true, `\verb!|x!`},
 		{`\verb*\|x\`, true, `\verb*!|x!`},
-		{`\verb\|x\`, false, `\verb\|x\{}`},
+		{`\verb\|x\`, false, `\verb!|x!`},
 		{`\verb|a\|`, true, `\verb!a\!`},
 		{`\verb*|a\|`, true, `\verb*!a\!`},
 		{`\verb|a\|`, false, `\verb|a\|`},
@@ -379,8 +374,7 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\verb!a\|b!`, true, `\verb!a\!\verb!|b!`},
 		{`\verb!a\|b\|c!`, true, `\verb!a\!\verb!|b\!\verb!|c!`},
 		{`\verb!a\|b!`, false, `\verb!a\|b!`},
-		// There a `\verb` that no delimiter closes, whose delimiter is a space or a letter of
-		// `Vert`, takes another where its content holds such a `|`, which `\Vert ` replaces.
+		// An unclosed verb takes a listed delimiter too, so a cell's `\Vert` cannot close it.
 		{`\verb a\|b`, true, `\verb!a\Vert b`},
 		{`\verb*Va\|b`, true, `\verb*!a\Vert b`},
 		// A `\verb` that no delimiter closes on its line takes one its line does not hold after it.
@@ -390,9 +384,21 @@ func mathGroupedCanonicalRows() []mathCanonicalRow {
 		{`\verb*\text{$}$`, false, `\verb*|text{\$}\$`},
 		// No delimiter taken closes a `\verb` earlier on its line that no delimiter closes.
 		{`\verb|a \verb$b$`, false, `\verb|a \verb!b!`},
-		// A `\verb` that no `(` or `)` closes yet reads to the end, since a parenthesis written
-		// after it would close it.
-		{`\verb(\text{$x$}$y$`, false, `\verb(\text{\$x\$}\$y\$`},
+		{`\verb(\text{$x$}$y$`, false, `\verb|\text{$x$}\(y\)`},
+		// A formula after a backslash-delimited verb pairs outside the verb's region, even where
+		// a brace in that region ends a held text group.
+		{`\text{\verb\a}a\$y$}`, false, `\text{\verb|a}a|\(y\)}`},
+		{`\text{\verb\a}a\$y$}`, true, `\text{\verb|a}a|\(y\)}`},
+		{`\text{ \verb\a{\$y$}`, false, `\text{ \verb|a{|\(y\)}`},
+		{`\text{ \verb\a{\$y$}`, true, `\text{ \verb|a{|\(y\)}`},
+		{`\text{a\verb\%{\$y$}`, false, `\text{a\verb|%{|\(y\)}`},
+		{`\text{a\verb\%{\$y$}`, true, `\text{a\verb|%{|\(y\)}`},
+		{`\text{$x$\verb\}{{\$y$}`, false, `\text{$x$\verb|}{{|\(y\)}`},
+		{`\text{$x$\verb\}{{\$y$}`, true, `\text{$x$\verb|}{{|\(y\)}`},
+		{`\text{\text{b}\verb\{a{\$y$}`, false, `\text{\text{b}\verb|{a{|\(y\)}`},
+		{`\text{\text{b}\verb\{a{\$y$}`, true, `\text{\text{b}\verb|{a{|\(y\)}`},
+		{`\text{\verb\a}}{\$y$}`, false, `\text{\verb|a}}{|\(y\)}`},
+		{`\text{\verb\a}}{\$y$}`, true, `\text{\verb|a}}{|\(y\)}`},
 	}
 }
 

@@ -341,39 +341,27 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // then space, tab, LF or CR) is written `\space`; any other ending unescaped backslash is dropped,
 // since it would escape the closing `$`. A verb region that ends the source keeps all its bytes.
 // Each remaining LF or CR, with the whitespace around it outside verb regions, is written as one
-// space, and a verb that LF or CR delimits takes another delimiter, as below: an inline formula's
-// dollars hold one line, and a verb's whitespace delimiter stays (`\verb a ` then LF then `b` is
-// `\verb a  b`). The fold reads the regions once, so that line holds no LF or CR. The trim reads
-// that line again, where a `\verb` a line ending cut may close at the end.
+// space: an inline formula's dollars hold one line. The fold reads the regions once, leaving
+// their whitespace delimiters intact until respelling (`\verb a ` then LF then `b` becomes
+// `\verb|a| b`). The trim reads that line again, where a verb a line ending cut may close at the
+// end, and reads the respelled line where a source region no longer shields its ending.
 //
-// On that line a `\verb` whose delimiter is a dollar, and one whose delimiter is a backslash and
-// whose content holds a dollar, take the first of `|`, `!`, `+`, `/`, `:`, `;` and `=` that their
-// content does not hold as their delimiter (`\verb$a$` is `\verb|a|`, and `\verb\a$b\` is
-// `\verb|a\$b|`, its dollar written below), since no backslash may stand before a dollar inside
-// the one and the other's delimiter is the dollar itself; so does a verb that LF or CR delimits,
-// as the lines join (`\verb*` then LF, `a` and LF is `\verb*|a|`). A content that holds all seven
-// takes the first code point from U+00A1 on that is no White_Space and that it does not hold. In a
-// table cell no delimiter puts a backslash right before a `|`, which the cell would read with that
-// backslash as a double bar: a backslash delimiter takes no content that starts with `|`, and a
-// `|` none that ends in an odd run of backslashes, as the source wrote it or here, so such a verb
-// takes the next delimiter of the list. There a content that holds a backslash right before a `|`
-// is split between the two, each part a `\verb` of its own whose delimiter follows the same rules
-// (`\verb!a\|b!` is `\verb!a\!\verb!|b!`), unless its delimiter lies above U+FFFF; and a `\verb`
-// that no delimiter closes, whose delimiter is a space or a letter of `Vert`, takes another where
-// its content holds such a `|`, which `\Vert ` replaces below. Where no delimiter closes a `\verb`
-// on its own line of the source, its content is the rest of the line, and no delimiter taken after
-// it, as the lines join or on the one line, is its delimiter, up to a U+2028 or U+2029 that ends
-// the line (`\verb|x` then LF, `\verb`, LF, `a` and LF is `\verb|x \verb!a!`). A `\verb` that only
-// the join makes, out of the content of a verb the source closes on its own line, is not read
-// for this: its source is a KaTeX error, since a `\verb` before it closes on no line, and its
-// canonical form is still a fixed point. Then `{}` follows a verb whose closing delimiter is a
-// backslash wherever a backslash comes right after it, a backslash written before a dollar that
-// Markdown reads bare included, or in a table cell a `|`, so that
-// neither the dollar rule nor the cell rule reads that delimiter as an escape (`\verb\a\\$` is
-// `\verb\a\{}\$`, and `\verb\a\|b` in a cell is `\verb\a\{}|b`, whose `|` the cell escapes). So it
-// does after a verb whose closing delimiter is a backslash or White_Space and ends the source
-// (`\verb\a\` and `\verb\a\ ` are `\verb\a\{}`, and `\verb a ` is `\verb a {}`): neither delimiter
-// can stand before the closing `$`.
+// Every `\verb` and `\verb*`, closed or unclosed on its line, keeps its delimiter only where it
+// is one of `|`, `!`, `+`, `/`, `:`, `;` and `=`, its content does not hold it, and the cell and
+// open-set rules below allow it. Otherwise it takes the first of that list its content does not
+// hold. A content that holds all seven takes the first code point from U+00A1 on that is no
+// White_Space and that it does not hold. Thus `\verb$a$` is `\verb|a|`, `\verb\a$b\` is
+// `\verb|a\$b|` (its dollar written below), and `\text{\verb\a}a\$y$}` is
+// `\text{\verb|a}a|\(y\)}`, which KaTeX draws as `a}ay`.
+//
+// In a table cell no delimiter puts a backslash right before a `|`: a `|` takes no content that
+// ends in an odd run of backslashes. A content holding a backslash right before a `|` is split
+// between the two, each part a verb whose delimiter follows the same rule (`\verb!a\|b!` is
+// `\verb!a\!\verb!|b!`). An unclosed verb's content is the rest of its written line, after later
+// verbs and cell bars have their final spelling. No delimiter taken is that of an earlier verb
+// left unclosed on that line, up to a U+2028 or U+2029 that survives there (`\verb|x` then LF,
+// `\verb`, LF, `a` and LF is `\verb|x \verb!a!`). A verb that only the join makes is read on the
+// joined line; its source was a KaTeX error.
 //
 // On that one-line source an unescaped `\text{` whose group balances is kept whole, including
 // every dollar inside it. For this test, every `{` adds depth and every `}` takes one; a run of
@@ -388,33 +376,29 @@ func (m *compiledManifest) dropsFormula(source string) bool {
 // unmatched `}` changes nothing. Braces inside verb regions take no part; a held group is one
 // atom. Each unpaired dollar, and every unescaped dollar inside a verb region outside a held
 // group, is written `\$`: these literal dollars cannot stand between Markdown's dollars. Here
-// a run of backslashes counts every byte, as Markdown's dollar rule reads it: the `$` of
-// `\verb\a\$` is escaped, and a backslash written before it would let it close the formula. The
-// verb regions here are the ones the written source holds, which its next read finds; a `\verb`
-// that no `(` or `)` closes yet reads to the end, since a parenthesis written after it would
-// close it.
+// a run of backslashes counts every byte, as Markdown's dollar rule reads it: a dollar the run
+// already escapes needs no further backslash. The verb regions here are the ones the written
+// source holds, which its next read finds.
 // In a table cell an escaped `|`, with its last backslash, is written `\Vert`, followed by a space
 // where a letter or `@` follows. A cell escapes each remaining `|` and reads that backslash off
 // again (unescapeTablePipes); `\\|` would end the cell in both parsers.
 //
-// KaTeX draws a valid source and its canonical form alike, with five exceptions: inside
+// KaTeX draws a valid source and its canonical form alike, with four exceptions: inside
 // `\text{…}`, a space or a control word before a comment whose next line starts with whitespace
-// can lose a space; a dollar inside `\verb` gains a visible backslash; the `{}` after a `\verb`
-// draws the same text with one more empty group; and a verb split in a table cell draws the same
-// text in one more `texttt` span per split. The rule is its own fixed point. A source whose
-// canonical form is empty is an empty formula (emptyInlineSource).
+// can lose a space; a dollar inside `\verb` gains a visible backslash; and a verb split in a
+// table cell draws the same text in one more `texttt` span per split. The rule is its own fixed
+// point. A source whose canonical form is empty is an empty formula (emptyInlineSource).
 func CanonicalInlineSource(source string, cell bool) string {
 	source = trimInlineSource(withoutComments(source))
 	if strings.ContainsAny(source, "\n\r") {
 		// The one line can close a `\verb` a line ending cut, at its end: trim that line too.
 		source = trimInlineSource(oneLineSource(source))
 	}
-	// The braces change which text groups hold their dollars, so they come before the dollars.
-	source = escapedDollars(verbBraces(respelledVerbs(source, cell), cell))
+	source = escapedDollars(trimInlineSource(respelledVerbs(source, cell)))
 	if cell && strings.Contains(source, "|") {
 		source = cellVerts(source)
 	}
-	return source
+	return settledOpenVerbs(source)
 }
 
 // cellVerts is source with each `|` that ends an odd run of backslashes written, with that last
@@ -619,6 +603,12 @@ const verbLineTerminators = "\n\r\u2028\u2029"
 // is the delimiter: here such a token ends after the code point whose high surrogate closes it,
 // whose second unit KaTeX then refuses.
 func eachVerb(source string, visit func(verbToken)) {
+	scanVerbs(source, false, visit)
+}
+
+// scanVerbs reads eachVerb's tokens. When respelling, an unclosed verb's delimiter is already
+// treated as its replacement: it escapes nothing and starts no comment in the written form.
+func scanVerbs(source string, respelling bool, visit func(verbToken)) {
 	if !strings.Contains(source, `\verb`) {
 		return
 	}
@@ -658,6 +648,10 @@ func eachVerb(source string, visit func(verbToken)) {
 			visit(verb)
 			if verb.end >= 0 {
 				index = verb.end - 1
+				continue
+			}
+			if respelling {
+				index, escaped = at+width-1, false
 				continue
 			}
 		}
@@ -740,51 +734,58 @@ func verbRegions(source string) map[int]int {
 	return regions
 }
 
-// verbDelimiters is the order in which a `\verb` that no backslash or dollar may delimit takes
-// another delimiter (respelledVerbs).
+// verbDelimiters is the list of canonical verb delimiters, in preference order.
 const verbDelimiters = "|!+/:;="
 
-// respelledVerbs is source with each `\verb` that its delimiter cannot hold in the canonical form
-// delimited by freeVerbDelimiter of its content (verbToken.content): one whose delimiter is a
-// dollar, and one whose delimiter is a backslash and whose content holds a dollar. In a table cell
-// (cell) no delimiter puts a backslash right before a `|`, which the cell would read as KaTeX's
-// double bar: a backslash takes no content that starts with `|`, and a `|` none that ends in an odd
-// run of backslashes, as the source wrote it or here. There a verb is split between each `|` of its
-// content and the odd run of backslashes right before it, and each part takes a delimiter by the
-// same rules; one whose delimiter lies above U+FFFF is not, since KaTeX reads only that delimiter's
-// high surrogate and its content starts with the low one. There too a `\verb` that no delimiter
-// closes takes another where its delimiter is a space or a letter of `Vert` and its content holds
-// such a `|`, since the `\Vert ` cellVerts writes for that `|` would close it. No delimiter taken
-// here is one of a `\verb` earlier on its line that no delimiter closes, which it would close on
-// the next read. A dollar left in a content is escaped as in any verb region
-// (CanonicalInlineSource).
+// respelledVerbs writes every verb's delimiter by CanonicalInlineSource's list, cell and open-set
+// rules. A closed verb in a cell is split at each odd-backslash bar in its content.
 func respelledVerbs(source string, cell bool) string {
+	var verbs []verbToken
+	var removed map[int]bool
+	scanVerbs(source, true, func(verb verbToken) {
+		verbs = append(verbs, verb)
+		if strings.ContainsRune(verbLineTerminators, verb.delimiter) {
+			if removed == nil {
+				removed = make(map[int]bool)
+			}
+			removed[verb.at] = true
+			if verb.end >= 0 {
+				removed[verb.end-verb.width] = true
+			}
+		}
+	})
+	if len(verbs) == 0 {
+		return source
+	}
+	// Only a terminator that survives respelling ends an unclosed verb's written line.
+	var endings []int
+	for at, char := range source {
+		if strings.ContainsRune(verbLineTerminators, char) && !removed[at] {
+			endings = append(endings, at)
+		}
+	}
+	endings = append(endings, len(source))
 	var out strings.Builder
-	written, scanned := 0, 0
+	written, line := 0, 0
 	open := make(map[rune]bool)
-	eachVerb(source, func(verb verbToken) {
-		if strings.ContainsAny(source[scanned:verb.start], verbLineTerminators) {
+	for _, verb := range verbs {
+		for endings[line] < verb.start {
 			clear(open)
+			line++
 		}
-		scanned = verb.start
 		content := verb.content(source)
-		closed := verb.end >= 0
-		respell := true
-		switch verb.delimiter {
-		case '$':
-		case '\\':
-			respell = strings.Contains(content, "$") || cell && strings.HasPrefix(content, "|")
-		case '|':
-			respell = cell && closed && oddBackslashesBefore(content, len(content))
-		default:
-			respell = cell && oddBarIn(content) >= 0 &&
-				(closed && verb.delimiter <= 0xffff || !closed && strings.ContainsRune(" Vert", verb.delimiter))
+		if verb.end < 0 {
+			content = source[verb.at+verb.width : endings[line]]
 		}
+		closed := verb.end >= 0
+		respell := !strings.ContainsRune(verbDelimiters, verb.delimiter) || open[verbUnit(verb.delimiter)] ||
+			strings.ContainsRune(content, verb.delimiter) ||
+			cell && closed && (oddBarIn(content) >= 0 || verb.delimiter == '|' && oddBackslashesBefore(content, len(content)))
 		if !respell {
 			if !closed {
 				open[verbUnit(verb.delimiter)] = true
 			}
-			return
+			continue
 		}
 		if written == 0 {
 			out.Grow(len(source) + 8)
@@ -795,7 +796,7 @@ func respelledVerbs(source string, cell bool) string {
 			delimiter := freeVerbDelimiter(content, true, open)
 			out.WriteRune(delimiter)
 			open[verbUnit(delimiter)] = true
-			return
+			continue
 		}
 		for first := true; content != "" || first; first = false {
 			bar := len(content)
@@ -809,13 +810,18 @@ func respelledVerbs(source string, cell bool) string {
 			if !first {
 				out.WriteString(source[verb.start:verb.at])
 			}
-			delimiter := freeVerbDelimiter(part, !cell || !oddBackslashesBefore(part, len(part)), open)
+			delimiter := verb.delimiter
+			barAllowed := !cell || !oddBackslashesBefore(part, len(part))
+			if !strings.ContainsRune(verbDelimiters, delimiter) || open[verbUnit(delimiter)] ||
+				strings.ContainsRune(part, delimiter) || delimiter == '|' && !barAllowed {
+				delimiter = freeVerbDelimiter(part, barAllowed, open)
+			}
 			out.WriteRune(delimiter)
 			out.WriteString(part)
 			out.WriteRune(delimiter)
 		}
 		written = verb.end
-	})
+	}
 	if written == 0 {
 		return source
 	}
@@ -861,35 +867,75 @@ func freeVerbDelimiter(content string, bar bool, taken map[rune]bool) rune {
 	return delimiter
 }
 
-// verbBraces is source with `{}` after each verb region whose closing delimiter is a backslash
-// where a backslash follows it, a written one before a dollar that Markdown reads bare included,
-// or in a table cell (cell) a `|`, and after each whose closing delimiter is a backslash or
-// White_Space where it ends the source (CanonicalInlineSource).
-func verbBraces(source string, cell bool) string {
-	var out strings.Builder
-	written := 0
+// settledOpenVerbs chooses an unclosed verb's fallback from its written content, after later
+// verbs and cell bars have their final spelling. Listed delimiters stay; earlier listed open
+// verbs reserve theirs. Reading suffixes backwards visits each content byte once.
+func settledOpenVerbs(source string) string {
+	type openVerb struct {
+		verbToken
+		taken uint8
+	}
+	var verbs []openVerb
+	var taken uint8
+	lineEnd := -1
+	fallback := false
 	eachVerb(source, func(verb verbToken) {
-		switch {
-		case verb.end < 0:
+		if verb.end >= 0 {
 			return
-		case verb.end == len(source):
-			if verb.delimiter != '\\' && !unicode.IsSpace(verb.delimiter) {
-				return
-			}
-		case verb.delimiter != '\\':
-			return
-		default:
-			next := source[verb.end]
-			if next != '\\' && (next != '$' || oddBackslashesBefore(source, verb.end)) && (!cell || next != '|') {
-				return
-			}
 		}
-		out.WriteString(source[written:verb.end])
-		out.WriteString("{}")
-		written = verb.end
+		if verb.lineEnd != lineEnd {
+			taken, lineEnd = 0, verb.lineEnd
+		}
+		verbs = append(verbs, openVerb{verbToken: verb, taken: taken})
+		if index := strings.IndexRune(verbDelimiters, verb.delimiter); index >= 0 {
+			taken |= 1 << index
+		} else {
+			fallback = true
+		}
 	})
-	if written == 0 {
+	if !fallback {
 		return source
+	}
+	held := make(map[rune]bool)
+	scanned, end, changed := len(source), -1, false
+	for index := len(verbs) - 1; index >= 0; index-- {
+		verb := &verbs[index]
+		if verb.lineEnd != end {
+			clear(held)
+			end, scanned = verb.lineEnd, verb.lineEnd
+		}
+		for _, char := range source[verb.at+verb.width : scanned] {
+			held[char] = true
+		}
+		if !strings.ContainsRune(verbDelimiters, verb.delimiter) {
+			delimiter := rune(0)
+			for at, candidate := range verbDelimiters {
+				if !held[candidate] && verb.taken&(1<<at) == 0 {
+					delimiter = candidate
+					break
+				}
+			}
+			if delimiter == 0 {
+				delimiter = 0xa1
+				for held[delimiter] || unicode.IsSpace(delimiter) || utf16.IsSurrogate(delimiter) {
+					delimiter++
+				}
+			}
+			changed = changed || delimiter != verb.delimiter
+			verb.delimiter = delimiter
+		}
+		held[verb.delimiter], scanned = true, verb.at
+	}
+	if !changed {
+		return source
+	}
+	var out strings.Builder
+	out.Grow(len(source))
+	written := 0
+	for _, verb := range verbs {
+		out.WriteString(source[written:verb.at])
+		out.WriteRune(verb.delimiter)
+		written = verb.at + verb.width
 	}
 	out.WriteString(source[written:])
 	return out.String()
@@ -981,9 +1027,7 @@ type inlineDollar struct {
 // dollar. A held group holds only its own bytes: where a `}` of a verb region's content closes
 // the group, that region holds each dollar after the group's end as any verb region does. A run
 // of backslashes counts every byte here, a verb region's too, as Markdown's dollar rule reads it
-// (closingDollar): a `$` it reads as escaped needs no backslash, and one it reads bare gets one. A
-// `\verb` that no `(` or `)` closes yet reads to the end, since a parenthesis written after it
-// would close it on the next read.
+// (closingDollar): a `$` it reads as escaped needs no backslash, and one it reads bare gets one.
 func unescapedDollars(source string) []inlineDollar {
 	if !strings.Contains(source, "$") {
 		return nil
@@ -993,14 +1037,9 @@ func unescapedDollars(source string) []inlineDollar {
 	// the held group it starts in.
 	var verbs []verbToken
 	eachVerb(source, func(verb verbToken) {
-		switch {
-		case verb.end >= 0:
-		case verb.delimiter == '(' || verb.delimiter == ')':
-			verb.end = len(source)
-		default:
-			return
+		if verb.end >= 0 {
+			verbs = append(verbs, verb)
 		}
-		verbs = append(verbs, verb)
 	})
 	var dollars []inlineDollar
 	pending := []int{-1}
