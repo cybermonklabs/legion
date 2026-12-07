@@ -254,8 +254,17 @@ const asOfRemovedDocumentNotListed = "A document removed after the cut is not li
 const asOfDocumentAtACut = "At a cut the route reads the document as it stood at the cut: its name, its versions made by then and its approval at the cut. " +
 	asOfRemovedDocumentAtACut
 
+// asOfTypelessVersionAtACut is the published text of versionAtTheCut's refusal.
+const asOfTypelessVersionAtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v1/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNAVAILABLE where no file store is configured."
+
+// asOfTypelessVersionV2AtACut is the same refusal as the /api/v2 reads that read a document's
+// version at a cut publish it, in the /api/v2 codes (bytelessVersionRefusal).
+const asOfTypelessVersionV2AtACut = "A newest version at the cut that stores no markdown, no bytes and no hash is refused as GET /api/v2/artifacts/{id}/versions/{number} refuses it: " +
+	"500 FILE_MISSING, or 503 FILE_STORE_UNCONFIGURED where no file store is configured."
+
 // asOfBlocksAtACut is what both block routes answer at a cut.
-const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut."
+const asOfBlocksAtACut = "At a cut the route answers the blocks of the document's newest version at the cut. " + asOfTypelessVersionAtACut
 
 // asOfDocumentListV2AtACut is what the /api/v2 lists of an issue's and a project's documents
 // answer at a cut (answerArtifactList) after what each says it lists: a page of what their /api/v1
@@ -263,7 +272,7 @@ const asOfBlocksAtACut = "At a cut the route answers the blocks of the document'
 // cut (asOfBlocksAtACut).
 const asOfDocumentListV2AtACut = "Each artifact has its name, its versions made by then, which latest_version and version_count count, " +
 	"and a document's approval at the cut, paged by limit and offset as now, and include=blocks gives each document " +
-	"the blocks of its newest version at the cut. " + asOfRemovedDocumentNotListed
+	"the blocks of its newest version at the cut. " + asOfTypelessVersionV2AtACut + " " + asOfRemovedDocumentNotListed
 
 // asOfPostHistoryAtACut is what the history route of a post of kind post ("comment" or
 // "message") answers at a cut.

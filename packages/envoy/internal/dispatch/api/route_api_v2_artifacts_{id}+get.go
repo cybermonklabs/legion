@@ -10,7 +10,7 @@ var _ = declareRow(func(s *server) routeRow {
 		Read: answersAtACut(artifactIncludeRead, "At a cut the route reads the artifact as it stood at the cut: its name, "+
 			"its versions made by then, which latest_version and version_count count, and a document's approval at the cut. "+
 			"include=text answers the markdown and the document token of the document's newest version at the cut, "+
-			"and include=blocks the blocks of that version. "+asOfRemovedDocumentAtACut),
+			"and include=blocks the blocks of that version. "+asOfTypelessVersionV2AtACut+" "+asOfRemovedDocumentAtACut),
 		Description: "Read one artifact, of any owner and any kind. " +
 			artifactRowText + " " + artifactIncludeText + " 404 ARTIFACT_NOT_FOUND.",
 		Handler:  s.getArtifactV2,

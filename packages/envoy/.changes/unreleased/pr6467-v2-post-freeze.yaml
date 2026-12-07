@@ -20,15 +20,18 @@ body: |-
   /api/v2/search-results` line in the access log names `search_key` and `search_shape`. The
   descriptions of `GET /api/v2/reference-targets`, `GET /api/v2/issues/{key}/coverage`, `DELETE
   /api/v2/artifacts/{id}`, `GET /api/v2/issues/{key}/decisions`, `GET /api/v2/nodes` and `POST
-  /api/v2/issues/{key}/comments` say what `main`'s #4193 added to their `/api/v1` descriptions.
-  These post-freeze changes come to `/api/v2` in a later change: the last-activity thread pages,
-  the `scopes` member of an approval, `exclude_types` on the two event logs, `pull_request` on
-  `GET /api/v2/issues/{key}`, `run_reads` on `GET /api/v1/projects/{key}/results`,
-  `envoy_stored_at` and `plugin_receipt_to_accept_ms` on `POST
-  /api/v1/messages/{id}/deliveries/{attempt}/accept`, and, from #4193, `state` on a decision item,
-  which INFRA-4771 carries, and `store_types` and `lens_kinds` on `GET /api/v1/schema/blocks` and
-  `kind` and `address` on an issue-reference member, which INFRA-8433 carries with the eleven
-  routes of #4193 that the awaiting list keeps.
+  /api/v2/issues/{key}/comments` say what `main`'s #4193 added to their `/api/v1` descriptions. At
+  a cut, `GET /api/v2/artifacts/{id}`, the issue and project artifact lists with `include=blocks`,
+  and `GET /api/v2/issues/{key}/checks` say that a newest version that stores no markdown, no
+  bytes and no hash is refused `500 FILE_MISSING`, or `503 FILE_STORE_UNCONFIGURED` where no file
+  store is configured, as `main`'s #7718 says on `/api/v1`. These post-freeze changes come to
+  `/api/v2` in a later change: the last-activity thread pages, the `scopes` member of an approval,
+  `exclude_types` on the two event logs, `pull_request` on `GET /api/v2/issues/{key}`, `run_reads`
+  on `GET /api/v1/projects/{key}/results`, `envoy_stored_at` and `plugin_receipt_to_accept_ms` on
+  `POST /api/v1/messages/{id}/deliveries/{attempt}/accept`, and, from #4193, `state` on a decision
+  item, which INFRA-4771 carries, and `store_types` and `lens_kinds` on `GET
+  /api/v1/schema/blocks` and `kind` and `address` on an issue-reference member, which INFRA-8433
+  carries with the eleven routes of #4193 that the awaiting list keeps.
 time: 2026-11-30T20:25:20Z
 custom:
     Issue: pr6467
