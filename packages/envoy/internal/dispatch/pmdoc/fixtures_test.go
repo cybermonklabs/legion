@@ -157,7 +157,7 @@ func TestFixturesAreWithinSchema(t *testing.T) {
 		"marks-on-hard-breaks", "marks-on-images", "marks-on-inline-html", "marks", "mention", "nested-code",
 		"nested-empty-items", "nested-marks", "nul-characters", "nul-in-a-directive-attribute",
 		"nul-in-a-fence-info-string", "nul-in-a-link-destination", "nul-in-an-image",
-		"ordered-list-prefixes",
+		"ordered-list-prefixes", "ordered-sublists-starting-at-1-under-words",
 		"outer-fence-closing-unclosed-inner-blocks", "overlapping-marks", "paragraphs", "quote-with-lazy-lines",
 		"quoted-callouts-holding-an-unclosed-fence", "quoted-definition-fences-over-two-blank-lines",
 		"quoted-definition-first-items", "quoted-definition-items", "quoted-definitions-ending-in-lists",

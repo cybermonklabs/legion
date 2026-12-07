@@ -39,6 +39,13 @@ export function keyEvent(chord: keyof typeof KEYS): KeyboardEvent {
   });
 }
 
+export function pressKey(view: EditorView, chord: keyof typeof KEYS): KeyboardEvent {
+  const event = keyEvent(chord);
+  // The checkbox plugin checks the browser's global constructor during DOM dispatch.
+  withDomGlobals(["KeyboardEvent"], () => view.dispatchEvent(event));
+  return event;
+}
+
 /**
  * Types `text` over the selection as ProseMirror's keypress listener does: every
  * `handleTextInput` first, then its own `insertText` over the selection when none takes it.
