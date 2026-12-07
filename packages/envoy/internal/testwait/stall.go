@@ -169,8 +169,8 @@ const LateSlack = time.Second
 // deadline by more than slack plus the time meter, started before start, counted this process held
 // up: that is code whose own deadline came late, or that waited for something it should not. It
 // answers how long the code took, and logs how late it was. what names the code for the failure's
-// text. Code in this process takes LateSlack; a command in another process takes more, since the
-// meter counts only this process's hold-ups.
+// text. Code in this process takes LateSlack. The meter counts only this process's hold-ups, so it
+// times no command in another process: a test reads such a command by how it ended, not by when.
 func OnTimeWithin(t *testing.T, meter *StallMeter, what string, start time.Time, deadline, slack time.Duration) time.Duration {
 	t.Helper()
 	took := time.Since(start)

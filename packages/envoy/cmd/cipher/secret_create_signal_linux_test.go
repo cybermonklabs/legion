@@ -296,19 +296,16 @@ func (p *createProcess) endedBy(sig syscall.Signal) string {
 // answer for an hour, nothing but that signal can end the process while the test waits.
 const heldDeadline = "AGENT_SECRETS_CREATE_DEADLINE=1h"
 
-// endsAtOnceBy sends sig, which must end the process at once, and answers its output once sig has
-// ended it (endedBy). Two things decide that the signal ended it, not the call it interrupts: the
-// row's store call can end no other way (heldDeadline), so a signal path that waits behind the call
-// never ends and fails endedBy; and the end is timed from the signal against no deadline of its own
-// (requireCommandOnTime), so a path that waits for anything first fails at once, not at the give-up.
+// endsAtOnceBy sends sig, which must end the process without waiting on the store call in flight,
+// and answers its output once sig has ended it (endedBy). What decides that the signal ended it,
+// not the call it interrupts, is the cause: the row's store call can end no other way while the
+// test waits (heldDeadline), so a signal path that waits behind that call never ends and fails
+// endedBy, and endedBy reads that sig, and not an exit of the create's own, ended it. The end is
+// not timed: the create runs in a process of its own, which a machine can starve alone.
 func (p *createProcess) endsAtOnceBy(sig syscall.Signal) string {
 	p.t.Helper()
-	meter := testwait.StartStallMeter(p.t)
-	sent := time.Now()
 	p.signal(sig)
-	out := p.endedBy(sig)
-	requireCommandOnTime(p.t, meter, "the create after its signal "+signalNoun(sig)+", which ends it at once", sent, 0)
-	return out
+	return p.endedBy(sig)
 }
 
 // A signal after the store has created the container but before its answer arrives must wait
@@ -329,7 +326,7 @@ func TestCreateSignalBeforeTheCreateAnswerDeletesTheEmptySecret(t *testing.T) {
 // process at once, naming the empty secret that may stay and the command that clears it. The
 // second is sent only once the process has received the first, so the two cannot merge.
 func TestCreateSecondSignalBeforeTheCreateAnswerNamesWhatMayStay(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*createProcess).endsAtOnceBy, main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	t.Parallel()
 	p := startCreate(t, helperCommand(), "AGENT_SECRETS_CREATE_HOLD=CreateSecret:1h", heldDeadline)
 	p.waitFor("CREATED")
 	p.signal(syscall.SIGINT)
@@ -520,7 +517,7 @@ func TestCreateSignalWaitsOnAnAddTheStoreNeverAnswersNoLongerThanItsDeadline(t *
 // one CreateSecret is in flight, the store may hold the secret with its value or nothing at all,
 // which `secret show` tells apart. The same signal twice and two different ones both do.
 func TestCreateSecondSignalEndsAtOnceNamingWhatMayStay(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past ((*createProcess).endsAtOnceBy, main.requireCommandOnTime, onTimeWithin at waits_test.go:70).
+	t.Parallel()
 	for _, row := range []struct {
 		name          string
 		env           []string

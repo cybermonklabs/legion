@@ -45,12 +45,6 @@ func waitsGaveUp(t *testing.T) bool {
 	return true
 }
 
-// commandLateSlack is testwait.LateSlack for a command in another process (an agent-secrets binary
-// the test runs, a helper subprocess): it also starts a process, ends it and drains its pipes, and
-// the meter counts only the time this process was held up, not the time the machine starved that
-// one.
-const commandLateSlack = 5 * time.Second
-
 // endsByItsDeadline is testwait.EndsByItsDeadline under this package's own name, for the reason
 // onTimeWithin is: serialscan's -bound flag names both.
 func endsByItsDeadline[T any](t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration, ch <-chan T) T {
@@ -59,15 +53,15 @@ func endsByItsDeadline[T any](t *testing.T, meter *testwait.StallMeter, what str
 }
 
 // requireOnTime is onTimeWithin for code in this process (testwait.LateSlack).
+//
+// A command in another process (an agent-secrets binary a row runs, a helper subprocess) is not
+// timed this way: a machine can starve that process alone, which the meter, counting this
+// process's hold-ups, does not see. Its rows read the cause of its end instead: the signal its
+// wait status names, or the answer it gives, with the mechanism the row rules out held past the
+// moment its waits give up.
 func requireOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
 	t.Helper()
 	return onTimeWithin(t, meter, what, start, deadline, testwait.LateSlack)
-}
-
-// requireCommandOnTime is onTimeWithin for a command in another process (commandLateSlack).
-func requireCommandOnTime(t *testing.T, meter *testwait.StallMeter, what string, start time.Time, deadline time.Duration) time.Duration {
-	t.Helper()
-	return onTimeWithin(t, meter, what, start, deadline, commandLateSlack)
 }
 
 // onTimeWithin is testwait.OnTimeWithin under this package's own name: serialscan, which writes

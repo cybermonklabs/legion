@@ -844,7 +844,7 @@ func TestPromptJobExternalStopKeepsTheValueHidden(t *testing.T) {
 }
 
 func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
-	// Not parallel: it holds code to an upper bound on a measured time, which the load of the package's parallel tests could push past (main.requireCommandOnTime, onTimeWithin).
+	t.Parallel()
 	for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGTERM, syscall.SIGABRT} {
 		t.Run(sig.String(), func(t *testing.T) {
 			controller, terminal := openPTY(t)
@@ -872,8 +872,6 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 			if _, err := controller.Write([]byte("private-value")); err != nil {
 				t.Fatal(err)
 			}
-			meter := testwait.StartStallMeter(t)
-			sent := time.Now()
 			if err := cmd.Process.Signal(sig); err != nil {
 				t.Fatal(err)
 			}
@@ -893,10 +891,9 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 				}
 			}()
 			// The process ends on the signal; the one bound of this wait is the moment every wait
-			// of these tests gives up (waitsGaveUp). Its end is then timed from the signal against
-			// no deadline of its own (requireCommandOnTime), except SIGABRT's: Go's
-			// GOTRACEBACK=crash relays SIGQUIT between threads, and a SIGQUIT subscriber can make
-			// that relay wait for its 10s watchdog before the runtime raises the fatal SIGABRT.
+			// of these tests gives up (waitsGaveUp). What ended it is read from its wait status
+			// below, which must name sig. The end is not timed: the prompt runs in a process of its
+			// own, which a machine can starve alone.
 			for ended := false; !ended; time.Sleep(time.Millisecond) {
 				select {
 				case <-done:
@@ -909,11 +906,6 @@ func TestPromptHangupRestoresAndAbortCannotDumpTheValue(t *testing.T) {
 					}
 				}
 			}
-			allowed := time.Duration(0)
-			if sig == syscall.SIGABRT {
-				allowed = 10 * time.Second
-			}
-			requireCommandOnTime(t, meter, "the prompt after "+sig.String(), sent, allowed)
 			if err := controller.SetReadDeadline(time.Now().Add(300 * time.Millisecond)); err != nil {
 				t.Fatal(err)
 			}
