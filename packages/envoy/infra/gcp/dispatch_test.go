@@ -293,12 +293,18 @@ func TestDispatchAppContainerDefaultsToOneCPUAnd4Gi(t *testing.T) {
 	require.Equal(t, appResources("1", "4Gi"), container["resources"])
 }
 
-// proxyContainer is the app pod template's cloud-sql-proxy native sidecar.
+// proxyContainer is the app pod template's cloud-sql-proxy native sidecar, its one init container
+// of that name, which seed-stat runs before in the seeded mode.
 func proxyContainer(t *testing.T, template map[string]any) map[string]any {
 	t.Helper()
-	proxy := template["spec"].(map[string]any)["initContainers"].([]any)[0].(map[string]any)
-	require.Equal(t, "cloud-sql-proxy", proxy["name"])
-	return proxy
+	var found []map[string]any
+	for _, item := range template["spec"].(map[string]any)["initContainers"].([]any) {
+		if container := item.(map[string]any); container["name"] == "cloud-sql-proxy" {
+			found = append(found, container)
+		}
+	}
+	require.Len(t, found, 1, "one init container named cloud-sql-proxy")
+	return found[0]
 }
 
 // Unset, proxyCpu and proxyMemory size the cloud-sql-proxy sidecar for one server pod's pools,
