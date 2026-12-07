@@ -7,6 +7,7 @@ import { owedReminder } from "@legion/pi-shared/phase-stall"
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret"
 import { loopbackHost } from "@legion/test-fixtures/loopback-host"
 import { readStandinBody } from "@legion/test-fixtures/standin-body"
+import { until } from "@legion/test-fixtures/wait"
 import { phaseStallFile } from "../src/legion-phase-hook"
 import { builtPlugin } from "./built-plugin"
 import { FakeNatsServer } from "./fake-nats-server"
@@ -316,7 +317,7 @@ async function runWorker(options: {
     ) as Record<string, unknown>
   // The daemon's own golden answer, so a field the daemon adds to it reaches this stand-in.
   const registered = await fixture("register.json")
-  const ready = Promise.withResolvers<void>()
+  let ready = false
   let answered = 0
   const { requests, base } = serveStandin((url, body) => {
     // The stand-in Anthropic API: one scripted reply per model request, the last of them ending
@@ -346,7 +347,7 @@ async function runWorker(options: {
       })
     }
     if (url.pathname === "/legion/v1/claims/ready") {
-      ready.resolve()
+      ready = true
       return new Response(null, { status: 204 })
     }
     if (url.pathname === "/legion/v1/claims/owed") return Response.json({ owes: true, work: WORK })
@@ -492,7 +493,12 @@ async function runWorker(options: {
         if (ended >= (options.runs ?? options.prompts.length)) child.stdin.end()
         continue
       }
-      await ready.promise
+      // Through the shared wait, so a pane whose MCP server never starts fails the row by this
+      // name before the command's guard ends it.
+      await until(
+        "the pane's ready report to the daemon stand-in (POST /legion/v1/claims/ready), which its legion MCP server sends once the claim boots",
+        () => ready,
+      )
       prompt(next)
     }
   }

@@ -9,15 +9,23 @@ let scratch: string | undefined
 let build: Promise<string> | undefined
 
 /**
- * Where code Bun runs may live: `tmpdir()`, unless its path holds a `?`, which Bun 1.4.4 reads as
- * the start of a query in a module path, so `bun <file>` under it fails "Module not found" (seen
- * for the built `dist/session-hook.js`, and for a `file:` URL with the `?` as `%3F`); then the
- * nearest directory above it whose path holds none. A plugin built there runs: its hooks and its
- * MCP server are each `bun <file>` under the plugin's directory.
+ * Where code Bun runs may live: `tmpdir()`, unless its path holds a `?` or a `\`, then the nearest
+ * directory above it whose path holds neither. A plugin built there runs: its hooks and its MCP
+ * server are each `bun <file>` under the plugin's directory.
+ * - Bun 1.4.4 reads a `?` as the start of a query in a module path, so `bun <file>` under it fails
+ *   "Module not found" (seen for the built `dist/session-hook.js`, and for a `file:` URL with the
+ *   `?` as `%3F`).
+ * - Bun 1.4.4's module loader reads a `\` as a `/`: `bun <dir>/x.js` under `back\slash.X` failed
+ *   `ENOENT reading "<dir>/back/slash.X/x.js"`, as did `bun x.js` run inside it and an `import()`
+ *   of it, while `readFileSync` read the file. Claude Code 2.1.311 refuses a plugin path that holds
+ *   one too: its `--debug` log says "Path escapes plugin directory: ./mod.ts (hooks) — its path
+ *   contains a backslash, which is not resolved reliably on this platform" and "Plugin not
+ *   available for MCP: plugin@inline - error type: path-traversal". A plugin built under such a
+ *   `tmpdir()` started neither its MCP server nor a hook.
  */
 function runnableTmpdir(): string {
   let directory = tmpdir()
-  while (directory.includes("?")) directory = dirname(directory)
+  while (directory.includes("?") || directory.includes("\\")) directory = dirname(directory)
   return directory
 }
 
