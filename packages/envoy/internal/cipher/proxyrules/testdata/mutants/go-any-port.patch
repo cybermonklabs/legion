@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-any-port: check drops the refusal of a CONNECT on a port other than 443, so a bound host
 # on any port - another service of that name - takes the swap. Caught by the comparison fuzz
 # test: the model still answers "connect port is not 443". Applied with patch -p1 from a copy.

@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.T1_structure
 # lean-cipher-repository-forwarded: the model's rewrite forwards Cipher-Repository with every
 # other header. Caught by lake build: T1_structure states that the answer's headers are the
 # incoming ones without Cipher-Repository, and that no header of the answer is named so, and

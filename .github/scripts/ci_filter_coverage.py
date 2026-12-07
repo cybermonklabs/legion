@@ -213,36 +213,14 @@ class Run:
     source: str = ""
     text: str = ""
     race: bool = False
-    workspace_error: str = ""
 
 
-def model_test_specs(root):
-    """List the manifest's property-linked Go tests for the gate and step expansion."""
-    result = []
-    for model in json.loads((root / "tests/models/manifest.json").read_text(encoding="utf-8"))["models"]:
-        used = {prop.get("go_test") for prop in model["properties"]}
-        for test in model.get("go_tests", ()):
-            module, package = test["module"], test["package"]
-            tags = test.get("tags", [])
-            if any(not p or Path(p).is_absolute() or ".." in Path(p).parts or p.startswith("-")
-                   for p in (module, package)):
-                raise ValueError("expected repository-relative Go module and package paths")
-            if not isinstance(tags, list) or any(not re.fullmatch(r"[\w.]+", tag) for tag in tags):
-                raise ValueError("expected a list of Go build tags")
-            if test["name"] in used:
-                package = Path(package).as_posix()
-                result.append((model["id"], Path(module).as_posix(), "." if package == "." else "./" + package,
-                               test["run"], tags))
-    return result
-
-
-def run(workdir, pkgs, why, *, tags="", mode="test", env=None, overlay=None, step="", source="", text="", race=False,
-        workspace_error=""):
+def run(workdir, pkgs, why, *, tags="", mode="test", env=None, overlay=None, step="", source="", text="", race=False):
     if mode not in ("test", "vet", "build"):
         raise ValueError(f"run mode {mode!r}")
     made = Run(workdir, tuple(pkgs), why, tags, mode, tuple(sorted((env or {}).items())),
-               tuple(sorted((overlay or {}).items())), step, source, text, race, workspace_error)
-    if EARLY is not None and not workspace_error:
+               tuple(sorted((overlay or {}).items())), step, source, text, race)
+    if EARLY is not None:
         EARLY.start(made)
     return made
 
@@ -947,15 +925,6 @@ def closure(session: Session, rules: dict, run_: Run, seen: set) -> list:
     if run_ in seen:
         return []
     seen.add(run_)
-    if run_.workspace_error:
-        message = (f"{run_.workdir}: cannot prepare the Go workspace for {' '.join(run_.pkgs)}: "
-                   f"{run_.workspace_error}")
-        if session.generating:
-            message += "; selecting every path for this filter"
-            session.problems.append(warning(None, message))
-            return [Read("**", message)]
-        session.problems.append(error(None, message))
-        return []
     listed = session.listing(run_)
     tests = test_build_files(listed)
     reads = list(session.module_files(run_)) + pattern_dirs(run_, tests)
@@ -1286,11 +1255,6 @@ SINGLE_JOB_SCOPE_OUTPUTS = {
         ("dispatch_two_builds", "dispatch_two_builds_go"),
         single_job_term("two_builds_alone"),
         "each opening with `{term}`: a dispatch that names the two-build job's previous build runs that job alone",
-    ),
-    "formal_models_deep": (
-        ("formal_models",),
-        single_job_term("formal_models_deep"),
-        "opening with `{term}`",
     ),
 }
 
@@ -2095,6 +2059,10 @@ def reduce_line(line: str) -> tuple:
 # LEGION_KEPT_PROPERTY_RUNS are the counts the pull-request lane reduces: each is read at run
 # time by the test it governs, so go compiles the same files with them set as without.
 ENV_ALLOWED = frozenset({
+    # Where the airlock model's program is, which the comparison tests read when they run
+    # (`packages/envoy/internal/cipher/proxyrules/airlock_fuzz_test.go#modelPath`), so go compiles the
+    # same files with it set as without.
+    "AIRLOCK_MODEL",
     "BROKER_TEST_DATABASE_URL", "CI_OK_EXEMPT",
     # The file of the filters this run's changes job computed, which the lint job hands
     # check-image-trigger-paths.sh and check-ts-filters.sh. around_job reads the env of every step
@@ -2158,10 +2126,6 @@ ENV_ALLOWED = frozenset({
     # .github/scripts/edited-migrations-base.sh, which reads it to pick the base commit. go reads
     # it nowhere.
     "MIGRATION_BASE",
-    # Select uses this prefix to name the fuzz cache, not to configure Go.
-    "FUZZ_KEY_PREFIX",
-    # These inputs select model checks or locate pinned tools, and do not change a Go build.
-    "MODEL", "MODEL_LEG", "MODEL_IDS", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
     # postgres-roundtrips.sh selects measurements with these, not what go builds.
     "ROUND_TRIPS_EVERY",
@@ -3955,7 +3919,7 @@ def gate_read_sets(session: Session, data, files: list, expander: Expander, unre
     # The go commands the walk below asks, run at once first: each gate's own and each one a
     # //ci:builds line starts, most of them begun already as the table declared their runs
     # (start_early). A command only a listing below reveals runs when the walk asks it.
-    runs = [r for g in data.GATES for r in gate_runs(g) if not r.workspace_error]
+    runs = [r for g in data.GATES for r in gate_runs(g)]
     runs += [action for actions in data.RULES.values() for action in actions if isinstance(action, Run)]
     jobs = session.prefetch(runs)
     report.append(f"go commands: {len(session.cache)} answers prefetched for {len(set(runs))} commands, "

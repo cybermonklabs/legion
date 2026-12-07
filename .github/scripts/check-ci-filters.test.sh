@@ -66,8 +66,8 @@
 # so the code under test is the code CI runs. It needs go and a python3 with PyYAML.
 #
 # Run from anywhere: .github/scripts/check-ci-filters.test.sh
-# Run only the formal-models cases, without TypeScript filters:
-# CI_FILTERS_FILE=<generated-filters.yaml> .github/scripts/check-ci-filters.test.sh --formal-models-only
+# Run only the model filters' cases, without TypeScript filters:
+# CI_FILTERS_FILE=<generated-filters.yaml> .github/scripts/check-ci-filters.test.sh --model-filters-only
 # CI runs it in ci.yaml's test job.
 set -euo pipefail
 shopt -s inherit_errexit
@@ -84,45 +84,58 @@ source "$script_dir/test-lib.sh"
 # ci_citations.py refuses wherever it stands under .github.
 colon=':'
 
-# The narrow mode and the shared READS process run the same formal-models cases.
-formal_models_source=$(cat <<'PY'
-import json
-import os
-import subprocess
+# The narrow mode and the shared READS process run the same model filters' cases.
+model_filters_source=$(cat <<'PY'
 import sys
-import tempfile
-from contextlib import chdir, redirect_stdout
+from contextlib import redirect_stdout
 from dataclasses import replace
 from io import StringIO
 from pathlib import Path
-from runpy import run_path
-from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import patch
 
 import yaml
 from workflow_paths import PathsFilter
 import ci_filter_coverage as engine
 
-
-def check(patterns):
-    rule = PathsFilter(patterns, "some-with-excludes")
-    bad = False
-    for path, expected in (
-        ("tests/models/manifest.json", True),
+# Each model job's filter, and for each path whether a change to it alone must select the job: the
+# model's directory, the code paths its README names, the files its job reads, and code no step of
+# the job reads.
+MODEL_PATHS = {
+    "model_fixture": (
         ("tests/models/fixture/fixture.qnt", True),
-        ("tests/models/reads.txt", True),
-        ("tools/models/internal/runner/go.go", True),
-        ("tools/go.sum", True),
-        ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
+        ("tests/models/fixture/faults/acquire-without-guard.patch", True),
+        ("packages/envoy/modelreplay/fixturelock/lock.go", True),
+        ("packages/envoy/modelreplay/itf.go", True),
+        (".github/workflows/ci-job-models.yaml", True),
+        (".github/actions/install-model-tools/install.sh", True),
+        (".github/ci-tools.yaml", True),
+        ("packages/envoy/internal/cipher/proxyrules/airlock.go", False),
+        ("packages/envoy/cmd/listener/main.go", False),
         ("packages/dispatch/README.md", False),
-        # Code no model lists and no formal-models step reads: a change to it alone runs no model.
+    ),
+    "model_airlock": (
+        ("packages/envoy/internal/cipher/proxyrules/lean/Airlock/Model.lean", True),
+        ("packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain", True),
+        ("packages/envoy/internal/cipher/proxyrules/airlock.go", True),
+        ("packages/envoy/internal/fold/fold.go", True),
+        ("packages/envoy/internal/cipher/proxyrules/testdata/mutants/go-any-port.patch", True),
+        ("packages/envoy/scripts/airlock-lean-axioms.sh", True),
+        (".github/workflows/ci-job-models.yaml", True),
+        (".github/actions/install-elan/install.sh", True),
+        ("tests/models/fixture/fixture.qnt", False),
         ("packages/envoy/cmd/listener/main.go", False),
         ("packages/daemon/internal/workflow/engine.go", False),
-    ):
+    ),
+}
+
+
+def check(name, patterns):
+    rule = PathsFilter(patterns, "some-with-excludes")
+    bad = False
+    for path, expected in MODEL_PATHS[name]:
         actual = rule.covers(path)
         bad |= actual != expected
-        print(f"{path}: selected={actual}, expected={expected}")
+        print(f"{name}: {path}: selected={actual}, expected={expected}")
     return int(bad)
 
 
@@ -133,324 +146,33 @@ def filter_for(session, gate, paths, expander):
     return yaml.safe_load(engine.render_filters(computed))[gate.filter]
 
 
-def require_model_tree(rule, label):
-    if not rule.covers("tests/models/manifest.json") or not rule.covers("tests/models/fixture/fixture.qnt"):
-        raise AssertionError(f"{label}: malformed manifest prevented selection")
-
-
-def check_fuzz_cache(repo):
-    reusable = yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())["jobs"]
-    select = next(s for s in reusable["formal-models"]["steps"] if s.get("id") == "select")
-    legs = reusable["formal-models-legs"]
-    restore = next(s for s in legs["steps"] if s.get("name") == "Restore the Go fuzz corpus")
-    save = next(s for s in legs["steps"] if s.get("name") == "Save the Go fuzz corpus")
-    assert reusable["formal-models"]["runs-on"] == legs["runs-on"]
-    assert restore["with"]["key"] == "${{ matrix.model.fuzz_cache_prefix }}${{ github.run_id }}-${{ github.run_attempt }}"
-    assert restore["with"]["restore-keys"] == "${{ matrix.model.fuzz_cache_prefix }}"
-    assert save["with"]["key"] == "${{ steps." + restore["id"] + ".outputs.cache-primary-key }}"
-    main_guard = "needs.formal-models.outputs.save-fuzz-corpus == 'true'"
-    assert save.get("if") == (
-        f"always() && {main_guard} && steps.{restore['id']}.outputs.cache-primary-key != ''"
-    ), "fuzz corpus save must require the deep-main gate and a primary key, even after a failure"
-
-    main = "refs/heads/main"
-    with TemporaryDirectory() as scratch:
-        tmp = Path(scratch)
-        model_cmd = tmp / "models"
-        model_cmd.write_text("""#!/usr/bin/env bash
-[[ "$#" == 3 && "$1 $2" == "select --depth" ]] || exit 2
-printf '%s\\n' '[
-  {"id":"airlock/fuzz","model":"airlock","leg":"fuzz","fuzz":true},
-  {"id":"airlock-v2","model":"airlock-v2","leg":"","fuzz":true},
-  {"id":"fixture","model":"fixture","leg":"","fuzz":false}
-]'
-""")
-        model_cmd.chmod(0o755)
-        output = tmp / "output"
-        prefix = select["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
-        env = dict(os.environ, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX=prefix,
-                   MODEL_IDS="")
-        for event, depth, ref, can_save in (
-            ("workflow_dispatch", "ci", main, False),
-            ("schedule", "ci", main, False),
-            ("workflow_dispatch", "deep", "refs/heads/topic", False),
-            ("workflow_dispatch", "deep", "refs/heads/Main", False),
-            ("workflow_dispatch", "deep", main, True),
-        ):
-            output.write_text("")
-            subprocess.run(["bash", "-e", "-c", select["run"]], check=True, capture_output=True,
-                           env=dict(env, GITHUB_EVENT_NAME=event, MODELS_DEPTH=depth, GITHUB_REF=ref))
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            assert (outputs.get("save-fuzz-corpus") == "true") == can_save, (event, depth, ref, outputs)
-        airlock, airlock_v2, fixture = json.loads(outputs["models"])
-        assert airlock["id"] == "airlock/fuzz"
-        assert airlock["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock:"
-        assert airlock_v2["fuzz_cache_prefix"] == "formal-models-fuzz-Linux-ARM64-airlock-v2:"
-        assert "fuzz_cache_prefix" not in fixture
-        assert all("fuzz_cache_key" not in model for model in (airlock, airlock_v2, fixture))
-    print("fuzz cache: only a deep run of main saves; the restore and save keys, and each fuzz model's prefix, a colon ending its id")
-
-
-def check_merge_group_base(repo):
-    # A merge group's models are selected against main's commit under the group, the commit the
-    # router's filters are measured against (.github/scripts/edited-migrations-base.sh), and not
-    # against the entry ahead of it: main's queue merges every entry ahead of a group on that
-    # group's green (its grouping strategy is HEADGREEN), so a group whose own entry changes no
-    # model still runs the model an entry ahead of it changed.
-    select = next(s for s in yaml.safe_load((repo / ".github/workflows/ci-job-formal-models.yaml").read_text())
-                  ["jobs"]["formal-models"]["steps"] if s.get("id") == "select")
-
-    # The fixture is judged on git's defaults and the runner's inputs the case sets, wherever the
-    # harness runs: no inherited git, workspace or runner variable reaches git or the step (a Legion
-    # pod sets core.hooksPath through GIT_CONFIG_COUNT, and names its own workspace and GitHub
-    # credential), as edited-migrations-base.test.sh's fixtures are.
-    clean = {k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "LEGION_", "JJ_", "GH_"))}
-    clean.update(GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
-
-    def git(cwd, *args):
-        return subprocess.run(["git", "-c", "user.name=CI test", "-c", "user.email=ci-test@example.com", *args],
-                              cwd=cwd, env=clean, check=True, capture_output=True, text=True).stdout.strip()
-
-    with TemporaryDirectory() as scratch:
-        tmp = Path(scratch)
-        subprocess.run(["go", "-C", "tools", "build", "-buildvcs=false", "-o", str(tmp / "models"), "./models/cmd/models"],
-                       cwd=repo, check=True, capture_output=True, text=True)
-        origin, work = tmp / "origin.git", tmp / "work"
-        work.mkdir()
-        # The tree the models command reads: the manifest and its models, the modules the Go
-        # tests it names are listed in, and the scripts the step runs.
-        paths = ["README.md", "go.work", "go.work.sum", "tools", "tests/models", "packages/envoy",
-                 "packages/daemon/go.mod", "packages/daemon/go.sum", ".github/ci-tools.yaml", ".github/scripts"]
-        tree = subprocess.run(["git", "archive", "HEAD", "--", *paths], cwd=repo, env=clean, check=True,
-                              capture_output=True).stdout
-        subprocess.run(["tar", "-x", "-C", str(work)], input=tree, check=True)
-        # This case checks the merge-group base for fixture and airlock only; a model directory
-        # outside the extracted paths would make manifest.Load refuse the whole manifest.
-        manifest_path = work / "tests/models/manifest.json"
-        manifest = json.loads(manifest_path.read_text())
-        manifest["models"] = [m for m in manifest["models"] if m["id"] in ("fixture", "airlock")]
-        missing = {"fixture", "airlock"} - {m["id"] for m in manifest["models"]}
-        if missing:
-            raise AssertionError(f"merge group: this case needs {', '.join(sorted(missing))} in the manifest")
-        manifest_path.write_text(json.dumps(manifest) + "\n")
-        git(work, "init", "-q", "-b", "main")
-        git(work, "add", "-A")
-        git(work, "commit", "-qm", "main")
-        main = git(work, "rev-parse", "HEAD")
-        git(tmp, "init", "-q", "--bare", str(origin))
-        # GitHub serves any commit reachable from a ref by its sha; a bare repository serves only
-        # its tips unless told otherwise.
-        git(origin, "config", "uploadpack.allowReachableSHA1InWant", "true")
-        git(work, "remote", "add", "origin", f"file://{origin}")
-        git(work, "push", "-q", "origin", "main")
-        qnt = work / "tests/models/fixture/fixture.qnt"
-        qnt.write_text(qnt.read_text() + "// entry A changes the fixture model\n")
-        git(work, "commit", "-qam", "entry A: the fixture model")
-        ahead = git(work, "rev-parse", "HEAD")
-        readme = work / "README.md"
-        readme.write_text(readme.read_text() + "\nentry B changes no model\n")
-        git(work, "commit", "-qam", "entry B: no model")
-        head = git(work, "rev-parse", "HEAD")
-        queue = f"refs/heads/gh-readonly-queue/main/pr-2-{ahead}"
-        git(work, "push", "-q", "origin", f"{head}:{queue}")
-        output = tmp / "output"
-        env = dict(clean, RUNNER_TEMP=scratch, GITHUB_OUTPUT=str(output), FUZZ_KEY_PREFIX="formal-models-fuzz-",
-                   MODELS_DEPTH="ci", GITHUB_EVENT_NAME="merge_group", GITHUB_SHA=head, GITHUB_REF=queue,
-                   MERGE_GROUP_BASE=ahead, GITHUB_RUN_ID="100", GITHUB_RUN_ATTEMPT="1")
-        for ids, want, unwanted in (("", "fixture", "airlock"), ("airlock", "airlock", "fixture")):
-            output.write_text("")
-            result = subprocess.run(["bash", "-e", "-c", select["run"]], cwd=work, capture_output=True, text=True,
-                                    env=dict(env, MODEL_IDS=ids))
-            if result.returncode != 0:
-                raise AssertionError(f"merge group, MODEL_IDS={ids!r}: the select step exited "
-                                     f"{result.returncode}: {result.stderr[-2000:]}")
-            outputs = dict(line.split("=", 1) for line in output.read_text().splitlines())
-            models = {m["model"] for m in json.loads(outputs["models"])}
-            if want not in models or unwanted in models:
-                raise AssertionError(f"merge group, MODEL_IDS={ids!r}: entry B's matrix holds {sorted(models)}, "
-                                     f"not {want} without {unwanted}; main's commit under the group is {main}, "
-                                     f"the entry ahead {ahead}")
-    print("merge group: the select step measures a group against main's commit under it, so the model an "
-          "entry ahead changed stays in the matrix, and named models stay as named")
-
-
-def check_model_workspace_closure(reads, *, outside_workspace=False):
-    with TemporaryDirectory() as scratch, chdir(scratch):
-        imports = ["example.com/library/shared"]
-        expected = {"library/shared/*"}
-        files = {
-            "go.work": "go 1.23\nuse (\n  ./app\n  ./library\n)\n",
-            "app/go.mod": "module example.com/app\ngo 1.23\n",
-            "library/go.mod": "module example.com/library\ngo 1.23\n",
-            "library/shared/shared.go": "package shared\n",
-            "library/unrelated/unrelated.go": "package unrelated\n",
-            "tests/models/manifest.json": json.dumps({"schema": 1, "models": [{
-                "id": "fixture",
-                "properties": [{"go_test": "replay"}],
-                "go_tests": [{"name": "replay", "module": "app", "package": ".", "run": "^TestReplay$"}],
-            }]}),
-        }
-        if outside_workspace:
-            files.update({
-                "go.work": "go 1.23\nuse ./library\n"
-                           "replace example.com/tools => ./tools\n"
-                           "replace example.com/replacement => ./replacement\n",
-                "app/go.mod": "module example.com/app\ngo 1.24\nrequire example.com/replacement v0.0.0\n",
-                "tools/go.mod": "module example.com/tools\ngo 1.23\n",
-                "tools/shared/shared.go": "package shared\n",
-                "replacement/go.mod": "module example.com/replacement\ngo 1.23\n",
-                "replacement/shared/shared.go": "package shared\n",
-            })
-            imports += ["example.com/tools/shared", "example.com/replacement/shared"]
-            expected.update(("tools/shared/*", "replacement/shared/*"))
-        files["app/replay_test.go"] = (
-            'package app\nimport (\n  "testing"\n'
-            + "".join(f'  _ "{pkg}"\n' for pkg in imports)
-            + ")\nfunc TestReplay(t *testing.T) {}\n"
-        )
-        for name, text in files.items():
-            path = Path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        # The full harness exits this fork with os._exit; keep its scratch inside the fixture.
-        with patch.object(engine, "REPO", Path.cwd()), patch.object(tempfile, "tempdir", scratch):
-            runs = reads.formal_model_runs("ci-job-formal-models.yaml", "formal-models-legs")
-            session = engine.Session()
-            patterns = [r.glob for run in runs for r in engine.closure(session, {}, run, set())]
-        rule = PathsFilter(patterns, "some-with-excludes")
-        label = "model outside the root workspace" if outside_workspace else "workspace-only test import"
-        if session.problems or not expected.issubset(patterns) or rule.covers("library/unrelated/unrelated.go"):
-            raise AssertionError(f"{label}: expected {sorted(expected)} and no unrelated package; "
-                                 f"got {patterns}, problems={session.problems}")
-        print(f"{label}: {', '.join(sorted(expected))} selected, unrelated package not selected")
-
-
-def check_missing_model_module(reads):
-    print("case: a model module outside go.work has no go.mod")
-    with TemporaryDirectory() as scratch, chdir(scratch):
-        names = {"formal_models": "formal-models", "unrelated": "unrelated"}
-        outputs = {name: "${{ steps.filter.outputs." + name + " }}" for name in names}
-        jobs = {"changes": {"outputs": outputs, "steps": [
-            {"id": "filter", "uses": "dorny/paths-filter@v4", "with": {
-                "filters": engine.GENERATED_INPUT, "predicate-quantifier": "some-with-excludes",
-            }},
-        ]}}
-        for name, job in names.items():
-            jobs[job] = {"if": "needs.changes.outputs." + name + " == 'true'"}
-        jobs["formal-models"]["steps"] = [{"name": "Run the formal models"}]
-        files = {
-            engine.WORKFLOW: json.dumps({"jobs": jobs}),
-            "go.work": "go 1.23\nuse ./library\n",
-            "library/go.mod": "module example.com/library\ngo 1.23\n",
-            "missing/replay_test.go": "package replay\n",
-            "tests/models/manifest.json": json.dumps({"schema": 1, "models": [{
-                "id": "fixture", "properties": [{"go_test": "replay"}],
-                "go_tests": [{"name": "replay", "module": "missing", "package": ".", "run": "^TestReplay$"}],
-            }]}),
-            "tools/models/internal/runner/go.go": 'argv := goTestCommand(test, "-json", "-run", pattern)\n',
-            "unrelated.txt": "read by the unrelated job\n",
-        }
-        for name, text in files.items():
-            path = Path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        output = Path(scratch) / "filters.yaml"
-        log = StringIO()
-        with (patch.object(engine, "REPO", Path.cwd()), patch.object(engine, "TREE_FILES", list(files)),
-              patch.object(engine, "CITED", []), patch.object(tempfile, "tempdir", scratch),
-              patch.dict(os.environ, CI_FILTERS_MODE="generate", CI_FILTERS_OUT=str(output))):
-            runs = reads.formal_model_runs(engine.WORKFLOW, "formal-models")
-            gates = [engine.gate("formal_models", "formal-models", runs=runs),
-                     engine.gate("unrelated", "unrelated", reads=[engine.Read("unrelated.txt", "fixture input")])]
-            with patch.multiple(reads, GATES=gates, RULES={}, DIRECTIVES=(), TAG_RUNS=(), EXCLUDED={},
-                                PUSH_WORKFLOWS={}), redirect_stdout(log):
-                status = engine.main()
-        print(log.getvalue().rstrip())
-        assert status == 0, f"generation exited {status}"
-        patterns = yaml.safe_load(output.read_text())
-        assert "**" in patterns["formal_models"], patterns
-        assert patterns["unrelated"] == ["unrelated.txt"], patterns
-        assert "missing/go.mod" in log.getvalue(), "generation did not name the missing module file"
-        print("missing model go.mod: generation exited 0; only formal_models selects every path")
-
-
-
-def check_formal_models(filters):
+def check_model_filters(filters):
     import ci_job_reads as reads
 
     text = Path(filters).read_text()
     if text.startswith("# FAIL-OPEN:"):
-        raise AssertionError("formal_models filter fell open")
-    patterns = yaml.safe_load(text)["formal_models"]
-    if check(patterns):
-        raise AssertionError("computed formal_models filter failed")
-    rule = PathsFilter(patterns, "some-with-excludes")
-    for path in (
-        ".github/scripts/edited-migrations-base.sh",
-        ".github/scripts/fetch-depth-if-shallow.sh",
-        ".github/scripts/postgres-service-settings.sh",
-    ):
-        if not rule.covers(path):
-            raise AssertionError(f"the formal_models filter does not read {path}")
-        print(f"{path}: selected=True, expected=True")
+        raise AssertionError("the computed filters fell open")
+    computed = yaml.safe_load(text)
+    for name in MODEL_PATHS:
+        if check(name, computed[name]):
+            raise AssertionError(f"the computed {name} filter failed")
 
-    # Isolate the generated reads from the Go test closures that also select airlock.go.
-    gate = replace(next(g for g in reads.GATES if g.filter == "formal_models"), runs=())
+    # The negative control: the airlock's gate with its go commands taken out keeps the model's
+    # directory and leaves out the code the comparison compiles, so a change to airlock.go alone
+    # would not run the airlock's job, which the check must report.
+    gate = next(g for g in reads.GATES if g.filter == "model_airlock")
     paths = engine.repo_files()
-    expander = engine.Expander(paths)
-    session = engine.Session()
-    print("control setup: generated model input paths present")
-    if check(filter_for(session, gate, paths, expander)):
-        raise AssertionError("generated model input reads did not pass")
-
-    print("negative control: generated model input paths removed")
-    gate = replace(gate, reads=tuple(r for r in gate.reads if r.why != "the generated inputs validated by the models command"))
-    code = check(filter_for(session, gate, paths, expander))
-    print(f"negative control exit={code}")
+    code = check("model_airlock", filter_for(engine.Session(), replace(gate, exact=()), paths, engine.Expander(paths)))
+    print(f"negative control (model_airlock without its go commands) exit={code}")
     if code != 1:
         raise AssertionError("the negative control did not fail")
 
-    repo = Path.cwd()
-    check_fuzz_cache(repo)
-    check_merge_group_base(repo)
-    check_model_workspace_closure(reads)
-    check_model_workspace_closure(reads, outside_workspace=True)
-    check_missing_model_module(reads)
-    gate_file = repo / ".github/ci-gates/formal-models.py"
-    with TemporaryDirectory() as scratch, chdir(scratch):
-        model_dir = Path("tests/models")
-        model_dir.mkdir(parents=True)
-        (model_dir / "reads.txt").write_text("tools/go.mod\n")
-        Path("tools").mkdir()
-        Path("tools/go.mod").touch()
-        for label, malformed in (
-            ("invalid JSON", "{"),
-            ("missing Go module key", """{"schema": 1, "models": [{"id": "fixture", "properties": [{"go_test": "check"}], "go_tests": [{"name": "check", "package": "."}]}]}"""),
-        ):
-            (model_dir / "manifest.json").write_text(malformed)
-            gate = run_path(str(gate_file), init_globals=vars(reads))["GATE"]
-            if any(run.mode == "test" for run in gate.runs):
-                raise AssertionError(f"{label}: malformed manifest supplied Go tests")
-            rule = PathsFilter(filter_for(session, gate, paths, expander), "some-with-excludes")
-            require_model_tree(rule, label)
-            print(f"{label}: no Go runs, manifest and model directory still selected")
 
-            # Keep the positive fixture intact, but test the same assertion without the gate read.
-            dropped = replace(gate, reads=tuple(r for r in gate.reads if r.glob != "tests/models/**"))
-            rule = PathsFilter(filter_for(session, dropped, paths, expander), "some-with-excludes")
-            try:
-                require_model_tree(rule, label)
-            except AssertionError as failure:
-                print(f"negative control (no tests/models/** read): {failure}")
-            else:
-                raise AssertionError(f"{label}: the negative control did not fail")
-
-
-def formal_models(filters):
+def model_filters(filters):
     report = StringIO()
     try:
         with redirect_stdout(report):
-            check_formal_models(filters)
+            check_model_filters(filters)
     except Exception:
         sys.stderr.write(report.getvalue())
         raise
@@ -458,10 +180,10 @@ def formal_models(filters):
 PY
 )
 
-if [[ ${1:-} == --formal-models-only ]]; then
+if [[ ${1:-} == --model-filters-only ]]; then
   filters=$(realpath "${CI_FILTERS_FILE:?point CI_FILTERS_FILE at the generated filters}")
-  (cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c "$formal_models_source"'
-print(formal_models(sys.argv[1]))
+  (cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 -c "$model_filters_source"'
+print(model_filters(sys.argv[1]))
 ' "$filters")
   exit
 fi
@@ -475,7 +197,7 @@ fi
 # module as the import left it, as a fresh python3 started from there would, and whatever the
 # question changes (the race lane, the working directory, REPO, a cache) ends with the child.
 coproc READS {
-  cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c "$formal_models_source"'
+  cd "$script_dir/../.." && PYTHONDONTWRITEBYTECODE=1 PYTHONPATH=.github/scripts exec python3 -c "$model_filters_source"'
 import os
 import traceback
 from pathlib import Path
@@ -551,7 +273,7 @@ def alone_held(root, alone, packages):
 
 questions = {"derived": derived, "listed": listed, "refused": refused, "legs_held": legs_held,
              "envoy_legs_held": envoy_legs_held, "plain_run": plain_run, "alone_held": alone_held,
-             "formal_models": formal_models}
+             "model_filters": model_filters}
 
 
 def field():
@@ -6610,10 +6332,10 @@ if [ -z "${CI_FILTERS_FILE:-}" ]; then
 fi
 check "the repository's filters are computed" \
   "$(is "$([ -s "$real_filters" ] && ! grep -q '^# FAIL-OPEN:' "$real_filters" && echo yes || echo no)" yes)"
-echo "case: formal_models selects the manifest, model directory and modelled code only where read"
+echo "case: model_fixture and model_airlock select each model's directory, the code it models and its job's files, and no other code"
 status=0
-ask formal_models "$(realpath "$real_filters")" || status=$?
-check "the computed formal_models filter passes and the negative control fails" "$(is "$status" 0)"
+ask model_filters "$(realpath "$real_filters")" || status=$?
+check "the computed model filters pass and the negative control fails" "$(is "$status" 0)"
 
 uncovered=$(PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$script_dir" python3 - "$real_filters" "$script_dir/../.." <<'PY'
 import re, sys, tempfile, yaml, workflow_paths as wp
@@ -6862,19 +6584,17 @@ check "and reads the .yml spelling GitHub reads too" \
 
 echo "case: ci-results.yaml and its caller hold rule 27, letter by letter, and each program check names a job of it"
 # The passing ci-results.yaml runs on workflow_call, with the input depth alone, and on the
-# schedule; it has both reporting jobs, go-checks (at the depth ci alone, on ubuntu-24.04) and
-# formal-models (on ubuntu-24.04-arm, with its corpus-save after upload, at the depth deep alone),
-# each uploading its report as the artifact named for it, and a spec file with one program check
+# schedule; it has its reporting job, go-checks (at the depth ci alone, on ubuntu-24.04),
+# uploading its report as the artifact named for it, and a spec file with one program check
 # naming go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's
 # copy of ci-results.yaml with contents: read and nothing more. Neither file holds a stored
 # secret, an ID token or a join of the tailnet. A stand-in for the results action, which saves no
 # cache, is there for the step of rule (q) that uses it. Each refusal below starts from a fresh
 # copy of both files, makes one change in one of them, and asserts the check fails naming the
 # rule's letter, the file and the job or step. go-checks' tests step runs the go -C "$dir" test
-# -json line and formal-models' the "$RUNNER_TEMP/models" run line, the two lines of
-# ci_report_rule.py's REPORT_FORMS, each word for word, so rule 27 (j), which holds each job that
-# reports to a line of that list as rule 26 holds a job that runs the results action, passes over
-# both.
+# -json line of ci_report_rule.py's REPORT_FORMS word for word, so rule 27 (j), which holds each
+# job that reports to a line of that list as rule 26 holds a job that runs the results action,
+# passes over it.
 root=$(fixture ci-results)
 results="$root/.github/workflows/ci-results.yaml"
 caller="$root/.github/workflows/ci-results-push.yaml"
@@ -6931,30 +6651,6 @@ jobs:
           name: spec-report--go-checks--${{ github.run_attempt }}
           path: ${{ runner.temp }}/spec-report/report.jsonl
           retention-days: 7
-  formal-models:
-    runs-on: ubuntu-24.04-arm
-    permissions:
-      contents: read
-    steps:
-      - id: checks
-        run: echo count=1 >> "$GITHUB_OUTPUT"
-      - id: tests
-        if: ${{ steps.checks.outputs.count != '0' }}
-        run: |
-          "$RUNNER_TEMP/models" run --depth "$MODELS_DEPTH" --enforce-limit --report "$RUNNER_TEMP/spec-report/report.jsonl" --summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}" || status=$?
-      - id: upload
-        if: ${{ always() && steps.checks.outcome == 'success' && steps.checks.outputs.count != '0' }}
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
-        with:
-          name: spec-report--formal-models--${{ github.run_attempt }}
-          path: ${{ runner.temp }}/spec-report/report.jsonl
-          retention-days: 7
-      - id: corpus-save
-        if: ${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: corpus
-          key: models-fuzz-corpus-${{ github.run_id }}
 YAML
 results_passing=$(<"$results")
 cat > "$caller" <<'YAML'
@@ -6973,7 +6669,7 @@ YAML
 caller_passing=$(<"$caller")
 call_uses="    uses: cybermonklabs/legion/.github/workflows/ci-results.yaml@main"
 run_check "$root"
-check "passes with both reporting jobs, called on a push and run on the schedule" "$(is "$status" 0)"
+check "passes with its reporting job, called on a push and run on the schedule" "$(is "$status" 0)"
 
 # results_step <id> [job]: the lines of one step of the passing file, of job go-checks unless
 # another is named, as the file spells them, with no newline after the last.
@@ -7037,9 +6733,7 @@ for trigger in schedule workflow_dispatch; do
 done
 # (c) A save in go-checks in each form cache_save reads: actions/cache/save, actions/cache, a
 # setup-go whose cache input is not false, a local action one of whose steps saves one, and a local
-# action the rule cannot read; a setup-go with `cache: false`, which saves none and passes; each
-# part of formal-models' corpus-save the rule holds; and an `if:` of corpus-save on
-# github.event_name in place of the depth.
+# action the rule cannot read; and a setup-go with `cache: false`, which saves none and passes.
 results_refused "a cache save in go-checks" "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 27 (c)" \
   "$(results_step checks)" \
   $'      - id: save\n        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
@@ -7076,38 +6770,17 @@ rm -r "$root/.github/actions/saver"
 results_refused "a local action in go-checks the rule cannot read" \
   "$refused_at job go-checks step saver saves a cache (./.github/actions/saver, which this rule cannot read, so it may save one): rule 27 (c)" \
   "$(results_step checks)" $'      - id: saver\n        uses: ./.github/actions/saver\n'"$(results_step checks)"
-results_refused "a corpus-save that also saves at the depth ci" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not .*: rule 27 (c)" \
-  "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" "        if: \${{ !cancelled() }}"
-results_refused "a corpus-save with an if: on github.event_name" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its if: is not \`[$]{{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}\`: rule 27 (c)" \
-  "        if: \${{ !cancelled() && (inputs.depth || 'deep') == 'deep' }}" \
-  "        if: \${{ !cancelled() && github.event_name == 'schedule' }}"
-results_refused "a corpus-save not pinned by a commit SHA" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its uses: is not actions/cache/save pinned by a full commit SHA: rule 27 (c)" \
-  "actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0" "actions/cache/save@v6.1.0"
-results_refused "a corpus-save under another family's key" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and its key does not start with models-fuzz-corpus-: rule 27 (c)" \
-  "key: models-fuzz-corpus-" "key: go-envoy-test-"
-results_refused "a corpus-save before step upload" \
-  "$refused_at job formal-models step corpus-save saves a cache (actions/cache/save), and it does not stand after step upload: rule 27 (c)" \
-  "$(results_step upload formal-models)"$'\n'"$(results_step corpus-save formal-models)" \
-  "$(results_step corpus-save formal-models)"$'\n'"$(results_step upload formal-models)"
 # (d) In either file.
 results_refused "a vars expression" "$refused_at job go-checks step checks's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 27 (d)" \
   "$(results_step checks)" "$(results_step checks)"$'\n        env:\n          LEVEL: ${{ vars.LEVEL }}'
 caller_refused "a vars expression in the caller" \
   "$caller_refused_at's env.LEVEL reads the vars context in \`vars.LEVEL\`: rule 27 (d)" \
   $'\njobs:\n' $'\nenv:\n  LEVEL: ${{ vars.LEVEL }}\njobs:\n'
-# (i) go-checks on ubuntu-latest, and formal-models on ubuntu-24.04, the runner of every other job.
+# (i) go-checks on ubuntu-latest.
 results_refused "a job on ubuntu-latest" "$refused_at job go-checks runs on \"ubuntu-latest\", where job go-checks runs on ubuntu-24.04: rule 27 (i)" \
   "    runs-on: ubuntu-24.04" "    runs-on: ubuntu-latest"
-results_refused "formal-models on ubuntu-24.04" \
-  "$refused_at job formal-models runs on \"ubuntu-24.04\", where job formal-models runs on ubuntu-24.04-arm: rule 27 (i)" \
-  "    runs-on: ubuntu-24.04-arm" "    runs-on: ubuntu-24.04"
 # (j) The order the rule holds, the if: of a step from tests on, step upload's action and inputs,
-# and the report lines: a -v in go-checks' tests line, a job none of whose lines is listed, and a
-# formal-models tests line with the `--` before the model ids left out, which no go test is.
+# and the report lines: a -v in go-checks' tests line, and a job none of whose lines is listed.
 results_refused "a step between tests and upload" \
   "$refused_at job go-checks runs checks, tests, extra, upload, where steps checks, tests, upload run in that order with no other step between them: rule 27 (j)" \
   "$(results_step upload)" $'      - id: extra\n        run: echo extra\n'"$(results_step upload)"
@@ -7150,9 +6823,6 @@ results_refused "a -v in go-checks' tests line" \
 results_refused "a reporting job that runs no listed go test line" \
   "$refused_at job go-checks runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
   "$(results_step tests)" $'      - id: tests\n        if: ${{ steps.checks.outputs.count != \'0\' }}\n        run: go run ./tools/make-report'
-results_refused "a formal-models tests line with no -- before the model ids" \
-  "$refused_at job formal-models runs no line of ci_report_rule.py's REPORT_FORMS: .*: rule 27 (j)" \
-  '--summary "$GITHUB_STEP_SUMMARY" -- "${models[@]}"' '--summary "$GITHUB_STEP_SUMMARY" "${models[@]}"'
 # (k) The call's keys, a secret it declares among them, its one input and that input's keys, the
 # one schedule entry, and the caller's push, with its one key and its list.
 results_refused "a workflow_call with a key beside inputs" \
@@ -7277,30 +6947,24 @@ results_refused "a tailscale/github-action step" \
 results_refused "a ./.github/actions/dispatch-results step" \
   "$refused_at job go-checks step report uses \`./.github/actions/dispatch-results\`, the results action, which writes results to Dispatch through the secrets broker: rule 27 (q)" \
   "$(results_step upload)" "$(results_step upload)"$'\n      - id: report\n        uses: ./.github/actions/dispatch-results'
-# (m) A check naming formal-models passes while that job reports, and is refused, naming both jobs
-# that do, once the job is renamed; a spec file that is no YAML is refused by name; and a tree with
-# no spec directory has no check to hold.
+# (m) A check naming a job that is no job of the file is refused, naming the job that reports; a
+# spec file that is no YAML is refused by name; and a tree with no spec directory has no check to
+# hold.
 cat >> "$root/.dispatch/spec/probe.yaml" <<'YAML'
 ---
-id: models-probe
+id: other-probe
 type: check
 procedure: program
 test:
-  job: formal-models
+  job: other-checks
   runner: go
   selector: example.com/m/lib TestData
 YAML
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-run_check "$root"
-check "passes with a check naming formal-models" "$(is "$status" 0)"
-results_refused "the models job renamed away from the check's job" \
-  "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check models-probe names job formal-models, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: go-checks, models): rule 27 (m)" \
-  $'  formal-models:\n' $'  models:\n'
+results_refused "a check naming a job that is no job of the file" \
+  "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check other-probe names job other-checks, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: go-checks): rule 27 (m)"
 # And no job that uploads its report, so each check is refused naming none.
 results_refused "no job that uploads its report" \
   "::error file=.dispatch/spec/probe.yaml::.dispatch/spec/probe.yaml: check probe names job go-checks, which no job of .github/workflows/ci-results.yaml that uploads its report (actions/upload-artifact) is (its jobs: none): rule 27 (m)" \
-  "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8" \
   "        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1" "        uses: actions/github-script@v8"
 printf 'id: broken\ntest: [\n' > "$root/.dispatch/spec/broken.yaml"
 results_refused "a spec file that is no YAML" \
@@ -8309,14 +7973,14 @@ check "dispatch_two_builds reading it after its filter fails" "$(is "$status" 1)
 check "  naming the output" \
   "$(contains "$out" "$(two_builds_refusal dispatch_two_builds)")"
 
-echo "case: an output other than formal_models may not read formal_models_deep"
+echo "case: no output may read formal_models_deep, so a deep dispatch selects no job"
 root=$(fixture output-formal-models-deep-other)
 replace "$root/.github/workflows/ci.yaml" "$(every_job_output image)" \
   "      image: \${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.filter.outputs.image }}"
 run_check "$root"
-check "another output reading formal_models_deep fails" "$(is "$status" 1)"
-check "  naming the output and the one that may" \
-  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.formal_models_deep, which only formal_models may read")"
+check "an output reading formal_models_deep fails" "$(is "$status" 1)"
+check "  naming the output and the step it reads" \
+  "$(contains "$out" "::error file=.github/workflows/ci.yaml::the changes job's output image reads steps.scope.outputs.formal_models_deep, and step scope is no dorny/paths-filter step of the job")"
 
 echo "case: a changes job with no scope step fails, naming the step"
 root=$(fixture output-every-job-no-scope)

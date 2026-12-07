@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-dot-segment-parameter: check drops the refusal of a dot segment with a ";" parameter under
 # an allow list, so "/v1/..;/admin" passes a "/v1/" prefix and Tomcat, Jetty or Spring, which cut
 # the parameter off before they resolve dot segments, read /admin. Caught by the comparison fuzz

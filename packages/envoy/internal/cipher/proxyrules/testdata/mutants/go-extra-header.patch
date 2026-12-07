@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-extra-header: the swap also writes into a header the kind does not name, here
 # authorization. Caught by the comparison fuzz test: the model's rewrite leaves that
 # header as it came in. Applied with patch -p1 from a copy of the repository.

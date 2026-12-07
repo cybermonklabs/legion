@@ -692,11 +692,11 @@ got=$(outputs_of "$broken" --event workflow_dispatch --ref refs/heads/feature --
 check "a filter step that runs: a branch whose filters all say yes then selects all $n_selecting" \
   "$(is "$(on_of "$got" | wc -w)" "$n_selecting")"
 
-echo "case: a branch dispatch with formal-models-deep selects only that lane without consulting the filters"
+echo "case: a branch dispatch with formal-models-deep selects no job and consults no filter"
 for branch in feature main; do
   for verdicts in true false; do
     got=$(outputs --event workflow_dispatch --ref "refs/heads/$branch" --input formal-models-deep=true --verdicts "$verdicts")
-    check "$branch with filters $verdicts: only formal_models" "$(is "$(on_of "$got")" "formal_models ")"
+    check "$branch with filters $verdicts: no job" "$(is "$(on_of "$got")" "")"
   done
 done
 check "the filter step is skipped" \

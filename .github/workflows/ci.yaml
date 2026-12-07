@@ -32,7 +32,7 @@ on:
         required: false
       # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
       formal-models-deep:
-        description: Run formal-models at deep depth on the selected branch.
+        description: Run the formal models at deep depth on the selected branch.
         type: boolean
         default: false
       formal-models-models:
@@ -162,8 +162,8 @@ jobs:
       dispatch_two_builds_go: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.two_builds_alone && 'true' || steps.filter.outputs.dispatch_two_builds_go }}
       listener_server_change: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.listener_server_change }}
       broker_multiprocess: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.broker_multiprocess }}
-      # why: .github/ci-notes/ci.md#formal_models-the-formal-models-and-the-code-they-cover
-      formal_models: ${{ steps.scope.outputs.every_job && 'true' || steps.scope.outputs.formal_models_deep && 'true' || steps.filter.outputs.formal_models }}
+      model_fixture: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_fixture }}
+      model_airlock: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.model_airlock }}
       envoy_smoke: ${{ steps.scope.outputs.every_job && 'true' || (github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'lane:envoy_smoke')) && steps.filter.outputs.envoy_smoke || 'false' }}
       envoy_e2e_local: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_e2e_local }}
       envoy_session_stall: ${{ steps.scope.outputs.every_job && 'true' || steps.filter.outputs.envoy_session_stall }}
@@ -875,19 +875,33 @@ jobs:
     with:
       ci-ok-changes: ${{ toJSON(needs.changes) }}
 
-  # why: .github/ci-notes/ci.md#what-formal-models-runs
-  formal-models:
+  # why: .github/ci-notes/ci.md#what-model-fixture-runs
+  model-fixture:
     needs: changes
-    if: needs.changes.outputs.formal_models == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    if: needs.changes.outputs.model_fixture == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
     permissions:
       contents: read
       actions: read
       checks: write
-    uses: ./.github/workflows/ci-job-formal-models.yaml
+    uses: ./.github/workflows/ci-job-models.yaml
     with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: model-fixture
       ci-ok-changes: ${{ toJSON(needs.changes) }}
-      depth: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && 'deep' || 'ci' }}
-      models: ${{ github.event_name == 'workflow_dispatch' && inputs.formal-models-deep && inputs.formal-models-models || '' }}
+
+  # why: .github/ci-notes/ci.md#what-model-airlock-runs
+  model-airlock:
+    needs: changes
+    if: needs.changes.outputs.model_airlock == 'true' && (github.event_name != 'merge_group' || github.run_attempt == '1')
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/ci-job-models.yaml
+    with:
+      # why: .github/ci-notes/ci.md#two-jobs-that-call-one-file
+      job: model-airlock
+      ci-ok-changes: ${{ toJSON(needs.changes) }}
 
   # why: .github/ci-notes/ci.md#why-the-container-smoke-test-is-a-job-of-its-own
   envoy-smoke:
@@ -1164,7 +1178,8 @@ jobs:
       - dispatch-two-builds
       - listener-server-change
       - broker-multiprocess
-      - formal-models
+      - model-fixture
+      - model-airlock
       - envoy-smoke
       - envoy-e2e-local
       - envoy-session-stall

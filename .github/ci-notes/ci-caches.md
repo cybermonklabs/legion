@@ -570,7 +570,7 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+Three entries ci-caches.yaml fills are no Go family: the elan home the model-airlock job restores,
 whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
 earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
 the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
@@ -747,39 +747,14 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
-formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
-model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+One restore reads the elan home: the model-airlock job of ci-job-models.yaml, which ci.yaml's
+model-airlock calls. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore
+and ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add
+its key to its job's restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
-
-## The two fuzz corpus families
-
-Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
-
-ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
-`formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
-runner's OS and architecture and the model ID, with a colon ending the ID, so `airlock:` cannot
-match `airlock-v2:`. Each leg appends its own run ID and attempt to the prefix, so a failed-only
-rerun that reuses the select job's output still saves under the new attempt's key. Legs at both
-depths restore the newest corpus under that prefix. Only a `deep` leg on `refs/heads/main` saves,
-using the restore step's `cache-primary-key`, and the one deep run of main these legs have is a
-deep dispatch of ci.yaml on main
-(.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
-dispatch restores but leaves no entry.
-
-ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
-depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read
-(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
-
-Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
-reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
-that saves.
+The elan job runs on ubuntu-24.04-arm, the runner model-airlock uses.
 
 ## The two entries the changes job restores
 

@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-override-kind-allow-only: check's refusal of a method override header reads the kind's
 # allow alone, so a profile's allow under a kind with none carries the value on a request
 # whose X-HTTP-Method-Override names another method. Caught by the comparison fuzz test: the
