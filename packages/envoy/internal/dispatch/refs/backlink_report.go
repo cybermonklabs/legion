@@ -42,8 +42,8 @@ import (
 // Then, where a try committed, it sets the gauge and writes the line with the age of (a). A queue-
 // age alert outside this repository reads the line through a log-based metric: the value is
 // `oldest_mark_age_ms=([0-9]+)` and the series `definition=([0-9a-f]{64})`. So the line is written
-// at INFO, by slog's text handler on stderr (cmd/dispatch/main.go), in exactly this form, and no
-// word of it changes without that alert:
+// at INFO, by slog's text handler on stderr (cmd/dispatch/startup_http.go, prepareServer), in
+// exactly this form, and no word of it changes without that alert:
 //
 //	msg="dispatch: backlink count queue" definition=<id> oldest_mark_age_ms=<n> issue_marks=<n> marks_untaken=<n>
 //
