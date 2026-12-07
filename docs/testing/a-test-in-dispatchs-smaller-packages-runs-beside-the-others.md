@@ -21,8 +21,8 @@ Go resumes no parallel top-level test until every serial one has run.
 `storetest.Main` has found or made the template the tests clone (`storetest.Open`) in `TestMain`, before any test runs, so no test waits in that build.
 
 `internal/dispatch/refs` follows the same rule and runs 4 at once through the same `storetest.SetDefaultParallel`.
-Five of its tests stay serial, each with its comment:
-the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, and three resolver tests that replace the default logger.
+Seven of its tests stay serial, each with its comment:
+the grammar re-index's xid window (`Measure` needs the process to itself), the statement timings, the excerpt statement plans, three resolver tests that replace the default logger, and `TestAKindComparesTheAuthorOrTheCredentialItsEntryStates` (`visibility_comparison_test.go`), which adds two kinds to the process's node registry.
 
 `internal/dispatch/cireconcile` also runs 4 at once through `storetest.SetDefaultParallel`.
 Each harness has its own database, GitHub stand-in and NATS account on the package's shared server.
