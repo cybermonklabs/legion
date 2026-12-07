@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"maps"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -66,6 +65,7 @@ func TestWindowSnapshotConsumesSelectedLayer(t *testing.T) {
 // the readers that show them. Negative control: a CompareRank that reads the priority first ranks
 // #1 above, and the verdicts turn round.
 func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("ACME-1", "ACME", 0, "0050")
 	h.Issue("ACME-2", "ACME", 3, "0010")
@@ -77,7 +77,7 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 		h.Approve(n, heads[n])
 		h.Settle(n, heads[n])
 	}
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -119,11 +119,12 @@ func TestWindowSnapshotCarriesPriorityAndRanksByTheBoardAlone(t *testing.T) {
 // BETA-95, which has no pull request and is in turn a start prerequisite of OTHER-10, so L takes
 // OTHER-10's place through both links across three projects. #2's issue K (ACME-50) takes nothing.
 // #3's ACME-60 blocks the done OTHER-1, high on the board, which lends it nothing. #4's ACME-70
-// has more dependents than the loader's bound, so its rank alone is not read, naming the bound,
-// and every other rank still is. Negative controls: a read of each issue's own row (the window's
-// read before) gives L its own place; a loader that answers one unread for the whole set leaves
-// #1, #2 and #3 unread too.
+// has more dependents than the loader's bound, so its rank alone is not read, naming #4 and the
+// bound but no issue key, and every other rank still is. Negative controls: a read of each issue's
+// own row (the window's read before) gives L its own place; a loader that answers one unread for
+// the whole set leaves #1, #2 and #3 unread too.
 func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
+	t.Parallel()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t))
 	h.Issue("OTHER-10", "OTHER", -1, "0010")
 	h.Issue("BETA-95", "BETA", -1, "0095")
@@ -143,7 +144,7 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 		h.Open(n, issue, head, issue, "main")
 		h.Approve(n, head)
 	}
-	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, h.Clock.Now())
+	snapshot, err := delivery.LoadWindowSnapshot(t.Context(), h.Store.Pool, mergewindowtest.Repo, databaseNow(t, h))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -159,8 +160,8 @@ func TestWindowSnapshotReadsEachEffectiveRankAcrossProjects(t *testing.T) {
 	if r := ranks[1]; r.Project != "ACME" || r.Ranked.Effective.Project != "OTHER" || r.Ranked.Effective.Board != "0010" {
 		t.Fatalf("#1's rank = %+v; want ACME's issue at OTHER-10's board rank 0010", r)
 	}
-	if r := ranks[4]; r.Known || !strings.Contains(r.Unread, "ACME-70") || !strings.Contains(r.Unread, "#4") || !strings.Contains(r.Unread, "exceeds the delivery rank issue limit") {
-		t.Fatalf("#4's rank = %+v; want it unread, naming ACME-70, #4 and the closure's bound", r)
+	if r := ranks[4]; r.Known || r.Unread != "the delivery rank of the Dispatch issue of #4 (the dependency closure exceeds the delivery rank issue limit)" {
+		t.Fatalf("#4's rank = %+v; want it unread, naming #4 and the closure's bound and no issue key", r)
 	}
 }
 
