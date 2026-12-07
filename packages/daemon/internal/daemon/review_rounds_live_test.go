@@ -569,7 +569,7 @@ func (rw *roundsWorld) test(match func(*worldRequest) bool, head string, tell ..
 // topics sent its verdict first.
 func (rw *roundsWorld) reviewOf(match func(*worldRequest) bool, head string, findings []string, tell ...claim.Role) {
 	approve := len(findings) == 0
-	verdict, body := "request_changes", "Changes are needed at "+head+":\n\n- "+strings.Join(findings, "\n- ")
+	verdict, body := "request_changes", roundsChangesAt(head)+":\n\n- "+strings.Join(findings, "\n- ")
 	if approve {
 		verdict, body = "approve", "Every finding of the three rounds is closed at "+head+", and c-stock passes there."
 	}
@@ -585,6 +585,22 @@ func (rw *roundsWorld) reviewOf(match func(*worldRequest) bool, head string, fin
 		worldCall("legion", map[string]any{"op": "handoff_complete", "summary": "Reviewed " + head + ": " + verdict + "."}),
 		worldSay("Reviewed "+head+": "+verdict+"."))
 	rw.stand.script(string(claim.RoleReviewer), match, answers...)
+}
+
+// roundsChangesAt opens the body of the stand-in reviewer's request for changes at head (reviewOf),
+// which the daemon's next implementing task gives as its reason.
+func roundsChangesAt(head string) string { return "Changes are needed at " + head }
+
+// fixTurn matches the implementer's request of the first turn that began once both the message
+// that carries marker and the daemon's implementing task of the entry after the third send-back
+// had reached its session: that task gives the third review as its reason (roundsChangesAt). The
+// daemon refuses a completion made in a turn that began before the task of the entry the phase is
+// on reached the session (HANDOFF_STALE_ENTRY), and holds that task while another role of the issue
+// is in a turn, so the message can come before the task or after it; the turn that began on the
+// later of the two works the fix.
+func (rw *roundsWorld) fixTurn(marker string) func(*worldRequest) bool {
+	task := roundsChangesAt(rw.heads[roundsCap])
+	return func(got *worldRequest) bool { return got.seen.prompt && got.carrying(marker) && got.carrying(task) }
 }
 
 // scriptRounds scripts the stand-in's plan and its three rounds that send the work back, in every
@@ -670,10 +686,12 @@ func (rw *roundsWorld) scriptAfter(after roundsAfter) {
 		rw.stand.script(tester, worldTask(roundsRevisedMarker), agreed...)
 	}
 	// A rule of each role's fourth phase task takes it: the rule of each of its three rounds is
-	// spent, and each task's newest message names its phase.
+	// spent, and each task's newest message names its phase. Where a message of the revised plan
+	// starts the implementer's work, its rule takes the first turn that began with that message and
+	// its fourth task both in its session (fixTurn).
 	switch after {
 	case roundsJointWork:
-		rw.implement(worldTask(roundsRevisedMarker), fix, "The revised plan's work", claim.RoleTester, claim.RoleReviewer)
+		rw.implement(rw.fixTurn(roundsRevisedMarker), fix, "The revised plan's work", claim.RoleTester, claim.RoleReviewer)
 		rw.test(worldTask("Phase: testing"), fix, claim.RoleImplementer, claim.RoleReviewer)
 		rw.reviewOf(worldTask("Phase: reviewing"), fix, nil, claim.RoleImplementer, claim.RoleTester)
 	case roundsNoRevision:
@@ -681,7 +699,7 @@ func (rw *roundsWorld) scriptAfter(after roundsAfter) {
 		rw.test(worldTask("Phase: testing"), fix)
 		rw.reviewOf(worldTask("Phase: reviewing"), fix, nil)
 	case roundsFourthRound:
-		rw.implement(worldTask(roundsRevisedMarker), fix, "Round 4: "+roundsSubjects[roundsCap])
+		rw.implement(rw.fixTurn(roundsRevisedMarker), fix, "Round 4: "+roundsSubjects[roundsCap])
 		rw.test(worldTask("Phase: testing"), fix)
 		rw.reviewOf(worldTask("Phase: reviewing"), fix, []string{"src/inventory.py: `release` answers no error for an unknown SKU; another round is needed."})
 	}
