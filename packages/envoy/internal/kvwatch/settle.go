@@ -152,15 +152,16 @@ func (w *Watcher) finishSettle(generation uint64, read Read, since time.Time, ba
 const unmarkedReads = 16
 
 // verifyUnmarked reads from the stream's leader each key generation's read has no evidence of
-// (Cache.Unmarked): each row of the copy, which CompleteRead would remove, and each key the
-// bucket's stream holds a message on (bus.KeyValue.StoredKeys, asked through barrier) that the
-// copy does not hold. It applies each record the leader holds to the cache as a delivered record
-// (Cache.Apply): the key takes the leader's value and revision through the copy's fence and is
-// marked, so CompleteRead keeps it. A key the leader answers it holds no record of - none, or a
-// delete or purge marker as its newest message (nats.ErrKeyNotFound) - is left for CompleteRead to
-// remove, or is never added. Any other answer, a refusal, a timeout, a list of the keys that is
-// incomplete or from a copy of the stream behind the barrier, or an error from the stream, keeps
-// every row and is returned, for the caller to fail the read; nothing is applied then.
+// (Cache.Unmarked): each row of the copy, which CompleteRead would remove, and each key of the
+// watcher's keys (WithKeys) the bucket's stream holds a message on (bus.KeyValue.StoredKeys, asked
+// for that pattern through barrier) that the copy does not hold. It applies each record the leader
+// holds to the cache as a delivered record (Cache.Apply): the key takes the leader's value and
+// revision through the copy's fence and is marked, so CompleteRead keeps it. A key the leader
+// answers it holds no record of - none, or a delete or purge marker as its newest message
+// (nats.ErrKeyNotFound) - is left for CompleteRead to remove, or is never added. Any other answer,
+// a refusal, a timeout, a list of the keys that is incomplete or from a copy of the stream behind
+// the barrier, or an error from the stream, keeps every row and is returned, for the caller to fail
+// the read; nothing is applied then.
 //
 // The leader is the authority because it alone answers the stream message get
 // (bus.KeyValue.HeldFromLeader; nats-server v2.15.1 jetstream_api.go:3956-3958), and it stores a
@@ -177,15 +178,16 @@ const unmarkedReads = 16
 // names it, and the leader's read applies it before the read completes. A read that reaches its
 // barrier makes one key listing: one STREAM.INFO per page of 100,000 subjects, normally one page,
 // and one more for each step back past a subject removed between two pages
-// (bus.KeyValue.StoredKeys), of one entry per key the bucket holds a message on. That is beside
-// the barrier write and the stream check (confirmStream, a STREAM.INFO) consume makes when the
-// barrier's acknowledgement arrives before the consumer has passed the barrier, which is the
-// usual order. The scan delivers every key's newest message, delete markers included, so the
-// leader reads only what the scan and the wait did not deliver.
+// (bus.KeyValue.StoredKeys), of one entry per key of the watcher's keys the bucket holds a message
+// on. That is beside the barrier write and the stream check (confirmStream, a STREAM.INFO) consume
+// makes when the barrier's acknowledgement arrives before the consumer has passed the barrier,
+// which is the usual order. The scan delivers every key's newest message, delete markers included,
+// so the leader reads only what the scan and the wait did not deliver.
 //
-// At most unmarkedReads reads are in flight, each bounded by bus.RequestTimeout, as the list is,
-// and the first failure ends the rest. A read that may no longer complete, or a generation
-// replaced or stopped meanwhile, reads and applies nothing.
+// At most unmarkedReads reads are in flight, each bounded as the list is (bus.RequestTimeout, or
+// the bound the bus client's WithBucketReadTimeout set), and the first failure ends the rest. A
+// read that may no longer complete, or a generation replaced or stopped meanwhile, reads and
+// applies nothing.
 func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) error {
 	w.mu.RLock()
 	completes := w.completes(generation)
@@ -194,7 +196,7 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 	if !completes {
 		return nil
 	}
-	stored, err := kv.StoredKeys(context.Background(), barrier)
+	stored, err := kv.StoredKeys(context.Background(), w.keys, barrier)
 	if err != nil {
 		return fmt.Errorf("list the keys of KV bucket %s before the read completes: %w", w.bucket, err)
 	}
