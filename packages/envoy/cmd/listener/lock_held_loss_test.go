@@ -256,7 +256,9 @@ func TestARoleKeepGuardIsReleasedBeforeWaitingForReconnect(t *testing.T) {
 				t.Fatalf("the handover returned (%v) before another caller took the role's guard: it gave the lane up rather than waiting for the connection with the guard let go", err)
 			default:
 			}
-			if client.Connected() {
+			// StatusChanged releases the guard synchronously, with nats.go already down;
+			// client.Connected() follows asynchronously in DisconnectErrHandler.
+			if client.Connection().IsConnected() {
 				release()
 				t.Fatal("the main connection read up again while the hold still refused every reconnect, so the row cannot tell a guard let go from a connection back")
 			}
