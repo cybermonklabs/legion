@@ -21,17 +21,20 @@ import (
 // of one issue can hold one role (record.WorkerClaim), a numbered agent `…-implementer-2` beside the
 // role's own claim. Each row stores an issue's role's own claim and a second agent's and asserts the
 // walk names the second claim in the row it builds, read back as the executor reads it
-// (record.SuperviseRequest.ClaimOf or record.CapPrompt.Claim).
+// (record.SuperviseRequest.ClaimOf or record.CapPrompt.Claim), or, for a walk that spares the
+// claim, that no row it builds names the claim or its slot.
 //
 // This package's rows are Engine.suspend (a suspend row per claim of the role, claimTargets), the
 // admission pass's retire_task (StopForChildren names the step worker's claim) and the
 // re-admission its hold keeps (queuedReadmission reads the held start of the step worker's claim),
 // step_stop (stopTask names the stopped step's worker), the production check's look start, its
 // retirement and the check's close (lookStart, retireLook, closeCheck name the claim that works the
-// checking role's step), and the old tree's suspend of a left issue (StopLeftTree), a leaving
-// issue's close (leave) and a lingering tree's member suspend (beginLinger), each over
-// everyClaim/claimTargets; and the review cap's prompts to every worker of its task (capAgents). A
-// row's control narrows that walk's read of the claim to the role's own token.
+// checking role's step), the end of the retro after the issue's close, which spares that claim
+// where it is the retro's agent (stopIssueAfterRetro), and the old tree's suspend of a left issue
+// (StopLeftTree), a leaving issue's close (leave) and a lingering tree's member suspend
+// (beginLinger), each over everyClaim/claimTargets; and the review cap's prompts to every worker of
+// its task (capAgents). A row's control narrows that walk's read of the claim to the role's own
+// token.
 func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -45,6 +48,7 @@ func TestEveryWalkOfAnIssuesClaimsReachesASecondClaimOfARole(t *testing.T) {
 		{"lookStart names the second claim that works the check's step in its start row", lookStartReachesSecondClaim},
 		{"retireLook names the second claim that works the check's step in its retire_look row", lookRetirementReachesSecondClaim},
 		{"closeCheck names the second claim that works the check's step in its issue_close row", checkCloseReachesSecondClaim},
+		{"stopIssueAfterRetro spares the second claim that works an open check's step", retroEndSparesSecondClaim},
 		{"StopLeftTree names the second claim of a role left in the old tree in its suspend row", stopLeftTreeReachesSecondClaim},
 		{"leave names the second claim of a role of a leaving issue in its suspend row", leaveReachesSecondClaim},
 		{"beginLinger names the second claim of a role of a lingering tree's member in its suspend row", beginLingerReachesSecondClaim},
@@ -302,6 +306,45 @@ func checkCloseReachesSecondClaim(t *testing.T) {
 	}
 	if !rowNamesClaim(t, rig.pool, "LEGION-209", "issue_close", want) {
 		t.Fatalf("no issue_close row of LEGION-209 names the second claim %s: closeCheck's issue_close must name the claim that works the check's step", want)
+	}
+}
+
+// retroEndSparesSecondClaim opens the retro after the issue's close on the second claim that works
+// the checking role's step of its open production check, as the retro's agent
+// (record.RunRetro.Agent), and checks that the retro's end at its report (finishRetroAfterClose's
+// stopIssueAfterRetro) queues no issue_close of that claim: the check's close stops it
+// (closeCheck), and the check's looks run on it until then. A read narrowed to the role's own token
+// would find the retro's agent working no open check, and the retro's end would close the claim by
+// its slot (`tester-2`).
+func retroEndSparesSecondClaim(t *testing.T) {
+	t.Parallel()
+	rig, want := lookLifeSecondAgent(t)
+	child := storedIssue(t, rig.pool, "LEGION-209")
+	if check := productionCheck(t, rig.pool, child.Key); child.Phase != phase.Done || check == nil || !check.Open() {
+		t.Fatalf("%s stands in %s with its check %+v, want it closed with its check open: the case's premise", child.Key, child.Phase, check)
+	}
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		records := record.NewStore()
+		if err := records.MarkRetroStarted(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened); err != nil {
+			return err
+		}
+		return records.OpenRetroAfterClose(t.Context(), tx, child.Key, child.Generation, child.Tree, checkOpened,
+			checkOpened.Add(RetroAfterCloseBound), want, 0)
+	})
+	mark := lastOutboxID(t, rig.pool)
+	if res := rig.apply("retro-report", intake.RetroReport{Issue: child.Key, Claim: want, Generation: child.Generation,
+		PlanRating: record.PlanRating{Rating: 4, Reason: "The plan put the tests first."}}); res.Refusal != nil {
+		t.Fatalf("the retro's report = %+v, want it taken", res.Refusal)
+	}
+	if row, found := runRetroOf(t, rig.pool, child.Key, child.Generation); !found || row.ended == nil || row.endedBy != record.RetroEndReport {
+		t.Fatalf("the run_retros row of %s after the report = %+v (found %t), want it ended by the report", child.Key, row, found)
+	}
+	slot, _ := want.Slot()
+	for _, row := range supervisesSince(t, rig.pool, child.Key, mark) {
+		if row.Op == "issue_close" && (row.Role == claim.Role(slot) || row.Claim == want) {
+			t.Fatalf("the retro's end queued an issue_close of %s (claim %q, %q), the second claim %s: stopIssueAfterRetro must spare the claim that works the open check's step",
+				row.Role, row.Claim, row.Reason, want)
+		}
 	}
 }
 
