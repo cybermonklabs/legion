@@ -52,7 +52,7 @@ unset DISPATCH_E2E_PORT FAKE_ENVOY_PORT FAKE_GITHUB_PORT FAKE_BROKER_PORT
 
 # local_database URL succeeds when every host the postgres:// URL names is this machine: a unix
 # socket directory, localhost, 127.0.0.0/8 or ::1, the hosts Dispatch's dev sign-in accepts
-# (packages/envoy/cmd/dispatch/main.go, loopbackDatabase). The hosts are the authority's, or the
+# (packages/envoy/cmd/dispatch/boot_config_features.go, loopbackDatabase). The hosts are the authority's, or the
 # host query parameter's, which overrides them for libpq and pgx alike; none at all is the default
 # socket. Another form, and a hostaddr or service parameter, are refused. libpq percent-decodes a
 # query parameter's key as well as its value, so each is decoded before it is matched.
