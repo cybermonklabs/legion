@@ -14,7 +14,7 @@ import (
 // as it was: two rows of one pull request disagreeing for good. The envelope now marks the
 // delivery row's inputs stale, and the backfill reads them again from GitHub.
 func TestAnEditAfterTheMergeMovesTheDeliveryRowWithTheHeadRow(t *testing.T) {
-	fastPageRetries(t)
+	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	issues := seedFirstSourceIssues(t, ctx, pool)
 	const number = 502
