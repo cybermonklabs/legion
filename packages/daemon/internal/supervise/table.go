@@ -2146,7 +2146,6 @@ func (m *Machine) askTurnOver(ctx context.Context, ev Event) error {
 		// Streaming answers askFirst's question for good: the agent is still in the turn an
 		// earlier daemon saw start, and its agent_end ends it (turnEnded). It leaves busyTurn's
 		// armed, as the doc above says.
-		m.clearLostCompaction()
 		m.askFirst = false
 		return nil
 	}
@@ -2924,7 +2923,7 @@ func turnStartedWhileBusy(m *Machine, ctx context.Context, ev Event) error {
 	wasWithoutTurn := m.workingForNoTurn()
 	m.lostCompaction = nil
 	if pendingNumber(m.claim.Pending) != 0 || m.reportedAhead.task != 0 {
-		if m.keepsTakeBookkeeping() {
+		if m.onTakePath() {
 			// A start frame is evidence of a turn now, not work left by a restore.
 			m.askFirst = false
 		}
@@ -3100,7 +3099,9 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	// a session that has finished a turn (SessionRun, dispatch://INFRA-2045 R1).
 	m.claim.SessionRun = SessionRun{TurnFinished: true}
 	if m.compacting != nil {
-		return m.endTurnUnderCompaction(ctx, m.keepsTakeBookkeeping())
+		// A push row's end under a compaction stays in memory until the compaction ends, as
+		// main's does; a take claim holding no row writes it (onTakePath).
+		return m.endTurnUnderCompaction(ctx, m.onTakePath())
 	}
 	m.askFirst, m.busyTurn = false, false
 	m.lostCompaction = nil
@@ -3134,7 +3135,7 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 
 func (m *Machine) turnEndedTake(ctx context.Context) error {
 	m.askFirst = false
-	if m.keepsTakeBookkeeping() {
+	if m.onTakePath() {
 		m.busyTurn = false
 	}
 	if m.compacting != nil {

@@ -85,27 +85,24 @@ func TestStreamingAnswerToAReconnectForgetsTheCompactionAFalseDeathDropped(t *te
 	h.wantNoCompactionGivenBack(StateWorking)
 }
 
-// A streaming answer to a restart's ask (askFirst) over a take claim working for the compaction a
-// false death dropped forgets that compaction (askTurnOver, clearLostCompaction), so a later
-// running verdict gives the claim nothing back and leaves it working for the turn the agent is
-// in. The claim keeps take bookkeeping by its plugin contract (takeClaim) and holds the restored
-// push row, with no number: a hello reaches askTurnOver only over a claim with no numbered row
-// (reconnectedMidTurn), since a numbered row's hello asks through reconnectTake and its answer
-// reaches answerView, and the sweep asks a numbered row through askTurnOver (observe) only after
-// its own running verdict has given the compaction back (judge, returnDroppedCompaction). The
-// compaction is taken over that row, which carries the restart's ask into it; the gone verdict
-// drops the compaction with the process and the store does not answer the relaunch's lifecycle
-// check, so the claim stands working over its process; and the compaction's end comes while the
-// compaction is dropped and is kept on it (Machine.fence, compacting.ended). The connection then
-// closes, and its probe finds the runtime uncertain, so the close makes no running verdict of its
-// own (closed, judge). The reconnect's hello asks the agent whether its turn is over, the agent
-// answers that it is streaming, and the running verdict that follows leaves the claim working, in
-// memory and in the store, with no compaction.
+// A push row (Number == 0) stays on main's push path for its whole life, on a claim whose plugin
+// takes tasks too, and keeps main's rule for a false death during a compaction: a streaming answer
+// to a restart's ask (askFirst) over the claim working for the compaction a false death dropped
+// answers that ask and leaves the compaction dropped (askTurnOver), and the running verdict that
+// follows gives the claim back from it with its kept end (returnDroppedCompaction, compactionOver),
+// ready, as the compaction found it. The claim's plugin takes tasks (takeClaim) and the claim
+// holds the restored push row; the compaction is taken over that row, which carries the restart's
+// ask into it; the gone verdict drops the compaction with the process and the store does not
+// answer the relaunch's lifecycle check, so the claim stands working over its process; and the
+// compaction's end comes while the compaction is dropped and is kept on it (Machine.fence,
+// compacting.ended). The connection then closes, and its probe finds the runtime uncertain, so the
+// close makes no running verdict of its own (closed, judge). The reconnect's hello asks the agent
+// whether its turn is over (reconnectedMidTurn), and the agent answers that it is streaming.
 //
-// The negative control is askTurnOver without its call of clearLostCompaction: the running verdict
-// gives the claim back from the dropped compaction with its kept end (returnDroppedCompaction,
-// compactionOver), ready, as the compaction found it, under the turn the agent said it is in.
-func TestStreamingAnswerToARestartsAskForgetsTheCompactionAFalseDeathDropped(t *testing.T) {
+// The negative control is askTurnOver forgetting the dropped compaction at a streaming answer for
+// every claim the take model keeps (keepsTakeBookkeeping, which takeClaim makes true for this push
+// row): the running verdict then gives nothing back and leaves the claim working.
+func TestStreamingAnswerToARestartsAskOverAPushRowLeavesTheDroppedCompactionToTheRunningVerdict(t *testing.T) {
 	h, finish := compactOverARestoredPushRow(t)
 	dropCompactionAtFalseDeath(h, errUnanswered)
 	finish(ErrCompactProcessGone)
@@ -113,10 +110,21 @@ func TestStreamingAnswerToARestartsAskForgetsTheCompactionAFalseDeathDropped(t *
 	h.reconnectLater()
 	h.helloOf(true, true)
 	h.wantState(StateWorking)
+	if c := h.claim(); c.PluginContract < testTakeContract || c.Pending == nil || c.Pending.Number != 0 {
+		t.Fatalf("fixture: plugin contract %d, pending %+v; want a claim whose plugin takes tasks (%d) holding a push row",
+			c.PluginContract, c.Pending, testTakeContract)
+	}
 
 	h.observe(runtime.Alive)
 
-	h.wantNoCompactionGivenBack(StateWorking)
+	for _, c := range []Claim{h.claim(), h.store.load(h.token)} {
+		if c.State != StateReady || c.Compacting {
+			t.Errorf("after the running verdict the claim is %s, compacting=%t; want ready and no compaction", c.State, c.Compacting)
+		}
+	}
+	if lines := h.logs.lines("the compaction of the claim's session is over"); len(lines) != 1 {
+		t.Errorf("logged %q; want the dropped compaction given back once", lines)
+	}
 }
 
 // wantNoCompactionGivenBack holds that the claim stands in state, in memory and in the store,

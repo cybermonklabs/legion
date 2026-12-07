@@ -2369,7 +2369,7 @@ type Machine struct {
 	// (compactionLostProcess), nil for none, with the end that reached it while it was dropped
 	// where one did (compacting.ended). letGo and build clear it, and so does a turn starting over
 	// the claim (turnStarted, turnStartedWhileBusy) or ending and taking it out of working
-	// (turnEnded), and, for a claim that keeps take bookkeeping, clearLostCompaction; a verdict
+	// (turnEnded), and, for a claim on the take path (onTakePath), clearLostCompaction; a verdict
 	// that finds the process alive after all gives it back to the claim and clears it, and the
 	// sweep's report of it at a stale address, whose process a relaunch replaces, puts back only a
 	// compaction whose end is still to come (judge, ReadProcess, returnDroppedCompaction). The
@@ -2382,7 +2382,7 @@ type Machine struct {
 	// for a take, cutsTurn (recordGoneEnd, interruptedTake, reportMissedAtDeadline,
 	// suspendTakeAtTimeout). Beside endState, only the fence that keeps the compaction's end on it
 	// (Machine.fence), the running verdict that gives it back (returnDroppedCompaction) and, for a
-	// claim that keeps take bookkeeping, compactionWithoutTurn (turncount.go), which reads the
+	// claim on the take path, compactionWithoutTurn (turncount.go), which reads the
 	// claim's working as that compaction's with no turn under it, read it: for the rest of the
 	// daemon the compaction is gone. It is memory only, as compacting is.
 	lostCompaction *compacting
@@ -6567,7 +6567,9 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 	m.closedAt = time.Time{}
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
-	if m.keepsTakeBookkeeping() {
+	if m.onTakePath() {
+		// The id holds off another take until the process goes (deathTookBackPending). A push
+		// row's record keeps it, as main's let-go does.
 		m.claim.EndedWork.TookBack = ""
 	}
 	m.compacting, m.lostCompaction = nil, nil
@@ -6896,7 +6898,8 @@ func (m *Machine) reportedProcess(observation runtime.Observation) (cleared, del
 				ended.Background, ended.Kinds, ended.Reported = false, nil, false
 				ended.Told, ended.ToldBy = true, ""
 			}
-			if m.keepsTakeBookkeeping() {
+			if m.onTakePath() {
+				// A push row's record keeps the id it holds, as main's read does.
 				ended.TookBack = ""
 			}
 			ended.SentAgain = sentAgain

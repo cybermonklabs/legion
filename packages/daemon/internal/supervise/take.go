@@ -41,9 +41,21 @@ func (m *Machine) queuesTake() bool {
 }
 
 // keepsTakeBookkeeping reports whether the take model keeps this claim's turn count and
-// connection view. A take claim keeps them even while it holds a push row.
+// connection view. A take claim keeps them even while it holds a push row, so a take row that
+// follows on the same process finds its count and view as they stand. It gates that bookkeeping
+// alone: a rule of main's push path that the take model changes is gated on onTakePath.
 func (m *Machine) keepsTakeBookkeeping() bool {
 	return pendingNumber(m.claim.Pending) != 0 || m.takeClaim()
+}
+
+// onTakePath reports whether the take model's rule stands in place of main's push rule for the
+// claim: it holds a numbered row (a take row), or it holds no row and its plugin takes tasks, so
+// the next row it queues is numbered (queue, queuesTake). A push row (Number == 0) stays on main's
+// push path for its whole life, on a claim whose plugin takes tasks too, so this is false for it
+// where keepsTakeBookkeeping is true.
+func (m *Machine) onTakePath() bool {
+	p := m.claim.Pending
+	return pendingNumber(p) != 0 || (p == nil && m.takeClaim())
 }
 
 // The origins of a task: the source that queued it (Delivery.Origin). A request names its own

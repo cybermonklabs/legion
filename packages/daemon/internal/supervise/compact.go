@@ -269,15 +269,15 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // fence, which keeps on it the compaction's end that comes while it is dropped (Machine.fence,
 // compacting.ended). The third is a verdict over the same process that finds it running after
 // all, which ends the death and gives the claim the compaction back (returnDroppedCompaction).
-// The fourth, for a claim that keeps take bookkeeping, is compactionWithoutTurn (turncount.go),
+// The fourth, for a claim on the take path (onTakePath), is compactionWithoutTurn (turncount.go),
 // which reads the claim's working as that compaction's with no turn under it, as for a
 // compaction in flight, wherever turn evidence is read over that working: an answer that a turn
 // runs (answerView), a start frame (turnStartedWhileBusy), an end frame (turnEnded) and a
 // take's report that comes before its turn's start (startedUnseen).
 // So the dropped compaction stays on the machine until a turn starts over the claim
 // (turnStarted, turnStartedWhileBusy), a turn's end takes the claim out of working (turnEnded),
-// the let-go clears it (letGo), a running verdict gives it back, or, for a claim that keeps take
-// bookkeeping, the agent's word shows its working over (clearLostCompaction); a second gone
+// the let-go clears it (letGo), a running verdict gives it back, or, for a claim on the take
+// path, the agent's word shows its working over (clearLostCompaction); a second gone
 // verdict over the same dead process, which finds no compaction in flight, leaves it as it is.
 //
 // What the drop gives up is the compaction's one reader that is not its end, endState, the fence,
@@ -293,13 +293,17 @@ func (m *Machine) compactionLostProcess() {
 	}
 }
 
-// clearLostCompaction forgets the compaction a gone verdict dropped, for a claim that keeps take
-// bookkeeping, where the agent's word or frame shows a turn over that working or takes the claim
+// clearLostCompaction forgets the compaction a gone verdict dropped, for a claim on the take path
+// (onTakePath), where the agent's word or frame shows a turn over that working or takes the claim
 // out of working beyond the clears every claim makes (turnStarted, turnStartedWhileBusy,
-// turnEnded's end of a push turn): a streaming answer (answerView, askTurnOver), turnEnded's end
-// of a take's turn and takeInTurn. A push claim keeps it at each of those, as the push path has.
+// turnEnded's end of a push turn): a streaming answer to the take's ask (answerView), turnEnded's
+// end of a take's turn and takeInTurn. A push row keeps it at each of those, on a claim whose
+// plugin takes tasks too, as main's push path does. A streaming answer to a restart's ask
+// (askTurnOver) leaves it on every claim, as main's push path does, and a running verdict then
+// gives the claim back from it (returnDroppedCompaction): no numbered row reaches that ask while
+// a dropped compaction stands.
 func (m *Machine) clearLostCompaction() {
-	if m.keepsTakeBookkeeping() {
+	if m.onTakePath() {
 		m.lostCompaction = nil
 	}
 }
@@ -586,8 +590,9 @@ func compactEnded(m *Machine, ctx context.Context, ev Event) error {
 // with the end the fence kept on that compaction (returnDroppedCompaction).
 func (m *Machine) compactionOver(ctx context.Context, run compacting, ended CompactEnded) error {
 	hadHeldStop := m.heldStop
-	if pendingNumber(m.claim.Pending) != 0 || (m.claim.Pending == nil && m.keepsTakeBookkeeping()) {
+	if m.onTakePath() {
 		// This compaction started ready or idle. No turn from before the restore can still run.
+		// A push row keeps askFirst, as main's compaction end leaves it.
 		m.askFirst = false
 	}
 	m.disarm(TimerPromptRetry)
