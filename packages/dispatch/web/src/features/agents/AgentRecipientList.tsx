@@ -18,7 +18,10 @@ interface AgentRecipientListProps {
  * is mounted, so an opened list shows the sessions as they are now. It keeps a picked session in
  * the list under its last title if the registry stops listing it, so the reader can still see and
  * change that pick. A view that withheld a session (`complete` false) says nothing of who is not
- * connected, so an empty one says only that no agent the reader can see is.
+ * connected, so an empty one says only that no agent the reader can see is. A list in error - its
+ * read failed, or Dispatch refused its view and the route's rows, which are not current, stand in
+ * for it - claims nothing about who is connected: an empty one says only that no agent is listed,
+ * and the error line beside it says why.
  */
 export function AgentRecipientList({
   disabled,
@@ -48,9 +51,11 @@ export function AgentRecipientList({
           ? "Loading agents…"
           : agents.length > 0
             ? "No agent matches that."
-            : complete
-              ? "No agent is connected."
-              : "No agent you can see is connected."
+            : isError
+              ? "No agent listed."
+              : complete
+                ? "No agent is connected."
+                : "No agent you can see is connected."
       }
       error={isError ? "Could not load agents." : null}
       label={label}

@@ -412,6 +412,56 @@ test("a session a live list withholding sessions does not hold is not said to ha
   expect(screen.getByTestId("inbox-thread-agent").textContent).toContain("Have a look");
 });
 
+// A roster view Dispatch refused reads the route in its place, and those rows are not current: a
+// session the route does not list is not said to have ended, since nothing current says so. The
+// shell's holder of the sessions' views is mounted, as the app mounts it.
+test("a session a refused roster read's route does not list is not said to have ended", async () => {
+  await warmMarkdownRenderer();
+  const registry = answerRegistry([]);
+  restores.push(registry.listAgents, registry.listAgentStates);
+  registry.listAgentStates.mockResolvedValue([]);
+  registry.views.agents.hold();
+  spy("listAgentMessages", [
+    { message: message("message-1", "Have a look"), replies: [] } satisfies MessageRead,
+  ]);
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  render(
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <AgentRegistryViews />
+        <ThreadRowCard thread={plannerAgentRow({ unread_reply_ids: [] })} />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  await screen.findByTestId("inbox-thread-agent");
+  await waitFor(() => expect(registry.views.agents.subscribes()).not.toHaveLength(0));
+  // A process of an older build refuses every view of the roster the page sent.
+  await act(async () => {
+    for (const { sub } of registry.views.agents.subscribes()) {
+      registry.views.sockets.latest().receive({
+        type: "error",
+        sub,
+        code: "INVALID_FRAME",
+        message: "view kind agents is unknown",
+      });
+    }
+  });
+  // The route's rows, which list no session, land in the session's read, which fails.
+  await waitFor(() =>
+    expect(
+      client
+        .getQueryCache()
+        .findAll({ queryKey: ["agent-states"] })
+        .find((query) => Array.isArray(query.queryKey[1]))?.state
+    ).toMatchObject({ data: { rows: [] }, fetchStatus: "idle", status: "error" })
+  );
+  await act(async () => {});
+  expect(screen.queryByTestId("agent-session-ended")).not.toBeInTheDocument();
+  expect(document.querySelector("[data-inbox-agent-composer]")).toBeNull();
+  expect(registry.listAgentStates).toHaveBeenCalledTimes(1);
+});
+
 test("a listed session that advertises no delivery mode warns above its composer", async () => {
   listed([{ ...session, capabilities: [] }]);
   spy("listAgentMessages", [

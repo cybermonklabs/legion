@@ -2728,7 +2728,10 @@ test("a list view refused with INVALID_FRAME is not sent again on its socket, ev
     restart(second);
     const served = sockets.latest();
     served.open();
-    expect(page.listSubscribes(second), "list views sent again on the refusing socket").toBe(2);
+    expect(
+      page.listSubscribes(second),
+      "list views sent on the refusing socket, none sent again"
+    ).toBe(2);
     await deliver(
       served,
       { ...credentialSnapshotFrame, sub: served.subscribed("credential_requests").sub },

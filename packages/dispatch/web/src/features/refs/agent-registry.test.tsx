@@ -64,6 +64,7 @@ function Reader({
     <p data-testid={name}>
       {JSON.stringify({
         states: ids.map((id) => registry.state(id)),
+        absent: ids.map((id) => registry.absent(id)),
         titles: ids.map((id) => registry.title(id)),
         refilling: registry.refilling,
         error: registry.isError,
@@ -814,6 +815,63 @@ test("a name keeps a title through a refusal: the route's, its state unknown", a
     view.end();
   }
 });
+
+// The route read in a refused view's place says nothing of who is absent: a session it does not
+// list may have ended, or not, and nothing current says which. So that session reads unknown, not
+// not-running, until a frame of the view says it is absent. Refused at its first load, or after the
+// view served an answer listing both sessions.
+for (const served of [false, true]) {
+  test(`a refusal ${served ? "after a served answer" : "of the first load"} makes no session absent that the route does not list, until a frame says so`, async () => {
+    // Each reconnect waits the least of its draw: none for the first, 1 s for the next.
+    const random = spyOn(Math, "random").mockReturnValue(0);
+    const view = page(served ? [session("s-1"), session("t-1")] : [session("s-1")]);
+    view.statesRoute.mockResolvedValue([{ ...session("s-1"), last_seen: null, state: "live" }]);
+    try {
+      if (served) {
+        await view.show(<Reader ids={["s-1", "t-1"]} />);
+        await waitFor(() =>
+          expect(reading()).toMatchObject({
+            states: ["running", "running"],
+            absent: [false, false],
+          })
+        );
+        // The socket is lost, and the next one reaches a process of an older build.
+        view.views.agents.hold();
+        await loseSocket(view.views);
+        await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(2));
+      } else {
+        view.views.agents.hold();
+        await view.show(<Reader ids={["s-1", "t-1"]} />);
+        await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(1));
+      }
+      await refuseAgents(view.views);
+      await waitFor(() =>
+        expect(reading()).toMatchObject({
+          states: ["unknown", "unknown"],
+          absent: [false, false],
+          error: true,
+        })
+      );
+      expect(view.statesRoute, "route reads after the refusal").toHaveBeenCalledTimes(1);
+
+      // The next socket's process serves the view, which lists s-1 alone: t-1 is absent.
+      view.views.agents.serve([session("s-1")]);
+      await loseSocket(view.views);
+      await waitFor(() => expect(view.views.agents.subscribes()).toHaveLength(served ? 3 : 2));
+      await view.views.agents.release();
+      await waitFor(() =>
+        expect(reading()).toMatchObject({
+          states: ["running", "not-running"],
+          absent: [false, true],
+          error: false,
+        })
+      );
+    } finally {
+      random.mockRestore();
+      view.end();
+    }
+  });
+}
 
 for (const seen of [false, true]) {
   test(`an INVALID_FRAME refusal of the view of every session${seen ? " with seen" : ""} reads GET /api/v1/agents once for a run, in the view's order`, async () => {

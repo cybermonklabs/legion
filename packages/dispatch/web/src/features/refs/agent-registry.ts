@@ -177,10 +177,11 @@ function readOf<Row>(body: AgentsLiveBody, rows: readonly Row[]): AgentsRead<Row
   return { complete: body.complete && body.total <= body.agents.length, rows };
 }
 
-/** The route's answer after a refusal, read as whole: the route carries no word of a session its
- *  access rule withheld. */
+/** The route's answer after a refusal, which says nothing of who is absent (`complete` false):
+ *  its rows stand in for the refused view's, but they are not current, so a session they do not
+ *  list reads `unknown`, not `not-running`, until a frame of the view says it is absent. */
 function routeAnswer<Row>(rows: readonly Row[]): AgentsRead<Row> {
-  return { complete: true, rows };
+  return { complete: false, rows };
 }
 
 /** The full rows of `GET /api/v1/agents` a `seen` view's `rows` and maps make, in that route's
@@ -716,8 +717,9 @@ class StatesLedger extends Subscribed {
   }
 
   /** A failed answer naming `values`, holding `answer` where its read holds rows: a refusal's
-   *  holds the route's, read in the view's place, which the values' titles name from now on, their
-   *  states `unknown`. A value keeps its entry while the failure, and the rows it holds, stay. */
+   *  holds the route's, read in the view's place, which the values' titles name from now on,
+   *  their states `unknown`, and which make none of them absent (`routeAnswer`). A value keeps its
+   *  entry while the failure, and the rows it holds, stay. */
   failed(
     values: readonly string[],
     failure: Error,
@@ -1008,11 +1010,12 @@ export interface AgentRegistry {
    *  reader that names nothing has nothing to wait for. */
   readonly known: boolean;
   /** Every view the reader's names come from withheld no session of its scope and holds every row
-   *  it counts: while one did not, a session it does not list is `unknown`, and a view says
-   *  nothing of who is absent. */
+   *  it counts, and no refusal's route rows stand in for it (`routeAnswer`): while one did not, a
+   *  session it does not list is `unknown`, and a view says nothing of who is absent. */
   readonly complete: boolean;
   /** Whether the latest answer naming the session says it is absent (`absentFrom`): that answer's
-   *  word, as `rows` are, through a later failed one. */
+   *  word, as `rows` are, through a later failed one. A refusal's route rows say no session is
+   *  absent (`routeAnswer`). */
   absent(sessionId: string): boolean;
   /** Whether the latest answer naming the role says nobody holds it (`absentFrom`). */
   roleAbsent(role: string): boolean;
@@ -1145,17 +1148,18 @@ export function useAgentRegistry(
 
 /** One of the registry's lists as a view takes it: the rows of the last answer that brought rows
  *  through a failed one that brings none, so a view need not unmount what it shows - a refusal's
- *  failed answer brings the route's rows, read in the view's place, which are not current. Those
- *  rows are that answer's word: a failed answer neither ends a fact read from them nor starts one.
- *  A claim that an agent is gone (ended, offline, not matching, missing a capability, holding a
- *  lapsed claim) starts only from a `current` list - its latest answer succeeded, and its view
- *  withheld no session of its scope. `complete` is that last word alone, whether the answer of
- *  those rows withheld none, which stands through a failed answer as the rows do, and `absent` is
- *  the one rule that reads it (`absentFrom`): whether that answer says a session it does not list
- *  is not running. `refilling` is the failed answer's reason when the listener is refilling its
- *  list (`isAgentListRefilling`), which a view says in place of an unreachable listener.
- *  `isPending` holds only until a first answer settles, and a failure - `isError`, `error` and
- *  `refilling` - stands through every later answer until one succeeds. */
+ *  failed answer brings the route's rows, read in the view's place, which are not current. A
+ *  failed answer neither ends a fact read from its rows nor starts one. A claim that an agent is
+ *  gone (ended, offline, not matching, missing a capability, holding a lapsed claim) starts only
+ *  from a `current` list - its latest answer succeeded, and its view withheld no session of its
+ *  scope. `complete` is whether the answer of those rows withheld none, which stands through a
+ *  failed answer as the rows do, and is false for a refusal's route rows, which say nothing of who
+ *  is absent (`routeAnswer`); `absent` is the one rule that reads it (`absentFrom`): whether that
+ *  answer says a session it does not list is not running. `refilling` is the failed answer's
+ *  reason when the listener is refilling its list (`isAgentListRefilling`), which a view says in
+ *  place of an unreachable listener. `isPending` holds only until a first answer settles, and a
+ *  failure - `isError`, `error` and `refilling` - stands through every later answer until one
+ *  succeeds. */
 export interface AgentList<Row> {
   absent(sessionId: string): boolean;
   readonly agents: readonly Row[];

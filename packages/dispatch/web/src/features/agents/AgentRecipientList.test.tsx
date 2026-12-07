@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 
@@ -76,6 +76,44 @@ test("an empty list whose view withheld a session does not say that no agent is 
     await registry.views.agents.send();
     expect(await screen.findByText("No agent is connected.")).toBeDefined();
     expect(registry.listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    registry.listAgents.mockRestore();
+    registry.listAgentStates.mockRestore();
+  }
+});
+
+// A view Dispatch refused reads the route in its place, and the list is in error: those rows are
+// not current, so an empty list claims nothing about who is connected, and the error line beside
+// it says why.
+test("a refused agents view whose route lists no session says no agent is listed, not who is connected", async () => {
+  const registry = answerRegistry([]);
+  registry.views.agents.hold();
+  registry.listAgents.mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const user = userEvent.setup();
+  const view = render(
+    <QueryClientProvider client={queryClient}>
+      <AgentRecipientList label="Agents to notify" onChange={() => {}} selected={[]} />
+    </QueryClientProvider>
+  );
+  try {
+    await user.click(screen.getByRole("button", { name: pickNamed("Agents to notify") }));
+    await waitFor(() => expect(registry.views.agents.subscribes()).toHaveLength(1));
+    const [{ sub }] = registry.views.agents.subscribes();
+    await act(async () =>
+      registry.views.sockets.latest().receive({
+        type: "error",
+        sub,
+        code: "INVALID_FRAME",
+        message: "view kind agents is unknown",
+      })
+    );
+    expect(await screen.findByText("No agent listed.")).toBeDefined();
+    expect(screen.getByText("Could not load agents.")).toBeDefined();
+    expect(screen.queryByText("No agent is connected.")).toBeNull();
+    expect(screen.queryByText("No agent you can see is connected.")).toBeNull();
+    expect(registry.listAgents).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
     registry.listAgents.mockRestore();
