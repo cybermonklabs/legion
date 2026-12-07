@@ -101,6 +101,42 @@ func landedDifference(base, head Migration) (string, bool) {
 	return "", false
 }
 
+// supersedesLines is each directive line of sql (directiveLines) that is a supersedes line
+// (isSupersedesComment), byte for byte with its line's number: what the replaces rule holds of a
+// landed file. A file Load accepted holds each supersedes line alone on its line from the line's
+// first byte (supersedesForm), so the whole line is the comment, with the carriage return of a
+// line that ends in one. A text that holds the directive's word in no case holds no such line,
+// so it is not scanned.
+func supersedesLines(sql string) []landedToken {
+	if !containsFold(sql, supersedesDirective) {
+		return nil
+	}
+	var lines []landedToken
+	for _, line := range directiveLines(sql) {
+		if isSupersedesComment(line.text) {
+			lines = append(lines, line)
+		}
+	}
+	return lines
+}
+
+// supersedesDifference is the first difference the replaces rule finds between the supersedes
+// lines of base, a migration the base commit holds, and those of head, this head's file of its
+// version, written as a reason that names the head's file, and whether there is one. It is the
+// first supersedes line (supersedesLines) whose text differs, byte for byte, or that one of the
+// two lacks. A line's number is not compared: the replaces rule leaves prose to the chain of
+// replaces lines, and an edit of prose can move a line, while Load reads a supersedes line
+// wherever it stands.
+func supersedesDifference(base, head Migration) (string, bool) {
+	baseLines, headLines := supersedesLines(base.SQL), supersedesLines(head.SQL)
+	if i := firstDifference(baseLines, headLines, func(a, b landedToken) bool {
+		return a.text == b.text
+	}); i >= 0 {
+		return head.Name + " changes a supersedes line of a landed migration: " + differenceAt(baseLines, headLines, i, "supersedes line"), true
+	}
+	return "", false
+}
+
 // firstDifference is the index of the first token of base and head that differs from the other's
 // under same, or that one of the two lacks; -1 where both hold the same number of tokens and each
 // agrees with the other's.

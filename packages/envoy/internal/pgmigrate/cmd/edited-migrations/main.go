@@ -10,12 +10,20 @@
 // Each store is compared under its own rule (pgmigrate.EditRule). Dispatch's takes the statement
 // rule, which also refuses, before it reads those replaces lines, a head file that changes a
 // statement of the base's file, token for token as Postgres reads it, or one of its -- pgmigrate:
-// directive lines, compared whole and byte for byte, or the line it stands on, whatever replaces
-// lines it holds: a database that applied the base's text keeps what that text made, while a
-// fresh database applies this tree's, so such a change is written as a new migration. An edit of
-// a comment or of the space between tokens that leaves every directive line as it is, on the same
-// line, passes with its replaces lines. The broker's takes the replaces rule, which refuses what
-// the replaces lines above refuse and nothing more.
+// directive lines, a -- pgmigrate:supersedes line among them, compared whole and byte for byte,
+// or the line it stands on, whatever replaces lines it holds: a database that applied the base's
+// text keeps what that text made, while a fresh database applies this tree's, so such a change is
+// written as a new migration, and the refusal names the -- pgmigrate:supersedes line that makes a
+// database that has not applied the base's text skip it, for a landed migration a database must
+// not run, or, where the base's file supersedes another or another file already supersedes it,
+// says that no such line can name it. An edit of a comment or of the space between tokens that
+// leaves every directive line as it is, on the same line, passes with its replaces lines. The
+// broker's takes the replaces rule, which refuses what the replaces lines above refuse and,
+// before it reads them, a head file whose -- pgmigrate:supersedes lines differ from the base
+// file's, each compared whole and byte for byte wherever it stands, whatever replaces lines it
+// holds: a database the base migrated skipped or applied each migration as the base's lines say.
+// Neither rule compares a file of a version the base holds none of, so a new migration that
+// supersedes a landed one passes.
 //
 //	go build -o edited-migrations ./internal/pgmigrate/cmd/edited-migrations && ./edited-migrations --base <commit>
 //
