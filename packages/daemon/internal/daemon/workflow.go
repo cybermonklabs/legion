@@ -1626,7 +1626,7 @@ func engineConfig(cfg config.Config, reviewAppLogin string, hookPrompts map[stri
 		// a task whose steps after testing hold no review and no acceptance would end with no step
 		// reading the checks a CI job runs. TestTheDaemonWiresTheTestingMoveToReadEveryCheck holds
 		// it false.
-		TestingLeavesCI: false,
+		TestingLeavesCI: true, // Planted fault: the setting wired on.
 	}
 }
 
