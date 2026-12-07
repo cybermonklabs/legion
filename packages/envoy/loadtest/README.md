@@ -278,7 +278,7 @@ The exact standalone helper build and narrow judge tests, also in the Job, are:
 
 ```bash
 (cd "$HEAD_SRC/packages/envoy" && go build -o "$LOADTEST_ROOT/bin/loadgen" ./loadtest)
-(cd "$HEAD_SRC/packages/envoy" && go test ./loadtest -run '^(TestCIRequestedJudgeRejectsStaleAndForeignAnswers|TestCIRequestedJudgeProtocolBoundaries|TestCIRequestedJudgeCountsActualDistinctHeads|TestCIRequestedReadRequiresObservationsBeforeDelete|TestCIRequestedJudgeRejectsWarmDispatch|TestCIRequestedBaselineRequiresBackgroundCoverage|TestCIRequestedJudgeSeparatesInjectedFaults)$' -count=1)
+(cd "$HEAD_SRC/packages/envoy" && go test ./loadtest -run '^(TestCIRequestedJudgeRejectsStaleAndForeignAnswers|TestCIRequestedJudgeProtocolBoundaries|TestCIRequestedJudgeCountsActualDistinctHeads|TestCIRequestedReadRequiresObservationsBeforeDelete|TestCIRequestedJudgeRejectsWarmDispatch|TestCIRequestedBaselineRequiresBackgroundCoverage|TestCIRequestedJudgeSeparatesInjectedFaults|TestCIRequestedVerifyRequestWaitsUntilItsAnswerOrItsEpisodesEnd|TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound|TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBound)$' -count=1)
 ```
 
 The short probe boots the real prerequisites and drives one actual verify request through a current answer, listener settlement log and notification.
@@ -324,9 +324,10 @@ The baseline uses the same workload, observer and kill logic as the fixed mode.
   -injected-failure-window 90m
 ```
 
-A valid baseline reports `BASELINE_REPRODUCED` only when the listener gives up at least one head that the fake GitHub had already settled by the give-up time.
-`reproduction.json` preserves the first such head's fake history, all its request/verified revisions and listener events.
-If this does not happen, it reports `BASELINE_NOT_REPRODUCED`.
+A valid baseline reports `BASELINE_REPRODUCED` only when at least one verify request waited past the ten-minute answer bound: Dispatch answered it more than ten minutes after its write, or its episode ended with no answer at least ten minutes after its write, superseded by the head's next episode, given up, or still open at the run's end.
+`reproduction.json` preserves the first such request's episode, its head's fake history, all its request/verified revisions and listener events.
+If every verify request was answered within ten minutes of its write, or its episode ended unanswered sooner, it reports `BASELINE_NOT_REPRODUCED`: the base does not reproduce the defect, and the fixed run does not count.
+Listener give-ups are reported, and decide no baseline.
 A baseline is valid only when its reconcile showed the background state in the rest of the first hour and in the ten minutes after the kill (Judgment, below); without it the harness, not production, failed, and the judge reports `INVALID`.
 Tell the architect that result before any fix.
 Do not manufacture a failure by changing tested scheduling or quietly raising latency or counts.
@@ -384,8 +385,11 @@ A stress failure alone does not establish production's cause.
 The judge accepts a stamp only for the current requested revision, matching stream identity and claim generation.
 A stale V0 answer arriving after a rewrite is not an accepted answer.
 Every successful verify episode must answer within ten minutes of its first request and have both a settlement publication log and a real notification.
+A fixed pass also requires that no verify request waited past that bound, by the baseline's rule above.
 A read must delete within ten minutes of its creation, have the Dispatch successful-read log, complete GitHub listing evidence, and matching successful record observations stored before the delete.
 A give-up is never a head pass.
+For each kind, the summaries post the longest time from a request's write to its answer.
+They also post the verify requests past the bound, those answered late and those unanswered by how their episode ended, with the longest of their waits; the verify requests unanswered at the run's end, at any age; and the read requests still undeleted when the listener wrote the head's next read request, a count that decides no outcome.
 
 The judge posts each actual reconcile pass line of either Dispatch process, with its time, process, window, `heads_held`, `heads_waiting`, `heads_failed`, `heads_unread` and `heads`, and each window's pass count and highest `heads_held` and `heads_waiting`.
 In a baseline, the rest of the first hour and the ten minutes after the kill must each hold a pass line with `heads_held` above 0 and one with `heads_waiting` above 0, beside their required verify and read requests; a baseline without that is `INVALID`.
@@ -413,7 +417,7 @@ No added unit test substitutes for this process run.
 | `requests.json` | Per-episode verify revisions, stamps, accepted answers, settlements, notifications and deletes; per-read matching observations and deletion times |
 | `listener-events.json`, `dispatch-events.json` | Relevant structured/text log events decoded for the judge |
 | `summary.json`, `summary.txt` | Deterministic verdict, the chronology, each prepared head's webhooks and read requests, per-kind/window counts with each window's reconcile coverage, achieved distinct verify/read request heads for each hour, failures and latency maxima, injected 502 answers, each reconcile pass line and the observed retry counts |
-| `reproduction.json` | First already-settled head that the baseline listener gave up, with its complete retained timeline |
+| `reproduction.json` | First verify request past the ten-minute answer bound, with its episode and its head's complete retained timeline |
 
 Recompute the result without starting a process:
 

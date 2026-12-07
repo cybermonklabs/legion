@@ -227,14 +227,27 @@ type crEvidence struct {
 	listener    []string
 	dispatch    map[string][]string
 	passes      []crReconcilePass
+	// rev is the last revision the bucket stored (next).
+	rev uint64
 }
 
-// crValidEvidence is a cold run of mode the judge accepts: the schema, the rows and one prepared
-// head's webhooks before T0 with no Dispatch process, both Dispatch processes started at T0, a
-// verify request and a read request answered in each required window, the hour-one kill and its
-// takeover, a reconcile pass line every five minutes with heads held and waiting, one planned 502
-// of a background-failing head, and, in a baseline, a give-up of a head GitHub had settled.
+// crValidEvidence is crAnsweredEvidence and, in a baseline, the defect it reproduces: Dispatch
+// answers one verify request 11 minutes after its write.
 func crValidEvidence(mode string) *crEvidence {
+	e := crAnsweredEvidence(mode)
+	if mode == "baseline" {
+		n, at := 1_000_004, e.run.T0.Add(30*time.Minute)
+		e.answer(n, e.request(n, at), at.Add(11*time.Minute))
+	}
+	return e
+}
+
+// crAnsweredEvidence is a cold run of mode the judge accepts: the schema, the rows and one
+// prepared head's webhooks before T0 with no Dispatch process, both Dispatch processes started at
+// T0, a verify request and a read request in each required window, each answered within seconds
+// of its write, the hour-one kill and its takeover, a reconcile pass line every five minutes with
+// heads held and waiting, and one planned 502 of a background-failing head.
+func crAnsweredEvidence(mode string) *crEvidence {
 	t0 := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
 	kill := t0.Add(time.Hour + 250*time.Millisecond)
 	end := t0.Add(crMeasuredDuration)
@@ -280,58 +293,8 @@ func crValidEvidence(mode string) *crEvidence {
 		}
 		e.passes = append(e.passes, crReconcilePass{T: at, Duration: 5 * time.Minute, Process: process, HeadsUnread: 5, Heads: 5, HeadsFailed: 1, HeadsWaiting: 2, HeadsHeld: 3})
 	}
-	var rev uint64
-	next := func() uint64 {
-		rev++
-		return rev
-	}
-	key := func(n int) string { return crOwner + "." + crRepo + ".pr" + strconv.Itoa(n) + "." + crHeadSHA(n) }
-	// sent registers head n of kind on the fake and sends its webhook at at.
-	sent := func(n int, kind crHeadKind, at time.Time, arrivals *[]crArrival) {
-		sha := crHeadSHA(n)
-		registered := crHeadEvent{T: at, Event: "registered", Kind: string(kind), Number: n, SHA: sha, Runs: 1, Suites: 1}
-		if kind.withheld() {
-			registered.UnfinishedRuns, registered.UnfinishedSuites = []uint64{uint64(n)*10000 + 1}, []uint64{uint64(n)*100 + 1}
-		}
-		e.history = append(e.history, registered)
-		*arrivals = append(*arrivals, crArrival{Scheduled: at, Started: at.Add(time.Millisecond), Finished: at.Add(30 * time.Millisecond), Number: n, SHA: sha, Kind: string(kind)})
-		e.webhooks = append(e.webhooks, crWebhookLine{T: at.Add(2 * time.Millisecond), Done: at.Add(12 * time.Millisecond), Delivery: "ci-requested-" + sha + "-0", SHA: sha, Event: "check_run", Status: 200})
-		if kind.withheld() {
-			e.history = append(e.history, crHeadEvent{T: at.Add(time.Minute), Event: "completed", Kind: string(kind), Number: n, SHA: sha})
-		}
-	}
-	// settle is head n's verify request at c, answered and settled with its notification.
-	settle := func(n int, c time.Time) {
-		head, sha := key(n), crHeadSHA(n)
-		const episode = 1
-		sent(n, crKindSettled, c.Add(-time.Minute), &e.arrivals)
-		request := next()
-		e.kv = append(e.kv,
-			crKVEntry{Rev: request, T: c, Op: "put", Kind: crKeyVerify, Key: "verify." + head, Generation: episode},
-			crKVEntry{Rev: next(), T: c.Add(2 * time.Second), Op: "put", Kind: crKeyRecord, Key: head,
-				Rec: &crRecordSummary{VerifiedRev: request, VerifiedStream: crFixtureStream, ClaimGeneration: episode, Checks: 1, Suites: 1, AllSuccessful: true}})
-		e.listenerLog(c.Add(3*time.Second), "checks settlement published", "owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", sha, "generation", episode, "verify_request", request)
-		e.notes = append(e.notes, crNotification{Seq: uint64(len(e.notes) + 1), T: c.Add(3 * time.Second),
-			DedupeKey: fmt.Sprintf("github.checks.%s/%s.pr.%d.%s.g%d", crOwner, crRepo, n, sha, episode)})
-	}
-	// read is the listener's read request of withheld head n at c, which process answers with
-	// GitHub's whole, finished head before it deletes the request.
-	read := func(n int, c time.Time, process string) {
-		head, sha := key(n), crHeadSHA(n)
-		request := next()
-		e.kv = append(e.kv, crKVEntry{Rev: request, T: c, Op: "put", Kind: crKeyRead, Key: "read." + head})
-		for i, route := range []string{crRouteCheckRuns, crRouteCheckSuites, crRouteStatus} {
-			objects := 1
-			if route == crRouteStatus {
-				objects = 0
-			}
-			e.calls = append(e.calls, crGitHubRequest{T: c.Add(time.Second + time.Duration(i)*time.Millisecond), Done: c.Add(2 * time.Second), Method: "GET",
-				Route: route, Status: 200, SHA: sha, Number: n, Page: 1, PerPage: 100, Objects: objects, Total: objects})
-		}
-		e.kv = append(e.kv, crKVEntry{Rev: next(), T: c.Add(3 * time.Second), Op: "put", Kind: crKeyRecord, Key: head, Rec: &crRecordSummary{Checks: 1, Suites: 1, AllSuccessful: true}})
-		e.dispatchLog(process, c.Add(4*time.Second), "ci verify read a held head from GitHub", "repository", crOwner+"/"+crRepo, "pr", n, "sha", sha, "request", request)
-		e.kv = append(e.kv, crKVEntry{Rev: next(), T: c.Add(5 * time.Second), Op: "del", Kind: crKeyRead, Key: "read." + head})
-	}
+	// settle is head n's verify request at at, answered 2 seconds later and settled.
+	settle := func(n int, at time.Time) { e.answer(n, e.request(n, at), at.Add(2*time.Second)) }
 	// The background cohorts, seeded: GitHub holds no CI of either, and the failing head's first
 	// read meets the planned 502.
 	const empty, failing, prepared = 3, 5, 701
@@ -342,28 +305,86 @@ func crValidEvidence(mode string) *crEvidence {
 		}
 		e.history = append(e.history, crHeadEvent{T: e.run.Seeded, Event: "registered", Kind: string(kind), Number: n, SHA: crHeadSHA(n)})
 	}
-	sent(prepared, crKindPrepared, t0.Add(-crPrepareFirst), &e.preparation)
-	read(prepared, t0.Add(time.Minute), crDispatchA)
+	e.sent(prepared, crKindPrepared, t0.Add(-crPrepareFirst), &e.preparation)
+	e.read(prepared, t0.Add(time.Minute), crDispatchA)
 	settle(1_000_001, t0.Add(2*time.Minute))
 	e.calls = append(e.calls, crGitHubRequest{T: t0.Add(3 * time.Minute), Done: t0.Add(3*time.Minute + 700*time.Millisecond), Method: "GET",
 		Route: crRouteCheckRuns, Status: 502, DelayMs: 688, Injected: true, Auth: "token", SHA: crHeadSHA(failing), Number: failing, Note: "injected 502"})
 	// Both request kinds of the first hour fall in the first holder's pass from T0+20m30s to
 	// T0+25m30s, and those after the kill in the new holder's pass that starts 5m30s after it.
-	sent(1_000_002, crKindWithheld, t0.Add(10*time.Minute), &e.arrivals)
-	read(1_000_002, t0.Add(21*time.Minute), crDispatchA)
+	e.sent(1_000_002, crKindWithheld, t0.Add(10*time.Minute), &e.arrivals)
+	e.read(1_000_002, t0.Add(21*time.Minute), crDispatchA)
 	settle(1_000_003, t0.Add(25*time.Minute))
-	if mode == "baseline" {
-		n := 1_000_004
-		sent(n, crKindSettled, t0.Add(29*time.Minute), &e.arrivals)
-		request := next()
-		e.kv = append(e.kv, crKVEntry{Rev: request, T: t0.Add(30 * time.Minute), Op: "put", Kind: crKeyVerify, Key: "verify." + key(n), Generation: 1})
-		e.listenerLog(t0.Add(40*time.Minute), "checks verify gave up; the head is not announced until Dispatch answers a later episode",
-			"owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", crHeadSHA(n), "request", request)
-	}
-	sent(1_000_005, crKindWithheld, kill.Add(-4*time.Minute), &e.arrivals)
-	read(1_000_005, kill.Add(7*time.Minute), crDispatchB)
+	e.sent(1_000_005, crKindWithheld, kill.Add(-4*time.Minute), &e.arrivals)
+	e.read(1_000_005, kill.Add(7*time.Minute), crDispatchB)
 	settle(1_000_006, kill.Add(8*time.Minute))
 	return e
+}
+
+// crFixtureKey is the record key of fixture head n.
+func crFixtureKey(n int) string {
+	return crOwner + "." + crRepo + ".pr" + strconv.Itoa(n) + "." + crHeadSHA(n)
+}
+
+// next is the bucket's next revision.
+func (e *crEvidence) next() uint64 {
+	e.rev++
+	return e.rev
+}
+
+// sent registers head n of kind on the fake and sends its webhook at at.
+func (e *crEvidence) sent(n int, kind crHeadKind, at time.Time, arrivals *[]crArrival) {
+	sha := crHeadSHA(n)
+	registered := crHeadEvent{T: at, Event: "registered", Kind: string(kind), Number: n, SHA: sha, Runs: 1, Suites: 1}
+	if kind.withheld() {
+		registered.UnfinishedRuns, registered.UnfinishedSuites = []uint64{uint64(n)*10000 + 1}, []uint64{uint64(n)*100 + 1}
+	}
+	e.history = append(e.history, registered)
+	*arrivals = append(*arrivals, crArrival{Scheduled: at, Started: at.Add(time.Millisecond), Finished: at.Add(30 * time.Millisecond), Number: n, SHA: sha, Kind: string(kind)})
+	e.webhooks = append(e.webhooks, crWebhookLine{T: at.Add(2 * time.Millisecond), Done: at.Add(12 * time.Millisecond), Delivery: "ci-requested-" + sha + "-0", SHA: sha, Event: "check_run", Status: 200})
+	if kind.withheld() {
+		e.history = append(e.history, crHeadEvent{T: at.Add(time.Minute), Event: "completed", Kind: string(kind), Number: n, SHA: sha})
+	}
+}
+
+// request is the listener's verify request at at of head n, which GitHub settled a minute before:
+// the first request of the head's episode 1. It answers the request's revision.
+func (e *crEvidence) request(n int, at time.Time) uint64 {
+	e.sent(n, crKindSettled, at.Add(-time.Minute), &e.arrivals)
+	request := e.next()
+	e.kv = append(e.kv, crKVEntry{Rev: request, T: at, Op: "put", Kind: crKeyVerify, Key: "verify." + crFixtureKey(n), Generation: 1})
+	return request
+}
+
+// answer is Dispatch's answer at at to head n's verify request of revision request, and the
+// listener's settlement with its notification a second later.
+func (e *crEvidence) answer(n int, request uint64, at time.Time) {
+	head, sha := crFixtureKey(n), crHeadSHA(n)
+	const episode = 1
+	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at, Op: "put", Kind: crKeyRecord, Key: head,
+		Rec: &crRecordSummary{VerifiedRev: request, VerifiedStream: crFixtureStream, ClaimGeneration: episode, Checks: 1, Suites: 1, AllSuccessful: true}})
+	e.listenerLog(at.Add(time.Second), "checks settlement published", "owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", sha, "generation", episode, "verify_request", request)
+	e.notes = append(e.notes, crNotification{Seq: uint64(len(e.notes) + 1), T: at.Add(time.Second),
+		DedupeKey: fmt.Sprintf("github.checks.%s/%s.pr.%d.%s.g%d", crOwner, crRepo, n, sha, episode)})
+}
+
+// read is the listener's read request of withheld head n at at, which process answers with
+// GitHub's whole, finished head before it deletes the request 5 seconds after its write.
+func (e *crEvidence) read(n int, at time.Time, process string) {
+	head, sha := crFixtureKey(n), crHeadSHA(n)
+	request := e.next()
+	e.kv = append(e.kv, crKVEntry{Rev: request, T: at, Op: "put", Kind: crKeyRead, Key: "read." + head})
+	for i, route := range []string{crRouteCheckRuns, crRouteCheckSuites, crRouteStatus} {
+		objects := 1
+		if route == crRouteStatus {
+			objects = 0
+		}
+		e.calls = append(e.calls, crGitHubRequest{T: at.Add(time.Second + time.Duration(i)*time.Millisecond), Done: at.Add(2 * time.Second), Method: "GET",
+			Route: route, Status: 200, SHA: sha, Number: n, Page: 1, PerPage: 100, Objects: objects, Total: objects})
+	}
+	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(3 * time.Second), Op: "put", Kind: crKeyRecord, Key: head, Rec: &crRecordSummary{Checks: 1, Suites: 1, AllSuccessful: true}})
+	e.dispatchLog(process, at.Add(4*time.Second), "ci verify read a held head from GitHub", "repository", crOwner+"/"+crRepo, "pr", n, "sha", sha, "request", request)
+	e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(5 * time.Second), Op: "del", Kind: crKeyRead, Key: "read." + head})
 }
 
 // listenerLog adds one of the listener's JSON log lines.
@@ -673,6 +694,183 @@ func TestCIRequestedJudgeSeparatesInjectedFaults(t *testing.T) {
 			crRequireVerdict(t, j, row.verdict, row.reasons...)
 			if j.InjectedFaults != 1 && row.name != "an unplanned 502" {
 				t.Errorf("injected 502 answers %d, want 1", j.InjectedFaults)
+			}
+		})
+	}
+}
+
+func TestCIRequestedVerifyRequestWaitsUntilItsAnswerOrItsEpisodesEnd(t *testing.T) {
+	t.Parallel()
+	at := time.Date(2026, time.December, 6, 12, 0, 0, 0, time.UTC)
+	const n = 42
+	head, sha := crFixtureKey(n), crHeadSHA(n)
+	named := func(more ...string) map[string]string {
+		fields := map[string]string{"owner": crOwner, "repo": crRepo, "number": strconv.Itoa(n), "sha": sha}
+		for i := 0; i+1 < len(more); i += 2 {
+			fields[more[i]] = more[i+1]
+		}
+		return fields
+	}
+	for _, row := range []struct {
+		name string
+		// answered, superseded and gaveUp are how long after the request's write Dispatch
+		// answered it, the listener wrote the head's next episode, and the listener gave the
+		// episode up; zero is never. end is the run's end after the write.
+		answered, superseded, gaveUp, end time.Duration
+		waited                            time.Duration
+		past                              bool
+	}{
+		{name: "answered at the bound", answered: crAnswerBound, end: time.Hour, waited: crAnswerBound},
+		{name: "answered a nanosecond past the bound", answered: crAnswerBound + time.Nanosecond, end: time.Hour, waited: crAnswerBound + time.Nanosecond, past: true},
+		{name: "superseded unanswered a nanosecond before the bound", superseded: crAnswerBound - time.Nanosecond, end: time.Hour, waited: crAnswerBound - time.Nanosecond},
+		{name: "superseded unanswered at the bound", superseded: crAnswerBound, end: time.Hour, waited: crAnswerBound, past: true},
+		{name: "given up unanswered a nanosecond before the bound", gaveUp: crAnswerBound - time.Nanosecond, end: time.Hour, waited: crAnswerBound - time.Nanosecond},
+		{name: "given up unanswered at the bound", gaveUp: crAnswerBound, end: time.Hour, waited: crAnswerBound, past: true},
+		{name: "open at the run's end a nanosecond before the bound", end: crAnswerBound - time.Nanosecond, waited: crAnswerBound - time.Nanosecond},
+		{name: "open at the run's end at the bound", end: crAnswerBound, waited: crAnswerBound, past: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			kv := []crKVEntry{{Rev: 10, T: at, Kind: crKeyVerify, Key: "verify." + head, Op: "put", Generation: 1}}
+			var logs []crLogLine
+			var notes []crNotification
+			if row.answered != 0 {
+				kv = append(kv, crKVEntry{Rev: 11, T: at.Add(row.answered), Kind: crKeyRecord, Key: head, Op: "put",
+					Rec: &crRecordSummary{VerifiedRev: 10, VerifiedStream: crFixtureStream, ClaimGeneration: 1}})
+				logs = append(logs, crLogLine{T: at.Add(row.answered + time.Second), Message: "checks settlement published", Fields: named("generation", "1", "verify_request", "10")})
+				notes = append(notes, crNotification{T: at.Add(row.answered + time.Second), DedupeKey: fmt.Sprintf("github.checks.%s/%s.pr.%d.%s.g1", crOwner, crRepo, n, sha)})
+			}
+			if row.superseded != 0 {
+				kv = append(kv, crKVEntry{Rev: 12, T: at.Add(row.superseded), Kind: crKeyVerify, Key: "verify." + head, Op: "put", Generation: 2})
+			}
+			if row.gaveUp != 0 {
+				logs = append(logs, crLogLine{T: at.Add(row.gaveUp), Message: "checks verify gave up; the head is not announced until Dispatch answers a later episode", Fields: named("request", "10")})
+			}
+			episodes, problems := crBuildEpisodes(kv, crFixtureStream, logs, notes, at.Add(row.end))
+			if len(problems) != 0 {
+				t.Fatal(problems)
+			}
+			if ep := episodes[0]; ep.PastBound != row.past || ep.waited() != row.waited {
+				t.Errorf("past the bound %t after a wait of %s (outcome %s), want %t after %s", ep.PastBound, ep.waited(), ep.Outcome, row.past, row.waited)
+			}
+		})
+	}
+}
+
+func TestCIRequestedBaselineIsReproducedOnlyByAVerifyRequestPastTheAnswerBound(t *testing.T) {
+	t.Parallel()
+	const n = 1_000_007
+	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+	giveUp := func(e *crEvidence, request uint64, at time.Time) {
+		e.listenerLog(at, "checks verify gave up; the head is not announced until Dispatch answers a later episode",
+			"owner", crOwner, "repo", crRepo, "number", strconv.Itoa(n), "sha", crHeadSHA(n), "request", request)
+	}
+	late := func(after time.Duration) func(*crEvidence) {
+		return func(e *crEvidence) {
+			at := e.run.T0.Add(30 * time.Minute)
+			e.answer(n, e.request(n, at), at.Add(after))
+		}
+	}
+	open := func(age time.Duration) func(*crEvidence) {
+		return func(e *crEvidence) { e.request(n, e.run.ObservationEnd.Add(-age)) }
+	}
+	for _, row := range []struct {
+		name    string
+		change  func(*crEvidence)
+		verdict string
+		past    crPastBound
+		atEnd   int
+		giveUps int
+	}{
+		{"every verify request answered within 10 minutes of its write", func(*crEvidence) {}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0},
+		{"one verify request answered 11 minutes after its write", late(11 * time.Minute), "BASELINE_REPRODUCED",
+			crPastBound{Total: 1, Answered: 1, LongestMs: ms(11 * time.Minute)}, 0, 0},
+		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 0},
+		{"one verify request unanswered at the run's end 11 minutes after its write", open(11 * time.Minute), "BASELINE_REPRODUCED",
+			crPastBound{Total: 1, OpenAtEnd: 1, LongestMs: ms(11 * time.Minute)}, 1, 0},
+		{"one verify request unanswered at the run's end 9 minutes after its write", open(9 * time.Minute), "BASELINE_NOT_REPRODUCED", crPastBound{}, 1, 0},
+		{"one verify request the head's next episode superseded unanswered 11 minutes after its write", func(e *crEvidence) {
+			at := e.run.ObservationEnd.Add(-16 * time.Minute)
+			e.request(n, at)
+			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(11 * time.Minute), Op: "put", Kind: crKeyVerify, Key: "verify." + crFixtureKey(n), Generation: 2})
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, Superseded: 1, LongestMs: ms(11 * time.Minute)}, 1, 0},
+		{"one verify request the listener gave up unanswered 10 minutes after its write", func(e *crEvidence) {
+			at := e.run.T0.Add(30 * time.Minute)
+			giveUp(e, e.request(n, at), at.Add(10*time.Minute))
+		}, "BASELINE_REPRODUCED", crPastBound{Total: 1, GaveUp: 1, LongestMs: ms(10 * time.Minute)}, 0, 1},
+		{"give-ups of settled heads with every verify request answered or ended within 10 minutes", func(e *crEvidence) {
+			at := e.run.T0.Add(30 * time.Minute)
+			request := e.request(n, at)
+			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at.Add(4 * time.Minute), Op: "del", Kind: crKeyVerify, Key: "verify." + crFixtureKey(n)})
+			giveUp(e, request, at.Add(4*time.Minute+time.Second))
+		}, "BASELINE_NOT_REPRODUCED", crPastBound{}, 0, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crAnsweredEvidence("baseline")
+			row.change(e)
+			j := e.judge(t)
+			crRequireVerdict(t, j, row.verdict)
+			if j.VerifyPastBound != row.past || j.VerifyUnansweredAtEnd != row.atEnd {
+				t.Errorf("past the bound %+v with %d unanswered at the run's end, want %+v with %d", j.VerifyPastBound, j.VerifyUnansweredAtEnd, row.past, row.atEnd)
+			}
+			// Each give-up is of a head GitHub had settled, and still reproduces nothing alone.
+			if j.ListenerGiveUps != row.giveUps || j.SettledHeadGiveUps != row.giveUps {
+				t.Errorf("give-ups %d, of settled heads %d, want %d", j.ListenerGiveUps, j.SettledHeadGiveUps, row.giveUps)
+			}
+			if (j.Reproduction != nil) != (row.past.Total > 0) || j.Reproduction != nil && j.Reproduction.Episode.Head != crFixtureKey(n) {
+				t.Errorf("reproduction %+v, want the first request past the bound, of head %d", j.Reproduction, n)
+			}
+		})
+	}
+}
+
+func TestCIRequestedFixedPassesOnlyWhenEveryVerifyRequestIsAnsweredWithinTheBound(t *testing.T) {
+	t.Parallel()
+	const n = 1_000_008
+	ms := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+	late := func(after time.Duration) func(*crEvidence) {
+		return func(e *crEvidence) {
+			at := e.run.Kill.SignalAt.Add(20 * time.Minute)
+			e.answer(n, e.request(n, at), at.Add(after))
+		}
+	}
+	for _, row := range []struct {
+		name             string
+		change           func(*crEvidence)
+		verdict          string
+		past             crPastBound
+		verifyMs, readMs float64
+		readFailures     int
+		notBeforeNext    int
+	}{
+		{"every request answered within seconds of its write", func(*crEvidence) {}, "FIXED_PASS", crPastBound{}, ms(2 * time.Second), ms(5 * time.Second), 0, 0},
+		{"one verify request answered exactly 10 minutes after its write", late(10 * time.Minute), "FIXED_PASS", crPastBound{}, ms(10 * time.Minute), ms(5 * time.Second), 0, 0},
+		{"one verify request answered 11 minutes after its write", late(11 * time.Minute), "FIXED_FAIL",
+			crPastBound{Total: 1, Answered: 1, LongestMs: ms(11 * time.Minute)}, ms(11 * time.Minute), ms(5 * time.Second), 0, 0},
+		// The first read is a failure for want of a delete; that the head's next request found it
+		// pending is posted beside it.
+		{"a read request never deleted, which the head's next read request found pending", func(e *crEvidence) {
+			at := e.run.Kill.SignalAt.Add(20 * time.Minute)
+			e.sent(n, crKindWithheld, at.Add(-15*time.Minute), &e.arrivals)
+			e.kv = append(e.kv, crKVEntry{Rev: e.next(), T: at, Op: "put", Kind: crKeyRead, Key: "read." + crFixtureKey(n)})
+			e.read(n, at.Add(20*time.Minute), crDispatchB)
+		}, "FIXED_FAIL", crPastBound{}, ms(2 * time.Second), ms(5 * time.Second), 1, 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			e := crValidEvidence("fixed")
+			row.change(e)
+			j := e.judge(t)
+			crRequireVerdict(t, j, row.verdict)
+			if j.VerifyPastBound != row.past {
+				t.Errorf("past the bound %+v, want %+v", j.VerifyPastBound, row.past)
+			}
+			if j.LongestVerifyAnswerMs != row.verifyMs || j.LongestReadAnswerMs != row.readMs {
+				t.Errorf("longest verify answer %.3f ms and read answer %.3f ms, want %.3f and %.3f", j.LongestVerifyAnswerMs, j.LongestReadAnswerMs, row.verifyMs, row.readMs)
+			}
+			if j.ReadFailures != row.readFailures || j.ReadsNotBeforeNext != row.notBeforeNext {
+				t.Errorf("read failures %d, not answered before the head's next read request %d, want %d and %d", j.ReadFailures, j.ReadsNotBeforeNext, row.readFailures, row.notBeforeNext)
 			}
 		})
 	}
