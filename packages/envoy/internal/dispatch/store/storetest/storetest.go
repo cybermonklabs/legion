@@ -631,8 +631,9 @@ func OpenFrom(t testing.TB, key string, migrate func(databaseURL string) error) 
 // whoever makes it: RunEager, where the package's TestMain names the Filled, otherwise the first
 // test that asks, as OpenFrom's templates are.
 //
-// The template is a file copy of Open's (cloneStatement), resolved again where a sweep dropped it
-// (makeFilled), so it holds every migration and runs none again, and it runs with JIT off
+// The template is a file copy of Open's (cloneStatement), resolved again where a sweep dropped it,
+// or of From's template where From is set, which only Run drops (makeFilled), so it holds every
+// migration and runs none again, and it runs with JIT off
 // (testdb.WithoutJIT). Fill writes through database, a store opened on the template whose connects
 // end by the maker's connect end (testdb.WithConnectEnd); ctx has no deadline, as a migrate's
 // context has none. Fill gives back each connection it takes from database's pools before it
