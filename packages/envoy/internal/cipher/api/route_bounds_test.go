@@ -45,7 +45,7 @@ func TestEachBoundedRouteEndsBeforeItsCallersGiveUp(t *testing.T) {
 	// Dispatch's broker client, the one caller of the routes Dispatch's server relays.
 	dispatch := []callerTimeout{{"dispatchcipher.CallTimeout", dispatchcipher.CallTimeout}}
 	// The OAuth provider's callers: Dispatch's sign-in code flow to a broker that is its issuer,
-	// whose calls internal/oidc bounds, and the Go clients.
+	// whose calls internal/oidc/idtoken bounds, and the Go clients.
 	oauthCallers := append([]callerTimeout{{"idtoken.TokenTimeout", idtoken.TokenTimeout}}, goClients...)
 	callers := map[string][]callerTimeout{
 		http.MethodPost + " /v1/grants/{id}/values":             goClients,

@@ -535,7 +535,7 @@ func stalledGrantRevoke(t *testing.T) stalledCall {
 }
 
 // oauthCallerTimeout is how long the first of the OAuth provider's callers to give up waits:
-// internal/oidc's TokenTimeout, which bounds each call of Dispatch's sign-in code flow.
+// internal/oidc/idtoken's TokenTimeout, which bounds each call of Dispatch's sign-in code flow.
 func oauthCallerTimeout() time.Duration {
 	return min(idtoken.TokenTimeout, goClientTimeout())
 }

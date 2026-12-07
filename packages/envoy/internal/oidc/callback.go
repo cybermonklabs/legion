@@ -1,5 +1,6 @@
 // Package oidc holds the OIDC rules that need no issuer: the issuer setting's checks
-// (ConfigFromEnv, IssuerRefusal), Workspace domain names and the longest callback code.
+// (ConfigFromEnv, IssuerRefusal), the bound on a boot-time discovery read (DiscoveryTimeout),
+// Workspace domain names and the longest callback code.
 package oidc
 
 // MaxCallbackCode is the longest authorization code, in bytes, a sign-in callback sends a token

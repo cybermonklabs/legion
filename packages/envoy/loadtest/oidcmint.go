@@ -196,7 +196,7 @@ func mintOIDCWith(key *ecdsa.PrivateKey, opts oidcMintOptions, now time.Time) (o
 	}
 	var minted oidcMintKey
 	// The point as go-jose writes it into a key set, which is what the listener's verifier parses
-	// it back from (internal/oidc keys.go).
+	// it back from (internal/oidc/idtoken keys.go).
 	encoded, err := json.Marshal(public)
 	if err != nil {
 		return oidcMintKey{}, nil, fmt.Errorf("encoding the public key: %w", err)

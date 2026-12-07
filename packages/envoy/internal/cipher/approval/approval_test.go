@@ -732,15 +732,15 @@ func TestASignInWhoseProviderCannotBeReached(t *testing.T) {
 	}
 	r.issuer.FailDiscovery(0)
 	if res := b.Get(t, "/approve/"+p.recordID); res.Status != http.StatusServiceUnavailable {
-		t.Fatalf("the page right after the provider came back = %d, want 503 from the failed read oidc still holds", res.Status)
+		t.Fatalf("the page right after the provider came back = %d, want 503 from the failed read idtoken still holds", res.Status)
 	}
 	spacing.Advance(5*time.Second - time.Nanosecond)
 	if res := b.Get(t, "/approve/"+p.recordID); res.Status != http.StatusServiceUnavailable {
-		t.Fatalf("the page a nanosecond short of oidc's five-second wait = %d, want 503 from the failed read oidc still holds", res.Status)
+		t.Fatalf("the page a nanosecond short of idtoken's five-second wait = %d, want 503 from the failed read idtoken still holds", res.Status)
 	}
 	spacing.Advance(time.Nanosecond)
 	if res := b.Get(t, "/approve/"+p.recordID); res.Status != http.StatusFound {
-		t.Fatalf("the page once oidc's five-second wait has passed = %d, want the sign-in's 302 from a fresh read:\n%s", res.Status, res.Body)
+		t.Fatalf("the page once idtoken's five-second wait has passed = %d, want the sign-in's 302 from a fresh read:\n%s", res.Status, res.Body)
 	}
 	b.SignIn(t, p.recordID, person(ada))
 	r.requirePending(t, p.recordID)

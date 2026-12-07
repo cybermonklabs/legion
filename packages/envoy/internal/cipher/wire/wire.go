@@ -68,13 +68,13 @@ const RelayedDeadline = 4 * time.Second
 
 // OAuthDeadline is how long the broker lets its OAuth provider's device authorization (POST
 // /v1/oauth/device_authorization), token endpoint (POST /v1/oauth/token) and revocation (POST
-// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc's TokenTimeout,
-// 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker that is its
-// issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a trade more,
-// and the Go clients 30 seconds (leasetime.RenewClientTimeout, internal/cipherclient's
-// HTTPClient). It is below the shortest for the reason ReleaseDeadline is below its callers': a
-// store that stalls ends the request as the broker's own context.DeadlineExceeded, with its
-// failure line, before the caller gives up.
+// /v1/oauth/revoke) work. The shortest of their callers' timeouts is internal/oidc/idtoken's
+// TokenTimeout, 10 seconds, which bounds each call of Dispatch's sign-in code flow to a broker
+// that is its issuer; the TypeScript cipher-client gives a device login's calls 15 seconds and a
+// trade more, and the Go clients 30 seconds (leasetime.RenewClientTimeout,
+// internal/cipherclient's HTTPClient). It is below the shortest for the reason ReleaseDeadline is
+// below its callers': a store that stalls ends the request as the broker's own
+// context.DeadlineExceeded, with its failure line, before the caller gives up.
 const OAuthDeadline = 8 * time.Second
 
 // PendingEntry is one undecided record in GET /v1/pending's answer: one a decision may still

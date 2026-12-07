@@ -14,12 +14,12 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/idtoken"
 )
 
-// podVerifier verifies a projected service-account token with the shared internal/oidc verifier
-// (issuer, audience, signature, expiry, subject) and reads the pod UID claim from the payload that
-// verification's signature covers (idtoken.Verifier.VerifyClaims), never from the token's text — the
-// check Hawk's token broker makes (_is_pod_bound). A pod's enrollment needs the token bound to its
-// pod (Verify); a service's token login reads the account and, when the token has one, its pod
-// (VerifyAccount).
+// podVerifier verifies a projected service-account token with the shared internal/oidc/idtoken
+// verifier (issuer, audience, signature, expiry, subject) and reads the pod UID claim from the
+// payload that verification's signature covers (idtoken.Verifier.VerifyClaims), never from the
+// token's text — the check Hawk's token broker makes (_is_pod_bound). A pod's enrollment needs
+// the token bound to its pod (Verify); a service's token login reads the account and, when the
+// token has one, its pod (VerifyAccount).
 type podVerifier struct{ verifier *idtoken.Verifier }
 
 // PodVerifier verifies the cluster's projected tokens of any audience audiences lists, over the
