@@ -1542,9 +1542,9 @@ type HandoffComplete struct {
 	Issue string
 	Role  claim.Role
 	Claim claim.Token
-	// Task is the task of the issue's plan the completion is of: the task of the step the claim's
-	// agent runs (record.Issue.StepOfAgent), else of the step the latest phases row naming the
-	// claim runs, else the task that merges (api's completingTask); "" for an issue with no plan
+	// Task is the task of the issue's plan the completion is of: the task of the run of the issue
+	// the claim runs (record.Store.RunOfClaim: its open run, else its latest run at the issue's
+	// generation), else the task that merges (api's completingTask); "" for an issue with no plan
 	// rows, whose completion is of the issue itself. The workflow reads the completion on the scope
 	// of that task (workflow's completionScope).
 	Task string

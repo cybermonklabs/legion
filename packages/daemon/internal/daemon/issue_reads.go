@@ -259,36 +259,55 @@ func (r issueRecords) implementing() (record.RunningStep, bool) {
 // judgedTask is the task of stored, the plan of an issue at its generation, whose pull request the
 // per-issue read judges, and whether it has one, for a plan of any count of tasks, one among them:
 // the task named, which a completion names (handoffCompleted) or an open pull request is of at the
-// start (issuesInWorkflow), none where the plan holds no such task; else the task whose step the
-// issue's implementer runs or ran last (implementer's record.PhaseRow.StepTask), where the plan
-// holds it; else, for an implementer's row raised before the plan, which names no step, or one of a
-// task a later version took off the plan, the task that merges (record.StoredPlan.MergingTask),
-// none where no one task merges. So the one task of a plan of one is judged whatever the row names,
-// as the issue's own pull request was. An issue with no plan rows judges its own work, the zero
-// task, on the issue's branch.
-func judgedTask(stored *record.StoredPlan, implementer record.PhaseRow, named string) (record.PlanTask, bool) {
+// start (issuesInWorkflow), none where the plan holds no such task; else the task of the run the
+// issue's implementer runs or ran last (implementerTask), where the plan holds it; else, for an
+// implementer that ran no step at the issue's generation, or one of a task a later version took off
+// the plan, the task that merges (record.StoredPlan.MergingTask), none where no one task merges.
+// So the one task of a plan of one is judged whatever the run names, as the issue's own pull
+// request was. An issue with no plan rows judges its own work, the zero task, on the issue's branch.
+func judgedTask(stored *record.StoredPlan, implementer, named string) (record.PlanTask, bool) {
 	switch {
 	case stored == nil:
 		return record.PlanTask{}, true
 	case named != "":
 		return stored.TaskOf(named)
 	}
-	if task, ok := stored.TaskOf(implementer.StepTask); ok {
+	if task, ok := stored.TaskOf(implementer); ok {
 		return task, true
 	}
 	merging, _ := stored.MergingTask()
 	return stored.TaskOf(merging)
 }
 
-// implementerDecides says whether the implementer's phases row can change what judgedTask answers
-// for stored and named, so that issueRecord reads the phases rows only where it can. judgedTask
-// answers before it reads the row where stored is nil (the zero task) and where a task is named
-// (TaskOf(named)). Otherwise it answers TaskOf(StepTask), StepTask being the task the row names
-// ("" for no row, read as the zero row), where the plan holds that task, and else TaskOf(merging),
-// merging being the task that merges ("" where no one task does). Where every task of the plan is
-// merging - a plan of one task that merges, or a plan of none - TaskOf finds a task only for
-// merging, so each row, and no row, is answered TaskOf(merging). So the row decides only where the
-// plan holds a task other than the one that merges, as a plan of several tasks does.
+// implementerTask is the task of the run of issue the implementer works now or worked last, among
+// runs, the latest run of each place of the issue (record.Store.Runs): its open run (record.Run.Role,
+// record.RunOpen), else its run at the issue's generation whose start came last; "" where it ran none.
+func implementerTask(issue record.Issue, runs []record.Run) string {
+	var task string
+	var last time.Time
+	for _, run := range runs {
+		if run.Role != claim.RoleImplementer || run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		if run.Mark == record.RunOpen {
+			return run.Ref.Task().String()
+		}
+		if task == "" || run.StartedAt.After(last) {
+			task, last = run.Ref.Task().String(), run.StartedAt
+		}
+	}
+	return task
+}
+
+// implementerDecides says whether the implementer's run can change what judgedTask answers for
+// stored and named, so that issueRecord reads the runs only where it can. judgedTask answers before
+// it reads the run's task where stored is nil (the zero task) and where a task is named
+// (TaskOf(named)). Otherwise it answers TaskOf(the implementer's task), "" where it ran none, where
+// the plan holds that task, and else TaskOf(merging), merging being the task that merges ("" where
+// no one task does). Where every task of the plan is merging - a plan of one task that merges, or a
+// plan of none - TaskOf finds a task only for merging, so each run, and no run, is answered
+// TaskOf(merging). So the run decides only where the plan holds a task other than the one that
+// merges, as a plan of several tasks does.
 func implementerDecides(stored *record.StoredPlan, named string) bool {
 	if stored == nil || named != "" {
 		return false
@@ -300,8 +319,8 @@ func implementerDecides(stored *record.StoredPlan, named string) bool {
 // issueRecord is key's records as the reads of its pull requests read them (issueRecords), in one
 // transaction, for the task named (judgedTask; "" for the task the record judges): what the
 // per-issue read and the merge-state ladder read before they read GitHub (issuePullRequest,
-// readMergeState, readBase). The implementer's phases row is read only where it can change the
-// task judged (implementerDecides). The pull requests are their rows alone
+// readMergeState, readBase). The issue's runs, which say the implementer's task, are read only
+// where they can change the task judged (implementerDecides). The pull requests are their rows alone
 // (record.Store.TaskPullRequestRows), with none of what they remember of their settled heads: each
 // caller reads their columns to decide what to read of GitHub and builds the facts it applies from
 // them, and none writes the record back.
@@ -316,13 +335,13 @@ func issueRecord(ctx context.Context, pool *store.Pool, records record.Store, ke
 		if err != nil {
 			return err
 		}
-		var implementer record.PhaseRow
+		var implementer string
 		if implementerDecides(stored, named) {
-			rows, err := records.Phases(ctx, tx, key)
+			runs, err := records.Runs(ctx, tx, []string{key})
 			if err != nil {
 				return err
 			}
-			implementer = record.PhaseRowOf(rows, claim.RoleImplementer)
+			implementer = implementerTask(*read.issue, runs)
 		}
 		task, judged := judgedTask(stored, implementer, named)
 		read.task, read.branch, read.judged, read.planned = task.Task, task.BranchOf(key), judged, stored != nil

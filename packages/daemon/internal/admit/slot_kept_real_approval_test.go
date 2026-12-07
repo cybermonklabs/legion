@@ -190,7 +190,7 @@ func TestARealApprovalKeepsApprovedWorkMovingUnderTheCap(t *testing.T) {
 		seedWaiting(t, pool, "LEGION-91", "Z")
 		inTx(t, pool, func(tx pgx.Tx) {
 			records, ctx := record.NewStore(), t.Context()
-			pr, err := records.PullRequest(ctx, tx, reviewed)
+			pr, err := records.PullRequestOnBranch(ctx, tx, reviewed, claim.IssueBranch(reviewed))
 			if err != nil || pr == nil {
 				t.Fatalf("read the pull request of %s: %v", reviewed, err)
 			}

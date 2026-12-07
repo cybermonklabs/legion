@@ -5,11 +5,15 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 )
 
 // Each issue carries the entry the role of its current phase stands on and the entry that role
@@ -301,7 +305,8 @@ func TestARootCarriesItsArchitectHandshakeOfThisRunInEveryPhase(t *testing.T) {
 
 // realToken is the token of the claim of role on issue key of the project LEGION, as the record
 // spells it (claim.NewToken): an issue's view reads its entries off the claim of the worker on its
-// role's step (record.WorkerClaim), so a fixture's claim must carry the token that rule gives.
+// role's step, the role's own token where it works no open run, so a fixture's claim must carry
+// the token that rule gives.
 func realToken(key string, role claim.Role) claim.Token {
 	token, err := claim.NewToken("legion", key, role)
 	if err != nil {
@@ -310,10 +315,58 @@ func realToken(key string, role claim.Role) claim.Token {
 	return token
 }
 
+// storedRuns is the open runs of key as a store reads them once its tester's step, step 2 of a
+// plan of one task, task-2, whose steps are `implementer tester`, at generation 1, runs under
+// token: a run is built only by a read of the store, so the fake store of these tests is handed
+// what a real one read.
+func storedRuns(t *testing.T, key string, token claim.Token) []record.Run {
+	t.Helper()
+	ctx := context.Background()
+	st, err := store.Open(ctx, testdb.Database(t, "legion_projection_stored_runs"))
+	if err != nil {
+		t.Fatalf("open the store: %v", err)
+	}
+	t.Cleanup(st.Close)
+	if _, err := st.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	at := projectedAt.Add(-time.Hour)
+	records := record.NewStore()
+	var runs []record.Run
+	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		v := record.PlanVersion{Issue: key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: token, GivenAt: at}
+		task := record.PlanTask{Issue: key, Generation: 1, Task: "task-2", PlanVersion: 1, BlockText: "Build the widget.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
+		steps := []record.PlanStep{
+			{Issue: key, Generation: 1, Task: "task-2", Position: 1, Role: "implementer", Type: "implementation"},
+			{Issue: key, Generation: 1, Task: "task-2", Position: 2, Role: "tester", Type: "testing"},
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps); err != nil {
+			return err
+		}
+		place := task.Place.StepPlace("task-2")
+		if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: 1, StartedAt: &at}
+			}}); err != nil {
+			return err
+		}
+		runs, err = records.OpenRuns(ctx, tx, []string{key})
+		return err
+	}); err != nil {
+		t.Fatalf("start the tester's step of %s under %s: %v", key, token, err)
+	}
+	if len(runs) != 1 || runs[0].Role != claim.RoleTester {
+		t.Fatalf("the open runs of %s = %+v, want the tester's", key, runs)
+	}
+	return runs
+}
+
 // Two claims hold the tester's role of a child at testing: the agent of a key, whose claim the
-// tester's phases row names while it runs the plan's step, and the tester's own claim of an earlier
-// version of the plan, listed after it. The entry given and the handshake the view shows are the
-// step's worker's, whichever claim of the role comes last.
+// open run of the tester's step names, and the tester's own claim of an earlier version of the
+// plan, listed after it. The entry given and the handshake the view shows are the step's
+// worker's, whichever claim of the role comes last.
 func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 	const project = "LEGION"
 	queued, confirmed := projectedAt.Add(-6*time.Minute), projectedAt.Add(-5*time.Minute)
@@ -331,6 +384,7 @@ func TestAnIssueShowsTheEntryItsStepsWorkerWasGiven(t *testing.T) {
 		phases: map[string][]record.PhaseRow{
 			"LEGION-20": {{Issue: "LEGION-20", Role: claim.RoleTester, Claim: keyed, Entry: 5, StepTask: "task-2"}},
 		},
+		runs: storedRuns(t, "LEGION-20", keyed),
 	}
 	claims := []supervise.Claim{
 		{Token: keyed, Issue: "LEGION-20", Role: claim.RoleTester, State: supervise.StateWorking, Session: "ses_keyed",

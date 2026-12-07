@@ -75,8 +75,9 @@ func (r *newsReconcileRig) stepToken(role claim.Role) claim.Token {
 }
 
 // runStep moves task to its step at position, running, worked in role by the claim token, as the
-// step's start writes it: the task's place on the plan rows, and role's phases row naming that
-// claim at that step, at entry.
+// step's start writes it: the task's place on the plan rows, the run of that step under that claim
+// (the run of the task's earlier step ended, as its move ends it), and role's phases row naming
+// that claim at that step, at entry.
 func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, token claim.Token, entry int64) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
@@ -84,16 +85,47 @@ func (r *newsReconcileRig) runStep(task string, position int, role claim.Role, t
 			record.TaskRunning); err != nil {
 			return err
 		}
+		if err := r.endRunsOf(tx, task); err != nil {
+			return err
+		}
+		at := time.Now().UTC()
+		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: position}
+		if _, err := r.records.StartRun(r.ctx, tx, reconcileRoot, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task, Step: position, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
+			}}); err != nil {
+			return err
+		}
 		return r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: reconcileRoot, Role: role, Claim: token, StepTask: task, StepPlace: position,
 			Entry: entry, EntryTask: "Work the step.", EntryRaisedAt: time.Now().UTC()})
 	})
 }
 
-// endTask moves task to done at its merge, so none of its steps runs any more.
+// endRunsOf ends each open run of task of the rig's root, as a move of the task off its step does.
+func (r *newsReconcileRig) endRunsOf(tx pgx.Tx, task string) error {
+	open, err := r.records.OpenRuns(r.ctx, tx, []string{reconcileRoot})
+	if err != nil {
+		return err
+	}
+	for _, run := range open {
+		if run.Ref.Task().String() != task {
+			continue
+		}
+		if _, _, err := r.records.EndRun(r.ctx, tx, run.Ref); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// endTask moves task to done at its merge, so none of its steps runs any more, and ends its run.
 func (r *newsReconcileRig) endTask(task string) {
 	r.t.Helper()
 	r.inTx(func(tx pgx.Tx) error {
-		return r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone)
+		if err := r.records.MoveTask(r.ctx, tx, reconcileRoot, 1, task, record.TaskPlace{Kind: record.PlaceMerge}, record.TaskDone); err != nil {
+			return err
+		}
+		return r.endRunsOf(tx, task)
 	})
 }
 

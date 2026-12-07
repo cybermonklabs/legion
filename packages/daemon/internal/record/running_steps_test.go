@@ -184,10 +184,10 @@ func fiveTasks(issue string, generation uint64) (PlanVersion, []PlanTask, []Plan
 // and b in task id order, with the role, the phase and the agent of each, through Issue, Issues,
 // LiveIssues, SlottedIssues and TreeIssues alike. An issue held from implementing reads the same
 // two steps, which its hold holds, as it holds each step the issue runs. RunningAt(implementing)
-// holds a alone, StepOfAgent("r") is b, and the agent of the stopped task c runs no step. An issue
-// with no plan rows holds one step of the task default, at the place of its phase on today's line,
-// with the role of that phase, and none while it stands at admitted, where its task stands at no
-// act.
+// holds a alone, the run of r's claim is b's (RunOfClaim), and the agent of the stopped task c runs
+// no step, so its claim has no run. An issue with no plan rows holds one step of the task default,
+// at the place of its phase on today's line, with the role of that phase, and none while it stands
+// at admitted, where its task stands at no act.
 //
 // The fault it catches is a reader that sees one running step of several (its control: the read
 // that keeps the first running step alone).
@@ -271,14 +271,29 @@ func TestAnIssueReadsEachOfItsRunningSteps(t *testing.T) {
 		if got := read.RunningAt(phase.Implementing); !reflect.DeepEqual(got, []RunningStep{a}) {
 			t.Errorf("RunningAt(implementing) of %s = %+v, want a alone: %+v", planned.Key, got, a)
 		}
-		if got, ok := read.StepOfAgent("r"); !ok || got != b {
-			t.Errorf("StepOfAgent(r) of %s = %+v (%t), want b's step %+v", planned.Key, got, ok, b)
+		// A fact of an agent names its claim, and its task is the task of that claim's run: b's for
+		// r, which runs b's step, and none for implementer-3, the agent of the stopped task c.
+		token := func(agent claim.Agent) claim.Token {
+			t.Helper()
+			got, err := claim.AgentToken("legion", planned.Key, agent)
+			must(t, err)
+			return got
 		}
-		if got, ok := read.StepOfAgent("implementer-3"); ok {
-			t.Errorf("StepOfAgent(implementer-3) of %s = %+v, want none: its task c is stopped, and a stopped task's step is no running step", planned.Key, got)
+		at := planGivenAt
+		for _, step := range []RunningStep{a, b} {
+			agent, place := token(step.Agent), step.Place.StepPlace(step.Task)
+			_, err := records.StartRun(ctx, tx, planned.Key, place, RunStart{Claim: agent, Generation: planned.Generation, StartedAt: at,
+				Record: func(StepRef) StepRecord {
+					return StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(agent), Generation: planned.Generation, StartedAt: &at}
+				}})
+			must(t, err)
 		}
-		if got, ok := read.StepOfAgent(""); ok {
-			t.Errorf("StepOfAgent(\"\") of %s = %+v, want none: no agent is named \"\"", planned.Key, got)
+		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("r")); err != nil || !ran ||
+			run.Ref.Task().String() != "b" || run.Ref.Place() != b.Place.StepPlace("b") || run.Role != claim.RoleReviewer {
+			t.Errorf("the run of r's claim on %s = %+v of %q, %t, %v; want b's run of the reviewer's step", planned.Key, run.Ref, run.Role, ran, err)
+		}
+		if run, ran, err := records.RunOfClaim(ctx, tx, planned.Key, planned.Generation, token("implementer-3")); err != nil || ran {
+			t.Errorf("the run of implementer-3's claim on %s = %+v, %v; want none: its task c is stopped, and runs no step", planned.Key, run.Ref, err)
 		}
 		// The read of the running steps alone, which a move of a task reads again, answers what
 		// the issue's own read answers.

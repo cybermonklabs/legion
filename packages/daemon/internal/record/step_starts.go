@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 )
 
@@ -112,20 +113,29 @@ type RunPullRequest struct {
 }
 
 // Run is one run of a step of an issue as its row holds it: its StepRef; the claim that runs it,
-// never empty; the entry its start raised; the document and the version of the plan in force at
-// its generation ("" and 0 for the project's default steps); its branch, the task's or the
-// issue's (PlanTask.BranchOf); the pull request of that branch, nil until a write of that pull
-// request names it (Postgres.PutPullRequest); the moment its start wrote, zero where it is unknown
-// (an uncounted run whose role's entry recorded none); where it stands (Mark); the record its start
-// wrote (Kept), which the end of a run no step of its walk holds writes again (workflow's
-// endOffWalk); what its start read of its agent (StartTotals, KeepStartTotals), nil where it kept
-// nothing; whom its owner-step reached (OwnerTold, MarkOwnerStepTold); and the moment its last
-// owner-step ended, told or not (NoticeEndedAt, MarkOwnerStepEnded), zero where none has: the
-// owner's silence runs from the latest of its last step, the run's start and that moment
+// never empty; the role that works it (Role); the entry its start raised; the document and the
+// version of the plan in force at its generation ("" and 0 for the project's default steps); its
+// branch, the task's or the issue's (PlanTask.BranchOf); the pull request of that branch, nil until
+// a write of that pull request names it (Postgres.PutPullRequest); the moment its start wrote, zero
+// where it is unknown (an uncounted run whose role's entry recorded none); where it stands (Mark);
+// the record its start wrote (Kept), which the end of a run no step of its walk holds writes again
+// (workflow's endOffWalk); what its start read of its agent (StartTotals, KeepStartTotals), nil
+// where it kept nothing; whom its owner-step reached (OwnerTold, MarkOwnerStepTold); and the moment
+// its last owner-step ended, told or not (NoticeEndedAt, MarkOwnerStepEnded), zero where none has:
+// the owner's silence runs from the latest of its last step, the run's start and that moment
 // (workflow.OwnerSilentSince).
+//
+// Role is read with the run by the one rule of the role that works a run (pods.RunRoleSQL): the
+// merger for a merge, the implementer for a retro, the issue's own architect for a step of the key
+// owner (OwnerClaim), and the role of the plan step at the run's place otherwise; "" for a step no
+// plan step names. It is what tells which run of an issue a role works (RunOfRole, OpenRunOfRole),
+// and the claim of that run is the claim of the agent that works the role's step: a step's agent
+// can be the agent of a key, whose claim is the one it started on an earlier step of another role,
+// so the role's own token does not name it.
 type Run struct {
 	Ref           StepRef
 	Claim         claim.Token
+	Role          claim.Role
 	Entry         RunEntry
 	PlanArtifact  string
 	PlanVersion   int
@@ -137,6 +147,70 @@ type Run struct {
 	StartTotals   *StartTotals
 	OwnerTold     OwnerTold
 	NoticeEndedAt time.Time
+}
+
+// ClaimOf is the claim that runs r, and true, where that claim is a claim of project, the project's
+// token as claim.NewToken takes it (claim.Token.Project); "" and false otherwise. A run of another
+// project's issue on a database the two projects share names that project's claim, which this
+// daemon does not run, so taking it would let a request of this daemon rewrite that claim: such a
+// caller reads the claim of its own project the role names instead (claim.NewToken).
+func (r Run) ClaimOf(project string) (claim.Token, bool) {
+	if of, ok := r.Claim.Project(); ok && of == project {
+		return r.Claim, true
+	}
+	return "", false
+}
+
+// RunOfRole is the first of runs that is of issue and that role works (Run.Role), in the order runs
+// come in, and true; the zero Run and false where role works none of them. runs is one read of the
+// issues' runs a caller made once for every role it asks of them (Store.OpenRuns), so a pass over
+// many roles or many issues reads the runs in one statement.
+func RunOfRole(runs []Run, issue string, role claim.Role) (Run, bool) {
+	for _, run := range runs {
+		if run.Ref.issue == issue && run.Role == role {
+			return run, true
+		}
+	}
+	return Run{}, false
+}
+
+// RunOfStep is the first of runs that is of issue at the place of step, a running step of issue
+// (Issue.Running): of step's task, at the kind and the position of its place (TaskPlace.StepPlace);
+// and true. It is the zero Run and false where runs hold none there: a step whose run is not among
+// them, such as a merge GitHub made, which no agent runs and the store keeps no run of.
+func RunOfStep(runs []Run, issue string, step RunningStep) (Run, bool) {
+	place := step.Place.StepPlace(step.Task)
+	for _, run := range runs {
+		if run.Ref.issue == issue && run.Ref.Place() == place {
+			return run, true
+		}
+	}
+	return Run{}, false
+}
+
+// RunWorkerAt is the role that works the issue at p: the role of the first of its running steps at
+// p (Running, in task id order), of task where task is not "", whose run is open among runs, the
+// issue's open runs as one read gave them (Store.OpenRuns); where no such run is open, the role of
+// the first of those steps, the step the plan names there, whose run has not started yet (the
+// worker a promotion or a transition starts next) or is a merge GitHub made, which no agent runs;
+// and where no step runs at p, the role phase.RoleFor gives p. Outside step that is the role of
+// every step there either way, since a running step at any other phase is that phase's role's
+// (RunningStep.Role); at step, where every role the deployment defines runs and the plan names the
+// role, it is the role of the open run, where two tasks stand at step with different roles.
+func (i Issue) RunWorkerAt(runs []Run, task string, p phase.Phase) claim.Role {
+	named, found := phase.RoleFor(p), false
+	for _, step := range i.Running {
+		if step.Phase != p || task != "" && step.Task != task {
+			continue
+		}
+		if _, open := RunOfStep(runs, i.Key, step); open {
+			return step.Role
+		}
+		if !found {
+			named, found = step.Role, true
+		}
+	}
+	return named
 }
 
 // RunStart is what a start writes on the run it inserts beside its place and its count (StartRun,
@@ -152,10 +226,16 @@ type RunStart struct {
 	Record     func(StepRef) StepRecord
 }
 
-// runColumns is every column of step_starts in the order scanRun reads them.
-const runColumns = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
+// runRole is the role that works the run of a row of step_starts named by its table's name, the
+// one rule of the role of a run (pods.RunRoleSQL, Run.Role).
+var runRole = pods.RunRoleSQL("step_starts")
+
+// runColumns is every column of step_starts in the order scanRun reads them, and the role that
+// works the run (runRole) last. Each statement that reads them names the table step_starts with no
+// alias, as runRole names it.
+var runColumns = `issue, generation, task, kind, place, starts, claim, entry, entry_task, given_task, entry_from,
 	entry_moved_back, plan_artifact, plan_version, branch, pr_repo, pr_number, started_at, run, record, start_totals,
-	owner_told_launch, owner_told_session, owner_notice_ended_at`
+	owner_told_launch, owner_told_session, owner_notice_ended_at, ` + runRole
 
 // runKey is the condition that names one run's row by its key, on the parameters $1 to $6 (keyArgs).
 const runKey = `issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
@@ -282,18 +362,13 @@ func (s *Postgres) Runs(ctx context.Context, tx pgx.Tx, issues []string) ([]Run,
 // OpenRunOfRole is the open run of issue that role works, and true; the zero Run and false where
 // none is open. The role that works a run is the merger for a merge, the implementer for a retro,
 // the issue's own architect for a step of the key owner (OwnerClaim), and the role of the plan step
-// at the run's place otherwise. A request that names a claim by its issue and its role (an
-// operator's spawn, the controller's agent door) names one run only where the role works one open
-// run: where it works two, of two tasks, the read is refused, naming both, so the caller names the
-// run another way.
+// at the run's place otherwise (Run.Role). A request that names a claim by its issue and its role
+// (an operator's spawn, the controller's agent door) names one run only where the role works one
+// open run: where it works two, of two tasks, the read is refused, naming both, so the caller names
+// the run another way.
 func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) (Run, bool, error) {
-	runs, err := queryRuns(ctx, tx, fmt.Sprintf("read the open run of %s's %s", issue, role), `select `+runColumns+` from (
-		select s.*, case s.kind when 'merge' then 'merger' when 'retro' then 'implementer'
-			else case when step.agent_key = 'owner' then 'architect' else step.role end end as worker
-		from step_starts s left join plan_steps step on step.issue = s.issue and step.generation = s.generation
-			and step.task = s.task and step.position = s.place and s.kind = 'step'
-		where s.issue = $1 and s.run = 'open') running
-		where running.worker = $2 order by task, kind, place, starts limit 2`, issue, string(role))
+	runs, err := queryRuns(ctx, tx, fmt.Sprintf("read the open run of %s's %s", issue, role), `select `+runColumns+` from step_starts
+		where issue = $1 and run = 'open' and `+runRole+` = $2 order by task, kind, place, starts limit 2`, issue, string(role))
 	switch {
 	case err != nil:
 		return Run{}, false, err
@@ -304,6 +379,27 @@ func (s *Postgres) OpenRunOfRole(ctx context.Context, tx pgx.Tx, issue string, r
 			issue, role, role, runs[0].Ref.describe(), runs[1].Ref.describe())
 	}
 	return runs[0], true, nil
+}
+
+// RunOfClaim is the run of issue that token runs, and true: its open run, and where it runs none
+// open, its latest run at generation, the issue's generation, whose start wrote the latest moment,
+// a run whose start wrote none coming after every one that wrote one. It is the zero Run and false
+// where token runs no such run. A fact a claim reports names the claim and not its run, and its task
+// is the task of that run: a report while the run is open, and a late report, after the run's end,
+// of the run that ended (its task's step moved on, or a stop ended it), at the issue's generation,
+// since a run of an earlier one is no work of the issue as it stands. A claim that runs two open
+// runs, a keyed agent of two tasks, answers the one whose start came last.
+func (s *Postgres) RunOfClaim(ctx context.Context, tx pgx.Tx, issue string, generation uint64, token claim.Token) (Run, bool, error) {
+	run, err := scanRun(tx.QueryRow(ctx, `select `+runColumns+` from step_starts
+		where issue = $1 and claim = $2 and (run = 'open' or generation = $3)
+		order by run = 'open' desc, started_at desc nulls last, starts desc, task, kind, place limit 1`, issue, string(token), int64(generation)))
+	if errors.Is(err, pgx.ErrNoRows) {
+		return Run{}, false, nil
+	}
+	if err != nil {
+		return Run{}, false, fmt.Errorf("read the run of %s that %s runs: %w", issue, token, err)
+	}
+	return run, true, nil
 }
 
 // queryRuns is every run query answers on args, each read by scanRun; describe names the read in
@@ -476,7 +572,7 @@ func scanRun(row pgx.Row) (Run, error) {
 	var kept, totals []byte
 	if err := row.Scan(&run.Ref.issue, &generation, &task, &run.Ref.kind, &run.Ref.place, &run.Ref.starts, &run.Claim,
 		&run.Entry.Entry, &run.Entry.Task, &run.Entry.Given, &entryFrom, &run.Entry.MovedBack, &run.PlanArtifact, &run.PlanVersion,
-		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended); err != nil {
+		&run.Branch, &repo, &number, &at, &run.Mark, &kept, &totals, &launch, &run.OwnerTold.Session, &ended, &run.Role); err != nil {
 		return Run{}, err
 	}
 	run.Ref.generation, run.Ref.task = uint64(generation), TaskID{task}

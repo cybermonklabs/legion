@@ -411,13 +411,26 @@ func (s specs) reviewerGit(ctx context.Context, c supervise.Claim, repo ghrepo.R
 	return git.Env(os.Getenv("PATH"), sandbox.GitConfigPairs()), nil
 }
 
-// reviewHead is specs.reviewHead: the head of issue's pull request as the store records it now
-// (record.PullRequest's HeadSHA), "" where it records no pull request of the issue, read in a
-// read-only transaction of its own at each reviewer launch, as owningArchitect reads.
+// reviewHead is specs.reviewHead: the head of the pull request the reviewer's launch reviews as the
+// store records it now (record.PullRequest's HeadSHA), "" where it records none, read in a
+// read-only transaction of its own at each reviewer launch, as owningArchitect reads. That is the
+// pull request of the branch of the reviewer's open run (record.RunOfRole, record.Run.Branch), the
+// run whose step the launch works; where the reviewer works no open run, a launch of no step of
+// its own, it is the pull request of the issue's task that merges (MergePullRequestRow), the one a
+// review is of.
 func (w *workflowRuntime) reviewHead(ctx context.Context, issue string) (string, error) {
 	var head string
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		pr, err := w.records.PullRequest(ctx, tx, issue)
+		runs, err := w.records.OpenRuns(ctx, tx, []string{issue})
+		if err != nil {
+			return err
+		}
+		var pr *record.PullRequest
+		if run, works := record.RunOfRole(runs, issue, claim.RoleReviewer); works {
+			pr, err = w.records.PullRequestRowOnBranch(ctx, tx, issue, run.Branch)
+		} else {
+			pr, err = w.records.MergePullRequestRow(ctx, tx, issue)
+		}
 		if err != nil || pr == nil {
 			return err
 		}

@@ -148,9 +148,9 @@ func TestAHeldCompletionIsToldWhenItsPullRequestStandsAtAnotherHead(t *testing.T
 }
 
 // The notice names the topic of the implementer to tell: the claim that works the implementer's
-// step, here `…-checker`, which the implementer's row names on its step, and not a topic spelled
-// from the role, which reaches the implementer's own claim. An implementer whose row runs no step
-// is told on its own claim's topic.
+// step, here `…-checker`, which the open run of the implementer's step names, and not a topic
+// spelled from the role, which reaches the implementer's own claim. An implementer that works no
+// open run is told on its own claim's topic.
 func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.T) {
 	t.Parallel()
 	const keyed = "legion-legion-legion-208-checker"
@@ -159,8 +159,8 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 		row   record.PhaseRow
 		topic string
 	}{
-		{"the claim the implementer's row names on its step", record.PhaseRow{Claim: keyed, StepTask: "a", StepPlace: 1}, keyed},
-		{"the implementer's own claim, whose row runs no step", record.PhaseRow{Claim: keyed}, "legion-legion-legion-208-implementer"},
+		{"the claim the open run of the implementer's step names", record.PhaseRow{Claim: keyed, StepTask: "a", StepPlace: 1}, keyed},
+		{"the implementer's own claim, which works no open run", record.PhaseRow{Claim: keyed}, "legion-legion-legion-208-implementer"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -169,6 +169,9 @@ func TestAMissingPullRequestNamesTheTopicOfTheImplementersStepWorker(t *testing.
 			row := tc.row
 			row.Issue, row.Role, row.Entry, row.HandoffCommit = "LEGION-208", claim.RoleImplementer, 1, "handoff"
 			seedPhase(t, pool, row)
+			if row.StepTask != "" {
+				seedStepRun(t, pool, "LEGION-208", 1, []claim.Role{claim.RoleImplementer}, 1, keyed)
+			}
 			fact := intake.PullRequestMissing{Issue: "LEGION-208", Repo: "sjawhar/legion", Branch: "legion/LEGION-208", HandoffCommit: "handoff"}
 			if _, err := intake.ApplyFact(context.Background(), pool, "github", "missing", fact, testEngine(config.DesignGateRootIssues, nil), admissionStub{}); err != nil {
 				t.Fatalf("apply the missing pull request: %v", err)

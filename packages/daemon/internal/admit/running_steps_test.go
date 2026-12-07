@@ -208,6 +208,15 @@ func TestTheEntryRepairResumesAStepOnItsTasksCopy(t *testing.T) {
 			StepTask: "b", StepPlace: 2, Entry: seededEntry, EntryRaisedAt: fixedNow}); err != nil {
 			t.Fatal(err)
 		}
+		// The open run of b's reviewer's step, under the claim of its agent, as its start wrote it.
+		at := fixedNow
+		place := record.StepPlace{Task: "b", Kind: record.PlaceStep, Place: 2}
+		if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: "b", Step: 2, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
+			}}); err != nil {
+			t.Fatal(err)
+		}
 	})
 
 	tick(t, pool, quiet(t, 1), "converge-pass-1")

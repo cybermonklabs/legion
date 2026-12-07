@@ -48,8 +48,32 @@ func TestAHoldOrALandedGoesToTheWorkerOfThePhaseItNames(t *testing.T) {
 	// The architect works accepting, and no hold or landed reaches it: the ask's checks-red notice
 	// tells it.
 	for _, step := range []MergeForwardStep{MergeForwardHold, MergeForwardLanded} {
-		if worker, told := MergeForwardWorker(step, Issue{}, phase.Accepting); told || worker != claim.RoleArchitect {
+		if worker, told := MergeForwardWorker(step, Issue{}, nil, "", phase.Accepting); told || worker != claim.RoleArchitect {
 			t.Errorf("MergeForwardWorker(%s, accepting) = %q, %t; want the architect, told nothing", step, worker, told)
+		}
+	}
+}
+
+// At step, where the plan names the role, the hold and the landed of a merge forward go to the
+// worker of the step of the task whose pull request it is (PullRequest.Task): the role of that
+// task's open run, whichever task comes first, and the role the plan names at that task's step
+// while its run has not started. Two tasks of one issue stand at step here, a at the linter's step
+// and b at the checker's, and a's run alone is open: the merge forward of b's pull request goes to
+// the checker, and that of a's to the linter.
+func TestAHoldGoesToTheWorkerOfThePullRequestsTask(t *testing.T) {
+	t.Parallel()
+	issue := Issue{Key: "LEGION-208", Phase: phase.Step, Running: []RunningStep{
+		{Task: "a", Place: TaskPlace{Kind: PlaceStep, Position: 1}, Role: "linter", Phase: phase.Step},
+		{Task: "b", Place: TaskPlace{Kind: PlaceStep, Position: 2}, Role: "checker", Phase: phase.Step},
+	}}
+	open := Run{Ref: StepRef{issue: "LEGION-208", generation: 1, task: TaskID{"a"}, kind: PlaceStep, place: 1, starts: 1},
+		Claim: "legion-legion-legion-208-linter", Role: "linter", Mark: RunOpen}
+	for _, tc := range []struct {
+		task string
+		want claim.Role
+	}{{"a", "linter"}, {"b", "checker"}} {
+		if worker, told := MergeForwardWorker(MergeForwardHold, issue, []Run{open}, tc.task, phase.Step); !told || worker != tc.want {
+			t.Errorf("MergeForwardWorker(hold) of task %s's pull request = %q, %t; want %s, told", tc.task, worker, told, tc.want)
 		}
 	}
 }

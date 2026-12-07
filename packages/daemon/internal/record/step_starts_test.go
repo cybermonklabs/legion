@@ -326,8 +326,9 @@ func TestTheOpenRunsAndTheLatestRunOfEachPlace(t *testing.T) {
 
 // A request that names a claim by its issue and its role names the role's open run: the merger's
 // merge, the implementer's retro, the issue's own architect's acceptance of the key owner, and the
-// plan step's role elsewhere. A role that works no open run names none, and a role that works two,
-// of two tasks, is refused with both named, so the caller names the run another way.
+// plan step's role elsewhere, which the run answers as its Role. A role that works no open run
+// names none, and a role that works two, of two tasks, is refused with both named, so the caller
+// names the run another way.
 func TestTheOpenRunOfARole(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -360,8 +361,8 @@ func TestTheOpenRunOfARole(t *testing.T) {
 			{claim.RoleArchitect, accepting.Ref},
 			{claim.RoleMerger, merging.Ref},
 		} {
-			if run, ran, err := ofRole(tx, tc.role); err != nil || !ran || run.Ref != tc.want {
-				t.Fatalf("the %s's open run = %+v, %t, %v; want %+v", tc.role, run.Ref, ran, err, tc.want)
+			if run, ran, err := ofRole(tx, tc.role); err != nil || !ran || run.Ref != tc.want || run.Role != tc.role {
+				t.Fatalf("the %s's open run = %+v of %q, %t, %v; want %+v of %[1]s", tc.role, run.Ref, run.Role, ran, err, tc.want)
 			}
 		}
 		if _, ran, err := ofRole(tx, claim.RoleReviewer); err != nil || ran {
@@ -372,6 +373,50 @@ func TestTheOpenRunOfARole(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "two open runs") || !strings.Contains(err.Error(), "LEGION-1 a/step/1") ||
 			!strings.Contains(err.Error(), "LEGION-1 b/step/1") {
 			t.Fatalf("the implementer's open run while it works two = %v, want it refused, naming both", err)
+		}
+	})
+}
+
+// A fact a claim reports names the claim and not its run, so its task is read from the run of that
+// claim: its open run, which a later start of the claim elsewhere does not hide once that one has
+// ended; and once none is open, its latest run at the issue's generation, the one whose start came
+// last, since a late report is of the run that ended. A generation the claim ran nothing at, and a
+// claim that ran nothing, name no run. A run of a step no plan step names is worked by no role.
+func TestTheRunOfAClaimIsItsOpenRunElseItsLatestAtTheGeneration(t *testing.T) {
+	st := migratedStore(t)
+	store := NewStore()
+	early, late := time.Date(2026, 11, 17, 1, 0, 0, 0, time.UTC), time.Date(2026, 11, 17, 2, 0, 0, 0, time.UTC)
+	const keyed claim.Token = "legion-legion-legion-1-k"
+	ofClaim := func(tx pgx.Tx, generation uint64, token claim.Token) (Run, bool) {
+		t.Helper()
+		run, ran, err := store.RunOfClaim(t.Context(), tx, "LEGION-1", generation, token)
+		if err != nil {
+			t.Fatalf("RunOfClaim of %s at %d: %v", token, generation, err)
+		}
+		return run, ran
+	}
+	inTx(t, st, func(tx pgx.Tx) {
+		if _, ran := ofClaim(tx, 1, keyed); ran {
+			t.Fatal("the run of a claim that started nothing is named, want none")
+		}
+		first := start(t, tx, "LEGION-1", StepPlace{Task: "a", Kind: "step", Place: 1}, keyed, early)
+		if run, ran := ofClaim(tx, 1, keyed); !ran || run.Ref != first.Ref || run.Role != "" {
+			t.Fatalf("the run of %s while it runs one = %+v of %q, %t; want its open run %+v, worked by no role since no plan step names it", keyed, run.Ref, run.Role, ran, first.Ref)
+		}
+		end(t, tx, start(t, tx, "LEGION-1", StepPlace{Task: "b", Kind: "step", Place: 1}, keyed, late).Ref)
+		if run, ran := ofClaim(tx, 1, keyed); !ran || run.Ref != first.Ref {
+			t.Fatalf("the run of %s beside a later run that ended = %+v, %t; want its open run %+v", keyed, run.Ref, ran, first.Ref)
+		}
+		end(t, tx, first.Ref)
+		later, ran := ofClaim(tx, 1, keyed)
+		if !ran || later.Ref.Task().String() != "b" || later.Mark != RunEnded {
+			t.Fatalf("the run of %s once none is open = %+v, %t; want its latest run at generation 1, b's, ended", keyed, later.Ref, ran)
+		}
+		if run, ran := ofClaim(tx, 2, keyed); ran {
+			t.Fatalf("the run of %s at generation 2 = %+v, want none: its runs are of generation 1 and ended", keyed, run.Ref)
+		}
+		if run, ran := ofClaim(tx, 1, "legion-legion-legion-1-tester"); ran {
+			t.Fatalf("the run of a claim that ran nothing = %+v, want none", run.Ref)
 		}
 	})
 }

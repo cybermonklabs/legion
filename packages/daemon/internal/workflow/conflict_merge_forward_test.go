@@ -336,9 +336,15 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			pool := plannerStartedWhileTheSecondMergeIsAsked(t)
 			if tc.one {
+				// The implementer's run ended at its move on, so its worker is its own claim; the
+				// planner's open run names that same claim, so one claim works both steps.
 				if _, err := pool.Exec(t.Context(), `update phases set claim = $1, step_task = 'a' where issue = 'LEGION-208' and role in ('implementer', 'planner')`,
 					string(seededClaim(t, claim.RoleImplementer))); err != nil {
 					t.Fatalf("name one claim on both steps: %v", err)
+				}
+				if tag, err := pool.Exec(t.Context(), `update step_starts set claim = $1 where issue = 'LEGION-208' and run = 'open'`,
+					string(seededClaim(t, claim.RoleImplementer))); err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("name the implementer's claim on the planner's open run: %d rows, %v", tag.RowsAffected(), err)
 				}
 			}
 			engine := readsAfter(7 * time.Minute)
@@ -358,7 +364,7 @@ func TestAClaimThatAlsoWorksTheAskedRolesStepIsNeverHeldForItsOwnMerge(t *testin
 				}
 				// The failure notice names the hold decision every start makes (holdOf), which it is
 				// built from: the planner's step reached, and held only where its claim is another.
-				hold, _, err := engine.holdOf(ctx, tx, issue, pr, nil)
+				hold, err := engine.holdOf(ctx, tx, issue, pr, nil)
 				if err != nil {
 					return err
 				}
@@ -1122,7 +1128,7 @@ func legacyRoundAsk(t *testing.T, pool *pgxpool.Pool, after time.Duration, why r
 	t.Helper()
 	engine := readsAfter(after)
 	onStored(t, pool, engine, "LEGION-208", func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-		pr, err := engine.store.PullRequest(ctx, tx, issue.Key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, issue.Key, claim.IssueBranch(issue.Key))
 		if err != nil || pr == nil {
 			return err
 		}

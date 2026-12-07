@@ -4,19 +4,53 @@ import (
 	"context"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// keyedTester records LEGION-209, a child of LEGION-208 testing, and its tester row as the
-// tester's step of `implementer:a tester:a reviewer` leaves it: it names key a's claim,
-// `…-implementer`, and runs step 2 of task a.
+// runsStep gives issue, at generation 1, a plan of one task whose steps are line, the task running
+// at the step place, and starts the run of that step under token as the daemon's start writes it
+// (workflow's startStep): so the record names token the claim of the open run of the role the plan
+// names at place (record.Run.Role, which OpenRunOfRole reads).
+func runsStep(t *testing.T, h *harness, issue, task string, line []claim.Role, place int, token claim.Token) {
+	t.Helper()
+	types := map[claim.Role]plan.Type{claim.RolePlanner: plan.TypePlanning, claim.RoleImplementer: plan.TypeImplementation,
+		claim.RoleTester: plan.TypeTesting, claim.RoleReviewer: plan.TypeReview}
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	if err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		v := record.PlanVersion{Issue: issue, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
+			GivenBy: token, GivenAt: at}
+		planned := record.PlanTask{Issue: issue, Generation: 1, Task: task, PlanVersion: 1, BlockText: "Build the widget.",
+			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
+		steps := make([]record.PlanStep, len(line))
+		for i, role := range line {
+			steps[i] = record.PlanStep{Issue: issue, Generation: 1, Task: task, Position: i + 1, Role: string(role), Type: types[role]}
+		}
+		if err := records.PutPlan(ctx, tx, v, []record.PlanTask{planned}, steps); err != nil {
+			return err
+		}
+		stepPlace := planned.Place.StepPlace(task)
+		_, err := records.StartRun(ctx, tx, issue, stepPlace, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+		return err
+	}); err != nil {
+		t.Fatalf("start step %d of %s's task %s under %s: %v", place, issue, task, token, err)
+	}
+}
+
+// keyedTester records LEGION-209, a child of LEGION-208 testing, and the open run of its tester's
+// step, step 2 of task a of `implementer:a tester:a reviewer`, under key a's claim, `…-implementer`.
 func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	t.Helper()
 	ctx := context.Background()
@@ -29,6 +63,7 @@ func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 	}); err != nil {
 		t.Fatalf("seed the tester's row of LEGION-209: %v", err)
 	}
+	runsStep(t, h, "LEGION-209", "a", []claim.Role{claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer}, 2, keyed)
 }
 
 // While the tester's step of `implementer:a tester:a reviewer` runs, an operator's spawn of
@@ -86,9 +121,9 @@ func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testin
 // own session.
 const acmeImplementer claim.Token = "legion-acme-acme-7-implementer"
 
-// otherProjectsStep records ACME-7 and its implementer row as ACME's daemon writes them on the
-// database the two projects share: the row runs step 2 of task default and names ACME's claim,
-// which the claims table holds idle. It returns that claim as the store holds it.
+// otherProjectsStep records ACME-7 and the open run of its implementer's step as ACME's daemon
+// writes them on the database the two projects share: the run of step 2 of task default, under
+// ACME's claim, which the claims table holds idle. It returns that claim as the store holds it.
 func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	t.Helper()
 	h.recordIssue(record.Issue{Key: "ACME-7", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "ACME-7",
@@ -99,6 +134,7 @@ func otherProjectsStep(t *testing.T, h *harness) supervise.Claim {
 	}); err != nil {
 		t.Fatalf("seed the implementer's row of ACME-7: %v", err)
 	}
+	runsStep(t, h, "ACME-7", "default", []claim.Role{claim.RolePlanner, claim.RoleImplementer}, 2, acmeImplementer)
 	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: acmeImplementer, Project: "acme", Tree: "ACME-7", Issue: "ACME-7",
 		Role: claim.RoleImplementer, Generation: 1, Session: "ses-acme", State: supervise.StateIdle}); err != nil {
 		t.Fatalf("put ACME's claim: %v", err)

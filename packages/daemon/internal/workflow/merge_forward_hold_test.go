@@ -90,7 +90,7 @@ func TestATesterStartedAfterTheReviewWithdrawsTheImplementersAsk(t *testing.T) {
 	if !reflect.DeepEqual(asked, want) {
 		t.Errorf("the merge-forward messages are %+v, want %+v: the tester's round withdraws the ask and holds nobody", asked, want)
 	}
-	if worker, held := heldWorker(storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")); held {
+	if worker, held := heldWorker(storedIssue(t, pool, "LEGION-208"), nil, recordedPR(t, pool, "LEGION-208")); held {
 		t.Errorf("the fence's held rule names the %s, want nobody: the ask is withdrawn", worker)
 	}
 
@@ -387,7 +387,7 @@ func TestARefusalTellsAPlannerHeldAtItsStartToWaitForTheOpenMerge(t *testing.T) 
 	t.Parallel()
 	pool := plannerStartedWhileTheSecondMergeIsAsked(t)
 	issue, pr := storedIssue(t, pool, "LEGION-208"), recordedPR(t, pool, "LEGION-208")
-	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, nil, claim.RolePlanner, phase.Planning, conflictHead, &pr)
 	if !fenced || fence.Role != claim.RolePlanner || !fence.Wait || fence.Head != forwardHead || fence.Base != "main" ||
 		fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the planner's completion at %s is %+v (fenced %t), want the planner told to wait for the open merge of main onto %s, the head that replaced %s",
@@ -455,10 +455,10 @@ func TestARefusalOnAClosedPullRequestTellsNoWorkerToWait(t *testing.T) {
 		t.Fatalf("after the close the pull request is %s with the ask %+v and the issue in %s, want it closed with the second ask kept, in planning",
 			pr.State, pr.MergeForward, issue.Phase)
 	}
-	if worker, held := heldWorker(issue, pr); held {
+	if worker, held := heldWorker(issue, nil, pr); held {
 		t.Errorf("on the closed pull request the held rule names the %s, want nobody: no landing can come", worker)
 	}
-	fence, fenced := mergedForwardRefusal(issue, claim.RolePlanner, phase.Planning, conflictHead, &pr)
+	fence, fenced := mergedForwardRefusal(issue, nil, claim.RolePlanner, phase.Planning, conflictHead, &pr)
 	if !fenced || fence.Wait || fence.Replaced != conflictHead || fence.Landed != forwardHead {
 		t.Errorf("the fence of the planner's completion at %s on the closed pull request is %+v (fenced %t), want it refused and told to work at %s, not to wait",
 			conflictHead, fence, fenced, forwardHead)

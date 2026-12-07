@@ -78,8 +78,8 @@ func RetroWakeHoldsSQL(root, now string) string {
 // read again.
 type IdleClaim struct {
 	// Token is the claim's token, which names its agent. The rule reads it to tell the worker of a
-	// role's step, the claim record.WorkerClaim gives the role over IdleView.Phases, from another
-	// claim of that role.
+	// role's step, the claim of the open run the role works (IdleView.Runs), from another claim of
+	// that role.
 	Token          claim.Token
 	Role           claim.Role
 	State          supervise.ClaimState
@@ -211,13 +211,6 @@ type IdleRoot struct {
 	Answered       bool
 }
 
-// IdlePhase is one role's phases row as the idle view reads it: the claim the row names and the
-// task of the plan's step the row runs, "" for none (record.PhaseRow.Claim and StepTask).
-type IdlePhase struct {
-	Claim    claim.Token
-	StepTask string
-}
-
 // StartWaitsForPodPrefix begins the last error the outbox writes to a start row that waits
 // because the issue's pod was built before the deployment defined its role (the outbox's
 // roleWaitsForItsPod), or because it is a start on a task's own branch and a daemon whose shim
@@ -264,6 +257,23 @@ func StepRoleSQL(key, generation string) string {
 		and s.task = t.task and s.position = t.position
 		where t.issue = ` + key + ` and t.generation = ` + generation + ` and t.running_kind = 'step'
 		and (t.state in ('running', 'held') and t.step_wait = '' or t.state = 'stopped') order by t.state = 'stopped', t.task limit 1), '')`
+}
+
+// RunRoleSQL is the role that works a run of a step, over row, the SQL name of its step_starts
+// row: the merger for a merge, the implementer for a retro, the issue's own architect for a step of
+// the key owner (the owner's acceptance, record.OwnerClaim), and the role of the plan_steps row at
+// the run's place at its generation otherwise; the empty string for a step no plan step names.
+//
+// It is the one statement of that rule, and every reader of it embeds this text: the record's read
+// of a run (record.Run.Role), and through it the open run of a role (record.Postgres.OpenRunOfRole),
+// and the store's idle view of the claims that work the open runs of an issue (store's runWorkers,
+// IdleView.Runs) and of the claim a kept message is for (store's heldMessageForNoClaimThisPodAnswers).
+// It lives here because store and record import neither each other, and both import this package.
+func RunRoleSQL(row string) string {
+	return `(case ` + row + `.kind when 'merge' then 'merger' when 'retro' then 'implementer' else coalesce(
+		(select case when step.agent_key = 'owner' then 'architect' else step.role end from plan_steps step
+			where step.issue = ` + row + `.issue and step.generation = ` + row + `.generation and step.task = ` + row + `.task
+			and step.position = ` + row + `.place), '') end)`
 }
 
 // RunningRow is one task of an issue's plan rows as the read of its steps gives it (RunningColumn,
@@ -381,14 +391,14 @@ type IdleView struct {
 	LingerUntil *time.Time
 	Root        IdleRoot
 	Claims      []IdleClaim
-	// Phases is each role's phases row of the issue as the record holds it, keyed by the row's
-	// role: the claim the row names and the task of the plan's step it runs, nil where the issue
-	// has none. The worker of a role's step is read from it as every reader of a role's worker
-	// reads it, through record.WorkerClaim with Project: two claims of one issue can hold one role
-	// (the agent of a key on a step of another role, beside that role's own claim of an earlier
-	// version of the plan), and only one of them works the role's step. This package sits below
-	// record, so the view carries the row's fields rather than the rule.
-	Phases map[claim.Role]IdlePhase
+	// Runs is the claim of each open run of the issue (record.Run.Claim), keyed by the role that
+	// works it (RunRoleSQL), the first in task order where a role works two; nil where the issue
+	// has none open. The worker of a role's step is read from it as every reader of a role's worker
+	// reads it, the claim of the open run the role works, where it is a claim of Project, else the
+	// role's own token: two claims of one issue can hold one role (the agent of a key on a step of
+	// another role, beside that role's own claim of an earlier version of the plan), and only one
+	// of them runs the role's step.
+	Runs map[claim.Role]claim.Token
 	// Waiting is whether a task, notice, message or start of the issue waits for delivery to a
 	// role of its pod. A start queued for news of the approved design alone is not counted, and
 	// neither is a worker start that waits for an admission slot its issue does not hold: each

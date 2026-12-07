@@ -128,7 +128,7 @@ func assertNothingStarted(t *testing.T, pool *pgxpool.Pool, key, task string, pl
 func ownersMoveBack(t *testing.T, pool *pgxpool.Pool, engine *Engine, key, task, reason string) {
 	t.Helper()
 	onTask(t, pool, engine, key, task, func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
@@ -390,7 +390,7 @@ func TestAStepThatWaitsIsNoRunningStep(t *testing.T) {
 	t.Run("its reads, the boot's resume and a failed claim of the implementer", func(t *testing.T) {
 		pool, engine, root := aWaitsWhileMWorks(t)
 		issue := issueOf(t, pool, engine, root.Key)
-		if step, ok := issue.StepOfAgent("k"); !ok || step.Task != "m" || len(issue.Running) != 1 {
+		if len(issue.Running) != 1 || issue.Running[0].Task != "m" || issue.Running[0].Agent != "k" {
 			t.Fatalf("the running steps of %s = %+v, want m's alone, of agent k: a's step waits", root.Key, issue.Running)
 		}
 
@@ -648,8 +648,8 @@ func TestAStepOfThePlansOneTaskStartsForItsAgentAtOnce(t *testing.T) {
 // The faults it catches are: handOnAgents skipping every issue in awaiting_children (its control:
 // `if issue == nil || issue.Phase == phase.AwaitingChildren {` in internal/workflow/run_end.go,
 // under which c stays waiting in (1) and (2)); handOn reading the busy agent off the stored issue
-// (its control: `if _, busy := issue.StepOfAgent(agent); busy {` in internal/workflow/run_end.go,
-// under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
+// (its control: `if slices.ContainsFunc(issue.Running, func(step record.RunningStep) bool { return step.Agent == agent }) {`
+// in internal/workflow/run_end.go, under which handOn logs a hand-on of k to c while b still runs on k in (3), and c's start waits
 // again in waitForAgent); and the busy rule handOn and waitForAgent share counting a running step
 // whose start the children wait holds (its control: `return step.Agent == agent && step.Task !=
 // task` in agentBusyIn in internal/workflow/effects.go, under which a's held step reads as holding

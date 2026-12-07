@@ -130,7 +130,9 @@ func (e *Engine) RepairOpenChecks(ctx context.Context, tx pgx.Tx) (looks, genera
 // (RepairOpenChecks). The tasks are each start row of the look queued for check's role on issue,
 // which carries its id and which the fence finishes unrun where the id does not hold (the
 // outbox's checkLookHolds), and the task held by the claim the look's start reaches, the claim of
-// the worker on the step of the check's role (record.WorkerClaim), whose delivery holds its id
+// the worker on the step of the check's role (roleWorker: the claim of the open run that role
+// works, and the role's own where it works none, as a production check, which runs no step, leaves
+// it), whose delivery holds its id
 // and which the send drops where the id does not hold. A task that gives the current id reaches
 // the claim and takes the place of any other, as the boot's new task would, so a second boot
 // before such a row runs gives the look no other id. A task of no look, of another look or of the
@@ -156,11 +158,11 @@ func (e *Engine) lookTaskGivesAnotherID(ctx context.Context, tx pgx.Tx, issue *r
 	if err != nil {
 		return false, err
 	}
-	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
 		return false, err
 	}
-	token, err := record.WorkerClaim(project, issue.Key, check.Role, rows)
+	token, err := roleWorker(project, issue.Key, check.Role, runs)
 	if err != nil {
 		return other, nil
 	}

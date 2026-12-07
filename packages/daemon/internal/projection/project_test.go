@@ -56,6 +56,9 @@ type projectionStore struct {
 	// branchRefusals is the refusal of each issue's branch row at the generation it stands in, as
 	// record.Store.BranchRefusals answers them.
 	branchRefusals []record.BranchRefusal
+	// runs is the open runs of the project's issues, as record.Store.OpenRuns answers them; a run is
+	// built only by a read of the store, so a test that gives runs reads them from one (storedRuns).
+	runs []record.Run
 }
 
 func (s projectionStore) RankState(context.Context, pgx.Tx, string) (record.RankState, error) {
@@ -117,6 +120,11 @@ func (s projectionStore) StartsWaitingForPod(context.Context, pgx.Tx, string) (m
 // the project's.
 func (s projectionStore) AllPhases(context.Context, pgx.Tx, string) (map[string][]record.PhaseRow, error) {
 	return s.phases, nil
+}
+
+// OpenRuns is the open runs this store holds, which is every run the test gave it.
+func (s projectionStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs, nil
 }
 
 // PullRequestsOf is the pull request of each of issues this store holds, by issue, as the real

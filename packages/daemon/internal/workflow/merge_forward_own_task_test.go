@@ -39,8 +39,9 @@ var ownTaskAskedAt = time.Date(2026, 11, 17, 0, 30, 0, 0, time.UTC)
 // request is #42 at ownTaskHeadA, and b legion/LEGION-208.b, whose pull request is #45 at
 // ownTaskHeadB: each is open, its head confirmed conflicting with main, and its record holds ask, made
 // of its own head. The phases row of each step of b up to at names b's agent of it, as b's entries
-// wrote them. It answers the engine the test drives, returnEngine; each agent is named on its
-// plan step (seedTasks).
+// wrote them, and each such step ran under that agent's claim, the step at at open and the earlier
+// one ended. It answers the engine the test drives, returnEngine; each agent is named on its plan
+// step (seedTasks).
 func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.MergeForward) *Engine {
 	t.Helper()
 	root := stepRoot(t, pool, at)
@@ -63,6 +64,7 @@ func ownTaskIssue(t *testing.T, pool *pgxpool.Pool, at phase.Phase, ask record.M
 	for i, agent := range []claim.Agent{"implementer-2", "test-c"}[:step] {
 		role := []claim.Role{claim.RoleImplementer, claim.RoleTester}[i]
 		seedPhase(t, pool, record.PhaseRow{Issue: root.Key, Role: role, Claim: agentClaim(t, root.Key, agent), StepTask: "b", StepPlace: i + 1, Entry: 1})
+		seedRun(t, pool, root.Key, root.Generation, "b", i+1, agentClaim(t, root.Key, agent), i+1 == step)
 	}
 	for _, row := range []struct {
 		number       int

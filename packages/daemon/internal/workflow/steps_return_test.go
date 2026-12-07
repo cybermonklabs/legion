@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"reflect"
 	"slices"
 	"strings"
@@ -63,7 +64,7 @@ func reviewRequestsChanges(t *testing.T, pool *pgxpool.Pool, engine *Engine, key
 		if err != nil {
 			return err
 		}
-		pr, err := engine.store.PullRequest(ctx, tx, key)
+		pr, err := engine.store.PullRequestOnBranch(ctx, tx, key, claim.IssueBranch(key))
 		if err != nil {
 			return err
 		}
@@ -94,6 +95,27 @@ func issueOf(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) recor
 		t.Fatalf("the store holds no %s", key)
 	}
 	return *issue
+}
+
+// workerAt is the role that works key at p as the store holds it now: the role of the open run of
+// its running step there, else of the step its plan names (record.Issue.RunWorkerAt over the
+// issue's open runs).
+func workerAt(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, p phase.Phase) claim.Role {
+	t.Helper()
+	var role claim.Role
+	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+		issue, err := engine.store.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			return fmt.Errorf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		runs, err := engine.store.OpenRuns(ctx, tx, []string{key})
+		if err != nil {
+			return err
+		}
+		role = issue.RunWorkerAt(runs, "", p)
+		return nil
+	})
+	return role
 }
 
 // taskOf is task a of key's plan at its generation as the store holds it now.

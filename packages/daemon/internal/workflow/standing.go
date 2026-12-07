@@ -449,20 +449,15 @@ func ownersPart(task string) (before, text, after string, ok bool) {
 // it composes the task, and s's walk is the walk of its task as the caller read it, after any move
 // of its task (moveTask). A run with plan rows whose line holds no place in that phase is
 // refused: no start of such a run names one, and a task that named none would read as an issue
-// with no plan rows. workers is the issue's phases rows where the caller read them in this fact
-// (a ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
+// with no plan rows. rows is the issue's phases rows where the caller read them in this fact (a
+// ready's, claimReady), nil for none: a step's reports are written from them, and the rows are
 // read here only where none were passed.
-func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (Standing, error) {
+func (e *Engine) standingPart(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (Standing, error) {
 	issue, w := s.issue, s.walk
-	var rows []record.PhaseRow
-	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep {
-		if workers != nil {
-			rows = workers.rows
-		} else {
-			var err error
-			if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
-				return Standing{}, err
-			}
+	if place, _ := w.placeIn(issue.Phase); w.Stored && place.Kind == record.PlaceStep && rows == nil {
+		var err error
+		if rows, err = e.store.Phases(ctx, tx, issue.Key); err != nil {
+			return Standing{}, err
 		}
 	}
 	return standingText(issue, e.cfg.WorkspaceDir, w, rows)

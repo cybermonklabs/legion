@@ -147,10 +147,14 @@ func (e *Engine) phaseWorkerRecord(ctx context.Context, tx pgx.Tx, key string, g
 	if err != nil {
 		return nil, err
 	}
-	// The run is the run of the agent that works the role's step (record.WorkerClaim over the role's
-	// row PhaseWorkerOwedTurn read). A key that yields no claim token has no run, and is passed over
-	// as admission's resumeSlottedWorkers passes over one.
-	token, err := record.WorkerClaim(project, issue.Key, role, []record.PhaseRow{row})
+	// The run is the run of the agent that works the role's step, the claim of the step's open run
+	// (StepWorker), and the role's own claim where its run is not open. A key that yields no claim
+	// token has no run, and is passed over as admission's resumeSlottedWorkers passes over one.
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	token, err := StepWorker(project, issue.Key, step, runs)
 	if err != nil {
 		return nil, nil
 	}

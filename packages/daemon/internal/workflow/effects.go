@@ -67,8 +67,8 @@ func phaseFinishedBy(ctx context.Context, store record.Store, tx pgx.Tx, issue r
 // holds one exported name for the rule again rather than two a new caller could pick between.
 // Until then this name has callers of its own inside this module and its tests, each of which
 // reads the same table as a caller of phase.RoleFor, since that is the one definition and this
-// forwards to it. A reader that holds the issue reads the role that works it at a phase with the
-// issue instead (record.Issue.WorkerAt).
+// forwards to it. A reader that holds the issue reads the role that works it at a phase from the
+// issue's open runs instead (record.Issue.RunWorkerAt).
 func RoleFor(p phase.Phase) claim.Role {
 	return phase.RoleFor(p)
 }
@@ -931,7 +931,7 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // of the door the start comes through (startMarks). A mark names that door and not the task's
 // text, so what a claim behind its entry is sent is composed in one place however the start is
 // made, and the boot's resume of a claim the daemon suspended goes on telling the outbox whose
-// launch budget is at risk. workers is the issue's phases rows where the caller read them in this
+// launch budget is at risk. rows is the issue's phases rows where the caller read them in this
 // fact (the ready's), nil for none, which the resume task of a row that stores no task is composed
 // from (resumeTaskFrom), so the ready reads the rows once.
 //
@@ -951,13 +951,13 @@ func (e *Engine) SendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role
 // Where the start begins its worker's working copy is started's one rule, which no door names:
 // the branch of a next change until the start there has run in the generation.
 func (e *Engine) sendOwedEntry(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, row record.PhaseRow,
-	workers *stepWorkers, marks startMarks) error {
+	rows []record.PhaseRow, marks startMarks) error {
 	marks.roundNamed = row.EntryTask != ""
 	marks.reasserts = true
 	work := row.EntryTask
 	if work == "" {
 		var err error
-		if work, err = e.resumeTaskFrom(ctx, tx, s, workers); err != nil {
+		if work, err = e.resumeTaskFrom(ctx, tx, s, rows); err != nil {
 			return err
 		}
 		// The reviewer's resume task names its round from row, as the queue would name it from a
@@ -1908,11 +1908,11 @@ func (e *Engine) ResumeTask(ctx context.Context, tx pgx.Tx, s TaskScope) (string
 	return e.resumeTaskFrom(ctx, tx, s, nil)
 }
 
-// resumeTaskFrom is ResumeTask over workers, the issue's phases rows where the caller read them in
+// resumeTaskFrom is ResumeTask over rows, the issue's phases rows where the caller read them in
 // this fact (a ready's, claimReady), nil for none, which the step's reports are written from
 // (standingPart), so a ready that composes the resume task reads the rows once.
-func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (string, error) {
-	work, err := e.resumeTaskOn(ctx, tx, s, workers)
+func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
+	work, err := e.resumeTaskOn(ctx, tx, s, rows)
 	if err != nil {
 		return "", err
 	}
@@ -1920,10 +1920,10 @@ func (e *Engine) resumeTaskFrom(ctx context.Context, tx pgx.Tx, s TaskScope, wor
 }
 
 // resumeTaskOn is the resume task of the step of s's task, as it is composed: ResumeTask with none
-// of a send's decorations. workers is the issue's phases rows where the caller read them, nil for
+// of a send's decorations. rows is the issue's phases rows where the caller read them, nil for
 // none (standingPart).
-func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, workers *stepWorkers) (string, error) {
-	at, err := e.standingPart(ctx, tx, s, workers)
+func (e *Engine) resumeTaskOn(ctx context.Context, tx pgx.Tx, s TaskScope, rows []record.PhaseRow) (string, error) {
+	at, err := e.standingPart(ctx, tx, s, rows)
 	if err != nil {
 		return "", err
 	}

@@ -46,9 +46,40 @@ func seedStoredClaim(t *testing.T, pool *pgxpool.Pool, tree, issue string, token
 	}
 }
 
+// startRoleStep starts the run of key's running step that role works, as the issue stands in the
+// store, under token, as the daemon's start writes it (workflow's startStep): so the record names
+// token the claim of that step's open run.
+func startRoleStep(t *testing.T, pool *pgxpool.Pool, key string, role claim.Role, token claim.Token) {
+	t.Helper()
+	inTx(t, pool, func(tx pgx.Tx) {
+		ctx := context.Background()
+		records := record.NewStore()
+		issue, err := records.Issue(ctx, tx, key)
+		if err != nil || issue == nil {
+			t.Fatalf("read %s: %v (recorded %t)", key, err, issue != nil)
+		}
+		at := fixedNow
+		for _, step := range issue.Running {
+			if step.Role != role {
+				continue
+			}
+			place := step.Place.StepPlace(step.Task)
+			if _, err := records.StartRun(ctx, tx, key, place, record.RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+				Record: func(record.StepRef) record.StepRecord {
+					return record.StepRecord{Task: place.Task, Step: place.Place, Kind: place.Kind, Agent: string(token), Generation: issue.Generation, StartedAt: &at}
+				}}); err != nil {
+				t.Fatalf("start the %s's step of %s under %s: %v", role, key, token, err)
+			}
+			return
+		}
+		t.Fatalf("%s runs no step of the %s: %+v", key, role, issue.Running)
+	})
+}
+
 // A slot holder testing on `implementer:a tester:a reviewer` is read as the claim of its step's
-// agent, `…-implementer`, which the tester's row names: the repair over phase workers weighs the
-// run of the agent that works the step, not the run of the role's own token, which holds no claim.
+// agent, `…-implementer`, which the open run of the tester's step names: the repair over phase
+// workers weighs the run of the agent that works the step, not the run of the role's own token,
+// which holds no claim.
 func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -61,6 +92,7 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 			t.Fatalf("seed the tester's row: %v", err)
 		}
 	})
+	startRoleStep(t, pool, key, claim.RoleTester, keyed)
 	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "ready", "")
 	admission := newAdmission(t, 1, nil)
 
@@ -87,9 +119,10 @@ func TestASlotHolderIsReadAsTheClaimOfItsStepsAgent(t *testing.T) {
 }
 
 // A start the tester of `implementer:a tester:a reviewer` owes, held for its slot, would reach key
-// a's claim `…-implementer`, which the tester's row names. That claim was stopped after the row was
-// written, so the row would only start a stopped worker, and the repair finishes it. A repair that
-// weighed the claim of the role's own token, `…-tester`, finds no claim and keeps the row.
+// a's claim `…-implementer`, which the open run of the tester's step names. That claim was stopped
+// after the run started, so the row would only start a stopped worker, and the repair finishes it.
+// A repair that weighed the claim of the role's own token, `…-tester`, finds no claim and keeps
+// the row.
 func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -106,6 +139,7 @@ func TestAHeldStartOfAKeyedAgentStoppedSinceIsFinished(t *testing.T) {
 			t.Fatalf("queue the tester's held start: %v", err)
 		}
 	})
+	startRoleStep(t, pool, key, claim.RoleTester, keyed)
 	seedStoredClaim(t, pool, key, key, keyed, claim.RoleTester, "retired", "")
 	if _, err := pool.Exec(context.Background(), `update claims set retired_at_write_mark = (select max(write_mark) + 1 from outbox) where token = $1`,
 		string(keyed)); err != nil {

@@ -22,10 +22,11 @@ import (
 // phases rows, its pull request record, nil while none is recorded — the completion route judges
 // the head a completion names against it, and the owed route reads it in merging, where a merged
 // pull request is what finishes the phase (record.MergedInMerging), and for the merge forward that
-// holds the asking role (record.MergeForwardHolds) — its production check, nil while none was ever
-// opened, and the record of its newest run that holds a retro Legion opened after the issue's
-// close (record.RunRetro.AfterClose), open or ended, nil while no close opened one. Each route
-// reads a role's row where the task stands from these (roleRow).
+// holds the asking role (record.MergeForwardHolds) — the issue's open runs where that merge forward
+// is owed, which name the worker it holds (record.MergeForwardWorker), its production check, nil
+// while none was ever opened, and the record of its newest run that holds a retro Legion opened
+// after the issue's close (record.RunRetro.AfterClose), open or ended, nil while no close opened
+// one. Each route reads a role's row where the task stands from these (roleRow).
 //
 // Of a plan of any count of tasks, one among them, the position is the completing task's: task is
 // its id, the pass is that task's, its place, its steps and whether it merges are that task's, the
@@ -53,6 +54,7 @@ type completionPosition struct {
 	merges         bool
 	rows           []record.PhaseRow
 	pullRequest    *record.PullRequest
+	runs           []record.Run
 	check          *record.ProductionCheck
 	retro          *record.RunRetro
 }
@@ -102,7 +104,10 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 			rows: rows}
 		counts := record.ImplementerCounts(rows)
 		if stored != nil {
-			task, ok := completingTask(*issue, stored, rows, completing)
+			task, ok, err := s.completingTask(ctx, tx, *issue, stored, completing)
+			if err != nil {
+				return err
+			}
 			if !ok {
 				pos.noStep = true
 			} else {
@@ -135,6 +140,13 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 			if at := slices.IndexFunc(prs, func(pr record.PullRequest) bool { return pr.Task == pos.task }); at >= 0 {
 				pr := prs[at]
 				pos.pullRequest = &pr
+				// The worker a merge forward holds is the role of the open run of the pull
+				// request's task (record.MergeForwardWorker), so the runs are read where one is owed.
+				if _, owed := record.OwedMergeForward(pr, pos.issue.Phase); owed {
+					if pos.runs, err = s.records.OpenRuns(ctx, tx, []string{key}); err != nil {
+						return err
+					}
+				}
 			}
 		}
 		if pos.check, err = s.records.ProductionCheck(ctx, tx, key); err != nil {
@@ -150,38 +162,21 @@ func (s *server) handoffPosition(ctx context.Context, key string, completing cla
 }
 
 // completingTask is the task of stored, the plan of issue's run, whose step the claim completing
-// completes: the task of the running step the claim's agent works (record.Issue.StepOfAgent); for
-// an agent that works none, the task of the step the latest phases row of rows that names the claim
-// runs (latestStepTask), which a completion reports that arrives after its step ended or its task
-// was stopped, or before its start was delivered; and for a claim that no row names a step for, the
-// task that merges (record.StoredPlan.MergingTask), whose work a row raised before the plan is of.
-// ok is false where none of these is a task of stored: the completion is of no step of the plan.
-func completingTask(issue record.Issue, stored *record.StoredPlan, rows []record.PhaseRow, completing claim.Token) (record.PlanTask, bool) {
-	_, agent, _ := completing.Cut()
-	if step, running := issue.StepOfAgent(agent); running {
-		return stored.TaskOf(step.Task)
+// completes, read in tx: the task of the run of issue that claim runs (record.Store.RunOfClaim): its
+// open run, and where it runs none open, its latest run at the issue's generation, which a completion
+// reports that arrives after its run ended or its task was stopped; and for a claim that runs no run
+// of the issue, the task that merges (record.StoredPlan.MergingTask), whose work a row raised before
+// the plan is of. ok is false where none of these is a task of stored: the completion is of no step
+// of the plan.
+func (s *server) completingTask(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, completing claim.Token) (record.PlanTask, bool, error) {
+	run, ran, err := s.records.RunOfClaim(ctx, tx, issue.Key, issue.Generation, completing)
+	if err != nil {
+		return record.PlanTask{}, false, err
 	}
-	id := latestStepTask(rows, completing)
-	if id == "" {
+	id := run.Ref.Task().String()
+	if !ran {
 		id, _ = stored.MergingTask()
 	}
-	return stored.TaskOf(id)
-}
-
-// latestStepTask is the task of the step the latest row of rows that names token runs
-// (record.PhaseRow.StepTask), by the moment its entry was raised and then by its entry: "" where no
-// row names token, and where the latest one names no step, as a row raised before the plan does.
-func latestStepTask(rows []record.PhaseRow, token claim.Token) string {
-	var latest *record.PhaseRow
-	for at := range rows {
-		row := &rows[at]
-		if row.Claim == token && (latest == nil || row.EntryRaisedAt.After(latest.EntryRaisedAt) ||
-			row.EntryRaisedAt.Equal(latest.EntryRaisedAt) && row.Entry > latest.Entry) {
-			latest = row
-		}
-	}
-	if latest == nil {
-		return ""
-	}
-	return latest.StepTask
+	task, ok := stored.TaskOf(id)
+	return task, ok, nil
 }

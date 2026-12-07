@@ -246,7 +246,7 @@ func TestTheTaskPlaceAndThePhaseMoveInOneWrite(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			pr, err := engine.store.PullRequest(ctx, tx, issue.Key)
+			pr, err := engine.store.PullRequestOnBranch(ctx, tx, issue.Key, claim.IssueBranch(issue.Key))
 			if err != nil {
 				return err
 			}

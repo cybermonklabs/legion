@@ -81,11 +81,11 @@ func TestAReadyWorkerHoldingItsPhaseWithNothingPendingIsGivenItsPhaseTask(t *tes
 	}
 }
 
-// A ready of a role is answered from the run of the claim that works the role's step
-// (record.WorkerClaim: the claim the step's phases row names). Here the tester's row names
-// `…-reviewer` on the tester's step, beside the tester's own claim: the step's worker is given the
-// phase's resume task where it holds nothing, whatever the tester's own claim holds, and nothing
-// where it holds a task, though the tester's own claim holds none.
+// A ready of a role is answered from the run of the claim that works the role's step (roleWorker:
+// the claim of the open run of that step). Here the open run of the tester's step names
+// `…-reviewer`, beside the tester's own claim: the step's worker is given the phase's resume task
+// where it holds nothing, whatever the tester's own claim holds, and nothing where it holds a task,
+// though the tester's own claim holds none.
 func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -105,6 +105,7 @@ func TestAReadyIsAnsweredFromTheRunOfTheClaimThatWorksTheStep(t *testing.T) {
 			agent := seedPhaseWorker(t, pool, "LEGION-209", claim.RoleReviewer, tc.worker)
 			seedPhaseWorker(t, pool, "LEGION-209", claim.RoleTester, tc.own)
 			seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-209", Role: claim.RoleTester, Claim: agent, StepTask: "a", StepPlace: 2})
+			seedStepRun(t, pool, "LEGION-209", 1, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, agent)
 
 			if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:tester:2:ready",
 				intake.ClaimReady{Issue: "LEGION-209", Role: claim.RoleTester, Launch: 2},

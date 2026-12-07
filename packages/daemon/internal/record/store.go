@@ -1312,16 +1312,15 @@ func (s *Postgres) Phases(ctx context.Context, tx pgx.Tx, issue string) ([]Phase
 // listedPhaseColumns is the columns of a phases row that AllPhases reads, in scanListedPhase's
 // order: the columns the state route reads of a row (projection.Project, projection.Observe),
 // with the step the row runs, its task and its place, which with the entry pick a role's row now
-// among its rows (PhaseRowOf), and with the claim name the worker on the role's step (WorkerClaim).
+// among its rows (PhaseRowOf).
 const listedPhaseColumns = `issue, role, claim, handoff_commit, pass, handoff_record, handoff_version, rounds, backward_moves, decision, entry, step_task, step_place`
 
 // AllPhases is the phases rows of project's issues, by issue, in one statement. Each issue's rows
 // are the rows Phases answers for that issue, in the same order (by role, task and place), with
 // the columns the state route reads (listedPhaseColumns): the issue, the role, the claim, the
 // handoff commit, the pass, the handoff record and its version, the rounds, the counts of the
-// moves back, the review decision, the entry and the step the row runs, its task and its place,
-// which with the claim name the worker on the role's step (WorkerClaim), whose given entry and
-// handshake an issue's view shows. Every other field of a row is zero. An issue with no row has no
+// moves back, the review decision, the entry and the step the row runs, its task and its place.
+// Every other field of a row is zero. An issue with no row has no
 // entry, which reads as the empty list Phases answers for it. The state route reads it in place of
 // one statement for each issue it lists.
 //
@@ -1351,9 +1350,9 @@ func (s *Postgres) AllPhases(ctx context.Context, tx pgx.Tx, project string) (ma
 }
 
 // PhaseEntries reads the entry of each role's phases row now of issues, the moment it was raised,
-// whether a resume raised it (entry_awaiting holds a wait), and the claim and step the row names,
-// in one statement, keyed by issue and role: the row PhaseRowOf picks from the issue's rows
-// (phaseRowNowOrder), so the two readings take one row. The rows of an issue the record holds none
+// and whether a resume raised it (entry_awaiting holds a wait), in one statement, keyed by issue and
+// role: the row PhaseRowOf picks from the issue's rows (phaseRowNowOrder), so the two readings take
+// one row. The rows of an issue the record holds none
 // of are simply absent, which every reader takes as the zero entry. entry_raised_at is null on a
 // row no entry has been raised on (PutPhase), and reads back as the zero moment.
 func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string) (map[PhaseRole]PhaseEntry, error) {
@@ -1361,7 +1360,7 @@ func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string)
 	if len(issues) == 0 {
 		return entries, nil
 	}
-	rows, err := tx.Query(ctx, `select distinct on (issue, role) issue, role, entry, entry_raised_at, entry_awaiting is not null, claim, step_task from phases
+	rows, err := tx.Query(ctx, `select distinct on (issue, role) issue, role, entry, entry_raised_at, entry_awaiting is not null from phases
 		where issue = any($1) order by issue, role, `+phaseRowNowOrder, issues)
 	if err != nil {
 		return nil, fmt.Errorf("list the phase entries of %d issues: %w", len(issues), err)
@@ -1369,16 +1368,16 @@ func (s *Postgres) PhaseEntries(ctx context.Context, tx pgx.Tx, issues []string)
 	defer rows.Close()
 	for rows.Next() {
 		var key PhaseRole
-		var role, token string
+		var role string
 		var entry PhaseEntry
 		var raisedAt *time.Time
-		if err := rows.Scan(&key.Issue, &role, &entry.Entry, &raisedAt, &entry.Resumed, &token, &entry.StepTask); err != nil {
+		if err := rows.Scan(&key.Issue, &role, &entry.Entry, &raisedAt, &entry.Resumed); err != nil {
 			return nil, fmt.Errorf("read a phase entry: %w", err)
 		}
 		if raisedAt != nil {
 			entry.RaisedAt = raisedAt.UTC()
 		}
-		key.Role, entry.Claim = claim.Role(role), claim.Token(token)
+		key.Role = claim.Role(role)
 		entries[key] = entry
 	}
 	if err := rows.Err(); err != nil {
@@ -1558,21 +1557,11 @@ const pullRequestPlan = `(select coalesce(json_agg(json_build_object('task', t.t
 	'place', json_build_object('kind', t.running_kind, 'position', t.position)) order by t.task), '[]')
 	from plan_tasks t join issues i on i.key = t.issue and i.generation = t.generation where t.issue = pull_requests.issue)`
 
-// PullRequest, PullRequestByBranch and PullRequestByNumber each read one pull request whole, with
-// what it remembers of its settled heads (loadSettledHeads), so each record they answer is one a
-// write may keep (PutPullRequest). PullRequest reads the issue's own pull request, its row on the
-// issue's branch (claim.IssueBranch), which is the one pull request of an issue of one task.
-func (s *Postgres) PullRequest(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	pr, err := onePullRequest(ctx, tx, pullRequestByIssue, issue, claim.IssueBranch(issue))
-	if err != nil {
-		return nil, fmt.Errorf("read pull request for %s: %w", issue, err)
-	}
-	return pr, nil
-}
-
 // pullRequestByIssue is the query of the reads of one pull request of an issue by its branch, the
-// table's key: PullRequest and PullRequestOnBranch read it whole, PullRequestRow and
-// PullRequestRowOnBranch its row alone, PullRequest and PullRequestRow on the issue's own branch.
+// table's key: PullRequestOnBranch reads it whole and PullRequestRowOnBranch its row alone.
+// PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber each read one pull request
+// whole, with what it remembers of its settled heads (loadSettledHeads), so each record they answer
+// is one a write may keep (PutPullRequest).
 const pullRequestByIssue = "select " + pullRequestColumns + " from pull_requests where issue = $1 and branch = $2"
 
 // PullRequestOnBranch reads the pull request of issue on branch whole, the row a write of that
@@ -1733,21 +1722,13 @@ func (s *Postgres) PullRequestByNumber(ctx context.Context, tx pgx.Tx, repo stri
 	return pr, nil
 }
 
-// PullRequestRow, MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch,
-// PullRequestRowByBranch and PullRequestRowByNumber read the pull requests PullRequest,
-// MergePullRequest, TaskPullRequests, PullRequestOnBranch, PullRequestByBranch and
-// PullRequestByNumber read, by the same query, each as its row alone: with none of what it
-// remembers of its settled heads, and marked with the read that made it (PullRequest.readBy), so
-// PutPullRequest refuses it. They are a reader's that never writes the record back and reads
-// neither its SettledHeads nor its head run's Settled, which the whole read would load for nothing.
-func (s *Postgres) PullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
-	pr, err := queryPullRequestRow(ctx, tx, "PullRequestRow", pullRequestByIssue, issue, claim.IssueBranch(issue))
-	if err != nil {
-		return nil, fmt.Errorf("read the pull request of %s: %w", issue, err)
-	}
-	return pr, nil
-}
-
+// MergePullRequestRow, TaskPullRequestRows, PullRequestRowOnBranch, PullRequestRowByBranch and
+// PullRequestRowByNumber read the pull requests MergePullRequest, TaskPullRequests,
+// PullRequestOnBranch, PullRequestByBranch and PullRequestByNumber read, by the same query, each as
+// its row alone: with none of what it remembers of its settled heads, and marked with the read that
+// made it (PullRequest.readBy), so PutPullRequest refuses it. They are a reader's that never writes
+// the record back and reads neither its SettledHeads nor its head run's Settled, which the whole
+// read would load for nothing.
 func (s *Postgres) MergePullRequestRow(ctx context.Context, tx pgx.Tx, issue string) (*PullRequest, error) {
 	pr, err := pullRequestWhere(ctx, tx, issue, "MergePullRequestRow", func(pr PullRequest) bool { return pr.merges })
 	if err != nil {

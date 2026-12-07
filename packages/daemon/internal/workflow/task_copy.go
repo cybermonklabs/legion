@@ -52,9 +52,9 @@ func (e *Engine) startTaskCopy(ctx context.Context, tx pgx.Tx, s *TaskScope) err
 
 // nameStartBranch reads the task named by the start producer from stored, or
 // loads the plan when the producer has no scope. A start with no task ID
-// (including a news-only start) selects the step of its worker: the running step
-// of the agent its claim names (record.Issue.StepOfAgent), where that step is of
-// the start's role and phase. A claim that names no agent selects none.
+// (including a news-only start) selects the task of its worker's run (startRun),
+// where that run is of the start's role and runs a step of its phase. A start
+// whose worker runs no such run selects none.
 func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key string, start *record.SuperviseRequest, stored *record.StoredPlan) error {
 	if stored == nil {
 		var err error
@@ -75,17 +75,12 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 			return err
 		}
 		if issue != nil {
-			if token == "" {
-				project, err := claim.ProjectToken(issue.Project)
-				if err != nil {
-					return err
-				}
-				if token, err = record.ReadWorkerClaim(ctx, store, tx, project, key, start.Role); err != nil {
-					return err
-				}
+			run, ran, err := startRun(ctx, tx, store, *issue, *start)
+			if err != nil {
+				return err
 			}
-			if step, ok := issue.StepOfAgent(tokenAgent(token)); ok && step.Role == start.Role && step.Phase == start.Phase {
-				id = step.Task
+			if ran {
+				id, token = run.Ref.Task().String(), run.Claim
 			}
 		}
 	}
@@ -98,4 +93,39 @@ func nameStartBranch(ctx context.Context, tx pgx.Tx, store record.Store, key str
 		start.Branch = branch
 	}
 	return nil
+}
+
+// startRun is the run a start of start.Role in start.Phase that names no task works, and true: the
+// run of issue its claim runs (record.Store.RunOfClaim: its open run, else its latest run at the
+// issue's generation), and for a start that names no claim, the open run the role works
+// (record.RunOfRole), the claim of the role's worker; in either case only where that run is the
+// role's (record.Run.Role) and runs a step of the start's phase, its running step at the run's place
+// (record.Issue.Running). It is false where none is: a role that works no run now, whose start
+// names no task of the plan.
+func startRun(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, start record.SuperviseRequest) (record.Run, bool, error) {
+	var run record.Run
+	var ran bool
+	if start.Claim != "" {
+		var err error
+		if run, ran, err = store.RunOfClaim(ctx, tx, issue.Key, issue.Generation, start.Claim); err != nil || !ran {
+			return record.Run{}, false, err
+		}
+	} else {
+		runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
+		if err != nil {
+			return record.Run{}, false, err
+		}
+		if run, ran = record.RunOfRole(runs, issue.Key, start.Role); !ran {
+			return record.Run{}, false, nil
+		}
+	}
+	if run.Role != start.Role {
+		return record.Run{}, false, nil
+	}
+	for _, step := range issue.Running {
+		if step.Place.StepPlace(step.Task) == run.Ref.Place() && step.Phase == start.Phase {
+			return run, true, nil
+		}
+	}
+	return record.Run{}, false, nil
 }

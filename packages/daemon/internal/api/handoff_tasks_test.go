@@ -60,8 +60,8 @@ func seedTwoTasks(t *testing.T, h *harness, key string) {
 	}
 }
 
-// A completion of an issue whose plan holds several tasks is of the task of the step its claim's
-// agent runs (record.Issue.StepOfAgent): with task a at its tester's step and task b at its
+// A completion of an issue whose plan holds several tasks is of the task of the run its claim
+// runs (record.Store.RunOfClaim): with task a at its tester's step and task b at its
 // implementer's, while the issue stands in implementing, the tester's completion is keyed by a's
 // phase, testing, and a's pass, never the issue's phase, and the fact names task a. A completion
 // of an agent that runs no step of the issue, the reviewer's, is refused HANDOFF_NOT_CURRENT_PHASE
@@ -223,17 +223,40 @@ func TestACompletionOfAPlanOfOneTaskNamesItsTask(t *testing.T) {
 	}
 }
 
+// endedRun records a run of task's step at place on key, run by token at generation 1, that ended,
+// as the daemon's start writes it and the move or stop that ended it leaves it (record.Store.EndRun):
+// the run a late completion of token is of (record.Store.RunOfClaim).
+func endedRun(t *testing.T, h *harness, key, task string, place int, token claim.Token) {
+	t.Helper()
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	stepPlace := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: place}
+	if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+		records := record.NewStore()
+		run, err := records.StartRun(ctx, tx, key, stepPlace, record.RunStart{Claim: token, Generation: 1, StartedAt: at,
+			Record: func(record.StepRef) record.StepRecord {
+				return record.StepRecord{Task: task, Step: place, Kind: record.PlaceStep, Agent: string(token), Generation: 1, StartedAt: &at}
+			}})
+		if err != nil {
+			return err
+		}
+		_, _, err = records.EndRun(ctx, tx, run.Ref)
+		return err
+	}); err != nil {
+		t.Fatalf("record the ended run of %s's task %s at step %d under %s: %v", key, task, place, token, err)
+	}
+}
+
 // A completion can reach the route after its step ended: the daemon ends no turn when a task moves,
 // so a tester whose task moved back to its implementer's step completes the run the move ended. Its
-// agent runs no step now, and its completion is of the task of the step that the latest phases row
-// naming its claim runs (record.PhaseRow.StepTask). The late completion of a plan of one task
+// agent runs no step now, and its completion is of the task of its claim's latest run at the
+// issue's generation (record.Store.RunOfClaim). The late completion of a plan of one task
 // (LEGION-212) is taken as before, keyed by its issue's phase and its task's pass, and now names its
 // task; that of a plan of two tasks that no task needs, so that none merges (LEGION-211), is taken
-// as task a's, which its row names, keyed by a's phase and a's pass, where before it was refused
+// as task a's, which its run names, keyed by a's phase and a's pass, where before it was refused
 // HANDOFF_NOT_CURRENT_PHASE and its report lost.
 //
 // The fault it catches is a late completion read by its agent's running step alone (its controls:
-// the route reading no phases row, which leaves the plan of two tasks no task, since none merges;
+// the route reading no run, which leaves the plan of two tasks no task, since none merges;
 // and the running step alone, which refuses the late completion of a plan of one task too).
 func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
@@ -261,6 +284,7 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("seed the tester's row of %s: %v", tc.key, err)
 		}
+		endedRun(t, h, tc.key, "a", 2, tester.token)
 		written := tester.writeHandoff("test", 1)
 		completion(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}))
 		if got, want := completionKeys(t, h, tc.key), fmt.Sprintf(tc.want, written); len(got) != 1 || got[0] != want {
@@ -280,7 +304,7 @@ func TestALateCompletionIsOfTheTaskItsPhasesRowNames(t *testing.T) {
 // that task stands (record.StandingOfTask), never where the issue stands: task a of LEGION-219
 // stands at its implementer's step, so the issue stands in implementing, and task b was stopped at
 // its tester's step at pass 2, which holds b from testing for the stop. The tester's report of the
-// run the stop ended, which the tester's phases row names as b's, is keyed by b's standing, held,
+// run the stop ended, which the tester's claim ran on b's step, is keyed by b's standing, held,
 // and b's pass, and names task b; sent again, it is refused in words that name held and task b.
 //
 // The fault it catches is a completion of a task whose agent runs no step read at the issue's
@@ -330,6 +354,7 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 	}); err != nil {
 		t.Fatalf("seed the tester's row of %s and stop task b: %v", key, err)
 	}
+	endedRun(t, h, key, "b", 2, tester.token)
 
 	written := tester.writeHandoff("test", 1)
 	request := HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass", HandoffID: written, HandoffVersion: 1}
@@ -350,8 +375,8 @@ func TestACompletionOfATaskWhoseAgentRunsNoStepIsKeyedWhereThatTaskStands(t *tes
 // HANDOFF_NOT_CURRENT_PHASE in words that name that task, and nothing is recorded: the route's
 // refusal of a done issue (CHECK_LOOK_NOT_SERVED) reads the issue's own phase, never where the task
 // stands. Task a of LEGION-223, which task b needs, is done at its tester's step; b runs its
-// implementer's step, so the issue stands in implementing; and the tester's late report of a, which
-// the tester's phases row names as a's, is refused naming task a.
+// implementer's step, so the issue stands in implementing; and the tester's late report of a, whose
+// claim's latest run was of a's step, is refused naming task a.
 //
 // The fault it catches is the done refusal read on the completing task's standing, which answers
 // that the issue is done while it runs (its control: the route's done refusal reading the task's
@@ -393,6 +418,7 @@ func TestACompletionOfADoneTaskWhileItsIssueRunsIsRefusedNamingTheTask(t *testin
 	}); err != nil {
 		t.Fatalf("seed the tester's row of %s: %v", key, err)
 	}
+	endedRun(t, h, key, "a", 2, tester.token)
 
 	refusedSaying(t, h.complete(HandoffCompleteRequest{GrantID: tester.grant(t), Summary: "tests pass", Verdict: "pass",
 		HandoffID: tester.writeHandoff("test", 1), HandoffVersion: 1}), http.StatusConflict, "HANDOFF_NOT_CURRENT_PHASE",

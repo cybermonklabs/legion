@@ -3106,16 +3106,20 @@ func MergeForwardReaches(step MergeForwardStep, role claim.Role) bool {
 	return slices.Contains(mergeForwardRoles[step], role)
 }
 
-// MergeForwardWorker is the worker of issue at the phase at, the role that works it there
-// (Issue.WorkerAt: the role of its first running step at at, which at step is the role the plan
-// names, or the role phase.RoleFor gives at where no step runs there), and whether step of a merge
-// forward, a hold or a landed, goes to it (MergeForwardReaches). It is the one rule the workflow
-// addresses the hold and the landed by (workflow's mergeForward, heldWorker, which the start's
-// hold and the completion fence read, and mergeForwardLanded) and a row of either is validated
-// against (validateOutboxPayload): each goes to the worker of the phase it names, and to no other
-// role.
-func MergeForwardWorker(step MergeForwardStep, issue Issue, at phase.Phase) (claim.Role, bool) {
-	worker := issue.WorkerAt(at)
+// MergeForwardWorker is the worker of issue at the phase at, the role that works the step of task
+// there, task being the task of the pull request the merge forward is of (PullRequest.Task): the
+// role of the first running step of that task at at whose run is open among runs, the issue's open
+// runs, else of the first running step of that task the plan names there (Issue.RunWorkerAt),
+// which at step is the role the plan names, and the role phase.RoleFor gives at where no step of
+// that task runs there. It answers whether step of a merge forward, a hold or a landed, goes to
+// that worker (MergeForwardReaches). It is the one rule the workflow addresses the hold and the
+// landed by (workflow's mergeForward, heldWorker, which the start's hold and the completion fence
+// read, and mergeForwardLanded): each goes to the worker of the phase it names, and to no other
+// role. A row of either is validated against the phase it names alone (validateOutboxPayload),
+// which holds no issue and no run: phase.RoleFor's role outside step, and a role the deployment
+// defines at step.
+func MergeForwardWorker(step MergeForwardStep, issue Issue, runs []Run, task string, at phase.Phase) (claim.Role, bool) {
+	worker := issue.RunWorkerAt(runs, task, at)
 	return worker, MergeForwardReaches(step, worker)
 }
 
@@ -3177,9 +3181,10 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 // MergeForwardHolds says whether the merge forward pr records (PullRequest.MergeForward) holds
 // role while issue stands at at (StandsAt): the merge of the head pr stands at is owed
 // (OwedMergeForward: an open ask of that head, not landed, whose asked role still owes it at at),
-// role is the worker of issue at at that the ask's hold reaches (MergeForwardWorker,
-// MergeForwardHold: at step the role of the running step, issue.WorkerAt(step), which the plan names
-// and the phase alone cannot), and role is not the role the ask names (MergeForward.Asked). Such a
+// role is the worker of issue at at that the ask's hold reaches (MergeForwardWorker over runs, the
+// issue's open runs, MergeForwardHold: the role of the open run of pr's task at at, which at step
+// the plan names and the phase alone cannot), and role is not the role the ask names
+// (MergeForward.Asked). Such a
 // hold told role to stop writing the workspace, not to complete at the head pr stands at, and to
 // wait for the daemon's landed message (MergeForwardLanded). So an ask of the implementer made
 // after implementing holds the planner, the tester, the reviewer, the merger or the role of the
@@ -3202,7 +3207,7 @@ func OwedMergeForward(pr PullRequest, at phase.Phase) (MergeForward, bool) {
 // view (FillIdleClaims, PhaseOwed); and the completion fence of a merge forward (workflow's
 // mergedForwardRefusal), which tells a held role that completes to wait for the landed message
 // rather than to complete at the head pr stands at.
-func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.Role) bool {
+func MergeForwardHolds(pr *PullRequest, issue Issue, runs []Run, at phase.Phase, role claim.Role) bool {
 	if pr == nil {
 		return false
 	}
@@ -3210,7 +3215,7 @@ func MergeForwardHolds(pr *PullRequest, issue Issue, at phase.Phase, role claim.
 	if !owed {
 		return false
 	}
-	worker, reaches := MergeForwardWorker(MergeForwardHold, issue, at)
+	worker, reaches := MergeForwardWorker(MergeForwardHold, issue, runs, pr.Task, at)
 	return reaches && worker == role && role != asked.Asked()
 }
 
@@ -4245,12 +4250,14 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		if value.Step == MergeForwardHold || value.Step == MergeForwardLanded {
 			if value.Phase == phase.Step {
 				// A row names no step of the task, so at step the worker it goes to, the role of the
-				// running step (MergeForwardWorker, Issue.WorkerAt), is held only to be a role the
+				// open run of the step (MergeForwardWorker), is held only to be a role the
 				// deployment defines, the one kind of role that runs a step there.
 				if !claim.IsDeploymentRole(value.Role) {
 					return fmt.Errorf("a merge-forward hold or landed naming %q goes to the role of the running step, a role the deployment defines; a %s goes to %q", value.Phase, value.Step, value.Role)
 				}
-			} else if worker, _ := MergeForwardWorker(value.Step, Issue{}, value.Phase); worker != value.Role {
+			} else if worker := phase.RoleFor(value.Phase); worker != value.Role {
+				// Outside step the worker of a phase is the role phase.RoleFor names, whichever run
+				// works it (MergeForwardWorker), so the row's phase alone says whom it goes to.
 				return fmt.Errorf("a merge-forward hold or landed goes to the worker of the phase it names; a %s naming %q goes to %q, not %q", value.Step, value.Phase, worker, value.Role)
 			}
 		}

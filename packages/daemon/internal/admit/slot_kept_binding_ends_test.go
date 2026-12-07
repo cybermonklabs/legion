@@ -393,7 +393,7 @@ func bindingEndsPullRequest(t *testing.T, pool *pgxpool.Pool, key string) record
 	var pr *record.PullRequest
 	inTx(t, pool, func(tx pgx.Tx) {
 		var err error
-		if pr, err = record.NewStore().PullRequest(t.Context(), tx, key); err != nil || pr == nil {
+		if pr, err = record.NewStore().PullRequestOnBranch(t.Context(), tx, key, claim.IssueBranch(key)); err != nil || pr == nil {
 			t.Fatalf("read the pull request of %s: %v, %v", key, pr, err)
 		}
 	})

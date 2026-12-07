@@ -18,13 +18,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
-// strandedStore is the issue record, the admission slots, the phases rows and the queued
-// supervise rows Stranded reads; every claim's stored row is the one its role run reads back.
+// strandedStore is the issue record, the admission slots, the open runs and the queued supervise
+// rows Stranded reads; every claim's stored row is the one its role run reads back.
 type strandedStore struct {
 	record.Store
 	issues        []record.Issue
 	slots         []record.Slot
-	entries       map[record.PhaseRole]record.PhaseEntry
+	runs          []record.Run
 	queued        map[claim.Token][]record.QueuedSupervise
 	claims        map[claim.Token]supervise.Claim
 	roleRunCalls  int
@@ -51,10 +51,11 @@ func (s *strandedStore) StoppedStep(context.Context, pgx.Tx, record.Issue) (reco
 	return record.RunningStep{}, false, nil
 }
 
-// PhaseEntries is the fixture's phases rows; a fixture that gives none has issues with no plan
-// rows, whose worker of each role is the role's own claim.
-func (s *strandedStore) PhaseEntries(context.Context, pgx.Tx, []string) (map[record.PhaseRole]record.PhaseEntry, error) {
-	return s.entries, nil
+// OpenRuns is the fixture's open runs, read from a store by the test that gives them (a StepRef is
+// built only by a read of the store); a fixture that gives none has issues whose worker of each
+// role is the role's own claim.
+func (s *strandedStore) OpenRuns(context.Context, pgx.Tx, []string) ([]record.Run, error) {
+	return s.runs, nil
 }
 
 func (s *strandedStore) Slots(context.Context, pgx.Tx) ([]record.Slot, error) { return s.slots, nil }
@@ -200,10 +201,10 @@ func TestStrandedNamesAReleasedClaimOnlyWhenItsWakeNeverBroughtThePodBack(t *tes
 	}
 }
 
-// Two claims of the tester's role on an issue at testing, both failed: the claim the tester's
-// phases row names while it runs the plan's step, an agent that started as the implementer, and
-// the tester's own claim. Only the step's worker is a worker a start of the phase brings back, so
-// only it is stranded; the other works nothing.
+// Two claims of the tester's role on an issue at testing, both failed: the claim of the open run
+// of the tester's step, an agent that started as the implementer, and the tester's own claim. Only
+// the step's worker is a worker a start of the phase brings back, so only it is stranded; the other
+// works nothing.
 func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	t.Parallel()
 	issue := strandedIssue("LEGION-1", "LEGION-1", phase.Testing)
@@ -217,9 +218,7 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	s := &strandedStore{
 		issues: []record.Issue{issue},
 		slots:  slotsOf("LEGION-1"),
-		entries: map[record.PhaseRole]record.PhaseEntry{
-			{Issue: "LEGION-1", Role: claim.RoleTester}: {Entry: 1, Claim: keyedToken, StepTask: "task-1"},
-		},
+		runs:   strandedRuns(t, "LEGION-1", issue.Generation, keyedToken),
 		claims: map[claim.Token]supervise.Claim{own.Token: own, keyed.Token: keyed},
 	}
 	got, err := Stranded(context.Background(), nil, s, "LEGION", nil, []supervise.Claim{own, keyed}, nil, strandedNow)
@@ -233,6 +232,23 @@ func TestStrandedNamesTheStepsWorkerAndNotAnotherClaimOfItsRole(t *testing.T) {
 	if !reflect.DeepEqual(tokens, []claim.Token{keyedToken}) {
 		t.Fatalf("stranded = %v, want the step's worker %s alone", tokens, keyedToken)
 	}
+}
+
+// strandedRuns is the open runs of key as the store reads them once its tester's step, step 2 of a
+// plan of one task a, `implementer tester`, at generation, runs under token (seedStepRun).
+func strandedRuns(t *testing.T, key string, generation uint64, token claim.Token) []record.Run {
+	t.Helper()
+	pool := migratedPool(t)
+	seedStepRun(t, pool, key, generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, token)
+	var runs []record.Run
+	seedRecord(t, pool, func(tx pgx.Tx) (err error) {
+		runs, err = record.NewStore().OpenRuns(t.Context(), tx, []string{key})
+		return err
+	})
+	if len(runs) != 1 || runs[0].Claim != token || runs[0].Role != claim.RoleTester {
+		t.Fatalf("the open runs of %s = %+v, want the tester's run under %s", key, runs, token)
+	}
+	return runs
 }
 
 // Each claim nothing will wake is named, and every claim something will still wake, or that

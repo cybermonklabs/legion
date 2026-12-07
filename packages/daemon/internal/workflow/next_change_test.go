@@ -1204,7 +1204,7 @@ func TestAChangeEndsWithNoPullRequestWhenTheMergeItFollowsComesBack(t *testing.T
 	rig.started(waitRoot, changeGeneration, 1)
 	var cleared *record.PullRequest
 	seedRecord(t, rig.pool, func(tx pgx.Tx) (err error) {
-		cleared, err = record.NewStore().PullRequestRow(t.Context(), tx, waitRoot)
+		cleared, err = record.NewStore().PullRequestRowOnBranch(t.Context(), tx, waitRoot, claim.IssueBranch(waitRoot))
 		return err
 	})
 	if cleared != nil {

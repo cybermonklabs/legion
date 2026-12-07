@@ -23,9 +23,10 @@ import (
 // Each role whose step's claim is none of those gets one row naming no claim, which reaches a
 // claim that comes up after the walk. A walk that leaves out the claim the production check's own
 // close reaches, which names that check's role, leaves it out by name and by role: the leave hands
-// it the claim of the worker on the role's step (Engine.workerClaim), here `…-implementer`. The test
-// proves which rows are queued. The executor acts on the claim each row stands for, which the
-// daemon's TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves of a tree_close (ClaimOf).
+// it the claim of the worker on the role's step (roleWorker, the claim of its open run), here
+// `…-implementer`. The test proves which rows are queued. The executor acts on the claim each row
+// stands for, which the daemon's TestATreeCloseNamingAnAgentClosesThatClaimAndCleansUp proves of
+// a tree_close (ClaimOf).
 func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -53,6 +54,7 @@ func TestEveryClaimWritesARowForEachStoredClaim(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("write the tester's phases row: %v", err)
 	}
+	seedStepRun(t, pool, issue.Key, issue.Generation, []claim.Role{claim.RoleImplementer, claim.RoleTester}, 2, keyed)
 	walk := func(op record.SuperviseOp, except ...claim.Token) []everyClaimRow {
 		t.Helper()
 		if _, err := pool.Exec(ctx, `delete from outbox where issue = $1`, issue.Key); err != nil {

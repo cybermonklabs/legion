@@ -4486,15 +4486,24 @@ type claimTarget struct {
 //
 // A claim can also come up after this read: a start already past its fences when the request's
 // fact commits brings its claim up later, with no row of its own. So each role the issue can hold
-// (record.IssueRoles: Legion's own and each role of the deployment that ran on it) whose worker
-// claim (record.WorkerClaim) is none of the stored claims and none of except is a target by the
-// role alone, and the executor treats a request for a claim that does not exist as done.
+// (record.IssueRoles over its phases rows: Legion's own and each role of the deployment that ran on
+// it) whose worker claim (roleWorker, the claim of the open run the role works, else the role's
+// own) is none of the stored claims and none of except is a target by the role alone, and the
+// executor treats a request for a claim that does not exist as done.
 func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue, except ...claim.Token) ([]claimTarget, error) {
-	workers, err := e.workersOf(ctx, tx, issue)
+	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return nil, err
 	}
-	claims, err := e.store.IssueClaims(ctx, tx, workers.project, issue.Key)
+	rows, err := e.store.Phases(ctx, tx, issue.Key)
+	if err != nil {
+		return nil, err
+	}
+	runs, err := e.store.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return nil, err
+	}
+	claims, err := e.store.IssueClaims(ctx, tx, project, issue.Key)
 	if err != nil {
 		return nil, err
 	}
@@ -4508,17 +4517,18 @@ func (e *Engine) claimTargets(ctx context.Context, tx pgx.Tx, issue record.Issue
 		if named[c.Token] {
 			continue
 		}
-		token, err := record.SuperviseClaimNamed(workers.project, issue.Key, c.Role, c.Token)
+		token, err := record.SuperviseClaimNamed(project, issue.Key, c.Role, c.Token)
 		if err != nil {
 			return nil, fmt.Errorf("the claim %s of %s: %w", c.Token, issue.Key, err)
 		}
 		targets = append(targets, claimTarget{role: c.Role, token: token})
 		named[c.Token] = true
 	}
-	for _, role := range record.IssueRoles(workers.rows) {
+	for _, role := range record.IssueRoles(rows) {
 		// Every issue the record holds has a key of Dispatch's shape, so each of its roles names a
-		// claim token (claim.NewToken): a failure here is a record the daemon did not write.
-		worker, err := workers.of(role)
+		// claim token (claim.NewToken): a failure here is a record the daemon did not write. A role
+		// that works no open run, a role whose step is over, is its own claim.
+		worker, err := roleWorker(project, issue.Key, role, runs)
 		if err != nil {
 			return nil, fmt.Errorf("the %s of %s: %w", role, issue.Key, err)
 		}
@@ -4583,50 +4593,54 @@ func roleRowIn(rows []record.PhaseRow, issue record.Issue, w Walk, role claim.Ro
 	return record.RoleRowAt(rows, role, task, w.Place, w.Steps, w.Merges, record.StandsAt(issue))
 }
 
-// workerClaim is the claim of the agent that works role's step of issue now, read from the issue's
-// phases rows in tx under issue's project token (record.ReadWorkerClaim over the engine's store):
-// what the engine tells a role's worker reaches that agent, a keyed agent on a step of another role
-// included. Where the role's row runs no step of the plan, it is the role's own token.
-func (e *Engine) workerClaim(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
+// StepWorker is the claim of the agent that works step, a running step of issue
+// (record.Issue.Running), read from runs, the open runs of issue as one read the caller made in its
+// fact or pass gave them (record.Store.OpenRuns): the claim of the open run at step's place
+// (record.RunOfStep), where it is a claim of project, the project's token (record.Run.ClaimOf). A
+// keyed agent on a step of another role runs that step's run under the claim it started on its
+// first. Where no run of the step is open, a merge GitHub made, which no agent runs, among them, or
+// the run names another project's claim (a run of that project's issue on the database the two
+// share, whose claim this daemon does not run), no run of this project's is the step's, and its
+// worker is the role's own claim (claim.NewToken), the claim the role's start runs under. Of roles,
+// claim.NewToken refuses only a name claim.IsRole refuses.
+func StepWorker(project, issue string, step record.RunningStep, runs []record.Run) (claim.Token, error) {
+	if run, open := record.RunOfStep(runs, issue, step); open {
+		if token, ours := run.ClaimOf(project); ours {
+			return token, nil
+		}
+	}
+	return claim.NewToken(project, issue, step.Role)
+}
+
+// roleWorker is the claim of the agent that works role's step of issue, read from runs, the open
+// runs of issue as one read in this fact gave them (record.Store.OpenRuns): the claim of the open
+// run role works (record.RunOfRole, record.Run.Role), where it is a claim of project
+// (record.Run.ClaimOf). What the engine tells a role's worker reaches that agent, a keyed agent on a
+// step of another role included. Where role works no open run (the architect but at the owner's
+// acceptance, a phase worker whose step is over or has not started, a role of a phase no step runs)
+// or the run names another project's claim, no run is the role's, and its worker is its own claim
+// (claim.NewToken), the claim a start of the role runs under.
+func roleWorker(project, issue string, role claim.Role, runs []record.Run) (claim.Token, error) {
+	if run, open := record.RunOfRole(runs, issue, role); open {
+		if token, ours := run.ClaimOf(project); ours {
+			return token, nil
+		}
+	}
+	return claim.NewToken(project, issue, role)
+}
+
+// issueRoleWorker is roleWorker of role on issue, over the issue's open runs as tx reads them now,
+// for a reader that asks the worker of one role of one issue and reads no other run of it.
+func issueRoleWorker(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {
 		return "", err
 	}
-	return record.ReadWorkerClaim(ctx, e.store, tx, project, issue.Key, role)
-}
-
-// stepWorkers is one read of an issue's phases rows under its project token, what
-// record.WorkerClaim reads of the issue: each reader that asks for the workers of several roles of
-// one issue, or for a role's worker and its row, in one fact, reads the rows once under the fact
-// lock (the ready of a claim, claimReady, hands its read to each reader of it).
-type stepWorkers struct {
-	issue   string
-	project string
-	rows    []record.PhaseRow
-}
-
-// workersOf reads issue's phases rows in tx (stepWorkers), failing as record.ReadWorkerClaim fails.
-func (e *Engine) workersOf(ctx context.Context, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
-	return readStepWorkers(ctx, e.store, tx, issue)
-}
-
-// readStepWorkers is Engine.workersOf through phases, for a reader with no engine (askAgain's
-// from the daemon's executor, MergeForwardAskEnded).
-func readStepWorkers(ctx context.Context, phases record.PhaseReader, tx pgx.Tx, issue record.Issue) (stepWorkers, error) {
-	project, err := claim.ProjectToken(issue.Project)
+	runs, err := store.OpenRuns(ctx, tx, []string{issue.Key})
 	if err != nil {
-		return stepWorkers{}, err
+		return "", err
 	}
-	rows, err := phases.Phases(ctx, tx, issue.Key)
-	if err != nil {
-		return stepWorkers{}, fmt.Errorf("read the phases rows of %s: %w", issue.Key, err)
-	}
-	return stepWorkers{issue: issue.Key, project: project, rows: rows}, nil
-}
-
-// of is the claim of the worker on role's step (record.WorkerClaim over the rows read).
-func (w stepWorkers) of(role claim.Role) (claim.Token, error) {
-	return record.WorkerClaim(w.project, w.issue, role, w.rows)
+	return roleWorker(project, issue.Key, role, runs)
 }
 
 // issueForBranch is the issue whose branch branch is (claim.BranchIssue): the issue's own branch
