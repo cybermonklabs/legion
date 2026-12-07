@@ -3,7 +3,6 @@ package delivery
 import (
 	"context"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -168,7 +167,7 @@ func seedIssueLinkWindow(t *testing.T, ctx context.Context, pool *store.Pool, at
 // it names, "no issue", or "not read".
 func windowRankBy(t *testing.T, ctx context.Context, pool *store.Pool, a *Attributor, number int) string {
 	t.Helper()
-	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", time.Now())
+	s, err := a.LoadWindowSnapshot(ctx, pool, "acme/widgets", windowSnapshotNow(t, ctx, pool))
 	if err != nil {
 		t.Fatalf("load the window's snapshot: %v", err)
 	}

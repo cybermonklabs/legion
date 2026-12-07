@@ -17,6 +17,7 @@ import (
 )
 
 func TestTesterReviewFailureClassesKeepSubjectsUnread(t *testing.T) {
+	t.Parallel()
 	for _, mode := range []string{"invalid cursor", "rate limit", "canceled continuation"} {
 		t.Run(mode, func(t *testing.T) {
 			r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})

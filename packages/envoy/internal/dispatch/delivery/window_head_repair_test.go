@@ -137,7 +137,14 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 		mustEncode(t, w, map[string]any{"message": "commit messages unavailable"})
 	})
 
-	if err := r.Pass(ctx); err != nil {
+	// GitHub answers each try of #40's commit messages 502, so the read asks again after a wait
+	// on the reconcile's clock, githubPageRetryWait times the try just made (waitBeforeRetry),
+	// until its last try.
+	var retries []time.Duration
+	for try := 1; try < githubPageAttempts; try++ {
+		retries = append(retries, time.Duration(try)*githubPageRetryWait)
+	}
+	if err := callPastPageRetries(t, r, func() error { return r.Pass(ctx) }, retries...); err != nil {
 		t.Fatalf("read the newly discovered pull request: %v", err)
 	}
 	fake.mu.Lock()
@@ -196,18 +203,9 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40" {
 		t.Fatalf("the window at its first wake reads head %s, want the old head-40", got.Head.HeadSHA)
 	}
-	if _, err := r.pool.Exec(ctx, `select pg_notify($1, 'before the repair')`, mergewindow.MergeWindowChannel); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		n := nextNotification(t, ctx, conn, 2*time.Second)
-		if n == nil {
-			t.Fatal("listener did not receive the pre-repair barrier")
-		}
-		if n.Payload == "before the repair" {
-			break
-		}
-	}
+	// The marker's barrier: every notification the window's first write made comes before it, so
+	// what conn receives after it the repair notified.
+	notificationsBeforeMarker(t, ctx, r.pool, conn, mergewindow.MergeWindowChannel)
 	resume()
 	if err := testwait.Receive(t, "completed refresh", done); err != nil {
 		t.Fatal(err)
@@ -215,9 +213,7 @@ func TestAHeadRepairWakesTheWindowAfterItsNewHeadIsReadable(t *testing.T) {
 	if got := windowFactsOf(t, r, 40); got.Head.HeadSHA != "head-40b" {
 		t.Fatalf("the window after the repair reads head %s, want head-40b", got.Head.HeadSHA)
 	}
-	if n := nextNotification(t, ctx, conn, time.Second); n == nil {
-		t.Fatal("the window never woke again after its repair made the new head readable")
-	}
+	nextNotification(t, conn, "the window's wake once its repair made the new head readable")
 }
 
 // A retarget no event reached, at the same head: GitHub holds #42 on main, and the pass reads

@@ -12,7 +12,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"time"
 	"unicode"
 )
 
@@ -245,9 +244,7 @@ func TestAReviewEventsApprovalCountsOnceAWritersOnlyReadReturnsIt(t *testing.T) 
 	refresh := listenConn(t, t.Context(), r.pool, MergeWindowRefreshChannel)
 	recordWindowApproval(t, r, "alice", 7, 1)
 	recordWindowApproval(t, r, "mallory", 7, 2)
-	if nextNotification(t, t.Context(), refresh, 2*time.Second) == nil {
-		t.Fatal("an approval no writers-only read returned woke no refresh")
-	}
+	nextNotification(t, refresh, "the refresh an unconfirmed approval wakes")
 	if got := windowReviewLines(t, r); len(got) != 0 {
 		t.Fatalf("ReadWindow's reviews after the review events = %q, want none before a writers-only read", got)
 	}
@@ -428,7 +425,7 @@ func TestWindowApprovalHistory(t *testing.T) {
 			}
 			read := func() {
 				t.Helper()
-				s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+				s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 				if err != nil || len(s.PullRequests) != 1 {
 					t.Fatalf("history snapshot = %+v (%v)", s, err)
 				}
@@ -455,7 +452,7 @@ func TestWindowApprovalHistory(t *testing.T) {
 				if _, err := r.pool.Exec(t.Context(), `update pull_request_window_facts set updated_at = updated_at + interval '1 microsecond' where repo = 'acme/widgets' and number = 7`); err != nil {
 					t.Fatal(err)
 				}
-				s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+				s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 				if err != nil || len(s.PullRequests) != 1 || s.PullRequests[0].ApprovalReads != nil {
 					t.Fatalf("an older writer certified stale history: %+v (%v)", s, err)
 				}
@@ -482,7 +479,7 @@ func TestWindowApprovalHistory(t *testing.T) {
 // history of #7 at all (ApprovalReads not nil).
 func windowHistoryOf(t *testing.T, r *WindowReconcile) (string, []int64, bool) {
 	t.Helper()
-	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", time.Now())
+	s, err := windowAttributor().LoadWindowSnapshot(t.Context(), r.pool, "acme/widgets", windowSnapshotNow(t, t.Context(), r.pool))
 	if err != nil || len(s.PullRequests) != 1 || s.PullRequests[0].Number != 7 {
 		t.Fatalf("the snapshot = %+v (%v), want #7 alone", s, err)
 	}

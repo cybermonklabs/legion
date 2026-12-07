@@ -756,11 +756,11 @@ func TestWindowReadsTheApprovalCheckOfTheTrustedApp(t *testing.T) {
 			mergewindow.UnreadApprovalCheck); err != nil {
 			t.Fatal(err)
 		}
-		without, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", time.Now())
+		without, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
 		if err != nil {
 			t.Fatal(err)
 		}
-		with, err := windowAttributor().WithApprovalCheck(check).LoadWindowSnapshot(ctx, r.pool, "acme/widgets", time.Now())
+		with, err := windowAttributor().WithApprovalCheck(check).LoadWindowSnapshot(ctx, r.pool, "acme/widgets", windowSnapshotNow(t, ctx, r.pool))
 		if err != nil {
 			t.Fatal(err)
 		}
