@@ -44,6 +44,14 @@ GATE = gate("dispatch_ui", "dispatch-ui", reads=reads(
     (f"{FIX}/decision-blocks/**", "`packages/dispatch/web/src/features/doc/decision-blocks.test.ts#fixture` and `packages/dispatch/web/src/features/inbox/AskCard.test.tsx#decisionBlockFixture` read the fixtures under it"),
     (f"{FIX}/agent-stream-stop.json",
      f"{DISPATCH_UI_TYPECHECK} reads the shared Stop stream fixture through `packages/dispatch/web/src/features/agent-view/conversation.test.ts#stop`"),
+    # The web client's case of the approval reader inventory replays the answers Dispatch's own
+    # routes gave, which packages/envoy's TestTheApprovalReaderFixturesAreThisBuildsAnswers writes.
+    (f"{FIX}/approval-readers/v1-artifact-trees.json",
+     f"`packages/dispatch/web/src/api/approval-readers.test.ts#artifactReads` imports it, which {DISPATCH_UI_TYPECHECK} compiles and {at('dispatch-ui', 'Test dispatch dashboard')} runs"),
+    (f"{FIX}/approval-readers/v1-reviews-trees.json",
+     f"`packages/dispatch/web/src/api/approval-readers.test.ts#reviewLists` imports it, which {DISPATCH_UI_TYPECHECK} compiles and {at('dispatch-ui', 'Test dispatch dashboard')} runs"),
+    (f"{FIX}/approval-readers/write-answers.json",
+     f"`packages/dispatch/web/src/api/approval-readers.test.ts#writeAnswers` imports it, which {DISPATCH_UI_TYPECHECK} compiles and {at('dispatch-ui', 'Test dispatch dashboard')} runs"),
     (f"{ENVOY}/internal/dispatch/pmdoc/schema/**", "`packages/dispatch/web/src/features/doc/schema.ts#manifest`, `packages/dispatch/web/src/features/refs/markdown-engine.test.ts#manifest` and `packages/dispatch/web/src/features/doc/ProofDocument.admission.test.tsx#manifest` import blocks.json, and `packages/proof-editor/tests/manifest-schema.test.ts#manifest`, `packages/proof-editor/tests/block-schema-fixture.ts#serverBlockSchema` and `packages/proof-editor/tests/nested-directive.test.ts#serverBlockSchema` read it; `packages/proof-editor/tests/ask-concurrent-edit.test.ts#serverBlockNodeTypes` reads block-node-types.json of the same directory"),
     (f"{ENVOY}/internal/dispatch/pmdoc/testdata/fixtures.json", "read by `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#pmdocFixtures` and `packages/dispatch/web/src/__tests__/pmdoc-fixtures.ts#TABLE_PATH`, the second the new URL of its path, for the three suites this job runs over the one table: features/refs/fixture-table-readings.test.ts, markdown-engine.test.ts and markdown-surfaces.test.tsx; "
      f"and by `packages/proof-editor/tests/live-headless-parity.test.ts#fixtures` at a new URL, the live editor's `setMarkdown` held to each reading of the table, which {at('dispatch-ui', 'Test proof editor')} runs"),

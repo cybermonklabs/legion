@@ -1,0 +1,131 @@
+{
+  "own": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "artifact_id": "00000000-0000-4000-8000-000000000002",
+        "version": 1,
+        "state": "approved",
+        "kind": "person",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "reason": null,
+        "ask_id": null,
+        "created_at": "2000-01-01T00:00:03Z",
+        "content_sha256": "d362b0407b79aad0937525e4245c69ff1b7d7a9be38bde926a18cfef4ab959e6",
+        "content_sha256_source": "insert"
+      }
+    ],
+    "total": 1,
+    "limit": 50,
+    "offset": 0
+  },
+  "carried": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000013",
+        "artifact_id": "00000000-0000-4000-8000-000000000004",
+        "version": 3,
+        "state": "approved",
+        "kind": "person",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "reason": "Carried forward from the approval of version 1: this version's text is that version's, unchanged.",
+        "ask_id": null,
+        "created_at": "2000-01-01T00:00:08Z",
+        "content_sha256": "087b6ac3dfa554309f1f2f19234c9b131c64c7ea037653170ab0d6ee9fbe01db",
+        "content_sha256_source": "insert"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000003",
+        "artifact_id": "00000000-0000-4000-8000-000000000004",
+        "version": 1,
+        "state": "approved",
+        "kind": "person",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "reason": null,
+        "ask_id": null,
+        "created_at": "2000-01-01T00:00:06Z",
+        "content_sha256": "087b6ac3dfa554309f1f2f19234c9b131c64c7ea037653170ab0d6ee9fbe01db",
+        "content_sha256_source": "insert"
+      }
+    ],
+    "total": 2,
+    "limit": 50,
+    "offset": 0
+  },
+  "plan_review": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000007",
+        "artifact_id": "00000000-0000-4000-8000-000000000006",
+        "version": 2,
+        "state": "approved",
+        "kind": "plan_review",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "reason": null,
+        "ask_id": null,
+        "created_at": "2000-01-01T00:00:13Z",
+        "content_sha256": "fd6183983ce5b4bdff058a414728ceb008df5f067e3404fe23ce3011ab1cfc63",
+        "content_sha256_source": "insert"
+      },
+      {
+        "id": "00000000-0000-4000-8000-000000000005",
+        "artifact_id": "00000000-0000-4000-8000-000000000006",
+        "version": 1,
+        "state": "approved",
+        "kind": "plan_review",
+        "actor": {
+          "kind": "session",
+          "id": "session-0123456789abcdef"
+        },
+        "reason": null,
+        "ask_id": null,
+        "created_at": "2000-01-01T00:00:11Z",
+        "content_sha256": "40c9f6da7ea56d0ae851a7114f073945adaf8903e44383452f4111abcdb86a5d",
+        "content_sha256_source": "insert"
+      }
+    ],
+    "total": 2,
+    "limit": 50,
+    "offset": 0
+  },
+  "changes_requested": {
+    "items": [
+      {
+        "id": "00000000-0000-4000-8000-000000000008",
+        "artifact_id": "00000000-0000-4000-8000-000000000009",
+        "version": 1,
+        "state": "changes_requested",
+        "kind": "person",
+        "actor": {
+          "kind": "user",
+          "id": "alice",
+          "proven": true
+        },
+        "reason": "Name the rollback path.",
+        "ask_id": null,
+        "created_at": "2000-01-01T00:00:16Z",
+        "content_sha256": "fb41441efb7443577d7572ad66ce7ca8234d4436b69d3b9ebc72d4991df04e8f",
+        "content_sha256_source": "insert"
+      }
+    ],
+    "total": 1,
+    "limit": 50,
+    "offset": 0
+  }
+}

@@ -14,6 +14,7 @@
 // the other tests' stubs serve for a keyed write come from `routeAnswer`, which holds each to its
 // route's schema.
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import {
   type Actor,
   IDEMPOTENCY_ANSWER_NOT_KEPT,
@@ -591,6 +592,60 @@ describe("every keyed write reads Dispatch's declared answer as its row, by the 
       landed: undefined,
       thrown: undefined,
     });
+  });
+
+  // The review, plan-review and approval-request writes read Dispatch's answer through loose rows
+  // (`reviewArtifact`, `planApprove`, `requestApproval`), so a member a later Dispatch adds to a
+  // review, or to the approval a request's answer carries, reaches the caller, and every member a
+  // row names is still required. Each answer is one Dispatch's own route gave
+  // (`packages/contracts/fixtures/approval-readers/write-answers.json`): a person's review of the
+  // version they read, a plan review's approval, an approval request that opened, and one on a
+  // document whose approval stands, which carries that approval and its reviewer.
+  test("review and approval answers retain unknown additive members", async () => {
+    const answers = JSON.parse(
+      readFileSync(
+        new URL("../../../contracts/fixtures/approval-readers/write-answers.json", import.meta.url),
+        "utf8"
+      )
+    ) as Record<string, Record<string, unknown>>;
+    const added = {
+      carried_from_version: 1,
+      a_member_no_release_names: { nested: [1, "two", null] },
+    };
+    for (const { method, answer, status } of [
+      { method: "reviewArtifact", answer: "v1_version_reviews", status: 201 },
+      { method: "planApprove", answer: "v1_plan_reviews", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_open", status: 201 },
+      { method: "requestApproval", answer: "v1_approval_requests_standing", status: 200 },
+    ] as const) {
+      const row = CASES.find((written) => written.method === method);
+      const body = answers[answer];
+      if (row === undefined || body === undefined) {
+        throw new Error(`the table drives no ${method}, or no ${answer} was captured`);
+      }
+      const approval = body.approval as Record<string, unknown> | undefined;
+      const withAdded = {
+        ...body,
+        ...added,
+        ...(approval === undefined
+          ? {}
+          : {
+              approval: {
+                ...approval,
+                ...added,
+                current_sha256: "a".repeat(64),
+                digest_owed: false,
+              },
+            }),
+      };
+      for (const answered of [body, withAdded]) {
+        const text = JSON.stringify(answered);
+        const read = await outcome(row, status, "application/json", text, "this");
+        const expected =
+          method === "requestApproval" ? { ...answered, recorded: status === 201 } : answered;
+        expect(read.answered, `${method} ${answer}`).toEqual(expected);
+      }
+    }
   });
 
   // `issueCommand` reads the create's `due_date` to say a day was not saved, and
