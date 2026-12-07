@@ -23,6 +23,10 @@ its flags and the option name an `-o`, `+o`, `-O` or `+O` takes, to the word aft
 pipefail scripts/x.sh` runs `scripts/x.sh`), and the script string behind its `-c`, like the words
 behind `eval`, is scanned the same way (`sh -c 'bun install'`, `eval "bun install"` and `eval bun
 install` run `bun`).
+
+command_lines gives each command with the line of the `run:` its first word is on, for a check that
+names where a command is; a command behind `-c` or `eval` takes the line of that interpreter's
+command.
 """
 
 import re
@@ -53,11 +57,21 @@ class Scanner:
         self.started = False
         self.at_word_start = True
         self.redirect_target = False
+        self.lines: list[int] = []
+        # The line of the character being read, and the line the command being read starts on.
+        self.line = 1
+        self.command_line = 1
 
-    def add(self, char: str) -> None:
-        self.word += char
+    def begin(self) -> None:
+        """A word is being read: its first character in a command marks the command's line."""
+        if not self.started and not self.words:
+            self.command_line = self.line
         self.started = True
         self.at_word_start = False
+
+    def add(self, char: str) -> None:
+        self.begin()
+        self.word += char
 
     def end_word(self) -> None:
         if self.started:
@@ -71,7 +85,9 @@ class Scanner:
     def end_command(self) -> None:
         self.end_word()
         if self.words:
-            self.commands += command_of(self.words)
+            found = command_of(self.words)
+            self.commands += found
+            self.lines += [self.command_line] * len(found)
         self.words = []
         self.redirect_target = False
 
@@ -81,7 +97,10 @@ class Scanner:
         # inside, an unquoted command of its own starts; at the close, the string resumes.
         open_subs: list[tuple[str, str | None]] = []
         i = 0
+        counted = 0
         while i < len(text):
+            self.line += text.count("\n", counted, i)
+            counted = i
             char = text[i]
             after = text[i + 1:i + 2]
             if quote == "'":
@@ -123,8 +142,7 @@ class Scanner:
                 i += 1
             elif char in "'\"":
                 quote = char
-                self.started = True
-                self.at_word_start = False
+                self.begin()
             elif char == "(" or (char in "<>" and after == "("):
                 if char != "(":
                     i += 1
@@ -153,6 +171,13 @@ class Scanner:
 def commands_of(run: str) -> list[list[str]]:
     """Each simple command of a `run:`, as its words with the command first."""
     return Scanner().scan(EXPRESSION.sub("EXPR", run))
+
+
+def command_lines(run: str) -> list[tuple[int, list[str]]]:
+    """Each simple command of a `run:` with the line (from 1) its first word is on."""
+    scanner = Scanner()
+    commands = scanner.scan(EXPRESSION.sub("EXPR", run))
+    return list(zip(scanner.lines, commands))
 
 
 def command_of(words: list[str]) -> list[list[str]]:

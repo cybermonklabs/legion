@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The job's gh: the caller's real gh, recorded only after this job's recorder is ready.
+# gh-read.sh names its own real gh in API_RECORD_REAL_GH, including a test's stand-in.
+root=${BASH_SOURCE[0]%/*}/..
+real=${API_RECORD_REAL_GH:-}
+if [ -z "$real" ] && [ -f "$root/real-gh" ]; then
+  real=$(<"$root/real-gh")
+fi
+if [ -z "$real" ]; then
+  printf 'gh: no executable was found when the API recorder opened\n' >&2
+  exit 127
+fi
+if [ ! -f "$root/ready" ] || [ ! -x "$root/node" ] || [ ! -f "$root/cli.cjs" ] ||
+  { [ -n "${GH_HOST:-}" ] && [ "$GH_HOST" != github.com ]; } ||
+  [ -n "${HTTPS_PROXY:-}${HTTP_PROXY:-}${https_proxy:-}${http_proxy:-}" ]; then
+  exec "$real" "$@"
+fi
+export API_RECORD_REAL_GH="$real"
+exec "$root/node" "$root/cli.cjs" gh -- "$@"

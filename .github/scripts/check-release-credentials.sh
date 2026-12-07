@@ -6,6 +6,10 @@
 # npm view and npm publish and a handful of pinned actions, with no cache restored and the deploy
 # key only in the env of the steps that push. (release.yaml's one publish job publishes the
 # packages of its four build jobs, one after another.)
+# The recorder is opened and closed only through the checkout's release-push.sh and
+# uses the runner's own runtime. Pinned actions/attest replaces its provenance composite in each
+# job that records its requests; no command, credential, checkout, cache or permission rule is
+# exempted for recording.
 # This check pins that shape, so a later edit cannot undo it quietly:
 #
 # 1. A credentialed job — one whose `permissions` grants contents, id-token, attestations,
@@ -276,6 +280,9 @@ CREDENTIALED_USES = {
     "actions/checkout",
     "actions/download-artifact",
     "actions/setup-node",
+    "actions/attest",
+    # browser-image-publish.yaml's attest job still runs the provenance composite: it records no
+    # request yet, so the pinned actions/attest step has not replaced it there.
     "actions/attest-build-provenance",
     "docker/login-action",
 }

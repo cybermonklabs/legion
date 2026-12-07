@@ -230,10 +230,15 @@ jobs:
       # For .github/scripts/cache-superseded.sh and the gh-read.sh it sources: this repository is
       # public, so the checkout needs no scope beyond the one the deletes need.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
         with:
           sparse-checkout: .github
           persist-credentials: false
+      # why: .github/ci-notes/api-record.md#job-classes-and-routes (zero-call legs still open and close)
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci-caches.yaml
+          github-token: ${{ github.token }}
       - name: Delete this ref's entries of the family that the new one supersedes
         if: needs[matrix.job].outputs[format('{0}-{1}', matrix.family, matrix.arch)] != ''
         env:

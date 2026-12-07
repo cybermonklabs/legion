@@ -1,0 +1,587 @@
+name: API record proof
+
+# Temporary approved-plan proof. Push-only; no stored secret or external store.
+# Delete this file, api-record-proof* helpers, composite and Go caller at the cleaned head.
+# Only the final force-cancel job may cancel this run, after all other proof jobs finish.
+# Independent traces are read from the trace step's own file in the run's log archive.
+# Only a push that changes this file starts a run; the run executes the helpers at that push's head.
+on:
+  push:
+    branches: [legion/INFRA-8193]
+    paths: [.github/workflows/api-record-proof.yaml]
+
+permissions: {}
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  artifacts:
+    name: Produce exactly three proof artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - run: |
+          mkdir -p "$RUNNER_TEMP/api-record-proof-artifacts"
+          printf 'api-record-proof %s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/api-record-proof-artifacts/api-record-proof"
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: api-record-proof-download
+          path: ${{ runner.temp }}/api-record-proof-artifacts/api-record-proof
+          retention-days: 1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: api-record-proof-listener-one
+          path: ${{ runner.temp }}/api-record-proof-artifacts/api-record-proof
+          retention-days: 1
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: api-record-proof-listener-two
+          path: ${{ runner.temp }}/api-record-proof-artifacts/api-record-proof
+          retention-days: 1
+
+  clients:
+    name: Real gh, curl and native Go clients
+    needs: artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env: &proof-env
+      GH_TOKEN: ${{ github.token }}
+      JOB_TIMEOUT_MINUTES: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &recorder
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/api-record-proof.yaml
+      - name: Runner clocksource and CLOCK_MONOTONIC resolution
+        run: bash .github/scripts/api-record-proof.sh clock-source
+      - &trace-on
+        name: Enable independent head-only gh tap
+        run: touch "$RUNNER_TEMP/api-record/trace-on"
+      - name: One gh api request
+        run: bash .github/scripts/api-record-proof.sh gh-single
+      - name: Exactly three real pagination pages
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh pagination
+      - name: GraphQL cost, documented no-cost bound and unknown connection cost
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh graphql
+      - name: Eight gh calls from two concurrent processes
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh parallel-eight
+      - name: gh run list and gh cache list
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh gh-commands
+      - name: gh_read three-attempt 404 ladder
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh ladder
+      - name: Captured stdout and redirected stderr
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh redirected
+      - name: curl artifact list, archive 302, blob and anonymous compare
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh curl
+      - name: Synthetic credential answered 401
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh synthetic
+      - name: GH_HOST stand-in through HTTP_PROXY is excluded
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh stand-in
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        if: ${{ !cancelled() }}
+        with:
+          go-version-file: tools/go.mod
+          go-download-base-url: https://go.dev/dl
+          cache: false
+          token: ''
+      - name: Native Go busy.Read through counting and recording transports
+        if: ${{ !cancelled() }}
+        working-directory: tools
+        env:
+          GOWORK: 'off'
+        run: go run ./quality/cmd/apirecord-proof
+      - &traces
+        name: Independent traces only
+        if: ${{ always() }}
+        run: bash .github/scripts/api-record-proof.sh traces
+
+  body-forgery:
+    name: Body-forged observation and head-trace negative control
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: POST markdown echoes this job's forged row and forged trace shapes
+        run: bash .github/scripts/api-record-proof.sh body-forgery
+      - *traces
+
+  safe-forms:
+    name: Event-specific safe forms and owned scratch writes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      actions: write
+      checks: write
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: Snapshot an already-main commit for the unpublished scratch draft
+        run: bash .github/scripts/api-record-proof.sh draft-target
+      - name: Event-specific run, compare, queue-ref and job reads
+        run: bash .github/scripts/api-record-proof.sh safe-reads
+      - name: Post scratch check and read head check-runs and its annotations
+        if: ${{ !cancelled() }}
+        env:
+          PROOF_JOB_ID: ${{ job.check_run_id }}
+        run: bash .github/scripts/api-record-proof.sh post-check
+      - name: Refused ci.yaml dispatch at nonexistent ref
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh refused-dispatch
+      - name: Prepare scratch cache bytes
+        if: ${{ !cancelled() }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/api-record-proof-cache"
+          printf 'api-record-proof %s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/api-record-proof-cache/value"
+      - name: Save only the named scratch cache
+        id: scratch-cache
+        if: ${{ !cancelled() }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: api-record-proof-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/api-record-proof-cache/value
+      - name: Cache-superseded safe list and delete of only the saved scratch cache
+        if: ${{ always() && steps.scratch-cache.outcome != 'skipped' }}
+        run: bash .github/scripts/api-record-proof.sh delete-cache
+      - name: Draft without tag, uploads.github.com asset, view and release-section edit
+        id: draft
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh draft
+      - name: Delete only this run's scratch draft
+        if: ${{ always() && steps.draft.outcome != 'skipped' }}
+        run: bash .github/scripts/api-record-proof.sh delete-draft
+      - name: Head check-pr-text with invented terms and no private list
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh private-text
+      - *traces
+
+  action-channels:
+    name: JavaScript and composite action channels
+    needs: artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: JavaScript action's own API artifact-list and archive requests
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: &download-inputs
+          name: api-record-proof-download
+          github-token: ${{ github.token }}
+          run-id: ${{ github.run_id }}
+          path: ${{ runner.temp }}/api-record-proof-download
+        env: &both-preloads
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
+      - name: Composite run step's live channel
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/api-record-proof-composite
+      - name: Negative control - action trace with recording preload deliberately omitted
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *download-inputs
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
+      - *traces
+
+  arm:
+    name: arm64 gh, curl and JavaScript action channel
+    needs: artifacts
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: Runner image gh version, minimum 1.12.0
+        run: gh --version
+      - name: arm64 captured gh_read stdout and redirected stderr
+        run: bash .github/scripts/api-record-proof.sh redirected
+      - name: arm64 curl live channel
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/api-record-proof.sh arm-curl
+      - name: arm64 JavaScript action's API list and archive reads
+        if: ${{ !cancelled() }}
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with: *download-inputs
+        env: *both-preloads
+      - *traces
+
+  configure-pages:
+    name: configure-pages exact sparse checkout and both preloads
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            .github/actions/api-record/
+            .github/scripts/api-trace-preload.cjs
+      - *recorder
+      - name: Show both exact preload paths exist
+        run: |
+          test -f "$GITHUB_WORKSPACE/.github/actions/api-record/preload.cjs"
+          test -f "$GITHUB_WORKSPACE/.github/scripts/api-trace-preload.cjs"
+      - name: Real configure-pages request, no deployment
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+        env: *both-preloads
+      - name: Independent traces only
+        if: ${{ always() }}
+        run: |
+          test -s "$RUNNER_TEMP/api-trace.tsv"
+          sed 's/^/api-trace: /' "$RUNNER_TEMP/api-trace.tsv"
+
+  concurrency:
+    name: 200 calls with simultaneous unfinished plain output
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - name: Runner clocksource and CLOCK_MONOTONIC resolution
+        run: bash .github/scripts/api-record-proof.sh clock-source
+      - *trace-on
+      - name: Eight processes times 25 calls beside the ninth plain writer
+        run: bash .github/scripts/api-record-proof-concurrency.sh
+      - *traces
+
+  size:
+    name: Near PIPE_BUF and refused oversized controlled step key
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: Calibrate then 4064-4095 and at-least-4096 byte records
+        run: bash .github/scripts/api-record-proof.sh size
+      - *traces
+
+  masked:
+    name: Masked record value must make coverage invalid or incomplete
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: Mask an invented value carried by one request's step key
+        run: bash .github/scripts/api-record-proof.sh masked
+      - *traces
+
+  mise:
+    name: Unchanged jj install token, attestation and sha256 routes
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - name: Real install-jj with its own MISE_GITHUB_TOKEN and scoped replacement
+        uses: ./.github/actions/install-jj
+      - name: Both authenticated API requests are recorded; asset host is excluded
+        if: ${{ !cancelled() }}
+        run: node .github/scripts/api-record-proof.cjs evidence mise
+      - *traces
+
+  release-route:
+    name: release-push recorder route and real attest
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    # The sole attestation proof job; these grants serve actions/attest, not a writer.
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      JOB_TIMEOUT_MINUTES: 10
+      API_RECORD_MATRIX: ${{ toJSON(matrix) }}
+      API_RECORD_JOB_WORKFLOW: .github/workflows/api-record-proof.yaml
+    steps:
+      - *checkout
+      - name: Open only through release-push using runner node
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open'
+      - name: gh only through release-push
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" gh api "repos/$GITHUB_REPOSITORY" --jq .id > /dev/null'
+      - name: Write the scratch attestation subject
+        id: subject
+        if: ${{ !cancelled() }}
+        run: |
+          printf 'api-record-proof %s\n' "$GITHUB_RUN_ID" > "$RUNNER_TEMP/api-record-proof-subject"
+          printf 'digest=sha256:%s\n' "$(sha256sum "$RUNNER_TEMP/api-record-proof-subject" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - name: Attest only the api-record-proof subject
+        if: ${{ !cancelled() }}
+        uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
+        with:
+          subject-name: api-record-proof
+          subject-digest: ${{ steps.subject.outputs.digest }}
+          push-to-registry: false
+        env:
+          NODE_OPTIONS: --max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
+      - name: Close only through release-push and print its independent trace
+        if: ${{ always() }}
+        run: '"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close'
+
+  force-cancel:
+    name: Known response, held request and own-run-only force-cancel
+    needs: [artifacts, clients, body-forgery, safe-forms, action-channels, arm, configure-pages, concurrency, size, masked, mise, release-route, listener]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      JOB_TIMEOUT_MINUTES: 5
+      API_TRACE_ECHO: events
+    steps:
+      - *checkout
+      - *recorder
+      - *trace-on
+      - name: Known response through final bin/gh, without gh_read stderr capture
+        run: '"$RUNNER_TEMP/api-record/bin/gh" api "repos/$GITHUB_REPOSITORY" --jq .id > /dev/null'
+      - name: Hold real gh input open, then force-cancel only this run
+        run: node .github/scripts/api-record-proof.cjs cancel
+
+  listener:
+    name: Exact listener inline calls (${{ matrix.artifact }})
+    needs: artifacts
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - artifact: api-record-proof-listener
+            optional: false
+          - artifact: api-record-proof-absent
+            optional: true
+    env:
+      IMAGE: api-record-proof
+      HEAD_SHA: ${{ github.sha }}
+    steps:
+      # This job has no checkout, no recorder action and no permission beyond actions: read.
+      # Its run text is byte-identical to image-candidate.yaml's final archives step.
+      - name: Fetch the run's archives
+        id: archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.run_id }}
+          ARTIFACT: ${{ matrix.artifact }}
+          OPTIONAL: ${{ matrix.optional }}
+          MATRIX: ${{ toJSON(matrix) }}
+        run: |
+          digest() { jq -sjcS 'unique_by(.observation_id)' "$1" | sha256sum | cut -d' ' -f1; }
+          if [ -n "${API_INLINE_DIGEST_OF:-}" ]; then
+            digest "$API_INLINE_DIGEST_OF"
+            exit 0
+          fi
+          exec 3>&1
+          # Integer epoch microseconds of bash's own clock, and their UTC timestamp. The job has no
+          # anchor, so every offset and its job start stay null.
+          us() { echo "${EPOCHREALTIME//[^0-9]/}"; }
+          utc() { printf '%s.%06dZ' "$(date -u -d "@$(($1 / 1000000))" +%Y-%m-%dT%H:%M:%S)" "$(($1 % 1000000))"; }
+          # One observation: the job's context with the columns of the jq object given first.
+          obs() { local columns=$1; shift; emit "$(jq -cnS --argjson c "$ctx" "$@" "\$c + $columns")"; }
+          # A line of fewer than 4,096 bytes is written whole by one printf; a longer one is not
+          # printed, and a collection_error naming it stands in its place. The marker is a variable:
+          # GitHub prints this text in the log, where a literal marker would read as a record.
+          emit() {
+            local LC_ALL=C marker=api-inline line refused
+            line="$marker: $1"
+            if [ $((${#line} + 1)) -lt 4096 ]; then
+              printf '%s\n' "$line" >&3
+              printf '%s\n' "$1" >> "$dir/printed"
+              return
+            fi
+            refused=$(jq -r .observation_id <<< "$1")
+            echo "$refused" >> "$dir/refused"
+            if [[ $1 != *'"kind":"collection_error"'* ]]; then
+              errors=$((errors + 1))
+              obs '{kind: "collection_error", observation_id: "\($c.job_instance_id)/error/\($k)",
+                summary: {reason: "record_too_long", observation_id: $o, bytes: $b}}' \
+                --arg k "$errors" --arg o "$refused" --arg b $((${#line} + 1))
+            fi
+          }
+          # call <gh|curl> <route> <path>: one GitHub request a try, tried again after no answer or
+          # a 5xx, three tries at most.
+          call() {
+            local try start first before
+            for try in 1 2 3; do
+              seq=$((seq + 1))
+              start=$(jq -cnS --argjson c "$ctx" --arg n "$seq" --arg l "$1" --arg r "$2" --arg h "$host" \
+                --arg t "$(utc "$(us)")" '$c + {kind: "request_start",
+                  observation_id: "\($c.job_instance_id)/\($n)/start", step_key: env.GITHUB_ACTION,
+                  client: $l, request_seq: $n, method: "GET", api_host: $h, route: $r,
+                  request_started_at: $t, budget_owner_kind: "actions_repository",
+                  budget_owner_id: $c.repository_id, content_creation: false}')
+              emit "$start"
+              : > "$dir/head"
+              : > "$dir/at"
+              if [ "$1" = gh ]; then
+                # gh writes the status line and headers before it copies the body: the time the blank
+                # line ending them is read is the header block's arrival. The body goes on into the file.
+                { gh api -i "$3" 2> "$dir/error" || true; } | {
+                  while IFS= read -r line; do
+                    printf '%s\n' "$line" >> "$dir/head"
+                    if [ -z "${line%$'\r'}" ]; then
+                      us > "$dir/at"
+                      break
+                    fi
+                  done
+                  cat
+                } > "$dir/answer"
+              else
+                # curl's time from its own start to the first byte of the answer, which begins its
+                # header block, after the wall time read just before curl starts.
+                before=$(us)
+                first=$(curl -sS -D "$dir/head" -o /dev/null --max-redirs 0 -w '%{time_starttransfer}' \
+                  -H @"$dir/auth" "$GITHUB_API_URL/$3" 2> "$dir/error") || true
+                if [[ $first =~ ^([0-9]+)[.,]([0-9]{1,6}) ]]; then
+                  first=${BASH_REMATCH[2]}000000
+                  echo "$((before + 10#${BASH_REMATCH[1]} * 1000000 + 10#${first:0:6}))" > "$dir/at"
+                fi
+              fi
+              status=$(sed -n '1s/^HTTP\/[^ ]* \([0-9]\{3\}\).*/\1/p' "$dir/head")
+              # The line is written once the answer's body has ended, with the time of its headers.
+              emit "$(jq -cnSR --argjson s "$start" --arg st "$status" --arg t "$(if [ -s "$dir/at" ]; then utc "$(<"$dir/at")"; fi)" '
+                ([inputs | capture("^(?<k>[^:]+): *(?<v>.*?)\r?$") | {(.k | ascii_downcase): .v}] | add) as $h
+                | ($st != "") as $a
+                | $s + {kind: "response", observation_id: ($s.observation_id | sub("start$"; "response")),
+                  status: (if $a then $st else null end), response_at: (if $a and $t != "" then $t else null end),
+                  rate_resource: $h["x-ratelimit-resource"], rate_limit: $h["x-ratelimit-limit"],
+                  rate_remaining: $h["x-ratelimit-remaining"], rate_used: $h["x-ratelimit-used"],
+                  rate_reset: $h["x-ratelimit-reset"], charge_class: "unknown",
+                  charge_upper_bound: (if $a then "1" else null end),
+                  charge_basis: (if $a then "https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api#primary-rate-limit-for-authenticated-users (one primary unit per REST request; endpoint charge unproven)" else null end)}' \
+                < "$dir/head")"
+              responses=$((responses + 1))
+              if [[ $status =~ ^[1-4] ]]; then
+                return
+              fi
+              echo "try $try of $2 ended with ${status:-no answer}"
+              [ "$try" = 3 ] || sleep "$try"
+            done
+            echo "::error::$2 answered three tries with a 5xx or not at all"
+            exit 1
+          }
+          close() {
+            obs '{kind: "job_close", observation_id: "\($c.job_instance_id)/close", summary: {
+              expected_request_count: $n, response_count: $r, last_request_seq: $n, observation_digest: $d,
+              unacknowledged_ids: ($u | split("\n") | map(select(. != "")) | sort)}}' \
+              --arg n "$seq" --arg r "$responses" --arg d "$(digest "$dir/printed")" --rawfile u "$dir/refused"
+          }
+          dir=$(mktemp -d "$RUNNER_TEMP/archives.XXXXXX")
+          (umask 077 && printf 'Authorization: Bearer %s\n' "$GH_TOKEN" > "$dir/auth")
+          : > "$dir/printed"
+          : > "$dir/refused"
+          seq=0 responses=0 errors=0 status='' host=${GITHUB_API_URL#*://}
+          host=${host%%/*}
+          read -r uuid < /proc/sys/kernel/random/uuid
+          ctx=$(jq -cnS --arg i "$uuid" --argjson m "$MATRIX" '
+            ([("step_key client request_seq method api_host route request_started_at request_offset_ns
+              response_at response_offset_ns status budget_owner_kind budget_owner_id rate_resource rate_limit
+              rate_remaining rate_used rate_reset graphql_cost charge_class charged_units charge_upper_bound
+              charge_basis content_creation summary" | splits("\\s+")) | select(. != "") | {(.): null}] | add)
+            + {schema_version: "1", job_instance_id: $i, repository: env.GITHUB_REPOSITORY,
+              repository_id: env.GITHUB_REPOSITORY_ID,
+              workflow_path: (env.GITHUB_WORKFLOW_REF | sub("@.*"; "") | sub("^[^/]*/[^/]*/"; "")),
+              workflow_revision: env.GITHUB_WORKFLOW_SHA, event_name: env.GITHUB_EVENT_NAME,
+              run_id: env.GITHUB_RUN_ID, run_attempt: env.GITHUB_RUN_ATTEMPT, run_attempt_started_at: null,
+              job_key: "\((env.GITHUB_WORKFLOW_REF | sub("@.*"; "") | sub("^[^/]*/[^/]*/"; ""))):\(env.GITHUB_JOB)", job_name: null,
+              matrix: ($m // {}), runner_name: env.RUNNER_NAME, job_started_at: null}')
+          obs '{kind: "job_open", observation_id: "\($c.job_instance_id)/open"}'
+          trap close EXIT
+          page=0
+          while :; do
+            page=$((page + 1))
+            call gh '/repos/{owner}/{repo}/actions/runs/{run_id}/artifacts' "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/artifacts?per_page=100&page=$page"
+            if [ "$status" != 200 ]; then
+              echo "::error::page $page of the run's artifact list answered HTTP $status"
+              exit 1
+            fi
+            cp "$dir/answer" "$dir/page-$page.json"
+            if [ "$(jq '.artifacts | length' "$dir/page-$page.json")" -lt 100 ]; then
+              break
+            fi
+          done
+          # The newest artifact of each name the row's download pattern, <artifact>-*, matches.
+          jq -rs --arg a "$ARTIFACT-" '[.[].artifacts[] | select(.name | startswith($a))] | group_by(.name)[] | max_by(.id) | "\(.id) \(.name) \(.digest)"' "$dir"/page-*.json > "$dir/matched"
+          if [ ! -s "$dir/matched" ] && [ "$OPTIONAL" = true ]; then
+            echo "absent=true" >> "$GITHUB_OUTPUT"
+            echo "The run held no archive of $ARTIFACT, so $IMAGE:$HEAD_SHA is not pushed." | tee -a "$GITHUB_STEP_SUMMARY"
+          fi
+          while read -r -u 4 id name digest; do
+            if ! [[ $id =~ ^[0-9]+$ && $name =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]*$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]]; then
+              echo "::error::an archive of $ARTIFACT has no plain id, name and sha256 digest in the list, so none is read"
+              exit 1
+            fi
+            call curl '/repos/{owner}/{repo}/actions/artifacts/{artifact_id}/zip' "repos/$GITHUB_REPOSITORY/actions/artifacts/$id/zip"
+            if [ "$status" != 302 ]; then
+              echo "::error::$name's archive answered HTTP $status, not a redirect to its blob"
+              exit 1
+            fi
+            # The blob store's own address carries its grant, so the token stays with the API.
+            curl -sS --fail --retry 2 -o "$dir/$name.zip" "$(sed -n 's/^location: *//Ip' "$dir/head" | tr -d '\r')"
+            if [ "sha256:$(sha256sum < "$dir/$name.zip" | cut -d' ' -f1)" != "$digest" ]; then
+              echo "::error::$name's archive does not hash to its digest in the list, $digest"
+              exit 1
+            fi
+            mkdir -p "$RUNNER_TEMP/oci"
+            unzip -q -d "$RUNNER_TEMP/oci/$name" "$dir/$name.zip"
+            echo "$name: read, its digest checked, and unzipped"
+          done 4< "$dir/matched"

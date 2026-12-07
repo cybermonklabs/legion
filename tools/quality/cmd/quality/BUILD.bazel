@@ -11,6 +11,7 @@ go_library(
     importpath = "github.com/sjawhar/legion/tools/quality/cmd/quality",
     visibility = ["//visibility:private"],
     deps = [
+        "//tools/internal/apirecord",
         "//tools/quality/internal/busy",
         "//tools/quality/internal/census",
         "//tools/quality/internal/diag",

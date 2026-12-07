@@ -280,6 +280,8 @@ check "names the job and what its last step must be" \
 
 # cancel_job <root>: appends a merge-group-only job that exists to stop a run the queue has
 # thrown away. It reports nothing to ci-ok, as a job of CI_OK_EXEMPT must not.
+# The job's gh goes through gh-read.sh's bridge, as rule 20 of check-workflow-files.sh holds every
+# gh of a workflow's run text to.
 cancel_job() {
   cat >> "$1/.github/workflows/ci.yaml" <<'YAML'
   cancel:
@@ -289,7 +291,7 @@ cancel_job() {
       actions: write
     steps:
       - name: Cancel the rest of the run
-        run: gh run cancel "$GITHUB_RUN_ID"
+        run: gh_wait_reset gh run cancel "$GITHUB_RUN_ID"
 YAML
 }
 
@@ -1457,7 +1459,15 @@ results_refused "a setup-go in go-checks with no cache input" \
 printf '%s\n' "$results_passing" > "$results"
 printf '%s\n' "$caller_passing" > "$caller"
 replace "$results" "$(results_step checks)" "$results_setup_go"$'\n          cache: false\n'"$(results_step checks)"
+# setup-go's token default is a grant rule 20 of check-workflow-files.sh holds to a census row: a
+# row of its own here, for this case alone.
+cat > "$root/.github/api-callers.yaml" <<'YAML'
+version: 1
+callers:
+  - {workflow: .github/workflows/ci-results.yaml, job: go-checks, step: 'id:setup-go', client: none, recorder: none, route: go.dev downloads, events: [workflow_call], budget_owner_kind: actions_repository, proof_route: pull_request, evidence: the fixture's own step}
+YAML
 run_check "$root"
+rm "$root/.github/api-callers.yaml"
 check "passes with a setup-go in go-checks whose cache is false" "$(is "$status" 0)"
 mkdir -p "$root/.github/actions/saver"
 cat > "$root/.github/actions/saver/action.yml" <<'YAML'

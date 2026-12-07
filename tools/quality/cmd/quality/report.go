@@ -17,6 +17,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/tools/internal/apirecord"
 	"github.com/sjawhar/legion/tools/quality/internal/busy"
 	"github.com/sjawhar/legion/tools/quality/internal/census"
 	"github.com/sjawhar/legion/tools/quality/internal/gitx"
@@ -73,7 +74,8 @@ func newReport(stdout io.Writer) *cobra.Command {
 				}
 				return os.Getenv(k)
 			}
-			failedRow, err := runReport(cmd.Context(), f, stdout, getenv, http.DefaultClient)
+			client := &http.Client{Transport: apirecord.New(http.DefaultTransport)}
+			failedRow, err := runReport(cmd.Context(), f, stdout, getenv, client)
 			if err != nil {
 				return err
 			}

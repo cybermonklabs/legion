@@ -112,6 +112,12 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: ${{ inputs.two-builds-previous && '0' || '1' }}
+      - &api-record
+        uses: &api-record-action ./.github/actions/api-record
+        with: &api-record-inputs
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/ci.yaml
+          github-token: ${{ github.token }}
       # The one base policy runs before Bazel. Only the normalized registry check mode depends
       # on the event/ref; its dedicated configuration declares it without changing other keys.
       # why: .github/ci-notes/ci.md#the-commit-a-change-is-measured-against
@@ -710,6 +716,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       # On a merge group, `.github/scripts/merge-group-entries.sh#base_seconds` bounds the base
       # script's fetch at 3 minutes, leaving the rest of this job's 10 for its other reads.
       - name: Check this change against every approved or queued priority pull request
@@ -751,11 +758,11 @@ jobs:
 
       # why: .github/ci-notes/ci.md#what-the-pr-title-job-checks-out
       # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
-      - if: github.event_name != 'workflow_dispatch' && github.event_name != 'schedule'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
 
       # pr-title-check.sh checks every pull request the run lands, including entries ahead of a
       # merge group's own. merge-group-entries.sh lists them, with its base fetch bounded by
@@ -782,6 +789,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - *api-record
 
       - name: Check no file names the private deployment repository, company, internal host or tailnet host
         env:
@@ -804,6 +812,7 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
       - name: Warn about added changelog fragments
         run: |
           base=$(.github/scripts/edited-migrations-base.sh)
@@ -826,6 +835,10 @@ jobs:
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - uses: *api-record-action
+        with: *api-record-inputs
+        env:
+          API_RECORD_TRACE: '1'
       - env:
           GH_TOKEN: ${{ github.token }}
           HEAD_BRANCH: ${{ github.ref_name }}
@@ -855,11 +868,12 @@ jobs:
       actions: read # the hold step reads this run's creation time
       checks: write # the verdict step reads this run's check runs, and the reconcile step PATCHes ci-ok
     steps:
-      # why: .github/ci-notes/ci.md#the-job-reads-nothing-of-the-tree-but-ci-oksh-ci-ok-classessh-and-the-scripts-they-source
+      # why: .github/ci-notes/ci.md#what-the-ci-ok-job-checks-out
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github
           persist-credentials: false
+      - *api-record
 
       # why: .github/ci-notes/ci.md#why-a-draft-pull-request-is-refused-in-a-step
       - name: Refuse a draft pull request

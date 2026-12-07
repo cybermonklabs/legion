@@ -1,0 +1,25 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "apirecord",
+    srcs = ["apirecord.go"],
+    importpath = "github.com/sjawhar/legion/tools/internal/apirecord",
+    visibility = ["//tools:__subpackages__"],
+    deps = ["@org_golang_x_sys//unix"],
+)
+
+# The tests open the real recorder (../../../.github/actions/api-record/recorder.cjs) with the
+# pinned Node first on their PATH, the Node 24 the recorder runs on in a job.
+go_test(
+    name = "apirecord_test",
+    srcs = [
+        "apirecord_test.go",
+        "replay_test.go",
+    ],
+    data = [
+        "//.github/actions/api-record:all_files",  # keep
+    ],
+    embed = [":apirecord"],
+    tools = ["node"],  # keep
+    deps = ["@org_golang_x_sys//unix"],
+)

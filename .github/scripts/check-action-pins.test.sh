@@ -63,6 +63,32 @@ check "and that no step uses setup-go" "$(contains "$out" 'and no step uses acti
 check "and names no admitted call, with no such call in the tree" \
   "$(contains "$out" '^every remote action across 2 files is pinned to a commit SHA, and no step uses actions/setup-go$')"
 
+echo "case: the direct actions/attest pin passes, and its floating tag does not"
+root=$(fixture attest-pin)
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Attest
+on: push
+jobs:
+  attest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
+YAML
+run_check "$root"
+check "the approved actions/attest commit passes" "$(is "$status" 0)"
+cat > "$root/.github/workflows/ci.yaml" <<'YAML'
+name: Attest
+on: push
+jobs:
+  attest:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/attest@v4
+YAML
+run_check "$root"
+check "a floating actions/attest tag is refused" "$(is "$status" 1)"
+check "the refusal names its ref" "$(contains "$out" "'actions/attest@v4' is pinned to 'v4'")"
+
 echo "case: a floating tag fails"
 root=$(fixture tag)
 cat > "$root/.github/workflows/ci.yaml" <<'YAML'

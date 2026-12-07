@@ -1,0 +1,75 @@
+name: API record container channel probe
+
+# Temporary channel probe, deleted with api-record-proof* after the parent reads the real logs.
+# Push this trigger file separately only AFTER the host proof has ended. Pushed again after the
+# recorder's channel learned the runner's pipe (3dc204c3), whose container path keeps fd 1.
+# The production image has curl and Node, not gh; use its curl helper without installing a client.
+# why: .github/ci-notes/api-record.md#temporary-real-run-proofs
+on:
+  push:
+    branches: [legion/INFRA-8193]
+    paths: [.github/workflows/api-record-container-probe.yaml]
+
+permissions: {}
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  capture:
+    name: Container cases 1 and 3, captured output and body forgery
+    runs-on: ubuntu-24.04
+    container: &production-container
+      image: ghcr.io/cybermonklabs/legion/ci@sha256:dfe68b2002b6c4d0e53dd51c89646ce058343f56b191a439559c0980b225d850
+      options: --user 1001 --ipc=host --init
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    env: &proof-env
+      GH_TOKEN: ${{ github.token }}
+      JOB_TIMEOUT_MINUTES: 5
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - &recorder
+        uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/api-record-container-probe.yaml
+      - name: Process chain and chosen channel, no argv or environment
+        shell: bash
+        run: bash .github/scripts/api-record-proof.sh container-chain
+      - name: Case 1, curl inside command substitution with stderr redirected
+        shell: bash
+        run: bash .github/scripts/api-record-proof.sh container-redirected
+      - name: Case 3, GitHub echoes a forged record line which the caller prints
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: bash .github/scripts/api-record-proof.sh container-forgery
+      - name: Channel acknowledgement counts before the post part
+        if: ${{ always() }}
+        shell: bash
+        run: node .github/scripts/api-record-proof.cjs acknowledged
+
+  cancel:
+    name: Container case 2, known response and own-run-only force-cancel
+    needs: capture
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    container: *production-container
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    env: *proof-env
+    steps:
+      - *checkout
+      - *recorder
+      - name: Process chain and chosen channel, no argv or environment
+        shell: bash
+        run: bash .github/scripts/api-record-proof.sh container-chain
+      - name: Case 2, known response then held request then cancel only this run
+        shell: bash
+        run: bash .github/scripts/api-record-proof.sh container-cancel

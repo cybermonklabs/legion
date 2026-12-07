@@ -441,6 +441,7 @@ exports_files(
 # keep
 exports_files(
     [
+        ".github/api-callers.yaml",
         ".github/changelog-packages",
         ".github/ci-images.yaml",
         ".github/ci-notes/README.md",
@@ -450,6 +451,7 @@ exports_files(
         ".github/workflows/browser-image.yaml",
         ".github/workflows/browser-image-publish.yaml",
         ".github/workflows/ci.yaml",
+        ".github/workflows/image-candidate.yaml",
         ".github/workflows/main-bypass-check.yaml",
         ".github/workflows/release-envoy-listener.yaml",
         ".github/workflows/worker-image.yaml",
@@ -602,6 +604,8 @@ filegroup(
     srcs = [
         ":all_files",
         "//.github/actions:all_files",
+        "//.github/actions/api-record:all_files",
+        "//.github/actions/api-record-proof-composite:all_files",
         "//.github/actions/architecture-check:all_files",
         "//.github/actions/bazel-test:all_files",
         "//.github/actions/bun-test-reports-upload:all_files",
@@ -1149,6 +1153,7 @@ filegroup(
         "//tools/bazelci/pins:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
+        "//tools/internal/apirecord:all_files",
         "//tools/models/cmd/models:all_files",
         "//tools/models/internal/buildjob:all_files",
         "//tools/models/internal/checker:all_files",
@@ -1170,6 +1175,7 @@ filegroup(
         "//tools/moves/internal/transform:all_files",
         "//tools/moves/internal/vcs:all_files",
         "//tools/moves/registry:all_files",
+        "//tools/quality/cmd/apirecord-proof:all_files",
         "//tools/quality/cmd/quality:all_files",
         "//tools/quality/internal/busy:all_files",
         "//tools/quality/internal/census:all_files",

@@ -19,8 +19,8 @@ name: CodeQL
 #   * python - the 78 .py files: the CI checks (.github/scripts/ci_workflow_rules.py,
 #     ci_images.py, workflow_paths.py and the others), bazel/'s two helpers, four e2e helpers
 #     under scripts/e2e/lib, and the other scripts under docs/, packages/envoy and scripts/;
-#   * actions - every workflow under .github/workflows and the 11 composite `action.yml` files,
-#     which run with this repository's tokens.
+#   * actions - every workflow under .github/workflows and every local action manifest,
+#     including Node and composite actions, which run with this repository's tokens.
 # The repository's shell scripts (179 .sh) and SQL migrations (403 .sql) have no CodeQL language,
 # so no analysis here covers them. All four are analysed in one job (the job's comment says why
 # and how each language's results still land in a configuration of their own).
@@ -88,6 +88,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/codeql.yaml
+          github-token: ${{ github.token }}
+        env:
+          API_RECORD_TRACE: '1'
       # Before init, as the starter workflow's comment says setup steps go: go.work asks for a Go
       # the runner image does not carry, and the Go extractor loads the packages with whatever
       # `go` is on the PATH. cache: false, as in every other Go job here: this workflow fills no
@@ -105,6 +112,8 @@ jobs:
         uses: github/codeql-action/init@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           languages: actions, go, javascript-typescript, python
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
       # Go is extracted once a module. As autobuild did, the step runs the extractor once for
       # each go.work, from its directory, on the modules it uses, with autobuild's -mod=readonly;
       # unlike autobuild, it leaves out a module outside that directory, which the run of the
@@ -160,6 +169,8 @@ jobs:
         # It writes one SARIF file a language to its default output, ../results, and sends none.
         with:
           upload: never
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
       # One upload a language, each with the category and the matrix value its own job sent
       # (upload-sarif sends `matrix` as the analysis's environment), so each lands in the
       # configuration main already holds for it. The file names are CodeQL's language names.
@@ -173,6 +184,8 @@ jobs:
           category: /language:actions
           matrix: ${{ toJSON(fromJSON('{"language":"actions","build-mode":"none"}')) }}
           wait-for-processing: false
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
       - name: Upload the go results
         # build-mode autobuild is the matrix value go's own job sent, and so names main's go
         # configuration; the step "Extract the Go code for CodeQL" says how go is extracted now.
@@ -182,6 +195,8 @@ jobs:
           category: /language:go
           matrix: ${{ toJSON(fromJSON('{"language":"go","build-mode":"autobuild"}')) }}
           wait-for-processing: false
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
       - name: Upload the javascript-typescript results
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
@@ -189,6 +204,8 @@ jobs:
           category: /language:javascript-typescript
           matrix: ${{ toJSON(fromJSON('{"language":"javascript-typescript","build-mode":"none"}')) }}
           wait-for-processing: false
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs
       - name: Upload the python results
         uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
@@ -196,3 +213,5 @@ jobs:
           category: /language:python
           matrix: ${{ toJSON(fromJSON('{"language":"python","build-mode":"none"}')) }}
           wait-for-processing: false
+        env:
+          NODE_OPTIONS: --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs --require=${{ github.workspace }}/.github/scripts/api-trace-preload.cjs

@@ -9,6 +9,7 @@
 # release_publish stays in its concurrency group.
 # A job condition downstream of a skippable job calls always() and tests each needed output's job result.
 # A workflow_run promotion job checks out nothing and admits only another branch's run from a dispatch in this repository.
+# The repository's own image-candidate.yaml passes as it stands, with no action the credentialed list did not hold before its inline reads.
 # The check is a tripwire over named commands, actions and paths, not proof that no other code runs.
 # These cases exercise both acceptance and refusal.
 #
@@ -405,7 +406,7 @@ jobs:
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/release-push.sh" push-tag "$TAG"
-      - uses: actions/attest-build-provenance@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d
         with:
           subject-path: assets/*.tar.gz
       - name: Create GitHub release
@@ -481,6 +482,27 @@ run_check "$root"
 check "exits 1" "$(is "$status" 1)"
 check "names the push job and the crane install" \
   "$(contains "$out" "^::error::$BROWSER_PUBLISH:[0-9]*: job 'push' .*'./.github/actions/install-crane'")"
+
+echo "case: a credentialed job records only through the checkout's release-push.sh"
+root=$(fixture release-recorder)
+add_publish_step "$root" $'      - name: Open API recorder\n        env:\n          GH_TOKEN: ${{ github.token }}\n          API_RECORD_MATRIX: ${{ toJSON(matrix) }}\n          API_RECORD_JOB_WORKFLOW: .github/workflows/release.yaml\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-open\'\n      - name: Close API recorder\n        if: ${{ always() }}\n        run: \'"$GITHUB_WORKSPACE/.github/scripts/release-push.sh" api-record-close\'\n'
+run_check "$root"
+check "the approved shell entrypoints pass without a new exemption" "$(is "$status" 0)"
+add_publish_step "$root" $'      - uses: ./.github/actions/api-record\n'
+run_check "$root"
+check "a local recorder action beside the same credential remains refused" "$(is "$status" 1)"
+check "the refusal names the action" "$(contains "$out" "uses './.github/actions/api-record'")"
+root=$(fixture release-recorder-node)
+add_publish_step "$root" $'      - name: Open API recorder\n        run: node .github/actions/api-record/main.cjs\n'
+run_check "$root"
+check "a direct node command remains refused" "$(is "$status" 1)"
+check "the refusal names node" "$(contains "$out" "step 'Open API recorder' runs 'node'")"
+
+echo "case: the provenance composite's pinned actions/attest step is credential-safe"
+root=$(fixture release-attest)
+add_publish_step "$root" $'      - uses: actions/attest@508db95dd578ae2727ebd6217d5ba78e4fbda05d\n        env:\n          NODE_OPTIONS: "--max-http-header-size=32768 --require=${{ github.workspace }}/.github/actions/api-record/preload.cjs"\n        with:\n          subject-path: archives/*\n          push-to-registry: false\n          create-storage-record: true\n          show-summary: true\n          github-token: ${{ github.token }}\n'
+run_check "$root"
+check "actions/attest passes the existing credential rules" "$(is "$status" 0)"
 
 echo "case: the notes names job runs bun beside the term list"
 root=$(fixture names-job-bun)
@@ -944,6 +966,16 @@ mutate "$root/$CANDIDATE" "$candidate_events" $'      github.event.workflow_run.
 mutate "$root/$CANDIDATE" $'    if: >-\n' $'    if: >-\n      ${{\n'
 run_check "$root"
 check "exits 0" "$(is "$status" 0)"
+
+echo "case: the listener as changed passes rules 1, 3 and 9 with no CREDENTIALED_USES entry added for it"
+# The repository's own image-candidate.yaml in place of the promoter above: its inline step makes
+# the job's GitHub requests with gh, curl and jq, which hold no dependency code, and it keeps no
+# checkout and its if: terms.
+root=$(fixture candidate-as-changed)
+cp "$script_dir/../workflows/image-candidate.yaml" "$root/$CANDIDATE"
+run_check "$root"
+check "exits 0" "$(is "$status" 0)"
+check "reports no problem" "$(is "$(grep -c '^::error::' <<<"$out" || true)" 0)"
 
 envoy_if=$'    if: always() && needs.pi_envoy_build.result == \'success\' && needs.pi_envoy_build.outputs.skip != \'true\'\n'
 legion_if=$'    if: always() && needs.pi_legion_build.result == \'success\' && needs.pi_legion_build.outputs.skip != \'true\' && (needs.pi_envoy_publish.result == \'success\' || needs.pi_envoy_publish.result == \'skipped\')\n'

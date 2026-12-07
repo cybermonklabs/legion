@@ -4,6 +4,8 @@
 # image must cover every file the build reads: each context source a `COPY`, `ADD` or
 # `RUN --mount=type=bind` names, the Dockerfile, the `.dockerignore` that shapes the context, and
 # the workflow file that runs the build.
+# actions/attest signs existing artifacts and builds no image, and neither does the provenance
+# composite it replaces in each job that records its requests; both are in NON_BUILDING_ACTIONS.
 #
 # The one build form this check READS is a `docker/build-push-action` step, whose `context` and
 # `file` name the tree and the Dockerfile. Everything else is an allowlist or a net:
@@ -771,6 +773,13 @@ def classify_run_step(step: dict) -> list[tuple[str, bool]]:
     return found
 
 NON_BUILDING_ACTIONS = {
+    # This repository's Node action records API requests and builds no image; private-names.yaml
+    # runs main's copy of it from that job's trusted/ checkout.
+    "./.github/actions/api-record",
+    "./trusted/.github/actions/api-record",
+    "actions/attest",
+    # browser-image-publish.yaml's attest job still runs the provenance composite, which records
+    # no request yet.
     "actions/attest-build-provenance",
     "actions/cache",
     "actions/cache/restore",

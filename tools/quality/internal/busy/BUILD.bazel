@@ -7,8 +7,15 @@ go_library(
     visibility = ["//tools/quality:__subpackages__"],
 )
 
+# The pagination test opens the real recorder (../../../../.github/actions/api-record/recorder.cjs)
+# with the pinned Node first on its PATH, the Node 24 the recorder runs on in a job.
 go_test(
     name = "busy_test",
     srcs = ["busy_test.go"],
+    data = [
+        "//.github/actions/api-record:all_files",  # keep
+    ],
     embed = [":busy"],
+    tools = ["node"],  # keep
+    deps = ["//tools/internal/apirecord"],
 )

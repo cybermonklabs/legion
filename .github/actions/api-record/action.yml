@@ -1,0 +1,18 @@
+# Job-local API request observations; no package install or build step.
+name: Record GitHub API requests
+description: Record this job's API requests without changing its clients or access.
+inputs:
+  matrix:
+    description: The job matrix as JSON, or null for a non-matrix job.
+    required: true
+  job-workflow:
+    description: The literal path of the workflow that defines this job.
+    required: true
+  github-token:
+    description: The job credential, used only for a local SHA-256 comparison.
+    default: ${{ github.token }}
+runs:
+  using: node24
+  main: main.cjs
+  post: post.cjs
+  post-if: always()

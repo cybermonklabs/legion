@@ -1,0 +1,24 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "apirecord-proof_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/legion/tools/quality/cmd/apirecord-proof",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//tools/internal/apirecord",
+        "//tools/quality/internal/busy",
+    ],
+)
+
+go_binary(
+    name = "apirecord-proof",
+    embed = [":apirecord-proof_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "apirecord-proof_test",
+    srcs = ["main_test.go"],
+    embed = [":apirecord-proof_lib"],
+)

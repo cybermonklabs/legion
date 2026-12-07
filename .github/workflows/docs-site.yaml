@@ -86,6 +86,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: ./.github/actions/api-record
+        with:
+          matrix: ${{ toJSON(matrix) }}
+          job-workflow: .github/workflows/docs-site.yaml
+          github-token: ${{ github.token }}
       # The site's target holds what it runs (bazel/tools/defs.bzl): the pinned Node.js Astro runs
       # on (the node row of .github/ci-tools.yaml), the pinned Bun and @bun_deps' install, which it
       # places in the checkout, the Go SDK that docs/site/scripts/build-binaries.sh and the

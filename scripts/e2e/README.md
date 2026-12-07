@@ -230,11 +230,13 @@ Each item below names a script, then what it proves.
   on two throwaway kind clusters under gVisor, the restarted daemon updates two issue pods' boot Secrets after their shared cache is remade.
   The head recovers an issue pod that already loops on the old token.
   The base leaves that pod and a second replacement pod on the cache's 401.
+  Its merge-base compare sources `.github/scripts/gh-read.sh` and calls `gh_read_curl '' -- …`, so CI records that API request as anonymous and sends no credential.
 
 - `issue-pod-start-kind.sh`
 
   on two throwaway kind clusters with Agent Sandbox v1.0.3 and gVisor, made one after the other on one GitHub-hosted runner at a branch's head alone, the second of two issue pods of `rust-lang/crates.io-index` that Legion's own loader, `sandboxOptions` and Sandbox runtime build runs its `workspace-init` in at most half the time at the head that it takes at the base, the head's merge base with `main`, each arm on its own commit's worker image;
   at the head that pod's log gives each step's duration, and the durations add up to the run within 10 s, and in both arms its workspace holds the whole tree of a tip of the default branch with no change
+  Its anonymous compare uses the same `gh_read_curl '' -- …` route as `cache-remake-kind.sh`, including the `--small` wrapper below.
 
 - `issue-pod-start-small-kind.sh`
 

@@ -33,6 +33,10 @@
 # `fold-check` and `fold-orphans`, the changelog fragments; and for
 # release.yaml's worker_image_release step, which needs the checkout this
 # change gives its job.
+# The recorder cases use an actual copied bash executable named Runner.Worker, with
+# the runner-owned runtime beside its root, and a hostile PATH node. They check log
+# mode, token hashing, missing/nearest runtime behavior, gh argv/status passthrough,
+# and the always-close output order without contacting GitHub.
 #
 # The `tagged`, `version` and `tag` cases each build a bare origin holding one
 # seed commit (packages/pkg at 1.0.0, a bun.lock whose workspace entries hold
@@ -2987,5 +2991,120 @@ check "a refusal quoting another request's 404: the step fails, showing buildx's
 latest_read "err:ERROR: ghcr.io/example/repo/envoy:sha-1: not found"
 check "the missing-tag line of another reference is no answer about this one" \
   "$(is "$rc|$(contains "$out" '^no latest image$')" "1|false")"
+
+echo
+echo "Case: release recorder uses only the nearest Runner.Worker's runtime"
+record_work="$work/release-recorder"
+runner="$record_work/runner"
+real_node=$(node -p process.execPath)
+mkdir -p "$runner/bin" "$runner/externals/node24/bin" "$record_work/path" "$record_work/runtime"
+cp "$BASH" "$runner/bin/Runner.Worker"
+ln -s "$real_node" "$runner/externals/node24/bin/node"
+cat > "$record_work/path/node" <<'SH'
+#!/usr/bin/env bash
+echo hostile-path-node-was-run >&2
+exit 99
+SH
+chmod +x "$record_work/path/node"
+release_credential=release-recorder-synthetic-token
+record_env=(env -u NODE_OPTIONS
+  PATH="$record_work/path:$PATH" GITHUB_WORKSPACE="$script_dir/../.."
+  RUNNER_TEMP="$record_work/runtime" API_RECORD_TEST=1 API_RECORD_TEST_CHANNEL_PID=
+  GITHUB_REPOSITORY=example/project GITHUB_REPOSITORY_ID=42
+  GITHUB_WORKFLOW_REF=example/project/.github/workflows/release.yaml@main
+  GITHUB_EVENT_NAME=push GITHUB_RUN_ID=123 GITHUB_RUN_ATTEMPT=1 GITHUB_JOB=publish
+  API_RECORD_MATRIX='{"arch":"arm64"}' API_RECORD_JOB_WORKFLOW=.github/workflows/release.yaml
+  GH_TOKEN="$release_credential" INPUT_GITHUB-TOKEN=wrong-action-token
+  INPUT_MATRIX=wrong-action-matrix)
+# The open runs as a step does, its standard output a pipe: the recorder's channel, named here
+# by the step process's pid, which the exec keeps through env and the stand-in Runner.Worker.
+set +e
+( exec "${record_env[@]}" API_RECORD_TEST_CHANNEL_PID="$BASHPID" "$runner/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open 2> "$record_work/open.err" ) | cat > "$record_work/open"
+rc=${PIPESTATUS[0]}
+set -e
+check "api-record-open succeeds under the runner stand-in" "$(is "$rc" 0)"
+check "api-record-open runs no PATH node and prints only its job_open line, to the step's output pipe" \
+  "$(is "$(sed -n 's/^api-record: //p' "$record_work/open" | jq -r .kind)|$(grep -vc '^api-record: ' "$record_work/open" || true)|$(<"$record_work/open.err")" 'job_open|0|')"
+check "the recorder is ready and the independent trace is enabled" \
+  "$([ -f "$record_work/runtime/api-record/ready" ] && [ -f "$record_work/runtime/api-record/trace-on" ] && echo true || echo false)"
+check "the node link names the executable that the runner-owned path runs" \
+  "$(is "$(readlink "$record_work/runtime/api-record/node")" "$real_node")"
+check "the step token is hashed, action inputs cannot override it, and the API_RECORD context wins" \
+  "$("$real_node" - "$record_work/runtime/api-record" <<'JS'
+const fs=require('node:fs'),crypto=require('node:crypto'),assert=require('node:assert/strict');
+const d=process.argv[2],context=JSON.parse(fs.readFileSync(d+'/context.json','utf8'));
+assert.equal(fs.readFileSync(d+'/credential.sha256','utf8'),crypto.createHash('sha256').update('release-recorder-synthetic-token').digest('hex'));
+assert.deepEqual(Object.keys(context).sort(),['anchor','context']);
+assert.deepEqual(context.context.matrix,{arch:'arm64'});
+assert.equal(context.context.job_key,'.github/workflows/release.yaml:publish');
+for(const name of fs.readdirSync(d)) if(fs.statSync(d+'/'+name).isFile() && !['node','recorder.cjs','api-trace-tap.cjs'].includes(name))
+  assert.equal(fs.readFileSync(d+'/'+name,'utf8').includes('release-recorder-synthetic-token'),false,name);
+console.log('true');
+JS
+)"
+
+# A nearer worker with no runtime must not borrow the outer worker's executable.
+near="$record_work/near"
+mkdir -p "$near/bin" "$record_work/absent"
+cp "$BASH" "$near/bin/Runner.Worker"
+set +e
+"${record_env[@]}" RUNNER_TEMP="$record_work/absent" "$runner/bin/Runner.Worker" \
+  -c '"$@"; exit $?' worker "$near/bin/Runner.Worker" -c '"$@"; exit $?' worker \
+  "$release_push" api-record-open > "$record_work/missing" 2> "$record_work/missing.err"
+rc=$?
+set -e
+check "no runtime on the nearest worker warns once, exits 0 and writes no recorder state" \
+  "$(is "$rc|$(<"$record_work/missing")|$(grep -c '^::warning::' "$record_work/missing.err")|$(find "$record_work/absent" -mindepth 1 -print)" '0||1|')"
+check "the missing-runtime warning explains that requests are unrecorded" \
+  "$(contains "$(<"$record_work/missing.err")" 'nearest Runner.Worker.*externals/node24/bin/node is unavailable; requests are unrecorded')"
+
+echo "Case: release-push gh preserves argv, stdin, output and status with and without its wrapper"
+cat > "$record_work/path/gh" <<'SH'
+#!/usr/bin/env bash
+printf 'argv'; printf '<%s>' "$@"; printf '\n'
+cat
+printf 'own-gh-stderr\n' >&2
+exit 23
+SH
+chmod +x "$record_work/path/gh"
+mkdir -p "$record_work/passthrough/api-record/bin"
+cp "$record_work/path/gh" "$record_work/passthrough/api-record/bin/gh"
+for runtime in "$record_work/passthrough" "$record_work/absent"; do
+  set +e
+  out=$(printf 'stdin-bytes\n' | env PATH="$record_work/path:$PATH" RUNNER_TEMP="$runtime" \
+    "$release_push" gh api 'two words' '' --header=x:y 2> "$record_work/gh.err")
+  rc=$?
+  set -e
+  check "gh through $runtime: unchanged argv, stdin, stdout, stderr and status" \
+    "$(is "$rc|$out|$(<"$record_work/gh.err")" $'23|argv<api><two words><><--header=x:y>\nstdin-bytes|own-gh-stderr')"
+done
+
+echo "Case: release-push close prints post records and close before independent trace, even after a command failed"
+printf 'trace-fixture-one\ntrace-fixture-two\n' > "$record_work/runtime/api-trace.tsv"
+set +e
+"${record_env[@]}" API_RECORD_REAL_GH="$record_work/path/gh" GH_HOST=github.localhost \
+  "$release_push" gh api > "$record_work/failed-gh" 2> "$record_work/failed-gh.err"
+failed_rc=$?
+check "the command before always-close really failed with the client's status" "$(is "$failed_rc" 23)"
+"${record_env[@]}" "$release_push" api-record-close > "$record_work/close" 2> "$record_work/close.err"
+rc=$?
+set -e
+check "close succeeds without running PATH node or printing diagnostics" "$(is "$rc|$(<"$record_work/close.err")" '0|')"
+check "post records and close precede exactly prefixed independent trace lines, with no fabricated counts" \
+  "$("$real_node" - "$record_work/close" <<'JS'
+const fs=require('node:fs'),assert=require('node:assert/strict');
+const lines=fs.readFileSync(process.argv[2],'utf8').trimEnd().split('\n');
+assert.deepEqual(lines.slice(-2),['api-trace: trace-fixture-one','api-trace: trace-fixture-two']);
+const rows=lines.slice(0,-2).map(line=>{assert.ok(line.startsWith('api-record: '));return JSON.parse(line.slice(12));});
+assert.equal(rows.at(-1).kind,'job_close');
+assert.equal(rows.at(-1).summary.expected_request_count,'0');
+assert.equal(rows.at(-1).summary.response_count,'0');
+assert.equal(JSON.stringify(rows).includes('release-recorder-synthetic-token'),false);
+console.log('true');
+JS
+)"
+out=$(env RUNNER_TEMP="$record_work/absent" "$release_push" api-record-close)
+check "close without an opener is silent" "$(is "$out" '')"
 
 summary "release-push.sh version, tagged, tag, pair-version, release, release-section, push-tag, push-pin and its leak guard, the leak guard over all six of the other writes to GitHub, check-built, extract-built, handed, legion-targets, no-credential, fold-notes, fold-check and fold-orphans, release.yaml's legion archive check and worker_image_release step, go-release-notices.sh's legion read and legion build, and the image read of release-envoy-listener.yaml's Determine latest step"
