@@ -6481,8 +6481,12 @@ An `Expect: 100-continue` request answered early is never asked for its body: Di
 While Dispatch reads a keyed request's body, it counts the bytes it has read, and `GET /api/v2/request-keys/{key}/received`, and the same path under `/api/v1`, answers that count to the caller the key belongs to: `{received, length}`, `length` being the request's `Content-Length` (-1 for none), for the newest body under the key.
 A client holds each attempt of a write to a silence bound, and an upload's connection takes the body into buffers that hold megabytes ahead of a slow line, so the client's own view of its upload stops long before Dispatch has it: measured at 128 KiB/s, a 12 MiB upload's last read by the client came with 7.81 MiB that the server had not read.
 So the `dispatch` command and the page ask this route while an upload attempt waits for its answer, each time the attempt has had no other progress for a quarter of its bound, and count an increase as progress, dated at the ask before it.
-The count is kept in the memory of the process reading the body and of no other, until the keyed request completes or ends, so it can report the whole body while the handler still runs.
-An ask that reaches another process is answered `404 KEY_NOT_RECEIVING`, as is one before the request began, after it completed or ended, or under another caller's key, and a client so answered holds its upload to its own view of it, as it did before the route.
+Only the process reading a body keeps its counter.
+EOF, a read error, or Close removes that body's counter, even while its handler continues.
+An earlier request exit also removes it.
+The route reports the newest body still active under that caller's key.
+It answers `404 KEY_NOT_RECEIVING` if this process has no active body for that login and key.
+A client given 404 retains its previous rule and uses only its own upload progress.
 With more than one process behind a proxy that does not send a client's requests to one process, a slow upload can be cut off and sent again while its bytes still arrive.
 An upload through the `dispatch` command must still finish within the command's 60 s call deadline.
 

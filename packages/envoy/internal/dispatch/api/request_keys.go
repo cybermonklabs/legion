@@ -470,6 +470,8 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		login := requestKeyLogin(actor, human)
 		// The body is counted as it arrives, for its client to ask how much of it has
 		// (getRequestKeyReceived): a repeat's drained body as much as a first request's spooled one.
+		// The count ends at the read that ends the body or at its close, before the handler runs;
+		// stopCounting ends it for a request answered before its body ended.
 		counted, stopCounting := s.receiving.start(login, key, r.Body, r.ContentLength)
 		defer stopCounting()
 		r.Body = counted

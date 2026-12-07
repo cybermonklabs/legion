@@ -3,11 +3,13 @@ package api
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/iotest"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -43,6 +45,69 @@ func TestReceivingBodiesAnswerTheLatestBodyOfAKeyUntilItStops(t *testing.T) {
 	stopFirst()
 	if _, _, ok := bodies.received("alice", "k"); ok {
 		t.Fatal("a key whose every body stopped still reports one")
+	}
+}
+
+// A terminal read or Close removes a body before the caller's deferred stop runs.
+// Another body under the same key remains visible, and late cleanup cannot remove it.
+func TestReceivingBodiesForgetABodyOnceItEndsOrIsClosedBeforeItsStop(t *testing.T) {
+	t.Parallel()
+	var bodies receivingBodies
+	reading, stopReading := bodies.start("alice", "k", io.NopCloser(strings.NewReader("abcdef")), 6)
+	if _, err := io.CopyN(io.Discard, reading, 2); err != nil {
+		t.Fatal(err)
+	}
+	stillReading := func(after string) {
+		t.Helper()
+		if read, length, ok := bodies.received("alice", "k"); !ok || read != 2 || length != 6 {
+			t.Fatalf("received %s = %d of %d (%v), want the body still read's 2 of 6", after, read, length, ok)
+		}
+	}
+	ends := []struct {
+		name string
+		body io.Reader
+		err  error
+	}{
+		{name: "the later body's last bytes came with its end", body: iotest.DataErrReader(strings.NewReader("xyz"))},
+		{name: "the later body's end came after its last bytes", body: strings.NewReader("xyz")},
+		{name: "a read of the later body failed", body: io.MultiReader(strings.NewReader("xyz"), iotest.ErrReader(io.ErrUnexpectedEOF)),
+			err: io.ErrUnexpectedEOF},
+	}
+	for _, end := range ends {
+		ended, stopEnded := bodies.start("alice", "k", io.NopCloser(end.body), 3)
+		if read, length, ok := bodies.received("alice", "k"); !ok || read != 0 || length != 3 {
+			t.Fatalf("%s: received before its first read = %d of %d (%v), want the later body's 0 of 3", end.name, read, length, ok)
+		}
+		got, err := io.ReadAll(ended)
+		if string(got) != "xyz" || !errors.Is(err, end.err) {
+			t.Fatalf("%s: read %q, %v, want %q, %v", end.name, got, err, "xyz", end.err)
+		}
+		stillReading("once " + end.name + ", before its stop ran")
+		stopEnded()
+		stillReading("once " + end.name + " and its stop ran")
+	}
+	closed, stopClosed := bodies.start("alice", "k", io.NopCloser(strings.NewReader("uvw")), 3)
+	if _, err := io.CopyN(io.Discard, closed, 1); err != nil {
+		t.Fatal(err)
+	}
+	if read, length, ok := bodies.received("alice", "k"); !ok || read != 1 || length != 3 {
+		t.Fatalf("received = %d of %d (%v), want the later body's 1 of 3", read, length, ok)
+	}
+	if err := closed.Close(); err != nil {
+		t.Fatal(err)
+	}
+	stillReading("once the later body was closed part read")
+	stopClosed()
+	stillReading("once the closed body's stop ran")
+	if err := reading.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := bodies.received("alice", "k"); ok {
+		t.Fatal("a key whose every body ended or was closed still reports one")
+	}
+	stopReading()
+	if _, _, ok := bodies.received("alice", "k"); ok {
+		t.Fatal("a stop after its body was closed brought a body back")
 	}
 }
 
