@@ -394,13 +394,13 @@ var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `,
 // conditions imply, under the plan made for the values and under the generic plan alike, so a part
 // costs the rows it counts and no other row of the priority.
 //
-// `unplaced` is the first fault: the open issues in flight that the project filter keeps, read
-// through the partial index of the open issues in flight (issues_in_flight, migration
-// 20261206010103), whose predicate its conditions imply, less each issue an open row in flight of a
-// live priority names, read from priority_members_open (20261207124300) as a range of its status
-// under each priority. A row holds its issue's status, close and project, so every row that names
-// an open issue in flight is open, in flight and of that issue's project: those are every row the
-// anti-join must find, and it reads no row of another status or with a close.
+// `unplaced` is the first fault (priorityStoredUnplacedTerm): the open issues in flight that the
+// project filter keeps, less each issue an open row in flight of a live priority names. It reads
+// each issue's row of issues beside its entry of issues_in_flight, under both plans: the full read
+// takes project_key and updated_at from that row, for its count by project and its order, and the
+// project filter reads project_key, which the index does not hold, wherever a plan cannot fold the
+// filter away. The summary counts `unplaced` only where the request names a project, and counts
+// `unplaced_anywhere`, which reads the index alone, where it names none (prioritySummaryQuery).
 //
 // `backlog_origins` is the second fault's relations: each row of a live priority whose issue is
 // open in `backlog` or `icebox`, states the priority itself (`own`) and inherits it from no issue 1
@@ -411,12 +411,46 @@ var priorityReadIssuesQuery = `with recursive ` + priorityStoredMemberTerms + `,
 // the same parent links, bounded the same way, so the two hold the same relations.
 var priorityStoredFaultTerms = `live_priorities as (
 		select unnest($1::text[]) as id
-	), unplaced as (
+	), ` + priorityStoredUnplacedTerm("unplaced", true) + `, backlog_origins as (
+		select o.issue_key as key, p.id as priority
+		from live_priorities p
+		cross join lateral (
+			select m.issue_key
+			from priority_members m
+			where m.priority_id = p.id and m.own and not m.inherited and m.closed_at is null
+				and m.status in (` + sqlStringList(priorityBacklogStatuses) + `)
+				and ` + priorityProjectFilterOn("m") + `
+			offset 0
+		) o
+	)`
+
+// priorityStoredUnplacedTerm is the term `name` of the first fault over the stored membership: the
+// open issues in flight, read through the partial index of the open issues in flight
+// (issues_in_flight, migration 20261206010103), whose predicate its conditions imply, less each
+// issue an open row in flight of a live priority names, read from priority_members_open
+// (20261207124300) as a range of its status under each priority. A row holds its issue's status,
+// close and project, so every row that names an open issue in flight is open, in flight and of
+// that issue's project: those are every row the anti-join must find, and it reads no row of
+// another status or with a close.
+//
+// narrowed says whether the term keeps only the issues of the projects the request named
+// (priorityProjectFilter): narrowed, it is `unplaced` (priorityStoredFaultTerms); not, it is the
+// summary's `unplaced_anywhere` (prioritySummaryQuery), which reads of issues only what
+// issues_in_flight holds. Both keep the project filter on the rows of priority_members, which in
+// `unplaced_anywhere`, counted only where no project is named, keeps every row and reads only the
+// project_key that priority_members_open holds. One function writes both, so the two terms differ
+// in that filter alone.
+func priorityStoredUnplacedTerm(name string, narrowed bool) string {
+	issueFilter := ""
+	if narrowed {
+		issueFilter = `
+			and ` + priorityProjectFilter
+	}
+	return name + ` as (
 		select i.key, i.project_key, i.updated_at
 		from issues i
 		where i.closed_at is null
-			and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)
-			and ` + priorityProjectFilter + `
+			and i.status in (` + sqlStringList(priorityInFlightStatuses) + `)` + issueFilter + `
 			and not exists (
 				select 1
 				from live_priorities p
@@ -430,18 +464,8 @@ var priorityStoredFaultTerms = `live_priorities as (
 				) placed
 				where placed.issue_key = i.key
 			)
-	), backlog_origins as (
-		select o.issue_key as key, p.id as priority
-		from live_priorities p
-		cross join lateral (
-			select m.issue_key
-			from priority_members m
-			where m.priority_id = p.id and m.own and not m.inherited and m.closed_at is null
-				and m.status in (` + sqlStringList(priorityBacklogStatuses) + `)
-				and ` + priorityProjectFilterOn("m") + `
-			offset 0
-		) o
 	)`
+}
 
 // priorityReadQuery is the full read over the stored membership and the values it stores, which
 // readPriorities sends once the three fills of priority_members have recorded themselves done. It
@@ -788,8 +812,24 @@ var prioritySummaryIssuesQuery = `with recursive ` + priorityStoredMemberTerms +
 // priority_members_origins alone, one live priority at a time, climbs no parent link, and reads
 // issues only for the open issues in flight, where prioritySummaryIssuesQuery's scan reads the open
 // issues in backlog and icebox too, for the climb's seeds.
-var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `
-	select (select count(*) from unplaced),
+//
+// The first count is the sum of two counts, each under a condition on $2 alone, which Postgres
+// plans as a one-time filter (a Result node's One-Time Filter) and whose scan it does not run
+// where the condition is false. With no project named it counts `unplaced_anywhere`, the first
+// fault's term with no project filter on issues (priorityStoredUnplacedTerm): the count takes none
+// of its columns, so the one column of issues it reads is the key its anti-join matches, which
+// issues_in_flight holds, and both plans read the index alone (an Index Only Scan). With a project
+// named it counts `unplaced`, which reads what the full read's does. A single count of `unplaced`
+// would read the table under the generic plan that a prepared statement settles on: that plan
+// cannot fold the project filter away for an empty $2, and the filter reads project_key, which
+// issues_in_flight does not hold. On the corpus of production's counts with no project named,
+// that count read 651 shared buffers through a Bitmap Heap Scan under the generic plan and 16 from
+// the index alone under the plan made for the values, and the summary 780 against 156, five times
+// where the read is held to twice (TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan, build Job
+// infra7285-r2-bound-mpnss).
+var prioritySummaryQuery = `with ` + priorityStoredFaultTerms + `, ` + priorityStoredUnplacedTerm("unplaced_anywhere", false) + `
+	select (select count(*) from unplaced_anywhere where cardinality($2::text[]) = 0)
+	       + (select count(*) from unplaced where cardinality($2::text[]) > 0),
 	       (select count(distinct key) from backlog_origins)`
 
 // backlogMoveLateral reads when the issue aliased `issue` was moved into `backlog` or `icebox` and
