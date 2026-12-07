@@ -8,9 +8,9 @@ This component is the issue-cap admission line, durable Dispatch and GitHub even
 Each of these packages is on `main`, and they are the paths of this component. LEGION-219 (Stage 3) planned them.
 
 The Dispatch client reads a delivery rank decision for the exact sets of returned issues, starting issues, slot holders and issues that wait for a slot.
-An admission pass grants no slot or start from the line without a current decision.
+An admission pass grants no slot or start from the line without a current decision, except where Dispatch answered that it serves no delivery-rank route: that line takes the order before the reader release (`record.LineFacts.RankFallback`).
 It records why the line is unread and asks for a read after the transaction commits, even for an empty line at boot.
-If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start.
+If a nonempty line stays unread longer than the stall notice period, admission checks for stalled trees without counting any entry as able to start; a line in the no-route order counts as able to move.
 The reader calls Dispatch outside the transaction, then applies the answer as `RankDecisionRead`.
 Under the fact lock, admission checks the answer against the current line, slot holders and issues that wait for a slot, and every rank input it saw during the read.
 The holders and the inputs of their effective ranks are also rank inputs.

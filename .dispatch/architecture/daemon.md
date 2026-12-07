@@ -54,7 +54,9 @@ Admission orders its waiting line by Dispatch's delivery rank decision, never by
 The reader loop in `internal/daemon/delivery_rank.go` reads outside any transaction and applies the answer as `intake.RankDecisionRead`.
 Under the fact lock, the pass takes the answer only when it covers the current line, holders and issues that wait for a slot, and no rank input it saw while the read was out moved.
 The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
-Without a current decision it starts nothing from the line.
+Without a current decision it starts nothing from the line, but for one unread state.
+A read Dispatch answers 404 (`dispatch.ErrNoDeliveryRankRoute`) stores `record.RankReasonNoRoute`, and the reader logs `delivery rank fallback` once for that read.
+While that state stands, `blockers.JudgeLine` orders the line by `record.LineBeforeRank`, the order before the reader release, and sets `record.LineFacts.RankFallback`, so the pass promotes from the line, treats it as able to move, and still asks for a decision.
 The slots reading in `legion state` and the tick notice name the current decision's `first` as the first slot waiter and count the holders the decision puts below it.
 Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
 `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
