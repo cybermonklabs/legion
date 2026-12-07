@@ -339,7 +339,8 @@ func (e *Engine) sweepMerged(ctx context.Context, tx pgx.Tx) error {
 		return err
 	}
 	// The list is read in this transaction just above, and the loop writes only the merge columns of
-	// the issue it reaches, so each listed copy is the issue as it stands: no read again is needed.
+	// the issue it reaches and the never-merged confirmation, which record.Issue does not hold, so
+	// each listed copy is the issue as it stands: no read again is needed.
 	for i := range issues {
 		issue := &issues[i]
 		if issue.Phase != phase.Verifying || issue.Merge.Complete() {

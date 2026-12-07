@@ -119,7 +119,7 @@ func mergeOf(issue record.Issue, pr record.PullRequest) record.Merge {
 	if issue.Merge.Merged() {
 		return issue.Merge
 	}
-	return record.Merge{Number: pr.Number, Head: pr.HeadSHA, SHA: pr.MergeSHA, Base: pr.Base, Repo: pr.Repo}
+	return pr.MergeSnapshot()
 }
 
 // carriedMerge is the merge a check reads where carrier is the merged pull request whose merge
