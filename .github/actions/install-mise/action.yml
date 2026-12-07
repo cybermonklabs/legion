@@ -77,7 +77,7 @@ runs:
         version=$(ci_tools_field "$row" version)
         digest=$(ci_tools_digest "$row")
         # api.github.com goes to a closed local port, so no request of mise reaches it: mise reads
-        # the API after a failed download, through the `url_api` of mise.lock, and after a checksum
+        # the API after a failed download, through `mise.lock#url_api`, and after a checksum
         # mismatch (dispatch://INFRA-8352/comment/5426b0f7-f5d8-4286-8448-39d631e3b7e9).
         # Where the rig's CI_TOOLS_GITHUB_BASE seam is set, github.com goes there too, as
         # `.github/scripts/ci-tools.sh#ci_tools_github_url` sends it for every fetch of the helper.
