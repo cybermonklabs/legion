@@ -643,7 +643,7 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 		standIns.WriteString("\n\n")
 	}
 	prefix := standIns.String()
-	doc, err := parseMarkdown(prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
+	doc, err := parseMarkdown(blockReader, prefix+body, origin{line: line - strings.Count(prefix, "\n"), server: len(prefix)}, false, "", budget, nil)
 	if err != nil {
 		return nil, err
 	}
