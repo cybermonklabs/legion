@@ -19,9 +19,12 @@
       "jti": "00000000-0000-4000-8000-000000000001",
       "kubernetes.io": {
         "namespace": "example-ns",
-        "node": {"name": "example-node", "uid": "00000000-0000-4000-8000-000000000002"},
-        "pod": {"name": "example-worker-0", "uid": "00000000-0000-4000-8000-000000000003"},
-        "serviceaccount": {"name": "example-worker", "uid": "00000000-0000-4000-8000-000000000004"}
+        "node": { "name": "example-node", "uid": "00000000-0000-4000-8000-000000000002" },
+        "pod": { "name": "example-worker-0", "uid": "00000000-0000-4000-8000-000000000003" },
+        "serviceaccount": {
+          "name": "example-worker",
+          "uid": "00000000-0000-4000-8000-000000000004"
+        }
       },
       "nbf": 1794900000,
       "sub": "system:serviceaccount:example-ns:example-worker"
