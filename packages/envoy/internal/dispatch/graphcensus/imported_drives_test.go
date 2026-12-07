@@ -723,7 +723,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// named changed by it. The ask is one of its own, so the ask ses_asker opened keeps the
 		// question alice's answer of it confirms (askDrives).
 		Name: "api/asks.go#rewordAsk, made for a run", Database: r.database,
-		Sites: []string{"api/asks.go#rewordAsk"},
+		Sites: []string{"api/asks.go#writeAskEdit"},
 		Ready: func(t *testing.T) {
 			reworded = decoded[model.Ask](t, r.request(t, http.MethodPost, "/api/v1/issues/"+r.issue+"/asks",
 				map[string]any{"question": "Which store does a run reword?"}, "alice", http.StatusCreated)).ID
