@@ -2417,7 +2417,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **The delivery rank.**
   This build ranks the issues of every project by one board order across projects (`deliveryrank`, the merge window and `POST /api/v2/delivery-rank`, Routes, below) and reads no project's delivery-rank setting.
-  A build of the release before it (INFRA-8306's) ranks each project by its row of `project_rank_orders` and refuses to rank a project whose value it does not know.
+  A build of the release before it ranks each project by its row of `project_rank_orders` and refuses to rank a project whose value it does not know.
   While a release rolls, a process of each answers by its own rule until the delivery-rank cutover (`api.DeliveryRankCutover`), and from the cutover on a process of the release before answers no rank (below).
   The startup announcer makes it in the transaction of its pass that holds the announcer's lock and finds every live server process serving this build's own stamped commit (`startup.Deps.Agreed`), so the cutover waits for the last live process of the release before, and commits with that agreement or not at all.
   Every later pass that finds the fleet agreeing on such a build reads that the cutover is made and writes nothing, and a process of an unstamped build, which serves no commit, never agrees and never makes it.
