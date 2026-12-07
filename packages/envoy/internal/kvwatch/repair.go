@@ -84,13 +84,7 @@ func (w *Watcher) readAgainUnverified(generation uint64, since time.Time, err er
 	}
 	w.unverifiedRuns++
 	w.unverifiedErr = err
-	delay := rereadDelay
-	for range w.unverifiedRuns - 1 {
-		if delay *= 2; delay >= unverifiedRetryMax {
-			delay = unverifiedRetryMax
-			break
-		}
-	}
+	delay := Backoff{First: rereadDelay, Max: unverifiedRetryMax}.Wait(w.unverifiedRuns - 1)
 	w.reading = false
 	w.armReread(generation, delay, unverifiedCause)
 }

@@ -45,9 +45,10 @@ const BarrierKey = "_kvwatch-barrier"
 func (kv KeyValue) WriteBarrier(ctx context.Context) (uint64, error) {
 	ctx, cancel := context.WithTimeout(ctx, RequestTimeout)
 	defer cancel()
-	msg := nats.NewMsg("$KV." + kv.Bucket() + "." + BarrierKey)
+	subjects := kv.keySubjects(BarrierKey)()
+	msg := nats.NewMsg(subjects[0])
 	msg.Header.Set(kvOperationHeader, kvDeleteMarker)
-	ack, err := refusedOn(kv, kv.keySubjects(BarrierKey)(), func() (*jetstream.PubAck, error) {
+	ack, err := refusedOn(kv, subjects, func() (*jetstream.PubAck, error) {
 		return kv.streams.PublishMsg(ctx, msg, jetstream.WithExpectStream("KV_"+kv.Bucket()))
 	})
 	if err != nil {
