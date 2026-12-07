@@ -36,7 +36,10 @@ route's login and enrollment.
 Each of those requests runs under that bound, and a failed request is a recorded status or
 failure kind, so the scenario still reaches its final index, version, process and SQLSTATE checks.
 `old-boot-lock-observations` samples `pg_locks` and `pg_stat_activity` every 20 ms from the
-builder's start to its version record: a gap above 100 ms or a failed sample query is UNKNOWN.
+builder's start until the concurrent statement ends, at its version record or by an end of its
+own a sample sees (an error, a deadlock among them, or the builder's backend gone), which the
+evidence records as `statement_end`: a gap above 100 ms, a failed sample query or a monitor that
+stopped while the statement still ran is UNKNOWN.
 While the concurrent statement runs, a sample with the builder's granted key `8330001` or the old
 boot waiting on it fails, as do a change of `pg_stat_database.deadlocks`, a reported `40P01`, and
 a `55P03` other than a retried version-table step that later succeeds.

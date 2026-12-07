@@ -4448,7 +4448,8 @@ active for more than 300 seconds while the previous serving broker boots and ser
 requests within its unchanged startup bound. That broker is the one production runs during the
 roll, extracted from the pinned image by `audit-check.sh build`, not the merge-base build.
 It starts once the builder's progress row shows the scan phase, and a monitor samples the
-build's locks every 20 ms from the builder's start to its version record.
+build's locks every 20 ms from the builder's start until the concurrent statement ends, at its
+version record or by an error, a deadlock or the end of the builder's backend.
 The serving-boot and failed-build controls run real-PostgreSQL store tests and short real
 boots and builds, not the long race.
 These are CI-only runtime proofs, not results of the short local database tests.
