@@ -509,6 +509,24 @@ test("shows no row for an older rollout's unannotated words a person typed: its 
   expect(frames).toEqual([])
 })
 
+// Codex writes `<model_switch>` and `<personality_spec>` only in developer messages
+// (core/src/context/model_switch_instructions.rs:22-24, personality_spec_instructions.rs:20-22),
+// so in a user message with no kinds the tag is a person's words.
+test("shows no row for an older rollout's unannotated words a person typed that start with a prompt's tag", async () => {
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "legacy-person-tag",
+        role: "user",
+        content: [{ type: "input_text", text: "<model_switch> what is this tag?" }],
+      },
+    },
+  ])
+  expect(frames).toEqual([])
+})
+
 test("shows each item of an older rollout's unannotated user context message that bundles AGENTS.md and the environment under the sender its own words name", async () => {
   const agents = "# AGENTS.md instructions for /repo\n\n<INSTRUCTIONS>\nguide\n</INSTRUCTIONS>"
   const environment = "<environment_context>\n  <cwd>/repo</cwd>\n</environment_context>"
@@ -547,6 +565,39 @@ test("shows each item of an older rollout's unannotated user context message tha
       ],
     },
   })
+})
+
+// A Stop-hook continuation is one user message with one hook prompt per blocking hook
+// (core/src/session/turn.rs:571-578, protocol/src/items.rs:634-655), recorded with kind `unknown`.
+test("shows each hook prompt of one Stop-hook continuation as its own row, with its own words", async () => {
+  const prompts = [
+    '<hook_prompt hook_run_id="hook-run-1">Run the tests first.</hook_prompt>',
+    '<hook_prompt hook_run_id="hook-run-2">Update the changelog.</hook_prompt>',
+  ]
+  const frames = await rowsFor([
+    {
+      type: "response_item",
+      payload: {
+        type: "message",
+        id: "stop-hook-continuation",
+        role: "user",
+        content: prompts.map((text) => ({ type: "input_text", text })),
+        internal_chat_message_metadata_passthrough: { content_item_kinds: ["unknown", "unknown"] },
+      },
+    },
+  ])
+  expect(frames).toHaveLength(2)
+  for (const [index, prompt] of prompts.entries())
+    expect(frames[index]).toMatchObject({
+      message: {
+        id: `e:stop-hook-continuation:${index}`,
+        role: "user",
+        parts: [
+          { type: "text", text: `Codex hook prompt${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+          { type: "text", text: prompt },
+        ],
+      },
+    })
 })
 
 test("shows an older rollout's compaction_summary item as a compaction", async () => {

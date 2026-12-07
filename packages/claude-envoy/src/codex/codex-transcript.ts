@@ -215,27 +215,31 @@ function inboxEvents(words: string, id: string, at: number): CodexTranscriptEven
 }
 
 /** Whether a context item holds the model's base or personality prompt: by its own kind, or, on
- *  a rollout with no kinds, by the tag Codex renders it in. */
-function holdsPrompt(words: string, kind: string | undefined): boolean {
+ *  a rollout with no kinds, by the tag Codex renders it in. Codex writes those tags only in
+ *  developer messages (core/src/context/model_switch_instructions.rs:22-24,
+ *  personality_spec_instructions.rs:20-22), so in a user item they are a person's words. */
+function holdsPrompt(role: "developer" | "user", words: string, kind: string | undefined): boolean {
   const start = words.trimStart()
   return (
     kind === "model.base_instructions" ||
     kind === "model_switch.instructions" ||
     kind === "personality.spec_instructions" ||
-    start.startsWith("<model_switch>") ||
-    start.startsWith("<personality_spec>")
+    (role === "developer" &&
+      (start.startsWith("<model_switch>") || start.startsWith("<personality_spec>")))
   )
 }
 
 /** A developer or user message's rows: one per content item, in the message's order, each judged
  *  by its own kind. Codex writes one kind per item (core/src/context_manager/updates.rs:12-30) and
- *  puts several items in one message: a full context render writes all its developer items as one
- *  message and all its user items as another (core/src/session/mod.rs:4114-4138), and a turn's
- *  world-state changes merge each run of items of one role into one message (updates.rs:32-60).
+ *  puts several items in one message: a full context render writes most of its developer items as
+ *  one message, giving a few their own, and all its user items as another
+ *  (core/src/session/mod.rs:4114-4157), and a turn's world-state changes merge each run of items
+ *  of one role into one message (updates.rs:32-60).
  *  - A `user.` item is the person's own input, as Codex itself reads it
  *    (core/src/context_manager/history_user_authorization.rs:69-73), and its completed
- *    UserMessage is its row. Only the text Codex puts in place of audio it could not prepare keeps
- *    `user.audio` (utils/audio/src/lib.rs:90-101), and it shows as Codex context.
+ *    UserMessage is its row. A `user.audio` item is the person's sound, which has no text and so
+ *    no row, or the text Codex puts in its place when it could not prepare it
+ *    (utils/audio/src/lib.rs:90-101), which shows as Codex context.
  *  - An item that holds a prompt shows only its heading.
  *  - A developer item is a hook's context or Codex instructions, split into the plugin's inbox
  *    messages where it holds them. A user item is named by its kind, or, where Codex wrote none or
@@ -249,20 +253,14 @@ function contextEvents(
   at: number,
 ): CodexTranscriptEvent[] {
   const items: readonly unknown[] =
-    typeof content === "string"
-      ? [{ text: content, type: "input_text" }]
-      : Array.isArray(content)
-        ? content
-        : []
+    typeof content === "string" ? [{ text: content }] : Array.isArray(content) ? content : []
   return items.flatMap((item, index): CodexTranscriptEvent[] => {
-    const part = record(item)
     const kind = kinds?.[index]
-    const audioPlaceholder = kind === "user.audio" && part?.["type"] === "input_text"
-    if (kind?.startsWith("user.") && !audioPlaceholder) return []
-    const words = text(part?.["text"])
+    if (kind?.startsWith("user.") && kind !== "user.audio") return []
+    const words = text(record(item)?.["text"])
     if (words === undefined) return []
     const itemId = items.length === 1 ? id : `${id}:${index}`
-    if (holdsPrompt(words, kind)) {
+    if (holdsPrompt(role, words, kind)) {
       return [{ at, id: itemId, kind: "event", origin: "Codex instructions changed" }]
     }
     if (role === "developer") {
