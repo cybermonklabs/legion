@@ -525,6 +525,26 @@ func (c *Counter) ownWrites(installation, counter string, now time.Time) map[str
 	return map[string]int{}
 }
 
+// Resets is the reset of installation's core and GraphQL windows the Counter holds, as GitHub's
+// answers to the counted calls and the readings it observed (Observe) named them, and the zero
+// time for a counter whose window it holds none of or whose reset has passed. A reader that
+// schedules a reading in the last minute before each reset (Next) reads them again at each
+// ResetLearned, since an answer to a call it did not make can teach the Counter one.
+func (c *Counter) Resets(installation string) (core, graphql time.Time) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	return c.heldReset(window{installation: installation, counter: Core}, now),
+		c.heldReset(window{installation: installation, counter: GraphQL}, now)
+}
+
+func (c *Counter) heldReset(key window, now time.Time) time.Time {
+	if counts := c.live(key, now); counts != nil {
+		return counts.reset
+	}
+	return time.Time{}
+}
+
 // live is key's window where it still counts at now, and nil where the Counter holds none or its
 // reset has passed. The caller holds c.mu.
 func (c *Counter) live(key window, now time.Time) *counted {

@@ -174,11 +174,15 @@ func serverWait(header http.Header, rateLimited bool, now time.Time) (time.Durat
 // part of the way or past limit, and that attempt's error, before the call is sent again or
 // answers: the upstream did what was asked, and a call that makes something, as a token request
 // does, gives back what that answer made, which the next attempt's answer would otherwise leave
-// behind (GitHubApp.giveBackHook). The error of a failed call is its last attempt's, and carries
-// the number of attempts made (MintAttempts). The first attempt is made whatever time the
-// caller's deadline leaves, and a deadline that ends it fails the call as upstream; a retry is
-// made only when that deadline leaves its wait and a whole attempt after it (retryFits).
-func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error)) ([]byte, error) {
+// behind (GitHubApp.giveBackHook). attempted, where it is not nil, is called for each attempt
+// that may have reached the upstream, every one but an attempt known to have failed before a
+// connection (mintTransportError.sent), as a token request counts each attempt that may have
+// made GitHub count it (GitHubApp.installationToken). The error of a failed call is its last
+// attempt's, and carries the number of attempts made (MintAttempts). The first attempt is made
+// whatever time the caller's deadline leaves, and a deadline that ends it fails the call as
+// upstream; a retry is made only when that deadline leaves its wait and a whole attempt after it
+// (retryFits).
+func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what, who string, want int, limit int64, resendLost bool, answered func([]byte, error), attempted func()) ([]byte, error) {
 	if client == nil {
 		client = ownClient
 	}
@@ -188,14 +192,18 @@ func mintCall(mint *mintRetry, client *http.Client, request *http.Request, what,
 		body, err := mintAttempt(client, request, attempt, mint.retry.now, what, who, want, limit)
 		outcome, retry := classify(ctx, err)
 		mint.count(outcome, attempt)
+		var transport *mintTransportError
+		failedBeforeConnection := errors.As(err, &transport) && !transport.sent
+		if attempted != nil && !failedBeforeConnection {
+			attempted()
+		}
 		if err == nil {
 			return body, nil
 		}
 		if answered != nil && answeredStatus(err) == want {
 			answered(body, err)
 		}
-		var transport *mintTransportError
-		served := errors.As(err, &transport) && transport.sent
+		served := transport != nil && transport.sent
 		if !retry || !resendable || served && !resendLost || !mint.again(ctx, attempt, err) {
 			return body, &attemptsError{err: err, attempts: attempt}
 		}

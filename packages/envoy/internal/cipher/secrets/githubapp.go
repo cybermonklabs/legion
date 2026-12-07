@@ -16,6 +16,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/githubrate"
+	"github.com/sjawhar/envoy/internal/cipher/githubmeter"
 	"github.com/sjawhar/envoy/internal/cipher/githubname"
 	"github.com/sjawhar/envoy/internal/githubappjwt"
 )
@@ -26,12 +28,16 @@ const githubAPIBase = "https://" + githubname.APIHost
 // Base, HTTP and Now let tests replace GitHub, its transport and the clock. Retry is the policy
 // each of a mint's calls is retried under, and the process-wide budget it draws from; nil makes
 // one attempt of each. It is a pointer, so every copy of the minter (typeMinters takes it by
-// value) draws from the one budget.
+// value) draws from the one budget. Meter, where it is not nil, is the process's meter of its
+// GitHub calls: each token request that may have reached GitHub counts on it (Minted), each token
+// GitHub answers is registered on it (Register), and the revoke the minter makes with an
+// installation token goes out through its Transport under the consumer githubmeter.Cipherd.
 type GitHubApp struct {
 	Base  string
 	HTTP  *http.Client
 	Now   func() time.Time
 	Retry *Retry
+	Meter *githubmeter.Meter
 }
 
 type githubInstallation struct {
@@ -333,11 +339,11 @@ func (m GitHubApp) revokeInstallationToken(ctx context.Context, mint *mintRetry,
 // runs past it.
 func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token string) error {
 	const what = "revoke GitHub App installation token"
-	request, err := githubRequest(ctx, http.MethodDelete, m.base()+"/installation/token", token, nil)
+	request, err := githubRequest(githubrate.WithCaller(ctx, githubmeter.Cipherd), http.MethodDelete, m.base()+"/installation/token", token, nil)
 	if err != nil {
 		return fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
-	_, err = mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusNoContent, mintResponseLimit, true, nil)
+	_, err = mintCall(mint, m.tokenClient(), request, what, "GitHub", http.StatusNoContent, mintResponseLimit, true, nil, nil)
 	// GitHub answers a request made as a token it has revoked 401, and one made as a token it no
 	// longer knows 404. Nothing in this revoke can have revoked a token minted moments before, so
 	// either status at the first attempt is GitHub refusing the request, and stays the refusal
@@ -354,13 +360,33 @@ func (m GitHubApp) revokeToken(ctx context.Context, mint *mintRetry, token strin
 	return err
 }
 
+// tokenClient is the client a minter's own call with an installation token goes out on, which is
+// a call of cipherd's own at GitHub: m.HTTP, ownClient where it names none, under the Meter's
+// Transport where the minter has a Meter, so the Meter counts the call. That client's transport is
+// no longer one whose connection trace mintAttempt reads (tracesConnections), which changes
+// nothing for the revoke, sent again whatever its failure (resendLost).
+func (m GitHubApp) tokenClient() *http.Client {
+	if m.Meter == nil {
+		return m.HTTP
+	}
+	counted := *cmp.Or(m.HTTP, ownClient)
+	counted.Transport = m.Meter.Transport(counted.Transport)
+	return &counted
+}
+
+// register registers token, which GitHub minted for installationID, an installation of appID on
+// owner, on the Meter, so the calls made with it are counted under that installation.
+func (m GitHubApp) register(token, appID string, installationID int64, owner string) {
+	m.Meter.Register(token, strconv.FormatInt(installationID, 10), appID, owner)
+}
+
 // giveBackHook is the mintCall hook a token request passes (mintCall's answered): each attempt
 // whose answer came with GitHub's 201 but could not be read whole, cut off part of the way or past
 // accessTokensResponseLimit, minted a token this call will never hold, and the hook gives it back
 // before the request is sent again or the call answers (giveBackUnusable).
-func (m GitHubApp) giveBackHook(ctx context.Context, mint *mintRetry, appID string, installationID int64) func([]byte, error) {
+func (m GitHubApp) giveBackHook(ctx context.Context, mint *mintRetry, appID string, installationID int64, owner string) func([]byte, error) {
 	return func(part []byte, err error) {
-		m.giveBackUnusable(ctx, mint, appID, installationID, answeredToken(part), err)
+		m.giveBackUnusable(ctx, mint, appID, installationID, owner, answeredToken(part), err)
 	}
 }
 
@@ -421,12 +447,14 @@ func skipJSONValue(decoder *json.Decoder) error {
 // answer can wait up to revokeTimeout past its bound for this revoke. A revoke GitHub does not
 // confirm is logged (revokedUnusableMessage), and the token stays live until it lapses. An answer
 // whose part the broker holds does not name its token, "" here, leaves nothing to revoke, and is
-// logged as such with why, the error the answer failed with (unrevokableMessage).
-func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, token string, why error) {
+// logged as such with why, the error the answer failed with (unrevokableMessage). A token it
+// revokes is registered on the Meter first, so the revoke is counted as cipherd's own call.
+func (m GitHubApp) giveBackUnusable(ctx context.Context, mint *mintRetry, appID string, installationID int64, owner, token string, why error) {
 	if token == "" {
 		slog.Warn(unrevokableMessage, "app", appID, "installation", installationID, "error", why)
 		return
 	}
+	m.register(token, appID, installationID, owner)
 	if revokeErr := m.revokeInstallationToken(ctx, mint, token); revokeErr != nil {
 		slog.Warn(revokedUnusableMessage, "app", appID, "installation", installationID, "error", revokeErr)
 	}
@@ -628,7 +656,7 @@ func (m GitHubApp) Mint(ctx context.Context, req MintRequest) (_ Minted, err err
 	// expires is the earliest expiry of the installations minted so far, zero until the first.
 	var expires time.Time
 	for _, one := range each {
-		token, err := m.installationToken(ctx, mint, jwt, secret.AppID, one.installation.ID, accessTokensBody(one.repositories, one.asked), req.Check)
+		token, err := m.installationToken(ctx, mint, jwt, secret.AppID, one.installation.ID, one.owner, accessTokensBody(one.repositories, one.asked), req.Check)
 		if err != nil {
 			// installationToken has given back to GitHub any token it minted in an answer this
 			// mint cannot use (giveBackUnusable).
@@ -726,7 +754,7 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt strin
 		if err != nil {
 			return nil, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 		}
-		payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusOK, mintResponseLimit, true, nil)
+		payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusOK, mintResponseLimit, true, nil, nil)
 		if err != nil {
 			return nil, err
 		}
@@ -758,15 +786,17 @@ func (m GitHubApp) installations(ctx context.Context, mint *mintRetry, jwt strin
 // that failed before a connection, which minted nothing. A release sends each of them again,
 // since its caller is waiting for the token itself, and each attempt GitHub served whose answer
 // it loses leaves its token live until it lapses. appID names the App in the lines a give-back
-// logs.
-func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, appID string, installationID int64, body []byte, check bool) (githubInstallationToken, error) {
+// logs. Each attempt that may have reached GitHub counts on the Meter (Minted), since GitHub
+// counts each such request whatever it answered, and each token GitHub answers is registered on
+// it with the installation and its account, owner (Register).
+func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, appID string, installationID int64, owner string, body []byte, check bool) (githubInstallationToken, error) {
 	const what = "mint GitHub App installation token"
 	request, err := githubRequest(ctx, http.MethodPost, m.base()+"/app/installations/"+strconv.FormatInt(installationID, 10)+"/access_tokens", jwt, body)
 	if err != nil {
 		return githubInstallationToken{}, fmt.Errorf("%w: %s: %w", ErrMintUpstream, what, err)
 	}
 	payload, err := mintCall(mint, m.HTTP, request, what, "GitHub", http.StatusCreated, accessTokensResponseLimit, !check,
-		m.giveBackHook(ctx, mint, appID, installationID))
+		m.giveBackHook(ctx, mint, appID, installationID, owner), func() { m.Meter.Minted(strconv.FormatInt(installationID, 10)) })
 	if err != nil {
 		return githubInstallationToken{}, err
 	}
@@ -775,13 +805,14 @@ func (m GitHubApp) installationToken(ctx context.Context, mint *mintRetry, jwt, 
 	// error: GitHub's token is a secret.
 	if json.Unmarshal(payload, &token) != nil {
 		err := fmt.Errorf("%w: decode GitHub App installation token: not a JSON object of its fields", ErrMintUpstream)
-		m.giveBackUnusable(ctx, mint, appID, installationID, answeredToken(payload), err)
+		m.giveBackUnusable(ctx, mint, appID, installationID, owner, answeredToken(payload), err)
 		return githubInstallationToken{}, err
 	}
 	if token.Token == "" || token.ExpiresAt.IsZero() {
 		err := fmt.Errorf("%w: GitHub returned an incomplete installation token", ErrMintUpstream)
-		m.giveBackUnusable(ctx, mint, appID, installationID, token.Token, err)
+		m.giveBackUnusable(ctx, mint, appID, installationID, owner, token.Token, err)
 		return githubInstallationToken{}, err
 	}
+	m.register(token.Token, appID, installationID, owner)
 	return token, nil
 }
