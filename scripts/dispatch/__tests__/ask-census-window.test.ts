@@ -10,6 +10,46 @@ const script = join(import.meta.dir, "..", "ask-census.ts");
 const makeDirectory = temporaryDirectories("ask-census");
 const servers: Array<{ stop: (force?: boolean) => void }> = [];
 
+// The caller's Dispatch, Envoy and secrets-broker settings, which would outrank the stub's.
+const callerSettings: readonly string[] = [
+  "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+  "ACTIONS_ID_TOKEN_REQUEST_URL",
+  "AGENTBOX_HOST",
+  "CLAUDE_CONFIG_DIR",
+  "DISPATCH_BROKER_DPOP_KEY_FILE",
+  "DISPATCH_BROKER_TOKEN_FILE",
+  "DISPATCH_PUBLIC_URL",
+  "DISPATCH_RESULTS_TOKEN",
+  "DISPATCH_STATE_DIR",
+  "DISPATCH_TOKEN",
+  "DISPATCH_TOKEN_BROKER",
+  "DISPATCH_TOKEN_BROKER_AS_OF",
+  "DISPATCH_TOKEN_BROKER_READ",
+  "DISPATCH_TOKEN_FILE",
+  "DISPATCH_URL",
+  "ENVOY_CONFIG_FILE",
+  "ENVOY_INBOUND",
+  "ENVOY_MACHINE_ID",
+  "ENVOY_NATS_URL",
+  "ENVOY_TOKEN",
+  "ENVOY_TOKEN_FILE",
+  "ENVOY_URL",
+  "GCE_METADATA_HOST",
+  "NATS_AUTH",
+  "NATS_NKEY_SEED",
+  "NATS_NKEY_SEED_FILE",
+  "OMP_PROFILE",
+  "PERSON_SIGNIN_TRADE",
+  "PI_CODING_AGENT_DIR",
+  "XDG_CONFIG_HOME",
+];
+const withoutCallerSettings = (): Record<string, string | undefined> =>
+  Object.fromEntries(
+    Object.entries(process.env).filter(
+      ([name]) => !callerSettings.includes(name) && !name.startsWith("AGENT_SECRETS_")
+    )
+  );
+
 afterEach(() => {
   for (const server of servers.splice(0)) server.stop(true);
 });
@@ -44,13 +84,15 @@ describe("ask census since #1671", () => {
     });
     servers.push(server);
 
-    // DISPATCH_TOKEN_FILE outranks DISPATCH_TOKEN, so a pane's own token file would reach the stub.
-    const { DISPATCH_TOKEN_FILE: _paneTokenFile, ...environment } = process.env;
+    const home = makeDirectory();
+    const environment = withoutCallerSettings();
     const census = Bun.spawn(
       ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
         env: {
           ...environment,
+          ...bunCacheOff,
+          HOME: home,
           DISPATCH_URL: `http://127.0.0.1:${server.port}`,
           DISPATCH_TOKEN: "token",
         },
@@ -95,17 +137,7 @@ describe("ask census since #1671", () => {
         },
       })
     );
-    const {
-      CLAUDE_CONFIG_DIR: _claudeConfigDir,
-      DISPATCH_TOKEN: _dispatchToken,
-      DISPATCH_TOKEN_FILE: _dispatchTokenFile,
-      DISPATCH_URL: _dispatchUrl,
-      ENVOY_CONFIG_FILE: _envoyConfigFile,
-      OMP_PROFILE: _ompProfile,
-      PI_CODING_AGENT_DIR: _piCodingAgentDir,
-      XDG_CONFIG_HOME: _xdgConfigHome,
-      ...environment
-    } = process.env;
+    const environment = withoutCallerSettings();
     const census = Bun.spawn(
       ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
@@ -157,17 +189,7 @@ describe("ask census since #1671", () => {
         dispatch: { enabled: true, serverUrl: "http://127.0.0.1:1", token: "checkout-token" },
       })
     );
-    const {
-      CLAUDE_CONFIG_DIR: _claudeConfigDir,
-      DISPATCH_TOKEN: _dispatchToken,
-      DISPATCH_TOKEN_FILE: _dispatchTokenFile,
-      DISPATCH_URL: _dispatchUrl,
-      ENVOY_CONFIG_FILE: _envoyConfigFile,
-      OMP_PROFILE: _ompProfile,
-      PI_CODING_AGENT_DIR: _piCodingAgentDir,
-      XDG_CONFIG_HOME: _xdgConfigHome,
-      ...environment
-    } = process.env;
+    const environment = withoutCallerSettings();
     const census = Bun.spawn(
       ["bun", script, "--from", recordedAt(2), "--to", recordedAt(7), "--project", "TEST"],
       {
