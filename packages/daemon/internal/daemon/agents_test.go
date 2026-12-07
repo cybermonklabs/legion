@@ -14,6 +14,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -42,7 +44,7 @@ func launchSpecsOf(rt *fake.Runtime, token claim.Token) []runtime.SpawnSpec {
 
 // relaunchedAs asserts the launch before the pane registers again. Records alone cannot catch a
 // relaunch on the same claim with a different session file or ResumeSessionID.
-func (r *ownerStepsRig) relaunchedAs(c *stepClaimant, before int, role claim.Role) runtime.SpawnSpec {
+func (r *ownerStepsRig) relaunchedAs(c *stepClaimant, before int, role claim.Role) {
 	r.t.Helper()
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the relaunch of "+string(c.token)+" as "+string(role), func() bool {
 		return len(launchSpecsOf(r.rt, c.token)) > before
@@ -55,7 +57,6 @@ func (r *ownerStepsRig) relaunchedAs(c *stepClaimant, before int, role claim.Rol
 	c.role = role
 	c.mu.Unlock()
 	c.attach(launch)
-	return launch
 }
 
 var (
@@ -247,16 +248,8 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer rows.Close()
-	var tokens []string
-	for rows.Next() {
-		var token string
-		if err := rows.Scan(&token); err != nil {
-			t.Fatal(err)
-		}
-		tokens = append(tokens, token)
-	}
-	if err := rows.Err(); err != nil {
+	tokens, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
 		t.Fatal(err)
 	}
 	want := []string{string(r.token(claim.RoleArchitect)), string(r.token(claim.RoleImplementer)), string(r.token(claim.RoleMerger)), string(r.token(claim.RoleReviewer))}
@@ -269,28 +262,35 @@ func TestAnIssueThatRanUnderTheReleaseBeforeKeepsItsClaims(t *testing.T) {
 // The wrapper tests the same credential-wait gate as a kept issue pod. It changes no launch.
 type launcherWaitRuntime struct {
 	*fake.Runtime
-	waits *atomic.Bool
+	launcherWaits *atomic.Bool
 }
 
 const launcherPod = "pod-1"
 
-func (launcherWaitRuntime) PodLacksRole(string, claim.Role) (string, bool) { return "", false }
+func (launcherWaitRuntime) PodLacks(string, claim.Agent, claim.Role) (string, runtime.PodLack) {
+	return "", runtime.PodLack{}
+}
+
 func (r launcherWaitRuntime) SlotWaitsForCredential(string, claim.Agent) (string, bool, error) {
-	if r.waits.Load() {
+	if r.launcherWaits.Load() {
 		return "", true, nil
 	}
 	return launcherPod, false, nil
 }
 
+var _ runtime.IssuePodRoles = launcherWaitRuntime{}
+
 func newCredentialAgentsRig(t *testing.T, project config.Project) (*ownerStepsRig, *atomic.Bool) {
 	t.Helper()
-	waits := &atomic.Bool{}
-	waits.Store(true)
+	launcherWaits := &atomic.Bool{}
+	launcherWaits.Store(true)
 	r := seededOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, project, newStepRecordsGitHub(t))
-	r.wrapRuntime = func(rt *fake.Runtime) runtime.Runtime { return launcherWaitRuntime{Runtime: rt, waits: waits} }
+	r.wrapRuntime = func(rt *fake.Runtime) runtime.Runtime {
+		return launcherWaitRuntime{Runtime: rt, launcherWaits: launcherWaits}
+	}
 	r.boot()
 	r.registerArchitects()
-	return r, waits
+	return r, launcherWaits
 }
 
 // walkThreeRoles leaves key a's claim in the reviewer role, after its tester completion.
@@ -316,17 +316,17 @@ func (r *ownerStepsRig) walkThreeRoles() (*stepClaimant, int) {
 // supports the new credential the start waits, then relaunches the original session as tester.
 func TestAKeyedAgentTakesTheChecksRoleForItsLook(t *testing.T) {
 	t.Parallel()
-	r, waits := newCredentialAgentsRig(t, config.Project{ProductionCheck: claim.RoleTester})
+	r, launcherWaits := newCredentialAgentsRig(t, config.Project{ProductionCheck: claim.RoleTester})
 	agent, launched := r.walkThreeRoles()
 	r.approve(agent, r.number)
 	r.waitPhase(r.lastStepInto())
 	r.relaunchedAs(agent, launched, claim.RoleImplementer)
 	launched++
 	r.retro()
-	waits.Store(false)
+	launcherWaits.Store(false)
 	r.merge()
 	r.credentialStartWaits(agent, launched, claim.RoleImplementer, claim.RoleTester, "payload->>'checkLook' = '1'")
-	waits.Store(true)
+	launcherWaits.Store(true)
 	r.relaunchedAs(agent, launched, claim.RoleTester)
 	opened, lookID := r.lookOpens(agent)
 	if owed := r.owed(agent); !owed.Owes || owed.Work != "the production check of "+r.key {
@@ -339,16 +339,16 @@ func TestAKeyedAgentTakesTheChecksRoleForItsLook(t *testing.T) {
 // claim holds reviewer. It waits for the implementer credential, resumes that session and reports.
 func TestAKeyedAgentTakesTheRetrosRoleForTheRetroAfterTheClose(t *testing.T) {
 	t.Parallel()
-	r, waits := newCredentialAgentsRig(t, config.Project{})
+	r, launcherWaits := newCredentialAgentsRig(t, config.Project{})
 	agent, launched := r.walkThreeRoles()
 	var started bool
 	if err := r.st.Pool().QueryRow(context.Background(), "select retro_started_at is not null from run_retros where issue = $1 order by generation desc limit 1", r.key).Scan(&started); err != nil || started {
 		t.Fatalf("retro started before the close = %t, %v", started, err)
 	}
-	waits.Store(false)
+	launcherWaits.Store(false)
 	r.personMoves("done", "issue.updated")
 	r.credentialStartWaits(agent, launched, claim.RoleReviewer, claim.RoleImplementer, "payload ? 'retroRun'")
-	waits.Store(true)
+	launcherWaits.Store(true)
 	r.relaunchedAs(agent, launched, claim.RoleImplementer)
 	if task := agent.take().Message; !strings.Contains(task, "This issue is closed: the retro moves it nowhere") {
 		t.Fatalf("the retro task after the close = %q", task)
@@ -372,7 +372,7 @@ func TestAKeyedAgentTakesTheRetrosRoleForTheRetroAfterTheClose(t *testing.T) {
 
 func (r *ownerStepsRig) credentialStartWaits(c *stepClaimant, launched int, held, next claim.Role, predicate string) {
 	r.t.Helper()
-	want := string(next) + " of " + r.key + ": the pod " + launcherPod + " was built before its launchers waited for a new role's credential"
+	want := string(next) + " of " + r.key + ", in the pod " + launcherPod + " built before " + launchersWaitedForCredential
 	var last string
 	testwait.WithinPolling(r.t, stepRecordsWait, 50*time.Millisecond, "the start to wait for its credential", func() bool {
 		if launches := launchSpecsOf(r.rt, c.token); len(launches) > launched {

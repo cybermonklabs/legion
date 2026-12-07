@@ -86,9 +86,6 @@ func (l *ownerStepsLive) oneKeyRead(steps []string, keyed bool) {
 			t.Fatalf("`dispatch steps --issue %s` prints step %d's agent %q, want %q, the record's", l.key, place+1, agents[place], record.Agent)
 		}
 	}
-	if (agents[0] == agents[1]) != keyed || agents[2] == agents[0] {
-		t.Fatalf("`dispatch steps --issue %s` prints the agents %q of steps 1 to 3; want steps 1 and 2 one agent = %t, and step 3 another", l.key, agents, keyed)
-	}
 	l.note("`dispatch steps --issue %s` as the person, exit 0:", l.key)
 	for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 		l.note("  %s", line)

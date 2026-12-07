@@ -492,8 +492,8 @@ func TestAParentHeldForItsChildrenReadsTheStepAtItsMergeAsItsRetros(t *testing.T
 // plan name (Agent): a keyed step of another role runs on its stored name's claim in a plan of one
 // task as in a plan of several, and a step whose row stores no name runs on its role's own claim
 // while its plan name is none. Control: StepOfClaimAgent comparing Agent instead of RunsAsAgent
-// fails the unnamed row; the rule a plan of one task read before, which ran a keyed step of another
-// role on that role's own claim, fails the keyed rows in one task.
+// fails the unnamed row; running a keyed step of another role on that role's own claim fails the
+// keyed rows in one task.
 func TestAClaimLookupUsesTheRunningStepsClaimNameNotItsPlanName(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

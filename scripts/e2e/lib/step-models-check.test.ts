@@ -14,8 +14,8 @@ import { heldModels, transcriptResponses } from "./step-models-check";
 // testdata/step-models/printed-steps-16.txt, printed-steps-16-b.txt and printed-steps-16-c.txt, or
 // of the whole-chain test's printed-steps-16-captured-A.txt and -B.txt. The daemon's logs, the
 // transcripts and the agents files are the other files of testdata/step-models. Its README names
-// each record (A0 to A8, C1 to C3, C1b, C3b, D1 to D10, T1, S1, K1, K2 and N1), and which fixtures
-// are made. The keyed agent's records K1 and K2, and N1 of the second agent of a role of 31 or 32
+// each record (A1 to A8, C1 to C3, A0, C1b and C3b, D1 to D10, T1 and S1), and which fixtures are
+// made. The keyed agent's records K1 and K2, and N1 of the second agent of a role of 31 or 32
 // bytes, are written below, with their session and read lines.
 const script = join(import.meta.dir, "..", "step-models-check.sh");
 const data = join(import.meta.dir, "testdata", "step-models");

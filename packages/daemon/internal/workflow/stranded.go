@@ -133,7 +133,7 @@ func strandedReleaseWakes(wakes []ReleasedWake, now time.Time) map[releasedRole]
 // (StartFirstPhase, reviveArchitect); others come from elsewhere, an operator's retry or the
 // controller's fresh_session among them. One that its own exit retired gets no worker-died, and
 // nothing reports it, this report included. Nor does it name a claim of a phase worker's role that
-// is not the worker of that role's step, the claim the record gives the step (worksItsRolesStep):
+// is not the worker of that role's step, the claim the record gives the step (isStepWorker):
 // a start of the phase brings the worker back, and no other claim of its role.
 // A tree that is not running is a lingering tree — a root that leaves the workflow, closed or
 // moved out by a person, always lingers first (leave) — whose members its re-admission starts
@@ -294,13 +294,13 @@ func mayStrand(c supervise.Claim) bool {
 	return c.State == supervise.StateSuspended || c.State == supervise.StateFailed || c.State == supervise.StateRetired
 }
 
-// worksItsRolesStep is whether c is the worker of step: the claim the record gives step
+// isStepWorker is whether c is the worker of step: the claim the record gives step
 // (record.StepWorkerOfRunning over rows, its issue's phases rows), the claim step's own row names
 // where it stands, and otherwise the claim step runs as (record.RunningStep.RunsAsAgent), whatever
 // role c holds now, since the agent the plan names for a step holds a claim of its own whatever its
 // name, and a keyed agent's claim works a step of another role. Another claim works nothing a start
 // of the phase brings back.
-func worksItsRolesStep(c supervise.Claim, step record.RunningStep, rows []record.PhaseRow) bool {
+func isStepWorker(c supervise.Claim, step record.RunningStep, rows []record.PhaseRow) bool {
 	worker, err := record.StepWorkerOfRunning(c.Project, c.Issue, step, rows)
 	return err == nil && worker == c.Token
 }
@@ -314,14 +314,14 @@ type stoppedStep struct {
 
 // strandedStep is the step of issue whose worker is c, and whether there is one (Stranded):
 // a running step of issue (record.Issue.Running), held or not, whose worker is c
-// (worksItsRolesStep), in task id order, and where none matches and a stop of its task holds the
+// (isStepWorker), in task id order, and where none matches and a stop of its task holds the
 // issue, the step that stop ended, read in tx on s from the plan rows (record.Store.StoppedStep),
 // since a stopped task's step is no running step; such a step is held with its issue. stopped
 // holds that read by issue key, so each issue's is made once whatever number of its claims asks it.
 func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.Issue, c supervise.Claim,
 	rows []record.PhaseRow, stopped map[string]stoppedStep) (record.RunningStep, bool, error) {
 	for _, step := range issue.Running {
-		if worksItsRolesStep(c, step, rows) {
+		if isStepWorker(c, step, rows) {
 			return step, true, nil
 		}
 	}
@@ -334,7 +334,7 @@ func strandedStep(ctx context.Context, tx pgx.Tx, s record.Store, issue record.I
 		read = stoppedStep{step: step, ok: ok}
 		stopped[issue.Key] = read
 	}
-	if !read.ok || !worksItsRolesStep(c, read.step, rows) {
+	if !read.ok || !isStepWorker(c, read.step, rows) {
 		return record.RunningStep{}, false, nil
 	}
 	return read.step, true, nil

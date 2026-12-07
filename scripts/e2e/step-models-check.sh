@@ -10,15 +10,23 @@
 # what each run printed. lib/step-models-check.ts then judges the records. --daemon-log names the
 # daemon's JSON log, whose lines "workflow: a step used a read of its agent's calls" it reads.
 # --agents names a JSON file that gives each claim its harness (omp or claude), its transcript
-# and its setModel. setModel is the model that the deployment's settings give the claim's role.
-# Read it from those settings, never from a record, and keep a copy of the settings as evidence.
+# and its setModel, and may give it a setModelByRole. Each key must be the claim token of an
+# issue's agent, legion-<project>-<issue>-<name>, or the verdict is UNKNOWN. setModel is the
+# model that the deployment's settings give the claim's own role: the role its name is, the role
+# whose second or later agent it is (implementer-2), and for the architect acceptance too.
+# setModelByRole is an object from a role to the model the settings give that role, for a keyed
+# agent whose claim runs steps of other roles; a role it names takes that model, the claim's own
+# role too. Read each model from those settings, never from a record, and keep a copy of the
+# settings as evidence.
 #
 # For each harness of the agents file, c-real takes the first step that its agent ended. Both
 # reads of that step must lie more than 2 s from any response of the transcript. The end read
 # leaves out the response of the step's completion call, a call of the legion tool with the op
-# handoff_complete or sign_off. The step's set model must be the settings'. Its counts must be
-# known, at least 1, and equal to the transcript's responses between the two reads, with the
-# completion's response. No record may name a model its transcript does not hold.
+# handoff_complete or sign_off. The step's set model must be the model the agents file gives its
+# role on its claim, and a step of a role the file gives that claim no model of is UNKNOWN unless
+# another of the four things fails it. Its counts must be known, at least 1, and equal to the
+# transcript's responses between the two reads, with the completion's response. No record may
+# name a model its transcript does not hold.
 # live-at-both-reads holds a step that another fact ended to the same four things. --lower-one
 # lowers the first count of each taken step by 1, the negative control. Each verdict whose
 # comparison took a step then FAILs. A comparison that took none still prints UNKNOWN.

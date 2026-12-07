@@ -634,8 +634,8 @@ func TestTheOwnersEarlierRowsNameNoAgent(t *testing.T) {
 // was given for, in a plan of one task as in a plan of several: a role-owned, a numbered and a keyed
 // cross-role step each take their name's token, the owner's step the architect's, and a step that
 // stores no name its role's own. A stored name outside the agent grammar names no claim, so
-// PlaceClaim refuses it. Control: the rule a plan of one task read before, which gave a stored name
-// of another role the step's own role's token, fails the cross-role rows.
+// PlaceClaim refuses it. Control: giving a stored name of another role the step's own role's token
+// fails the cross-role rows.
 func TestThePlaceClaimOfAPlannedStepIsTheTokenOfTheNameItsClaimRunsOn(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

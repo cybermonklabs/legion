@@ -12,9 +12,8 @@ import (
 // A running step without its own row resolves the claim its entry will record, the same claim in a
 // plan of one task and in a plan of two. The row of another task or place, and a cleared row's
 // claim, must not supply its worker. Controls: ignoring RunsAsAgent fails numbered and keyed rows;
-// reading Agent fails unnamed rows; reading the role's own claim for a stored name of another role,
-// the rule a plan of one task read before, fails the keyed rows in one task; treating an empty name
-// as the implementer fails owner retros.
+// reading Agent fails unnamed rows; reading the role's own claim for a stored name of another role
+// fails the keyed rows in one task; treating an empty name as the implementer fails owner retros.
 func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
@@ -142,61 +141,57 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 	}
 }
 
-// Existing step rows stay authoritative in both modes, even where the plan would choose another
-// claim. Control: always building the claim from RunsAsAgent ignores the row's named claim; using
-// the role's row now selects another task's newer entry instead of this task's row.
+// Existing step rows stay authoritative, even where the plan would choose another claim. Control:
+// always building the claim from RunsAsAgent ignores the row's named claim; using the role's row
+// now selects another task's newer entry instead of this task's row.
 func TestStepWorkerOfRunningKeepsItsOwnRowsClaim(t *testing.T) {
 	t.Parallel()
 	const project, key = "legion", "LEGION-208"
-	for _, byTask := range []bool{false, true} {
-		for _, tc := range []struct {
-			name  string
-			row   pods.RunningRow
-			steps []PlanStep
-		}{
-			{"numbered step", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer-2", At: 1},
-				[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}},
-			{"owner acceptance", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "acceptance", Key: "owner", At: 1},
-				[]PlanStep{{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner"}}},
-			{"owner retro", pods.RunningRow{Task: "b", Kind: PlaceRetro},
-				[]PlanStep{{Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"}}},
-			{"merge", pods.RunningRow{Task: "b", Kind: PlaceMerge, Role: "implementer", Agent: "implementer-2", At: 1},
-				[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}},
-		} {
-			t.Run(fmt.Sprintf("%s byTask %t", tc.name, byTask), func(t *testing.T) {
-				row := tc.row
-				row.ByTask = byTask
-				running := stepOfRow(row)
-				for _, held := range []struct {
-					name  string
-					claim claim.Token
-					want  claim.Token
-				}{
-					{"named claim", "legion-legion-legion-208-recorded", "legion-legion-legion-208-recorded"},
-					{"unnamed legacy row", "", claim.Token("legion-legion-legion-208-" + string(running.Role))},
-					{"another project's claim", "legion-other-legion-208-recorded", claim.Token("legion-legion-legion-208-" + string(running.Role))},
-				} {
-					t.Run(held.name, func(t *testing.T) {
-						rows := []PhaseRow{
-							{Role: running.Role, StepTask: "a", StepPlace: running.Place.Position, Claim: "legion-legion-legion-208-other", Entry: 99},
-							{Role: running.Role, StepTask: running.Task, StepPlace: running.Place.Position, Claim: held.claim, Entry: 1},
-						}
-						ownRow, found := StepRowOf(rows, running.Role, running.Task, running.Place.Position)
-						if found != RowOfTheStep {
-							t.Fatalf("StepRowOf found %d, want the step's own row", found)
-						}
-						worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps)
-						if err != nil || worker != held.want {
-							t.Errorf("StepWorkerAt = %q, %v; want %q", worker, err, held.want)
-						}
-						got, err := StepWorkerOfRunning(project, key, running, rows)
-						if err != nil || got != held.want || got != worker {
-							t.Errorf("StepWorkerOfRunning = %q, %v; want %q, StepWorkerAt %q", got, err, held.want, worker)
-						}
-					})
-				}
-			})
-		}
+	for _, tc := range []struct {
+		name  string
+		row   pods.RunningRow
+		steps []PlanStep
+	}{
+		{"numbered step", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "implementer", Agent: "implementer-2", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}},
+		{"owner acceptance", pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: "acceptance", Key: "owner", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "acceptance", AgentKey: "owner"}}},
+		{"owner retro", pods.RunningRow{Task: "b", Kind: PlaceRetro},
+			[]PlanStep{{Task: "b", Position: 1, Role: "reviewer", Type: "review", Agent: "reviewer"}}},
+		{"merge", pods.RunningRow{Task: "b", Kind: PlaceMerge, Role: "implementer", Agent: "implementer-2", At: 1},
+			[]PlanStep{{Task: "b", Position: 1, Role: "implementer", Type: "implementation", Agent: "implementer-2"}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			running := stepOfRow(tc.row)
+			for _, held := range []struct {
+				name  string
+				claim claim.Token
+				want  claim.Token
+			}{
+				{"named claim", "legion-legion-legion-208-recorded", "legion-legion-legion-208-recorded"},
+				{"unnamed legacy row", "", claim.Token("legion-legion-legion-208-" + string(running.Role))},
+				{"another project's claim", "legion-other-legion-208-recorded", claim.Token("legion-legion-legion-208-" + string(running.Role))},
+			} {
+				t.Run(held.name, func(t *testing.T) {
+					rows := []PhaseRow{
+						{Role: running.Role, StepTask: "a", StepPlace: running.Place.Position, Claim: "legion-legion-legion-208-other", Entry: 99},
+						{Role: running.Role, StepTask: running.Task, StepPlace: running.Place.Position, Claim: held.claim, Entry: 1},
+					}
+					ownRow, found := StepRowOf(rows, running.Role, running.Task, running.Place.Position)
+					if found != RowOfTheStep {
+						t.Fatalf("StepRowOf found %d, want the step's own row", found)
+					}
+					worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps)
+					if err != nil || worker != held.want {
+						t.Errorf("StepWorkerAt = %q, %v; want %q", worker, err, held.want)
+					}
+					got, err := StepWorkerOfRunning(project, key, running, rows)
+					if err != nil || got != held.want || got != worker {
+						t.Errorf("StepWorkerOfRunning = %q, %v; want %q, StepWorkerAt %q", got, err, held.want, worker)
+					}
+				})
+			}
+		})
 	}
 }
 
@@ -261,17 +256,19 @@ func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) 
 func TestStepWorkerOfRunningRefusesAnIssueThatNamesNoClaim(t *testing.T) {
 	t.Parallel()
 	step := PlanStep{Task: "b", Position: 1, Role: "implementer", Agent: "impl-b"}
+	row := pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: step.Role, Agent: string(step.Agent), At: 1}
 	for _, byTask := range []bool{false, true} {
-		running := stepOfRow(pods.RunningRow{Task: "b", Kind: PlaceStep, Position: 1, Role: step.Role, Agent: string(step.Agent), At: 1, ByTask: byTask})
-		if got, err := StepWorkerOfRunning("legion", "not-a-key", running, nil); err == nil || got != "" {
+		row.ByTask = byTask
+		if got, err := StepWorkerOfRunning("legion", "not-a-key", stepOfRow(row), nil); err == nil || got != "" {
 			t.Errorf("StepWorkerOfRunning(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
 		}
-		if got, err := PlaceClaim("legion", "not-a-key", running.Role, step, true); err == nil || got != "" {
-			t.Errorf("PlaceClaim = %q, %v; want no token and an error", got, err)
-		}
-		row, found := StepRowOf(nil, running.Role, running.Task, running.Place.Position)
-		if got, err := StepWorkerAt("legion", "not-a-key", running.Role, row, found, running.Place, []PlanStep{step}); err == nil || got != "" {
-			t.Errorf("StepWorkerAt = %q, %v; want no token and an error", got, err)
-		}
+	}
+	running := stepOfRow(row)
+	if got, err := PlaceClaim("legion", "not-a-key", running.Role, step, true); err == nil || got != "" {
+		t.Errorf("PlaceClaim = %q, %v; want no token and an error", got, err)
+	}
+	ownRow, found := StepRowOf(nil, running.Role, running.Task, running.Place.Position)
+	if got, err := StepWorkerAt("legion", "not-a-key", running.Role, ownRow, found, running.Place, []PlanStep{step}); err == nil || got != "" {
+		t.Errorf("StepWorkerAt = %q, %v; want no token and an error", got, err)
 	}
 }

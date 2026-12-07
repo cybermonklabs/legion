@@ -154,9 +154,9 @@ const crossRoleIssue = "LEGION-2611"
 // of one task as in a plan of several. Key a's agent, named implementer by the implementer step of
 // `implementer:a tester:a reviewer`, works the tester step too; when that step is entered, its
 // start reaches key a's `…-implementer`, the claim that holds key a's session, and never the
-// tester's own claim `…-tester`. The control, the rule a plan of one task read before: a start
-// that ran a keyed step of another role on that role's own claim would reach `…-tester`, which
-// starts a fresh agent and leaves key a's session behind.
+// tester's own claim `…-tester`. The control: a start that ran a keyed step of another role on
+// that role's own claim would reach `…-tester`, which starts a fresh agent and leaves key a's
+// session behind.
 func TestAKeyedAgentOfAnotherRoleStartsOnItsOwnClaim(t *testing.T) {
 	t.Parallel()
 	r := newAdoptionRig(t)
@@ -218,7 +218,7 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsOwnClaim(t *testing.T) {
 		t.Fatalf("key a's tester step's start does not reach key a's claim %s: a keyed agent of another role runs on its own claim", keyA)
 	}
 	if outboxReaches(r.t, r.pool, crossRoleIssue, "start", tester) {
-		t.Fatalf("key a's tester step's start reaches the tester's own claim %s, want key a's %s: the rule a plan of one task read before", tester, keyA)
+		t.Fatalf("key a's tester step's start reaches the tester's own claim %s, want key a's %s", tester, keyA)
 	}
 }
 

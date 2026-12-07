@@ -6,7 +6,7 @@ body: |-
   and one session, in a plan of one task as in a plan of several: every step but the owner's runs
   on the claim of the name the plan stores for its agent (`record.PlanStep.RunsAsAgent`), and a
   start of a step of another role gives the claim that role's prompt and App on the same session,
-  with the re-role and the credential wait the release before added. A return to a keyed step
+  with the re-role and the credential wait this release adds. A return to a keyed step
   resumes that claim's session, and a step with no key keeps an agent of its own. The idle
   release's phase reminder and the report of stranded claims read the worker of a step by its
   claim alone, whatever role the claim holds before its step's start. The notice of a keyed

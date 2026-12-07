@@ -493,14 +493,14 @@ func TestStrandedReadsRoleRunsInBatches(t *testing.T) {
 
 // On a plan of two tasks whose implementer steps run under two agents that differ (impl-a and
 // impl-b), while the implementer's phases row now names a's impl-a, Stranded judges each claim
-// against its own step's worker (worksItsRolesStep, record.StepWorkerOfRunning) and not against the
+// against its own step's worker (isStepWorker, record.StepWorkerOfRunning) and not against the
 // role's phases row:
 //   - when both tasks run and impl-b fails (while the role's own claim also stands failed), impl-b
 //     alone is reported stranded;
 //   - when only task b runs and both impl-a and impl-b stand failed, impl-b alone is reported
 //     stranded and a's impl-a is not.
 //
-// The fault it catches is worksItsRolesStep reading the role's row now. Replace its
+// The fault it catches is isStepWorker reading the role's row now. Replace its
 // record.StepWorkerOfRunning call with record.WorkerClaim on the same full rows and the step's
 // role: subtest 1 then misses impl-b and subtest 2 reports impl-a instead of impl-b.
 func TestStrandedReadsEachTasksStepsAgent(t *testing.T) {

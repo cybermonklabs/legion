@@ -4117,10 +4117,14 @@ Each item below names an input, then what it means.
   It reads each line whose `msg` is `workflow: a step used a read of its agent's calls`.
   The daemon writes one such line for each read that a step's start or end used.
 
-- `--agents` names a JSON file that gives each claim its `harness` (`omp` or `claude`), its `transcript` and its `setModel`.
+- `--agents` names a JSON file that gives each claim its `harness` (`omp` or `claude`), its `transcript` and its `setModel`, and may give it a `setModelByRole`.
+  Each key must be the claim token of an issue's agent, `legion-<project>-<issue>-<name>`, or the verdict is `UNKNOWN`.
   A relative `transcript` path is read from the directory of the agents file.
-  `setModel` is the model that the deployment's settings give the claim's role.
-  Read it from those settings, never from a record, and keep a copy of the settings as evidence.
+  `setModel` is the model that the deployment's settings give the claim's own role.
+  That is the role the claim's name is, the role whose second or later agent the name is (`implementer-2`), and for the architect the owner's `acceptance` too.
+  `setModelByRole` is an object from a role to the model that the settings give that role, for a keyed agent whose claim runs steps of other roles.
+  A role that `setModelByRole` names takes that model, the claim's own role too.
+  Read each model from those settings, never from a record, and keep a copy of the settings as evidence.
   Each record that names a model needs its agent in the file.
   A record names a model where its set model, an answering model or its last model is not `-`.
 
@@ -4175,7 +4179,9 @@ Each item below names a comparison, then what it takes and judges.
   Where a response holds its completion call, the 2 s test of its end read leaves that response out.
   Every other response keeps the test at both reads, and where no response holds the call, the end read leaves out none.
   At the start read every response keeps the test, the completion's too, since that read may not yet count it.
-  Its set model must be the agent's `setModel`, and its counts must be known and total at least 1.
+  Its set model must be the model that the agents file gives the step's role on the step's claim: that role's model in `setModelByRole`, else `setModel` where that role is the claim's own.
+  A step of a role that the file gives its claim no model of is `UNKNOWN`, unless another of the four things fails it.
+  Its counts must be known and total at least 1.
   Its counts must equal, model by model, the transcript's counted responses after the start read and up to the end read, with the completion's response.
   That response counts where its time lies after the end read too.
   No record of the issues may name a set, answering or last model that its agent's transcript does not hold.
@@ -4195,10 +4201,11 @@ Each item below names a comparison, then what it takes and judges.
 | :--- | :--- | :--- |
 | 0 | `PASS: c-real: harness <harness>: <ISSUE> <task> <step> <kind> attempt <a>: <model>=<calls>,…` for each harness, then `c-real: PASS` | each harness took a step that shows the four things, and no record names a model its transcript does not hold |
 | 1 | one `FAIL: …` line for each fault, then `c-real: FAIL` | a taken step's set model or counts do not hold, or a record names a model its transcript does not hold |
-| 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, or it could read nothing to judge |
+| 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, a taken step's role has no model on its claim in the agents file, or it could read nothing to judge |
 
 It could read nothing to judge where a command failed, a line has fewer than 16 words or words after them that are neither the run's commits (` at <start>..<end>`) nor the check a fix fixes (` fix of <check>`), or the log holds no read line.
 The same holds where a log line holds the read line's message and is no JSON, or where a record that names a set, answering or last model has an agent that the agents file lacks.
+It holds too where a key of the agents file is no claim token of an issue's agent.
 Each `PASS:` or `FAIL:` line of a taken step names its harness, so a pass shows each harness that it covered.
 Its last two lines are `c-real: <verdict>` and `live-at-both-reads: <verdict>`, on every exit.
 A usage error is exit 2 too, with the usage on stderr.

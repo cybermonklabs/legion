@@ -93,10 +93,9 @@ func claimRuleReads(t *testing.T, issue record.Issue, stored *record.StoredPlan,
 //
 // The fault it catches is a key using its role's own claim rather than its stored name's claim.
 // Control: let PlanStep.RunsAsAgent give a stored name that is no name of the step's role the
-// role's own name, the rule a plan of one task read before; stepRunsOn then answers the
-// implementer's own claim for c's impl-x step and c's retro. For one task, let RoleRowAt or
-// StepWorkerOfRunning read PhaseRowOf instead of StepRowOf: the unrelated b row then supplies
-// implementer-2 instead of c's own missing-row claim.
+// role's own name; stepRunsOn then answers the implementer's own claim for c's impl-x step and c's
+// retro. For one task, let RoleRowAt or StepWorkerOfRunning read PhaseRowOf instead of StepRowOf:
+// the unrelated b row then supplies implementer-2 instead of c's own missing-row claim.
 func TestEveryReaderOfAStepsClaimAnswersOneToken(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: claimRuleKey, Project: "legion", Phase: phase.Implementing, Generation: 1}

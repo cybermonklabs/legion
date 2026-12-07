@@ -419,10 +419,11 @@ type Issue struct {
 	// wait.
 	startStepsDuringWait []RunningStep
 	// ClaimsByTask reports that the run has more than one task, even if none is running
-	// (ClaimsByTask of its StoredPlan, pods.ClaimsByTaskSQL), so each step of it but the owner's
-	// runs on the claim of the name the plan stores for its agent (RunningStep.RunsAsAgent). The
-	// record reads it with Running, IssueStanding from the rows of its running steps, and PutIssue
-	// does not write it.
+	// (ClaimsByTask of its StoredPlan, pods.ClaimsByTaskSQL), so the readers of a step's task read
+	// it by task. It decides no claim: with several tasks or one, each step of the run but the
+	// owner's runs on the claim of the name the plan stores for its agent
+	// (RunningStep.RunsAsAgent). The record reads it with Running, IssueStanding from the rows of
+	// its running steps, and PutIssue does not write it.
 	ClaimsByTask bool
 	// ViewTask is the task of the issue's plan this copy of the issue is read for, "" for the
 	// issue itself: a copy read for one task of a plan with rows, whatever its count of tasks,

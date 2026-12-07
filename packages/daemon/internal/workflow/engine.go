@@ -2305,9 +2305,9 @@ func missingList(list []record.VolumeMissing) string {
 // included, whose role is the agent's name. Only the current plan can identify a keyed agent
 // (Walk.keyedAgent), never the agent's name: a token named for its role can belong to a keyed or an
 // unkeyed step. The plan is read on the task whose step a fact of the role's claim is of
-// (scopeOfRole), and the step on the place that task's copy stands at. A claim of no key keeps the
-// sentence it always had: the agent of one step with no key, and the claim of every step of an
-// issue with no plan rows, which its role names.
+// (scopeOfRole), and the step on the place that task's copy stands at. A claim of no key is named
+// by its role: the agent of one step with no key, and the claim of every step of an issue with no
+// plan rows.
 func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.SessionLost) (intake.Result, error) {
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
@@ -4921,7 +4921,7 @@ func rowWorker(issue record.Issue, role claim.Role, row record.PhaseRow) (claim.
 	return record.WorkerClaimOfRow(project, issue.Key, role, row)
 }
 
-// stepWorkerOf reads StepWorkerAt on the task's walk, including its claim-selection rule.
+// stepWorkerOf reads StepWorkerAt on the task's walk and its steps.
 func stepWorkerOf(issue record.Issue, w Walk, role claim.Role, row record.PhaseRow, place record.TaskPlace, found record.RowFound) (claim.Token, error) {
 	project, err := claim.ProjectToken(issue.Project)
 	if err != nil {

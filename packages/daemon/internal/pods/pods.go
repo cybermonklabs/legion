@@ -280,9 +280,9 @@ func StepRoleSQL(key, generation string) string {
 // place (record.PlanStep's Role, AgentKey, Agent and Position), each empty or zero where the task
 // has no such step: a retro or a merge of a task with no step of the type implementation. It holds
 // the rows as the store keeps them and decides nothing: record.RunningOf reads the steps from them.
-// ByTask says the plan of this run holds more than one task (record.ClaimsByTask), so each step of
-// it but the owner's runs on the claim of the agent name the plan stores for it
-// (record.PlaceAgents). HeldStart is the phase of the start that the task's children hold, if any.
+// ByTask says the plan of this run holds more than one task (record.ClaimsByTask), which
+// record.IssueStanding reads into Issue.ClaimsByTask. HeldStart is the phase of the start that the
+// task's children hold, if any.
 type RunningRow struct {
 	Task      string      `json:"task"`
 	Held      bool        `json:"held"`

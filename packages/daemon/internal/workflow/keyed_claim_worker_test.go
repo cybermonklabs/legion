@@ -32,10 +32,9 @@ const (
 // The contrast is a tester's step of no key, which the tester's own claim works and key a's claim
 // does not.
 //
-// The fault it catches is the gate a plan of one task read before keys ran across roles: a claim
-// works a step only where its role is the step's (its control: `(idleClaimsByTask(view) ||
-// step.Role == c.Role) &&` back in idlePhaseOpenOn's test, under which key a's claim works no step
-// and its case fails while the contrast passes).
+// The fault it catches is a gate under which a claim works a step only where its role is the
+// step's (its control: `step.Role == c.Role &&` back in idlePhaseOpenOn's test, under which key
+// a's claim works no step and its case fails while the contrast passes).
 func TestAPhaseReminderOfAKeyedClaimHoldsTheStepOfAnotherRoleInAPlanOfOneTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -68,10 +67,9 @@ func TestAPhaseReminderOfAKeyedClaimHoldsTheStepOfAnotherRoleInAPlanOfOneTask(t 
 // step's worker, and a start of testing brings it back. The tester's own claim works no step there.
 // The contrast is a tester's step of no key, whose worker is the tester's own claim.
 //
-// The fault it catches is the gate a plan of one task read before keys ran across roles (its
-// control: `step.Role == c.Role &&` back in worksItsRolesStep's test for an issue whose claims do
-// not go by task, under which key a's claim works no step and its case fails while the contrast
-// passes).
+// The fault it catches is a gate under which a claim works a step only where its role is the
+// step's (its control: `step.Role == c.Role &&` back in isStepWorker's test, under which key a's
+// claim works no step and its case fails while the contrast passes).
 func TestAKeyedClaimWorksTheStepOfAnotherRoleInAPlanOfOneTask(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -95,8 +93,8 @@ func TestAKeyedClaimWorksTheStepOfAnotherRoleInAPlanOfOneTask(t *testing.T) {
 			if issue.ClaimsByTask || len(issue.Running) != 1 {
 				t.Fatalf("premise: the issue reads %+v, want one running step of a plan of one task", issue)
 			}
-			if got := worksItsRolesStep(tc.claim, issue.Running[0], nil); got != tc.want {
-				t.Errorf("worksItsRolesStep of %s = %t, want %t", tc.claim.Token, got, tc.want)
+			if got := isStepWorker(tc.claim, issue.Running[0], nil); got != tc.want {
+				t.Errorf("isStepWorker of %s = %t, want %t", tc.claim.Token, got, tc.want)
 			}
 		})
 	}
