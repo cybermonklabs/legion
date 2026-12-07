@@ -1,0 +1,338 @@
+/** A Codex session's conversation in the live view, kind by kind. The frames are the ones the
+ *  Codex host publishes for a rollout that holds one entry of each kind it reads
+ *  (`packages/claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json`, which
+ *  `packages/claude-envoy/tests/codex-conversation-kinds.test.ts` holds the host to), and every
+ *  row the page must draw is read off those frames rather than written out here.
+ *  @stack real the row streams a session's frames to an open live view one at a time over the
+ *  relay, then answers the view's replay with the same frames after a reload */
+import { readFileSync } from "node:fs";
+import { isDeepStrictEqual } from "node:util";
+import {
+  type AgentStreamFrame,
+  type AgentStreamMessage,
+  type AgentStreamPart,
+  type AgentStreamToolResult,
+  DELIVERY_CAPABILITIES,
+} from "@legion/contracts";
+
+import { type FakeSession, setLiveSessions } from "./agents";
+import { publishAgentStreamFrame } from "./api";
+import { frontLiveView } from "./live-views";
+import { expect, type Locator, test } from "./test";
+import { asUser } from "./users";
+
+const FRAMES: readonly AgentStreamFrame[] = JSON.parse(
+  readFileSync(
+    new URL(
+      "../../claude-envoy/tests/fixtures/codex/conversation-kinds.frames.json",
+      import.meta.url
+    ),
+    "utf8"
+  )
+);
+
+/** A runtime event's id starts with this: `AGENT_STREAM_EVENT_ID_PREFIX` in
+ *  `packages/contracts/src/agent-stream.ts`. Spelled out rather than imported, so this file also
+ *  loads against a build whose contracts predate the constant, where it was seen failing. */
+const EVENT_ID_PREFIX = "e:";
+
+/** What a tool call's card says, word for word: `ToolCall` in
+ *  `web/src/features/agent-view/AgentThread.tsx`. */
+const TOOL_DONE = "done";
+const TOOL_RUNNING = "running…";
+const TOOL_FAILED = "failed";
+const NO_ARGUMENTS = "(no arguments)";
+
+/** A tool call's card, opened: its header (the tool's name and how the call stands), the
+ *  arguments it shows, and the output of the result that names the call. */
+interface ToolCard {
+  readonly args: string | null;
+  readonly header: string;
+  readonly output: string | null;
+}
+
+/** A row of the thread, by the component that draws it (its `data-testid`). An event shows its
+ *  source heading and its body as written, so both are read exactly. A person's turn and the
+ *  model's render as Markdown, so their words are read as a reader sees them, each run of white
+ *  space as one space. */
+type Row =
+  | {
+      readonly body: string | null;
+      readonly id: string;
+      readonly kind: "agent-message-event";
+      readonly source: string;
+    }
+  | { readonly id: string; readonly kind: "agent-message-user"; readonly words: string }
+  | {
+      readonly id: string;
+      readonly kind: "agent-message-assistant";
+      readonly model: string | null;
+      readonly reasoning: readonly string[];
+      readonly tools: readonly ToolCard[];
+      readonly words: string;
+    };
+
+/** A row the page draws: one of `Row`'s kinds, or a row of any other kind, read for its words. */
+type ShownRow = Row | { readonly id: string; readonly kind: string; readonly words: string };
+
+/** A row the frames call for, and the name a failure gives it: its id and what sent it. */
+interface Expected {
+  readonly label: string;
+  readonly row: Row;
+}
+
+function collapse(text: string): string {
+  return text.replace(/\s+/g, " ").trim();
+}
+
+function texts(parts: readonly AgentStreamPart[]): string[] {
+  return parts.flatMap((part) => (part.type === "text" ? [part.text] : []));
+}
+
+function toolCard(
+  call: Extract<AgentStreamPart, { type: "tool-call" }>,
+  result: AgentStreamToolResult | undefined
+): ToolCard {
+  const failed = result?.isError === true ? [TOOL_FAILED] : [];
+  const outcome = result === undefined ? TOOL_RUNNING : TOOL_DONE;
+  return {
+    args: call.argsText === "" ? NO_ARGUMENTS : call.argsText,
+    header: [call.toolName, ...failed, outcome].join(" "),
+    output: result === undefined || result.output === "" ? null : result.output,
+  };
+}
+
+/** The row one message must draw as: the model's turn for an assistant message; for a user
+ *  message, a runtime event (an `e:` id) under the source heading its first text part carries,
+ *  with its later text parts as the body, or else a person's turn. A turn tagged with the
+ *  Dispatch message it delivered is a person's turn too: this row stores no Dispatch message, and
+ *  cannot, since the host's tags name messages this Dispatch never made, so the page has nothing
+ *  to attribute the turn to and draws the streamed turn as it is. Its label names the tag. */
+function expectedOf(
+  message: AgentStreamMessage,
+  results: ReadonlyMap<string, AgentStreamToolResult>
+): Expected {
+  if (message.role === "assistant") {
+    const calls = message.parts.flatMap((part) => (part.type === "tool-call" ? [part] : []));
+    const reasoning = message.parts.flatMap((part) =>
+      part.type === "reasoning" ? [collapse(part.text)] : []
+    );
+    const what = [
+      ...(reasoning.length > 0 ? ["reasoning"] : []),
+      ...calls.map((call) => `a ${call.toolName} call`),
+    ];
+    return {
+      label: `${message.id} (the model${what.length > 0 ? `: ${what.join(", ")}` : ""})`,
+      row: {
+        id: message.id,
+        kind: "agent-message-assistant",
+        model: message.model ?? null,
+        reasoning,
+        tools: calls.map((call) => toolCard(call, results.get(call.toolCallId))),
+        words: collapse(texts(message.parts).join("\n")),
+      },
+    };
+  }
+  if (message.id.startsWith(EVENT_ID_PREFIX)) {
+    const [heading, ...rest] = message.parts;
+    if (heading?.type !== "text") {
+      throw new Error(`${message.id}: an event's first part must be its source heading`);
+    }
+    const body = texts(rest).join("\n");
+    return {
+      label: `${message.id} (an event from ${heading.text})`,
+      row: {
+        body: body === "" ? null : body,
+        id: message.id,
+        kind: "agent-message-event",
+        source: heading.text,
+      },
+    };
+  }
+  const sender =
+    message.dispatchMessageId === undefined
+      ? "a person"
+      : `a person, through Dispatch message ${message.dispatchMessageId}`;
+  return {
+    label: `${message.id} (${sender})`,
+    row: {
+      id: message.id,
+      kind: "agent-message-user",
+      words: collapse(texts(message.parts).join("\n")),
+    },
+  };
+}
+
+/** The rows the thread must hold once `frames` are in, in order: one per message, where its
+ *  first frame put it and as its last frame says, each tool call with the result naming it. */
+function expectedRows(frames: readonly AgentStreamFrame[]): Expected[] {
+  const messages = new Map<string, AgentStreamMessage>();
+  const results = new Map<string, AgentStreamToolResult>();
+  for (const frame of frames) {
+    if (frame.kind === "message") messages.set(frame.message.id, frame.message);
+    if (frame.kind === "tool-result") results.set(frame.result.toolCallId, frame.result);
+  }
+  return [...messages.values()].map((message) => expectedOf(message, results));
+}
+
+/** The id of the row `frame` changes: its message, or the turn holding the call its result
+ *  names. A frame that changes no row (the session's settings) has none. */
+function changedRow(frame: AgentStreamFrame, before: readonly AgentStreamFrame[]): string | null {
+  if (frame.kind === "message") return frame.message.id;
+  if (frame.kind !== "tool-result") return null;
+  for (const earlier of before) {
+    if (
+      earlier.kind === "message" &&
+      earlier.message.parts.some(
+        (part) => part.type === "tool-call" && part.toolCallId === frame.result.toolCallId
+      )
+    ) {
+      return earlier.message.id;
+    }
+  }
+  throw new Error(`the result of ${frame.result.toolCallId} names no call published before it`);
+}
+
+/** What each of `rows` shows, read as `ShownRow`s. */
+function readRows(rows: Locator): Promise<ShownRow[]> {
+  return rows.evaluateAll((elements) => {
+    const collapse = (text: string) => text.replace(/\s+/g, " ").trim();
+    return elements.map((element): ShownRow => {
+      const row = element as HTMLElement;
+      const id = row.dataset.messageId ?? "";
+      const kind = row.dataset.testid ?? "";
+      const part = (testid: string) => row.querySelector(`[data-testid="${testid}"]`);
+      const parts = (testid: string) => [
+        ...row.querySelectorAll<HTMLElement>(`[data-testid="${testid}"]`),
+      ];
+      if (kind === "agent-message-event") {
+        return {
+          body: part("agent-event-body")?.textContent ?? null,
+          id,
+          kind,
+          source: part("agent-event-source")?.textContent ?? "",
+        };
+      }
+      if (kind === "agent-message-assistant") {
+        // The turn's text parts are the row's children that are none of its marked parts.
+        const words = [...row.children].filter((child) => !child.hasAttribute("data-testid"));
+        return {
+          id,
+          kind,
+          model: part("agent-message-model")?.textContent ?? null,
+          reasoning: parts("agent-reasoning").map((reasoning) => collapse(reasoning.innerText)),
+          tools: parts("agent-tool-call").map((card) => ({
+            args: card.querySelector("pre:not([data-testid])")?.textContent ?? null,
+            header: collapse(card.querySelector("button")?.innerText ?? ""),
+            output: card.querySelector('[data-testid="agent-tool-result"]')?.textContent ?? null,
+          })),
+          words: collapse(words.map((child) => (child as HTMLElement).innerText).join("\n")),
+        };
+      }
+      return { id, kind, words: collapse(row.innerText) };
+    });
+  });
+}
+
+/** Opens what the rows in `rows` fold away, as a reader does: an event's body past its preview
+ *  and each tool call's arguments and result. Called once the rows are drawn, since a row draws
+ *  its controls in the render that draws it. */
+async function openFolds(rows: Locator): Promise<void> {
+  const closed = rows.locator('button[aria-expanded="false"]');
+  for (let left = await closed.count(); left > 0; left -= 1) await closed.first().click();
+}
+
+const softly = expect.configure({ soft: true });
+
+/** The row `expected` names, in the live view `view`, is drawn as the frames say. Each row is its
+ *  own soft failure, so a page that draws several kinds wrongly names each one. */
+async function expectRow(view: Locator, expected: Expected, when: string): Promise<void> {
+  const label = `${when}: ${expected.label}`;
+  const row = view.locator(`[data-message-id="${expected.row.id}"]`);
+  await expect(row, `${label} is drawn`).toHaveCount(1);
+  await openFolds(row);
+  // Read until the page settles on the row: drawn as expected, or drawn as a row of another
+  // kind, which a later read does not change.
+  let shown: ShownRow | undefined;
+  await softly
+    .poll(
+      async () => {
+        [shown] = await readRows(row);
+        return (
+          shown !== undefined &&
+          (shown.kind !== expected.row.kind || isDeepStrictEqual(shown, expected.row))
+        );
+      },
+      { message: `${label} never settled` }
+    )
+    .toBe(true);
+  softly(shown, label).toEqual(expected.row);
+}
+
+// SLOW(>=2s): every frame of the committed file is published live one at a time and its row
+// read as it lands, then the whole file is replayed into a reloaded page and read again.
+test("a Codex session's live view shows each kind of its conversation under its sender, in the host's order, live and after a reload", async ({
+  browser,
+}) => {
+  test.setTimeout(180_000);
+  const codex: FakeSession = {
+    capabilities: [...DELIVERY_CAPABILITIES],
+    dir: "/workspaces/codex",
+    last_seen: Date.now() - 5_000,
+    machine_id: "codex-host",
+    roles: [],
+    session_id: "01a0e0c1-0000-7000-8000-00000000c0de",
+    title: "Codex",
+  };
+  await setLiveSessions([codex]);
+  const replay = (frames: readonly AgentStreamFrame[]) => ({
+    frames,
+    session_id: codex.session_id,
+    v: 1,
+  });
+  await publishAgentStreamFrame(codex.session_id, replay([]), "replay");
+
+  const context = await asUser(browser, "alice");
+  const page = await context.newPage();
+  const errors: string[] = [];
+  page.on("pageerror", (error) => errors.push(`${error.name}: ${error.message}`));
+  try {
+    await page.goto(`/agents/${codex.session_id}/live`);
+    const view = frontLiveView(page);
+    // The empty replay has reached the view, so the view is subscribed and a live frame reaches it.
+    await expect(view.getByTestId("agent-thread-empty")).toBeVisible();
+    // The thread's rows, in the order the page draws them.
+    const rows = view.locator("[data-message-id]");
+
+    for (const [index, frame] of FRAMES.entries()) {
+      await publishAgentStreamFrame(codex.session_id, { ...frame });
+      const changed = changedRow(frame, FRAMES.slice(0, index));
+      if (changed === null) continue;
+      const expected = expectedRows(FRAMES.slice(0, index + 1));
+      const row = expected.find((candidate) => candidate.row.id === changed);
+      if (row === undefined) throw new Error(`frame ${index + 1} changes ${changed}, no row`);
+      await expectRow(view, row, `live, frame ${index + 1}`);
+      softly(
+        (await readRows(rows)).map((shown) => shown.id),
+        `live, frame ${index + 1}: the rows, in order`
+      ).toEqual(expected.map((candidate) => candidate.row.id));
+    }
+    const all = expectedRows(FRAMES);
+    softly(await readRows(rows), "live: every row once the last frame is in").toEqual(
+      all.map((expected) => expected.row)
+    );
+
+    // A reload asks the session for its replay, which now holds the same frames.
+    await publishAgentStreamFrame(codex.session_id, replay(FRAMES), "replay");
+    await page.reload();
+    await expect(rows, "after a reload: every row is drawn").toHaveCount(all.length);
+    softly(
+      (await readRows(rows)).map((shown) => shown.id),
+      "after a reload: the rows, in order"
+    ).toEqual(all.map((expected) => expected.row.id));
+    for (const expected of all) await expectRow(view, expected, "after a reload");
+    expect(errors, "uncaught errors on the page").toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
