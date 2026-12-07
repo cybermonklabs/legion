@@ -197,7 +197,7 @@ func seedSlottedMember(t *testing.T, dsn string, member record.Issue, worker sup
 	defer st.Close()
 	records := record.NewStore()
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, member); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, member, member.Phase); err != nil {
 			return err
 		}
 		taken, err := records.Slots(ctx, tx)
@@ -240,8 +240,9 @@ func lingerTree(t *testing.T, pool *store.Pool, records record.Store, key string
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Status, issue.DispatchStatus, issue.LingerUntil = phase.Done, "done", "done", &until
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus, issue.LingerUntil = "done", "done", &until
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Done)
+		return err
 	}); err != nil {
 		t.Fatalf("linger the tree of %s: %v", key, err)
 	}
@@ -528,8 +529,9 @@ func mergingPhase(t *testing.T, pool *store.Pool, key string) {
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Status, issue.DispatchStatus = phase.Merging, "retro", "retro"
-		return records.PutIssue(ctx, tx, *issue)
+		issue.Status, issue.DispatchStatus = "retro", "retro"
+		_, err = seedIssueAt(ctx, tx, records, *issue, phase.Merging)
+		return err
 	}); err != nil {
 		t.Fatalf("put %s in merging: %v", key, err)
 	}

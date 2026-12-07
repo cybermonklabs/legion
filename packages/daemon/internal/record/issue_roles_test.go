@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,6 +8,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A role of the deployment that stands at two steps of a task has a row for each under the key by

@@ -280,7 +280,13 @@ func (r *sessionsRun) seed() {
 				issue.Parent = &parent
 			}
 			issues[i] = issue
-			if err := r.records.PutIssue(ctx, tx, issue); err != nil {
+			// A member whose architect the fixture starts stands at admitted until that start, which
+			// startRoles seeds it at its phase after; every other member stands at its phase.
+			stands := member.phase
+			if slices.Contains(member.roles, claim.RoleArchitect) {
+				stands = phase.Admitted
+			}
+			if _, err := seedIssueAt(ctx, tx, r.records, issue, stands); err != nil {
 				return err
 			}
 			if member.phase != phase.Admitted {

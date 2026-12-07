@@ -210,12 +210,12 @@ func (r *mergeWaitReadableLive) seed() {
 			{r.moving, r.movingNumber, mergeWaitMovingHead, record.PullRequestOpen},
 			{r.closed, r.closedNumber, mergeWaitClosedHead, record.PullRequestClosed},
 		} {
-			if err := r.records.PutIssue(ctx, tx, record.Issue{
+			if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 				Key: seeded.key, Repo: liveRepo, DefaultBranch: mergeWaitBase, GitHubRepo: liveRepo, Tree: seeded.key,
 				Project: r.cfg.Project, Title: "the issue whose approval waits on GitHub", Phase: phase.Reviewing,
 				Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Rank: fmt.Sprintf("U%d", i),
 				LastDispatchSeq: 1, HandedOver: true,
-			}); err != nil {
+			}, phase.Reviewing); err != nil {
 				return err
 			}
 			if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{

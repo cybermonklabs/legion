@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/plan"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // StepStands is the one check of whether a start or a delivery queued for a phase on a run is

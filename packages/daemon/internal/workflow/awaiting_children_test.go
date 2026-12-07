@@ -503,7 +503,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 
 			cwTransition(t, pool, hooked, cwParent, TriggerTesterFailed, phase.Implementing, record.PhaseRow{Issue: cwParent, Role: claim.RoleTester, Verdict: "fail"}, "")
 
-			implementer := phaseRowOf(t, pool, claim.RoleImplementer)
+			implementer := returnCountsOf(t, pool, cwParent)
 			if implementer.Pass != 1 || implementer.BackwardMoves["testing-implementing"] != 1 {
 				t.Fatalf("the implementer's counts = pass %d, moves %v; want one pass and one testing-implementing", implementer.Pass, implementer.BackwardMoves)
 			}
@@ -517,14 +517,14 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		pool := migratedPool(t)
 		cwSeedParent(t, pool, cwParent, phase.Reviewing, 42)
 		seedMirrorChild(t, pool, cwChild, "todo", cwParent)
-		seedPhase(t, pool, record.PhaseRow{Issue: cwParent, Role: claim.RoleImplementer, Rounds: 2})
+		seedReturnCounts(t, pool, cwParent, record.ReturnCounts{Rounds: 2})
 
 		cwTransition(t, pool, testEngine(config.DesignGateRootIssues, nil), cwParent, TriggerReviewRejected, "", record.PhaseRow{Issue: cwParent, Role: claim.RoleReviewer}, "rename the widget")
 
 		if got := storedIssue(t, pool, cwParent); got.Phase != phase.AwaitingChildren {
 			t.Fatalf("the parent = %s, want awaiting_children", got.Phase)
 		}
-		implementer := phaseRowOf(t, pool, claim.RoleImplementer)
+		implementer := returnCountsOf(t, pool, cwParent)
 		if implementer.Rounds != 3 {
 			t.Fatalf("rounds = %d, want the request for changes counted", implementer.Rounds)
 		}

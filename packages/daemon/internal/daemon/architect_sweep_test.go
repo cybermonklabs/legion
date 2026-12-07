@@ -337,7 +337,7 @@ func TestEntrySweepExpiresTechnicalReviewWithoutOtherWork(t *testing.T) {
 		Phase: phase.Reviewing, Status: "needs_review", Generation: 1, HandedOver: true,
 		Rank: key, Repo: "acme/widgets", GitHubRepo: "acme/widgets", DefaultBranch: "main"}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 			return err
 		}
 		if err := records.PutPullRequest(ctx, tx, record.PullRequest{Issue: key, Repo: issue.Repo,

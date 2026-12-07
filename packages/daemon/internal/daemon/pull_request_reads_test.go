@@ -317,8 +317,8 @@ func seedUnrecorded(t *testing.T, pool *store.Pool, handoff string) {
 	t.Helper()
 	records := record.NewStore()
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
-			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1", Project: "CAPTURE", Title: "root",
+			Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
 			return err
 		}
 		return records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-1", Role: claim.RoleImplementer, Claim: "implement-claim", HandoffCommit: handoff, Summary: "implemented"})

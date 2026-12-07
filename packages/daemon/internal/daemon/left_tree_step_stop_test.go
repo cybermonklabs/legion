@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"context"
-	"fmt"
 	"testing"
 	"time"
 
@@ -91,21 +90,10 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		applyFact(t, pool, "dispatch", id, fact, engine, admission)
 	}
 
-	// The child's implementer runs the first step of task a, in the root's tree.
+	// The child's implementer runs the first step of task a, in the root's tree: the seed opened
+	// that step's run, as the entry into implementing opens it.
 	implementer := launchedClaim(t, sup, rootKey, childKey, claim.RoleImplementer)
 	machine, _ := sup.Machine(implementer)
-	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		ctx = engine.OpenFact(ctx)
-		if err := engine.StartStepRecord(ctx, tx, child); err != nil {
-			return fmt.Errorf("start the implementer's step: %w", err)
-		}
-		if err := engine.SettleFact(ctx, tx); err != nil {
-			return fmt.Errorf("settle the step's start: %w", err)
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
 	stepRun := func() string {
 		t.Helper()
 		var run string

@@ -124,8 +124,8 @@ func seedTestedMember(t *testing.T, pool *pgxpool.Pool, approved int) (*Engine, 
 	root, member := laterEntryRoot, laterEntryMember
 	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
 		Project: "LEGION", Title: "root", Phase: phase.Admitted, Generation: 1, Status: "in_progress", Rank: "T"})
-	seedIssue(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
-		Parent: record.ParentOf(root), Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: member, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: root,
+		Parent: record.ParentOf(root), Project: "LEGION", Title: "child", Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedGate(t, pool, record.DesignGate{Issue: root, ArtifactID: gateDoc, LatestVersion: approved, ApprovedVersion: new(approved), EverOpened: true})
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: member, Repo: "sjawhar/legion", Number: 42,
 		Branch: "legion/" + member, HeadSHA: "head", CheckedHead: "head", Failing: []string{}})

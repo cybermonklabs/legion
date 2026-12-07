@@ -161,9 +161,10 @@ func recordTree(t *testing.T, cfg config.Config, key string) {
 		t.Fatalf("migrate the store: %v", err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
+		_, err := seedIssueAt(ctx, tx, record.NewStore(), record.Issue{Key: key, Project: cfg.Project, Tree: key, Title: "a tree drawn into memory",
 			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Phase: phase.Implementing, Generation: 1,
-			Status: "in_progress", Rank: "A"})
+			Status: "in_progress", Rank: "A"}, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("record %s: %v", key, err)
 	}

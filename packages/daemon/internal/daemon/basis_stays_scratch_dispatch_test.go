@@ -760,9 +760,9 @@ func (r *personHandoverRig) applyAsTheDaemon(source, id string, fact intake.Fact
 	return result
 }
 
-// moveRecord writes key's record in phase to, as close_scratch_dispatch_test.go writes a record in
-// merging, once every write the daemon queued on key has run: a phase the rig runs no agent to
-// reach. Its task is moved with it (recordTaskAt).
+// moveRecord stands key's record in phase to (seedIssueAt), as close_scratch_dispatch_test.go
+// stands a record in merging, once every write the daemon queued on key has run: a phase the rig
+// runs no agent to reach. Its task and its runs move with it.
 func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 	t := r.t
 	t.Helper()
@@ -774,11 +774,8 @@ func (r *personHandoverRig) moveRecord(key string, to phase.Phase) {
 		if err != nil || issue == nil {
 			return fmt.Errorf("read the record of %s: %v", key, err)
 		}
-		issue.Phase = to
-		if err := records.PutIssue(ctx, tx, *issue); err != nil {
-			return err
-		}
-		return recordTaskAt(ctx, tx, records, *issue)
+		_, err = seedIssueAt(ctx, tx, records, *issue, to)
+		return err
 	}); err != nil {
 		t.Fatalf("record %s in %s: %v", key, to, err)
 	}

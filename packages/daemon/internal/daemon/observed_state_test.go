@@ -219,8 +219,10 @@ func (r *observedRig) seedObserved(t *testing.T) {
 		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
 			return err
 		}
+		// Each issue stands at its phase on the rows the daemon computes it from (seedIssueAt):
+		// LEGION-308 on the plan above, every other working phase on the default plan.
 		for _, issue := range issues {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, issue.Phase); err != nil {
 				return err
 			}
 		}
@@ -581,8 +583,8 @@ func TestTheObservedViewIsOneSnapshot(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			issue.Phase = to
-			return records.PutIssue(ctx, tx, *issue)
+			_, err = seedIssueAt(ctx, tx, records, *issue, to)
+			return err
 		})
 		var seq int64
 		if err := r.pool.QueryRow(ctx, `select last_seq from state_publication where project = 'LEGION'`).Scan(&seq); err != nil {

@@ -146,7 +146,7 @@ func parkChild(t *testing.T, rig *idleRig) {
 	}
 	payloads = append(payloads, record.IssueSuspend{Tree: parked.Tree, Generation: parked.Generation, TreeGeneration: 1})
 	if err := store.Transact(ctx, rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.issues.PutIssue(ctx, tx, parked); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.issues, parked, phase.Done); err != nil {
 			return err
 		}
 		for _, payload := range payloads {

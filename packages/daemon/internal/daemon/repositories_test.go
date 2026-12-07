@@ -321,8 +321,11 @@ func TestADefaultBranchReadGitHubNeverAnswersHoldsUpNoJobOfTheRefresher(t *testi
 	}
 	ctx := context.Background()
 	closed := anchorOn(anchorTools, "zeta/tools")
-	closed.Phase, closed.Status, closed.DispatchStatus = phase.Done, "done", "done"
-	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error { return w.records.PutIssue(ctx, tx, closed) }); err != nil {
+	closed.Status, closed.DispatchStatus = "done", "done"
+	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := seedIssueAt(ctx, tx, w.records, closed, phase.Done)
+		return err
+	}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the refresher's sixth job taking zeta/tools out of the cache set at its tree's close", func() bool {
@@ -379,7 +382,7 @@ func TestTheBootsPreparationRecordsOnTheRepositoriesWhoseInstallationReadsAnswer
 	records := projectRecords{Store: record.NewStore(), project: "LEGION"}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, issue := range []record.Issue{doneOn("LEGION-1", "LEGION", "acme/widgets", "main"), doneOn("LEGION-2", "LEGION", "acme/gadgets", "main")} {
-			if err := records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, records, issue, phase.Done); err != nil {
 				return err
 			}
 		}
@@ -668,8 +671,9 @@ func TestARepositoryALiveRecordNamesIsNamedWithoutTheWebhookAppAfterARestart(t *
 	w, _, installs, _ := preparationRig(t, &installations{}, withoutWebhookAppFor, func(w *workflowRuntime) {
 		// The tree an earlier process recorded, which this one boots over.
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
-				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed})
+			_, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: "LEGION-952", Tree: "LEGION-952", Project: "LEGION", Title: "a tree on a repository no other record names",
+				Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "A", Repo: strangerNamed, DefaultBranch: "trunk", GitHubRepo: strangerNamed}, phase.Implementing)
+			return err
 		}); err != nil {
 			t.Fatal(err)
 		}
@@ -722,7 +726,7 @@ func TestTheCheckOfTheRepositoriesTheLiveRecordsAddIsBoundedPerCheck(t *testing.
 		for _, issue := range recorded {
 			issue.Tree, issue.Project, issue.Title, issue.Phase, issue.Generation, issue.Status, issue.Rank = issue.Key, "LEGION", issue.Key, phase.Planning, 1, "in_progress", "A"
 			issue.DefaultBranch, issue.GitHubRepo = "main", issue.Repo
-			if err := w.records.PutIssue(ctx, tx, issue); err != nil {
+			if _, err := seedIssueAt(ctx, tx, w.records, issue, phase.Planning); err != nil {
 				return err
 			}
 		}
@@ -1294,8 +1298,9 @@ func TestAnAdoptedPanesRepositoryIsTheOneItsIssueWorks(t *testing.T) {
 		repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger(), setRepositories: hearsNothing,
 		defaultBranches: newDefaultBranches(roleTokens{}, nil, github.url, defaultBranchTTL, time.Now)}
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return w.records.PutIssue(ctx, tx, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
-			Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"})
+		_, err := seedIssueAt(ctx, tx, w.records, record.Issue{Key: "LEGION-2", Tree: "LEGION-2", Project: "LEGION", Title: "root", Phase: phase.Implementing,
+			Generation: 1, Status: "in_progress", Rank: "A", Repo: "zeta/tools", DefaultBranch: "main", GitHubRepo: "zeta/tools"}, phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}

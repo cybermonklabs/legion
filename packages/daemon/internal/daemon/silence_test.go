@@ -739,13 +739,18 @@ func suspendedWorker(role claim.Role, state supervise.ClaimState) podUpdateRole 
 	return worker
 }
 
-// movesTo writes the issue into the phase named, as a transition of the workflow's own leaves it.
+// movesTo writes the issue into the phase named, as a transition of the workflow's own leaves it,
+// on the rows the daemon computes it from (seedIssueAt): into held, held from the phase it stood at
+// for its claim's failure.
 func (r *podUpdateRig) movesTo(to phase.Phase) {
 	r.t.Helper()
 	issue := r.issue()
-	issue.Phase = to
+	if to == phase.Held {
+		issue.Hold = &record.Hold{From: issue.Phase}
+	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(r.ctx, tx, issue)
+		_, err := seedIssueAt(ctx, tx, r.records, issue, to)
+		return err
 	}); err != nil {
 		r.t.Fatalf("move %s to %s: %v", podUpdateIssue, to, err)
 	}

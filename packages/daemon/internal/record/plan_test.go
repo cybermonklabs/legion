@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -12,57 +12,17 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
-const (
-	planOwner   claim.Token = "legion-legion-legion-208-architect"
-	otherOwner  claim.Token = "legion-legion-legion-300-architect"
-	planIssue               = "LEGION-208"
-	unrecorded              = "LEGION-999"
-	planAuthor              = "artifact-plan-208"
-	planStepOne             = "implementer"
-)
-
-var planGivenAt = time.Date(2026, 11, 17, 3, 0, 0, 0, time.UTC)
-
-// ownersPlan is a plan of one task, a, with two steps, the implementer and the reviewer, as an
-// owner gives it at version: every field of each of its rows is written, so a round trip that
-// drops a column is a round trip this test can fail for.
-func ownersPlan(issue string, generation uint64, version int, givenBy claim.Token, at time.Time) (PlanVersion, []PlanTask, []PlanStep) {
-	v := PlanVersion{Issue: issue, Generation: generation, Version: version, ArtifactID: planAuthor, Source: PlanSourceOwner, GivenBy: givenBy, GivenAt: at}
-	tasks := []PlanTask{{
-		Issue: issue, Generation: generation, Task: "a", PlanVersion: version, BlockText: "Build the widget.",
-		Needs: []string{"b"}, Merges: true,
-		StepsByDefault: true, State: TaskWaiting,
-	}}
-	steps := []PlanStep{
-		{Issue: issue, Generation: generation, Task: "a", Position: 1, Role: planStepOne, Type: "implementation", AgentKey: "fast"},
-		{Issue: issue, Generation: generation, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
-	}
-	return v, tasks, steps
-}
+// unrecorded is an issue the daemon has not recorded: a plan given for it waits at generation 0.
+const unrecorded = "LEGION-999"
 
 // storedOf is what Plan reads for the rows ownersPlan writes.
 func storedOf(v PlanVersion, tasks []PlanTask, steps []PlanStep) *StoredPlan {
 	plan := &StoredPlan{Version: v, Tasks: tasks, Steps: map[string][]PlanStep{}}
 	for _, step := range steps {
 		plan.Steps[step.Task] = append(plan.Steps[step.Task], step)
-	}
-	return plan
-}
-
-func putPlan(t *testing.T, tx pgx.Tx, v PlanVersion, tasks []PlanTask, steps []PlanStep) {
-	t.Helper()
-	if err := NewStore().PutPlan(context.Background(), tx, v, tasks, steps); err != nil {
-		t.Fatalf("put version %d of the plan of %s at generation %d: %v", v.Version, v.Issue, v.Generation, err)
-	}
-}
-
-func readPlan(t *testing.T, tx pgx.Tx, issue string, generation uint64) *StoredPlan {
-	t.Helper()
-	plan, err := NewStore().Plan(context.Background(), tx, issue, generation)
-	if err != nil {
-		t.Fatalf("read the plan of %s at generation %d: %v", issue, generation, err)
 	}
 	return plan
 }

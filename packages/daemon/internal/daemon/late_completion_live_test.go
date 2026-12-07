@@ -386,11 +386,11 @@ func (r *lateCompletionLive) seed() {
 	ctx := context.Background()
 	listed := r.dispatch.issue(r.key)
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutIssue(ctx, tx, record.Issue{
+		if _, err := seedIssueAt(ctx, tx, r.records, record.Issue{
 			Key: r.key, Repo: liveRepo, DefaultBranch: "main", GitHubRepo: liveRepo, Tree: r.key, Project: r.cfg.Project,
 			Title: listed.Title, Phase: phase.Implementing, Generation: 1, Status: "in_progress", DispatchStatus: "in_progress",
 			Rank: listed.Rank, LastDispatchSeq: listed.LastSeq,
-		}); err != nil {
+		}, phase.Implementing); err != nil {
 			return err
 		}
 		if err := r.records.PutPullRequest(ctx, tx, record.PullRequest{

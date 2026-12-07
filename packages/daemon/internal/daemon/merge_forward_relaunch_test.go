@@ -51,7 +51,7 @@ func newOwedAskRig(t *testing.T) *freshSessionRig {
 	asked := &record.MergeForward{Head: owedAskHead, Base: "main", Role: claim.RoleImplementer, Phase: phase.Testing,
 		Why: record.ConflictCheckNotGreen, AskedAt: time.Now(), SentLaunch: rig.machine.Claim().Generation}
 	if err := store.Transact(context.Background(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := rig.records.PutIssue(ctx, tx, rig.issue); err != nil {
+		if _, err := seedIssueAt(ctx, tx, rig.records, rig.issue, phase.Testing); err != nil {
 			return err
 		}
 		return rig.records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: rig.issue.Key,
@@ -547,8 +547,8 @@ func TestARemovalReachesTheFreshSessionOfTheMergersLaunchWhileTheOldSessionHolds
 // The merger was asked to merge the base forward in merging, and the architect moved the issue
 // back to accepting, where that ask is owed to nobody, before the ask's row ran; the merger's
 // claim has failed. The row's attempt reads that the workflow no longer delivers it. Before the
-// row ends, the issue stands in merging again, where the ask is owed once more: the test writes
-// the issue's record there (PutIssue) rather than moving it through the engine, and a move
+// row ends, the issue stands in merging again, where the ask is owed once more: the test seeds the
+// issue there (seedIssueAt) rather than moving it through the engine, and a move
 // through the engine would send nothing for this claim, since a failed claim reads as launch 0 at
 // the move (askMergerAtEntry). The operator's retry relaunches the merger, whose new launch comes
 // ready while the row is still queued and sends nothing. The end reads the ask's owing again
@@ -565,8 +565,9 @@ func TestAMergersAskOwedAgainBeforeItsRowEndsReachesItsNewLaunch(t *testing.T) {
 			if err != nil || issue == nil {
 				return fmt.Errorf("read LEGION-208 to move it into merging: %+v, %w", issue, err)
 			}
-			issue.Phase, issue.Status = phase.Merging, workflow.PhaseStatus(phase.Merging)
-			return runner.records.PutIssue(ctx, tx, *issue)
+			issue.Status = workflow.PhaseStatus(phase.Merging)
+			_, err = seedIssueAt(ctx, tx, runner.records, *issue, phase.Merging)
+			return err
 		})
 	})
 	askToldOnce(t, pool, publisher, ask, machine.Claim().Generation)

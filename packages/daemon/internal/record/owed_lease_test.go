@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // owedStartRow is a worker start that waits for its issue's admission slot, as a transition

@@ -38,12 +38,12 @@ func TestAnIssueLeavingTheWorkflowCarriesNoReleasedForWaitMark(t *testing.T) {
 		Clock: func() time.Time { return now }}, nil)
 	root, child := "LEGION-300", "LEGION-301"
 	rootKey := root
-	seedIssue(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+	seedAt(t, pool, record.Issue{Key: root, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Project: "LEGION", Title: "root", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1})
-	seedIssue(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "U", LastDispatchSeq: 1}, phase.Implementing)
+	seedAt(t, pool, record.Issue{Key: child, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: root, Parent: &rootKey, Project: "LEGION", Title: "child", Phase: phase.Implementing, Generation: 1,
-		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1})
+		Status: "in_progress", DispatchStatus: "in_progress", Rank: "V", LastDispatchSeq: 1}, phase.Implementing)
 	// The child waits on another issue, so admission took its row and marked it
 	// (record.Store.ReleaseSlotForWait writes exactly this pair: no slot row, and the moment).
 	released := now.Add(-72 * time.Hour)

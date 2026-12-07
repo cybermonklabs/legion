@@ -1,10 +1,12 @@
-package record
+package record_test
 
 import (
 	"context"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Dispatch serves an issue's priority as an integer from 0 (P0, the most urgent) to 3 (P3), or
@@ -42,12 +44,6 @@ func TestDispatchPriorityReadsDispatchsFourLevelsAndNone(t *testing.T) {
 	if (Issue{}).Priority != NoPriority {
 		t.Fatalf("a record built with no priority carries %v, want none", (Issue{}).Priority)
 	}
-}
-
-// withPriority is issue with its own Dispatch priority set to priority.
-func withPriority(issue Issue, priority Priority) Issue {
-	issue.Priority = priority
-	return issue
 }
 
 // The store keeps an issue's own priority as Dispatch's own level, 0 to 3, and none as null: a

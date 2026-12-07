@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A branch row's refusal for good is recorded once for its issue's generation: the first refusal

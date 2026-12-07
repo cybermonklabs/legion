@@ -550,9 +550,14 @@ func heldParentReaders() []heldParentReader {
 		{"record/project.go StandsIn of merging", func(t *testing.T, h heldParent) any {
 			return record.StandsIn(h.issue(t), phase.Merging)
 		}},
-		{"workflow/linger.go awaitsMerge and waitsToCloseOnMerge", func(t *testing.T, h heldParent) any {
-			issue := h.issue(t)
-			return [2]bool{awaitsMerge(issue), waitsToCloseOnMerge(issue)}
+		{"workflow/linger.go awaitsMerge and waitsToCloseOnMerge (of the task that merges, mergingScope)", func(t *testing.T, h heldParent) any {
+			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
+				s, err := h.r.engine.mergingScope(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				return [2]bool{awaitsMerge(issue), waitsToCloseOnMerge(s)}, nil
+			})
 		}},
 		{"record/run_retro.go RetroTaskHolds of an open retro of the run", func(t *testing.T, h heldParent) any {
 			issue := h.issue(t)
@@ -599,7 +604,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return err
 					}
-					return h.r.engine.mergeForward(ctx, tx, issue, s.walk, pr, record.ConflictMergeNext, nil)
+					return h.r.engine.mergeForward(ctx, tx, s, pr, record.ConflictMergeNext, nil)
 				}))
 			}
 			return answers
@@ -675,10 +680,14 @@ func heldParentReaders() []heldParentReader {
 				return HeldNotice(ctx, h.r.engine.store, tx, issue)
 			})
 		}},
-		{"workflow StoppedStepRole, planHold and stopRefusal", func(t *testing.T, h heldParent) any {
+		{"workflow StoppedStepRole, planHold and stopRefusal (of the task that merges, mergingScope)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, issue)
-				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(issue, true), stopRefusal(issue, "default")), err
+				s, err := h.r.engine.mergingScope(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, issue, s.Task())
+				return fmt.Sprintf("stopped step %q, plan holds %t, stop refused %v", role, planHold(s), stopRefusal(s)), err
 			})
 		}},
 		{"workflow Stranded: the phase workers whose claims, suspended by an operator, it reports stranded", func(t *testing.T, h heldParent) any {
@@ -724,7 +733,7 @@ func heldParentReaders() []heldParentReader {
 					if err != nil {
 						return nil, err
 					}
-					left, err := h.r.engine.leftItsPhase(ctx, tx, issue, row, role, token)
+					left, err := h.r.engine.leftItsPhase(ctx, tx, s, row, role, token)
 					if err != nil {
 						return nil, err
 					}
@@ -849,7 +858,7 @@ func heldParentReaders() []heldParentReader {
 				if err != nil {
 					return nil, err
 				}
-				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, *stopped)
+				role, err := StoppedStepRole(ctx, h.r.engine.store, tx, *stopped, "a")
 				if err != nil {
 					return nil, err
 				}
@@ -1025,9 +1034,13 @@ func heldParentReaders() []heldParentReader {
 				return answers, nil
 			})
 		}},
-		{"workflow/plan_stop.go heldStepRole", func(t *testing.T, h heldParent) any {
+		{"workflow/plan_stop.go heldStepRole (of the task that merges, mergingScope)", func(t *testing.T, h heldParent) any {
 			return h.rolledBack(t, func(ctx context.Context, tx pgx.Tx, issue record.Issue) (any, error) {
-				return heldStepRole(ctx, h.r.engine.store, tx, issue)
+				s, err := h.r.engine.mergingScope(ctx, tx, issue)
+				if err != nil {
+					return nil, err
+				}
+				return heldStepRole(ctx, h.r.engine.store, tx, s)
 			})
 		}},
 		{"workflow readyStep of each role, and OpenStepsOf, OpenRoleSteps, record.Issue.FirstOpenStep, OpenWorkers and PromotedOwners", func(t *testing.T, h heldParent) any {

@@ -57,9 +57,9 @@ func seedRenameRecords(t *testing.T, pool *store.Pool, project string, seeds ...
 	closed := opened.Add(time.Hour)
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		for _, seed := range seeds {
-			if err := records.PutIssue(ctx, tx, record.Issue{Key: seed.key, Project: project, Tree: seed.key, Title: seed.key,
+			if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: seed.key, Project: project, Tree: seed.key, Title: seed.key,
 				Phase: phase.Done, Generation: 1, Status: "done", DispatchStatus: "done", HandedOver: true, Rank: "A",
-				LastDispatchSeq: 1, Repo: seed.repo, DefaultBranch: "main", GitHubRepo: seed.repo}); err != nil {
+				LastDispatchSeq: 1, Repo: seed.repo, DefaultBranch: "main", GitHubRepo: seed.repo}, phase.Done); err != nil {
 				return err
 			}
 			if seed.branch != "" {

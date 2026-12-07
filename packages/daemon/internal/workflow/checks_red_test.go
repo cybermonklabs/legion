@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -270,8 +271,8 @@ func TestASettlementOfALingeringTreeTellsNobody(t *testing.T) {
 func TestASettlementThatStandsForNoHeadTellsNobody(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
-		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"})
+	seedAt(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208", Project: "LEGION", Title: "root",
+		Phase: phase.Testing, Generation: 1, Status: "testing", Rank: "U"}, phase.Testing)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: "LEGION-208", Repo: "sjawhar/legion",
 		Number: 42, Branch: "legion/LEGION-208", HeadSHA: "head"})
 	seedPhase(t, pool, record.PhaseRow{Issue: "LEGION-208", Role: claim.RoleImplementer, Claim: "implement-claim"})
@@ -612,22 +613,64 @@ func startTask(t *testing.T, pool *pgxpool.Pool, role claim.Role) string {
 // implementerPass is the implementer's count of the issue's moves back into an earlier phase.
 func implementerPass(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	var pass int
-	if err := pool.QueryRow(context.Background(), "select pass from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&pass); err != nil {
-		t.Fatalf("read the implementer's pass: %v", err)
-	}
-	return pass
+	return returnCountsOf(t, pool, "LEGION-208").Pass
 }
 
 // implementerRounds is the implementer's count of the review rounds a review ended by requesting
 // changes, which review_round_cap bounds.
 func implementerRounds(t *testing.T, pool *pgxpool.Pool) int {
 	t.Helper()
-	var rounds int
-	if err := pool.QueryRow(context.Background(), "select rounds from phases where issue = 'LEGION-208' and role = 'implementer'").Scan(&rounds); err != nil {
-		t.Fatalf("read the implementer's rounds: %v", err)
+	return returnCountsOf(t, pool, "LEGION-208").Rounds
+}
+
+// returnCountsOf is the counts of returns of key's one task at its generation, where the workflow
+// keeps them (record.Store.ReturnCounts): on the task of its plan of one task, or on its
+// implementer's phases row where its generation has no plan rows.
+func returnCountsOf(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
+	t.Helper()
+	var counts record.ReturnCounts
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		generation, task, err := countedTask(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		counts, err = record.NewStore().ReturnCounts(t.Context(), tx, key, generation, task)
+		return err
+	})
+	return counts
+}
+
+// seedReturnCounts writes counts as the counts of returns of key's one task at its generation,
+// where returnCountsOf reads them and the workflow counts on from them
+// (record.Store.PutReturnCounts): the counts of the moves back behind the issue before the test's
+// own moves.
+func seedReturnCounts(t *testing.T, pool *pgxpool.Pool, key string, counts record.ReturnCounts) {
+	t.Helper()
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		generation, task, err := countedTask(t.Context(), tx, key)
+		if err != nil {
+			return err
+		}
+		return record.NewStore().PutReturnCounts(t.Context(), tx, key, generation, task, counts)
+	})
+}
+
+// countedTask is key's generation and the task whose counts of returns it keeps there: the one
+// task of its plan, or defaultTask where its generation has no plan rows.
+func countedTask(ctx context.Context, tx pgx.Tx, key string) (uint64, string, error) {
+	records := record.NewStore()
+	issue, err := records.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return 0, "", fmt.Errorf("read %s for its counts of returns: %v", key, err)
 	}
-	return rounds
+	stored, err := records.Plan(ctx, tx, key, issue.Generation)
+	if err != nil || stored == nil {
+		return issue.Generation, defaultTask, err
+	}
+	if len(stored.Tasks) != 1 {
+		return 0, "", fmt.Errorf("%s's plan holds %d tasks, want one to count the returns of", key, len(stored.Tasks))
+	}
+	return issue.Generation, stored.Tasks[0].Task, nil
 }
 
 // recordedPR is issue's pull request as the store reads it back.

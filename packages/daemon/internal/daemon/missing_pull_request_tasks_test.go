@@ -39,10 +39,6 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			record.PlanStep{Issue: "CAPTURE-1", Generation: 1, Task: id, Position: 2, Role: "reviewer", Type: "review", Agent: claim.Agent("reviewer" + suffix)})
 	}
 	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
-			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
-			return err
-		}
 		if err := records.PutPlan(ctx, tx, v, rows, steps); err != nil {
 			return err
 		}
@@ -60,6 +56,12 @@ func seedTasks(t *testing.T, pool *store.Pool, ids []string, reviewing string, p
 			if err := records.MoveTask(ctx, tx, "CAPTURE-1", 1, id, record.TaskPlace{Kind: record.PlaceStep, Position: at}, record.TaskRunning); err != nil {
 				return err
 			}
+		}
+		// The issue stands in implementing over the tasks just placed (seedIssueAt): a task at an
+		// implementer's step runs the least finished work.
+		if _, err := seedIssueAt(ctx, tx, records, record.Issue{Key: "CAPTURE-1", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-1",
+			Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}, phase.Implementing); err != nil {
+			return err
 		}
 		for _, pr := range prs {
 			if err := records.PutPullRequest(ctx, tx, pr); err != nil {
@@ -281,8 +283,9 @@ func TestAHeldTaskIsNotToldItsPullRequestIsMissing(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
-				return records.PutIssue(ctx, tx, *issue)
+				issue.Hold = &record.Hold{From: phase.Implementing, Reason: record.HoldEscalated}
+				_, err = seedIssueAt(ctx, tx, records, *issue, phase.Held)
+				return err
 			}); err != nil {
 				t.Fatalf("hold task %s: %v", tc.task, err)
 			}

@@ -596,7 +596,7 @@ func TestASlotWriteQueuesOneStateEventNamingTheSlotItMoved(t *testing.T) {
 	recordIssue := func(t *testing.T, key string) {
 		t.Helper()
 		if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-			record.SeedAt(t, tx, changeIssue(key, phase.Implementing), phase.Implementing)
+			seedAt(t, tx, changeIssue(key, phase.Implementing), phase.Implementing)
 			return nil
 		}); err != nil {
 			t.Fatalf("record %s: %v", key, err)
@@ -716,7 +716,7 @@ func TestATreeReleaseQueuesOneStateEventForEachSlotItFrees(t *testing.T) {
 			for _, key := range append([]string{root}, members...) {
 				issue := changeIssue(key, phase.Implementing)
 				issue.Tree = root
-				record.SeedAt(t, tx, issue, issue.Phase)
+				seedAt(t, tx, issue, issue.Phase)
 			}
 			for key, index := range slots {
 				if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: admitted}); err != nil {

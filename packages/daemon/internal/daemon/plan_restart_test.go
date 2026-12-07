@@ -16,11 +16,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -156,10 +159,11 @@ func (r *ownerStepsRig) waitBoots(count int) {
 // (step_stop), and a parent held before its retro for the child beneath it. The daemon stops and a
 // second one boots on the same store: once its boot has applied its resume by rule, neither issue
 // has a start queued or a launch, the tester is still suspended by the daemon, and each hold stands.
-// The control clears the stop with SQL before the second boot, the issue's hold and its task's
-// stopped state, which the workflow writes and clears together (stopTask, startAtFirstStep): a stopped
-// task's step is no running step (record.Issue.Running), whatever the issue's phase. The boot's
-// resume by rule then starts the tester again.
+// The control clears the stop before the second boot as the workflow writes and clears it together
+// (stopTask, startAtFirstStep), the issue's hold and its task's stopped state: task a running at
+// testing again, the issue standing in testing on it (seedIssueAt), where a stopped task's step is
+// no running step (record.Issue.Running), whatever the issue's phase. The boot's resume by rule
+// then starts the tester again.
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
@@ -186,13 +190,20 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 		}
 	})
 
-	t.Run("control: the hold cleared by SQL before the second boot", func(t *testing.T) {
+	t.Run("control: the stop cleared before the second boot", func(t *testing.T) {
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {
-			r.exec("update issues set phase = 'testing', held_from = null where key = $1", stopped)
-			r.exec(`update plan_tasks set state = 'running', stopped_reason = '' where issue = $1 and task = 'a'
-				and generation = (select generation from issues where key = $1)`, stopped)
+			if err := store.Transact(context.Background(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+				issue, err := r.records.Issue(ctx, tx, stopped)
+				if err != nil || issue == nil {
+					return fmt.Errorf("read %s: %v (recorded %t)", stopped, err, issue != nil)
+				}
+				_, err = seedIssueAt(ctx, tx, r.records, *issue, phase.Testing)
+				return err
+			}); err != nil {
+				t.Fatalf("clear the stop of %s: %v", stopped, err)
+			}
 		})
 		r.waitBoots(2)
 		r.awaitLaunch(r.tokenOf(stopped, claim.RoleTester))

@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // Each statement that picks one role's row of an issue among many issues' rows answers from the

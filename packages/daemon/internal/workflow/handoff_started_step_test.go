@@ -21,7 +21,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 			pool := migratedPool(t)
 			engine := testEngine(config.DesignGateRootIssues, nil)
 			issue := record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"}
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, issue.Phase)
 			token := seedPhaseWorker(t, pool, issue.Key, claim.RoleTester, "")
 			row := record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: token, Entry: 1, EntryTask: "test this change"}
 			switch which {
@@ -39,7 +39,7 @@ func TestOnlyAStartedStepOfThisRunCanReportALeftPhase(t *testing.T) {
 					return engine.ClearGeneration(t.Context(), tx, issue, time.Now())
 				})
 				issue.Generation++
-				seedIssue(t, pool, issue)
+				seedAt(t, pool, issue, issue.Phase)
 				if _, err := pool.Exec(t.Context(), "update claims set serving_generation = $2 where token = $1", string(token), issue.Generation); err != nil {
 					t.Fatal(err)
 				}

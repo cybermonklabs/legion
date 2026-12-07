@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"reflect"
 	"slices"
 	"testing"
 	"time"
@@ -11,58 +10,10 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
-
-// The architect of an accepting step holds the issue in the holder form, so the move into
-// accepting writes the record of that step's agent by the fresh agent's rule (startNamedStep,
-// Engine.baselineTold), under the name agentOf gives the agent of the accepting step's place: the
-// name the issue's running step there carries (record.RunningStep.Agent) and the one the gate's
-// opening settles for it (acceptingStepAgent). On an issue with no plan rows that is the
-// architect's own name, the role phase.RoleFor answers at accepting, and its record is written from
-// the issue's own record at version 3, since no step of the task ran before it under an agent with
-// a record of its own. agentOf is never asked at admitted, where no step stands
-// (TestAnIssueAtAdmittedRunsNoStep). A record written under the accepting step's own role,
-// acceptance, would leave the architect's step reading the issue's own record, which every agent
-// with no record of its own reads and credits too.
-func TestAMoveIntoAcceptingWritesTheRecordOfTheAcceptingStepsAgent(t *testing.T) {
-	t.Parallel()
-	const key = "LEGION-208"
-	pool := migratedPool(t)
-	seedIssue(t, pool, record.Issue{Key: key, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: key,
-		Project: "LEGION", Title: "root", Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "U"})
-	seedPhase(t, pool, record.PhaseRow{Issue: key, Role: claim.RoleReviewer, Claim: "review-claim", HandoffRecord: "review-1", HandoffVersion: 1,
-		Summary: "looks right"})
-	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
-	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: key, Repo: "sjawhar/legion", Number: 42, Branch: "legion/" + key,
-		HeadSHA: headOne, CheckedHead: headOne, Failing: []string{}})
-	took3 := map[record.DesignStep]int{record.DesignStepSpec: 3}
-	seedTold(t, pool, key, record.AudienceHolder, took3)
-
-	applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-		intake.PullRequestReview{Repo: "sjawhar/legion", Number: 42, State: "approved", CommitID: headOne, HeadSHA: headOne, Author: testReviewApp,
-			Body: reviewBody("ship it", headOne)})
-	assertPhase(t, pool, phase.Accepting)
-
-	var issue *record.Issue
-	seedRecord(t, pool, func(tx pgx.Tx) error {
-		var err error
-		issue, err = record.NewStore().Issue(t.Context(), tx, key)
-		return err
-	})
-	architect := claim.Agent(claim.RoleArchitect)
-	if agent := acceptingStepAgent(*issue); agent != architect || len(issue.Running) != 1 || issue.Running[0].Agent != architect {
-		t.Fatalf("%s's accepting step names the agent %q and its running steps are %+v, want the architect's step of agent %q",
-			key, agent, issue.Running, architect)
-	}
-	if got, held := agentVersions(t, pool, key, key, architect); !held || !reflect.DeepEqual(got, took3) {
-		t.Fatalf("the record of %s's architect after the move into accepting = %v (held %t), want its own at %v: the issue's own record",
-			key, got, held, took3)
-	}
-}
 
 // Each open step settles the opening of its own agent. LEGION-208, the root of its tree, runs task
 // a at the implementer's step 1, worked by implementer-a, and task b at the reviewer's step 2,

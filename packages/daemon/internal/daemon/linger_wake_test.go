@@ -84,8 +84,8 @@ func TestTheAdmissionBlockALingerDeadlineChangesIsPublishedAtTheDeadline(t *test
 	until := time.Now().Add(4 * time.Second).UTC().Truncate(time.Microsecond)
 	r.seed(t, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
 		parked := r.root(root, "A", "backlog")
-		parked.Phase, parked.LingerUntil = phase.Done, &until
-		if err := records.PutIssue(ctx, tx, parked); err != nil {
+		parked.LingerUntil = &until
+		if _, err := seedIssueAt(ctx, tx, records, parked, phase.Done); err != nil {
 			return err
 		}
 		if _, err := records.OpenTreeLifecycle(ctx, tx, "legion", root, treelifecycle.AuthorityWorkflow); err != nil {

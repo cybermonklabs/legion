@@ -784,7 +784,7 @@ func (r *cutoverRig) startOrOweMark(t *testing.T) bool {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	control := startedAgainIssue(r.cfg, r.cfg.Project+"-99", r.cfg.Project+"-99", phase.Merging)
-	if err := r.records.PutIssue(ctx, tx, control); err != nil {
+	if _, err := seedIssueAt(ctx, tx, r.records, control, phase.Merging); err != nil {
 		t.Fatalf("record the control issue: %v", err)
 	}
 	s, err := r.engine.PromotedScope(ctx, tx, control, claim.RoleMerger)

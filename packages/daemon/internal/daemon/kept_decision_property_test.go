@@ -4086,9 +4086,12 @@ func (r *keptRun) putIssue(issue record.Issue) {
 	}
 }
 
+// putIssueErr seeds issue standing at its phase (seedIssueAt), which moves its task and its runs
+// where an earlier seed of it stood elsewhere.
 func (r *keptRun) putIssueErr(issue record.Issue) error {
 	return store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutIssue(r.ctx, tx, issue)
+		_, err := seedIssueAt(r.ctx, tx, r.records, issue, issue.Phase)
+		return err
 	})
 }
 

@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // A defect of the change is recorded, read back while it is open, withdrawn by the owner with a

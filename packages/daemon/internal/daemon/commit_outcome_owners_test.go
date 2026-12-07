@@ -191,7 +191,7 @@ func backfillOwner(kind string) func(t *testing.T) *ownerRig {
 		}
 		if _, err := direct.Exec(ctx, `insert into issues
 			(key, tree, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch)
-			values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'planning', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
+			values ('LEGION-REVIEW', 'LEGION-REVIEW', 'LEGION', 'review', 'admitted', 1, 'in_progress', 'A', 1, $1, $2)`, repo, branch); err != nil {
 			t.Fatalf("seed the record: %v", err)
 		}
 		github := newRepositoryGitHub(t, "main")

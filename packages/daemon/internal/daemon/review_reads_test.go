@@ -262,8 +262,9 @@ func holdFromReviewing(t *testing.T, pool *store.Pool) {
 		if err != nil {
 			return err
 		}
-		issue.Phase, issue.Hold = phase.Held, &record.Hold{From: phase.Reviewing}
-		return records.PutIssue(context.Background(), tx, *issue)
+		issue.Hold = &record.Hold{From: phase.Reviewing}
+		_, err = seedIssueAt(context.Background(), tx, records, *issue, phase.Held)
+		return err
 	}); err != nil {
 		t.Fatalf("hold CAPTURE-1 from reviewing: %v", err)
 	}
@@ -870,8 +871,8 @@ func TestARateLimitOnTheReviewsReadEndsTheRead(t *testing.T) {
 	seedCapture(t, pool, phase.Reviewing, "needs_review", completedReviewer("review-1"))
 	if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
-		if err := records.PutIssue(context.Background(), tx, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "second",
-			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V"}); err != nil {
+		if _, err := seedIssueAt(context.Background(), tx, records, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "CAPTURE-2", Project: "CAPTURE", Title: "second",
+			Phase: phase.Reviewing, Generation: 1, Status: "needs_review", Rank: "V"}, phase.Reviewing); err != nil {
 			return err
 		}
 		return records.PutPullRequest(context.Background(), tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2",

@@ -2,11 +2,13 @@ package record
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -14,232 +16,370 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// seededAt is the moment the default plan seedAt writes is given at, and the moment its first run
-// starts; each later run starts a minute after the one before.
-var seededAt = time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC)
-
-// seededStop is the reason seedAt stops a task for, where it seeds a stop's hold.
-const seededStop = "the owner stopped the task"
-
-// seedAt writes issue into the record standing at at, in a state the daemon can reach, and answers
-// issue as written: its Phase at, its Hold issue's own where at is held and none otherwise, and its
-// OwnState as seedAt wrote it. The daemon computes where an issue stands from its runs and plan
-// rows, its own state (Issue.OwnState), its wait on a person, its wait on its children and its
-// holds, never from issues.phase, so a working phase with no plan rows cannot be written
-// (dispatch://INFRA-4113/comment/4ae45e78-e0f6-410e-97ea-fed77754e35b): every test that needs an
-// issue at a phase seeds it here.
-//
-//   - admitted and done stand with no plan rows, on the issue's own state (admitted or done, where
-//     issue names none), and awaiting_person on its wait on a person (issue.Awaiting, which it
-//     requires), over the admitted of a run with no plan rows: seedAt writes no plan for them.
-//   - Every other phase stands on plan rows. Where issue's generation has none, seedAt writes the
-//     default plan of today's line: version 0 of the source default, with the one task default and
-//     the default steps (TodaysSteps), each step's agent named as the workflow names it
-//     (NameAgents).
-//   - Where the plan's one task is the task default and walks today's line (phase.Order), seedAt
-//     puts it where at stands: waiting at no act for admitted and awaiting_person; running at at's
-//     place for a phase of the line, and at the place of the start its wait holds for
-//     awaiting_children (issue.ChildrenWait, which it requires); held at the place of the hold's
-//     phase for held, for the hold's reason (issue.Hold, which it requires), or stopped there for a
-//     stop (HoldTaskStopped); and done at its merge for verifying, with the issue's own state
-//     verifying, and for done. A task it puts at a place takes its branch as its first start gives
-//     it (AssignTaskBranch: the issue's own), so a pull request on that branch is the task's. Its
-//     runs stand as its walk left them, each by the claim the start of its place names (the role
-//     that works the place, PlaceRole, in issue's project) and with no entry: an ended run of each
-//     place before the task's, of every place for a done task, and of the task's own place for a
-//     stop; and, at a working phase and under a hold of the task, the open run of the task's own
-//     place, which the entry into the phase opens (workflow's enter, startStep) and a hold keeps
-//     open, where no open run of that place stands. At awaiting_children the task's place has no
-//     run: the wait holds the start that opens it. Each other open run of the task at the
-//     generation is ended, as the next start settles it (workflow's settleStart). A plan of the
-//     test's own, which holds another task, is left as the test wrote it: the test writes where its
-//     tasks stand and their runs.
-//   - It writes the issue with the copy of where it stands through PutStanding, the one write of
-//     that copy: at, with issue's hold where at is held.
-//
-// It writes in tx, the caller's transaction, so a test seeds and reads in one transaction.
+// seedAt writes issue standing at at in tx, through the record's own store (NewStore), and answers
+// the issue as the store reads it back, failing t where the rule refuses the seed. It follows
+// recordtest.SeedAt (internal/record/recordtest), the one rule a test follows to seed an issue at a
+// phase, for the tests of this package that need its unexported names: recordtest imports record,
+// so no test of package record can call it. Every other test seeds through recordtest itself, in
+// the external test package (record_test). The tests that call this copy, and the names of record
+// each needs: architect_wake_test.go (controllerOnlyNoticeKind, validNoticeKind),
+// clear_generation_test.go (validNoticeKinds, validDecisionKinds, queuedChanges, clearedIssue),
+// outbox_awaits_pod_test.go (queuedAgainMark; its queueWaitingChecker, which owed_lease_test.go of
+// record_test calls too, seeds here), pass_chain_test.go (chainOf, byKey, openBeneathIn),
+// root_ancestors_test.go (chainOf, byKey), running_steps_test.go (readStepRows, runningStepsSQL)
+// and verifying_beneath_test.go (retroHoldsOf, passChain). This copy holds
+// recordtest.SeedAt's rule, every branch and every refusal of it, statement for statement, and
+// that function's doc comment states the rule: change the two together.
 func seedAt(t *testing.T, tx pgx.Tx, issue Issue, at phase.Phase) Issue {
 	t.Helper()
 	ctx := context.Background()
-	switch at {
-	case phase.Admitted, phase.Done:
-		if issue.OwnState == IssueStateNone {
-			issue.OwnState = IssueState(at)
-		}
-	case phase.AwaitingPerson:
-		if issue.Awaiting == nil {
-			t.Fatalf("seed %s at %s: it names no wait on a person, and only that wait stands an issue there", issue.Key, at)
-		}
-	case phase.Verifying:
-		if issue.OwnState == IssueStateNone {
-			issue.OwnState = IssueVerifying
-		}
-	}
-	seedTodaysTask(t, ctx, tx, issue, at)
-	var hold *Hold
-	if at == phase.Held {
-		hold = issue.Hold
-	}
-	if err := NewStore().PutStanding(ctx, tx, issue, PhaseCopy{Phase: at, Hold: hold}); err != nil {
-		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
-	}
-	issue.Phase, issue.Hold = at, hold
-	return issue
-}
-
-// standsWithNoPlanRows says whether an issue stands at p with no plan rows, on its own state or
-// its wait on a person alone (seedAt): admitted, awaiting_person and done.
-func standsWithNoPlanRows(p phase.Phase) bool {
-	return p == phase.Admitted || p == phase.AwaitingPerson || p == phase.Done
-}
-
-// seedTodaysTask is seedAt's write of the plan rows and the runs of issue standing at at: the
-// default plan of today's line where issue's generation has none and at is a phase that stands on
-// plan rows, and the task default of today's line, where the plan holds it alone, put where at
-// stands, with an ended run of each place before its own.
-func seedTodaysTask(t *testing.T, ctx context.Context, tx pgx.Tx, issue Issue, at phase.Phase) {
-	t.Helper()
 	records := NewStore()
-	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+	s, err := seedStandingAt(issue, at)
 	if err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
-	if stored == nil {
-		if standsWithNoPlanRows(at) {
-			return
-		}
-		steps := slices.Clone(TodaysSteps)
-		for i := range steps {
-			steps[i].Issue, steps[i].Generation = issue.Key, issue.Generation
-		}
-		version := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: PlanSourceDefault, GivenAt: seededAt}
-		task := PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
-			StepsByDefault: true, State: TaskWaiting}
-		if err := records.PutPlan(ctx, tx, version, []PlanTask{task}, NameAgents(nil, steps, nil)); err != nil {
-			t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
-		}
-		if stored, err = records.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
-		}
-	}
-	steps := stored.Steps[plan.DefaultTask]
-	if len(stored.Tasks) != 1 || stored.Tasks[0].Task != plan.DefaultTask || !slices.Equal(Line(steps, true), phase.Order) {
-		return
-	}
-	if at == phase.Admitted || at == phase.AwaitingPerson {
-		must(t, records.MoveTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask, TaskPlace{}, TaskWaiting))
-		return
-	}
-	from, state := at, TaskRunning
-	switch at {
-	case phase.Held:
-		if issue.Hold == nil {
-			t.Fatalf("seed %s at %s: it names no hold", issue.Key, at)
-		}
-		from = issue.Hold.From
-	case phase.AwaitingChildren:
-		if issue.ChildrenWait == nil {
-			t.Fatalf("seed %s at %s: it names no wait on its children", issue.Key, at)
-		}
-		from = issue.ChildrenWait.Start
-	case phase.Verifying, phase.Done:
-		from, state = phase.Merging, TaskDone
-	}
-	place, ok := PlaceOn(phase.Order, from)
-	if !ok {
-		t.Fatalf("seed %s at %s: no task of today's line stands at %s", issue.Key, at, from)
-	}
-	must(t, records.MoveTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask, place, state))
-	if _, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask); err != nil {
+	issue.OwnState, issue.Hold = s.own, s.hold
+	if err := seedTasks(ctx, tx, records, issue, s); err != nil {
 		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
 	}
-	if at == phase.Held {
-		if issue.Hold.Reason == HoldTaskStopped {
-			must(t, records.StopTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask, seededStop))
-		} else {
-			must(t, records.HoldTask(ctx, tx, issue.Key, issue.Generation, plan.DefaultTask, issue.Hold.Reason))
+	if err := records.PutStanding(ctx, tx, issue, PhaseCopy{Phase: at, Hold: s.hold}); err != nil {
+		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
+	}
+	written, err := records.Issue(ctx, tx, issue.Key)
+	if err != nil {
+		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
+	}
+	if written == nil {
+		t.Fatalf("seed %s at %s: the store reads no such issue after its write", issue.Key, at)
+	}
+	return *written
+}
+
+// seedPlaceRun is the run of the place a seed puts a task at: none, open, or ended
+// (recordtest's placeRun).
+type seedPlaceRun int
+
+const (
+	seedNoRun seedPlaceRun = iota
+	seedOpenRun
+	seedEndedRun
+)
+
+// seedStanding is where seedAt stands an issue at a phase (recordtest's standing): the phase whose
+// place its task stands at ("" for no act), the task's state and hold reason there, the run of
+// that place, the issue's own state, the hold of its copy, and whether a generation with no plan
+// rows takes the default plan.
+type seedStanding struct {
+	from    phase.Phase
+	state   TaskState
+	reason  HoldReason
+	run     seedPlaceRun
+	own     IssueState
+	hold    *Hold
+	planned bool
+}
+
+// seedStandingAt is where issue stands at at (seedStanding), or why no rows put it there
+// (recordtest's standingAt).
+func seedStandingAt(issue Issue, at phase.Phase) (seedStanding, error) {
+	if issue.Awaiting != nil && at != phase.AwaitingPerson {
+		return seedStanding{}, errors.New("it waits on a person (Awaiting), which stands it in awaiting_person, and the record holds that wait in no other phase")
+	}
+	if issue.ChildrenWait != nil && at != phase.AwaitingChildren {
+		return seedStanding{}, errors.New("it waits on its children (ChildrenWait), which the record holds in awaiting_children alone")
+	}
+	var s seedStanding
+	switch at {
+	case phase.Admitted:
+		return seedStanding{state: TaskWaiting, own: IssueAdmitted}, nil
+	case phase.AwaitingPerson:
+		if issue.Awaiting == nil {
+			return seedStanding{}, errors.New("it names no wait on a person (Awaiting), and only that wait stands an issue there")
+		}
+		return seedStanding{state: TaskWaiting, own: IssueAdmitted}, nil
+	case phase.Done:
+		return seedStanding{from: phase.Merging, state: TaskDone, run: seedEndedRun, own: IssueDone}, nil
+	case phase.Verifying:
+		return seedStanding{from: phase.Merging, state: TaskDone, run: seedEndedRun, own: IssueVerifying, planned: true}, nil
+	case phase.Held:
+		if issue.Hold == nil {
+			return seedStanding{}, errors.New("it names no hold (Hold)")
+		}
+		if issue.Hold.From == phase.Admitted && issue.Hold.Reason == HoldTaskStopped {
+			// A task stopped before its first act stands stopped at no act, no step of it ran, and
+			// the issue keeps the state of its own its admission wrote.
+			return seedStanding{state: TaskStopped, run: seedNoRun, own: IssueAdmitted, hold: issue.Hold, planned: true}, nil
+		}
+		s = seedStanding{from: issue.Hold.From, state: TaskHeld, reason: issue.Hold.Reason, run: seedOpenRun, hold: issue.Hold, planned: true}
+		switch issue.Hold.Reason {
+		case HoldTaskStopped:
+			s.state, s.reason, s.run = TaskStopped, "", seedEndedRun
+		case HoldForChildren:
+			s.run = seedNoRun
+		}
+	case phase.AwaitingChildren:
+		if issue.ChildrenWait == nil {
+			return seedStanding{}, errors.New("it names no wait on its children (ChildrenWait)")
+		}
+		s = seedStanding{from: issue.ChildrenWait.Start, state: TaskRunning, run: seedNoRun, planned: true}
+	default:
+		s = seedStanding{from: at, state: TaskRunning, run: seedOpenRun, planned: true}
+	}
+	if s.from != phase.Step && !slices.Contains(phase.Order, s.from) {
+		return seedStanding{}, fmt.Errorf("%q is no phase a place of a task's line stands in", s.from)
+	}
+	return s, nil
+}
+
+// seedTasks puts the tasks of issue's plan where s says, with their runs: the default plan written
+// first where the generation has none and s stands on plan rows (recordtest's placeTasks).
+func seedTasks(ctx context.Context, tx pgx.Tx, records Store, issue Issue, s seedStanding) error {
+	stored, err := records.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil {
+		return err
+	}
+	if stored == nil {
+		if !s.planned {
+			return nil
+		}
+		if s.from == phase.Step {
+			return errors.New("today's line holds no step of a role the deployment defines: write the plan whose step stands at step first, then seed the issue over it")
+		}
+		if stored, err = seedDefaultPlan(ctx, tx, records, issue); err != nil {
+			return err
 		}
 	}
-	places := make([]TaskPlace, 0, len(steps)+2)
-	for _, step := range steps {
-		places = append(places, TaskPlace{Kind: PlaceStep, Position: step.Position})
+	if len(stored.Tasks) == 1 {
+		return seedTask(ctx, tx, records, issue, stored, s)
 	}
-	places = append(places, TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge})
+	if s.state != TaskDone {
+		return nil
+	}
+	merging, _ := stored.MergingTask()
+	for _, task := range stored.Tasks {
+		if task.State == TaskDone || task.State == TaskLeft {
+			continue
+		}
+		place := task.Place
+		if task.Task == merging {
+			place = TaskPlace{Kind: PlaceMerge}
+		}
+		if err := records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, TaskDone); err != nil {
+			return err
+		}
+	}
+	_, err = seedEndOpenRuns(ctx, tx, records, issue, StepPlace{})
+	return err
+}
+
+// seedTask puts the one task of stored, issue's plan, where s says, with its runs (recordtest's
+// placeTask).
+func seedTask(ctx context.Context, tx pgx.Tx, records Store, issue Issue, stored *StoredPlan, s seedStanding) error {
+	task := stored.Tasks[0]
+	steps := stored.Steps[task.Task]
+	merging, _ := stored.MergingTask()
+	merges := task.Task == merging
+	var place TaskPlace
+	if s.from != "" {
+		line := Line(steps, merges)
+		var ok bool
+		if place, ok = PlaceOn(line, s.from); !ok {
+			return fmt.Errorf("the line %v of task %s holds no place of %s", line, task.Task, s.from)
+		}
+	}
+	if task.Place == place && task.State == s.state && task.HoldReason == s.reason {
+		// A task that already stands there is left as it stands, but for each open run of the
+		// generation that s keeps none of: a wait on the children that holds the start of the place
+		// the task runs at ends the open run it had there, as the settle of the move does.
+		var keep StepPlace
+		if s.run == seedOpenRun {
+			keep = place.StepPlace(task.Task)
+		}
+		_, err := seedEndOpenRuns(ctx, tx, records, issue, keep)
+		return err
+	}
+	moved := s.state
+	if moved == TaskHeld || moved == TaskStopped {
+		// A held or stopped task was running at its place when the hold or the stop came, and a
+		// task stopped at no act was waiting there for its first step.
+		moved = TaskRunning
+		if !place.Started() {
+			moved = TaskWaiting
+		}
+	}
+	if task.Place != place || task.State != moved {
+		if err := records.MoveTask(ctx, tx, issue.Key, issue.Generation, task.Task, place, moved); err != nil {
+			return err
+		}
+	}
+	if place.Started() {
+		if _, err := records.AssignTaskBranch(ctx, tx, issue.Key, issue.Generation, task.Task); err != nil {
+			return err
+		}
+	}
+	switch s.state {
+	case TaskHeld:
+		if err := records.HoldTask(ctx, tx, issue.Key, issue.Generation, task.Task, s.reason); err != nil {
+			return err
+		}
+	case TaskStopped:
+		if err := records.StopTask(ctx, tx, issue.Key, issue.Generation, task.Task, "task "+task.Task+" of "+issue.Key+" was stopped by its owner"); err != nil {
+			return err
+		}
+	}
+	return seedRuns(ctx, tx, records, issue, task.Task, steps, merges, place, s)
+}
+
+// seedRuns writes the runs of task, the task of issue whose steps are steps, standing at place as s
+// says: each open run of the generation ended but the open run of place where s keeps one, an
+// ended run of each place before place and of every place for a done task, an ended run of place
+// for a stop, and an open run of place where s opens one and none stands (recordtest's placeRuns).
+func seedRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, task string, steps []PlanStep, merges bool,
+	place TaskPlace, s seedStanding,
+) error {
+	if !claim.IsIssueKey(issue.Key) {
+		return nil
+	}
 	project := issue.Project
 	if project == "" {
 		project = claim.ProjectOfKey(issue.Key)
 	}
 	tokens, err := claim.ProjectToken(project)
 	if err != nil {
-		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
+		return err
 	}
-	// The run of the task's own place stays open where the issue entered its phase and the run
-	// goes on: at a working phase, whose entry opened it (workflow's enter, startStep), and under a
-	// hold of the task, which keeps it open. A stop ended it, a wait on the children holds the
-	// start that would open it, a hold for the children starts no retro (workflow's
-	// StartHeldRetro starts it once nothing holds it), and a done task ended every run.
-	stopped := at == phase.Held && issue.Hold.Reason == HoldTaskStopped
-	forChildren := at == phase.Held && issue.Hold.Reason == HoldForChildren
-	open := state == TaskRunning && at != phase.AwaitingChildren && !stopped && !forChildren
-	runs, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	var keep StepPlace
+	if s.run == seedOpenRun {
+		keep = place.StepPlace(task)
+	}
+	kept, err := seedEndOpenRuns(ctx, tx, records, issue, keep)
 	if err != nil {
-		t.Fatalf("seed %s at %s: %v", issue.Key, at, err)
+		return err
 	}
-	for _, run := range runs {
-		if run.Ref.Generation() == issue.Generation && run.Ref.Task().String() == plan.DefaultTask && (!open || run.Ref.Place() != place.StepPlace(plan.DefaultTask)) {
-			if _, ended, err := records.EndRun(ctx, tx, run.Ref); err != nil || !ended {
-				t.Fatalf("end the run %s left open before the seed of %s at %s = %t, %v", run.Ref.describe(), issue.Key, at, ended, err)
+	places := make([]TaskPlace, 0, len(steps)+2)
+	for i := range steps {
+		places = append(places, TaskPlace{Kind: PlaceStep, Position: i + 1})
+	}
+	if merges {
+		places = append(places, TaskPlace{Kind: PlaceRetro}, TaskPlace{Kind: PlaceMerge})
+	}
+	first := time.Now().UTC().Truncate(time.Microsecond).Add(-time.Duration(len(places)) * time.Minute)
+	for i, at := range places {
+		started := first.Add(time.Duration(i) * time.Minute)
+		switch {
+		case at.Rank() < place.Rank(), s.state == TaskDone, at == place && s.run == seedEndedRun:
+			if err := seedEndedRunAt(ctx, tx, records, issue, tokens, task, steps, at, started); err != nil {
+				return err
+			}
+		case at == place && s.run == seedOpenRun && !kept:
+			if _, err := seedStartRun(ctx, tx, records, issue, tokens, task, steps, at, started); err != nil {
+				return err
 			}
 		}
 	}
-	for i, ran := range places {
-		mark := seededAt.Add(time.Duration(i) * time.Minute)
-		switch {
-		case ran.Rank() < place.Rank() || state == TaskDone:
-			seedRun(t, ctx, tx, issue, tokens, ran, steps, mark, false)
-		case ran == place && open:
-			seedRun(t, ctx, tx, issue, tokens, ran, steps, mark, true)
-		case ran == place && stopped:
-			seedRun(t, ctx, tx, issue, tokens, ran, steps, mark, false)
-		}
-	}
+	return nil
 }
 
-// seedRun writes a run of place of the task default of issue at its generation, at at, by the claim
-// of the role that works the place (PlaceRole over steps) in project, as the start of that place
-// names it (workflow's stepClaim), with no entry. An open run (open) is started where the place
-// has no open run at that generation, as the entry into the place's phase opens it; an ended run is
-// started and ended where the place has no run at that generation at all.
-func seedRun(t *testing.T, ctx context.Context, tx pgx.Tx, issue Issue, project string, place TaskPlace, steps []PlanStep, at time.Time, open bool) {
-	t.Helper()
-	var ran bool
-	if err := tx.QueryRow(ctx, `select exists (select 1 from step_starts where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5
-		and (not $6::boolean or run = 'open'))`,
-		issue.Key, int64(issue.Generation), plan.DefaultTask, place.Kind, place.Position, open).Scan(&ran); err != nil {
-		t.Fatalf("seed the runs of %s: %v", issue.Key, err)
+// seedEndOpenRuns ends each open run of issue's generation but one at keep (the zero StepPlace keeps
+// none), and answers whether it kept one (recordtest's endOpenRuns).
+func seedEndOpenRuns(ctx context.Context, tx pgx.Tx, records Store, issue Issue, keep StepPlace) (bool, error) {
+	open, err := records.OpenRuns(ctx, tx, []string{issue.Key})
+	if err != nil {
+		return false, err
 	}
-	if ran {
-		return
+	kept := false
+	for _, run := range open {
+		if run.Ref.Generation() != issue.Generation {
+			continue
+		}
+		if keep != (StepPlace{}) && run.Ref.Place() == keep {
+			kept = true
+			continue
+		}
+		if _, _, err := records.EndRun(ctx, tx, run.Ref); err != nil {
+			return false, err
+		}
 	}
+	return kept, nil
+}
+
+// seedEndedRunAt writes an ended run of place of task (seedStartRun, then Store.EndRun) where the
+// place has no run at issue's generation (recordtest's endedRunAt).
+func seedEndedRunAt(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens, task string, steps []PlanStep,
+	place TaskPlace, started time.Time,
+) error {
+	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, place.StepPlace(task))
+	if err != nil || ran && latest.Ref.Generation() == issue.Generation {
+		return err
+	}
+	run, err := seedStartRun(ctx, tx, records, issue, tokens, task, steps, place, started)
+	if err != nil {
+		return err
+	}
+	_, _, err = records.EndRun(ctx, tx, run.Ref)
+	return err
+}
+
+// seedStartRun opens the run of place of task, a task of issue whose steps are steps, as its start
+// opens it (Store.StartRun) at started, under the claim of the role that works the place
+// (PlaceRole) in the project whose claim token is tokens, with no entry, and with the record the
+// start keeps: the workflow's id of that run (seedStepID) and its identity. A run of the place
+// still open, which can only be an earlier generation's (seedRuns ends the generation's own first),
+// is ended first, as a start settles the run of its own place (workflow's settleStart): the store
+// holds one open run of a place (recordtest's startRun).
+func seedStartRun(ctx context.Context, tx pgx.Tx, records Store, issue Issue, tokens, task string, steps []PlanStep,
+	place TaskPlace, started time.Time,
+) (Run, error) {
 	step, _ := StepAt(steps, place)
 	role := PlaceRole(place.Kind, step)
-	token, err := claim.NewToken(project, issue.Key, role)
+	token, err := claim.NewToken(tokens, issue.Key, role)
 	if err != nil {
-		t.Fatalf("seed the run of %s at %s %d: %v", issue.Key, place.Kind, place.Position, err)
+		return Run{}, fmt.Errorf("the run of %s %s/%s/%d: %w", issue.Key, task, place.Kind, place.Position, err)
 	}
-	records := NewStore()
-	run, err := records.StartRun(ctx, tx, issue.Key, place.StepPlace(plan.DefaultTask), RunStart{Claim: token, Generation: issue.Generation, StartedAt: at,
+	at := place.StepPlace(task)
+	latest, ran, err := records.LatestRun(ctx, tx, issue.Key, at)
+	if err != nil {
+		return Run{}, err
+	}
+	if ran && latest.Mark == RunOpen {
+		if _, _, err := records.EndRun(ctx, tx, latest.Ref); err != nil {
+			return Run{}, err
+		}
+	}
+	return records.StartRun(ctx, tx, issue.Key, at, RunStart{Claim: token, Generation: issue.Generation, StartedAt: started,
 		Record: func(ref StepRef) StepRecord {
-			return StepRecord{ID: fmt.Sprintf("seeded %s %s %d %d", issue.Key, place.Kind, place.Position, ref.Starts()), Task: plan.DefaultTask,
-				Step: place.Position, Kind: place.Kind, Role: string(role), Type: string(step.Type), Agent: string(token), Generation: issue.Generation, StartedAt: &at}
+			return StepRecord{ID: seedStepID(issue.Key, issue.Generation, at, ref.Starts()), Task: task, Step: place.Position, Kind: place.Kind,
+				Role: string(role), Type: string(step.Type), Agent: string(token), Generation: issue.Generation, StartedAt: &started}
 		}})
-	if err != nil {
-		t.Fatalf("seed the run of %s at %s %d: %v", issue.Key, place.Kind, place.Position, err)
+}
+
+// seedDefaultPlan writes issue's generation the plan of one task a run whose owner gave none walks,
+// as the first step of the run writes it (workflow's defaultRows): version 0 of the source default,
+// the task default waiting at no act, and today's steps (TodaysSteps), each named for its role
+// (NameAgents); and answers it as the store reads it (recordtest's putDefaultPlan).
+func seedDefaultPlan(ctx context.Context, tx pgx.Tx, records Store, issue Issue) (*StoredPlan, error) {
+	steps := slices.Clone(TodaysSteps)
+	for i := range steps {
+		steps[i].Issue, steps[i].Generation = issue.Key, issue.Generation
 	}
-	if open {
-		return
+	version := PlanVersion{Issue: issue.Key, Generation: issue.Generation, Source: PlanSourceDefault,
+		GivenAt: time.Now().UTC().Truncate(time.Microsecond)}
+	task := PlanTask{Issue: issue.Key, Generation: issue.Generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: TaskWaiting}
+	if err := records.PutPlan(ctx, tx, version, []PlanTask{task}, NameAgents(nil, steps, nil)); err != nil {
+		return nil, err
 	}
-	if _, ended, err := records.EndRun(ctx, tx, run.Ref); err != nil || !ended {
-		t.Fatalf("end the seeded run of %s at %s %d = %t, %v; want it ended", issue.Key, place.Kind, place.Position, ended, err)
-	}
+	return records.Plan(ctx, tx, issue.Key, issue.Generation)
+}
+
+// seedRecordNamespace is the namespace of every step record's id (workflow's stepRecordNamespace,
+// recordtest's stepRecordNamespace).
+var seedRecordNamespace = uuid.NewSHA1(uuid.NameSpaceOID, []byte("legion-step-record"))
+
+// seedStepID is the id of the record of one run of one step as the workflow writes it
+// (workflow.StepID, recordtest's stepID), so the record a seeded run keeps is the one the
+// workflow's end of that run writes.
+func seedStepID(issue string, generation uint64, place StepPlace, starts int64) string {
+	name := fmt.Sprintf("%s/%d/%s/%s/%d/%d", issue, generation, place.Task, place.Kind, place.Place, starts)
+	return uuid.NewSHA1(seedRecordNamespace, []byte(name)).String()
 }

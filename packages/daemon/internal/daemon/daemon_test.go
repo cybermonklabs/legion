@@ -1055,7 +1055,7 @@ func TestTheStateListsTheHeldLifecycleRowBehindItsIssuesRunningOne(t *testing.T)
 		t.Fatal(err)
 	}
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		if err := records.PutIssue(ctx, tx, held); err != nil {
+		if _, err := seedIssueAt(ctx, tx, records, held, phase.Held); err != nil {
 			return err
 		}
 		return records.Enqueue(ctx, tx, suspend)
@@ -1277,7 +1277,8 @@ func TestTheStateNamesThePacedCatchUpWaitingOnItsOutboxRow(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	due := now.Add(30 * time.Second)
 	if err := store.Transact(ctx, st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return records.PutIssue(ctx, tx, runningRoot(issue, phase.Implementing))
+		_, err := seedIssueAt(ctx, tx, records, runningRoot(issue, phase.Implementing), phase.Implementing)
+		return err
 	}); err != nil {
 		t.Fatalf("record the running root: %v", err)
 	}

@@ -316,10 +316,13 @@ func TestStateEventsArePublishedOnTheProjectsStateSubjectInSequence(t *testing.T
 		t.Fatalf("the state topic of project legion is %q, want notifications.legion.legion.state", topic)
 	}
 	issue := stateIssue()
+	// Each move stands the issue at its phase on the rows the daemon computes it from
+	// (seedIssueAt), whose one write of the copy queues the move's state row.
 	moveTo := func(at phase.Phase) stateWrite {
 		return func(ctx context.Context, tx pgx.Tx, records record.Store) error {
 			issue.Phase = at
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, at)
+			return err
 		}
 	}
 	one := func(ids []int64) int64 {
@@ -493,7 +496,8 @@ func TestTheStateEventsOfOneTransactionArePublishedAsOneMessage(t *testing.T) {
 				return err
 			}
 			issue.Phase = phase.Planning
-			return records.PutIssue(ctx, tx, issue)
+			_, err := seedIssueAt(ctx, tx, records, issue, phase.Planning)
+			return err
 		})
 		rows := r.stateRows(t)
 		if len(ids) != 3 || len(rows) != 3 {

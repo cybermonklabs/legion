@@ -72,7 +72,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			issue(doneRoot, doneRoot, "", phase.Done, "done"),
 			issue(doneRootMember, doneRoot, doneRoot, phase.Admitted, "todo"),
 		} {
-			record.SeedAt(t, tx, seeded, seeded.Phase)
+			seedAt(t, tx, seeded, seeded.Phase)
 		}
 		// The member at step: its plan `implementer checker`, its task running at the checker's
 		// step, and that step's open run, the run the record of it reads its step role from.
@@ -95,7 +95,7 @@ func TestAnAdmissionJudgementReadsOnlyTheJudgedTables(t *testing.T) {
 			}}); err != nil {
 			return err
 		}
-		record.SeedAt(t, tx, issue(stepping, root, root, phase.Step, "in_progress"), phase.Step)
+		seedAt(t, tx, issue(stepping, root, root, phase.Step, "in_progress"), phase.Step)
 		if err := records.PutSlot(ctx, tx, record.Slot{Issue: root, Index: 0, AdmittedAt: now}); err != nil {
 			return err
 		}

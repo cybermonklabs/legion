@@ -63,7 +63,8 @@ func stepVerdict(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, r
 
 // seedStepsAt writes the plan of key's run whose task a has the steps words, with the type of
 // each role in types stored for it (the plan's rows as a deployment that defines those roles
-// stores them), and its task running at step at.
+// stores them), and its task running at step at, and writes the copy of where those rows put key
+// (standAsRows).
 func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, at int, types map[string]string, words ...string) {
 	t.Helper()
 	seedStepsPlan(t, pool, key, generation, words...)
@@ -75,6 +76,7 @@ func seedStepsAt(t *testing.T, pool *pgxpool.Pool, key string, generation uint64
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().MoveTask(t.Context(), tx, key, generation, "a", stepPlace(at), record.TaskRunning)
 	})
+	standAsRows(t, pool, key)
 }
 
 // lastEndOfStep is the newest end of the step at place step in key's step records.
@@ -355,10 +357,9 @@ func TestTwoDeploymentStepsAreTwoPlaces(t *testing.T) {
 // A move back to step does not say which step where more than one earlier step runs as step, so
 // it is refused naming the two nearest and the report that names one, and nothing moves; with one
 // earlier step that runs as step, the move goes there and starts its role. The earlier steps are
-// counted before where the task stands in the issue's phase (Walk.placeIn): a task at no act whose
-// issue already stands in accepting stands at the place of the acceptance, and is refused the same
-// way, while the task of a held issue stands at no place of held, so no backward row of held
-// serves the move, which is the refusal it gets.
+// counted before where the task stands in the issue's phase (Walk.placeIn), while the task of a
+// held issue stands at no place of held, so no backward row of held serves the move, which is the
+// refusal it gets.
 func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	t.Parallel()
 	const refusal = "task a of LEGION-208 has more than one earlier step that runs as step; the two nearest are %s and %s, so a move back to " +
@@ -370,7 +371,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		words    []string
-		noAct    bool
 		held     bool
 		two      []record.TaskPlace
 		returnTo record.TaskPlace
@@ -380,8 +380,6 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)")},
 		{name: "three earlier steps, the two nearest named", words: []string{"implementer", "checker", "critic", "linter", "acceptance:owner"},
 			two: []record.TaskPlace{stepPlace(3), stepPlace(4)}, refused: fmt.Sprintf(refusal, "3 (critic)", "4 (linter)")},
-		{name: "a task at no place in accepting", words: twoEarlier, noAct: true, two: []record.TaskPlace{stepPlace(2), stepPlace(3)},
-			refused: fmt.Sprintf(refusal, "2 (checker)", "3 (linter)")},
 		{name: "a held issue", words: twoEarlier, held: true, refused: noRow},
 		{name: "one earlier step", words: []string{"implementer", "checker", "acceptance:owner"}, returnTo: stepPlace(2)},
 	} {
@@ -389,11 +387,7 @@ func TestABackwardMoveToStepNamesWhichStep(t *testing.T) {
 			pool := migratedPool(t)
 			engine := deploymentEngine()
 			root := stepRoot(t, pool, phase.Accepting)
-			if tc.noAct {
-				seedStepsPlan(t, pool, root.Key, root.Generation, tc.words...)
-			} else {
-				seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
-			}
+			seedStepsAt(t, pool, root.Key, root.Generation, len(tc.words), map[string]string{"checker": "testing", "critic": "review", "linter": "testing"}, tc.words...)
 			if tc.held {
 				holdFrom(t, pool, root.Key, phase.Accepting)
 			}
@@ -703,8 +697,9 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostStopsTheTask(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	})
 
 	returnsFromChildren(t, pool, engine, cwParent)
 
@@ -737,8 +732,9 @@ func TestAReturnOntoAStepWhoseRoleTheDeploymentLostWritesTheStatusOfStep(t *test
 	t.Parallel()
 	pool := migratedPool(t)
 	engine := lostChecker()
-	waiting := cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-	seedStepsAt(t, pool, cwParent, waiting.Generation, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	cwSeedWaitingOn(t, pool, cwParent, phase.Reviewing, func() {
+		seedStepsAt(t, pool, cwParent, 1, 3, map[string]string{string(deploymentChecker): "testing"}, "implementer", string(deploymentChecker), "reviewer")
+	})
 	if _, err := pool.Exec(t.Context(), "update issues set status = 'todo', dispatch_status = 'todo' where key = $1", cwParent); err != nil {
 		t.Fatalf("record %s showing todo: %v", cwParent, err)
 	}

@@ -1,4 +1,4 @@
-package record
+package record_test
 
 import (
 	"context"
@@ -8,20 +8,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
-
-// chainIssue is one member of the tree the chain tests are read over, on the repository every
-// record carries.
-func chainIssue(key, tree, parent string, stands phase.Phase, status string) Issue {
-	issue := Issue{Key: key, Tree: tree, Project: "LEGION", Title: key, Phase: stands, Generation: 1,
-		Status: status, DispatchStatus: status, Rank: key, HandedOver: true,
-		Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"}
-	if parent != "" {
-		issue.Parent = ParentOf(parent)
-	}
-	return issue
-}
 
 // The hold under an accepted ancestor, where that ancestor is not the tree's root and a done
 // parent stands between it and the held issue. The doors into the workflow walk the whole tree
@@ -99,26 +88,6 @@ func TestTheLineHoldsAnIssueUnderAnAcceptedAncestorAboveADoneParent(t *testing.T
 			t.Fatalf("the issues beneath %s that are still in the workflow = %v, want none: the one the daemon holds is left out", merging, open)
 		}
 	})
-}
-
-// recordOf is the record of key among members.
-func recordOf(members []Issue, key string) Issue {
-	for _, member := range members {
-		if member.Key == key {
-			return member
-		}
-	}
-	return Issue{}
-}
-
-// inLine says whether key stands in the waiting line.
-func inLine(line []LineEntry, key string) bool {
-	for _, entry := range line {
-		if entry.Issue.Key == key {
-			return true
-		}
-	}
-	return false
 }
 
 // A lane whose lease lapsed may be slow rather than dead, and every move it has left is matched

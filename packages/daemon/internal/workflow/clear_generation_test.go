@@ -51,7 +51,7 @@ func TestClearGenerationResetsAnOpenPullRequestsCheckSettlement(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-285")
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	pr := record.PullRequest{
 		Issue: issue.Key, Repo: "acme/widgets", Number: 1359, Branch: "legion/LEGION-285",
 		HeadSHA: "red-tests", HeadUpdatedAt: time.Date(2026, 9, 25, 21, 0, 0, 0, time.UTC),
@@ -94,7 +94,7 @@ func TestClearGenerationKeepsThePassAndResetsTheRounds(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "legion-286-implementer",
 		HandoffCommit: "handoff-4", Pass: 4, Rounds: 2, Verdict: "pass"})
 	clearIssueGeneration(t, pool, issue)
@@ -113,7 +113,7 @@ func TestClearGenerationClearsTheHandoffRecordAndKeepsTheLastNamed(t *testing.T)
 	t.Parallel()
 	pool := migratedPool(t)
 	issue := clearedIssue("LEGION-286")
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleTester, Claim: "tester", HandoffRecord: "test-record", HandoffVersion: 2, LastHandoff: "test-record", Verdict: "pass"})
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer", HandoffCommit: "head", HandoffRecord: "implement-record", HandoffVersion: 1, LastHandoff: "implement-record", Rounds: 1,
 		BackwardMoves: map[string]int{"testing-implementing": 1}, CapTold: 3})
@@ -151,7 +151,7 @@ func TestClearGenerationClearsTheEntryTaskAndLeavesTheEntry(t *testing.T) {
 	raised := time.Date(2026, 9, 20, 0, 0, 0, 0, time.UTC)
 	const retried = "Continue the change. Issue: LEGION-287. Phase: implementing. Reason: the runner is back."
 	given := record.GivenTask{Task: retried, Entry: 3, Generation: issue.Generation}
-	seedIssue(t, pool, issue)
+	seedAt(t, pool, issue, issue.Phase)
 	seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: "implementer",
 		Entry: 3, EntryTask: "Continue the change. Issue: LEGION-287. Phase: implementing.", EntryRaisedAt: raised, Given: given})
 	if rows := issuePhases(t, pool, issue.Key); len(rows) != 1 || rows[0].Given != given {
@@ -202,7 +202,7 @@ func TestClearGenerationClearsTheWaitTheArchitectsEntryKept(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
 			issue := clearedIssue(tc.key)
-			seedIssue(t, pool, issue)
+			seedAt(t, pool, issue, issue.Phase)
 			seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: claim.RoleArchitect, Claim: "architect", Entry: 3,
 				EntryTask: resumed, EntryAwaiting: &record.Awaiting{Ask: "ask-1", AnsweredBy: record.AnsweredByAsk}, EntryRaisedAt: raised})
 			seedRecord(t, pool, func(tx pgx.Tx) error { return tc.clear(tx, issue) })

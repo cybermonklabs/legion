@@ -27,7 +27,7 @@ func TestConflictDoesNotInterruptActiveRound(t *testing.T) {
 			} {
 				t.Run(tc.name, func(t *testing.T) {
 					pool := seedConflictIssue(t, at, PhaseStatus(at), record.PullRequest{})
-					worker := RoleFor(at)
+					worker := record.TodaysRole(at)
 					entry := entryRow(t, pool, worker)
 					var reads []string
 					applyRefusingNothing(t, pool, readingEngine(&reads), basePushOntoMain)
