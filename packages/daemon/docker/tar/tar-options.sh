@@ -136,7 +136,7 @@ grep -Eq '^drwxr-xr-x [^ ]+/[^ ]+ .* \./sub/$' v.list || fail "no directory line
 grep -Eq '^lrwxrwxrwx [^ ]+/[^ ]+ .* \./link -> a\.txt$' v.list || fail "no link line for ./link -> a.txt: $(grep 'link' v.list)"
 pass "the listing names the owner, the mode and the type"
 
-# -z: .github/scripts/ci-tools.sh (`tar -xzOf`), and most archives the repository reads.
+# -z: most archives the repository reads, packages/pi-legion/scripts/prepack.test.ts (`tar xzOf`) among them.
 option '-z'
 t -czf z.tgz -C src . || fail "tar -czf exited $?"
 [ "$(magic z.tgz 2)" = 1f8b ] || fail "z.tgz starts with $(magic z.tgz 2), not gzip's 1f8b"
@@ -157,12 +157,19 @@ t -xzf u.tgz -C uout || fail "tar -xzf u.tgz exited $?"
 same_tree src uout || fail "the tree extracted from u.tgz differs from src"
 pass "the archive that 'gzip -1' compressed reads back with -z"
 
-# -O: .github/scripts/ci-tools.sh (`tar -xzOf ARCHIVE MEMBER > DESTINATION`),
+# -O: .github/scripts/ci-tools.sh (`tar -xOf ARCHIVE MEMBER > DESTINATION`, which names no
+# compression option and reads a gzip or an xz archive by the compression tar detects in it),
 # packages/pi-legion/scripts/prepack.test.ts (`tar xzOf`).
 option '-O'
 t -xzOf z.tgz ./sub/deep/f > o.out || fail "tar -xzOf exited $?"
 cmp -s o.out src/sub/deep/f || fail "tar -xzOf gave $(od -c o.out | sed -n 1p), not the member's bytes"
-pass "one member's bytes on stdout"
+t -xOf z.tgz ./sub/deep/f > od.out || fail "tar -xOf of the gzip archive exited $?"
+cmp -s od.out src/sub/deep/f || fail "tar -xOf of the gzip archive gave $(od -c od.out | sed -n 1p), not the member's bytes"
+t -cf x.tar -C src . || fail "tar -cf exited $?"
+xz -k x.tar || fail "xz -k x.tar exited $?"
+t -xOf x.tar.xz ./sub/deep/f > ox.out || fail "tar -xOf of the xz archive exited $?"
+cmp -s ox.out src/sub/deep/f || fail "tar -xOf of the xz archive gave $(od -c ox.out | sed -n 1p), not the member's bytes"
+pass "one member's bytes on stdout, with -z and with the compression tar detects in a gzip and an xz archive"
 
 # -p: packages/claude-envoy/tests/codex-packed.test.ts (`tar -xzpf`).
 option '-p'

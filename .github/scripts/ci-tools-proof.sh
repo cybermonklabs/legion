@@ -722,14 +722,15 @@ def corrupted_offset(row, name, file, size):
     edit that moves the sha256 of what the reader of these bytes is held to, and None for a file
     of no bytes, which has no byte to change.
     For most names it is the last byte of the file, which is what the row's digest is of, and
-    for a gzipped tarball it is part of the framing `tar -xz` reads, so the member read refuses
+    for a gzipped tarball it is part of the framing `tar -xO` reads, so the member read refuses
     it before any digest does.
     A zip is the exception, measured on 2026-11-09 against this rig's own wheel: its last byte
     is inside the end-of-directory record, which a reader taking a member out never looks at,
     so a wheel changed there hands the pinned binary back whole and the case installs it. The
     byte changed is the last one of the member's own stored data instead, which is what the
-    row's `digest` answers for, and python3's zipfile then hands over no member at all, because
-    the CRC the archive carries for it no longer matches what it holds.
+    row's `digest` answers for, and the helper's `unzip -p` then refuses the member, because the
+    CRC the archive carries for it no longer matches what it holds, and the helper removes the
+    bytes unzip wrote before it refused.
     """
     if size == 0:
         return None
@@ -909,7 +910,7 @@ describe() {
 }
 
 # pack_npm <row> <binary> <tarball>: the binary as the npm registry serves it, a gzipped tar whose
-# one member is the row's `npm_member`, so the helper's own `tar -xzO` of it reads the same bytes
+# one member is the row's `npm_member`, so the helper's own `tar -xO` of it reads the same bytes
 # it reads from the registry.
 # The member is a hard link and the compression is gzip's fastest level: both files are under
 # this rig's own directory, and the tarball is served over 127.0.0.1 to a reader that takes any
@@ -927,8 +928,8 @@ pack_npm() {
 }
 
 # pack_zip <row> <binary> <archive>: the binary as PyPI serves it, a zip whose one member is the
-# row's `second_member`, so the helper's own zipfile read of it takes out the same bytes it takes
-# out of the wheel. python3's zipfile writes it, because python3's zipfile is what reads it.
+# row's `second_member`, so the helper's own `unzip -p` of it takes out the same bytes it takes
+# out of the wheel. python3's zipfile writes it, since a runner need have no zip command.
 # The member is stored rather than deflated, for the reason pack_npm compresses at gzip's
 # fastest level: the archive is served over 127.0.0.1 to a reader that takes either, and the
 # seconds are on the proof job's critical path.
@@ -954,8 +955,8 @@ with zipfile.ZipFile(archive, "w", zipfile.ZIP_STORED) as held:
 # The member comes out with the helper's own ci_tools_extract, the one place this repository
 # takes a member out of an archive, and the archive's own path stands in for the address it
 # would have come from: ci_tools_extract reads the shape off that name, and the names this rig
-# packs under are the names the origin serves, so a `.tgz` goes to `tar -xzO` and a `.whl` to
-# python3's zipfile exactly as an install's would.
+# packs under are the names the origin serves, so a `.tgz` goes to `tar -xO` and a `.whl` to
+# `unzip -p` exactly as an install's would.
 # What comes out is held to the row's digest with ci_tools_verify, as stage_member below holds
 # the member it takes out: ci_tools__hold behind that call is this repository's one digest
 # comparison, so this rig writes no second reading of what a match is.

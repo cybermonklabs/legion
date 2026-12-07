@@ -246,6 +246,20 @@ jobs:
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/ci-tools.test.sh .github/scripts/ci-tools.test.sh
 
+      # The filler's harness pushes with a real ORAS 1.4.0, which it takes from PATH and refuses to
+      # run without. install-mise prepares it as every other job prepares its tools, with mise.lock's
+      # checksum and the row's copy behind it, and the step after it puts the directory mise
+      # installed it in on PATH for the harness. Both carry the harness's own gate.
+      - name: Install ORAS for the tool copy filler's harness
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"')
+        uses: ./.github/actions/install-mise
+        with:
+          tools: rows
+
+      - name: Put ORAS on PATH for the tool copy filler's harness
+        if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"')
+        run: mise where aqua:oras-project/oras >> "$GITHUB_PATH"
+
       - name: Test the tool copy filler
         if: inputs.changes-result != 'success' || inputs.matched-filters == 'all' || contains(inputs.matched-filters, '"mirror_ci_tools_test"')
         run: .github/scripts/harness-pool.sh start .github/scripts/mirror-ci-tools.test.sh .github/scripts/mirror-ci-tools.test.sh

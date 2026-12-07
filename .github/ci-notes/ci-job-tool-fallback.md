@@ -610,15 +610,15 @@ why: a zip's last byte is in its end-of-directory record, which a reader taking 
 member out never looks at, so a wheel changed there would hand the pinned binary back
 whole and this case would install it. The member is what this row's digest answers for.
 A corrupted wheel is then refused when its member is read and not by the digest:
-python3's zipfile hands over no member whose CRC-32 the archive's own header no longer
-matches. .github/scripts/ci-tools.sh says that in the words of what it is — the bytes
-that address served are not a readable archive of what this row pins, quoting what
-python3 reported — and not as a member the archive does not hold, which is the other
-way a member can fail to come out and a different thing to tell a reader.
+`unzip -p` hands the member over and then exits nonzero where the member's CRC-32 no
+longer matches the archive's own header (exit 2 in the planner's probe, after it had
+written bytes). .github/scripts/ci-tools.sh removes what unzip wrote and refuses with
+unzip's exit and its own words, and says no more about the cause: only unzip's exit 11,
+its documented answer for a member the archive does not hold, is named as that.
 The bun npm case meets the same byte differently: there the change breaks the gzip
-framing, and `tar -xzO` answers a damaged stream, an absent member and a destination
+framing, and `tar -xO` answers a damaged stream, an absent member and a destination
 that filled up with one exit, so that refusal names no cause at all — it names the
-member and the archive and leaves tar's own words on stderr to say why.
+member and the archive and quotes tar's own words.
 Either way nothing unverified is installed, which is what the case is for.
 
 ## Case 14 of 30, and the one payload the origin serves on two routes

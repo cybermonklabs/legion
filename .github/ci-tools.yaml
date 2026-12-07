@@ -755,7 +755,7 @@ tools:
     # no one prefix every row of it begins with the way a release asset has https://github.com.
     second_url: https://files.pythonhosted.org/packages/py3/u/uv/uv-0.13.5-py3-none-manylinux_2_17_x86_64.manylinux2014_x86_64.whl
     # The member to take out of what `second_url` served, and "" to keep the whole file. A `.whl`
-    # or a `.zip` is read with python3's zipfile and anything else with `tar -xzO`.
+    # or a `.zip` is read with `unzip -p` and anything else with `tar -xO`.
     second_member: uv-0.13.5.data/scripts/uv
 
   # The docker provider plugin ci.yaml's envoy-infra live tests install. Its version is

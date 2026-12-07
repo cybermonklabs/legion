@@ -6,17 +6,18 @@
 # The copy in the package is the second source those installs read, and this script is what puts
 # the bytes in it.
 #
-# THE BLOB'S ADDRESS IS THE PINNED DIGEST, SO THIS SCRIPT PUSHES WITH curl AND NOT `crane append`.
-# `crane append` re-compresses the layer it writes, and the blob's digest would then stop being
-# the asset's digest.
+# THE BLOB'S ADDRESS IS THE PINNED DIGEST, SO THE BYTES ARE PUSHED AS THEY ARE, WITH `oras push`.
 # That digest is the whole point: the blob's address in the package is the one literal both paths
 # check.
 # .github/scripts/ci-tools.sh reads the copy at /v2/<path>/blobs/sha256:<the row's digest> and
 # holds whatever it gets to that same string, so a blob stored under any other digest is a blob
 # no install can find and no install would accept.
-# This script therefore pushes the asset's own bytes through the registry API, which stores a
-# blob under the digest of the bytes it is given, and builds the small config and manifest around
-# them itself.
+# `oras push` stores the file it is given as one layer, under the digest of its own bytes, and
+# writes the config and the manifest around it itself. ORAS 1.4.0 writes an OCI image manifest
+# with the artifact type application/vnd.unknown.artifact.v1 and the empty config; those bytes
+# and the manifest's digest are no contract of any reader of the copy. `crane append` would not
+# do: it re-compresses the layer it writes, and the blob's digest would then stop being the
+# asset's digest.
 #
 # THIS SCRIPT IS THE ONLY JUDGE OF THAT COPY'S STATE.
 # It reads the package, it decides what each row needs, and it says what it did.
@@ -25,32 +26,53 @@
 # that reads the package, for that reason: a cold row is green here, and a second reader with a
 # rule of its own would redden the run during the outage the copy exists to survive.
 #
-# THE TOKEN.
-# The package is public to read and needs a login to write, so this run asks
-# .github/scripts/ci-tools.sh for a `pull,push` token with GITHUB_ACTOR:GITHUB_TOKEN, through
-# the one token request this repository makes (`ci_tools_ghcr_token`), which an install makes
-# with that helper's own defaults for an anonymous `pull`.
-# ci.yaml's ci-images job holds `packages: write` and sets both variables, and a run with either
-# of them empty is refused before it reads anything.
+# WHAT EACH REQUEST CARRIES.
+# The package is public to read, so every read this run makes of it carries the anonymous `pull`
+# token an install carries, from the helper's one token request (`ci_tools_ghcr_token`): the
+# HEADs of each row's blob and tag, the read-back after a fill, and the read of a blob whose tag
+# it repairs. No read carries the push credential.
+# The one write is `oras push`. It takes GITHUB_ACTOR as its user name and GITHUB_TOKEN on its
+# standard input from printf, a shell builtin (`--password-stdin`), so the credential is in no
+# process's command line, and a registry configuration of this run's own that holds nothing
+# (`--registry-config`), so the login ci.yaml's ci-images job holds for its image copy lends this
+# push nothing and the credential is written to no file. ORAS asks the registry's own token
+# service for its push token. ci.yaml's ci-images job holds `packages: write` and sets both
+# variables, and a run with either of them empty is refused before it reads anything.
+#
+# ORAS IS PREPARED AT THE FIRST ROW THAT NEEDS A PUSH, AND NEVER BEFORE.
+# A run whose rows are all held or cold pushes nothing and fetches no ORAS, so an outage that
+# holds ORAS's own release asset too cannot turn such a run red. At the first fill or tag repair
+# this run reads ORAS's row of the manifest for this machine, `oras` on x86_64 and
+# `oras-aarch64` on aarch64, with `ci_tools_fetch`, the primary and then the copy under the
+# helper's one rule, takes the `oras` executable alone out of that verified archive with
+# `ci_tools_extract` into this run's work directory, and runs it from there. No ORAS on PATH is
+# read. ORAS's own copy is filled the way every other row's is, from its primary with the ORAS
+# that primary serves, so nothing here waits on itself. A preparation that fails refuses the row
+# that needed the push, after every row before it has been reported.
 #
 # WHAT THIS SCRIPT DECIDES, AND WHAT IT READS FROM THE HELPER BESIDE IT.
 # The copy is written here and read by every install through .github/scripts/ci-tools.sh, so the
 # two must agree on the row, the digest and the address, and this script holds no second copy of
 # any of that: it reads the rows with `ci_tools_rows`, each row's second source with
 # `ci_tools_source_name` and their fields with `ci_tools_field`, fetches the asset with
-# `ci_tools_curl`, holds the bytes to the row with `ci_tools_verify`, names the package with
-# `ci_tools_registry`, addresses that package with `ci_tools_registry_url` and the row's blob in
-# it with `ci_tools_blob_url`, and mints its token with `ci_tools_ghcr_token`.
+# `ci_tools_curl`, takes a member out of it with `ci_tools_extract`, holds the bytes to the row
+# with `ci_tools_verify`, names the package with `ci_tools_registry`, addresses that package with
+# `ci_tools_registry_url` and the row's blob in it with `ci_tools_blob_url`, reads it with
+# `ci_tools_registry_head` under the token of `ci_tools_ghcr_token`, reads a blob it holds with
+# `ci_tools_fetch_fallback`, and fetches ORAS with `ci_tools_fetch`.
 # What is this script's own is what no install does: the state of the copy — `held`, `filled` or
-# `cold` — the blob and manifest pushes, the read-back, and the refusal of a blob the package
-# held and no longer holds.
+# `cold` — the push, the read-back, and the refusal of a blob the package held and no longer
+# holds.
 #
 # WHAT IT DOES WITH EACH ghcr-mirror ROW, IN ORDER.
 #
 #   1. It asks the package for the row's blob, and for the tag that names it.
 #      A blob the package holds under a tag that resolves is `held`, and nothing is pushed.
-#      A blob it holds under a tag that does not resolve gets the manifest pushed, because an
-#      untagged blob is a package version nothing names and a retention policy may take it.
+#      A blob it holds under a tag that does not resolve gets its tag again, because an untagged
+#      blob is a package version nothing names and a retention policy may take it. The bytes are
+#      the package's own: this run reads that blob by its digest with `ci_tools_fetch_fallback`,
+#      which holds it to the row's digest and reads no upstream, and pushes it at the row's tag.
+#      The row is `held`.
 #      A blob the package lacks under a tag that resolves is refused, naming the row: the package
 #      held this blob and no longer holds it, which is the garbage collection that tag exists to
 #      stop, and a run that quietly filled it again would hide that.
@@ -68,9 +90,10 @@
 #      install of the copy runs on what it fetched.
 #      A mismatch is refused there, naming the row and both digests, and here, naming the URL
 #      that served the bytes, and nothing is pushed.
-#   4. It pushes the layer blob, then the config blob, then the manifest at the row's tag, each
-#      with the status the registry API gives it.
-#      Any other status is refused, naming the row, the request and the status.
+#   4. It pushes those bytes at the row's tag with `oras push` (THE PUSH below).
+#      An exit other than 0 is refused, naming the row and the reference. A push that stopped
+#      part way can leave the blob in the package under no tag, which the next run's first step
+#      reads as a blob whose tag is missing and repairs.
 #   5. It reads the blob back.
 #      Anything but 200 is refused, naming the row: an asset that answered and a fill that then
 #      did not land is a defect, not an outage.
@@ -81,24 +104,44 @@
 # It prints exactly one of `held`, `filled` or `cold` per ghcr-mirror row, one line per npm row,
 # and one summary line at the end that counts each.
 #
+# THE PUSH, from a directory of this run that holds the verified bytes under the layer's title:
+#
+#   oras push --force --no-tty --registry-config <this run's empty file>
+#     --username "$GITHUB_ACTOR" --password-stdin [--plain-http] <reference> <title>:<media type>
+#
+# The reference is <the host of the registry base>/<the package's path>:<the row's tag>. ORAS
+# names a registry by its host and reads the registry API at the root of that host, so a
+# CI_TOOLS_GHCR_BASE that carries a path is refused before anything is read, and `--plain-http`
+# is given where that base is an http:// address, as the test's stand-in registry is.
+# The layer's media type is application/vnd.oci.image.layer.v1.tar+gzip, and its title the file
+# name of `mirror_from`, for a row the copy holds whole, and application/octet-stream and the file
+# name of `mirror_member` for a member; an install fetches the blob by its digest, so the label
+# decides nothing there.
+# `--force` because ORAS asks for the manifest by its digest first and, where the registry holds
+# it, uploads no blob and only tags it: after a blob behind that manifest was deleted, a second
+# push of the identical manifest uploaded nothing and the registry refused the tag with
+# `manifest blob unknown` (ORAS 1.4.0 against the CNCF distribution registry v3.0.0, measured
+# 2026-12-07). `--force` is ORAS's documented walk of the destination's graph before it tags the
+# root, which uploads what is missing.
+#
 # THE THREE SEAMS, each read with a default, so a CI job sets none of them. They are
 # .github/scripts/ci-tools.sh's own names, so one reader learns one set:
 #
 #   CI_TOOLS_MANIFEST     the manifest. Default .github/ci-tools.yaml, relative to the repository
 #                         root this script cd's to.
 #   CI_TOOLS_GHCR_BASE    default https://ghcr.io, applied by that helper's own
-#                         ci_tools_registry_url, which every URL this run reads or writes is
-#                         built from.
+#                         ci_tools_registry_url, which every URL this run reads and the
+#                         reference it pushes to are built from.
 #   CI_TOOLS_GITHUB_BASE  default https://github.com, applied to a row's `mirror_from` by that
 #                         helper's own ci_tools_github_url, which is what applies it to a row's
 #                         `primary`.
 #
 # .github/scripts/mirror-ci-tools.test.sh serves the package and the release host from a local
-# HTTP origin through those seams, so no case of it reaches the network.
+# HTTP origin through those seams, with a real ORAS, so no case of it reaches the network.
 #
 # Run from anywhere: .github/scripts/mirror-ci-tools.sh
-# CI runs it in ci.yaml's ci-images job, after that job's image copy, under the login that job
-# already holds for the package. Its tests run in ci.yaml's test job.
+# CI runs it in ci.yaml's ci-images job, after that job's image copy. Its tests run in ci.yaml's
+# test job.
 set -euo pipefail
 
 # The directory of this script, resolved before the cd below, so the helper beside it is found
@@ -107,7 +150,7 @@ script_dir=$(cd "$(dirname "$0")" && pwd)
 cd "$script_dir/../.."
 
 # The fetch helper every install goes through, which is where this script reads the manifest,
-# the digest check, the token, the fetch and the blob's address from, so the filler and the
+# the digest check, the token, the fetches and the blob's address from, so the filler and the
 # reader of a copy cannot disagree about any of them. It defines only ci_tools_* names and runs
 # nothing at load.
 # shellcheck source=.github/scripts/ci-tools.sh
@@ -118,19 +161,17 @@ CI_TOOLS_MANIFEST=$manifest
 
 ARCHIVE_LAYER=application/vnd.oci.image.layer.v1.tar+gzip
 MEMBER_LAYER=application/octet-stream
-CONFIG_TYPE=application/vnd.oci.image.config.v1+json
 MANIFEST_TYPE=application/vnd.oci.image.manifest.v1+json
 
 error() { printf '::error file=%s::%s\n' "$manifest" "$*" >&2; }
 
 if [ -z "${GITHUB_ACTOR:-}" ] || [ -z "${GITHUB_TOKEN:-}" ]; then
-  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to mint a push token from, and it writes to the package ci.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
+  error "this run has no GITHUB_ACTOR and GITHUB_TOKEN to push with, and it writes to the package ci.yaml's ci-images job logs in to, so it reads nothing and fills nothing."
   exit 1
 fi
 
 work=$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/mirror-ci-tools.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-headers="$work/headers"
 
 # Every row of the manifest, in its own order. There is one list: each row's second source is
 # read in the loop below, so a read of it that fails stops this run where it failed, rather
@@ -142,161 +183,104 @@ if [ -z "$rows" ]; then
 fi
 
 # The package every copy lives in, which the manifest names once for the whole file, and the
-# registry API address of it. Both come from the helper, so the address this run pushes to is
-# the address every install reads the copy at.
+# registry API address of it. Both come from the helper, so the address this run reads and the
+# reference it pushes to are the address every install reads the copy at.
 registry=$(ci_tools_registry)
 if [ -z "$registry" ]; then
   error "this file names no registry:, and every copy this run fills lives in that package."
   exit 1
 fi
 registry_url=$(ci_tools_registry_url)
-# The scheme and host of that address, which an upload location written as a path is resolved
-# against: a location of that shape is absolute from the root of the host the push went to, and
-# it already carries whatever path that host serves the registry API under.
-# So the address's own path comes off here rather than staying in front of the location.
-# ghcr.io serves the API at its root, where the two readings are the same string; they differ
-# wherever CI_TOOLS_GHCR_BASE puts the package behind a path, which is the case
-# `.github/scripts/mirror-ci-tools.test.sh#an upload location written as a path, with the package behind a path of its own`.
-origin_scheme=${registry_url%%://*}
-origin_host=${registry_url#*://}
-origin_host=${origin_host%%/*}
-origin="$origin_scheme://$origin_host"
+# The base that address is built on, which is the helper's ${CI_TOOLS_GHCR_BASE} with the
+# package's /v2/<path> taken off, and its scheme and host. ORAS addresses a registry by its host
+# alone, so a base with a path after its host is refused here, before any read: a push would
+# name another address than every read of this run.
+package_path=${registry#*/}
+base=${registry_url%"/v2/$package_path"}
+base_scheme=${base%%://*}
+base_host=${base#*://}
+plain_http=()
+case "$base_scheme" in
+  https) ;;
+  http) plain_http=(--plain-http) ;;
+  *) base_host='' ;;
+esac
+if [ -z "$base_host" ] || [ "$base_host" != "${base_host%%/*}" ]; then
+  error "the registry base is $base, and this run pushes with ORAS, which names a registry by its host and reads the registry API at the root of that host, so it takes an https:// or http:// base with no path after the host. It reads nothing and fills nothing."
+  exit 1
+fi
+reference="$base_host/$package_path"
 
-# The push token: the helper's one token request, asked for `pull,push` with the credential
-# ci.yaml's ci-images job holds, where an install asks the same request for an anonymous
-# `pull`. The empty first argument takes the helper's own per-attempt bound.
-# Every request below carries this token, because the same run writes to the package it reads,
-# and each reads it on standard input from printf, a shell builtin, so it is in no process's
-# command line. None follows a redirect, so neither the token nor the credential it is minted
-# with reaches an origin a redirect names.
-if ! token=$(ci_tools_ghcr_token "" pull,push "$GITHUB_ACTOR:$GITHUB_TOKEN"); then
-  error "the registry would not answer a pull,push token request for $registry ($token), so this run reads nothing and fills nothing."
+# The read token: the helper's one token request, the anonymous `pull` an install makes, since
+# the package is public to read. Every read below carries it, on curl's standard input from
+# printf, a shell builtin, so it is in no process's command line, and with the first request of
+# each read alone.
+if ! token=$(ci_tools_ghcr_token); then
+  error "the registry would not answer a pull token request for $registry ($token), so this run reads nothing and fills nothing."
   exit 1
 fi
 
-# registry_head <url> [curl argument…]: the HTTP status of one HEAD of the package with the push
-# token, its answer's headers left in $headers: the helper's ci_tools_registry_head. A registry
-# may answer a read of a blob with a redirect to the store that holds it, and the helper follows
-# it in a request handed no token, so this reads the status and the headers of the last hop and
-# the token reaches the package alone. A request the service did not answer at all reads 000,
-# which is no status this script admits, so it is refused like any other.
+# registry_head <url> [curl argument…]: the HTTP status of one HEAD of the package with the read
+# token: the helper's ci_tools_registry_head. A registry may answer a read of a blob with a
+# redirect to the store that holds it, and the helper follows it in a request handed no token,
+# so this reads the status of the last hop and the token reaches the package alone. A request the
+# service did not answer at all reads 000, which is no status this script admits, so it is
+# refused like any other.
 registry_head() {
   local url=$1
   shift
-  ci_tools_registry_head "$token" "$headers" "$url" "$@"
+  ci_tools_registry_head "$token" /dev/null "$url" "$@"
 }
 
-# header_value <name>: that header of the answer $headers holds, empty where it holds none.
-header_value() {
-  awk -v want="$1:" '
-    BEGIN { want = tolower(want) }
-    tolower($1) == want { value = $2 }
-    END { gsub(/\r/, "", value); print value }
-  ' "$headers"
-}
+# The ORAS this run pushes with, empty until the first row that needs a push prepares it.
+oras=''
 
-# push_blob <row> <file> <digest> <what these bytes are>: one blob of the copy, in the two steps
-# the registry API takes. The upload's location may be absolute or path-only, and it may already
-# carry a query, so the digest is appended with the separator that location needs.
-push_blob() {
-  local row=$1 file=$2 digest=$3 what=$4 status location separator
-  status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X POST -o /dev/null -D "$headers" -w '%{http_code}' \
-      -H @- -H 'Content-Length: 0' "$registry_url/blobs/uploads/") || status=000
-  if [ "$status" != 202 ]; then
-    error "$row: the upload of the $what started with POST $registry_url/blobs/uploads/, and the package answered $status where the registry API answers 202. The copy of this row is unchanged."
-    return 1
-  fi
-  location=$(header_value location)
-  case "$location" in
-    http://* | https://*) ;;
-    /*) location="$origin$location" ;;
+# prepare_oras <row>: the ORAS of this machine's row, fetched with the helper's one rule, taken
+# out of its verified archive and made runnable in this run's work directory, once per run. It is
+# called for <row>, the first row that needs a push, and a preparation that fails refuses that row
+# and ends the run, after every row before it has been reported.
+prepare_oras() {
+  local name=$1 oras_row archive="$work/oras-archive" report
+  [ -z "$oras" ] || return 0
+  case "$(uname -m)" in
+    x86_64) oras_row=oras ;;
+    aarch64 | arm64) oras_row=oras-aarch64 ;;
     *)
-      error "$row: the upload of the $what answered 202 with Location '$location', and this run reads an absolute URL or a path. The copy of this row is unchanged."
-      return 1
+      error "$name: this row needs a push, and this run prepares ORAS for an x86_64 or an aarch64 runner alone, which this $(uname -m) runner is not. Nothing is pushed."
+      exit 1
       ;;
   esac
-  case "$location" in
-    *\?*) separator='&' ;;
-    *) separator='?' ;;
-  esac
-  status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X PUT -o /dev/null -w '%{http_code}' \
-      -H @- -H 'Content-Type: application/octet-stream' \
-      --data-binary "@$file" "${location}${separator}digest=sha256:$digest") || status=000
-  if [ "$status" != 201 ]; then
-    error "$row: the $what was PUT to $location and the package answered $status where the registry API answers 201. The copy of this row is unchanged."
-    return 1
+  if ! ci_tools_fetch "$oras_row" "$archive"; then
+    error "$name: this row needs a push, and no source served the $oras_row row's ORAS to make it with, as the refusal above says. Every row before this one is reported above; nothing is pushed for this one."
+    exit 1
   fi
+  if ! report=$(ci_tools_extract "$archive" oras "$work/oras" "$(ci_tools_field "$oras_row" primary)"); then
+    error "$name: this row needs a push, and the verified $oras_row archive did not give up the oras executable: $report. Nothing is pushed for this one."
+    exit 1
+  fi
+  rm -f -- "$archive"
+  chmod 0755 "$work/oras"
+  # The registry configuration ORAS reads instead of ~/.docker/config.json, which holds nothing,
+  # so the push authenticates with the credential on its standard input alone. It is in this
+  # run's work directory, which mktemp made private to this user.
+  printf '{}\n' > "$work/oras-registry.json"
+  oras="$work/oras"
 }
 
-# push_copy <row> <layer digest> <layer size> <layer media type> <title> <tag>: the config blob
-# and the manifest, which are the same two pushes whether this run filled the blob now or found
-# it already there under no tag. Both documents are built with python3, so no shell quoting
-# decides a byte of either.
-push_copy() {
-  local row=$1 digest=$2 size=$3 media=$4 title=$5 tag=$6
-  local config="$work/config.json" document="$work/manifest.json" config_digest config_size status
-  CI_TOOLS_LAYER="sha256:$digest" PYTHONDONTWRITEBYTECODE=1 python3 - "$config" <<'PY'
-import json
-import os
-import sys
-
-document = {
-    "architecture": "amd64",
-    "os": "linux",
-    "rootfs": {"type": "layers", "diff_ids": [os.environ["CI_TOOLS_LAYER"]]},
-}
-with open(sys.argv[1], "w") as handle:
-    handle.write(json.dumps(document, separators=(",", ":")))
-PY
-  config_digest=$(sha256sum -- "$config")
-  config_digest=${config_digest%% *}
-  config_size=$(wc -c < "$config")
-  push_blob "$row" "$config" "$config_digest" "config of the copy" || return 1
-  PYTHONDONTWRITEBYTECODE=1 python3 - "$document" "$MANIFEST_TYPE" "$CONFIG_TYPE" \
-    "$config_digest" "$config_size" "$media" "$digest" "$size" "$title" <<'PY'
-import json
-import sys
-
-(
-    path,
-    manifest_type,
-    config_type,
-    config_digest,
-    config_size,
-    media,
-    layer_digest,
-    layer_size,
-    title,
-) = sys.argv[1:10]
-document = {
-    "schemaVersion": 2,
-    "mediaType": manifest_type,
-    "config": {
-        "mediaType": config_type,
-        "digest": f"sha256:{config_digest}",
-        "size": int(config_size),
-    },
-    "layers": [
-        {
-            "mediaType": media,
-            "digest": f"sha256:{layer_digest}",
-            "size": int(layer_size),
-            "annotations": {"org.opencontainers.image.title": title},
-        }
-    ],
-}
-with open(path, "w") as handle:
-    handle.write(json.dumps(document, separators=(",", ":")))
-PY
-  status=$(printf 'Authorization: Bearer %s' "$token" |
-    curl -sS -X PUT -o /dev/null -w '%{http_code}' \
-      -H @- -H "Content-Type: $MANIFEST_TYPE" \
-      --data-binary "@$document" "$registry_url/manifests/$tag") || status=000
-  if [ "$status" != 201 ]; then
-    error "$row: the manifest was PUT to $registry_url/manifests/$tag and the package answered $status where the registry API answers 201. The blob is in the package and the tag $tag names nothing, so re-run the ci-images job."
-    return 1
+# push <row> <directory> <title> <media type> <tag>: `oras push` of the verified bytes the
+# directory holds under <title>, as the one layer of the copy at <tag>, from that directory, so
+# the layer's title is that name. The credential reaches ORAS on its standard input from printf.
+push() {
+  local name=$1 directory=$2 title=$3 media=$4 tag=$5 status=0
+  prepare_oras "$name"
+  (cd "$directory" && printf '%s' "$GITHUB_TOKEN" |
+    "$oras" push --force --no-tty --registry-config "$work/oras-registry.json" \
+      --username "$GITHUB_ACTOR" --password-stdin ${plain_http[@]+"${plain_http[@]}"} \
+      "$reference:$tag" "$title:$media") || status=$?
+  rm -rf -- "$directory"
+  if [ "$status" -ne 0 ]; then
+    error "$name: oras push of $reference:$tag exited $status, so this row's copy is not filled. A push that stopped part way can leave the blob in the package under no tag, which the next run reads as a blob whose tag is missing and repairs."
+    exit 1
   fi
 }
 
@@ -328,12 +312,11 @@ for name in $rows; do
   # It is derived here and written in no row: a field that can hold one string is a field a gate
   # has to police, and the rule it would be policed against is this line.
   tag="tool-$name-$version-${digest:0:8}"
-  # The address every install reads this copy at, which is the one this run writes and reads
-  # back: the helper builds it, so neither side can address a blob the other does not.
+  # The address every install reads this copy at, which is the one this run reads back: the
+  # helper builds it, so neither side can address a blob the other does not.
   blob_url=$(ci_tools_blob_url "$name")
   tag_url="$registry_url/manifests/$tag"
   blob_status=$(registry_head "$blob_url")
-  blob_size=$(header_value content-length)
   tag_status=$(registry_head "$tag_url" -H "Accept: $MANIFEST_TYPE")
   case "$blob_status" in
     200 | 404) ;;
@@ -357,13 +340,22 @@ for name in $rows; do
     media=$ARCHIVE_LAYER
     title=$(basename -- "$from")
   fi
+  # The directory the push runs from, which holds the bytes under the layer's title.
+  directory="$work/push-$name"
+  mkdir -p -- "$directory"
 
   if [ "$blob_status" = 200 ]; then
     if [ "$tag_status" = 404 ]; then
       # The blob is there and nothing names it. A package version nothing names is one a
-      # retention policy may take, and the tag is what keeps this blob.
-      push_copy "$name" "$digest" "$blob_size" "$media" "$title" "$tag"
+      # retention policy may take, and the tag is what keeps this blob. The bytes pushed are the
+      # package's own, read by their digest and held to the row's, so no upstream is read.
+      if ! ci_tools_fetch_fallback "$name" "$directory/$title"; then
+        error "$name: the package answered 200 for the blob sha256:$digest under no tag, and this run could not read that blob back as the bytes this row pins, as the refusal above says, so it repairs no tag and pushes nothing."
+        exit 1
+      fi
+      push "$name" "$directory" "$title" "$media" "$tag"
     fi
+    rm -rf -- "$directory"
     echo "held $name sha256:$digest ($tag)"
     held=$((held + 1))
     continue
@@ -381,18 +373,21 @@ for name in $rows; do
     printf 'cold %s sha256:%s — %s did not answer (curl exit %s)\n' "$name" "$digest" "$from" "$status"
     printf '::warning::%s\n' \
       "mirror-ci-tools: $name has no second source yet, because $from did not answer this run and the package holds no blob sha256:$digest. Each install of this tool keeps the single source it has today until a later run of the ci-images job fills the copy." >&2
-    rm -f -- "$asset"
+    rm -rf -- "$asset" "$directory"
     cold=$((cold + 1))
     continue
   fi
 
   bytes="$asset"
   if [ -n "$member" ]; then
+    # The helper's one extractor, which reads the archive by the suffix of the address it came
+    # from, so this member comes out of it as an install's would.
     bytes="$work/$name.member"
-    if ! tar -xzOf "$asset" "$member" > "$bytes"; then
-      error "$name: $from answered, and its archive holds no member $member, which is the part of it this row pins. Nothing is pushed."
+    if ! report=$(ci_tools_extract "$asset" "$member" "$bytes" "$from"); then
+      error "$name: $from answered, and $report. That member is the part of it this row pins, so nothing is pushed."
       exit 1
     fi
+    rm -f -- "$asset"
   fi
   # The one digest check this repository has, the same call every install of this copy makes on
   # what it fetched. It names the row and both digests; the URL that served the bytes is this
@@ -401,20 +396,18 @@ for name in $rows; do
     error "$name: $from served those bytes, and they are not the ones this row pins, so nothing is pushed."
     exit 1
   fi
-  size=$(wc -c < "$bytes")
+  mv -f -- "$bytes" "$directory/$title"
 
-  push_blob "$name" "$bytes" "$digest" "layer of the copy"
-  push_copy "$name" "$digest" "$size" "$media" "$title" "$tag"
+  push "$name" "$directory" "$title" "$media" "$tag"
 
   # The one read that says the fill landed. The asset answered, so an absent blob here is a
   # defect of this run and never an outage.
   blob_status=$(registry_head "$blob_url")
   if [ "$blob_status" != 200 ]; then
-    error "$name: this run pushed the blob, the config and the manifest, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
+    error "$name: this run pushed the copy at $reference:$tag, and a HEAD of $blob_url then answered $blob_status. The asset served the pinned bytes, so this is a defect of the fill and not an outage. Read the package for this tag, then re-run the ci-images job."
     exit 1
   fi
   echo "filled $name sha256:$digest ($tag)"
   filled=$((filled + 1))
-  rm -f -- "$asset" "$work/$name.member"
 done
 echo "$held ghcr-mirror row(s) held, $filled filled, $cold cold, and $uncopied row(s) that need no copy"
