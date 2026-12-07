@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/legiontasks"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -221,17 +222,18 @@ func watchTasks(t *testing.T, kv jetstream.KeyValue) jetstream.KeyWatcher {
 }
 
 // nextTaskUpdate is the watcher's next update, nil for the marker that it has delivered every key
-// it found.
+// it found. A watch that ended fails the wait at once.
 func nextTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher) jetstream.KeyValueEntry {
 	t.Helper()
-	select {
-	case entry, ok := <-watcher.Updates():
-		require.True(t, ok, "the watch ended")
-		return entry
-	case <-time.After(10 * time.Second):
-		t.Fatal("the watch delivered nothing within 10 s")
-		return nil
-	}
+	return testwait.Until(t, "the task bucket watch's next update", func() (jetstream.KeyValueEntry, bool) {
+		select {
+		case entry, ok := <-watcher.Updates():
+			require.True(t, ok, "the watch ended")
+			return entry, true
+		default:
+			return nil, false
+		}
+	})
 }
 
 // requireTaskUpdate requires the watcher's next update to be op on the claim's key, of task at

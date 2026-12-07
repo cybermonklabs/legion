@@ -404,13 +404,11 @@ func TestAWaitBehindATradeEndsWithTheWaitersContext(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), bound)
 		answered := make(chan error, 1)
 		go func() { answered <- waiter.wait(ctx) }()
-		select {
-		case err := <-answered:
-			if !errors.Is(err, context.DeadlineExceeded) {
-				t.Errorf("%s behind a trade, its context ended: %v; want the context's own error", waiter.name, err)
-			}
-		case <-time.After(5 * time.Second):
-			t.Errorf("%s was still waiting 5 s after its %s context ended, behind a trade that has not answered", waiter.name, bound)
+		// The trade the wait stands behind answers only once the row lets it go, so a wait that
+		// outlived its context would not return: the shared wait fails naming it, however slow the
+		// machine.
+		if err := testwait.Receive(t, waiter.name+" behind a trade that has not answered to end with its "+bound.String()+" context", answered); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("%s behind a trade, its context ended: %v; want the context's own error", waiter.name, err)
 		}
 		cancel()
 	}

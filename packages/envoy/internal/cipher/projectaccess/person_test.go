@@ -279,11 +279,7 @@ func TestConcurrentAsksForOnePersonShareOneCall(t *testing.T) {
 			errs <- err
 		})
 	}
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("no ask reached Dispatch")
-	}
+	testwait.Receive(t, "an ask to reach Dispatch", entered)
 	// Every caller has had time to reach Dispatch on its own, which only a shared call stops.
 	time.Sleep(200 * time.Millisecond)
 	free()
@@ -319,19 +315,12 @@ func TestACallerThatStopsWaitingLeavesTheSharedAskRunning(t *testing.T) {
 		_, err := client.Person(first, "ada@example.com")
 		firstDone <- err
 	}()
-	select {
-	case <-entered:
-	case <-time.After(10 * time.Second):
-		t.Fatal("the first ask never reached Dispatch")
-	}
+	testwait.Receive(t, "the first ask to reach Dispatch", entered)
 	stop()
-	select {
-	case err := <-firstDone:
-		if err == nil {
-			t.Fatal("the first caller, whose context ended while Dispatch had not answered, got an answer, want its context's end")
-		}
-	case <-time.After(2 * time.Second):
-		t.Fatal("the first caller went on waiting after its context ended")
+	// Dispatch answers only once the row lets it go, so a first caller that went on waiting after
+	// its context ended would not return: the wait fails naming it, however slow the machine.
+	if err := testwait.Receive(t, "the first caller to stop waiting once its context ended", firstDone); err == nil {
+		t.Fatal("the first caller, whose context ended while Dispatch had not answered, got an answer, want its context's end")
 	}
 	second := make(chan error, 1)
 	go func() {
