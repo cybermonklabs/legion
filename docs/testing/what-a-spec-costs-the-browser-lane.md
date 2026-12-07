@@ -61,8 +61,7 @@ Once that run has passed, set `run` to it, and run the commands above from the `
 
 ```bash
 pr=<number>
-branch="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName --jq .headRefName)"
-head="$(gh pr view "$pr" --repo cybermonklabs/legion --json headRefOid --jq .headRefOid)"
+read -r branch head < <(gh pr view "$pr" --repo cybermonklabs/legion --json headRefName,headRefOid --jq '"\(.headRefName) \(.headRefOid)"')
 gh workflow run ci.yaml --repo cybermonklabs/legion --ref "$branch" \
   -f job=dispatch-browser -f pull-request="$pr" -f head-sha="$head" -f issue=<KEY> -f check=<check id>
 # once the request's run at that head has passed:

@@ -30,7 +30,7 @@ A request names one source job and plans that job's targets alone, a held-back s
 `--event-name` and `--event-path` carry only that membership policy; each requested target keeps its configuration's flags, tagged filter and environment in every event, so its cache key does not change with the policy.
 On a pull request's run, a step right after the checkout reads whether another run of the pull request at its head does or did this run's work, and when one does, every later step, the copy and the plan among them, skips (#the-same-head-read-and-the-skip-run).
 The base script runs first, and its answer reaches the plan as `--base` (#the-commit-a-change-is-measured-against).
-The changes job also classifies the move-registry check as `merged-range` for a merge group and for a dispatch of main, and `head` for every other run, and passes that normalized value as `--registry-mode`.
+The changes job also classifies the move-registry check as `merged-range` for a merge group, for a validated replacement of a merge group's unit and for a dispatch of main, and `head` for every other run, and passes that normalized value as `--registry-mode`.
 Only the registry check's dedicated configuration forwards REGISTRY_MODE and REGISTRY_HEAD_SHA, so this classification changes no other target's key.
 A dispatch's `two-builds-previous` reaches the plan as the flag of the same name (#a-dispatch-that-names-a-previous-build).
 
@@ -209,7 +209,7 @@ The base step and every base-reading target read `base_sha`, and `priority-confl
 The planner replays the replaced run's plan (`--replaces-plan`): a lost matrix entry runs with its name and labels exactly as the group's run had them, with no query; a lost `browser-report` or `priority-conflicts` runs over that plan with no entry; a lost `changes` plans every target.
 
 The run's name is `CI replacement: run <replaces-run>, work <job>, attempt <attempt>, head <sha>`, with `, reconcile` after it where `reconcile` is true, and the work can hold a colon (`shard:x86-64-1`).
-In a replacement of every unit but `changes`, `browser-report` reads each entry from the newest complete source among the replaced run and its validated replacements (Decision 36): `.github/scripts/ci-replacement-family.sh` finds those runs by that name and takes one as a source only after it validates the run's own record and head.
+In a replacement of every unit but `changes`, `browser-report` reads each entry from the newest complete source among the replaced run and its validated replacements (Decision 36, dispatch://INFRA-7845/comment/e856363b-252f-47ea-8de3-47cea0b87b3c): `.github/scripts/ci-replacement-family.sh` finds those runs by that name and takes one as a source only after it validates the run's own record and head.
 A run that has not ended is still a source, and its unfinished invocation is incomplete evidence, never a pass.
 A replacement takes the concurrency group of its own run id, as a request does.
 
@@ -277,12 +277,9 @@ The issue's replay measures what each entry takes cold and warm (dispatch://INFR
 
 On the lint job's 45-minute limit:
 The lint configurations' targets, which a run with no Go build cache it can hit takes about 28 minutes over (its lint job in run 47846105895, go_release_notices 1,095.4 s of it), the Runner.Worker case, the uploads, and the quality report, which ends 3 minutes before this limit (its --job-timeout).
-A fork's run and a run that cannot read the bucket are cold at every time, so the limit holds a cold run.
 
 The git objects an entry's configuration groups read and the depth-1 checkout lacks are read off the plan's groups and fetched with no blob before Bazel runs: the plan's ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's history and main's, which the contract entries' merge order reads, for one whose workspace status command is bazel/go/contract-order-status.sh or that holds x86-64-worker-image, fetched as worker-image.yaml's contract_order step fetches it.
-The fetch with no blob makes origin the checkout's promisor remote, so a blob a test reads later comes from origin then, and a test's own fetch from origin takes no blob either, as the move registry's of the commits from the base to HEAD (tools/moves/registry/registry_test.go).
 Where the entry holds x86-64-worker-image, the step then reads the checked-out commit's stamp, as that step reads it.
-The browser and lint jobs run this step too.
 
 On the env: of the shard job's step "Run this entry's configuration groups", at LEGION_E2E_DAEMON_LOG and LEGION_E2E_STEP_MODELS_EVIDENCE:
 Paths under the runner's temporary directory, the same string on every runner of an architecture; the runner context is a step's, not a job's env.
@@ -370,8 +367,6 @@ A step anchored in one job (`&name`) runs again in each job that aliases it (`*n
 Every shard job starts the Postgres service on port 5432, on `.github/scripts/postgres-service-settings.sh --command`'s command line and read back by its step, a second Postgres on port 5433 that preloads `pg_stat_statements` (#why-every-shard-job-starts-a-second-postgres), and the NATS service on port 4222, the copy of nats:2.15.1, on the command line `--jetstream`.
 The image's default configuration does not enable JetStream.
 The service passes `--jetstream` to the image's nats-server entrypoint, so `command:` holds flags, not an executable name.
-On the NATS service's command line, `--jetstream`:
-The image's entrypoint is nats-server, which takes this line as its flags in place of the image's own command, whose configuration file enables no JetStream.
 A shard holds labels of every configuration of its architecture, so it starts every service a test of any of them reaches.
 The job's `env:` sets each Postgres address to a fixed string: LEGION_TEST_PG_DSN, DISPATCH_TEST_DATABASE_URL, BROKER_TEST_DATABASE_URL, LEGION_E2E_PG_DSN and DATABASE_URL name the 5432 service.
 Only the `x86-64` and `x86-64-pi-legion` configurations name the NATS service, each with the same fixed flag `--test_env=LEGION_TEST_NATS_URL=nats://127.0.0.1:4222`, as `arm64-pg-stat` names the 5433 Postgres.
@@ -390,7 +385,6 @@ With both names set, every daemon test binary uses the one service and empties i
 `packages/daemon/internal/testnats` allows that for one test binary at a time (`go test -p 1`), and a shard runs many daemon test targets at once.
 The browser targets' own values, the Postgres image of the legs that start one among them, are fixed `--test_env` values of their configurations (.github/ci-notes/dispatch-browser.md#the-values-a-browser-target-reads-fixed-in-its-configuration).
 Each value is the same string in every run of an architecture, so a variable that `.bazelrc`'s ci configuration or a configuration's bare `--test_env` passes keeps each target's key.
-Every value the shard job's env: gives a test is a fixed string, the same in every run of an architecture, so it keeps each key (.bazelrc's ci configuration and the configurations' bare --test_env flags name them).
 The worker image's contract-order stamp varies with the commit: the job's run step passes it, and only //packages/daemon:worker_image inherits it.
 Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these services as the jobs it replaced did; the pull request that lands second of the two makes each shard start the services its labels' lines name (dispatch://INFRA-8065/comment/8717c57c-62a0-4487-b199-e79922c61adc).
 
@@ -398,25 +392,19 @@ Until INFRA-8065's `bazel/go/services-kept.txt` lands, a shard starts these serv
 
 `browser-report` needs `shard` and `browser`, merges the blob reports of the browser targets that ran, and then runs the two database skip reports (#the-database-skip-reports).
 A target writes its blob report under its test outputs, which its bundle preserves with its target association.
-`browser-report` downloads `bazel-results-shard-x86-64-*` and `bazel-results-browser-*`, and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
+`browser-report` downloads every shard's results once (`bazel-results-shard-*`) and the browser jobs' (`bazel-results-browser-*`), and runs `bazel run //packages/dispatch:e2e_report_merge` over them.
 That target takes the newest attempt of each target's blob report, merges them, reads two readings, the flake rate and the row durations, and fails on a failed row (.github/ci-notes/dispatch-browser.md#the-report-of-a-runs-browser-targets); the job uploads the merged report as `browser-report-<attempt>` and installs no tool, since the target holds the pinned Bun and `@bun_deps`' install.
 A target the cache served brings its kept outputs only where its served result does, so a run whose every browser target was served with none has nothing to merge, and the job says so and succeeds.
 A failed row failed its target too, so the merge gates nothing the targets do not; ci-ok judges the shard and browser jobs themselves.
 It runs on arm64 for the reason the merge job does (.github/ci-notes/dispatch-browser.md#why-the-merge-job-runs-on-arm64).
-Its 10 minutes hold Bazel's setup, the two downloads and the merge, which the replay of the issue's first runs measures; the merge job it replaced held 5 with Bun's own install.
-The skip reports' two downloads and their count run within the same 10 minutes, and no run has measured them yet.
-
-On the step "Merge the browser targets' blob reports and read them":
-The shard and browser jobs' results are ci-ok's to judge, which needs both; this reads the merged report alone, so the merge gates nothing the targets do not.
+Its 10 minutes hold Bazel's setup, the two downloads of results and the merge, which the replay of the issue's first runs measures; the merge job it replaced held 5 with Bun's own install.
+The shard plan's download, a replacement's download of the replaced run's plan and read of its family, and the skip reports' count run within the same 10 minutes, and no run has measured them yet.
 
 ## The database skip reports
 
 After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan.
 Their steps run where the job was not cancelled, so a failed browser row hides neither report, and neither report hides the browser report.
-The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- report-skips` over them; the package doc of that command says the rest.
-
-On browser-report's step "Count the database skips of the arm64 shards' Go tests":
-The database skips of the arm64 shards' Go tests, counted after the browser report and whatever its outcome, so neither report hides the other.
+The reports read the shards' results and the shard plan that the job downloaded before the merge, and the job runs `bazel run //tools/bazelci/cmd/bazel-shards -- report-skips` over them; the package doc of that command says the rest.
 
 Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
 So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
@@ -641,7 +629,6 @@ Only the release comparison reads it: a dispatch of exactly `refs/heads/main` do
 
 On the `changes` job's checkout step:
 One commit deep: the base script below fetches only the history its answer needs.
-A dispatch that names a previous build takes main's whole history and the release tags, which the plan's check of that commit reads.
 
 ## A dispatch can run the formal models at deep depth
 
@@ -710,6 +697,8 @@ commit, and gives it to `bazel-shards plan --base`; each job exports that commit
 The script is the only base policy:
 - on a pull request and on a schedule, the checked-out commit's first parent;
 - on a merge group, the merge base of HEAD with main, under every queued entry ahead of it;
+- on the merge queue's replacement run of a group, the base that group's own run recorded
+  (MERGE_GROUP_BASE), never found again, since main moves between the group's run and its replacement;
 - on a dispatch with a migration-base input, that commit;
 - on a dispatch off main without the input, the merge base with main;
 - on a dispatch of main without the input, no base: the script keeps its existing exit 2.
@@ -719,7 +708,8 @@ targets' keys follow the base. No target reads an event file or chooses another 
 The same flag makes the entry's job fetch the base, one commit deep and with no blob, before
 Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` for a
-merge group and for a dispatch of main, `head` for every other run. Its Head and MergedRange operations stay unchanged.
+merge group, for a validated replacement of a merge group's unit and for a dispatch of main, `head`
+for every other run. Its Head and MergedRange operations stay unchanged.
 Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head. MergedRange
 reads that commit, and Head mode must report that same head: two histories with the same final
 tree can have different committed-move results, so the tree and base alone cannot key the check.
@@ -730,10 +720,6 @@ checked-out commit's first parent, which is CI_BASE_SHA by the policy above
 The migration target builds and runs the existing edited-migrations command against that base,
 with both stores' migrations declared as data. The clone target runs the existing check:clones
 command in the checkout with the pinned Bun/install and its inherited four-minute bound.
-
-On the `changes` job's step "Find the base every base-reading check uses":
-The one base policy runs before Bazel.
-Two base readers also depend on the event: the normalized registry check mode, which its dedicated configuration declares, and //.github/scripts:dispatch_envoy_boundary, which inherits GITHUB_EVENT_NAME; neither changes another target's key.
 
 The `pull_request` event's own `base.sha` is not that commit. It is the commit the branch was cut
 from, older than the merge commit's first parent whenever main has moved since. Measured against
@@ -846,9 +832,6 @@ failure off the job's conclusion, so the step's own conclusion is the one to rea
 minutes hold its ten-second wait, its two lists in five statuses, the completed list, three reads
 and the cancels, each through gh-read.sh's ladder.
 
-On the step "Cancel the runs of this pull request's older heads":
-The job's continue-on-error hides a failed cancel from its conclusion; the step's own shows it.
-
 ## The same-head read and the skip run
 
 On a pull_request run, the changes job's step "Read whether another run at this head does or did
@@ -864,6 +847,7 @@ job, and a run whose `changes` did not succeed planned none, whatever job ran af
 draft's run does the work, so the run that marking the draft ready starts counts it, whether the
 draft run's ci-ok still runs or has ended: that ready run starts no work job, runs `pr-title`, and
 its `ci-ok` takes the draft run's verdict (Decision 47,
+dispatch://INFRA-7843/comment/578a72bf-b3e8-40de-a723-ec9942427ee0,
 #why-the-router-runs-on-these-events-and-no-others). A run created after this one waits behind it
 in the group, so it never counts. The step runs on pull_request alone, since large-pr-lanes.yaml
 calls this file under pull_request_review, whose payload carries a pull request too.
@@ -884,9 +868,6 @@ the read: a refused read on a run with no other run at its head, which is most r
 the head red. The step's 3 minutes hold its list and the jobs read of each run it counts, each
 through gh-read.sh's ladder, and the step is `continue-on-error`: a step that fails or runs out of
 time writes no output either, so the run does its work.
-
-On the step "Read whether another run at this head does or did its work":
-A skip run, whose head another run of this pull request does or did the work of, runs none of the steps below and no work job; a failure here writes no output, so the run does its work.
 
 ## Why the router's permissions block is empty
 
@@ -923,9 +904,10 @@ jobs names them: ci-ok-classes.jq reads each job's own `if:`. A job whose `if:` 
 conjunct of the whole `if:`. The start gate `needs.changes.outputs.<the job's id, each - an
 _>_planned == 'true'` puts each of the five jobs the plan starts (`shard`, `browser`, `lint`,
 `browser-report` and `priority-conflicts`) in the planned class, mapped to that output: `changes`
-publishes the gate from the plan (Decision 39), and ci-ok holds the job to success where the gate
-is 'true' and to a skip everywhere else, a skip run's, a refusal's and a formal-models-deep
-dispatch's runs among them, where `changes` plans nothing. The skip term
+publishes the gate from the plan (Decision 39,
+dispatch://INFRA-7843/comment/06785a70-8741-4c25-a402-97d6a61b45fb), and ci-ok holds the job to
+success where the gate is 'true' and to a skip everywhere else, a skip run's, a refusal's and a
+formal-models-deep dispatch's runs among them, where `changes` plans nothing. The skip term
 `!needs.changes.outputs.same_head_run` holds a job back on a skip run alone
 (#the-same-head-read-and-the-skip-run); a job whose `if:` tests no other output is in the
 same-head list, which ci-ok holds to success on every run but a skip run, where it holds each of
@@ -956,13 +938,6 @@ No reader works a job's class out a second way: rule 16 of check-workflow-files.
 class and refuses an env that still binds `CI_OK_SELECTED_BY`, `CI_OK_PULL_REQUEST_ONLY`,
 `CI_OK_MERGE_GROUP_ONLY` or `CI_OK_ALWAYS_RUN`; `ci-ok-report.test.sh` and
 `ci-workflow-rules.test.sh` hold the program to each shape of `if:`.
-
-On ci-ok's step "Judge every job of this run":
-A formal-models-deep dispatch holds the jobs its own if: runs to success, and the jobs their if: leaves out of it to a skip; every other run, the other way round.
-
-On the values ALWAYS_RUN, SAME_HEAD, SKIPPED and PLANNED in that step's env:
-A formal-models-deep dispatch is never a skip run, and holds its own job to success.
-A gated job (PLANNED) is held to success where changes planned it, else to a skip.
 
 ## The jobs that run on every change
 
@@ -1036,7 +1011,10 @@ A pull request labelled `priority` merges first. No other change may land ahead 
 with it, which would leave the priority pull request, once approved or queued, to resolve a
 conflict it did not make. The priority-conflicts job runs .github/scripts/priority-conflicts.sh on
 every pull request and on every merge group: `changes` sets its start gate,
-`priority_conflicts_planned`, on every event but a dispatch, so
+`priority_conflicts_planned`, on every run that is neither a dispatch nor a skip run, and on the
+dispatches `tools/bazelci/cmd/bazel-shards/outputs.go#plannedJobs` names (a dispatch of main,
+main's deep dispatch, the release comparison and a replacement of a lost `priority-conflicts` or
+`changes`), so
 ci-ok fails with it and the check is required without a change to main's ruleset. A person
 asked for exactly that: a blocking check that holds every other change to the priority pull
 requests all the time. The script's header says what it reads, what counts as a change's
@@ -1243,7 +1221,6 @@ decided.
 The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
 So the report's steps come after the job's targets, and no target of the job reads what they write.
-The quality report's steps, after the targets so the binary its build writes into the checkout is in no target's tree; on a pull request alone, and none of them fails the job.
 
 The steps run in the lint job, which every pull-request run already starts, and not in a job of
 their own: a job of its own would add one runner allocation and one queue wait to every
@@ -1283,9 +1260,6 @@ as passed. Otherwise it is success. A new finding never fails it. The report wri
 conclusion into `conclusion` beside summary.md, and the post step posts failure when the file is
 missing, as it is when the step's limit ended the report. A fork's read-only token cannot post a
 check run, so the post step skips a fork's pull request; its job summary still holds the report.
-
-On the step "Post the quality-report check on the pull request's head":
-The report writes its conclusion beside summary.md; a report its step limit ended wrote none, and is posted as failure.
 
 The quality report reads the guide checker and its tests through
 `scripts/tsconfig.guide-layout.json`.
@@ -1500,8 +1474,6 @@ The fault refuses the GitHub reads of the other three.
 ci-composite reads `github.token` from the file that CI_COMPOSITE_GITHUB_TOKEN_FILE names each time it evaluates the expression, and both targets take one env, `.github/ci/jobs/BUILD.bazel#_TOOL_FALLBACK_ENV`, which names one constant path, /var/tmp/legion-ci/github-token.
 So a test's key holds the path and never the token, which is in no argument, environment value, data file or runfile of the test.
 The shard job writes the token there in a step of its own, before Bazel runs the entry's tests (setup-bazel has already built its helpers with Bazel by then), and no Bazel command's environment holds it.
-On that step, "Write the job token where the tool fallback proofs read it":
-The job token for mise's GitHub reads in the tool fallback proofs, at the one path their targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
 GitHub discards the job's runner, and the file with it, at the job's end.
 The path is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its own and keeps the rest of the host's files readable; the targets keep their sandbox.
 Off CI the file is absent, and mise reads GitHub's API with no token, as it did before.
@@ -2019,11 +1991,6 @@ Where no corpus was restored, the repository holds an empty corpus, zero inputs,
 part of the key: the leg fuzzes from the seeds, as the formal-models leg did from an empty fuzz
 directory on a restore miss, and its log says `Go fuzz corpus: … (0 entries, 0 bytes)`. A later
 run that restores a corpus has another key, and runs the leg again.
-Each arm64 shard entry, the formal models' architecture, restores the airlock's Go fuzz corpus,
-which //tests/models:airlock_ci_test holds through @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl),
-before Bazel fetches it. The path is the text the deep legs save it from, `go env GOCACHE` with
-GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then go-build) and /fuzz, which
-setup-bazel's GOCACHE leaves as it is.
 
 At the depth deep, on a formal-models-deep dispatch alone, .github/workflows/ci-job-formal-models.yaml
 runs with no Bazel. Its select job builds the Go command, validates the manifest, runs the
@@ -2234,7 +2201,8 @@ scope, where a POST needs `checks: write`, which a fork's run's read-only GITHUB
 not carry. A dispatched run and a scheduled run carry
 neither a pull request nor a group and have no text to check, so there the checkout and the check
 are skipped and the job does nothing, under the name `pr-title (dispatch)` or
-`pr-title (schedule)`, which no ruleset reads. Its `if:` (Decision 41) is `!cancelled()`, the
+`pr-title (schedule)`, which no ruleset reads. Its `if:` (Decision 41,
+dispatch://INFRA-7843/comment/0ab01999-69e7-402a-b2d9-ffff5cd39e51) is `!cancelled()`, the
 draft term `!github.event.pull_request.draft` and, on a dispatch alone, a `changes` that succeeded
 and planned it (`pr_title_planned`), which a dispatch of main and main's deep dispatch do and a
 request, the release comparison and a replacement do not. So on a pull request's events and a
@@ -2566,12 +2534,14 @@ text of the expression, `github.event_name == 'workflow_dispatch' && … || 'pr-
 conclusion skipped. A dispatch skipped it until #5231 (check run
 136745386648 of scratch dispatch run 44871030917, and the dispatch run of #5231's head 1bca361a),
 and the job then carried no `if:`, so that no check run named by an expression's literal text
-stood on a head. Decision 41 gives it one `if:` again: on a dispatch it runs only where `changes`
+stood on a head. Decision 41 (dispatch://INFRA-7843/comment/0ab01999-69e7-402a-b2d9-ffff5cd39e51)
+gives it one `if:` again: on a dispatch it runs only where `changes`
 planned it, a dispatch of main and main's deep dispatch, and it skips on a draft's run, a
 request, the release comparison and a replacement
 (#the-pr-title-job-what-it-checks-and-why-it-posts-nothing). Such a skipped check run is named by
 the expression's text, which is not pr-title, so it neither satisfies nor blocks the required
-check (Decision 46). (A title or body edit, draft or
+check (Decision 46, dispatch://INFRA-7843/comment/c50592e8-c895-401f-a018-adb7fe5013f8). (A
+title or body edit, draft or
 not, still gets a pr-title from private-names.yaml or pr-title.yaml.) pr-title's name reads
 nothing but the event, whatever `changes` concluded, and what keeps a skipped pr-title from
 posting a pass named pr-title is that its name is an expression at all. Rule 16 of
@@ -2848,15 +2818,12 @@ Where each private value goes, and where it never goes:
 
 - Of setup-bazel's steps, the bucket reaches the reader decision and the reader's start, the region those two and the sign-in, and the role the reader decision and the sign-in.
   The shard, browser and lint jobs, the only jobs with a daily comparison, give that step the bucket and the region as well, and never the role.
-  Each job that reads the cache gives its upload check the bucket and the role, and never the region (#no-upload-holds-a-value-of-the-caches-identity).
+  Each job that reads the cache gives each of its upload checks the bucket and the role, and never the region; `shard` has two, the row lists' and the job's (#no-upload-holds-a-value-of-the-caches-identity).
   Each is in a step's own `env:` or the sign-in's input, never in a workflow or job variable.
 
-- The session's three credentials reach the reader's start, the upload check of each job that reads the cache and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
-  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the upload check and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
-  Where the job did not sign in, each output is empty: the upload check holds no credential, and the daily comparison fails for the missing credentials as it did before.
-
-- On the step "Compare the daily test results with the cache", which the shard, browser and lint jobs run:
-  Of this job's own steps, this one and the upload check below hold the bucket and setup-bazel's credential outputs in their env:, and this one the region too.
+- The session's three credentials reach the reader's start, each upload check of each job that reads the cache and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
+  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the upload checks and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
+  Where the job did not sign in, each output is empty: the upload checks hold no credential, and the daily comparison fails for the missing credentials as it did before.
 
 - No Bazel command's environment holds any of them.
   Bazel writes its client's whole environment into each invocation's build events (`--client_env` in the unstructured command line, as tools/bazelci/testdata/README.md records), and the job uploads those events in its `bazel-results-*` artifact.
@@ -2944,8 +2911,6 @@ In `shard`, the row lists' upload comes before the row comparison, which downloa
 So the row lists have a check of their own just before their upload, "Check that no row list holds a value of the cache's identity", over exactly those files: the step before it names each row list, one `rows <path>` line each, since the check expands no glob, and the upload's `path:` reads that check's output `rows`.
 An entry whose results hold no row list runs neither that check nor that upload.
 The job's check still reads the results, which hold the row lists and the comparison's invocation, and the cache, before their uploads, so a value in a row list fails both checks and the job uploads nothing.
-On the step "Check that no file this job uploads holds a value of the cache's identity", in each job that runs it:
-Every upload of the job reads its paths from this step's outputs, and runs only where it passed, but for the row lists' upload in `shard`, which reads its paths from its own check and runs only where that check passed.
 
 `.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).
-The shard job's cases are `.github/scripts/ci-run-expressions.test.ts`'s (Decision 49): they run the shard job of ci.yaml, each step in its order with its `if:` and its expressions evaluated by GitHub's own library, with the real check and a stand-in upload that keeps each file it would send: a value planted in a row list fails the check before the lists' upload, and the job uploads nothing; clean lists reach `browser-rows-<entry>-<attempt>`, each once; and an entry with no row list uploads none.
+The shard job's cases are `.github/scripts/ci-run-expressions.test.ts`'s (Decision 49, dispatch://INFRA-7843/comment/ff8a2df0-4042-4a4d-8b44-90a07e915cf5): they run the shard job of ci.yaml, each step in its order with its `if:` and its expressions evaluated by GitHub's own library, with the real check and a stand-in upload that keeps each file it would send: a value planted in a row list fails the check before the lists' upload, and the job uploads nothing; clean lists reach `browser-rows-<entry>-<attempt>`, each once; and an entry with no row list uploads none.

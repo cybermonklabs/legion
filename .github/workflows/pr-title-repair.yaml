@@ -1,37 +1,9 @@
 name: PR Title repair
 # Re-runs a pull request head's newest failed or cancelled pr-title.yaml run once a title or body
 # edit newer than that run's attempt exists, when the run ends after the edit's own check.
-#
-# Why it exists. GitHub keeps a head's newest row of each check name, workflow and event, and a
-# failed or cancelled newest pr-title.yaml row blocks the merge beside the passing `pr-title` that
-# .github/workflows/private-names.yaml's edit job posts
-# (docs/solutions/github/a-head-is-green-by-the-newest-run-of-each-check-name-workflow-and-event-INFRA-256.md).
-# That edit job re-runs such a row after each title or body edit
-# (.github/ci-notes/private-names.md#why-the-edit-job-holds-actions-write), but GitHub re-runs only
-# a completed attempt: an old attempt still pending or running when the edit job ends cannot be
-# re-run then. This workflow runs when that attempt completes, and its one job takes a runner only
-# for a run that failed or was cancelled, so a success or a skip costs nothing.
-#
-# What it does. From main's commit (the event's own GITHUB_SHA, checked out at trusted/ with no
-# credential left behind) it runs main's helper, `go run ./ci/cmd/pr-title-repair` in
-# trusted/tools, with the completed run's id alone. The helper reads the run, its pull request and
-# head, and the pull request's live title and body history through the API, and re-runs the
-# head's newest pr-title.yaml run only where its newest attempt failed or was cancelled and that
-# attempt and its job both started in an earlier second than the newest title or body edit; it
-# refuses a changed head or an ambiguous pull request. An `error` outcome, a read or the re-run
-# that GitHub refused or that could not be sent, fails the run with a warning annotation; every
-# other outcome passes it. It checks out no file of a head, reads no stored secret, puts no
-# `${{ }}` event text in shell source (the run id reaches the command through `env:`), and posts
-# no `pr-title`. Its runs are no text-check runs: the re-run it requests is the old run's own
-# attempt, which clears that row, and the edit's own run is the one that counts.
-#
-# The bounded exception. A re-run needs `actions: write`, which this job holds beside the reads
-# its helper needs (`contents: read`, `pull-requests: read`). It is an exception to
-# skill://developing-ci's rule against re-runs, and bounded: one native re-run of a one-job
-# `pr-title` run, only for a head whose newest pr-title.yaml row failed or was cancelled before a
-# newer text edit. Rule 20 of .github/scripts/check-workflow-files.sh holds this file to its
-# trigger, condition, permissions and steps
-# (`.github/scripts/ci_workflow_rules.py#check_private_name_workflows`).
+# why: .github/ci-notes/private-names.md#the-completion-handler-pr-title-repairyaml
+# Rule 20 of .github/scripts/check-workflow-files.sh holds this file to its trigger, condition,
+# permissions and steps (`.github/scripts/ci_workflow_rules.py#check_private_name_workflows`).
 on:
   workflow_run:
     workflows: [PR Title]

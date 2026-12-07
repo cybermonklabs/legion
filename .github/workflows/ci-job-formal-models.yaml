@@ -98,7 +98,7 @@ jobs:
     # the leg: no other run's leg waits on this one or replaces it.
     # why: .github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth
     concurrency:
-      group: ${{ fromJSON(inputs.ci-ok-changes).outputs.ref_is_main == 'true' && format('formal-models-deep-{0}:{1}', github.ref, matrix.model.id) || format('formal-models-deep-{0}:{1}', github.run_id, matrix.model.id) }}
+      group: ${{ format('formal-models-deep-{0}:{1}', fromJSON(inputs.ci-ok-changes).outputs.ref_is_main == 'true' && github.ref || github.run_id, matrix.model.id) }}
       cancel-in-progress: false
     services:
       postgres:

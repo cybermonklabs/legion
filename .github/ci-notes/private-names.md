@@ -246,12 +246,16 @@ behind, and runs main's helper, `go run ./ci/cmd/pr-title-repair completion repa
 trusted/tools, with the completed run's id alone, which reaches the command through `env:`. The
 helper reads the run, its pull request and head, and the live title and body history, and
 selects as the repair step does: it re-runs the head's newest pr-title.yaml run only where its
-newest attempt failed or was cancelled and a title or body edit came after that attempt's job
-started. It refuses a changed head, and a run that maps to no open pull request or to more than
-one. The job checks out no file of a head, reads no stored secret and posts no `pr-title`. The
-handler's runs are no text-check runs: the re-run it requests is the old run's own attempt, which
-clears that row, and the edit's own run is the one that counts. The handler is the same bounded
-exception to skill://developing-ci's rule against re-runs as the repair step, and rule 20 of
+newest attempt failed or was cancelled and that attempt and its job both started in an earlier
+second than the newest title or body edit. It refuses a changed head, and a run that maps to no
+open pull request or to more than one. An `error` outcome, a read or the re-run that GitHub
+refused or that could not be sent, or a `budget` one, where the next request would cross the
+helper's floor of calls, fails the run with a warning annotation on the helper's step; every
+other outcome passes it. The job checks out no file of a head, reads no stored secret, puts no
+`${{ }}` event text in shell source and posts no `pr-title`. The handler's runs are no text-check
+runs: the re-run it requests is the old run's own attempt, which clears that row, and the edit's
+own run is the one that counts. The handler is the same bounded exception to
+skill://developing-ci's rule against re-runs as the repair step, and rule 20 of
 .github/scripts/check-workflow-files.sh holds its file to its trigger, condition, permissions and
 steps, though it names no stored secret
 (`.github/scripts/ci_workflow_rules.py#check_private_name_workflows`).

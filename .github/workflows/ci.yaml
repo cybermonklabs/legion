@@ -275,7 +275,7 @@ jobs:
             cache ${{ runner.temp }}/bazel-cache
         run: .github/scripts/identity-out.sh
       - name: Keep the shard plan
-        if: ${{ !cancelled() && !steps.same-head.outputs.same_head_run && steps.plan.outcome == 'success' && steps.identity-out.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' && steps.identity-out.outcome == 'success' }}
         timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -284,7 +284,7 @@ jobs:
           if-no-files-found: error
           retention-days: 30
       - name: Keep the job's invocation results
-        if: ${{ always() && !steps.same-head.outputs.same_head_run && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() && steps.identity-out.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-changes-${{ github.run_attempt }}
@@ -293,7 +293,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: ${{ always() && !steps.same-head.outputs.same_head_run && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() && steps.identity-out.outcome == 'success' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-changes-${{ github.run_attempt }}
@@ -423,7 +423,6 @@ jobs:
         env:
           JOB_TOKEN: ${{ github.token }}
         run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
-      # why: .github/ci-notes/ci.md#what-formal-models-runs
       # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
       - name: Name the path the Go fuzz corpus is saved from
         id: fuzz-cache
@@ -740,7 +739,7 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-      # Every shard's results, downloaded once (Decision 30), and the browser jobs'.
+      # Every shard's results, downloaded once, and the browser jobs'.
       # why: .github/ci-notes/dispatch-browser.md#why-every-legs-blob-report-is-downloaded-without-merge-multiple-and-the-two-layouts-it-lands-in
       - name: Download the shards' results
         if: ${{ !cancelled() }}
@@ -759,7 +758,7 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
-      # A validated replacement of a unit but changes reads its family's runs (Decision 36).
+      # A validated replacement of a unit but changes reads its family's runs.
       - name: Download the replaced run's shard plan
         if: &family ${{ !cancelled() && needs.changes.outputs.dispatch_mode == 'replacement' && needs.changes.outputs.requested_job != 'changes' }}
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
@@ -805,8 +804,7 @@ jobs:
         run: |
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           family=()
-          [ ! -f "$RUNNER_TEMP/family/sources" ] || family=(--replaces-plan "$RUNNER_TEMP/replaced/shard-plan.json" --replaces-run "$REPLACES_RUN")
-          [ ! -f "$RUNNER_TEMP/family/sources" ] || while read -r run; do family+=(--source "$run"); done < "$RUNNER_TEMP/family/sources"
+          if [ -f "$RUNNER_TEMP/family/sources" ]; then family=(--replaces-plan "$RUNNER_TEMP/replaced/shard-plan.json" --replaces-run "$REPLACES_RUN"); while read -r run; do family+=(--source "$run"); done < "$RUNNER_TEMP/family/sources"; fi
           bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- report-skips \
             --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --configurations .github/ci/configurations.json \
             --results "$RUNNER_TEMP/results-shard" --event-name "$GITHUB_EVENT_NAME" "${family[@]}" \
@@ -916,8 +914,8 @@ jobs:
     # why: .github/ci-notes/ci.md#why-a-dispatched-run-off-main-reports-under-names-of-its-own
     # why: .github/ci-notes/ci.md#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip
     name: ${{ github.event_name == 'workflow_dispatch' && 'pr-title (dispatch)' || github.event_name == 'schedule' && 'pr-title (schedule)' || 'pr-title' }}
-    # Decision 41: no planned gate. A skipped pr-title's name stays unevaluated, so its check run
-    # is not pr-title (ci_workflow_rules.py, PR_TITLE_IF).
+    # No planned gate. A skipped pr-title's name stays unevaluated, so its check run is not
+    # pr-title (ci_workflow_rules.py, PR_TITLE_IF).
     needs: changes
     if: ${{ !cancelled() && !github.event.pull_request.draft && (github.event_name != 'workflow_dispatch' || (needs.changes.result == 'success' && needs.changes.outputs.pr_title_planned == 'true')) }}
     # arm64, as .github/ci-notes/ci.md#why-changes-pr-title-cancel-started-and-ci-ok-run-on-arm64 says.

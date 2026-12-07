@@ -102,7 +102,7 @@ jobs:
   # starts no full lane.
   dispatch-browser:
     needs: main-only
-    if: needs.main-only.result == 'success' && needs.main-only.outputs.is_main == 'true'
+    if: needs.main-only.outputs.is_main == 'true'
     permissions:
       contents: read
       actions: read

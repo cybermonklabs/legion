@@ -503,9 +503,6 @@ ci.yaml's lint job passes `go-notices: always`, and restores the entry on every 
 In run 47819957340 it restored main's entry, saved before the script took `-trimpath`, compiled at other paths than the entry's, and ran out its `long` limit of 900 s, where main's own notices step, with that cache at its own paths, takes 90 to 113 s.
 The script now builds with `-trimpath`, so the compiles of an entry saved since match the target's, wherever the target reads its modules and its source from.
 
-On the go-notices input of ci.yaml's lint job:
-Main's newest go-notices entry on every run, with no end condition: the build cache //.github/scripts:go_release_notices compiles from.
-
 Every other job passes no `go-notices`, and takes the default, `fallback`: it restores the entry only where the go-modules lookup took nothing, in place of the go-modules entry main does not hold yet.
 This tree's go-modules job fills main's scope only once this tree has merged, and no pull request or merge group saves an entry, so until then every pull-request and merge-group run's go-modules lookup misses.
 Lint's `go_release_notices` then downloaded every module and cross-built every release command cold, and ran out its 900 s: 900.4 s in run 47789266992, whose lint log reads `Cache not found for input keys: go-modules-Linux-cf61cdd7…, go-modules-Linux-`.
