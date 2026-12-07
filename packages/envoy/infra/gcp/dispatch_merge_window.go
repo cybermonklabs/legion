@@ -82,6 +82,36 @@ func dispatchMergeWindowQueueCaps(caps map[string]int) string {
 	return strings.Join(entries, ",")
 }
 
+// refuseDispatchMergeBotModes refuses a mergeBotModes the app would refuse at startup: a
+// repository that is not one of repos, compared without case as the app compares them, a mode
+// other than off or print, or one repository named twice in two cases.
+func refuseDispatchMergeBotModes(modes map[string]string, repos []string) error {
+	named := map[string]bool{}
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		lower := strings.ToLower(repo)
+		switch {
+		case !slices.ContainsFunc(repos, func(r string) bool { return strings.ToLower(r) == lower }):
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q]: %s is not a repository mergeWindowRepos names", repo, repo)
+		case modes[repo] != "off" && modes[repo] != "print":
+			return core.InputErrorf("mergeBotModes", "mergeBotModes[%q] %q must be off or print", repo, modes[repo])
+		case named[lower]:
+			return core.InputErrorf("mergeBotModes", "mergeBotModes names %s twice", lower)
+		}
+		named[lower] = true
+	}
+	return nil
+}
+
+// dispatchMergeBotModes is modes as the app's DISPATCH_MERGE_BOT_MODES: each repository's
+// `owner/name=<mode>`, in the order of the names, joined by commas.
+func dispatchMergeBotModes(modes map[string]string) string {
+	entries := make([]string, 0, len(modes))
+	for _, repo := range slices.Sorted(maps.Keys(modes)) {
+		entries = append(entries, repo+"="+modes[repo])
+	}
+	return strings.Join(entries, ",")
+}
+
 // dispatchMergeWindowPod is the worker's pod: the image's own non-root user, no account token,
 // no Dispatch secret and no writable path but its clones. The clones live on a generic ephemeral
 // volume of 20 GiB, created and deleted with the pod, because Autopilot rejects a pod whose
