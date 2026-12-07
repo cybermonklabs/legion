@@ -8,14 +8,16 @@
 //   - a client that presents no credential is the server's no_auth_user, `members`, holding
 //     core.SessionPermissions: production's sessions present none;
 //   - the listener connects as a user of its own holding core.ListenerHostPermissions, the set a
-//     listener's own user carries in production;
+//     listener's own user carries in production, or, where the proof runs a candidate listener
+//     with its GitHub webhook route (rigOptions.candidate), core.WebhookListenerHostPermissions,
+//     the set production's webhook listener's user carries, which may publish on GitHub's lane;
 //   - the daemon connects as a user of its own holding natsgrant.Daemon, read at this head,
 //     since the daemon the rig runs is this head's (natsauth.DaemonSeed, `nats_daemon_nkey_seed_file`);
 //   - Dispatch connects as a user of its own holding core.DispatchPermissions;
 //   - the rig's own reads (a stored notice, the stream's state) go through a user of the harness's
 //     that holds every subject, which no process under test is handed.
 //
-// The three sets of core are read at the envoy-infra release production renders its users with
+// The sets of core are read at the envoy-infra release production renders its users with
 // (testenvoy.PinnedGrantsRevision, the deployment repository's envoy-cluster/Pulumi.yaml), by
 // scripts/e2e/lib/live-rig-grants.go, which lib/live-rig.sh runs in that tree and whose answer it
 // names in LEGION_E2E_RIG_GRANTS: core is a module of its own, which no package of this one
@@ -65,13 +67,17 @@ const (
 	rigNATSBinEnv = "LEGION_E2E_NATS_BIN"
 )
 
-// rigGrants is live-rig-grants.go's answer: the machine the listener's set is scoped to, and the three
-// sets core renders for production's users.
+// rigGrants is live-rig-grants.go's answer: the machine the listener's set is scoped to, and the sets
+// core renders for production's users.
 type rigGrants struct {
 	Machine  string    `json:"machine"`
 	Listener natsGrant `json:"listener"`
 	Sessions natsGrant `json:"sessions"`
 	Dispatch natsGrant `json:"dispatch"`
+	// WebhookListener is core.WebhookListenerHostPermissions, the set of the user of the listener
+	// that takes GitHub's webhook, which live-rig-grants.go prints only where lib/live-rig.sh asks
+	// for it, in a run that names a candidate listener; nil in every other run.
+	WebhookListener *natsGrant `json:"webhook_listener,omitempty"`
 	// Revision is the tree it was read from, which lib/live-rig.sh adds beside the printer's answer.
 	Revision string `json:"revision"`
 }
@@ -111,10 +117,15 @@ func readRigGrants(t *testing.T, path string) rigGrants {
 	if grants.Machine == "" {
 		t.Fatalf("%s names the rig's grants %s, which name no machine for the listener's set", rigGrantsEnv, path)
 	}
-	for _, set := range []struct {
+	type namedGrant struct {
 		name  string
 		grant natsGrant
-	}{{"listener", grants.Listener}, {"sessions", grants.Sessions}, {"dispatch", grants.Dispatch}} {
+	}
+	sets := []namedGrant{{"listener", grants.Listener}, {"sessions", grants.Sessions}, {"dispatch", grants.Dispatch}}
+	if grants.WebhookListener != nil {
+		sets = append(sets, namedGrant{"webhook_listener", *grants.WebhookListener})
+	}
+	for _, set := range sets {
 		if len(set.grant.Publish.Allow) == 0 || len(set.grant.Subscribe.Allow) == 0 {
 			t.Fatalf("%s names the rig's grants %s, which give the %s user no publish or no subscribe entry; nats-server reads an empty allow list as every subject",
 				rigGrantsEnv, path, set.name)
@@ -144,6 +155,10 @@ type rigNATS struct {
 	dir    string
 	grants rigGrants
 
+	// webhookListener gives the listener's user grants.WebhookListener in place of grants.Listener:
+	// the rig runs a candidate listener with its GitHub webhook route (rigOptions.candidate).
+	webhookListener bool
+
 	host        string
 	monitorPort int
 	// url is what a session and the daemon dial; dispatchURL is the same server with Dispatch's
@@ -166,11 +181,12 @@ type rigNATS struct {
 }
 
 // startRigNATS writes the server's configuration and starts it, at a loopback address of its own,
-// with its log in logDir. The test's cleanup ends it.
-func startRigNATS(t *testing.T, binary string, grants rigGrants, logDir string) *rigNATS {
+// with its log in logDir. With webhookListener the listener's user holds grants.WebhookListener,
+// which the caller has read, in place of grants.Listener. The test's cleanup ends it.
+func startRigNATS(t *testing.T, binary string, grants rigGrants, webhookListener bool, logDir string) *rigNATS {
 	t.Helper()
-	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, log: filepath.Join(logDir, "nats.log"),
-		host: testnats.LoopbackIP().String()}
+	n := &rigNATS{t: t, binary: binary, dir: t.TempDir(), grants: grants, webhookListener: webhookListener,
+		log: filepath.Join(logDir, "nats.log"), host: testnats.LoopbackIP().String()}
 	var listenerSeed, daemonSeed string
 	listenerSeed, n.listenerPublic = testnkeys.User(t)
 	daemonSeed, n.daemonPublic = testnkeys.User(t)
@@ -202,12 +218,16 @@ func (n *rigNATS) configuration() string {
 	nkey := func(key string, grant natsGrant) map[string]any {
 		return map[string]any{"nkey": key, "permissions": grant}
 	}
+	listener, set := n.grants.Listener, "core.ListenerHostPermissions"
+	if n.webhookListener {
+		listener, set = *n.grants.WebhookListener, "core.WebhookListenerHostPermissions"
+	}
 	var b strings.Builder
 	b.WriteString("# Written by packages/daemon/internal/daemon/rig_nats_live_test.go.\n")
 	fmt.Fprintf(&b, "server_name: legion-rig\nlisten: %s\nhttp: %s\n", net.JoinHostPort(n.host, "-1"), net.JoinHostPort(n.host, "-1"))
 	fmt.Fprintf(&b, "jetstream {\n  store_dir: %q\n}\n", filepath.Join(n.dir, "store"))
 	b.WriteString("authorization {\n  users = [\n")
-	b.WriteString(user("the listener's own user: core.ListenerHostPermissions("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, n.grants.Listener)))
+	b.WriteString(user("the listener's own user: "+set+"("+n.grants.Machine+") at "+n.grants.Revision, nkey(n.listenerPublic, listener)))
 	b.WriteString(user("the daemon's own user: natsgrant.Daemon at this head", nkey(n.daemonPublic, daemonGrant())))
 	b.WriteString(user("Dispatch's user: core.DispatchPermissions("+n.grants.Machine+") at "+n.grants.Revision,
 		map[string]any{"user": "dispatch", "password": n.dispatchPassword, "permissions": n.grants.Dispatch}))

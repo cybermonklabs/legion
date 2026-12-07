@@ -6,8 +6,11 @@
 // that listener's own answer, which no stand-in's shape can stand for. Start runs the binary its
 // caller names against a NATS server the caller names, as internal/intake's redelivery proof runs
 // one. The rig names the listener production pins (PinnedBinary, pinned.go), built from the commit
-// its image carries; this package's own tests, which hold the helper rather than any release, name
-// this checkout's (`testbuild.EnvoyBinary(t, "./cmd/listener")`).
+// its image carries, or, for a proof of a listener change production does not run yet, a listener
+// built from a candidate commit (CandidateBinary), whose GitHub webhook route it mounts
+// (Options.GitHubWebhooks) so the proof can post signed deliveries to it (PostGitHub). This
+// package's own tests, which hold the helper rather than any release, name this checkout's
+// (`testbuild.EnvoyBinary(t, "./cmd/listener")`).
 //
 // It is an ordinary package rather than a _test.go file so every test package can import it; Go
 // cannot share test-only code across packages. A package that builds the checkout's listener
@@ -17,8 +20,15 @@
 package testenvoy
 
 import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -61,6 +71,19 @@ type Options struct {
 	// SessionAge is ENVOY_SESSION_MAX_AGE: how long the session bucket keeps a registration
 	// record at all. Zero leaves the bucket's own maximum age.
 	SessionAge time.Duration
+	// GitHubWebhooks mounts the listener's GitHub webhook route (ENVOY_WEBHOOKS=github,
+	// GitHubWebhookPath) under a secret Start makes for this listener alone
+	// (ENVOY_GITHUB_WEBHOOK_SECRET), with which PostGitHub signs each delivery as GitHub signs it.
+	// The route publishes what a delivery carries on GitHub's lane (notifications.github.>), which
+	// production's listener set (core.ListenerHostPermissions) denies: a listener whose NATS user
+	// holds that set answers 503 to every delivery that carries an envelope. So the user of a
+	// listener with the route holds production's webhook listener set
+	// (core.WebhookListenerHostPermissions), as the rig's does.
+	GitHubWebhooks bool
+	// VerdictAppID is ENVOY_VERDICT_APP_ID: the GitHub App whose `tester` and `architect` check
+	// runs the listener records as verdicts. A listener with GitHubWebhooks refuses to start without
+	// one, so Start fails the test that sets GitHubWebhooks and leaves it empty.
+	VerdictAppID string
 }
 
 // Listener is a running Envoy listener of one test: one process, started by Start and stopped by
@@ -75,7 +98,24 @@ type Listener struct {
 	// tokenFile is written on the first TokenFile call and named again after it.
 	tokenFileOnce sync.Once
 	tokenFile     string
+
+	// webhookSecret is ENVOY_GITHUB_WEBHOOK_SECRET, which PostGitHub signs with; empty where
+	// GitHubWebhooks was not asked for.
+	webhookSecret string
 }
+
+// GitHubWebhookPath is the route a listener started with GitHubWebhooks takes GitHub's deliveries
+// on.
+const GitHubWebhookPath = "/webhook/github"
+
+// githubAnswerWait is how long PostGitHub waits for the listener's answer: the 10 s GitHub waits
+// for one before it counts the delivery failed.
+const githubAnswerWait = 10 * time.Second
+
+// webhookClient posts PostGitHub's deliveries on a transport of its own, so no other test's server
+// that closes http.DefaultTransport's idle connections breaks one
+// (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md).
+var webhookClient = &http.Client{Timeout: githubAnswerWait, Transport: &http.Transport{}}
 
 // bearer is the token every call to a listener of this package carries (ENVOY_API_TOKEN), so no
 // test reaches a listener that admits anyone.
@@ -117,6 +157,9 @@ func (l *Listener) Output() string { return l.output.String() }
 // it.
 func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	t.Helper()
+	if options.GitHubWebhooks && options.VerdictAppID == "" {
+		t.Fatalf("Options.GitHubWebhooks mounts the listener's GitHub webhook route, which refuses to start without the verdict App's id: set Options.VerdictAppID")
+	}
 
 	held, err := testnats.ListenLoopback()
 	if err != nil {
@@ -146,10 +189,20 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 	if run := os.Getenv(runMarkEnv); run != "" {
 		environment = append(environment, runMarkEnv+"="+run)
 	}
+	var secret string
+	if options.GitHubWebhooks {
+		secret = rand.Text()
+		environment = append(environment,
+			"ENVOY_WEBHOOKS=github",
+			"ENVOY_GITHUB_WEBHOOK_SECRET="+secret,
+			"ENVOY_VERDICT_APP_ID="+options.VerdictAppID,
+		)
+	}
 
 	listener := &Listener{
-		baseURL: "http://" + net.JoinHostPort(host, port),
-		output:  &testlog.Buffer{},
+		baseURL:       "http://" + net.JoinHostPort(host, port),
+		output:        &testlog.Buffer{},
+		webhookSecret: secret,
 	}
 	if err := listener.spawn(binary, environment, held.(*net.TCPListener)); err != nil {
 		t.Fatalf("start the listener: %v", err)
@@ -160,6 +213,41 @@ func Start(t testing.TB, binary, natsURL string, options Options) *Listener {
 		t.Fatalf("%v\nlistener output:\n%s", err, listener.output.String())
 	}
 	return listener
+}
+
+// PostGitHub posts body to the listener's GitHub webhook route as GitHub delivers it: as the event
+// (X-GitHub-Event) of the delivery (X-GitHub-Delivery), signed with the listener's webhook secret
+// by HMAC-SHA256 (X-Hub-Signature-256: sha256=<hex>). It answers the listener's status and body:
+// 200 once every envelope of the delivery is published, 401 for a signature the listener does not
+// take, and 503 for a publish NATS refused. It fails t on a listener started without
+// GitHubWebhooks, and on a delivery the listener does not answer within the 10 s GitHub waits.
+func (l *Listener) PostGitHub(t testing.TB, event, delivery string, body []byte) (int, string) {
+	t.Helper()
+	if l.webhookSecret == "" {
+		t.Fatalf("PostGitHub: the listener was started without Options.GitHubWebhooks, so it serves no %s", GitHubWebhookPath)
+	}
+	mac := hmac.New(sha256.New, []byte(l.webhookSecret))
+	mac.Write(body)
+	ctx, cancel := context.WithTimeout(context.Background(), githubAnswerWait)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, l.baseURL+GitHubWebhookPath, bytes.NewReader(body))
+	if err != nil {
+		t.Fatalf("build the %s delivery %s: %v", event, delivery, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", event)
+	request.Header.Set("X-GitHub-Delivery", delivery)
+	request.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response, err := webhookClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST the %s delivery %s to %s: %v\nlistener output:\n%s", event, delivery, GitHubWebhookPath, err, l.output.String())
+	}
+	defer response.Body.Close()
+	answer, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("read the answer to the %s delivery %s: %v", event, delivery, err)
+	}
+	return response.StatusCode, string(answer)
 }
 
 // spawn starts the listener's process on held, the port's socket, which it hands the process as

@@ -4,6 +4,7 @@ import (
 	"debug/buildinfo"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -61,16 +62,12 @@ const listenerPackage = "github.com/sjawhar/envoy/cmd/listener"
 // vcs.modified, which a build in a git repository carries). A binary with no such information says
 // nothing about where it came from, and is refused as well.
 func CheckPinned(path string) error {
-	info, err := buildinfo.ReadFile(path)
+	pkg, settings, err := listenerBuild(path)
 	if err != nil {
 		return fmt.Errorf("%s carries no Go build information, so nothing says it was built from %s: %w", path, PinnedRevision, err)
 	}
-	if info.Path != listenerPackage {
-		return fmt.Errorf("%s is %s, not the listener (%s) built from %s", path, info.Path, listenerPackage, PinnedRevision)
-	}
-	settings := map[string]string{}
-	for _, setting := range info.Settings {
-		settings[setting.Key] = setting.Value
+	if pkg != listenerPackage {
+		return fmt.Errorf("%s is %s, not the listener (%s) built from %s", path, pkg, listenerPackage, PinnedRevision)
 	}
 	switch built := settings["vcs.revision"]; {
 	case built == "":
@@ -96,4 +93,65 @@ func PinnedBinary(t testing.TB) string {
 		t.Fatalf("%s: %v", PinnedListenerEnv, err)
 	}
 	return path
+}
+
+// CandidateListenerEnv names a listener built from a candidate commit, which a run names in place
+// of the pinned release, for a proof of a listener change production does not run yet. A build
+// Job, not the run, builds it from the candidate's public commit as PinnedBuild builds the pinned
+// one, with that commit in PinnedRevision's place. scripts/e2e/lib/live-rig.sh reads it, checks
+// the binary it names in place of building the pinned release (its candidate-listener check), and
+// hands the driver the binary's absolute path under the same name, with PinnedListenerEnv unset.
+const CandidateListenerEnv = "LEGION_E2E_LISTENER_BIN"
+
+// CheckCandidate answers the commit a candidate listener was built from, read from the build
+// information Go stamps into it, and refuses, as CheckPinned does, a binary with no such
+// information, one built from another main package than the listener's, and one built from a
+// modified tree (vcs.modified), as well as one that names no full commit (vcs.revision). Any
+// commit is taken: the run records the one it answers.
+func CheckCandidate(path string) (string, error) {
+	pkg, settings, err := listenerBuild(path)
+	if err != nil {
+		return "", fmt.Errorf("%s carries no Go build information, so nothing says which commit it was built from: %w", path, err)
+	}
+	if pkg != listenerPackage {
+		return "", fmt.Errorf("%s is %s, not the listener (%s)", path, pkg, listenerPackage)
+	}
+	revision := settings["vcs.revision"]
+	if len(revision) != 40 || strings.Trim(revision, "0123456789abcdef") != "" {
+		return "", fmt.Errorf("%s names vcs.revision %q, which is no full commit, so nothing says which commit it was built from", path, revision)
+	}
+	if modified := settings["vcs.modified"]; modified != "false" {
+		return "", fmt.Errorf("%s was built from %s with its tree modified (vcs.modified=%q), so it is not that commit's listener", path, revision, modified)
+	}
+	return revision, nil
+}
+
+// CandidateBinary is the candidate listener the run names (CandidateListenerEnv), checked
+// (CheckCandidate), and the commit it was built from. With none named the test skips, naming the
+// script that names it; a binary named and refused fails the test.
+func CandidateBinary(t testing.TB) (path, revision string) {
+	t.Helper()
+	path = os.Getenv(CandidateListenerEnv)
+	if path == "" {
+		t.Skipf("%s is unset: scripts/e2e/lib/live-rig.sh names there the candidate listener its caller names", CandidateListenerEnv)
+	}
+	revision, err := CheckCandidate(path)
+	if err != nil {
+		t.Fatalf("%s: %v", CandidateListenerEnv, err)
+	}
+	return path, revision
+}
+
+// listenerBuild reads the Go build information of path: the main package it was built from, and
+// its build settings by key.
+func listenerBuild(path string) (string, map[string]string, error) {
+	info, err := buildinfo.ReadFile(path)
+	if err != nil {
+		return "", nil, err
+	}
+	settings := map[string]string{}
+	for _, setting := range info.Settings {
+		settings[setting.Key] = setting.Value
+	}
+	return info.Path, settings, nil
 }

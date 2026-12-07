@@ -3,6 +3,7 @@ package testenvoy_test
 //ci:builds packages/envoy ./cmd/listener checkoutListener takes the listener from testbuild.EnvoyBinary, which runs go build ./cmd/listener in packages/envoy (`packages/daemon/internal/testbuild/testbuild.go#buildEnvoy`)
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -11,12 +12,16 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testenvoy"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
 )
 
 func TestMain(m *testing.M) {
+	// The candidate check's test runs git, and go build, which runs git, in a repository of its own
+	// (pinned_test.go's candidateRepository).
+	fixtureenv.MustGuard()
 	os.Exit(testbuild.Main(func() int { return testnats.Main(m) }))
 }
 
@@ -91,6 +96,41 @@ func TestTheTokenFileHoldsTheBearerTheListenerTakes(t *testing.T) {
 	getRaw(t, listener, "/v1/sessions?include=unresponsive", string(held))
 	if second := listener.TokenFile(t); second != path {
 		t.Errorf("TokenFile wrote a second file %s; one listener has one token file", second)
+	}
+}
+
+// A listener started with GitHubWebhooks takes a delivery PostGitHub signs, and refuses the same
+// delivery unsigned: the route is mounted, holds the secret Start made for it, and checks it. The
+// delivery is GitHub's ping, which the listener publishes nowhere, so its answer is the
+// signature's alone.
+func TestAListenerWithGitHubWebhooksTakesTheDeliveriesPostGitHubSigns(t *testing.T) {
+	t.Parallel()
+	listener := testenvoy.Start(t, checkoutListener(t), testnats.URL(t), testenvoy.Options{
+		GitHubWebhooks: true, VerdictAppID: "1",
+	})
+	ping := []byte(`{"zen":"Keep it logically awesome.","hook_id":1}`)
+
+	if status, answer := listener.PostGitHub(t, "ping", "d-testenvoy-signed", ping); status != http.StatusOK {
+		t.Errorf("the signed ping was answered %d %q, want 200\nlistener output:\n%s", status, answer, listener.Output())
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, listener.BaseURL()+testenvoy.GitHubWebhookPath, bytes.NewReader(ping))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-GitHub-Event", "ping")
+	request.Header.Set("X-GitHub-Delivery", "d-testenvoy-unsigned")
+	response, err := http.DefaultClient.Do(request)
+	if err != nil {
+		t.Fatalf("POST the unsigned ping: %v", err)
+	}
+	defer response.Body.Close()
+	if answer, _ := io.ReadAll(response.Body); response.StatusCode != http.StatusUnauthorized {
+		t.Errorf("the unsigned ping was answered %d %q, want 401: the route takes a delivery it cannot verify\nlistener output:\n%s",
+			response.StatusCode, answer, listener.Output())
 	}
 }
 

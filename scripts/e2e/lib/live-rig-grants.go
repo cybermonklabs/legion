@@ -16,7 +16,14 @@
 // Dispatch's one user. The daemon's own user is the head's, read by the driver itself
 // (natsgrant.Daemon), because the daemon the rig runs is the head's.
 //
-// Usage, from the infra module of that tree: go run ./live-rig-grants.go <machine id>
+// With webhook-listener after the machine id it also prints, as webhook_listener,
+// core.WebhookListenerHostPermissions, the set of the user of the listener that takes GitHub's
+// webhook: ListenerHostPermissions with GitHub's lane (notifications.github.>) taken off its
+// publish deny. lib/live-rig.sh asks for it when the run names a candidate listener
+// (LEGION_E2E_LISTENER_BIN), whose GitHub webhook route the rig mounts, and the rig's listener
+// user then holds it in ListenerHostPermissions' place.
+//
+// Usage, from the infra module of that tree: go run ./live-rig-grants.go <machine id> [webhook-listener]
 package main
 
 import (
@@ -46,21 +53,26 @@ func of(p core.Permissions) grant {
 }
 
 func main() {
-	if len(os.Args) != 2 || os.Args[1] == "" {
-		fmt.Fprintln(os.Stderr, "usage: go run ./live-rig-grants.go <machine id>")
+	webhook := len(os.Args) == 3 && os.Args[2] == "webhook-listener"
+	if (len(os.Args) != 2 && !webhook) || os.Args[1] == "" {
+		fmt.Fprintln(os.Stderr, "usage: go run ./live-rig-grants.go <machine id> [webhook-listener]")
 		os.Exit(2)
 	}
 	machine := os.Args[1]
-	encoder := json.NewEncoder(os.Stdout)
-	// nats-server's configuration reads JSON, but not Go's HTML escaping of '>' as \u003e.
-	encoder.SetEscapeHTML(false)
-	encoder.SetIndent("", "  ")
-	if err := encoder.Encode(map[string]any{
+	grants := map[string]any{
 		"machine":  machine,
 		"listener": of(core.ListenerHostPermissions(machine)),
 		"sessions": of(core.SessionPermissions()),
 		"dispatch": of(core.DispatchPermissions(machine)),
-	}); err != nil {
+	}
+	if webhook {
+		grants["webhook_listener"] = of(core.WebhookListenerHostPermissions(machine))
+	}
+	encoder := json.NewEncoder(os.Stdout)
+	// nats-server's configuration reads JSON, but not Go's HTML escaping of '>' as \u003e.
+	encoder.SetEscapeHTML(false)
+	encoder.SetIndent("", "  ")
+	if err := encoder.Encode(grants); err != nil {
 		fmt.Fprintln(os.Stderr, "live-rig-grants:", err)
 		os.Exit(1)
 	}
