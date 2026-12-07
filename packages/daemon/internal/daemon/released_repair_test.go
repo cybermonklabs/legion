@@ -185,8 +185,8 @@ func failedRelease(t *testing.T, refusals int) (*pauseDaemonRig, supervise.Claim
 	issue := r.issue(1)
 	c := r.running(issue, claim.RoleImplementer, supervise.StateIdle)
 	r.seed(r.root(issue, phase.Implementing), c)
-	if _, err := r.pool.Exec(r.ctx, `insert into pod_resumes (release_id, project, issue, role, kind, at)
-		values (0, $1, $2, $3, $4, $5)`, r.project, issue, string(c.Role), pods.WakeChecks, r.clock.Now().Add(-time.Minute).UTC()); err != nil {
+	if _, err := r.pool.Exec(r.ctx, `insert into pod_resumes (release_id, project, issue, role, claim, kind, at)
+		values (0, $1, $2, $3, $4, $5, $6)`, r.project, issue, string(c.Role), string(c.Token), pods.WakeChecks, r.clock.Now().Add(-time.Minute).UTC()); err != nil {
 		t.Fatalf("seed the open resume an earlier wake of %s left: %v", c.Token, err)
 	}
 	lift := refuseReleaseWithoutWork(t, r, c.Token, refusals)
@@ -299,12 +299,12 @@ func dropOnLift(t *testing.T, what string, r *pauseDaemonRig, drops []string) fu
 	}
 }
 
-// openResumesOf is the number of c's role's resumes on its issue that no first turn stamped and
-// nothing closed.
+// openResumesOf is the number of c's resumes on its issue that no first turn stamped and nothing
+// closed.
 func openResumesOf(r *pauseDaemonRig, c supervise.Claim) int {
 	r.t.Helper()
-	return r.count(`select count(*) from pod_resumes where project = $1 and issue = $2 and role = $3
-		and first_turn_at is null and closed_at is null`, r.project, c.Issue, string(c.Role))
+	return r.count(`select count(*) from pod_resumes where project = $1 and issue = $2 and claim = $3
+		and first_turn_at is null and closed_at is null`, r.project, c.Issue, string(c.Token))
 }
 
 // openBackstopsOf is the number of c's role's backstops on its issue that have not fired.
