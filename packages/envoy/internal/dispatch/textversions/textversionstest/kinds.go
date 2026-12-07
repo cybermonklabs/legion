@@ -86,7 +86,7 @@ const (
 // rows that name one spec version, the title's words repeated past the positions a lexeme keeps, a
 // title whose words stand next to each other only in the spec, an ask block, the long version, and
 // a differing stored document vector, which it writes after the rest, as WriteProductionShape
-// writes its Differing ones. Issue ACME-1 also has a comment with an edit, a message, and an ask
+// writes its differing ones. Issue ACME-1 also has a comment with an edit, a message, and an ask
 // with an edit and an answer (kindsPosts).
 func WriteVersionKinds(t Failer, database *store.Store, broker *events.Broker) VersionKinds {
 	t.Helper()
@@ -190,7 +190,7 @@ func (w *kindsWriter) writeStep(n, round int, event string) {
 		if n == kindsPostsIssue {
 			appended = append(appended, kindsPosts(issue.WrittenIssue, round)...)
 		}
-		issue.LatestEvent = AppendEvents(t, tx, w.broker, appended...)[0]
+		AppendEvents(t, tx, w.broker, appended...)
 	})
 }
 

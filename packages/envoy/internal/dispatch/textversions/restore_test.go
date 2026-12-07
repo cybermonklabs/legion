@@ -41,11 +41,11 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
 		t.Fatalf("fill the fixture: %v", err)
 	}
-	whole := rowVectors(t, database)
+	whole := textversionstest.RowVectors(t, database)
 	if swept, err := SweepToEnd(ctx, database); err != nil || swept.Narrowed == 0 {
 		t.Fatalf("the sweep did %+v, %v; want rows narrowed", swept, err)
 	}
-	narrowed := rowVectors(t, database)
+	narrowed := textversionstest.RowVectors(t, database)
 	marked := readMarkedRows(t, database)
 	isLong := func(row markedRow) bool { return row.spec == kinds.Long }
 	long := slices.IndexFunc(marked, isLong)
@@ -100,7 +100,7 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 		t.Errorf("the rows of the gone vector %v fall in the last batch the restore wrote (%s); want batches after theirs, written", goneRows, last.keys(marked))
 	}
 
-	vectors := rowVectors(t, database)
+	vectors := textversionstest.RowVectors(t, database)
 	for index, row := range marked {
 		key, want, what := "issue/"+row.String(), whole, "its vector from before the sweep"
 		if slices.Contains(gone, index) {
@@ -110,7 +110,7 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 			t.Errorf("after the restore with the vector of %+v gone, %s does not hold %s", spec, row, what)
 		}
 	}
-	if versions, rows := markedKeys(t, database, "version"), markedKeys(t, database, "row"); !slices.Equal(versions, goneRows) || len(rows) != 0 {
+	if versions, rows := textversionstest.MarkedKeys(t, database, "version"), textversionstest.MarkedKeys(t, database, "row"); !slices.Equal(versions, goneRows) || len(rows) != 0 {
 		t.Errorf("after the restore with the vector of %+v gone, the table holds the marks 'version' %v and 'row' %v; want the marks 'version' of %v alone",
 			spec, versions, rows, goneRows)
 	}
@@ -122,10 +122,10 @@ func TestTheRestoreWritesInBatchesWithinItsBounds(t *testing.T) {
 	if err != nil || restore.Written != len(gone) || restore.Failed != 0 || restore.Stale != 0 {
 		t.Errorf("the restore with the vector of %+v back did %+v, %v; want the %d rows %v written and none failed", spec, restore, err, len(gone), goneRows)
 	}
-	if versions, rows := markedKeys(t, database, "version"), markedKeys(t, database, "row"); len(versions)+len(rows) != 0 {
+	if versions, rows := textversionstest.MarkedKeys(t, database, "version"), textversionstest.MarkedKeys(t, database, "row"); len(versions)+len(rows) != 0 {
 		t.Errorf("after the restore with the vector back the table holds the marks 'version' %v and 'row' %v; want none", versions, rows)
 	}
-	vectors = rowVectors(t, database)
+	vectors = textversionstest.RowVectors(t, database)
 	var differing []string
 	for key, vector := range whole {
 		if vectors[key] != vector {
@@ -179,7 +179,8 @@ func readMarkedRows(t *testing.T, database *store.Store) []markedRow {
 	return marked
 }
 
-// markedBytes is the bytes of each of marked, in order, for the test's log.
+// markedBytes is the bytes of each of marked, in order: restoreBounds sets the test's bounds from
+// them, and the test's log and failures name them.
 func markedBytes(marked []markedRow) []int64 {
 	bytes := make([]int64, len(marked))
 	for index, row := range marked {
@@ -351,40 +352,4 @@ func restoredBatches(t *testing.T, database *store.Store, marked []markedRow, go
 		}
 	}
 	return batches
-}
-
-// markedKeys is the rows search_text_versions_spec marks specVector ('version' or 'row'), in its
-// primary key's order, each as the restore names it.
-func markedKeys(t *testing.T, database *store.Store, specVector string) []string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select id || '/' || event_seq from search_text_versions_spec where spec_vector = $1 order by id, event_seq`, specVector)
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	keys, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	return keys
-}
-
-// rowVectors is the md5 of each row's stored search in the keyword table, by its kind, id and
-// event_seq.
-func rowVectors(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select kind || '/' || id || '/' || event_seq, md5(search::text) from search_text_versions`)
-	if err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	vectors := map[string]string{}
-	var key, vector string
-	if _, err := pgx.ForEachRow(rows, []any{&key, &vector}, func() error {
-		vectors[key] = vector
-		return nil
-	}); err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	return vectors
 }

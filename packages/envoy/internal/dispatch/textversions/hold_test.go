@@ -337,7 +337,7 @@ func TestACaughtUpFillSendsNoStatement(t *testing.T) {
 	database := storetest.Open(t)
 	textversionstest.SeedIssue(t, database)
 	broker := events.NewBroker()
-	fill, watch := startWatchedFill(t, database, func(*Config) {})
+	fill, watch := startWatchedFill(t, database)
 	awaitLiveHolder(t, database, "a fill to take the hold")
 	var ids []int64
 	for range 3 {
@@ -367,9 +367,8 @@ type caughtUpWatch struct {
 
 // startWatchedFill runs the fill, and its hold, on a fake clock (Config.Clock) standing at
 // fakeStart, on a store of database's whose every statement a tracer sees, the hold's renewals
-// counted apart from the rest, with configure's change to its Config besides, and answers it with
-// what requireQuiet reads of it.
-func startWatchedFill(t *testing.T, database *store.Store, configure func(*Config)) (*fillProcess, *caughtUpWatch) {
+// counted apart from the rest, and answers it with what requireQuiet reads of it.
+func startWatchedFill(t *testing.T, database *store.Store) (*fillProcess, *caughtUpWatch) {
 	t.Helper()
 	watch := &caughtUpWatch{fake: clocktest.New(fakeStart)}
 	fill := startFillWith(t, storetest.TracedStore(t, database, &watch.tracer), nil, true, func(config *Config) {
@@ -381,7 +380,6 @@ func startWatchedFill(t *testing.T, database *store.Store, configure func(*Confi
 			defer watch.waited.Unlock()
 			watch.waited.seen, watch.waited.woken, watch.waited.due, watch.waited.others = true, len(config.Events) > 0, due, watch.tracer.others.Count()
 		}
-		configure(config)
 	})
 	return fill, watch
 }

@@ -9,10 +9,11 @@
 // keyword table's pass must handle (WriteVersionKinds, WriteHalvedVersion), and a spec version's
 // document vector that differs from its markdown's (WriteDifferingSpecVector), with what those
 // writers fail through (Failer), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
-// RequireOnlyRowsOf, AwaitRowsUntil, AwaitRows), the fill's cursor (Cursor), the fill run as a
-// serving process runs it (StartFill), and the switch that holds the fill's spec-vector pass
-// (HoldSpecVectors). A later rules version or a change of the schema changes them here, once, for
-// the tests of textversions, of the API and of the dispatch command.
+// RequireOnlyRowsOf, AwaitRowsUntil, AwaitRows), each row's stored vector and the rows the pass
+// marks (RowVectors, MarkedKeys), the fill's cursor (Cursor), the fill run as a serving process
+// runs it (StartFill), and the switch that holds the fill's spec-vector pass (HoldSpecVectors). A
+// later rules version or a change of the schema changes them here, once, for the tests of
+// textversions, of the API and of the dispatch command.
 //
 // It is an ordinary package rather than a _test.go file because Go cannot share test-only code
 // across packages; only tests import it. It does not import textversions, whose own tests import

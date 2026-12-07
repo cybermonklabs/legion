@@ -70,24 +70,11 @@ const (
 
 // ProductionShape is what WriteProductionShape wrote that a test needs to know.
 type ProductionShape struct {
-	// Issues is each issue it wrote, in number order.
-	Issues []ShapeIssue
-	// Differing is each spec version whose stored document vector (artifact_versions.search) it
-	// wrote apart from what the trigger makes now, as an older trigger wrote 7.1 % of
-	// production's: the trigger's vector less its first lexeme, so the issue row that names it
-	// does not recompose from it.
-	Differing []SpecVersion
-	// Halved is the spec version whose words, with its issue's key and title, pass the bytes one
-	// tsvector holds, so issue_search_vector halves it and the issue row holds the first half of its
-	// words where the document vector holds them all; NoMarkdown is the spec version with no
-	// markdown, whose document vector is null. A later version of its issue replaces each.
-	Halved, NoMarkdown SpecVersion
-	// Events is how many events it appended, the last of them LastEvent.
-	Events    int
-	LastEvent int64
+	// Events is how many events it appended.
+	Events int
 }
 
-// ShapeIssue is an issue WriteProductionShape wrote.
+// ShapeIssue is an issue WriteProductionShape or WriteVersionKinds wrote.
 type ShapeIssue struct {
 	WrittenIssue
 	// LatestTitle is the issue's title as its latest issue version holds it, which a retitle
@@ -97,9 +84,6 @@ type ShapeIssue struct {
 	// number, and Markdown the markdown of the latest one with markdown.
 	SpecVersions int
 	Markdown     string
-	// LatestEvent is the event that started the issue's latest version, which no later version
-	// replaces.
-	LatestEvent int64
 }
 
 // SpecVersion is a version of an issue's primary document.
@@ -180,7 +164,7 @@ var shapeAnswered = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 // choice comes from one seed and scale, so a scale gives one fixture.
 //
 // Of the issue rows that name a spec version with a vector, 7.1 % do not recompose from it, as
-// production's sample: its Differing versions, which it writes after the rest, and its Halved one.
+// production's sample: its differing versions, which it writes after the rest, and its halved one.
 // Its first six issues hold each special version the rule must keep: the halved spec, the spec
 // version with no markdown, a title change between two spec versions, specs that repeat the
 // title's words past the positions a lexeme keeps, a title whose words stand next to each other
@@ -208,7 +192,6 @@ func WriteProductionShape(t Failer, database *store.Store, broker *events.Broker
 			}
 		}
 	}
-	w.shape.Issues = w.issues[1:]
 	w.writeDiffering()
 	return w.shape
 }
@@ -332,7 +315,6 @@ func (w *shapeWriter) writeStep(n int, step shapeStep) {
 	t.Helper()
 	issue := &w.issues[n]
 	var appended []model.Event
-	var issueEvent int
 	Commit(t, w.database, func(tx pgx.Tx) {
 		switch step.event {
 		case "issue.created":
@@ -349,14 +331,10 @@ func (w *shapeWriter) writeStep(n int, step shapeStep) {
 			issue.LatestTitle = fmt.Sprintf("%s, revision %d", issue.Title, w.retitles[n])
 			appended = append(appended, issue.Event("issue.updated", issue.LatestTitle))
 		}
-		issueEvent = len(appended) - 1
 		for _, post := range step.posts {
 			appended = append(appended, w.postEvents(issue.WrittenIssue, post)...)
 		}
-		ids := AppendEvents(t, tx, w.broker, appended...)
-		issue.LatestEvent = ids[issueEvent]
-		w.shape.Events += len(ids)
-		w.shape.LastEvent = ids[len(ids)-1]
+		w.shape.Events += len(AppendEvents(t, tx, w.broker, appended...))
 	})
 	if step.event == "issue.created" {
 		w.measureFirstSpec(n)
@@ -413,13 +391,10 @@ func (w *shapeWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 	t := w.t
 	t.Helper()
 	number := issue.SpecVersions
-	version := SpecVersion{Issue: issue.Key, Artifact: issue.Artifact, Number: number}
 	switch {
 	case issue.N == halvedIssue && number == 2:
-		w.shape.Halved = version
 		return issue.InsertVersion(t, tx, number, HalvedSpec())
 	case issue.N == noMarkdownIssue && number == 2:
-		w.shape.NoMarkdown = version
 		return issue.insertNoMarkdownVersion(t, tx, number)
 	}
 	markdown := w.corpus.edit(w.rng, w.prior[issue.N])
@@ -462,7 +437,7 @@ func (w *shapeWriter) postEvents(issue WrittenIssue, post shapePost) []model.Eve
 	return out
 }
 
-// writeDiffering writes, after the rest, the document vectors of the Differing spec versions: as
+// writeDiffering writes, after the rest, the document vectors of the differing spec versions: as
 // many as bring the issue rows that do not recompose, with the halved one, to production's share
 // (ProductionRecomposed of ProductionRecomposeSample) of the rows that name a spec version with a
 // vector, chosen by the seed among the spec versions one issue row names. None is of the issues
@@ -500,13 +475,8 @@ func (w *shapeWriter) writeDiffering() {
 		t.Fatalf("the production shape needs %d spec versions whose vector differs and has %d to choose from", differing, len(candidates))
 	}
 	for _, index := range w.rng.Perm(len(candidates))[:differing] {
-		version := candidates[index]
-		WriteDifferingSpecVector(t, w.database.Pool, version)
-		w.shape.Differing = append(w.shape.Differing, version)
+		WriteDifferingSpecVector(t, w.database.Pool, candidates[index])
 	}
-	slices.SortFunc(w.shape.Differing, func(a, b SpecVersion) int {
-		return strings.Compare(fmt.Sprintf("%s/%06d", a.Issue, a.Number), fmt.Sprintf("%s/%06d", b.Issue, b.Number))
-	})
 }
 
 // Execer is what WriteDifferingSpecVector writes through: a store's pool, or a transaction a test
@@ -519,7 +489,7 @@ type Execer interface {
 // differs from the vector issue_search_vector makes of its markdown: its first lexeme deleted, so
 // no issue row that names the version recomposes from it, and the keyword table's pass keeps such
 // a row whole. It fails t unless it wrote that one row, whose vector must hold a lexeme.
-// WriteProductionShape writes its Differing versions so, WriteVersionKinds its one, and the search
+// WriteProductionShape writes its differing versions so, WriteVersionKinds its one, and the search
 // test of the API at a past time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) one
 // of its issues' spec versions.
 func WriteDifferingSpecVector(t Failer, db Execer, version SpecVersion) {
@@ -534,7 +504,7 @@ func WriteDifferingSpecVector(t Failer, db Execer, version SpecVersion) {
 // HalvedSpec is the halved spec's markdown (halvedRepeats, halvedWords): its document vector holds
 // every word, and with any issue's key and a title that holds a word of its own,
 // issue_search_vector halves it, so the issue row that names it holds its first half alone, the
-// repeated word. WriteProductionShape writes it as its Halved version, WriteHalvedVersion as the
+// repeated word. WriteProductionShape writes it as its halved version, WriteHalvedVersion as the
 // version it answers, and the search test of the API at a past time
 // (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) as one of its issues' spec
 // versions.

@@ -2774,13 +2774,16 @@ func runKeywordVersionsRestore(t *testing.T, database *store.Store) (int, string
 // each version again, beside none of an earlier build: the restore exits 1 naming that process's
 // id and commit, and writes no row and deletes no mark.
 //
-// The third holds every pass with a process of the earlier build (textversionstest.HoldSpecVectors),
-// beside which the restore runs, and takes away the vector of the spec version a row in the middle
-// of the marks names: the restore writes every other row marked 'version' whole and exits 1 naming
-// each row that names the gone vector, which keeps its mark. The fixture's narrowed rows fit one
-// batch of the restore's default bounds, so it writes them in one transaction, which a lowered or
-// zero default breaks; textversions' TestTheRestoreWritesInBatchesWithinItsBounds proves the
-// batches themselves, with low bounds.
+// Before the third, the parent holds every pass with a process of the earlier build
+// (textversionstest.HoldSpecVectors), beside which the restore runs from then on. The third takes
+// away the vector of the spec version a row in the middle of the marks names: the restore writes
+// every other row marked 'version' whole and exits 1 naming each row that names the gone vector,
+// which keeps its mark. The fixture's narrowed rows fit one batch of the restore's default bounds,
+// so it writes them in one transaction: the check of that fails only where the rows bound is
+// lowered below their count or the byte bound below their bytes, a zero byte bound among them. A
+// zero rows bound would make each batch read no mark, so the restore would never end.
+// textversions' TestTheRestoreWritesInBatchesWithinItsBounds proves the batches themselves, with
+// low bounds.
 //
 // The fourth gives the vector back: a run writes the rows that name it and exits 0, and the next
 // writes nothing. No mark is left, each row of the table, the posts' rows included, holds the
@@ -2815,7 +2818,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if err := textversions.FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
 			t.Fatalf("fill the fixture: %v", err)
 		}
-		whole = keywordRowVectors(t, database)
+		whole = textversionstest.RowVectors(t, database)
 		cuts = keywordFixtureCuts(t, database)
 		atCuts = issueVersionsAtCuts(t, database, cuts)
 		swept, err := textversions.SweepToEnd(ctx, database)
@@ -2838,7 +2841,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 				t.Errorf("the issue rows that name the version with %s (%+v) are marked %v; want one or more, each 'row'", special.what, special.version, marks)
 			}
 		}
-		sweptVectors = keywordRowVectors(t, database)
+		sweptVectors = textversionstest.RowVectors(t, database)
 		t.Logf("the sweep narrowed %d rows and kept %d whole; %d cuts compared", swept.Narrowed, swept.KeptWhole, len(cuts))
 	}) {
 		return
@@ -2865,7 +2868,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 			t.Fatalf("keyword-versions-restore beside a live process of this build: exit %d, want exit 1 naming %s (commit %s) and writing nothing:\n%s",
 				code, registration.ID, commit, out)
 		}
-		if !maps.Equal(keywordRowVectors(t, database), sweptVectors) || !slices.Equal(keywordMarked(t, database, "version"), narrowed) {
+		if !maps.Equal(textversionstest.RowVectors(t, database), sweptVectors) || !slices.Equal(keywordMarked(t, database, "version"), narrowed) {
 			t.Fatalf("keyword-versions-restore wrote while it refused:\n%s", out)
 		}
 		t.Logf("the refused run printed:\n%s", out)
@@ -2873,14 +2876,16 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		return
 	}
 
+	// From here on a process of the earlier build holds every pass, so the restore runs beside it.
+	// The hold is the parent test's, whose cleanup deletes its row, so the fourth leaf restores
+	// beside it too.
+	textversionstest.HoldSpecVectors(t, database)
+
 	if !t.Run("with one spec vector gone it writes every other narrowed version in one transaction and names the rows it left", func(t *testing.T) {
 		ctx := t.Context()
-		// Beside a process of the earlier build, which holds every pass, it runs. The hold is the
-		// parent test's, whose cleanup deletes its row, so the fourth leaf restores beside it too.
 		// The spec version a row in the middle of the marks names loses its vector first, with the
 		// markdown its trigger makes it of, as TestTheSpecVectorSweepNamesAVectorThatChanged takes
 		// one away.
-		textversionstest.HoldSpecVectors(parent, database)
 		middle := narrowed[len(narrowed)/2]
 		if err := database.Pool.QueryRow(ctx, `
 			select v.spec_artifact_id::text, v.spec_version, av.markdown
@@ -2905,10 +2910,10 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if code != 1 || !strings.Contains(out, want) {
 			t.Fatalf("keyword-versions-restore with spec version %d of %s gone: exit %d, want exit 1 and the line %q:\n%s", number, artifact, code, want, out)
 		}
-		left := keywordMarked(t, database, "version")
-		if keys := keywordKeyStrings(left); !slices.Equal(keys, gone) || len(keywordMarked(t, database, "row")) != 0 {
+		left := textversionstest.MarkedKeys(t, database, "version")
+		if !slices.Equal(left, gone) || len(keywordMarked(t, database, "row")) != 0 {
 			t.Fatalf("after the restore the table holds the 'version' marks %v and %d 'row' marks; want the marks of %v alone",
-				keys, len(keywordMarked(t, database, "row")), gone)
+				left, len(keywordMarked(t, database, "row")), gone)
 		}
 		t.Logf("the run with a spec vector gone printed:\n%s", out)
 
@@ -2917,7 +2922,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		var ids []string
 		var seqs []int32
 		for _, key := range narrowed {
-			if !slices.Contains(left, key) {
+			if !slices.Contains(left, key.String()) {
 				ids, seqs = append(ids, key.id), append(seqs, key.seq)
 			}
 		}
@@ -2952,7 +2957,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if marks := len(keywordMarked(t, database, "version")) + len(keywordMarked(t, database, "row")); marks != 0 {
 			t.Fatalf("after the restore the table holds %d marks; want none", marks)
 		}
-		restored := keywordRowVectors(t, database)
+		restored := textversionstest.RowVectors(t, database)
 		kinds := map[string]int{}
 		var differing []string
 		for key, vector := range whole {
@@ -2989,15 +2994,6 @@ type keywordKey struct {
 
 // String is the key as the restore's line names it: "<key>/<event_seq>".
 func (k keywordKey) String() string { return fmt.Sprintf("%s/%d", k.id, k.seq) }
-
-// keywordKeyStrings is each of keys as the restore's line names it.
-func keywordKeyStrings(keys []keywordKey) []string {
-	named := make([]string, len(keys))
-	for index, key := range keys {
-		named[index] = key.String()
-	}
-	return named
-}
 
 // keywordMarked is the rows search_text_versions_spec marks specVector ('version' or 'row'), in
 // its primary key's order.
@@ -3038,29 +3034,6 @@ func keywordSpecVersionMarks(t *testing.T, database *store.Store, version textve
 		t.Fatalf("read the marks of the issue rows that name %+v: %v", version, err)
 	}
 	return marks
-}
-
-// keywordRowVectors is the md5 of each row's stored search in the keyword table, by its kind, id
-// and event_seq.
-func keywordRowVectors(t *testing.T, database *store.Store) map[string]string {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select kind || '/' || id || '/' || event_seq, md5(search::text) from search_text_versions`)
-	if err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	vectors := map[string]string{}
-	for rows.Next() {
-		var key, vector string
-		if err := rows.Scan(&key, &vector); err != nil {
-			t.Fatalf("read the keyword table's vectors: %v", err)
-		}
-		vectors[key] = vector
-	}
-	if err := rows.Err(); err != nil {
-		t.Fatalf("read the keyword table's vectors: %v", err)
-	}
-	return vectors
 }
 
 // keywordFixtureCuts is the time of each event of database's log, in order: each a cut of the

@@ -54,10 +54,9 @@ const issueSweptShare = 0.656
 
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion clones its fixture, the template
 // sizeTemplate: a fixture of production's shape (textversionstest.WriteProductionShape at
-// sizeScale) filled with every row whole (FillToHorizon), written by the same code at the same
-// scale as a test that wrote its own would write it, so these are the rows it would measure. It
-// has three leaves over the clone, each starting from the state the one before it leaves, so each
-// runs only where the one before it passed.
+// sizeScale) filled with every row whole (FillToHorizon). It has three leaves over the clone, each
+// starting from the state the one before it leaves, so each runs only where the one before it
+// passed.
 //
 // The first holds the fixture to the production figures it stands for (textversionstest.Production)
 // and reads the live bytes a row and an item of each kind, with those of the issues' latest
@@ -70,13 +69,13 @@ const issueSweptShare = 0.656
 // and autovacuum run is read from. They are read here because these rows stand in production's
 // shape, and a fixture of short specs, as the pass test's is, says nothing of that peak.
 //
-// With specVectorsHeldSwitch set, the second leaf holds the sweep, which writes nothing, and the
-// third fails the issue kind's bound. The hold is the parent test's, whose cleanup deletes its
-// row, so it still holds the pass while the third leaf reads the table.
+// With specVectorsHeldSwitch set, the test holds the pass between the first leaf and the second,
+// whose sweep then writes nothing, and the third fails the issue kind's bound. The hold is the
+// parent test's, taken in its body, whose cleanup deletes its row, so it still holds the pass
+// while the third leaf reads the table.
 func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, sizeTemplate)
-	parent := t
 	held := os.Getenv(specVectorsHeldSwitch) == "1"
 	// What a leaf leaves for the ones after it: the live bytes and the sizes on disk before the
 	// sweep, and what the sweep answered.
@@ -94,10 +93,11 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		return
 	}
 
+	if held {
+		textversionstest.HoldSpecVectors(t, database)
+	}
+
 	if !t.Run("the sweep narrows the replaced versions", func(t *testing.T) {
-		if held {
-			textversionstest.HoldSpecVectors(parent, database)
-		}
 		var err error
 		swept, err = SweepToEnd(t.Context(), database)
 		switch {
@@ -181,7 +181,7 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 	t.Parallel()
 	database := storetest.OpenFilled(t, sweepTemplate)
-	written := sweepTemplateWritten(t)
+	written := sweepWritten
 	// What a leaf leaves for the ones after it: what the first sweep answered, and the issue rows
 	// under the rule after it, the halved spec's issue's last.
 	var (
@@ -213,9 +213,6 @@ func TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce(t *testing.T) {
 
 	if !t.Run("the halved spec's version is kept whole by the size guard", func(t *testing.T) {
 		halved := written.halved
-		if halved.Issue == "" {
-			t.Fatalf("the template %q holds no halved spec (textversionstest.WriteHalvedVersion); the test needs its replaced version, which the size guard keeps whole", sweepTemplate.Key)
-		}
 		halvedRows := issueRowsUnderTheRule(t, database, halved.Issue)
 		requireSweptRows(t, halvedRows, "after the sweep")
 		for _, row := range requireKeptWhole(t, halvedRows, halved, "the halved spec") {
@@ -332,9 +329,7 @@ func requireKeptWhole(t *testing.T, rows []ruleRow, version textversionstest.Spe
 // passRows is the bound on a batch of the pass TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite
 // runs it with (Config.sweepRows): 5 rows, so the first sweep over the 33 replaced issue rows of its
 // fixture of short specs (textversionstest.WriteVersionKinds) takes seven batches, each within
-// newFiller's bound on bytes (maxSweepBytes), which the test leaves as production's. That fixture
-// is not the size test's, of production's shape, so the issue rows' share after a sweep
-// (issueSweptShare) and the table's sizes on disk are held in the size test alone.
+// newFiller's bound on bytes (maxSweepBytes), which the test leaves as production's.
 const passRows = 5
 
 // TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite runs the fill and its pass as a

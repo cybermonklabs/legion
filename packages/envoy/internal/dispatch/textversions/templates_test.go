@@ -3,7 +3,6 @@ package textversions
 import (
 	"context"
 	"fmt"
-	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -14,8 +13,8 @@ import (
 // sizeTemplate is the template TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion
 // clones: project ACME, a fixture of production's shape at sizeScale
 // (textversionstest.WriteProductionShape), and the fill of its events with every row whole
-// (FillToHorizon), the rows that test measured when it wrote them itself. TestMain names it
-// (storetest.MainEager), so the binary writes it once, before the tests.
+// (FillToHorizon). TestMain names it (storetest.MainEager), so the binary writes it once, before
+// the tests.
 var sizeTemplate = storetest.Filled{Key: "the size test's production shape", Fill: fillSizeTemplate}
 
 // sweepTemplate is the template TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce clones:
@@ -23,8 +22,9 @@ var sizeTemplate = storetest.Filled{Key: "the size test's production shape", Fil
 // (textversionstest.WriteVersionKinds), an issue after them whose replaced version is the halved
 // spec (textversionstest.WriteHalvedVersion), the one version whose parts pass the pass's size
 // guard, and the fill of their events with every row whole (FillToHorizon). Writing and filling
-// the halved spec alone takes more than a second, so it is written once, here. TestMain names it
-// (storetest.MainEager), so the binary writes it once, before the tests.
+// the halved spec alone takes more than a second, and it is in the template so that the sweep
+// test's own time leaves it out. TestMain names it (storetest.MainEager), so the binary writes it
+// once, before the tests.
 var sweepTemplate = storetest.Filled{Key: "the sweep test's versions", Fill: fillSweepTemplate}
 
 // sweepVersions is what sweepTemplate's Fill wrote that its test needs to know: the writer's answer
@@ -34,22 +34,11 @@ type sweepVersions struct {
 	halved textversionstest.SpecVersion
 }
 
-// sweepWritten is what sweepTemplate's Fill wrote, nil until that Fill returned without an error.
-// storetest runs a Filled's Fill once per test binary, before m.Run under MainEager, and otherwise
-// inside the sync.Once each OpenFilled of the template waits on, so a test reads it after the Fill
-// set it (sweepTemplateWritten). No test changes it.
-var sweepWritten *sweepVersions
-
-// sweepTemplateWritten answers what sweepTemplate's Fill wrote (sweepWritten), and fails t, naming
-// the template, where that is unset: a test asks for it after its OpenFilled of the template, which
-// fails where the Fill failed, so an unset one is a Fill that returned without setting it.
-func sweepTemplateWritten(t *testing.T) sweepVersions {
-	t.Helper()
-	if sweepWritten == nil {
-		t.Fatalf("the template %q was made with no record of what its Fill wrote (sweepWritten), which its Fill sets before it returns", sweepTemplate.Key)
-	}
-	return *sweepWritten
-}
+// sweepWritten is what sweepTemplate's Fill wrote. The Fill sets it, once: storetest runs a
+// Filled's Fill once per test binary, before m.Run under MainEager, and otherwise inside the
+// sync.Once that each OpenFilled of the template waits on, so a test that reads it after its
+// OpenFilled of the template reads what the Fill set. No test changes it.
+var sweepWritten sweepVersions
 
 // fillSizeTemplate is sizeTemplate's Fill. Its writers fail through a templateFailer
 // (writeTemplate), and take no connection they do not give back: textversionstest's writers run
@@ -86,7 +75,7 @@ func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 	if err := FillToHorizon(ctx, database, events.NewHorizon(database.Pool)); err != nil {
 		return fmt.Errorf("fill the versions' events: %w", err)
 	}
-	sweepWritten = &written
+	sweepWritten = written
 	return nil
 }
 
