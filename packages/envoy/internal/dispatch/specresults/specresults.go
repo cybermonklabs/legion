@@ -126,7 +126,7 @@ type workflowJobs checkrunjob.Jobs
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
 // changes: a check run's name and commit, by repository and id, what the spec files hold, by
 // repository and commit, what a workflow file says of its jobs, and of its job that calls ci.yaml,
-// by repository, commit and path, and a commit's first parent, by repository and commit. A
+// by repository, commit and path, and a commit's parents, by repository and commit. A
 // repository's default branch can change, since its owner can rename it or name another, so it
 // is kept by repository and the defaultBranchWindow it was read in, and read again in the next
 // (DefaultBranch); whether a commit is on a branch can change each time the branch moves, so it

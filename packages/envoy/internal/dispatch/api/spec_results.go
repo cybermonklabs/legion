@@ -325,9 +325,10 @@ func (s *server) recordActionsTokenResult(w http.ResponseWriter, r *http.Request
 				apicode.WorkflowNotShown, apicode.WorkflowUnreadable))
 			return
 		}
-		named, err = checkrunjob.CalledName(checkRun.Name, calling)
+		job, err = checkrunjob.JobOfCalled(checkRun.Name, calling, jobs)
 		if err == nil {
-			job, err = checkrunjob.JobOf(named, jobs)
+			// JobOfCalled took this name from CalledName, so CalledName refuses nothing here.
+			named, _ = checkrunjob.CalledName(checkRun.Name, calling)
 		}
 	} else {
 		job, err = checkrunjob.JobOf(checkRun.Name, jobs)
