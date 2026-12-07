@@ -75,8 +75,8 @@ func (r *waitRig) matchedAt(writeID string) int64 {
 }
 
 // markedEvent is the event of the write writeID, key's next change's own todo, at seq, as the
-// decoder reads it: written by the daemon's session, carrying the write's UUID and the issue as the
-// record names it.
+// decoder reads it: written by the daemon's session, carrying the write's UUID at the event's own
+// sequence and the issue as the record names it.
 func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
 	r.t.Helper()
 	issue := r.issue(key)
@@ -85,7 +85,7 @@ func (r *waitRig) markedEvent(key, writeID string, seq int64) intake.DispatchIss
 		parent = *issue.Parent
 	}
 	return intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: issue.Title, Parent: parent, Rank: issue.Rank,
-		HandedOver: issue.HandedOver, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true, WriteID: writeID}
+		HandedOver: issue.HandedOver, ResolvedRepo: waitRepo, DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
 }
 
 // changeStanding is everything of an issue on its next change that the event of the change's own
@@ -626,4 +626,204 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 			}
 		})
 	}
+}
+
+// matchedThenMovedOn is the rig's promoted child (promotedChild) with the event of its change's own
+// todo write applied at 20, labelled as a hand-over's own todo comes, which matched the identity
+// there, and a person's re-rank at 40 after it, an edit that still shows todo, which the record
+// took. It answers the write's UUID and its event.
+func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
+	r.t.Helper()
+	write := promotedChild(r.t, r)
+	if seq := r.issue(waitChild).LastDispatchSeq; seq >= 20 {
+		r.t.Fatalf("%s records sequence %d before its change's own todo, want one below 20", waitChild, seq)
+	}
+	event := r.markedEvent(waitChild, write, 20)
+	event.HandedOver = true
+	r.fact(event)
+	if got := r.matchedAt(write); got != 20 {
+		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
+	}
+	edit := event
+	edit.WriteID, edit.WriteSeq, edit.DaemonActor, edit.Seq, edit.Rank, edit.PersonActor = "", 0, false, 40, "W", "a-person"
+	r.fact(edit)
+	if got := r.issue(waitChild); got.LastDispatchSeq != 40 || got.Rank != "W" {
+		r.t.Fatalf("%s after the person's re-rank records rank %s at sequence %d, want W at 40", waitChild, got.Rank, got.LastDispatchSeq)
+	}
+	return write, event
+}
+
+// warned is each Warn line of logged whose message holds text, decoded.
+func warned(t *testing.T, logged *bytes.Buffer, text string) []map[string]any {
+	t.Helper()
+	var lines []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("decode the log line %q: %v", line, err)
+		}
+		if entry["level"] == "WARN" && strings.Contains(entry["msg"].(string), text) {
+			lines = append(lines, entry)
+		}
+	}
+	return lines
+}
+
+// copiedWarned fails the test unless logged holds one Warn line of a fact that carries a copy of
+// write, matched at 20, naming the child, the UUID, the match, and the copy's sequences at seq.
+func copiedWarned(t *testing.T, logged *bytes.Buffer, write string, seq int64) {
+	t.Helper()
+	lines := warned(t, logged, "is not that write's matched event")
+	if len(lines) != 1 || lines[0]["issue"] != waitChild || lines[0]["write"] != write || lines[0]["matched_seq"] != float64(20) ||
+		lines[0]["write_seq"] != float64(seq) || lines[0]["seq"] != float64(seq) {
+		t.Fatalf("the Warn lines of the copy = %+v, want one naming %s, the write %s matched at 20, and the copy's write_seq and seq %d:\n%s",
+			lines, waitChild, write, seq, logged.String())
+	}
+}
+
+// The event of a child's change's own todo write was matched at 20, and the record then took a
+// person's edit at 40. A stale hand-over fence of the child stands when the event is delivered
+// again, a JetStream redelivery or an operator's replay of a give-up: it is the event the identity
+// matched, so it records nothing, deletes no fence and re-asserts nothing, and the match stays at
+// 20. Taken down main's path, the daemon's labelled todo met the stale fence (rejectStaleHandover),
+// which deleted it and queued a re-assert of the child's status.
+func TestTheRedeliveredMarkedEventAfterTheRecordMovedOnMovesNothing(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	write, event := rig.matchedThenMovedOn()
+	fence := rig.handOverFence(true)
+	recorded, before := rig.issue(waitChild), rig.standing(waitChild)
+
+	rig.fact(event)
+
+	if after := rig.issue(waitChild); !reflect.DeepEqual(withoutMovedAt(after), withoutMovedAt(recorded)) {
+		t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, recorded)
+	}
+	if after := rig.standing(waitChild); !reflect.DeepEqual(after, before) {
+		t.Fatalf("%s after the delivery again = %+v, want it as it stood, %+v", waitChild, after, before)
+	}
+	rig.fenceStands(fence)
+	if got := rig.matchedAt(write); got != 20 {
+		t.Fatalf("the identity %s after the delivery again is matched at %d, want 20", write, got)
+	}
+}
+
+// A write after the child's change's own todo carries a copy of that write's UUID, which the
+// identity matched at 20: a daemon-authored labelled todo at 30, as a hand-over's own todo comes.
+// It is delivered after the record took a person's edit at 40, while a stale hand-over fence of
+// the child stands. It is not the write's own event, so it takes main's path, with a Warn line
+// naming the issue, the UUID, the match and the copy's sequences: rejectStaleHandover deletes the
+// stale fence and queues a re-assert of the child's status over the todo, the record keeps what it
+// took at 40, and the match stays at 20. Consumed as the write's own, it left the stale fence
+// standing and re-asserted nothing.
+func TestACopiedMatchedUUIDBelowTheRecordMeetsTheStaleHandOverFence(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	var logged bytes.Buffer
+	rig.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	write, event := rig.matchedThenMovedOn()
+	rig.handOverFence(true)
+	recorded := rig.issue(waitChild)
+	copied := event
+	copied.Seq, copied.WriteSeq = 30, 30
+
+	rig.fact(copied)
+
+	var fence *record.Handover
+	seedRecord(t, rig.pool, func(tx pgx.Tx) error {
+		var err error
+		fence, err = rig.engine.store.Handover(t.Context(), tx, waitChild)
+		return err
+	})
+	if fence != nil {
+		t.Fatalf("the hand-over fence of %s after the copy = %+v, want it deleted by main's rejectStaleHandover", waitChild, fence)
+	}
+	if reasserts := rig.reasserts(waitChild); reasserts != 1 {
+		t.Fatalf("%s's re-assert rows after the copy = %d, want main's one", waitChild, reasserts)
+	}
+	if after := rig.issue(waitChild); !reflect.DeepEqual(withoutMovedAt(after), withoutMovedAt(recorded)) {
+		t.Fatalf("%s after the copy = %+v, want what the record took at 40, %+v", waitChild, after, recorded)
+	}
+	if got := rig.matchedAt(write); got != 20 {
+		t.Fatalf("the identity %s after the copy is matched at %d, want 20", write, got)
+	}
+	copiedWarned(t, &logged, write, 30)
+}
+
+// doneOutcome is what a person's done of the child at 30 left: the child's record, the moment it
+// moved taken off, and every outbox row the done queued, each by its issue, its kind and its
+// payload.
+type doneOutcome struct {
+	issue  record.Issue
+	queued []string
+}
+
+// doneAfterMatch is a person's done of the rig's child at 30, after the event of its change's own
+// todo write matched the identity at 20, and what it left. The done carries a copy of the write's
+// UUID at its own sequence where copies is set, and no write id otherwise. It answers the UUID.
+func (r *waitRig) doneAfterMatch(copies bool) (string, doneOutcome) {
+	r.t.Helper()
+	write := promotedChild(r.t, r)
+	event := r.markedEvent(waitChild, write, 20)
+	r.fact(event)
+	if got := r.matchedAt(write); got != 20 {
+		r.t.Fatalf("the identity %s is matched at %d after its event, want 20", write, got)
+	}
+	var mark int64
+	if err := r.pool.QueryRow(r.t.Context(), `select coalesce(max(id), 0) from outbox`).Scan(&mark); err != nil {
+		r.t.Fatalf("read the newest outbox row: %v", err)
+	}
+	done := event
+	done.Seq, done.Type, done.Status, done.DaemonActor, done.PersonActor = 30, "issue.closed", record.DoneStatus, false, "a-person"
+	done.WriteID, done.WriteSeq = "", 0
+	if copies {
+		done.WriteID, done.WriteSeq = write, 30
+	}
+	r.fact(done)
+	rows, err := r.pool.Query(r.t.Context(), `select issue, kind, payload from outbox where id > $1 order by id`, mark)
+	if err != nil {
+		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
+	}
+	defer rows.Close()
+	outcome := doneOutcome{issue: withoutMovedAt(r.issue(waitChild)), queued: []string{}}
+	for rows.Next() {
+		var issue, kind string
+		var payload []byte
+		if err := rows.Scan(&issue, &kind, &payload); err != nil {
+			r.t.Fatalf("scan an outbox row: %v", err)
+		}
+		outcome.queued = append(outcome.queued, issue+" "+kind+" "+string(payload))
+	}
+	if err := rows.Err(); err != nil {
+		r.t.Fatalf("read the outbox after row %d: %v", mark, err)
+	}
+	return write, outcome
+}
+
+// A write after the child's change's own todo carries a copy of that write's UUID, which the
+// identity matched at 20: a person's done at 30, new to the record. It is not the write's own
+// event, so it acts as on main, with a Warn line: the child leaves the workflow, its phase done and
+// its leave's rows queued, and what it leaves, the child's record and every row it queues, is by
+// value what the same done with no write id leaves on a second rig brought to the same point; the
+// match stays at 20. Consumed as the write's own, it recorded nothing and moved nothing: the child
+// kept running, and admission's observation then wrote done into the record of a running issue.
+func TestALaterWriteThatCopiesAMatchedUUIDActsAsOnMain(t *testing.T) {
+	t.Parallel()
+	rig := newWaitRig(t, "")
+	var logged bytes.Buffer
+	rig.engine.log = slog.New(slog.NewJSONHandler(&logged, nil))
+	write, got := rig.doneAfterMatch(true)
+	_, want := newWaitRig(t, "").doneAfterMatch(false)
+
+	if got.issue.Phase != phase.Done || len(got.queued) == 0 {
+		t.Fatalf("%s after the copy stands in %s with %d rows queued, want it out of the workflow at done, its leave's rows queued", waitChild,
+			got.issue.Phase, len(got.queued))
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("%s after the done that copies the UUID = %+v\nwant main's, the same done with no write id: %+v", waitChild, got, want)
+	}
+	if matched := rig.matchedAt(write); matched != 20 {
+		t.Fatalf("the identity %s after the copy is matched at %d, want 20", write, matched)
+	}
+	copiedWarned(t, &logged, write, 30)
 }

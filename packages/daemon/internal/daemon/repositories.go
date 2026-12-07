@@ -2769,13 +2769,14 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	return fact, nil
 }
 
-// prepareListed readies an issue of a listing — the boot's (reconcile, boot set) or a recovery's
-// (recoverRepositories) — as prepareRepository readies an event's, from the listing the daemon has
-// just read: a recorded issue, whatever its status, as a recorded issue's event is
-// (prepareRecorded), keeping the repository the listing resolves it to, and an unrecorded todo's
-// repository as an unrecorded issue's event's is (prepareUnrecorded), with no read of Dispatch's
-// view. Its Dispatch chain is read up walk, the one cache over the listing (listingAncestry), and
-// no other root's is read again: the listing holds every queued root's own todo.
+// prepareListed readies an issue of a listing — the boot's (reconcile, boot set), a recovery's
+// (recoverRepositories) or the retry's after the boot (retryListedWrites) — as prepareRepository
+// readies an event's, from the listing the daemon has just read: a recorded issue, whatever its
+// status, as a recorded issue's event is (prepareRecorded), keeping the repository the listing
+// resolves it to, and an unrecorded todo's repository as an unrecorded issue's event's is
+// (prepareUnrecorded), with no read of Dispatch's view. Its Dispatch chain is read up walk, the one
+// cache over the listing (listingAncestry), and no other root's is read again: the listing holds
+// every queued root's own todo.
 //
 // The boot's listing reads GitHub for no repository. The reconcile has one deadline
 // (admissionReconcileBound), and per-repository installation reads would spend that budget
@@ -2783,13 +2784,17 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 // (leaveForRecovery), and the refresher reads it outside the boot deadline and takes the
 // issue from its own listing (recoverRepositories).
 // A recorded issue the listing resolves to another repository waits for the follow the
-// boot requests (prepareRecorded), since the recovery takes no recorded issue.
+// boot requests (prepareRecorded), since the recovery takes no recorded issue. The retry after the
+// boot takes the recorded issues the boot's listing left out, whose preparation reads GitHub as an
+// event's does, and owes each a follow whose correction's reads GitHub did not answer, as an
+// event's preparation does (requestFollowOf).
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
 	recorded := records[issue.Key]
 	if recorded != nil {
-		// The boot's listing reads nothing for a recorded issue (prepareRecorded asks for the
-		// follow instead), and a recovery's takes none (recoveredOn), so no follow here is owed.
-		issue, _ = w.prepareRecorded(ctx, issue, recorded, boot, nil)
+		var owesFollow bool
+		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
+			w.requestFollowOf(issue.Key)
+		}
 	} else {
 		prepared, err := w.prepareUnrecorded(ctx, issue, boot)
 		if err != nil {

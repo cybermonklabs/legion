@@ -599,6 +599,7 @@
   - TestTheRepairDeadlineEndsADecisionsWaitOnADatabaseThatHasStoppedAnswering  # 0.4 s
   - TestTheResumeLaunchesAClaimOfAnotherProjectsIssueOnlyForTheWorkThePauseHeld  # 3.9 s
   - TestTheResumeLaunchesAnOperatorsSpawnThePauseStoppedOwingALaunch  # 1.8 s
+  - TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError  # 5.5 s, from an issue pod's run without -race, not from the run the Times line names
   - TestTheReviewersRepositoryPermissionDecidesWhoMayEndARound  # 2.0 s
   - TestTheRootArchitectsSummaryNamesEachMemberAsTheRecordStandsAtItsSend  # 0.1 s
   - TestTheSameReadEndsAWaitRegisteredAgainOnTheSameRequest  # 0.2 s

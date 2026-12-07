@@ -280,8 +280,10 @@ func (r *ncwRig) standing(key string) ncwStanding {
 // is), the fact queued no row of any kind since mark (no status, no re-entry or child-status notice,
 // no start), and the record took the fact as an observation alone, with its status kept
 // (workflow's keepStatus): Dispatch's todo and the fact's sequence, so admission stopped at its
-// sequence fence and a later fact that still shows todo is an edit. The identity is matched at seq.
-func (r *ncwRig) movedNothing(key string, before ncwStanding, seq, mark int64) {
+// sequence fence and a later fact that still shows todo is an edit. The identity is matched at
+// matched, the sequence of the write's status event: the event's own, or the change the listing's
+// preparation named the write from.
+func (r *ncwRig) movedNothing(key string, before ncwStanding, seq, matched, mark int64) {
 	r.t.Helper()
 	if after := r.standing(key); !reflect.DeepEqual(after, before) {
 		r.t.Fatalf("%s after its change's own todo = %+v, want it as it stood, %+v", key, after, before)
@@ -292,16 +294,17 @@ func (r *ncwRig) movedNothing(key string, before ncwStanding, seq, mark int64) {
 	if got := issue(r.t, r.pool, key); got.DispatchStatus != "todo" || got.LastDispatchSeq != seq {
 		r.t.Fatalf("%s records Dispatch's %s at sequence %d, want todo at %d", key, got.DispatchStatus, got.LastDispatchSeq, seq)
 	}
-	if got := r.matchedAt(r.write); got != seq {
-		r.t.Fatalf("the identity %s is matched at %d, want %d", r.write, got, seq)
+	if got := r.matchedAt(r.write); got != matched {
+		r.t.Fatalf("the identity %s is matched at %d, want %d", r.write, got, matched)
 	}
 }
 
 // markedEvent is the event of the write writeID, key's next change's own todo, at seq, as the
-// decoder reads it: written by the daemon's session, carrying the write's UUID.
+// decoder reads it: written by the daemon's session, carrying the write's UUID at the event's own
+// sequence.
 func markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
 	fact := intake.DispatchIssue{Key: key, Seq: seq, Type: "issue.updated", Status: "todo", Title: key, Rank: "B", HandedOver: true,
-		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true, WriteID: writeID}
+		ResolvedRepo: "acme/widgets", DaemonActor: true, ClaimKnown: true, WriteID: writeID, WriteSeq: seq}
 	if key == ncwChild {
 		fact.Parent, fact.Rank, fact.HandedOver = ncwRoot, "B1", false
 	}
@@ -309,15 +312,15 @@ func markedEvent(key, writeID string, seq int64) intake.DispatchIssue {
 }
 
 // A child's and a root's next change, each promoted by admission's pass into planning, and the
-// event of the change's own todo write coming back only then, as it came back to the incident's
-// issues about a second after their promotion. The event goes through the workflow's handler and
-// admission's, in that order, and moves nothing: no generation, change, phase, status, gate or
-// hold, no notice of a re-entry or a child's status and no row queued; Dispatch's todo and the
-// event's sequence are recorded, and the root's status is not written over. Read as a new todo, it
-// re-entered the child at the next generation (ReenterChild), whose change no read could end, and
-// admission's observation wrote todo over the root's in_progress. The change then goes on: a passing
-// read of its checks ends it with no pull request.
+// event of the change's own todo write coming back only then. The event goes through the
+// workflow's handler and admission's, in that order, and moves nothing: no generation, change,
+// phase, status, gate or hold, no notice of a re-entry or a child's status and no row queued;
+// Dispatch's todo and the event's sequence are recorded, and the root's status is not written
+// over. Read as a new todo, it re-entered the child at the next generation (ReenterChild), whose
+// change no read could end, and admission's observation wrote todo over the root's in_progress.
+// The change then goes on: a passing read of its checks ends it with no pull request.
 func TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name, key string
 		number    int
@@ -327,6 +330,7 @@ func TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing(t *testing.T
 		{name: "root", key: ncwRoot, number: 21, onChange: (*ncwRig).rootOnChange},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newNCWRig(t, true)
 			tc.onChange(r)
 			r.promote(tc.key)
@@ -334,7 +338,7 @@ func TestTheMarkedEventOfANextChangesTodoAfterPromotionMovesNothing(t *testing.T
 
 			r.apply("dispatch", markedEvent(tc.key, r.write, 2))
 
-			r.movedNothing(tc.key, before, 2, mark)
+			r.movedNothing(tc.key, before, 2, 2, mark)
 			rcRead(t, r.pool, r.admission, tc.key, 2, 2*time.Second, rcCheck(tc.key, tc.number, ""))
 			if got := issue(t, r.pool, tc.key); got.Phase != phase.Verifying || got.Status != "testing" || got.Generation != 2 || got.NextChange != 0 {
 				t.Fatalf("%s after a passing read of its change's checks stands at generation %d in %s with %s and change %d open, want its change 2 ended in verifying with testing",
@@ -442,6 +446,7 @@ func readmittedRoot(key string, seq int64, suspended ...string) changeMoveOutcom
 //     change, which dropped the change's todo row after its identity was kept, as a row dropped
 //     mid-send leaves it: the root is re-admitted at generation 3.
 func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		key  string
@@ -496,6 +501,7 @@ func TestEveryOtherTodoOfAnIssueOnItsNextChangeActsAsOnMain(t *testing.T) {
 	} {
 		for _, identity := range []bool{false, true} {
 			t.Run(fmt.Sprintf("%s/%s", tc.name, map[bool]string{false: "no identity", true: "an open identity"}[identity]), func(t *testing.T) {
+				t.Parallel()
 				r := newNCWRig(t, identity)
 				mark := tc.setup(r)
 
@@ -569,34 +575,45 @@ func (r *ncwRig) reconcile(listed ...intake.DispatchIssue) {
 }
 
 // listedChild is the child as a listing at seq shows it at status, with rank, carrying writeID as
-// the daemon's preparation names it ("" for none).
-func listedChild(status string, seq int64, rank, writeID string) intake.DispatchIssue {
+// the daemon's preparation names it, with writeSeq, the sequence of the status change it took the
+// write from ("" and 0 for none).
+func listedChild(status string, seq int64, rank, writeID string, writeSeq int64) intake.DispatchIssue {
 	parent := ncwRoot
 	fact := intake.ListedIssue(dispatch.IssueSummary{Key: ncwChild, Title: ncwChild, Status: status, Parent: &parent, Rank: rank, LastSeq: seq,
 		ResolvedRepo: "acme/widgets"})
-	fact.WriteID = writeID
+	fact.WriteID, fact.WriteSeq = writeID, writeSeq
 	return fact
 }
 
-// A boot listing of the promoted child taken after the event of its change's own todo write, which
-// is the newest status change of its log at or below the listing's sequence (a comment came after
-// it, at 3), so its preparation names that write on the listed fact. Admission hands the listed todo
-// to the workflow, which takes it as it takes the write's event: nothing moves, nothing is queued,
-// the identity is matched at the listing's sequence, and Dispatch's todo is recorded. A later
-// listing that still shows todo, with a new rank, then names no write (the identity is matched) and
-// is an edit: the rank is taken and nothing else moves. Read as a todo, the first listing
-// re-entered the child at the next generation.
+// listedRoot is the root as a listing at seq shows it at status, carrying writeID and writeSeq as
+// listedChild does.
+func listedRoot(status string, seq int64, writeID string, writeSeq int64) intake.DispatchIssue {
+	fact := intake.ListedIssue(dispatch.IssueSummary{Key: ncwRoot, Title: ncwRoot, Status: status, Rank: "B", HandedOver: true, LastSeq: seq,
+		ResolvedRepo: "acme/widgets"})
+	fact.WriteID, fact.WriteSeq = writeID, writeSeq
+	return fact
+}
+
+// A boot listing of the promoted child at 3, taken after the event of its change's own todo write
+// at 2, which is the newest status change of its log at or below the listing's sequence (a comment
+// came after it, at 3), so its preparation names that write on the listed fact, at 2. Admission
+// hands the listed todo to the workflow, which takes it as it takes the write's event: nothing
+// moves, nothing is queued, the identity is matched at the write's sequence, 2, and Dispatch's todo
+// is recorded at the listing's 3. A later listing that still shows todo, with a new rank, then
+// names no write (the identity is matched) and is an edit: the rank is taken and nothing else
+// moves. Read as a todo, the first listing re-entered the child at the next generation.
 func TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing(t *testing.T) {
+	t.Parallel()
 	r := newNCWRig(t, true)
 	r.childOnChange()
 	r.promote(ncwChild)
 	before, mark := r.standing(ncwChild), r.lastRow()
 
-	r.reconcile(listedChild("todo", 3, "B1", r.write))
+	r.reconcile(listedChild("todo", 3, "B1", r.write, 2))
 
-	r.movedNothing(ncwChild, before, 3, mark)
+	r.movedNothing(ncwChild, before, 3, 2, mark)
 	mark = r.lastRow()
-	r.reconcile(listedChild("todo", 5, "B0", ""))
+	r.reconcile(listedChild("todo", 5, "B0", "", 0))
 	if after := r.standing(ncwChild); !reflect.DeepEqual(after, before) {
 		t.Fatalf("%s after a later listing that still shows todo = %+v, want it as it stood, %+v", ncwChild, after, before)
 	}
@@ -607,19 +624,21 @@ func TestABootListingWhoseNewestStatusChangeIsTheMarkedWriteMovesNothing(t *test
 		t.Fatalf("%s after the later listing has rank %s and Dispatch's %s at %d, want the listing's rank B0 and todo at 5", ncwChild, got.Rank,
 			got.DispatchStatus, got.LastDispatchSeq)
 	}
-	if got := r.matchedAt(r.write); got != 3 {
-		t.Fatalf("the identity %s is matched at %d after the later listing, want the first listing's 3", r.write, got)
+	if got := r.matchedAt(r.write); got != 2 {
+		t.Fatalf("the identity %s is matched at %d after the later listing, want the marked write's 2, where the first listing matched it", r.write, got)
 	}
 }
 
-// The event of the change's own todo write comes back after a boot listing matched the write (row
-// 3 of the workflow's ownNextChangeWrite): the event is at or below the sequence the listing
-// recorded, so it records nothing, queues nothing and leaves the match at the listing's sequence.
+// The event of the change's own todo write, at 2, comes back after a boot listing at 3 matched the
+// write at 2 (row 2 of the workflow's ownNextChangeWrite): the event is the write's own, at the
+// matched sequence, and at or below the sequence the listing recorded (row 3), so it records
+// nothing, queues nothing and leaves the match at 2.
 func TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing(t *testing.T) {
+	t.Parallel()
 	r := newNCWRig(t, true)
 	r.childOnChange()
 	r.promote(ncwChild)
-	r.reconcile(listedChild("todo", 3, "B1", r.write))
+	r.reconcile(listedChild("todo", 3, "B1", r.write, 2))
 	recorded, mark := withoutMovement(issue(t, r.pool, ncwChild)), r.lastRow()
 
 	r.apply("dispatch", markedEvent(ncwChild, r.write, 2))
@@ -630,8 +649,40 @@ func TestTheMarkedEventAfterTheBootListingMatchedItMovesNothing(t *testing.T) {
 	if queued := r.queuedSince(mark); len(queued) != 0 {
 		t.Fatalf("the write's event queued %q, want nothing", queued)
 	}
-	if got := r.matchedAt(r.write); got != 3 {
-		t.Fatalf("the identity %s is matched at %d after the write's event, want the listing's 3", r.write, got)
+	if got := r.matchedAt(r.write); got != 2 {
+		t.Fatalf("the identity %s is matched at %d after the write's event, want the marked write's 2, where the listing matched it", r.write, got)
+	}
+}
+
+// A root's next change ended with no pull request before admission promoted it: a passing read of
+// its checks stood it in verifying with testing again. The todo the change started at was written,
+// marked, at 20, and a comment after it took the issue's log to 30. A listing at 30 whose
+// preparation named that write at 20, as the retry after the boot prepares one, reaches admission
+// only after the write's own event at 20 has applied and matched the identity there. The listing is
+// of the write at its matched sequence, and newer than the record: its observation is recorded at
+// 30 with the record's status kept, so the root stays in verifying with testing, nothing is queued,
+// and the match stays at 20. Consumed with nothing recorded, the listing left the record at 20,
+// behind it, and admission's observation wrote the listing's todo over the root's testing.
+func TestAListedSummaryPastItsMatchedTodoRecordsTheObservationWithTheStatusKept(t *testing.T) {
+	t.Parallel()
+	r := newNCWRig(t, true)
+	r.rootOnChange()
+	rcRead(t, r.pool, r.admission, ncwRoot, 2, 2*time.Second, rcCheck(ncwRoot, 21, ""))
+	if got := issue(t, r.pool, ncwRoot); got.Phase != phase.Verifying || got.Status != "testing" || got.NextChange != 0 || got.LastDispatchSeq >= 20 {
+		t.Fatalf("%s after a passing read of its change's checks stands in %s with %s, change %d open, at sequence %d; want its change ended in verifying with testing, below 20",
+			ncwRoot, got.Phase, got.Status, got.NextChange, got.LastDispatchSeq)
+	}
+	r.apply("dispatch", markedEvent(ncwRoot, r.write, 20))
+	if got := r.matchedAt(r.write); got != 20 {
+		t.Fatalf("the identity %s is matched at %d after the write's event, want 20", r.write, got)
+	}
+	before, mark := r.standing(ncwRoot), r.lastRow()
+
+	r.reconcile(listedRoot("todo", 30, r.write, 20))
+
+	r.movedNothing(ncwRoot, before, 30, 20, mark)
+	if got := issue(t, r.pool, ncwRoot); got.Phase != phase.Verifying || got.Status != "testing" {
+		t.Fatalf("%s after the listing stands in %s with %s, want verifying with testing", ncwRoot, got.Phase, got.Status)
 	}
 }
 
@@ -666,17 +717,19 @@ func childParked(seq int64) changeMoveOutcome {
 // into planning again; the backlog takes it out of the workflow; the in_progress is recorded as
 // what Dispatch shows, and nothing else moves. The identity stays open.
 func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
+	t.Parallel()
 	for _, tc := range []struct {
 		name   string
 		listed intake.DispatchIssue
 		want   changeMoveOutcome
 	}{
-		{name: "a person's todo", listed: listedChild("todo", 4, "B1", ""), want: reentered("3@4")},
-		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", ""), want: childParked(4)},
-		{name: "the write never landed", listed: listedChild("in_progress", 2, "B1", ""), want: changeMoveOutcome{generation: 2, nextChange: 2, changes: 1,
+		{name: "a person's todo", listed: listedChild("todo", 4, "B1", "", 0), want: reentered("3@4")},
+		{name: "a person's backlog", listed: listedChild("backlog", 4, "B1", "", 0), want: childParked(4)},
+		{name: "the write never landed", listed: listedChild("in_progress", 2, "B1", "", 0), want: changeMoveOutcome{generation: 2, nextChange: 2, changes: 1,
 			phase: phase.Planning, status: "in_progress", shown: "in_progress", seq: 2, tree: ncwRoot, readmitted: "0@0", queued: []string{}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 			r := newNCWRig(t, true)
 			r.childOnChange()
 			r.promote(ncwChild)
@@ -701,17 +754,18 @@ func TestABootListingOfALaterTodoActsAsOnMain(t *testing.T) {
 // TestTheBootListingNamesTheWriteOfItsNewestStatusChange in internal/daemon proves of the
 // preparation; read past the listing, the newest change was the person's backlog, which names no
 // write, and the listed todo re-entered the child. Through admission the listed todo moves nothing
-// and matches the identity at the listing's sequence. The person's backlog, when its event comes,
-// then acts as on main: the child leaves the workflow, by value.
+// and matches the identity at the write's sequence, 2, which is the listing's. The person's
+// backlog, when its event comes, then acts as on main: the child leaves the workflow, by value.
 func TestABootListingBeforeAPersonsLaterMoveTakesTheMarkedWrite(t *testing.T) {
+	t.Parallel()
 	r := newNCWRig(t, true)
 	r.childOnChange()
 	r.promote(ncwChild)
 	before, mark := r.standing(ncwChild), r.lastRow()
 
-	r.reconcile(listedChild("todo", 2, "B1", r.write))
+	r.reconcile(listedChild("todo", 2, "B1", r.write, 2))
 
-	r.movedNothing(ncwChild, before, 2, mark)
+	r.movedNothing(ncwChild, before, 2, 2, mark)
 	mark = r.lastRow()
 	backlog := childTodo(3, false)
 	backlog.Status = "backlog"

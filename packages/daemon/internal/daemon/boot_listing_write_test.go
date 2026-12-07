@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/admit"
+	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghbranch"
@@ -151,14 +152,14 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 
 // The boot listing's preparation gives a recorded issue's listed fact the write id of the newest
 // status change of the issue's Dispatch event log after the record's sequence and at or below the
-// listing's (listedWrite), so admission and the engine take a listed todo that is a next change's
-// own todo write as they take that write's event: with no move, and the identity matched at the
-// listing's sequence (workflow's ownNextChangeWrite). It reads the log once, and only for an issue
-// that holds an open identity (record.Store.OpenStatusWrites). Each case runs the whole boot
-// reconcile, with a fake Dispatch:
+// listing's (listedWrite), with that change's sequence, so admission and the engine take a listed
+// todo that is a next change's own todo write as they take that write's event: with no move, and
+// the identity matched at the write's sequence (workflow's ownNextChangeWrite). It reads the log
+// once, and only for an issue that holds an open identity (record.Store.OpenStatusWrites). Each case
+// runs the whole boot reconcile, with a fake Dispatch:
 //
-//   - the marked write is the newest status change (a comment after it): the identity is matched and
-//     the child stays at its generation in planning;
+//   - the marked write is the newest status change (a comment after it): the identity is matched at
+//     the write's sequence and the child stays at its generation in planning;
 //   - a person's todo after the write and the promotion's in_progress is the newest: no write id, so
 //     main's path, which re-enters the child at generation 3, and the identity stays open;
 //   - the log moved past the listing: a person's backlog, or the promotion's in_progress, came after
@@ -172,7 +173,8 @@ func writeMatchedAt(t *testing.T, pool *store.Pool, writeID string) int64 {
 //     the child is left out of admission's decision, its record and its identity as they stand, with
 //     one ERROR line naming it, the event's place in the log and its sequence, and the listing goes
 //     on, recording writeTodo; fallen through to main's path, the listed todo re-entered the child;
-//   - a refused read fails the listing, naming the child, and records nothing.
+//   - a read Dispatch refused with a 4xx, and a read no answer came back to (a transport failure),
+//     fail the listing, naming the child, and record nothing.
 func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 	t.Parallel()
 	write := uuid.NewString()
@@ -219,7 +221,7 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		fails string
 	}{
 		{name: "the marked write is the newest status change", identity: openIdentity, status: "todo", seq: 3,
-			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 3, child: kept(3)},
+			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)}, reads: 1, matched: 2, child: kept(3)},
 		{name: "a person's later todo is the newest status change", identity: openIdentity, status: "todo", seq: 4,
 			log:   []json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")},
 			reads: 1, matched: 0, child: reentered},
@@ -239,8 +241,11 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 				`{"id":3,"issue_key":%q,"seq":3,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":"todo"}`, writeChild))},
 			reads: 1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "decode Dispatch event 2 of 2"}},
 		{name: "a refused read fails the listing", identity: openIdentity, status: "todo", seq: 3,
-			readErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"},
-			reads:   1, matched: 0, child: untouched, fails: "database unavailable"},
+			readErr: &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_QUERY", Message: "invalid query"},
+			reads:   1, matched: 0, child: untouched, fails: "invalid query"},
+		{name: "a read with no answer fails the listing", identity: openIdentity, status: "todo", seq: 3,
+			readErr: &dispatch.TransientError{Err: errors.New("dial tcp 127.0.0.1:1: connect: connection refused")},
+			reads:   1, matched: 0, child: untouched, fails: "connection refused"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w, client, logs := writeBoard(t, tc.identity, write, tc.status, tc.seq, tc.log, tc.readErr)
@@ -291,4 +296,205 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 			}
 		})
 	}
+}
+
+// serverErrorLine is the ERROR line of a listing that leaves an issue out of admission because
+// Dispatch answered the read of its event log with a 5xx (listedWriteLeftOut).
+const serverErrorLine = "workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error"
+
+// retryDispatch is the board's Dispatch (eventLogDispatch) whose every read of an event log fails
+// with fail while it is set, and that runs onRead, where it is set, inside each such read before
+// it answers. The test sets both before the reads that meet them start.
+type retryDispatch struct {
+	*eventLogDispatch
+	fail   error
+	onRead func(key string)
+}
+
+func (d *retryDispatch) EventsAfter(ctx context.Context, key string, after int64) ([]json.RawMessage, error) {
+	events, err := d.eventLogDispatch.EventsAfter(ctx, key, after)
+	if d.onRead != nil {
+		d.onRead(key)
+	}
+	if d.fail != nil {
+		return nil, d.fail
+	}
+	return events, err
+}
+
+// retried runs the retry after the boot (retryListedWrites) over w, its backoff 10 ms doubling to
+// 40 ms, until it owes no issue a read, and fails the test where it still owes one 30 seconds on.
+// The retry has stopped when it returns, as the daemon's stop waits for it to.
+func retried(t *testing.T, w *workflowRuntime) {
+	t.Helper()
+	withReads(func(reads *repositoryReadBounds) {
+		reads.retry = bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 40 * time.Millisecond}
+	})(w)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		w.retryListedWrites(ctx)
+	}()
+	select {
+	case <-done:
+	case <-time.After(30 * time.Second):
+		cancel()
+		<-done
+		t.Fatalf("the retry after the boot still owes a read 30 s on: %v", w.listedWritesOwed)
+	}
+}
+
+// rootLogEvent is an event of writeRoot's Dispatch event log at seq, labelled for Legion, as
+// EventsAfter serves it: the daemon's own todo where writeID is set, carrying it (the marked
+// write's event), and a person's comment otherwise.
+func rootLogEvent(seq int64, writeID string) json.RawMessage {
+	if writeID == "" {
+		return json.RawMessage(fmt.Sprintf(`{"id":%d,"issue_key":%q,"seq":%d,"type":"message.created","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":{"body":"a note"}}`,
+			seq, writeRoot, seq))
+	}
+	raw, err := json.Marshal(map[string]any{"id": seq, "issue_key": writeRoot, "seq": seq, "type": "issue.updated", "notify": true,
+		"actor": map[string]string{"kind": "session", "id": dispatch.DaemonSession(writeRoot)},
+		"payload": map[string]any{"key": writeRoot, "status": "todo", "title": writeRoot, "rank": "A", "labels": []string{dispatch.LegionLabel},
+			"resolved_repo": "acme/widgets", "changed": []string{"status"}, "write_id": writeID}})
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// The boot's listing leaves out of admission a recorded issue whose event log read Dispatch
+// answered with a 5xx, and the retry after the boot reads it again (retryListedWrites):
+//
+//   - a 5xx on the child's log alone: the boot ends, admission records writeTodo, and the child
+//     stands as it stood, its identity open, with one ERROR line naming it, the answer's status and
+//     its code, until its retry. Once Dispatch answers, the retry reads the log again and takes the
+//     listed todo as the boot's listing would have: as the marked write's, with no move and the
+//     identity matched at the write's sequence;
+//   - a 5xx on every read of the events route, as Dispatch answers each one while its database
+//     fails, which clears after the boot, with no event of the child delivered and the change's
+//     todo row finished: the retry applies the person's todo the listing alone shows, down main's
+//     path, which re-enters the child at generation 3. With no retry, the todo is lost;
+//   - the root in verifying with testing, the todo its ended change started at written, marked, at
+//     20 and a comment at 30, which the listing shows: the write's own event at 20 applies and
+//     matches the identity while the retry reads the root's log, so the listing at 30 the retry
+//     prepares, naming the write at 20, reaches admission after the event. It is recorded at 30
+//     with the root's status kept: the root stays in verifying with testing, matched at 20.
+func TestTheRetryAfterTheBootTakesAnIssueTheListingLeftOutOnAServerError(t *testing.T) {
+	t.Parallel()
+	write := uuid.NewString()
+	internal := &dispatch.Error{Status: http.StatusInternalServerError, Code: "INTERNAL", Message: "internal error"}
+	untouched := func(t *testing.T, w *workflowRuntime, key string, at phase.Phase, status string) {
+		t.Helper()
+		if got := readIssue(t, w.pool, key); got == nil || got.Phase != at || got.Status != status || got.LastDispatchSeq != 1 {
+			t.Fatalf("%s after the boot = %+v, want it as it stood, in %s with %s at sequence 1", key, got, at, status)
+		}
+		if !w.owesListedWrites() {
+			t.Fatalf("the retry after the boot owes no read after the boot left %s out", key)
+		}
+	}
+
+	t.Run("a 5xx on the child's log", func(t *testing.T) {
+		w, client, logs := writeBoard(t, openIdentity, write, "todo", 3, []json.RawMessage{writeEvent(2, "daemon", "todo", write), commentEvent(3)},
+			&dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"})
+		if err := w.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile with a 5xx on the child's log = %v, want the boot to end", err)
+		}
+		if got := readIssue(t, w.pool, writeTodo); got == nil {
+			t.Fatalf("%s has no record after the listing left %s out, want the listing to go on and record it", writeTodo, writeChild)
+		}
+		untouched(t, w, writeChild, phase.Planning, "in_progress")
+		if got := writeMatchedAt(t, w.pool, write); got != 0 {
+			t.Fatalf("the identity %s is matched at %d after the boot, want it open", write, got)
+		}
+		if lines := loggedMessages(t, logs.String(), serverErrorLine); len(lines) != 1 || lines[0]["level"] != "ERROR" ||
+			lines[0]["issue"] != writeChild || lines[0]["status"] != float64(http.StatusServiceUnavailable) || lines[0]["code"] != "DATABASE_UNAVAILABLE" {
+			t.Fatalf("the lines leaving an issue out on a 5xx = %v, want one ERROR line naming %s, 503 and DATABASE_UNAVAILABLE:\n%s", lines, writeChild,
+				logs.String())
+		}
+		client.logErrs[writeChild] = nil
+
+		retried(t, w)
+
+		if got := readIssue(t, w.pool, writeChild); got.Generation != 2 || got.NextChange != 2 || got.Phase != phase.Planning || got.Status != "in_progress" ||
+			got.DispatchStatus != "todo" || got.LastDispatchSeq != 3 {
+			t.Fatalf("%s after the retry = %+v, want its change 2 in planning with in_progress, Dispatch's todo at 3", writeChild, got)
+		}
+		if got := writeMatchedAt(t, w.pool, write); got != 2 {
+			t.Fatalf("the identity %s is matched at %d after the retry, want the marked write's 2", write, got)
+		}
+		if got := client.logReads[writeChild]; got != 2 {
+			t.Fatalf("the event log of %s was read %d times, want twice: the boot's and the retry's", writeChild, got)
+		}
+	})
+
+	t.Run("a 5xx on every log read that clears after the boot", func(t *testing.T) {
+		w, client, _ := writeBoard(t, openIdentity, write, "todo", 4,
+			[]json.RawMessage{writeEvent(2, "daemon", "todo", write), writeEvent(3, "daemon", "in_progress", ""), writeEvent(4, "person", "todo", "")}, nil)
+		reads := &retryDispatch{eventLogDispatch: client, fail: internal}
+		w.dispatch = reads
+		if err := w.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile with a 5xx on every log read = %v, want the boot to end", err)
+		}
+		untouched(t, w, writeChild, phase.Planning, "in_progress")
+		reads.fail = nil
+
+		retried(t, w)
+
+		if got := readIssue(t, w.pool, writeChild); got.Generation != 3 || got.NextChange != 0 || got.ReadmittedSeq != 4 || got.DispatchStatus != "todo" ||
+			got.LastDispatchSeq != 4 {
+			t.Fatalf("%s after the retry = %+v, want the person's todo at 4 applied as on main: re-entered at generation 3 with no change, readmitted at 4",
+				writeChild, got)
+		}
+		if got := writeMatchedAt(t, w.pool, write); got != 0 {
+			t.Fatalf("the identity %s is matched at %d after the retry, want it open: the todo is the person's", write, got)
+		}
+	})
+
+	t.Run("the write's own event applies while the retry reads the log", func(t *testing.T) {
+		w, client, _ := writeBoard(t, noIdentity, write, "in_progress", 1, nil, nil)
+		putOutboxIssue(t, w.pool, w.records, record.Issue{Key: writeRoot, Tree: writeRoot, Project: "CAPTURE", Title: writeRoot, Phase: phase.Verifying,
+			Generation: 2, NextChanges: 1, Status: "testing", DispatchStatus: "testing", Rank: "A", HandedOver: true, LastDispatchSeq: 1,
+			Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
+		rootWrite := uuid.NewString()
+		if _, err := w.pool.Exec(context.Background(), `insert into status_write_ids (write_id, issue, outbox_row, read_seq) values ($1, $2, 900002, 1)`,
+			rootWrite, writeRoot); err != nil {
+			t.Fatalf("keep the identity of %s's change's todo write: %v", writeRoot, err)
+		}
+		marked := rootLogEvent(20, rootWrite)
+		client.logs[writeRoot] = []json.RawMessage{marked, rootLogEvent(30, "")}
+		client.listed[0] = dispatch.IssueSummary{Key: writeRoot, ResolvedRepo: "acme/widgets", Title: writeRoot, Status: "todo", Rank: "A", HandedOver: true,
+			LastSeq: 30}
+		reads := &retryDispatch{eventLogDispatch: client, fail: internal}
+		w.dispatch = reads
+		if err := w.reconcile(context.Background()); err != nil {
+			t.Fatalf("reconcile with a 5xx on every log read = %v, want the boot to end", err)
+		}
+		untouched(t, w, writeRoot, phase.Verifying, "testing")
+		event, _, err := intake.DecodeDispatchEvent("CAPTURE", writeRoot, marked)
+		if err != nil {
+			t.Fatalf("decode the marked write's event: %v", err)
+		}
+		reads.fail = nil
+		reads.onRead = func(key string) {
+			if key != writeRoot {
+				return
+			}
+			reads.onRead = nil
+			if _, err := intake.ApplyFact(context.Background(), w.pool, "dispatch", "root-marked-20", event, w.handlers...); err != nil {
+				t.Errorf("apply the marked write's event while the retry reads the log: %v", err)
+			}
+		}
+
+		retried(t, w)
+
+		if got := readIssue(t, w.pool, writeRoot); got.Phase != phase.Verifying || got.Status != "testing" || got.DispatchStatus != "todo" ||
+			got.LastDispatchSeq != 30 {
+			t.Fatalf("%s after the retry = %+v, want it in verifying with testing, Dispatch's todo recorded at 30", writeRoot, got)
+		}
+		if got := writeMatchedAt(t, w.pool, rootWrite); got != 20 {
+			t.Fatalf("the identity %s is matched at %d after the retry, want the write's own 20", rootWrite, got)
+		}
+	})
 }

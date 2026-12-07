@@ -2,6 +2,7 @@ package intake
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -64,9 +65,13 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 		if !isIssueEvent(want.typ) {
 			continue
 		}
-		if issue := decodeIssueEvent(t, raw); issue.Seq != seq || issue.Status != want.status || issue.WriteID != want.writeID {
-			t.Errorf("event #%d decodes to sequence %d at %q with write id %q, want sequence %d at %q with write id %q",
-				seq, issue.Seq, issue.Status, issue.WriteID, seq, want.status, want.writeID)
+		var writeSeq int64
+		if want.writeID != "" {
+			writeSeq = seq
+		}
+		if issue := decodeIssueEvent(t, raw); issue.Seq != seq || issue.Status != want.status || issue.WriteID != want.writeID || issue.WriteSeq != writeSeq {
+			t.Errorf("event #%d decodes to sequence %d at %q with write id %q at %d, want sequence %d at %q with write id %q at %d",
+				seq, issue.Seq, issue.Status, issue.WriteID, issue.WriteSeq, seq, want.status, want.writeID, writeSeq)
 		}
 	}
 
@@ -79,27 +84,33 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 	}
 }
 
-// The newest status change of a page of an issue's event log is its last event that changed the
-// status, whoever made it, past the events after it that changed none: on the captured log, the
-// PATCH after the marked write, with no write id, though a comment follows it; on the page that
-// ends at the marked write, that write, with its UUID. A page with no status change has none. An
-// event it cannot read is an error wherever it stands, since the change it hides may be the newest.
+// The newest status change of a page of an issue's event log, at or below a sequence, is its last
+// event there that changed the status, whoever made it, past the events after it that changed
+// none: on the captured log up to its last event, the PATCH after the marked write, with no write
+// id, though a comment follows it; up to the marked write's sequence, that write, with its UUID,
+// and the PATCH above that sequence is not taken; on the page that ends at the marked write, that
+// write. A page with no status change has none. An event it cannot read at or below the sequence
+// is an error wherever it stands, since the change it hides may be the newest, naming its place in
+// the page and its sequence, or saying its sequence cannot be read; one above the sequence is past
+// what the walk reads.
 func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	t.Parallel()
 	events := resolvedEventLog(t, "write-id.json")
+	marked := &StatusChange{Seq: 2, Changed: true, Actor: capturedWriter, WriteID: capturedWriteID}
 	for _, tc := range []struct {
 		name string
 		page []json.RawMessage
+		upTo int64
 		want *StatusChange
 	}{
-		{name: "the whole page", page: events, want: &StatusChange{Seq: 3, Changed: true, Actor: capturedWriter}},
-		{name: "the page that ends at the marked write", page: events[:1],
-			want: &StatusChange{Seq: 2, Changed: true, Actor: capturedWriter, WriteID: capturedWriteID}},
-		{name: "the page of the comment alone", page: events[2:]},
-		{name: "an empty page"},
+		{name: "the whole page", page: events, upTo: 4, want: &StatusChange{Seq: 3, Changed: true, Actor: capturedWriter}},
+		{name: "the whole page up to the marked write", page: events, upTo: 2, want: marked},
+		{name: "the page that ends at the marked write", page: events[:1], upTo: 4, want: marked},
+		{name: "the page of the comment alone", page: events[2:], upTo: 4},
+		{name: "an empty page", upTo: 4},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := NewestStatusChange(tc.page)
+			got, err := NewestStatusChange(tc.page, tc.upTo)
 			if err != nil {
 				t.Fatalf("read the page: %v", err)
 			}
@@ -110,14 +121,38 @@ func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	}
 
 	unreadable := json.RawMessage(`{not json`)
-	for name, page := range map[string][]json.RawMessage{
-		"an unreadable event before the changes": append([]json.RawMessage{unreadable}, events...),
-		"an unreadable event after the changes":  append(append([]json.RawMessage{}, events...), unreadable),
+	// undecodable is an issue.updated at 5 whose payload is no object, so StatusChangeOf cannot
+	// read it while its sequence decodes.
+	undecodable := json.RawMessage(`{"id":5,"issue_key":"ACME-1","seq":5,"type":"issue.updated","actor":{"kind":"user","id":"alice"},"notify":true,"payload":"todo"}`)
+	for _, tc := range []struct {
+		name  string
+		page  []json.RawMessage
+		upTo  int64
+		event int
+		seq   int64
+		says  string
+	}{
+		{name: "an unreadable event before the changes", page: append([]json.RawMessage{unreadable}, events...), upTo: 4, event: 1,
+			says: "whose sequence cannot be read either"},
+		{name: "an unreadable event after the changes", page: append(append([]json.RawMessage{}, events...), unreadable), upTo: 4, event: 4,
+			says: "whose sequence cannot be read either"},
+		{name: "an undecodable event at the sequence", page: append(append([]json.RawMessage{}, events...), undecodable), upTo: 5, event: 4, seq: 5,
+			says: "decode the issue payload of Dispatch event 5"},
 	} {
-		t.Run(name, func(t *testing.T) {
-			if got, err := NewestStatusChange(page); got != nil || err == nil || !strings.Contains(err.Error(), "decode Dispatch event") {
-				t.Fatalf("NewestStatusChange = %+v, %v; want nil and StatusChangeOf's error", got, err)
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := NewestStatusChange(tc.page, tc.upTo)
+			var unread *dispatch.EventLogError
+			if got != nil || !errors.As(err, &unread) || unread.Event != tc.event || unread.Seq != tc.seq ||
+				!strings.Contains(err.Error(), "decode Dispatch event") || !strings.Contains(err.Error(), tc.says) {
+				t.Fatalf("NewestStatusChange = %+v, %v; want nil and an event log error naming event %d at sequence %d and saying %q",
+					got, err, tc.event, tc.seq, tc.says)
 			}
 		})
 	}
+	t.Run("an undecodable event past the sequence", func(t *testing.T) {
+		got, err := NewestStatusChange(append(append([]json.RawMessage{}, events...), undecodable), 4)
+		if err != nil || got == nil || *got != (StatusChange{Seq: 3, Changed: true, Actor: capturedWriter}) {
+			t.Fatalf("NewestStatusChange = %+v, %v; want the PATCH at 3, and the event at 5 past the sequence unread", got, err)
+		}
+	})
 }

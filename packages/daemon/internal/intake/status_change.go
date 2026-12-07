@@ -87,14 +87,20 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 }
 
 // NewestStatusChange is the last event of events, a page of an issue's Dispatch event log as
-// dispatch.Client.EventsAfter serves it, oldest first, that changed the issue's status
-// (StatusChange.Changed), whoever made it; nil for none. Every event after it changed no status:
-// a comment, a message, or an issue.updated of another field. The boot listing's preparation asks
-// it whose write the status a listing shows is, by the change's WriteID. An event it cannot read
-// (StatusChangeOf) is an error wherever it stands in the page, since a change after it is unknown:
-// a *dispatch.EventLogError that names the event's place in the page and its sequence, and wraps
-// StatusChangeOf's error.
-func NewestStatusChange(events []json.RawMessage) (*StatusChange, error) {
+// dispatch.Client.EventsAfter serves it, oldest first, at or below sequence upTo, that changed the
+// issue's status (StatusChange.Changed), whoever made it; nil for none. The page ascends
+// (EventsAfter checks that it does), so the walk stops at the first event whose sequence
+// (StatusChange.Seq) is above upTo: what the log holds past upTo is not the status a listing at
+// upTo shows. Every event after the change it answers, up to upTo, changed no status: a comment, a
+// message, or an issue.updated of another field. The boot listing's preparation asks it whose
+// write the status a listing shows is, by the change's WriteID and Seq.
+//
+// An event it cannot read (StatusChangeOf) at or below upTo is an error, since a change after it
+// is unknown: a *dispatch.EventLogError that names the event's place in the page and its sequence,
+// and wraps StatusChangeOf's error. Such an event's sequence is read alone to place it against
+// upTo; one whose sequence does not decode either cannot be placed, and its error says so and
+// names no sequence.
+func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
 	var newest *StatusChange
 	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
@@ -102,8 +108,17 @@ func NewestStatusChange(events []json.RawMessage) (*StatusChange, error) {
 			var event struct {
 				Seq int64 `json:"seq"`
 			}
-			_ = json.Unmarshal(raw, &event)
+			if seqErr := json.Unmarshal(raw, &event); seqErr != nil {
+				return nil, &dispatch.EventLogError{Event: i + 1,
+					Err: fmt.Errorf("decode Dispatch event %d of %d, whose sequence cannot be read either (%v): %w", i+1, len(events), seqErr, err)}
+			}
+			if event.Seq > upTo {
+				break
+			}
 			return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
+		}
+		if change.Seq > upTo {
+			break
 		}
 		if change.Changed {
 			newest = &change
