@@ -65,14 +65,21 @@ export function inboxNumber(
 }
 
 /** The Inbox number from its three parts: undefined while the count of asks or the unread total
- *  is, or while the credential list is not `listed`, so a sum that counted an unread list as
- *  empty is never drawn. */
+ *  is, while the credential list is not `listed`, and while it is `listed` but not current - its
+ *  read in error, holding the rows of an earlier answer (`CredentialRequests.current`). So no sum
+ *  that counted an unread list as empty is drawn, and none counted from a list that nothing keeps
+ *  current: no element that draws the number marks it as not current. */
 function inboxCountOf(
   waiting: number | undefined,
   credentials: CredentialRequests,
   unread: number | undefined
 ): number | undefined {
-  if (waiting === undefined || credentials.status !== "listed" || unread === undefined) {
+  if (
+    waiting === undefined ||
+    credentials.status !== "listed" ||
+    !credentials.current ||
+    unread === undefined
+  ) {
     return undefined;
   }
   return inboxNumber(waiting, credentials.requests, unread);
@@ -87,10 +94,14 @@ function inboxCountOf(
  *  (`useDrawnInboxCount`); this hook is for a reader of the number alone, as the shell is for its
  *  icon rail, whose Inbox name carries no mark. It is undefined while any of the three has not
  *  answered or its first read failed, and a site then draws the entry without a number: a sum
- *  that counted an unread list as empty would be a number that is not the reader's. A read that
- *  answered once keeps its answer through a later refresh that fails. A snooze that ends moves the
- *  number at the next count read, not at its moment: the server applies its own clock when it is
- *  read. */
+ *  that counted an unread list as empty would be a number that is not the reader's. A count read
+ *  that answered once keeps its answer through a later refresh that fails. The credential list
+ *  does not count while it is not current (`inboxCountOf`) - from a refusal of its view until the
+ *  view's next frame, or while Dispatch's last read of the broker failed - so the number is
+ *  undefined then too; the Inbox page still lists those requests, under the line that says they
+ *  are not current (`ListNotCurrent`), and its Blocked on you counts them. A snooze that ends
+ *  moves the number at the next count read, not at its moment: the server applies its own clock
+ *  when it is read. */
 export function useInboxCount(): number | undefined {
   const human = useIsHuman();
   const waiting = useAsksWaitingRead(human).data;
@@ -121,7 +132,9 @@ export function useInboxCount(): number | undefined {
  *  credential requests' view, a refetch on focus or on another observer's mount - reaches the
  *  reads a scheduler tick after it starts, so its mark is on from the render that follows. The
  *  mark goes in the commit that draws the number the reads answered. A read that failed is not
- *  fetching, so it leaves no mark behind. */
+ *  fetching, so it leaves no mark behind: once the credential requests' read has failed holding
+ *  the rows of an earlier answer, an element draws no number (`inboxCountOf`), and that read puts
+ *  no mark on it. */
 export function useDrawnInboxCount(): { count: number | undefined; pending: boolean } {
   const viewer = useQuery({ ...whoAmIQuery(), ...READER_ONLY });
   const human = isHuman(viewer.data);

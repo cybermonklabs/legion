@@ -1,9 +1,11 @@
 import { expect, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
+import { errorFrame } from "../../__tests__/live-socket-harness";
 import { answerRegistry, serveRegistry } from "../../__tests__/registry-states";
+import { AGENT_LIST_REFILLING, ApiError } from "../../api/client";
 import type { Agent, TmuxPlace } from "../../api/types";
 import { MachinesPage } from "./MachinesPage";
 
@@ -121,6 +123,116 @@ test("a list with no agent in it says that nobody is connected", async () => {
   } finally {
     view.unmount();
     agents.mockRestore();
+  }
+});
+
+// A process of an older build refuses the view of every session after it answered, and the route
+// read in its place (`GET /api/v1/agents`) lands in a read that fails until the view's next frame,
+// which the next socket's resume brings. The page draws the route's machines under the refresh's
+// failure (`AgentListRefreshLine`), as the Agents page and a machine's page draw it over the rows
+// they keep, so no count drawn from them reads as current, and the line goes with that frame.
+test("a refused agents view's machines are drawn under the refresh's failure until the view's next frame", async () => {
+  const registry = answerRegistry([session("a".repeat(16), "sand-devbox", PLACE)]);
+  registry.listAgents.mockResolvedValue([
+    session("a".repeat(16), "sand-devbox"),
+    session("b".repeat(16), "legion-infra-daemon"),
+  ]);
+  const view = renderMachines();
+  try {
+    expect(await screen.findByText("1 session · 1 in a pane")).toBeDefined();
+    expect(screen.queryByRole("alert"), "the line over a current list").toBeNull();
+
+    const socket = registry.views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("agents").sub, "INVALID_FRAME", "view kind agents is unknown")
+      );
+    });
+    // The route's rows: two machines, neither session in a pane.
+    await waitFor(() =>
+      expect(
+        screen
+          .queryAllByTestId("machine-row")
+          .map((row) => [row.getAttribute("data-machine"), row.getAttribute("data-in-tmux")])
+      ).toEqual([
+        ["legion-infra-daemon", "0"],
+        ["sand-devbox", "0"],
+      ])
+    );
+    expect(screen.getByRole("alert").textContent).toBe(
+      "Could not refresh agents: view kind agents is unknown"
+    );
+    expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
+    expect(screen.queryByText(/^Could not load agents/)).toBeNull();
+    expect(registry.listAgents).toHaveBeenCalledTimes(1);
+
+    socket.restart();
+    await waitFor(() =>
+      expect(screen.queryByRole("alert"), "the line after the view's next frame").toBeNull()
+    );
+    expect(
+      screen
+        .getAllByTestId("machine-row")
+        .map((row) => [row.getAttribute("data-machine"), row.getAttribute("data-in-tmux")])
+    ).toEqual([["sand-devbox", "1"]]);
+  } finally {
+    view.unmount();
+    registry.listAgents.mockRestore();
+  }
+});
+
+// A refused first load whose route read fails has no rows to keep: the page says it could not
+// load the agents, as it says of any first read that failed, and draws no refresh line.
+test("a refused first load whose route read fails says the agents could not load, with no refresh line", async () => {
+  const registry = answerRegistry([]);
+  registry.views.agents.hold();
+  registry.listAgents.mockRejectedValue(
+    new ApiError(500, { code: "INTERNAL", error: "the agent list is down" })
+  );
+  const view = renderMachines();
+  try {
+    await waitFor(() => expect(registry.views.agents.subscribes()).toHaveLength(1));
+    const socket = registry.views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("agents").sub, "INVALID_FRAME", "view kind agents is unknown")
+      );
+    });
+    expect(await screen.findByText("Could not load agents: the agent list is down")).toBeDefined();
+    expect(screen.queryByText(/^Could not refresh agents/)).toBeNull();
+    expect(screen.queryByTestId("machines-page")).toBeNull();
+    expect(registry.listAgents).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    registry.listAgents.mockRestore();
+  }
+});
+
+// A listener that is refilling its list brings no list, and that is no failure to report: with no
+// rows the page draws its header and the refilling notice in the list's place, as the Agents page
+// does, and claims nobody is connected only once a list answers.
+test("a refilling list with no rows draws the refilling notice, not a failure, until a list answers", async () => {
+  const registry = answerRegistry([]);
+  registry.views.agents.listener("refilling");
+  const view = renderMachines();
+  try {
+    await waitFor(() => expect(screen.queryByLabelText("Loading machines")).toBeNull());
+    expect(screen.getByTestId("agent-list-refilling").textContent).toBe(AGENT_LIST_REFILLING);
+    expect(screen.queryByText(/^Could not load agents/)).toBeNull();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.getByRole("heading", { name: "Machines" })).toBeDefined();
+    expect(screen.queryByText("No agent is connected, so no machine is listed.")).toBeNull();
+
+    registry.views.agents.listener("answered");
+    await registry.views.agents.send();
+    expect(
+      await screen.findByText("No agent is connected, so no machine is listed.")
+    ).toBeDefined();
+    expect(screen.queryByTestId("agent-list-refilling")).toBeNull();
+    expect(registry.listAgents).not.toHaveBeenCalled();
+  } finally {
+    view.unmount();
+    registry.listAgents.mockRestore();
   }
 });
 

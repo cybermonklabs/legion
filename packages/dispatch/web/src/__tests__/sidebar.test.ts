@@ -1,6 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ComponentProps, createElement } from "react";
 import { MemoryRouter } from "react-router-dom";
@@ -16,10 +16,10 @@ import type {
   Project,
 } from "../api/types";
 import { useAgentWorkspace } from "../features/agent-view/agent-workspace";
-import { useCredentialRequestsView } from "../features/credentials/pending";
+import { credentialPendingQuery, useCredentialRequestsView } from "../features/credentials/pending";
 import { AgentWorkspaceNavigation } from "../features/refs/WorkspaceLink";
 import { Sidebar } from "../features/sidebar/Sidebar";
-import { serveListViews } from "./live-socket-harness";
+import { errorFrame, serveListViews } from "./live-socket-harness";
 
 /** The rail as the shell draws it: under the agents' workspace, and beside the credential
  *  requests' view, which the shell holds on every signed-in page. */
@@ -395,6 +395,75 @@ test("the rail draws no Inbox number after the credential list's first read fail
     sidebar.listIssues.mockRestore();
     sidebar.listProjects.mockRestore();
     whoAmI.mockRestore();
+  }
+});
+
+/** A credential request waiting on alice for the secret `identifier`, which she may still decide. */
+function pendingRequest(recordId: string, identifier: string): CredentialPendingRow {
+  return {
+    dispatch_scopes: null,
+    identifiers: [identifier],
+    kind: "agent_secret",
+    reason: "",
+    record_id: recordId,
+    requested_at: "2026-09-10T00:00:00Z",
+    session: { enrollment: null, request: null },
+    state: "pending",
+  };
+}
+
+// A process of an older build refuses the credential requests' view after it listed a request,
+// and the route read in its place lands in a read that fails until the view's next frame, which
+// the next socket's resume brings: nothing keeps those rows current, and the rail has no mark to
+// say so, so it draws no Inbox number from them. No read is out once the route's rows have landed,
+// so the link carries no pending mark either. The view's next frame draws the sum again.
+test("the rail draws no Inbox number while the credential list is not current, and the sum again after the view's next frame", async () => {
+  const whoAmI = spyOn(api, "whoAmI").mockResolvedValue({
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const getCredentialPending = spyOn(api, "getCredentialPending").mockResolvedValue({
+    pending: [
+      pendingRequest("record-route-1", "ROUTE_KEY"),
+      pendingRequest("record-route-2", "OTHER_KEY"),
+    ],
+  });
+  const sidebar = renderSidebar("/", [pendingRequest("record-1", "DEMO_API_KEY")]);
+
+  try {
+    // Two asks wait on alice, beside the one request the view lists.
+    expect(await screen.findByRole("link", { name: "Inbox 3" })).toBeTruthy();
+
+    const socket = sidebar.views.sockets.latest();
+    await act(async () => {
+      socket.receive(
+        errorFrame(socket.subscribed("credential_requests").sub, "INVALID_FRAME", "unknown view")
+      );
+    });
+    // The read settles as the refusal, holding the route's two rows, and the link is drawn again
+    // from it: no longer the sum of the view's list, and with no read out.
+    await waitFor(() => {
+      const read = sidebar.queryClient.getQueryState(credentialPendingQuery().queryKey);
+      expect([read?.status, read?.fetchStatus]).toEqual(["error", "idle"]);
+      const inbox = screen.getByRole("link", { name: /^Inbox/ });
+      expect(inbox).not.toHaveAttribute("data-inbox-count-pending");
+      expect(inbox.textContent).not.toBe("Inbox3");
+    });
+    expect(getCredentialPending).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox");
+
+    socket.restart();
+    await waitFor(() =>
+      expect(screen.getByRole("link", { name: /^Inbox/ }).textContent).toBe("Inbox3")
+    );
+  } finally {
+    sidebar.view.unmount();
+    sidebar.getIssue.mockRestore();
+    sidebar.listIssues.mockRestore();
+    sidebar.listProjects.mockRestore();
+    whoAmI.mockRestore();
+    getCredentialPending.mockRestore();
   }
 });
 

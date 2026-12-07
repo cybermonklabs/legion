@@ -22,9 +22,12 @@ import { useDrawnInboxCount } from "./useInboxCount";
  * panel over the list - Answered by you, the Inbox section switch, Filter, Mark all read and
  * View. Its badge counts the narrowings even when the panel is closed.
  *
- * The name's count is the shell's one Inbox number, with no number while a read it adds up has
- * not answered, as the navigation's badge draws none then. The bar reads the number itself, so a
- * fetch of it draws the bar again and not the Inbox page.
+ * The name's count is the shell's one Inbox number (`useDrawnInboxCount`), as the navigation's
+ * badge draws it: no number at 0, and none while the count of the asks waiting on the reader or
+ * the unread total has no answer (each is asked only once the sign-in read names a person, and a
+ * first read that failed leaves none), or while the credential list is loading, its first read
+ * failed, or it is not current (`inboxCountOf`). The bar reads the number itself, so a fetch of it
+ * draws the bar again and not the Inbox page.
  */
 export function PhoneInboxBar({
   main,

@@ -81,7 +81,9 @@ export interface CredentialRequests {
   /** Whether the listed rows are current: false while the read is in error and holds rows of an
    *  earlier answer - after a refusal of the view the rows it held and then the route's, until the
    *  view's next frame; after the broker's failure the view's last - which the section draws marked
-   *  as not current (`ListNotCurrent`). A list `loading` or `failed` lists no row, and is true. */
+   *  as not current (`ListNotCurrent`), and which the shell's Inbox number does not count
+   *  (`inboxCountOf`, `features/inbox/useInboxCount.ts`). A list `loading` or `failed` lists no
+   *  row, and is true. */
   current: boolean;
   requests: readonly CredentialPendingRow[];
   status: "failed" | "listed" | "loading";
@@ -90,8 +92,10 @@ export interface CredentialRequests {
 /** The one reading of the credential-request list. The section that lists the requests, the
  *  Inbox's empty state and every `Needs you` count read it here, so none of them can count a
  *  request another does not show; and a list still `loading` or `failed` is counted by none of
- *  them, which draw no number until it is `listed`. A `listed` list that is not current is shown,
- *  marked so, and counted as it is shown. */
+ *  them, which draw no number until it is `listed`. A `listed` list that is not current is shown
+ *  on the Inbox, marked so, and the Inbox's Blocked on you counts it as it is shown; the shell's
+ *  Inbox number, which no mark goes with, counts it not at all and draws no number until it is
+ *  current again. */
 export function useCredentialRequests(): CredentialRequests {
   return credentialRequestsOf(useQuery(credentialPendingQuery()));
 }
