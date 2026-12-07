@@ -371,7 +371,7 @@ func (r *rhrRun) token(issue string, role claim.Role) claim.Token {
 // tester's testing task, which its start left pending.
 func (r *rhrRun) seed() {
 	t := r.t
-	r.github = handoffRecordsDaemonGitHub(t, "legion/"+r.u, r.prNumber(r.u))
+	r.github = handoffRecordsDaemonGitHub(t, "legion/"+r.u, r.prNumber(r.u), &handoffRecordsHead{sha: "head-" + r.u})
 	ctx := context.Background()
 	issues := r.seededIssues()
 	if err := store.Transact(ctx, r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
