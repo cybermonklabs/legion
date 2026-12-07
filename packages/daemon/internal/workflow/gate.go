@@ -112,6 +112,8 @@ func gateOfDocument(gates map[record.DesignStep]record.DesignGate, document stri
 // approval open it, on a root nobody runs (R3, R8). The fact is a copy, so the drop is this
 // registration's alone.
 func (e *Engine) gateRegistered(ctx context.Context, tx pgx.Tx, fact intake.GateRegistered) (intake.Result, error) {
+	// Control base: restore the loss of reviews carried only by the registration's read.
+	fact.OlderApproval, fact.OlderChanges = nil, nil
 	issue, err := e.store.Issue(ctx, tx, fact.Issue)
 	if err != nil || issue == nil {
 		return intake.Result{}, err
