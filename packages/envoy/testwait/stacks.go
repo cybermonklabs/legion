@@ -4,14 +4,13 @@ import (
 	"fmt"
 	"io"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/sjawhar/envoy/internal/goroutinetest"
 )
 
 // stackBound is the most text a give-up prints of goroutine stacks after the waiting goroutine's
@@ -118,8 +117,7 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 		binary.longest = longer(binary.longest, &waited{test: t.Name(), what: oneLine.Replace(wait.What), duration: duration})
 		binary.stacksPrinted = true
 		binary.Unlock()
-		// runtime.Stack writes the calling goroutine's trace first, so the waiting one leads.
-		return dumpStacks(t.Name(), when, goroutinetest.Traces()), true
+		return dumpStacks(t.Name(), when, traces()), true
 	}
 
 	late := wait.Began.Sub(wait.End)
@@ -142,7 +140,20 @@ func diagnostics(t testing.TB, wait Wait) (string, bool) {
 	if !first {
 		return line, false
 	}
-	return line + dumpStacks(t.Name(), when, goroutinetest.Traces()), true
+	return line + dumpStacks(t.Name(), when, traces()), true
+}
+
+// traces is the trace of every goroutine, from one dump of them all. runtime.Stack writes the
+// calling goroutine's trace first, so the waiting one leads.
+func traces() []string {
+	dump := make([]byte, 1<<20)
+	for {
+		n := runtime.Stack(dump, true)
+		if n < len(dump) {
+			return strings.Split(strings.TrimRight(string(dump[:n]), "\n"), "\n\n")
+		}
+		dump = make([]byte, 2*len(dump))
+	}
 }
 
 // printStacks writes stacks to t's output, beside t's own log. go test -json files each line under
