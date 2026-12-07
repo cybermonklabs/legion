@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/blocktexttest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs/refstest"
@@ -94,7 +95,7 @@ func TestEachBlockHistoryStatementReadsThroughItsKeys(t *testing.T) {
 			SQL: searchQueryMeaning, Args: searchMeaningQueryArguments(search, queryVector(), blockHistoryPlanModel),
 		}, coveredBlockOfTheSeededHit},
 		{"decisionEntriesRead", explaintest.Statement{
-			SQL: decisionEntriesRead(), Args: []any{"BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds},
+			SQL: decisionEntriesRead(), Args: []any{"BHP-1", refs.VisibilityArg(model.Actor{Kind: "user", ID: "alice"}), entryFactKinds, pmdoc.WaitingTypes()},
 		}, readingOfTheSeededEntry},
 	}
 	keys := explaintest.NewIndexKeys(database.Pool)
