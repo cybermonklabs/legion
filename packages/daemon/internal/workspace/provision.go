@@ -354,15 +354,24 @@ func Location(stateDir string, repository ghrepo.Repository, issue string) (Work
 // (internal/launcher's role-init).
 func ReviewRoot(stateDir string) string { return filepath.Join(stateDir, "reviews") }
 
-// ReviewLocation is the reviewer's own clone of issue's repository (ProvisionReviewClone),
-// <state>/reviews/<owner>/<name>/<issue>: beside the shared clone and the issue's workspace, and
-// under neither, so no other role's work reaches it. It refuses what Location refuses.
-func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string) (string, error) {
+// ReviewLocation is one review role's clone beside the shared clone and issue workspace.
+// The built-in reviewer keeps its unsuffixed path; other roles use a validated _<role> component.
+func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string, role claim.Role) (string, error) {
+	if !claim.IsRole(role) {
+		return "", fmt.Errorf("review clone role %q is not a workflow role", role)
+	}
 	located, err := Location(stateDir, repository, issue)
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), filepath.Base(located.Dir)), nil
+	name := filepath.Base(located.Dir)
+	if strings.Contains(name, "_") {
+		return "", fmt.Errorf("review clone issue %q contains the role separator", issue)
+	}
+	if role != claim.RoleReviewer {
+		name += "_" + string(role)
+	}
+	return filepath.Join(ReviewRoot(stateDir), repository.Owner(), repository.Name(), name), nil
 }
 
 // IssueWorkspace is the issue's own workspace (Location) when dir is a reviewer's clone
@@ -373,15 +382,23 @@ func ReviewLocation(stateDir string, repository ghrepo.Repository, issue string)
 // this answers.
 func IssueWorkspace(dir string) string {
 	stateDir := stateDirOf(dir)
+	issue, named, custom := strings.Cut(filepath.Base(dir), "_")
+	role := claim.RoleReviewer
+	if custom {
+		role = claim.Role(named)
+		if role == claim.RoleReviewer || !claim.IsRole(role) {
+			return dir
+		}
+	}
 	owner, name := filepath.Base(filepath.Dir(filepath.Dir(dir))), filepath.Base(filepath.Dir(dir))
 	repository, err := ghrepo.Parse("workspace repository", owner+"/"+name)
 	if err != nil {
 		return dir
 	}
-	if review, err := ReviewLocation(stateDir, repository, filepath.Base(dir)); err != nil || review != dir {
+	if review, err := ReviewLocation(stateDir, repository, issue, role); err != nil || review != dir {
 		return dir
 	}
-	located, err := Location(stateDir, repository, filepath.Base(dir))
+	located, err := Location(stateDir, repository, issue)
 	if err != nil {
 		return dir
 	}

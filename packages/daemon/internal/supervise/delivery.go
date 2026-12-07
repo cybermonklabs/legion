@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -1951,12 +1952,12 @@ func (m *Machine) RetireLookTask(ctx context.Context, look CheckLook, reported b
 	return true, m.relaunchAfterDrop(ctx)
 }
 
-// retireEndedLook retires the pending task of a look that no longer holds, and the claim's waits on
-// it: the retirement (retirePending), then the turn timer, the busy answer the task met
+// retireEndedLook retires the pending task of a look or retro that no longer holds, and the claim's
+// waits on it: the retirement (retirePending), then the turn timer, the busy answer the task met
 // (answeredBusy) and the question a restart armed for it (answerAskFirstAfterDrop), in that
 // order. retired says whether the retirement landed, so a failure after it is told from a failure
-// of the retirement itself. queue runs it for an unconfirmed look task a newer task replaces, and
-// RetireLookTask for the task of a look the workflow ended.
+// of the retirement itself. queue runs it for an unconfirmed look task a newer task replaces or
+// an ended retro task, and RetireLookTask for the task of a look the workflow ended.
 func (m *Machine) retireEndedLook(ctx context.Context) (retired bool, err error) {
 	if err := m.retirePending(ctx); err != nil {
 		return false, err
@@ -2406,16 +2407,51 @@ func (m *Machine) currentWorkingCopy(ctx context.Context) error {
 	return nil
 }
 
+// RoleCommitsInPhase reports whether role commits to the shared working copy in its phase.
+// It reads commits when set, or the built-in plan.Deployment.CommitsInPhase policy otherwise.
+// It selects phase-task adoption. ClaimUsesSharedWorkspace also accounts for legacy review
+// processes when protecting that checkout from adoption by another claim.
+func RoleCommitsInPhase(commits func(claim.Role) bool, role claim.Role) bool {
+	if commits != nil {
+		return commits(role)
+	}
+	return (plan.Deployment{}).CommitsInPhase(role)
+}
+
+// RoleReviewsInOwnClone selects the review workers from the deployment's commit policy.
+func RoleReviewsInOwnClone(commits func(claim.Role) bool, role claim.Role) bool {
+	return role != claim.RoleController && role != claim.RoleArchitect && !RoleCommitsInPhase(commits, role)
+}
+
+// ClaimUsesSharedWorkspace reports whether c can still work in the shared checkout.
+// A review role is isolated only when its launch evidence names its current, nonzero generation.
+// Older or unmatched evidence cannot exempt a live process from shared-checkout protection.
+func ClaimUsesSharedWorkspace(commits func(claim.Role) bool, c *Claim) bool {
+	if RoleCommitsInPhase(commits, c.Role) {
+		return true
+	}
+	return c.Role != claim.RoleArchitect && c.Role != claim.RoleController &&
+		(c.ReviewLaunchGeneration == 0 || c.ReviewLaunchGeneration != c.Generation)
+}
+
+// ClaimHoldsAdoption reports whether view's claim uses the shared checkout
+// (ClaimUsesSharedWorkspace) and has a turn or send in flight.
+func ClaimHoldsAdoption(commits func(claim.Role) bool, view ClaimView) bool {
+	if !ClaimUsesSharedWorkspace(commits, &view.Claim) {
+		return false
+	}
+	return view.State == StateWorking || view.SendInFlight
+}
+
 // adopts is whether sending d hands the claim's working copy the role's App identity first
-// (adopt): a task of an issue phase, which is the work this role commits for. Every other prompt
-// adopts nothing — a message another role sent, a notice, a reminder, an operator's own task, the
-// controller's start — because the role is not about to commit for a phase, and the working copy
-// is the issue's rather than this claim's: an adoption made for a prompt that writes no phase
-// commit only takes the workspace from whichever role is working in it (dispatch://INFRA-714). A
-// daemon with no GitHub Apps (Deps.Identity nil) adopts nothing at all, and neither does the
-// project's controller, which works no checkout.
+// (adopt): a task of an issue phase whose role commits in its phase (RoleCommitsInPhase). Every
+// other prompt adopts nothing — a message another role sent, a notice, a reminder, an operator's
+// own task, the controller's start, or a phase task of a role that commits nothing (the reviewer
+// and any review role the deployment defines, which work in a clone of their own at the head under
+// review rather than writing the shared working copy). A daemon with no GitHub Apps
+// (Deps.Identity nil) adopts nothing at all.
 func (m *Machine) adopts(d Delivery) bool {
-	return m.deps.Identity != nil && m.claim.Role != claim.RoleController && d.Phase != ""
+	return m.deps.Identity != nil && d.Phase != "" && RoleCommitsInPhase(m.deps.RoleCommits, m.claim.Role)
 }
 
 // issueInTurn names another claim of this claim's issue whose agent is in a turn now, or whose

@@ -174,7 +174,8 @@ func TestAnIssueClosesWhenTheChecksOfItsGoalPass(t *testing.T) {
 
 // thirdSeeded holds the third issue's record as the boot found it: in reviewing at generation 1,
 // with every column of this release at its default, as the migration leaves a row of the release
-// before.
+// before, and on that release's line, whose tester runs before its reviewer: no step of it runs
+// together with another (runsTogetherOf).
 func thirdSeeded(r *doneByChecksRig, third string) {
 	t := r.t
 	t.Helper()
@@ -185,8 +186,10 @@ func thirdSeeded(r *doneByChecksRig, third string) {
 	case len(row.CloseWait) != 0 || row.CloseWaitSince != nil || row.ClosedOnChecksAt != nil || row.Merge.Merged() ||
 		row.NextChange != 0 || row.NextChanges != 0 || row.MergerCompletionOwed || row.StandingToldAt != nil || row.TreeGeneration != row.Generation:
 		t.Fatalf("%s's columns of this release after the boot are %+v, want each at its default", third, row)
+	case r.runsTogetherOf(third):
+		t.Fatalf("%s's stored steps run the tester and the reviewer together after the boot, want the release before's line, whose tester runs before its reviewer", third)
 	}
-	t.Logf("%s holds the record of the release before: reviewing at generation 1, each column of this release at its default", third)
+	t.Logf("%s holds the record of the release before: reviewing at generation 1, each column of this release at its default, and no step joined", third)
 }
 
 // firstToItsMerge is items 1 and 2 of TestAnIssueClosesWhenTheChecksOfItsGoalPass, the numbers the
@@ -316,7 +319,7 @@ func fifthSetBack(r *doneByChecksRig, third string) string {
 		number: doneByChecksGearsPull, head: doneByChecksGearsHead})
 	r.stepOf(fifth, claim.RolePlanner, "plan", api.HandoffCompleteRequest{Summary: "planned"}, phase.Implementing)
 	r.stepOf(fifth, claim.RoleImplementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksGearsHead}, phase.Testing)
-	r.stepOf(fifth, claim.RoleTester, "test", testCompletion, phase.Reviewing)
+	r.stepOf(fifth, claim.RoleTester, "test", testCompletion, r.testedInto(fifth))
 	r.reviewOf(fifth, doneByChecksGearsPull, doneByChecksGearsHead, phase.Accepting)
 	r.signOff(fifth)
 	r.stepOf(fifth, claim.RoleImplementer, "", r.retroAt(doneByChecksGearsHead), phase.Merging)
@@ -461,7 +464,7 @@ func firstThroughItsNextChange(r *doneByChecksRig, first string, look firstLook)
 		implementer.token, branch, planner.token, first)
 	r.finish(implementer, "implement", api.HandoffCompleteRequest{Summary: "implemented", Commit: doneByChecksSecondHead}, phase.Testing)
 	r.walkTesting()
-	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body := r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", first, status, body)
@@ -616,7 +619,7 @@ func sixthHeldByItsOpenChange(r *doneByChecksRig, sixth string) {
 
 	r.walkImplementing(doneByChecksSecondHead)
 	r.walkTesting()
-	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, status, body = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	if status != http.StatusOK {
 		t.Fatalf("the merger's completion of the change of %s in verifying = %d %s, want 200", sixth, status, body)
@@ -677,7 +680,7 @@ func TestANextChangeNeedsAPassAtItsOwnHead(t *testing.T) {
 	r.walkImplementing(doneByChecksSecondHead)
 	r.walkTesting()
 	r.recordCheck(doneByChecksBeforeCheck, "pass", doneByChecksSecondHead)
-	r.walkReviewingToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
+	r.walkReviewToMerging(doneByChecksSecondPull, doneByChecksSecondHead)
 	merged, _, _ = r.mergeAndComplete(doneByChecksSecondPull, doneByChecksSecondMerge)
 	r.awaitCloseRead(key, "the second merge", merged, passesAt(doneByChecksBeforeCheck, doneByChecksSecondHead))
 	r.awaitIssue(key, "the second merge", func(issue api.Issue) error {

@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 )
 
@@ -19,10 +20,11 @@ func oneTask(id, steps string) Plan {
 	return Plan{Tasks: []Task{{ID: id, Steps: parsed}}}
 }
 
-// defaultSteps is the project's default steps as the configuration ships them.
+// defaultSteps is the project's default steps as the configuration ships them (config's
+// defaultStepWords): the tester and the reviewer joined.
 func defaultSteps(t *testing.T) []Step {
 	t.Helper()
-	steps, err := ParseSteps("planner implementer tester reviewer acceptance:owner")
+	steps, err := ParseSteps("planner implementer tester+reviewer acceptance:owner")
 	if err != nil {
 		t.Fatalf("ParseSteps of the default steps: %v", err)
 	}
@@ -119,8 +121,8 @@ func TestAnAgentsIDIsOneExactlyForOneAgent(t *testing.T) {
 	}
 }
 
-// The default steps walk today's line: the five steps' phases in order, then Legion's own retro
-// and merge.
+// The default steps walk today's line: the five steps' phases in order, the tester's and the
+// reviewer's too although the two run together, then Legion's own retro and merge.
 func TestLineOfTheDefaultStepsIsTodaysOrder(t *testing.T) {
 	if got := Line(defaultSteps(t), true); !reflect.DeepEqual(got, phase.Order) {
 		t.Fatalf("Line(default steps) = %v, want %v", got, phase.Order)
@@ -211,6 +213,40 @@ func TestADeploymentDefinesTheRolesOfItsTable(t *testing.T) {
 	} {
 		if got := tc.d.Defines(tc.role); got != tc.want {
 			t.Errorf("%s: Defines(%q) = %t, want %t", tc.name, tc.role, got, tc.want)
+		}
+	}
+}
+
+// CommitsInPhase is false for the reviewer, for any review role the deployment defines, and for
+// the project controller; it is true for every role that commits to the issue's shared working
+// copy in its phase: planner, implementer, tester, merger, architect, and any non-review role the
+// deployment defines.
+func TestCommitsInPhaseForBuiltinAndDeploymentRoles(t *testing.T) {
+	custom := Deployment{Roles: BuiltinRoles()}
+	custom.Roles["security-reviewer"] = RoleDef{Name: "security-reviewer", Type: TypeReview}
+	custom.Roles["checker"] = RoleDef{Name: "checker", Type: TypeTesting}
+	custom.Roles["coder"] = RoleDef{Name: "coder", Type: TypeImplementation}
+	for _, tc := range []struct {
+		name string
+		d    Deployment
+		role claim.Role
+		want bool
+	}{
+		{"planner", Deployment{Roles: BuiltinRoles()}, claim.RolePlanner, true},
+		{"implementer", Deployment{Roles: BuiltinRoles()}, claim.RoleImplementer, true},
+		{"tester", Deployment{Roles: BuiltinRoles()}, claim.RoleTester, true},
+		{"reviewer", Deployment{Roles: BuiltinRoles()}, claim.RoleReviewer, false},
+		{"merger", Deployment{Roles: BuiltinRoles()}, claim.RoleMerger, true},
+		{"architect", Deployment{Roles: BuiltinRoles()}, claim.RoleArchitect, true},
+		{"controller", Deployment{Roles: BuiltinRoles()}, claim.RoleController, false},
+		{"deployment review role", custom, "security-reviewer", false},
+		{"deployment testing role", custom, "checker", true},
+		{"deployment implementation role", custom, "coder", true},
+		{"reviewer on zero Deployment", Deployment{}, claim.RoleReviewer, false},
+		{"tester on zero Deployment", Deployment{}, claim.RoleTester, true},
+	} {
+		if got := tc.d.CommitsInPhase(tc.role); got != tc.want {
+			t.Errorf("%s: CommitsInPhase(%q) = %t, want %t", tc.name, tc.role, got, tc.want)
 		}
 	}
 }

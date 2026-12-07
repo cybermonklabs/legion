@@ -1,0 +1,22 @@
+kind: Fixed
+body: |-
+  A joined review's technical handoff can request a merge forward when a conflicting head has
+  no required check result, including when tester+reviewer stands in testing. Active review and
+  testing without a joined reviewer still defer the conflict.
+  A join checks both reports against the current pull request head before returning or advancing.
+  It reruns only stale steps, keeps current reports, and discards a stale tester's return target.
+  Every deployment review role now uses its own validated clone, with the built-in reviewer's
+  path unchanged and custom roles at _<role> siblings. The runtime-owned LEGION_REVIEW_CLONE=1
+  signal selects role-init provisioning and safe Git in pods. Contract entry 20261206090929
+  (joined-step-reports) gates custom review-role starts, tasks and held messages on old pods
+  through their normal update round, without raising the general API floor.
+  Held messages also wait for the role's current task PR head.
+  Live legacy review processes still protect the shared checkout from writer adoption until
+  current-generation launch evidence proves isolation, including while background jobs run.
+  Workspace reads use the shared-workspace launcher path. Clone cleanup waits for every claim
+  of the issue to retire and finishes validated .removing siblings after interrupted cleanup.
+  Rollback, slot, retro, review-round and status instructions now describe the stored run and
+  planned steps rather than assuming sequential defaults.
+time: 2026-12-06T09:05:24Z
+custom:
+  Issue: INFRA-6539

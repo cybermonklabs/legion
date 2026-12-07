@@ -273,8 +273,8 @@ func TestAConfirmationOfAnOpeningACloseAndReopeningReplacedLeavesTheReopeningOwe
 	r.wantTold("after the confirmation of the task that told the reopening", pathRoot, record.AudienceHolder, 4, false)
 }
 
-// The reviewer's news task is sent while the working copy's adoption is refused, or while the
-// reviewer's GitHub App identity cannot be minted, so its prompt never reaches the agent, though
+// The tester's news task is sent while the working copy's adoption is refused, or while the
+// tester's GitHub App identity cannot be minted, so its prompt never reaches the agent, though
 // the send marked the task prompted. The daemon is restarted, and the agent of the booted daemon
 // is in a turn of its own, an Envoy message's, when its first turn start is read: that turn is not
 // the task's, so it confirms nothing and raises nothing. The turn's end sends the task, and the
@@ -289,41 +289,52 @@ func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing
 		{name: "its identity not minted"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Testing})
+			r := newNewsPathRig(t, 4, pathMember{key: pathRoot, at: phase.Implementing})
 			var mintDown atomic.Bool
 			r.sup.deps.Identity = func(context.Context, claim.Role, string) (runtime.GitIdentity, error) {
 				if mintDown.Load() {
 					return runtime.GitIdentity{}, errors.New("the GitHub App answered 503")
 				}
-				return runtime.GitIdentity{Name: "legion-reviewer[bot]", Email: "reviewer@example.com"}, nil
+				return runtime.GitIdentity{Name: "legion-tester[bot]", Email: "tester@example.com"}, nil
 			}
 			r.told(pathRoot, record.AudienceHolder, 3)
 			r.told(pathRoot, record.AudienceArchitect, 4)
-			reviewer, conn, token := r.reviewerBetweenTurns(pathRoot)
+			token := mustClaimToken(t, pathRoot, claim.RoleTester)
+			r.complete(pathRoot)
+			r.run(startOf(pathRoot, claim.RoleTester, false))
+			tester, conn := r.connect(pathRoot, claim.RoleTester)
+			r.delivered(tester)
+			r.startTurn(tester)
+			endTurn(r.ctx, t, tester, token)
 			if tc.adoption {
 				r.rt.FailAdoptWorkingCopy(fmt.Errorf("%w: jj is wedged on a stale lock", runtime.ErrAdoptRefused))
 			} else {
 				mintDown.Store(true)
 			}
 			before := len(conn.Prompts())
-			r.queueNewsTask(pathRoot)
-			reviewer.Wait()
-			if held := reviewer.Claim().Pending; held == nil || !held.ConfirmedAt.IsZero() {
-				t.Fatalf("the reviewer holds %+v after the failed send, want its news task unconfirmed", held)
+			if got := r.run(ofKind(record.OutboxKindDesignChanges)); len(got) == 0 {
+				t.Fatal("no design_changes row ran, want the one the move into testing queued")
+			}
+			if got := r.run(startOf(pathRoot, claim.RoleTester, true)); len(got) != 1 {
+				t.Fatalf("the tester's news-only starts = %d, want the one the reconcile queued", len(got))
+			}
+			tester.Wait()
+			if held := tester.Claim().Pending; held == nil || !held.ConfirmedAt.IsZero() {
+				t.Fatalf("the tester holds %+v after the failed send, want its news task unconfirmed", held)
 			}
 			if prompted := promptsAfter(conn, before); len(prompted) != 0 {
-				t.Fatalf("the reviewer was prompted %+v, want nothing: the send failed before its prompt", prompted)
+				t.Fatalf("the tester was prompted %+v, want nothing: the send failed before its prompt", prompted)
 			}
 
 			r.rt.FailAdoptWorkingCopy(nil)
 			mintDown.Store(false)
 			r.restartDaemon()
-			restored, booted := r.reconnect(pathRoot, claim.RoleReviewer, true)
+			restored, booted := r.reconnect(pathRoot, claim.RoleTester, true)
 			if err := restored.Handle(r.ctx, supervise.StreamTurnStart{Claim: token}); err != nil {
 				t.Fatalf("a turn of the agent's own starts: %v", err)
 			}
 			if held := restored.Claim().Pending; held == nil || !held.ConfirmedAt.IsZero() {
-				t.Fatalf("the booted daemon's reviewer holds %+v after a turn of the agent's own, want the news task unconfirmed: no prompt of it reached the agent", held)
+				t.Fatalf("the booted daemon's tester holds %+v after a turn of the agent's own, want the news task unconfirmed: no prompt of it reached the agent", held)
 			}
 			r.wantTold("after a turn of the agent's own", pathRoot, record.AudienceHolder, 3, false)
 

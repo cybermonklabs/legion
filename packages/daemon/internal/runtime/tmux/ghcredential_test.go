@@ -183,7 +183,7 @@ func (f *fakeServerRuntime) spec(t *testing.T, role claim.Role) runtime.SpawnSpe
 	}
 	dir := located.Dir
 	if role == claim.RoleReviewer {
-		if dir, err = workspace.ReviewLocation(f.stateDir, spec.Repository, spec.Issue); err != nil {
+		if dir, err = workspace.ReviewLocation(f.stateDir, spec.Repository, spec.Issue, claim.RoleReviewer); err != nil {
 			t.Fatal(err)
 		}
 	}

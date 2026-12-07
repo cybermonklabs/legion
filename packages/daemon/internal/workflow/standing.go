@@ -487,30 +487,39 @@ func standingText(issue record.Issue, dir WorkspaceDir, w Walk, rows []record.Ph
 	words := plan.Words(record.NamedSteps(w.Steps))
 	switch place.Kind {
 	case record.PlaceMerge:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge)}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Steps, w.RetroBesideMerge)}, nil
 	case record.PlaceRetro:
-		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.RetroBesideMerge), owners: ownersText(strings.TrimSpace(w.Text))}, nil
+		return Standing{workingCopy: at.workingCopy, lines: lines + stepsLine(words, w.Steps, w.RetroBesideMerge), owners: ownersText(strings.TrimSpace(w.Text))}, nil
 	}
 	lines += fmt.Sprintf(" Step %d of %d: %s.", place.Position, len(w.Steps), words[place.Position-1])
-	lines += stepsLine(words, w.RetroBesideMerge) + reportsBefore(rows, w, words, place.Position)
+	lines += stepsLine(words, w.Steps, w.RetroBesideMerge) + reportsBefore(rows, w, words, place.Position)
 	return Standing{workingCopy: at.workingCopy, lines: lines, owners: ownersText(strings.TrimSpace(w.Text))}, nil
 }
 
 // stepsLine is ` Steps: 1 <role>, 2 <role>, … then Legion's retro and merge.`: each step of a
 // task by its place, words, the steps as its plan writes them (plan.Words), in the order they run,
-// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them. A
-// run of the retro beside the merge (besideMerge) ends it ` then Legion's merge, with Legion's
-// retro beside it.`: the last step's pass starts both, and the merge waits for no retro.
-func stepsLine(words []string, besideMerge bool) string {
-	named := make([]string, len(words))
+// each at its place from 1 (Walk.Steps), then the retro and the merge Legion runs after them. The
+// steps that run together, steps' joins (record.PlanStep.Together), are written with ` + ` between
+// them in place of the comma, each still at its own place: `3 tester + 4 reviewer`. A run of the
+// retro beside the merge (besideMerge) ends it ` then Legion's merge, with Legion's retro beside
+// it.`: the last step's pass starts both, and the merge waits for no retro.
+func stepsLine(words []string, steps []record.PlanStep, besideMerge bool) string {
+	var named strings.Builder
 	for i, word := range words {
-		named[i] = fmt.Sprintf("%d %s", i+1, word)
+		switch {
+		case i == 0:
+		case i < len(steps) && steps[i].Together:
+			named.WriteString(" + ")
+		default:
+			named.WriteString(", ")
+		}
+		fmt.Fprintf(&named, "%d %s", i+1, word)
 	}
 	after := "Legion's retro and merge"
 	if besideMerge {
 		after = "Legion's merge, with Legion's retro beside it"
 	}
-	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, strings.Join(named, ", "), after)
+	return fmt.Sprintf(" %s: %s then %s.", stepsLabel, named.String(), after)
 }
 
 // reportsBefore is one ` Step <j> (<role>) reported: <word> version <v>.` for each step of w's

@@ -27,10 +27,15 @@ The workflow advances phases from facts that the coordinator observes.
 The table of the issue's line, not an agent, gives the phase that a move on enters.
 Agents choose a phase in three ways.
 An architect's plan, where the run takes one, sets the steps of each task that names steps, and each step runs as the phase of its role (`register_plan`, `plan.StepsOf`).
+Steps joined with `+` start together at the first step's standing phase, while each task and report keeps its own step's phase and role.
+The join waits for both reports at the current task PR head before it advances or returns once with both reports.
+Only stale steps restart; current reports and their explicit return targets stay, while a stale tester's return target is discarded.
 The role that runs the issue's phase can send the issue back to an earlier phase of its line (`request_backward_move`), and the workflow refuses a target that no backward row of that line serves.
 A step that reports a fail can name an earlier step of its task to return to (`returnTo`).
 A task that names no steps and no sub-owner walks the project's default steps (`plan.StepsOf`).
-The line of each task ends with Legion's own retro and merging phases, which no plan names (`plan.Line`).
+A new run's merging task ends with the merge, with its retro running beside it as a task of no phase.
+An old run keeps its stored retro-before-merge order (`StoredPlan.RetroBesideMerge`).
+The retro moves no work back and holds neither the merge nor the close.
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
@@ -53,7 +58,8 @@ The daemon registers no reader, so admission by signals is off and the pass admi
 
 The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
 A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.
-It keeps its binding and returns through the line; a parent held before its retro holds no slot until its retro starts.
+It keeps its binding and returns through the line.
+A parent held for its children holds no slot: on a new run that hold is before both merge and retro, and on an old run it is before the retro phase.
 `record.MainRule.KeepsSlotIn` lists those three phases and `record.MainRule.BindsPastReview` is set, and `record.SlotRule.KeepsSlotAt` is the one predicate that the release (`record.LineFacts.NeedsSlot`, admit's `releaseSlots`), the grant (admit's `slotFor`, `record.Waiting`) and the start's slot mark (`workflow.startOrOwe`) read: under `BindsPastReview` it asks in those three phases for a live binding (`record.Issue.LiveSlotBinding`), and it keeps no slot for a parent held before its retro (`record.HeldForChildren`).
 The binding is a set of nullable columns on `issues` that migration `20261201135504_slot_binding` adds, all set or all null (`issues_slot_binding_shape`): the tree, the generation, the task, the pull request, the reviewer's entry, the approved head, the time and whether a slot is owed (`record.SlotBinding`).
 It is live while it names the issue's own tree and generation, and `PutIssue` never writes it.
@@ -62,7 +68,9 @@ After the releases and `childrenWaits`, but before promotion, admission's `resto
 It gives a slot to each issue that needs one and holds none, then clears the owed mark.
 The grant can exceed the cap but counts against it.
 `Admission.SettleFact` also restores owed slots after the engine settles, before the outbox can claim a start that needs one.
-`StartHeldRetro` marks a bound parent's slot owed again when its retro starts.
+`StartHeldRetro` marks a bound parent's slot owed when it releases that hold.
+On a new run, the slot is restored before the merger's start can be claimed, and the retro starts beside the merge.
+On an old run, the slot is restored before the retro phase's start can be claimed.
 The binding ends when an issue leaves the workflow (`leave`), gets a different pull request (`putPullRequest`), or takes the merge that moves it out of `merging` into `verifying`, where no slot is kept (`closeMerged` in a lingering tree, `enterVerifying` otherwise).
 It also ends when the task restarts (`startAtFirstStep`), a plan version changes or removes it (`writeVersion`), or the issue or tree starts a new generation (`ClearGeneration`, `ClearTreeGeneration`).
 Each clear removes the slot mark from the affected issue's queued starts in `accepting`, `retro` and `merging`.

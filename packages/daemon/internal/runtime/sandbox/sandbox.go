@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -100,6 +101,7 @@ type Runtime struct {
 	// of one process keep their own.
 	issueRoles      []claim.Role
 	deploymentApps  appauth.DeploymentApps
+	ownsReviewClone func(claim.Role) bool
 	roleConfigFiles map[claim.Role][]string
 	// experimentVariants are every arm of every experiment the project declares
 	// (Options.ExperimentVariants), and variantFiles their overlay files as one list, in that
@@ -548,6 +550,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		streamURL: opts.StreamURL, daemonURL: opts.DaemonURL, envoyURL: opts.EnvoyURL, dispatchURL: opts.DispatchURL,
 		dispatch: opts.Dispatch, natsURLs: opts.NATSURLs, tools: opts.Tools, agentSecrets: opts.AgentSecrets,
 		pod: opts.Pod, issueRoles: issueRoles, deploymentApps: opts.DeploymentApps,
+		ownsReviewClone: opts.ReviewClone,
 		roleConfigFiles: opts.RoleConfigFiles, experimentVariants: opts.ExperimentVariants,
 		variantFiles: runtime.VariantOverlays(opts.ExperimentVariants),
 		providerKeys: opts.ProviderKeys, providersSecrets: slices.Sorted(slices.Values(opts.ProvidersSecrets)), natsUser: opts.NATSUser,
@@ -1317,6 +1320,13 @@ func (r *Runtime) StartAtBranch(ctx context.Context, loc runtime.Locator, at run
 	return started, nil
 }
 
+func (r *Runtime) reviewClone(role claim.Role) bool {
+	if r.ownsReviewClone != nil {
+		return r.ownsReviewClone(role)
+	}
+	return (plan.Deployment{}).ReviewsInOwnClone(role)
+}
+
 var _ runtime.WorkspaceWorkReader = (*Runtime)(nil)
 
 // WorkspaceWork has role's shim read whether the issue workspace every role of the issue shares
@@ -1337,7 +1347,7 @@ func (r *Runtime) WorkspaceWork(ctx context.Context, issue string, role claim.Ro
 	if err != nil {
 		return runtime.WorkspaceWork{}, err
 	}
-	if role == claim.RoleReviewer {
+	if r.reviewClone(role) {
 		return r.launcherWorkspaceWork(ctx, issue, loc.Sandbox.PodUID, false)
 	}
 	work, err := conn.WorkspaceWork(ctx, issue, r.slowCommandTimeout)

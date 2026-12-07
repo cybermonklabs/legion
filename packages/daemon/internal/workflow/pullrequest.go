@@ -408,17 +408,18 @@ func (e *Engine) pullRequestSynchronized(ctx context.Context, tx pgx.Tx, fact in
 			return intake.Result{}, err
 		}
 	}
-	switch issue.Phase {
-	case phase.Reviewing:
-		// A head that moved re-asks the round, whether its push is recorded yet or not: any push
-		// may change code, so an approval of the head before it does not approve this one. GitHub
-		// recomputes the merge state of a pull request whose head moved, and the read for it is
-		// asked for after this handler (Apply's askMergeState).
+	switch {
+	case issue.ReviewOpen():
+		// A head that moved re-asks the round, in reviewing and at a join whose review step runs,
+		// whether its push is recorded yet or not: any push may change code, so an approval of the
+		// head before it does not approve this one. GitHub recomputes the merge state of a pull
+		// request whose head moved, and the read for it is asked for after this handler (Apply's
+		// askMergeState).
 		if !moved {
 			return intake.Result{}, nil
 		}
 		return intake.Result{}, e.reaskRound(ctx, tx, s, pr, prior, byPush)
-	case phase.Implementing:
+	case issue.Phase == phase.Implementing:
 		return intake.Result{}, e.heldImplementationReady(ctx, tx, s, pr, moved)
 	}
 	return intake.Result{}, nil
@@ -483,10 +484,11 @@ func (e *Engine) push(ctx context.Context, tx pgx.Tx, fact intake.Push) (intake.
 // fact's summary. pr is the pull request as the fact left it, and prior is the pull request as
 // the fact found it. The round as prior had it is the before a round stuck the same way is
 // deduped against (stuckAs), so a fact at the head the round was already told stuck at tells
-// nothing again. An issue outside reviewing has no round to re-ask, and nothing is read for it.
+// nothing again. An issue whose round is not open, in reviewing or at a join whose review step runs
+// (record.Issue.ReviewOpen), has no round to re-ask, and nothing is read for it.
 func (e *Engine) reaskRound(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest, prior record.PullRequest, by string) error {
 	issue := s.issue
-	if issue.Phase != phase.Reviewing {
+	if !issue.ReviewOpen() {
 		return nil
 	}
 	reviewer, err := e.phaseRowOn(ctx, tx, issue, s.walk, claim.RoleReviewer)

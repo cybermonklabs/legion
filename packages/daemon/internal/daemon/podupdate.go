@@ -4147,8 +4147,9 @@ func (s *supervision) askRound(ctx context.Context, issue string, group []superv
 	}
 	reasons := s.roundTerms(group, round)
 	rows := make([]record.OutboxPayload, len(asking))
+	commits := s.cfg.Deployment().CommitsInPhase
 	for i, c := range asking {
-		rows[i] = record.UpdateAsk{Role: c.Role, Round: round, Pod: pod, Text: supervise.UpdateTask(c.Role, round, reasons, *bound)}
+		rows[i] = record.UpdateAsk{Role: c.Role, Round: round, Pod: pod, Text: supervise.UpdateTask(c.Role, round, reasons, *bound, commits)}
 	}
 	written, err := s.plan.enqueue(ctx, issue, rows...)
 	if err != nil {
@@ -4497,6 +4498,12 @@ func waitReasons(rt runtime.Runtime, issue, pod string, start record.WaitingStar
 		live, lack := podRoles.PodLacks(issue, start.Slot, start.Role)
 		if lack.Any() && live == pod {
 			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles, Text: waitingStartReason(start.Slot, start.Role, lack, pod)})
+		}
+	}
+	if podReviews, ok := rt.(runtime.IssuePodReviewClones); ok {
+		if live, lacks := podReviews.PodLacksReviewClone(issue, start.Role); lacks && live == pod {
+			reasons = append(reasons, runtime.DriftReason{Kind: runtime.DriftRoles,
+				Text: fmt.Sprintf("review role %s waits for isolated-clone support in pod %s", start.Role, pod)})
 		}
 	}
 	podBranches, ok := rt.(runtime.IssuePodTaskBranches)

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/leakguard"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
@@ -193,8 +194,12 @@ func (r *Runtime) workspaceDir(spec runtime.SpawnSpec) (string, error) {
 		return dir, nil
 	}
 	missing := "the issue's workspace was never provisioned"
-	if spec.Role == claim.RoleReviewer {
-		if dir, err = workspace.ReviewLocation(r.stateDir, spec.Repository, spec.Issue); err != nil {
+	reviews := (plan.Deployment{}).ReviewsInOwnClone(spec.Role)
+	if r.reviewClone != nil {
+		reviews = r.reviewClone(spec.Role)
+	}
+	if reviews {
+		if dir, err = workspace.ReviewLocation(r.stateDir, spec.Repository, spec.Issue, spec.Role); err != nil {
 			return "", err
 		}
 		missing = "the reviewer's own clone of the issue was never provisioned"

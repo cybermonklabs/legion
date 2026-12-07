@@ -182,6 +182,20 @@ test("a reviewer whose review moved its issue on reports its own newest review r
   }
 });
 
+test("a reviewer whose step runs beside the tester's, while its issue stands in testing, reports its own newest review record", async () => {
+  // The steps a plan joins with `+` run together and the issue stands in the phase of the first
+  // of them: on the default steps, `tester+reviewer` stands in testing while the reviewer reviews.
+  // Its completion is of reviewing, the phase its own role runs as, and the daemon takes it there
+  // as the completion of a running step (the daemon's `Engine.handoff`), naming the review record.
+  const { jj, calls } = fakeJj();
+  const { latestHandoff, reads } = recordingDispatch();
+  await expect(
+    findHandoffReport({ phase: "testing", role: "reviewer", env, jj, latestHandoff })
+  ).resolves.toEqual({ commit: HEAD, handoffId: RECORD.id, handoffVersion: RECORD.version });
+  expect(reads).toEqual(["LEGION-208 review"]);
+  expect(calls).toEqual([]);
+});
+
 test("a tester whose issue moved on to reviewing reports its own newest test record", async () => {
   const { jj, calls } = fakeJj();
   const { latestHandoff, reads } = recordingDispatch();

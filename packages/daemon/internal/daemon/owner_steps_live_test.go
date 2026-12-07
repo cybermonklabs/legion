@@ -312,7 +312,7 @@ func (l *ownerStepsLive) walkDefault() {
 	l.t.Helper()
 	l.openGate(phase.Planning)
 	l.walkSteps(ownerStepsDefault)
-	l.note("%s, given no plan, walked planning, implementing, testing, reviewing, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
+	l.note("%s, given no plan, walked planning, implementing, testing with the reviewer beside the tester, accepting (the architect's sign-off) and merging, with its retro beside the merge, and left merging on its merge for verifying or done", l.key)
 }
 
 // walkDefaultWithRowsDeleted is walkDefault with the issue's plan rows deleted from the daemon's

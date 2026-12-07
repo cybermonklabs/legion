@@ -15,7 +15,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
 	"github.com/sjawhar/legion/daemon/internal/intake"
-	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
@@ -216,14 +215,16 @@ func (w *workflowRuntime) applyMergeability(ctx context.Context, github githubre
 // conflictReadsHeadChecks says whether a read that finds pr's head conflicting with its base reads
 // that head's checks too, in the whole GraphQL answer (readWholeAnswer), by the rule the decision
 // on the conflict reads them by (classify.ConflictReadsHeadChecks): wherever the base's rules
-// decide, and held from each, and in reviewing after a technical handoff at the head; not in
-// testing, reviewing otherwise, retro, merging or an acceptance no step of the task follows, where
-// an active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
+// decide, and held from each, and in an open review round (record.Issue.ReviewOpen: reviewing, or
+// a join whose review step runs) after a technical handoff at the head; not in testing or
+// reviewing otherwise, retro, merging or an acceptance no step of the task follows, where an
+// active round or the merger's merge needs no extra GitHub call. It reads, in one read-only
 // transaction, the issue as it stands for pr's task and that task's line
 // (workflow.StandingOfPullRequest), the scope the workflow decides the conflict on (workflow's
-// mergeability), and in reviewing the reviewer's row now (record.PhaseRowOf), since a
-// confirmation can find a reviewer already done; an issue with no reviewer's row reads the zero
-// row, which reviewed no head. A pull request whose issue the record does not hold reads nothing.
+// mergeability), and in an open review round the reviewer's row now (record.PhaseRowOf), as
+// mergeability reads it there, since a confirmation can find a reviewer already done; an issue
+// with no reviewer's row reads the zero row, which reviewed no head. A pull request whose issue
+// the record does not hold reads nothing.
 func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record.PullRequest) (bool, error) {
 	var reads bool
 	err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -232,7 +233,7 @@ func (w *workflowRuntime) conflictReadsHeadChecks(ctx context.Context, pr record
 			return err
 		}
 		var reviewer *record.PhaseRow
-		if issue.Phase == phase.Reviewing {
+		if issue.ReviewOpen() {
 			rows, err := w.records.Phases(ctx, tx, pr.Issue)
 			if err != nil {
 				return err

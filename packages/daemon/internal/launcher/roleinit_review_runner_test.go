@@ -101,7 +101,7 @@ func runReviewRunner(t *testing.T, shape func(root, state string, plan *reviewRu
 		}
 	}
 	state := filepath.Join(root, "state")
-	review, err := workspace.ReviewLocation(state, ghrepo.MustParse("acme/widgets"), "ACME-1")
+	review, err := workspace.ReviewLocation(state, ghrepo.MustParse("acme/widgets"), "ACME-1", claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -428,6 +428,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 		ControllerSlackChannels: cfg.Projects[cfg.Project].SlackChannels,
 		Tools:                   workerImageTools,
 		Pod:                     sandbox.Pod(k.Pod),
+		ReviewClone:             cfg.Deployment().ReviewsInOwnClone,
 		RoleConfigFiles:         cfg.RoleConfigFiles,
 		ProviderKeys:            providerSecretKeys(cfg.ProviderKeys),
 		LaunchSecrets:           launchSecretNames(cfg, lookup),
@@ -471,7 +472,7 @@ func sandboxOptions(cfg config.Config, k config.Kubernetes, project string, cred
 // a task's own branch (api.DaemonAPITaskBranchAdoption).
 func sandboxContracts() sandbox.Contracts {
 	return sandbox.Contracts{Daemon: api.DaemonAPIVersion(), Floor: api.DaemonAPIFloor(), FirstFloor: api.DaemonAPIFirstFloor,
-		TaskBranch: api.DaemonAPITaskBranchAdoption()}
+		TaskBranch: api.DaemonAPITaskBranchAdoption(), ReviewRoles: api.DaemonAPIReviewRoles()}
 }
 
 // launcherMemoryGuard is one pod kind's settled memory guard as its launchers are handed it on the

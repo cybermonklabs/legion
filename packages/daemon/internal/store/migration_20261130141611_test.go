@@ -4,11 +4,6 @@ import (
 	"context"
 	"reflect"
 	"testing"
-	"time"
-
-	"github.com/jackc/pgx/v5"
-
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
 // observedStepRoleVersion is the version of the migration this file tests, so the test can migrate
@@ -47,35 +42,36 @@ func TestTheObservedStepRoleIsFilledFromTheRunningStepOfAnIssueAtStep(t *testing
 	}
 	// Each plan is `implementer <role>`, its one task at step 2: the checker's for LEGION-1, LEGION-2
 	// (stopped there, as a hold from step keeps it) and LEGION-4 (at generation 1, which LEGION-4 has
-	// left), the tester's for LEGION-3.
-	given := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)
-	records := record.NewStore()
-	if err := Transact(ctx, store.pool, func(ctx context.Context, tx pgx.Tx) error {
-		for _, plan := range []struct {
-			key   string
-			role  string
-			state record.TaskState
+	// left), the tester's for LEGION-3. They are written by plain SQL in the columns the release
+	// before's PutPlan names, the schema below this migration: this release's PutPlan names
+	// columns that migrations above this one add (plan_steps.together).
+	for _, plan := range []struct {
+		key   string
+		role  string
+		state string
+	}{
+		{"LEGION-1", "checker", "running"},
+		{"LEGION-2", "checker", "stopped"},
+		{"LEGION-3", "tester", "running"},
+		{"LEGION-4", "checker", "running"},
+	} {
+		for _, write := range []struct {
+			sql  string
+			args []any
 		}{
-			{"LEGION-1", "checker", record.TaskRunning},
-			{"LEGION-2", "checker", record.TaskStopped},
-			{"LEGION-3", "tester", record.TaskRunning},
-			{"LEGION-4", "checker", record.TaskRunning},
+			{`insert into issue_plans (issue, generation, version, source, artifact_id, given_by, given_at)
+				values ($1, 1, 1, 'owner', 'artifact-plan', 'legion-legion-legion-1-architect', '2026-11-27T09:00:00Z')`, []any{plan.key}},
+			{`insert into plan_tasks (issue, generation, task, plan_version, block_text, state, running_kind, position)
+				values ($1, 1, 'a', 1, 'Check the widget.', $2, 'step', 2)`, []any{plan.key, plan.state}},
+			{`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, 1, 'a', 1, 'implementer', 'implementation', '', '')`, []any{plan.key}},
+			{`insert into plan_steps (issue, generation, task, position, role, type, agent_key, agent)
+				values ($1, 1, 'a', 2, $2, 'testing', '', '')`, []any{plan.key, plan.role}},
 		} {
-			version := record.PlanVersion{Issue: plan.key, Generation: 1, Version: 1, ArtifactID: "artifact-plan", Source: record.PlanSourceOwner,
-				GivenBy: "legion-legion-legion-1-architect", GivenAt: given}
-			task := record.PlanTask{Issue: plan.key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Check the widget.", State: plan.state,
-				Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}
-			steps := []record.PlanStep{
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
-				{Issue: plan.key, Generation: 1, Task: "a", Position: 2, Role: plan.role, Type: "testing"},
-			}
-			if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
-				return err
+			if _, err := store.Pool().Exec(ctx, write.sql, write.args...); err != nil {
+				t.Fatalf("seed the release before's plan of %s: %v", plan.key, err)
 			}
 		}
-		return nil
-	}); err != nil {
-		t.Fatalf("seed the release before's plans: %v", err)
 	}
 
 	if _, err := store.Migrate(ctx); err != nil {

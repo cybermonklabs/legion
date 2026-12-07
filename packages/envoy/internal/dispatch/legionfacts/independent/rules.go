@@ -686,30 +686,29 @@ func legionRole(role string) bool {
 	return slices.Contains(legionRoles, role)
 }
 
-// planLine is the line a plan whose one task holds these steps orders the issue's phases by:
-// "design, then the phase of each step of the plan's one task in the task's order, then retro and
-// merging", where "such a step", one of a role the deployment defines, "names the phase `step` in
-// the plan's order" (dispatch://INFRA-5577's spec, R2). It is nil, which reads the default steps'
-// line, where "a step that names no phase reads the default steps": a step of the architect or
-// the merger, Legion's own roles that work no step of a plan. It is nil too where the task holds no
-// step and so names no phase at all, and where the steps put the phases in the default steps' own
-// order.
+// planLine orders the phases of a plan's one task: design, each planned step's phase in order,
+// then retro and merging. Each deployment-defined role runs as step. A word joined with `+`
+// (stepJoin) contributes each of its steps at its own place and phase. It returns nil for a task
+// with no steps, a role with no planned phase (architect or merger), or the default phase order.
+// Nil selects the default line.
 func planLine(steps []string) []string {
 	if len(steps) == 0 {
 		return nil
 	}
 	line := make([]string, 0, len(steps)+3)
 	line = append(line, phaseDesign)
-	for _, step := range steps {
-		role, _, _ := strings.Cut(step, ":")
-		phase, names := stepPhase[role]
-		switch {
-		case !names && legionRole(role):
-			return nil
-		case !names:
-			phase = phaseStep
+	for _, word := range steps {
+		for _, step := range strings.Split(word, stepJoin) {
+			role, _, _ := strings.Cut(step, ":")
+			phase, names := stepPhase[role]
+			switch {
+			case !names && legionRole(role):
+				return nil
+			case !names:
+				phase = phaseStep
+			}
+			line = append(line, phase)
 		}
-		line = append(line, phase)
 	}
 	line = append(line, phaseRetro, phaseMerging)
 	if slices.Equal(line, phaseOrder) {
@@ -717,6 +716,10 @@ func planLine(steps []string) []string {
 	}
 	return line
 }
+
+// stepJoin is what a plan's step word writes between two steps of one task that run together, as
+// the Legion daemon writes it (`tester+reviewer`), written out here as the phases are.
+const stepJoin = "+"
 
 // lineAt is the issue's line at the moment at, the order its plan put the phases in then: "The
 // plan is that of the newest run whose plan was made at or before the moment, or the first run's

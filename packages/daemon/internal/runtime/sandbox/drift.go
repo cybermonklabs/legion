@@ -547,6 +547,14 @@ func (r *Runtime) drift(name, podUID string, roles []claim.Role, of string) (run
 			drifted = drifted.Union(runtime.DriftReason{Kind: facet.kind, Text: facet.moved.String()})
 		}
 	}
+	for _, role := range roles {
+		if role != claim.RoleReviewer && r.reviewClone(role) {
+			if raw, present := annotations[contractAnnotation]; r.contracts.BelowReviewRoles(PodContract{Recorded: raw, Present: present}) {
+				drifted = drifted.Union(runtime.DriftReason{Kind: runtime.DriftRoles,
+					Text: fmt.Sprintf("review role %s needs clone capability %d", role, r.contracts.ReviewRoles)})
+			}
+		}
+	}
 	if reason, below := r.floorDrift(annotations); below {
 		drifted = append(drifted, reason)
 	}
@@ -565,8 +573,9 @@ const contractAnnotation = "legion.dev/daemon-api-version"
 // (api.DaemonAPIFloor). FirstFloor is the contract a pod that records none counts as made at
 // (api.DaemonAPIFirstFloor): it stands for every daemon before the record existed. TaskBranch is
 // the first contract whose pods' shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption,
-// BelowTaskBranch); zero holds no pod below it.
-type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch int }
+// BelowTaskBranch); zero holds no pod below it. ReviewRoles is the capability for deployment review
+// roles' isolated clones; it gates only those roles, not the project's general floor.
+type Contracts struct{ Daemon, Floor, FirstFloor, TaskBranch, ReviewRoles int }
 
 // floorDrift is the floor's reason for a pod whose template's annotations are annotations, and
 // whether the pod was made below the floor, by the floor rule (Contracts.Below) under this
@@ -621,14 +630,23 @@ func (c Contracts) Below(pod PodContract) (runtime.DriftReason, bool) {
 // nothing shows the pod's shim adopts a task's branch. A pod recorded at or above TaskBranch is not
 // below, whatever image it runs. A zero TaskBranch holds no pod below it.
 func (c Contracts) BelowTaskBranch(pod PodContract) bool {
-	if c.TaskBranch <= 0 {
+	return c.belowCapability(pod, c.TaskBranch)
+}
+
+// BelowReviewRoles holds only pods that lack deployment review roles' isolated-clone support.
+func (c Contracts) BelowReviewRoles(pod PodContract) bool {
+	return c.belowCapability(pod, c.ReviewRoles)
+}
+
+func (c Contracts) belowCapability(pod PodContract, minimum int) bool {
+	if minimum <= 0 {
 		return false
 	}
 	if !pod.Present {
-		return c.FirstFloor < c.TaskBranch
+		return c.FirstFloor < minimum
 	}
 	made, err := strconv.Atoi(pod.Recorded)
-	return err != nil || made < c.TaskBranch
+	return err != nil || made < minimum
 }
 
 // PodRepository satisfies runtime.Runtime: the repository the pod k's process runs in was built

@@ -1,6 +1,24 @@
 # Go daemon workflow
 
-This Go daemon advances phases and starts every phase worker itself. Do not choose or start the next phase. When review is complete, end this phase with the `legion` tool: `op: "handoff_complete"` and a `summary`, and nothing else. A `verdict` is the tester's alone, and the daemon refuses one from you (`VERDICT_ROLE_FORBIDDEN`): your decision is the review you submit on GitHub, and a `Tester's verdict:` line in your task, which only a task with a tester step before yours carries, is the tester's result, never yours to report.
+This Go daemon advances phases and starts every phase worker itself. Do not choose or start the next phase. When review is complete, end this phase with the `legion` tool: `op: "handoff_complete"` and a `summary`, and nothing else. A `verdict` is the tester's alone, and the daemon refuses one from you (`VERDICT_ROLE_FORBIDDEN`): your decision is the review you submit on GitHub, and a `Tester's verdict:` line in your task, which only a task whose tester step runs ahead of yours (a comma between the two in its `Steps:` line, or no `Steps:` line) carries, is the tester's result, never yours to report.
+
+Where your task's `Steps:` line joins your step to the tester's with ` + `, you start together on one head.
+The reviewer's start waits for no tester pass, whether the join is `tester+reviewer` or `reviewer+tester`.
+Your task takes no working-copy adoption and does not wait for the tester's turn.
+The issue stands in the phase of the join's first step until both steps report.
+That phase is `testing` for the default `3 tester + 4 reviewer`, or `reviewing` for a reviewer-first join.
+Your task and your `phase-finished` notice still say `Phase: reviewing`, your own step's phase.
+Your handoff word stays `review`, wherever the issue stands.
+Where this text says the issue stands in `reviewing`, read the join's standing phase while your step is joined.
+Your report moves nothing by itself, and your turn ends with your completion.
+A pass and an approval at the pull request's current head move the task to its next planned step.
+That is the architect's acceptance on the default steps, or the merge with retro beside it if no step follows.
+A report at another head starts that step again on the current head, and the join waits for its report.
+One return carries both reports: after both report at the current head, a failure returns the task once.
+It returns to the earliest step the reports name and gives that step the tester's verdict and your review.
+The return counts under the actual standing-phase/target-phase pair, `testing-implementing` on the default steps.
+It counts one review round only where you requested changes. A tester's fail alone counts none.
+A run on the old default steps keeps the tester ahead of you (`3 tester, 4 reviewer`, or no `Steps:` line): your step starts at the tester's pass, and the issue stands in `reviewing` while you review.
 
 On a clean head with green required checks, submit `APPROVE`.
 A `COMMENT` does not decide a round.

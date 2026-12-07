@@ -207,19 +207,19 @@ type heldMessage struct {
 // its session, whatever the listener would answer, since a publish before it reaches no session of
 // the claim and a listener that takes it names no launch told.
 //
-// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or
-// retired. A reviewer whose issue pod is below the contract floor receives nothing there
-// (supervise.Deps.DeliveryWaits). A reviewer that is not released waits for replacement.
-// A released reviewer goes through the design gate and wake before the row waits for replacement.
+// The row finishes undelivered, logging m.claimEnded, once the role's claim has failed or retired.
+// Every isolated review role waits for the clone-capable pod its deployment requires
+// (supervise.Deps.DeliveryWaits). An unreleased claim waits without a wake.
+// A released review role goes through the design gate and wake before that wait.
 // A released merger is held by the rule that holds its start
 // (mergerWaitsForTheDesignGate: the design gate, and the news of the approved design it is owed),
 // and a released role of another kind while the root's design gate is closed (designGateClosed):
 // such a role is neither woken nor told, and the row waits, since a role the gate holds may not
 // know the gate closed, and woken by this message it would work against the gate. A role whose
-// session holds it is told at once, gate or none, and m.delivered is logged. A reviewer is told
-// nothing by a process launched at another head than the one its record holds now: its clone
-// stands where that launch made it, so the row waits while its machine starts it again, on its
-// session, at the record's head (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
+// session holds it is told at once, gate or none, and m.delivered is logged. An isolated review
+// role receives nothing at a head other than its recorded task head. Its clone stands where its
+// launch made it. The row waits for a relaunch on its session at the current recorded head
+// (reviewerAtRecordedHead, supervise's ReviewHeadHolds). The three
 // other answers of the confirmed publish route keep the ordinary retry, as they do for a hook
 // prompt: a holder that did not confirm in time (notify.ErrNotDelivered), one that does not
 // advertise the delivery mode (notify.ErrRefusedByHolder), and a forward the listener's own NATS
@@ -252,8 +252,13 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.claimEnded, append(m.attributes, "state", held.State)...)
 		return nil
 	}
+	var commits func(claim.Role) bool
+	if r.supervisor != nil {
+		commits = r.supervisor.deps.RoleCommits
+	}
+	reviewsInOwnClone := supervise.RoleReviewsInOwnClone(commits, m.role)
 	var reviewerWait error
-	if m.role == claim.RoleReviewer && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
+	if reviewsInOwnClone && r.supervisor != nil && r.supervisor.deps.DeliveryWaits != nil {
 		reviewerWait = r.supervisor.deps.DeliveryWaits(held.Claim)
 		if reviewerWait != nil && !held.Released() {
 			return reviewerWait
@@ -274,8 +279,8 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	// role on every attempt and wait for a session nothing brings back. A launch the wake pacing
 	// holds is waited for until it runs, the claim read again at its turn or parkedWakeBound on,
 	// whichever comes first (parkedWait).
-	// A released reviewer still needs this wake: its launch can record the pod that must
-	// be replaced. The floor wait blocks publication even if the wake has nothing to do.
+	// A released review role still needs this wake: its launch can record the pod that must
+	// be replaced. The capability wait blocks publication even if the wake has nothing to do.
 	if waits, turn, err := r.wakeForDelivery(ctx, m.token, m.what, row.HeldByPause); err != nil {
 		if reviewerWait != nil && errors.Is(err, runtime.ErrAwaitingPodRound) {
 			return reviewerWait
@@ -306,7 +311,7 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 		r.log.Info(m.toldAlready, append(m.attributes, "launch", launch.Generation, "sentLaunch", m.sentLaunch)...)
 		return nil
 	}
-	if m.role == claim.RoleReviewer {
+	if reviewsInOwnClone {
 		if err := r.reviewerAtRecordedHead(ctx, m); err != nil {
 			return err
 		}
@@ -334,11 +339,9 @@ func (r *outbox) deliverHeld(ctx context.Context, row record.OutboxRow, m heldMe
 	return fmt.Errorf("publish %s to its %s: %w", m.what, m.role, published)
 }
 
-// reviewerAtRecordedHead is nil once the reviewer m is for works at the head its record holds now,
-// and otherwise the wait deliverHeld returns: while the machine raises the relaunch at that head,
-// while it is deciding something else (supervise.ErrMachineBusy), or while the record does not
-// answer. A reviewer with no machine here holds nothing back: the publish that follows waits for
-// its holder.
+// reviewerAtRecordedHead returns nil when m's isolated review role works at its recorded task head.
+// Otherwise it waits for a relaunch, a busy machine, or the record's answer.
+// Without a machine, publication still waits for a holder.
 func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) error {
 	if r.supervisor == nil {
 		return nil
@@ -350,11 +353,11 @@ func (r *outbox) reviewerAtRecordedHead(ctx context.Context, m heldMessage) erro
 	holds, err := machine.ReviewHeadHolds(ctx)
 	switch {
 	case errors.Is(err, supervise.ErrMachineBusy):
-		return wait.Errorf("%s waits for its reviewer's machine, which is deciding something else", m.what)
+		return wait.Errorf("%s waits for its %s's machine, which is deciding something else", m.what, m.role)
 	case err != nil:
-		return fmt.Errorf("read which head %s's reviewer works at: %w", m.what, err)
+		return fmt.Errorf("read which head %s's %s works at: %w", m.what, m.role, err)
 	case !holds:
-		return wait.Errorf("%s waits for its reviewer to be started again at the head its record holds, so its clone stands there", m.what)
+		return wait.Errorf("%s waits for its %s to be started again at the head its record holds, so its clone stands there", m.what, m.role)
 	}
 	return nil
 }

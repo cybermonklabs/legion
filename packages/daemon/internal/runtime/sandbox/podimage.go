@@ -8,6 +8,7 @@ import (
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 )
 
@@ -68,6 +69,19 @@ func (r *Runtime) PodLacksTaskBranch(issue string) (string, bool) {
 }
 
 var _ runtime.IssuePodTaskBranches = (*Runtime)(nil)
+
+func (r *Runtime) PodLacksReviewClone(issue string, role claim.Role) (string, bool) {
+	if role == claim.RoleReviewer || !r.reviewClone(role) {
+		return "", false
+	}
+	pod, live := r.IssuePodContract(issue)
+	if !live || !r.contracts.BelowReviewRoles(pod) {
+		return "", false
+	}
+	return pod.Pod, true
+}
+
+var _ runtime.IssuePodReviewClones = (*Runtime)(nil)
 
 // IssuePodContract is the contract the live pod of issue's Sandbox records its maker at
 // (contractAnnotation, read from the stored Sandbox's pod template), with that pod's uid, and

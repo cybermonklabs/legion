@@ -113,9 +113,11 @@ func TestAMissingPullRequestIsToldAtItsOwnTasksImplementerWhileAnotherTasksRowIs
 // A conflicting head's read reads the head's checks wherever the decision on the conflict reads
 // them (classify.ConflictReadsHeadChecks), on the issue as it stands for
 // the pull request's task (workflow.StandingOfPullRequest): in implementing whatever the
-// reviewer's rows hold, and in reviewing where the reviewer's row now (record.PhaseRowOf), the row
-// with the highest entry, reviewed the head, and not where only another row of the role did. In
-// testing it reads none, whatever the reviewer's rows hold.
+// reviewer's rows hold, and in an open review round where the reviewer's row now
+// (record.PhaseRowOf), the row with the highest entry, reviewed the head, and not where only
+// another row of the role did or the round has no technical handoff. A review round is open in
+// reviewing and at a joined review in testing (tester+reviewer). In testing with no review step
+// running it reads none, whatever the reviewer's rows hold.
 func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	t.Parallel()
 	reviewer := func(entry int64, head string) record.PhaseRow {
@@ -125,28 +127,52 @@ func TestAConflictingHeadIsWeighedAgainstTheReviewersRowNow(t *testing.T) {
 	rowNowReviewed := []record.PhaseRow{reviewer(1, "earlier"), reviewer(3, "conflicting"), reviewer(2, "older")}
 	anotherReviewed := []record.PhaseRow{reviewer(1, "conflicting"), reviewer(3, "earlier"), reviewer(2, "conflicting")}
 	pr := record.PullRequest{Issue: "CAPTURE-1", Repo: "acme/widgets", Number: 86, State: record.PullRequestOpen, HeadSHA: "conflicting"}
-	for _, tc := range []struct {
+	for _, standing := range []struct {
 		name   string
 		from   phase.Phase
 		status string
-		rows   []record.PhaseRow
-		reads  bool
+		joined bool
 	}{
-		{"reviewing, the row now reviewed the head", phase.Reviewing, "needs_review", rowNowReviewed, true},
-		{"reviewing, only another row reviewed the head", phase.Reviewing, "needs_review", anotherReviewed, false},
-		{"implementing, only another row reviewed the head", phase.Implementing, "in_progress", anotherReviewed, true},
-		{"testing, the row now reviewed the head", phase.Testing, "testing", rowNowReviewed, false},
+		{"sequential review", phase.Reviewing, "needs_review", false},
+		{"joined review", phase.Testing, "testing", true},
+		{"testing alone", phase.Testing, "testing", false},
+		{"implementing", phase.Implementing, "in_progress", false},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(standing.name, func(t *testing.T) {
 			pool := isolatedOutboxPool(t)
-			seedCapture(t, pool, tc.from, tc.status)
-			w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
-			reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
-			if err != nil {
-				t.Fatalf("weigh the conflicting head: %v", err)
+			seedCapture(t, pool, standing.from, standing.status)
+			if standing.joined {
+				if err := store.Transact(context.Background(), pool, func(ctx context.Context, tx pgx.Tx) error {
+					return record.NewStore().PutPlan(ctx, tx, record.PlanVersion{Issue: "CAPTURE-1", Generation: 1, Source: record.PlanSourceDefault},
+						[]record.PlanTask{{Issue: "CAPTURE-1", Generation: 1, Task: "a", State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}},
+						[]record.PlanStep{
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 1, Role: "tester"},
+							{Issue: "CAPTURE-1", Generation: 1, Task: "a", Position: 2, Role: "reviewer", Together: true},
+						})
+				}); err != nil {
+					t.Fatalf("seed the joined review: %v", err)
+				}
 			}
-			if reads != tc.reads {
-				t.Fatalf("the read reads the head's checks: %t, want %t", reads, tc.reads)
+			for _, tc := range []struct {
+				name     string
+				rows     []record.PhaseRow
+				reviewed bool
+			}{
+				{"the row now reviewed the head", rowNowReviewed, true},
+				{"only another row reviewed the head", anotherReviewed, false},
+				{"the active round has no technical handoff", nil, false},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					w := &workflowRuntime{pool: pool, records: phaseRowsRecords{Store: record.NewStore(), rows: tc.rows}}
+					reads, err := w.conflictReadsHeadChecks(context.Background(), pr)
+					if err != nil {
+						t.Fatalf("weigh the conflicting head: %v", err)
+					}
+					want := standing.from == phase.Implementing || tc.reviewed && (standing.from == phase.Reviewing || standing.joined)
+					if reads != want {
+						t.Fatalf("the read reads the head's checks: %t, want %t", reads, want)
+					}
+				})
 			}
 		})
 	}

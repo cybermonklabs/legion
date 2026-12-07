@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	planwords "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -67,7 +69,7 @@ func TestAReviewerStartInAPodBelowTheFloorReplacesThePodFirst(t *testing.T) {
 			t.Parallel()
 			rig := newPodUpdateRig(t, readyWorker(tc.role))
 			token := rig.tokens[tc.role]
-			rig.s.reviewerPods = newReviewerPods(rig.rt, contracts, rig.log)
+			rig.s.reviewerPods = newReviewerPods(rig.rt, contracts, nil, rig.log)
 			rig.s.reviewerPods.pods = scriptedPodContracts(made, true)
 			rig.s.cfg.PodUpdateMaxOpenRounds, rig.s.cfg.PodUpdateRoundsPerMinute = new(0), new(0)
 			if below {
@@ -164,7 +166,7 @@ func TestAReviewerInAPodBelowTheFloorIsHandedNothingThere(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			pods := newReviewerPods(nil, contracts, quietLogger())
+			pods := newReviewerPods(nil, contracts, nil, quietLogger())
 			pods.pods = scriptedPodContracts(tc.pod, tc.live)
 			err := pods.waits(tc.c)
 			if (err != nil) != tc.holding || pods.behind(tc.c) != tc.holding || pods.waitsFor(podUpdateIssue, "pod-a") != tc.holding {
@@ -267,5 +269,72 @@ func TestAReviewerBelowTheFloorIsToldItsTaskAndItsHeldMessageOnlyInThePodThatRep
 	}
 	if c := rig.claimOf(reviewer); podOf(c.Locator) != podUpdateReplacementPod {
 		t.Fatalf("the reviewer was told in pod %s, want the pod that replaced the old one, %s", podOf(c.Locator), podUpdateReplacementPod)
+	}
+}
+
+func TestCustomReviewPodWaitsAreTargetedToTheCloneCapability(t *testing.T) {
+	t.Parallel()
+	deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
+	for _, role := range []string{"security-reviewer", "critic"} {
+		deployment.Roles[role] = planwords.RoleDef{Name: role, Type: planwords.TypeReview}
+	}
+	for _, role := range []claim.Role{"security-reviewer", "critic", claim.RoleReviewer, claim.RoleTester} {
+		pods := newReviewerPods(nil, sandbox.Contracts{Daemon: 310, Floor: 296, FirstFloor: 293, ReviewRoles: 305},
+			deployment.ReviewsInOwnClone, quietLogger())
+		pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-a", Recorded: "300", Present: true}, true)
+		c := supervise.Claim{Role: role, Issue: podUpdateIssue, State: supervise.StateReady}
+		want := role == "security-reviewer" || role == "critic"
+		if err := pods.waits(c); (err != nil) != want {
+			t.Fatalf("%s waits = %v, want wait=%t above the unchanged general floor", role, err, want)
+		}
+		pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "pod-b", Recorded: "305", Present: true}, true)
+		if err := pods.waits(c); err != nil {
+			t.Fatalf("%s still waits at the clone capability: %v", role, err)
+		}
+	}
+}
+
+func TestHeldLandedMessagesWaitForCustomReviewCloneCapability(t *testing.T) {
+	t.Parallel()
+	for _, role := range []claim.Role{"security-reviewer", "critic"} {
+		t.Run(string(role), func(t *testing.T) {
+			t.Parallel()
+			publisher := &holderPublisher{}
+			runner, sup, _ := runnerIn(t, phase.Step, "in_progress", publisher, quietLogger())
+			deployment := planwords.Deployment{Roles: planwords.BuiltinRoles()}
+			deployment.Roles[string(role)] = planwords.RoleDef{Name: string(role), Type: planwords.TypeReview}
+			sup.deps.RoleCommits = deployment.CommitsInPhase
+			pods := newReviewerPods(nil, sandbox.Contracts{Daemon: 310, Floor: 296, FirstFloor: 293, ReviewRoles: 305},
+				deployment.ReviewsInOwnClone, quietLogger())
+			pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "old-pod", Recorded: "300", Present: true}, true)
+			sup.deps.DeliveryWaits = pods.waits
+			sup.deps.ReviewHead = (&pullRequestHead{head: "sha-2"}).read
+			token := mustClaimToken(t, "LEGION-208", role)
+			live := liveClaim(1, token, sup.deps.PluginContract)
+			live.Token, live.Project, live.Tree, live.Issue, live.Role = token, "legion", "LEGION-208", "LEGION-208", role
+			live.State, live.ReviewLaunchHead, live.ReviewLaunchGeneration = supervise.StateIdle, "sha-2", live.Generation
+			if _, _, err := sup.Create(t.Context(), live, ""); err != nil {
+				t.Fatal(err)
+			}
+			landed := record.MergeForwardMessage{Role: role, Step: record.MergeForwardLanded, Head: "sha-1", Landed: "sha-2",
+				Base: "main", Phase: phase.Step, PullRequest: 86}
+			row := mustOutboxRow(t, live.Issue, landed, time.Now())
+			held := heldMessage{issue: record.Issue{Key: live.Issue, Tree: live.Tree, Repo: "acme/widgets", Phase: phase.Step},
+				token: token, role: role, what: "the held landed message", message: landed.Message(live.Issue, "acme/widgets"),
+				attributes: []any{"row", row.ID}, claimEnded: "ended", delivered: "delivered"}
+			if err := runner.deliverHeld(t.Context(), row, held); !errors.Is(err, wait.ErrWaiting) || !routineWait(err) {
+				t.Fatalf("%s's message in an old pod = %v, want a routine capability wait", role, err)
+			}
+			if attempts, delivered := publisher.snapshot(); attempts != 0 || len(delivered) != 0 {
+				t.Fatalf("published %d times (%+v) into an incompatible pod, want none", attempts, delivered)
+			}
+			pods.pods = scriptedPodContracts(sandbox.PodContract{Pod: "new-pod", Recorded: "305", Present: true}, true)
+			if err := runner.deliverHeld(t.Context(), row, held); err != nil {
+				t.Fatalf("%s's message after replacement = %v", role, err)
+			}
+			if _, delivered := publisher.snapshot(); len(delivered) != 1 || delivered[0].message != held.message {
+				t.Fatalf("delivered %+v, want the landed message once", delivered)
+			}
+		})
 	}
 }

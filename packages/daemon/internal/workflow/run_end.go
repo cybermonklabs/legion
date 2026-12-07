@@ -273,13 +273,26 @@ func (runs *factRuns) named() []string {
 // nameMoveEnd names the end of the run issue stands in on w, the walk of its run, that a move on
 // trigger into to, the place of the move's row, ends: the table's own result for the trigger, the
 // step the work returns to, and the report handoff names (endOfTransition). The move names it on
-// the issue as it stood, before the write that moves it.
+// the issue as it stood, before the write that moves it. At a join it names the end of the run of
+// each step of it (standingSteps), leaving each end the join's own move named already by the
+// step's own report (nameJoinEnds) as it is.
 func (e *Engine) nameMoveEnd(ctx context.Context, w Walk, issue record.Issue, trigger TriggerKind, to stepSite, handoff record.PhaseRow) error {
-	step, ok := standingStep(w, issue)
-	if !ok {
-		return nil
+	steps := standingSteps(w, issue)
+	for _, step := range steps {
+		if len(steps) > 1 {
+			named, err := e.endNamed(ctx, issue, step)
+			if err != nil {
+				return err
+			}
+			if named {
+				continue
+			}
+		}
+		if err := e.nameEnd(ctx, issue, step, endOfTransition(w, trigger, step.at, to, handoff)); err != nil {
+			return err
+		}
 	}
-	return e.nameEnd(ctx, issue, step, endOfTransition(w, trigger, step.at, to, handoff))
+	return nil
 }
 
 // nameEnd names end as the end of the run of step, the step issue stands in, which the fact's
@@ -292,6 +305,16 @@ func (e *Engine) nameEnd(ctx context.Context, issue record.Issue, step standing,
 	}
 	runs.ends[runAt{issue: issue.Key, generation: issue.Generation, place: step.place}] = end
 	return nil
+}
+
+// endNamed says whether the fact has named the end of the run of step, a step issue stands in.
+func (e *Engine) endNamed(ctx context.Context, issue record.Issue, step standing) (bool, error) {
+	runs, err := factRunsOf(ctx)
+	if err != nil {
+		return false, err
+	}
+	_, ok := runs.ends[runAt{issue: issue.Key, generation: issue.Generation, place: step.place}]
+	return ok, nil
 }
 
 // closeLinger names tree's linger closed by this fact, which the record keeps no mark of: the
@@ -518,7 +541,8 @@ func (e *Engine) runOver(ctx context.Context, tx pgx.Tx, runs *factRuns, run run
 // runOverByStanding is runOver's rule of now, run's issue as it stands: it stands in another
 // generation, or the task of run stands at another place on the walk of its run, read on the copy
 // of now read for that task on stored, the plan of run's generation (scopeOrNoPlan), or its tree's
-// root lingers and run is no merge that can still land in that linger.
+// root lingers and run is no merge that can still land in that linger. A task that stands at a
+// join stands at the place of each step of it (standingSteps).
 func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRuns, run runAt, now record.Issue, stored *record.StoredPlan,
 	read issueReader) (bool, error) {
 	if now.Generation != run.generation {
@@ -529,7 +553,7 @@ func (e *Engine) runOverByStanding(ctx context.Context, tx pgx.Tx, runs *factRun
 	if !onPlan {
 		return true, nil
 	}
-	if step, ok := standingStep(w, view); !ok || step.place != run.place {
+	if !slices.ContainsFunc(standingSteps(w, view), func(step standing) bool { return step.place == run.place }) {
 		return true, nil
 	}
 	root := &now

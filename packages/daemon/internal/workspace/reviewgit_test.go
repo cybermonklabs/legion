@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -354,7 +355,7 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 	})
 	exposed = append(exposed, "GIT_CONFIG_SYSTEM="+system)
 
-	reviewDir, err := ReviewLocation(state, repo, issue)
+	reviewDir, err := ReviewLocation(state, repo, issue, claim.RoleReviewer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -483,6 +484,14 @@ func TestReviewerGitReadsNoRepositoryConfiguration(t *testing.T) {
 		{"pod: the image's git wrapper", func(t *testing.T) []string {
 			env := append(slices.Clone(exposed), ReviewGitEnv(ReviewGitConfig())...)
 			return append(env, "LEGION_ROLE=reviewer", "PATH="+podGitWrapper(t, git)+":"+tools)
+		}},
+		{"pod: security-reviewer uses the review-clone signal", func(t *testing.T) []string {
+			env := append(slices.Clone(exposed), ReviewGitEnv(ReviewGitConfig())...)
+			return append(env, "LEGION_ROLE=security-reviewer", ReviewCloneEnv+"=1", "PATH="+podGitWrapper(t, git)+":"+tools)
+		}},
+		{"pod: critic uses the review-clone signal", func(t *testing.T) []string {
+			env := append(slices.Clone(exposed), ReviewGitEnv(ReviewGitConfig())...)
+			return append(env, "LEGION_ROLE=critic", ReviewCloneEnv+"=1", "PATH="+podGitWrapper(t, git)+":"+tools)
 		}},
 	} {
 		t.Run(runtime.name, func(t *testing.T) {
