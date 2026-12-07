@@ -5,7 +5,7 @@ import tmux35a from "./fixtures/tmux-3.5a-layout.json";
 import tmux38 from "./fixtures/tmux-3.8-layout.json";
 import { parseTmuxLayout, type TmuxLayoutPane, type TmuxLayoutSplit } from "./tmux-layout";
 
-// Recorded from tmux 3.5a, each the window's own `window_layout`.
+// Recorded from tmux 3.5a: `window_layout`, except ZOOMED's `window_visible_layout`.
 /** One pane filling an 80x24 window. */
 const ONE_PANE = "b262,80x24,0,0,5";
 /** `%0` over `%1` beside `%2`, in an 80x24 window. */
@@ -197,7 +197,7 @@ test("the same window at another size reads as the same shape", () => {
   expect([small[1].width, large[1].width]).toEqual([0.5, 0.5]);
 });
 
-test("a zoomed window reads as the one pane that is on the screen", () => {
+test("a zoomed window's window_visible_layout parses as its visible pane", () => {
   expect(parseTmuxLayout(ZOOMED)?.panes).toEqual([
     { height: 50, kind: "pane", paneId: "%1", width: 200, x: 0, y: 0 },
   ]);
@@ -246,7 +246,7 @@ test("a JSON layout of a version this reader was not measured from is no layout"
 
 test("a JSON cell that is neither a pane nor a split is no layout", () => {
   expect(parseTmuxLayout(brokenJson('"t":"h"', '"t":"x"'))).toBeUndefined();
-  expect(parseTmuxLayout(brokenJson('"t":"h"', '"t":"p"'))).toBeUndefined();
+  expect(parseTmuxLayout(brokenJson('"t":"h"', '"t":"p","I":"%2"'))).toBeUndefined();
   expect(parseTmuxLayout(brokenJson('"I":"%1"', '"I":"1"'))).toBeUndefined();
   expect(
     parseTmuxLayout('{"V":2,"L":{"t":"h","w":200,"h":60,"x":0,"y":0,"c":[]}}')
