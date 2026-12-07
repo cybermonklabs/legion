@@ -20,8 +20,13 @@
  *    unless its caller says otherwise as above;
  * 4. the scope open as it starts: the page's first load (`initial`), or a person's press or
  *    navigation (`interactive`), each closing by the rule below;
- * 5. else `background`: TanStack's focus, reconnect and interval refetches, and every mount
- *    outside a scope.
+ * 5. else `background`: TanStack's focus and reconnect refetches, and every mount outside a
+ *    scope. An interval refetch is `background` even inside a scope. TanStack starts it from a
+ *    timer, whatever scope is open as the timer fires. A scope stays open while a person's read
+ *    is out, and while what the page shows as it waits holds it (`useReadScopeHold`). A poll that
+ *    fired then would take the person's purpose. It would not wait for the budget. Its requests
+ *    would name `interactive`. So the callback of each interval TanStack sets runs as a call that
+ *    says `background` on every client, as rule 2 reads such a call (`refetchingInBackground`).
  *
  * A call says its purpose for the fetches it starts while it runs, and for nothing after it: the
  * declaration lasts exactly as long as the synchronous call (TanStack starts a fetch, and calls its
@@ -132,6 +137,9 @@ import {
   type QueryClient,
   type QueryKey,
   type QueryState,
+  type TimeoutCallback,
+  timeoutManager,
+  type TimeoutProvider,
   useQueryClient,
 } from "@tanstack/react-query";
 import { useLayoutEffect, useRef } from "react";
@@ -157,8 +165,9 @@ export const READ_SCOPE_QUIET_MS = 500;
 export const INTERACTIVE_READ: ReadRequestContext = Object.freeze({ purpose: "interactive" });
 
 /** A background read some event, owner or timer of the page asked for on its own: what an
- *  automatic caller of an imperative refetch says (`readInBackground`), and what a fetch with no
- *  purpose of its own reads outside every scope. */
+ *  automatic caller of an imperative refetch says (`readInBackground`), what TanStack's interval
+ *  refetches read (`refetchingInBackground`), and what a fetch with no purpose of its own reads
+ *  outside every scope. */
 export const BACKGROUND_READ: ReadRequestContext = Object.freeze({
   origin: "targeted",
   purpose: "background",
@@ -346,6 +355,11 @@ class ReadScope {
  *  client it holds (`useQueryClient`), which do nothing for a client that keeps none. */
 const readPurposes = new WeakMap<QueryClient, ReadPurposes>();
 
+/** The queries whose fetch began during the callback of an interval TanStack set, while that
+ *  callback runs, each with the purposes of its client (`refetchingInBackground`); undefined
+ *  outside such a callback. */
+let intervalStarts: Map<Query, ReadPurposes> | undefined;
+
 /**
  * The reads of one `DispatchQueryClient` (the module's comment says how each is decided): each
  * fetch's read, the purpose the call in progress declares, and the scopes. `api` is the client
@@ -370,12 +384,13 @@ export class ReadPurposes {
   constructor(client: QueryClient, api: WriteOnlyApiClient) {
     this.#api = api;
     readPurposes.set(client, this);
-    // One subscription for the client: a fetch that begins inside a declaring call is noted for
-    // it, a query that leaves the cache releases its fetch's read and drops its mark (`#marks`),
-    // a query left idle drops its mark, a change after which a fetch is no longer its query's
-    // fetch out ends that fetch's read, and a mount while a scope is open - TanStack adds the
-    // observer to its query before it fetches, and joins a fetch already out - promotes that
-    // fetch, as a person's imperative read does (the module's comment says why).
+    // One subscription for the client: a fetch that begins inside a declaring call or an
+    // interval's callback is noted for it, a query that leaves the cache releases its fetch's read
+    // and drops its mark (`#marks`), a query left idle drops its mark, a change after which a
+    // fetch is no longer its query's fetch out ends that fetch's read, and a mount while a scope
+    // is open - TanStack adds the observer to its query before it fetches, and joins a fetch
+    // already out - promotes that fetch, as a person's imperative read does (the module's comment
+    // says why).
     client.getQueryCache().subscribe((event) => {
       if (event.type === "removed") {
         this.#reads.get(event.query)?.release();
@@ -398,7 +413,10 @@ export class ReadPurposes {
       // it - leaves its query idle with no read decided for it, and its mark goes. A fetch whose
       // read was decided took its mark then (`#decide`).
       if (event.query.state.fetchStatus === "idle") this.#marks.delete(event.query);
-      if (event.action.type === "fetch") this.#started?.add(event.query);
+      if (event.action.type === "fetch") {
+        this.#started?.add(event.query);
+        intervalStarts?.set(event.query, this);
+      }
     });
   }
 
@@ -409,10 +427,10 @@ export class ReadPurposes {
     Object.defineProperty(context, BOUND_READ, { value: this.#readOf(query) });
   }
 
-  /** The read a fetch an imperative call starts now takes: what the call in progress declares,
-   *  else a person's. */
+  /** The read a fetch an imperative call starts now takes: what the call in progress declares
+   *  (`#declaredRead`), else a person's. */
   imperativeRead(): ReadRequestContext {
-    return this.#declared ?? INTERACTIVE_READ;
+    return this.#declaredRead() ?? INTERACTIVE_READ;
   }
 
   /** Runs `call`, every fetch it starts taking `read` (`readingAs`), and answers what it answers.
@@ -430,14 +448,26 @@ export class ReadPurposes {
     } finally {
       // A fetch this call started whose query function has not run - the network paused it as it
       // started, and it calls its function once the network returns - takes the call's read now.
-      for (const query of ours) {
-        if (query.promise !== undefined && this.#reads.get(query)?.fetch !== query.promise) {
-          this.#readOf(query);
-        }
-      }
+      for (const query of ours) this.decidePaused(query);
       this.#declared = declared;
       this.#started = started;
     }
+  }
+
+  /** Decides now the read of `query`'s fetch out where its function has not run yet, as the call
+   *  in progress declares it (`#declaredRead`): the network paused that fetch as it started, and
+   *  it calls its function once the network returns. A fetch whose read is decided keeps it. */
+  decidePaused(query: Query): void {
+    if (query.promise !== undefined && this.#reads.get(query)?.fetch !== query.promise) {
+      this.#readOf(query);
+    }
+  }
+
+  /** What the call in progress declares for the fetches it starts: its own read (`declaring`),
+   *  else a background read inside the callback of an interval TanStack set
+   *  (`refetchingInBackground`), else nothing. */
+  #declaredRead(): ReadRequestContext | undefined {
+    return this.#declared ?? (intervalStarts === undefined ? undefined : BACKGROUND_READ);
   }
 
   /** Promotes the fetch of `query` out now when a person's read meets it.
@@ -568,7 +598,7 @@ export class ReadPurposes {
     const mark = query === undefined ? undefined : this.#marks.get(query);
     const marked = fetch !== undefined && mark?.fetch === fetch ? mark : undefined;
     if (query !== undefined) this.#marks.delete(query);
-    const declared = this.#declared;
+    const declared = this.#declaredRead();
     let purpose: ReadPurpose;
     let origin: ReadOrigin = "targeted";
     let scope: ReadScope | undefined;
@@ -666,6 +696,41 @@ export function readingAs<T>(client: QueryClient, read: ReadRequestContext, call
 export function readInBackground<T>(client: QueryClient, call: () => T): T {
   return readingAs(client, BACKGROUND_READ, call);
 }
+
+/**
+ * Runs `callback`, the callback of an interval TanStack set (a query's `refetchInterval`), as a
+ * call inside `readInBackground` on every client: each fetch it starts reads `background`,
+ * whatever scope is open (rule 5 of the module's comment). A fetch it started whose function has
+ * not run - the network paused it as it started - takes that read as the callback ends, as a
+ * fetch started inside `declaring` takes its call's.
+ */
+function refetchingInBackground(callback: TimeoutCallback): void {
+  const outer = intervalStarts;
+  const started = new Map<Query, ReadPurposes>();
+  intervalStarts = started;
+  try {
+    callback();
+  } finally {
+    for (const [query, purposes] of started) purposes.decidePaused(query);
+    intervalStarts = outer;
+  }
+}
+
+/** A timer's id, as the global timers take it back. */
+type SystemTimerId = ReturnType<typeof setTimeout>;
+
+/** TanStack's timers (`timeoutManager`): each call reaches the global timer of that moment, as
+ *  TanStack's default provider's does, so a test's fake clock still drives them. The callback of
+ *  each interval runs in the background (`refetchingInBackground`). TanStack sets an interval for
+ *  a query's `refetchInterval` alone. */
+const backgroundIntervals: TimeoutProvider = {
+  clearInterval: (intervalId) => clearInterval(intervalId as SystemTimerId | undefined),
+  clearTimeout: (timeoutId) => clearTimeout(timeoutId as SystemTimerId | undefined),
+  setInterval: (callback, delay) => setInterval(() => refetchingInBackground(callback), delay),
+  setTimeout: (callback, delay) => setTimeout(callback, delay),
+};
+
+timeoutManager.setTimeoutProvider(backgroundIntervals);
 
 /**
  * Promotes the fetch of `query` out on `client` where it is a background read

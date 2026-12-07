@@ -27,6 +27,7 @@ import {
 import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./query-refresh";
 import {
   INTERACTIVE_READ,
+  openInteractiveScope,
   openPageLoadScope,
   promoteFetchOut,
   READ_SCOPE_QUIET_MS,
@@ -1468,8 +1469,8 @@ test("a fetch's retries and every page of an infinite query name the purpose of 
   }
 });
 
-// A fetch that names no purpose of its own - a mount, TanStack's focus, reconnect and interval
-// refetches - reads `initial` while the page's first load lasts, and `background` after it. The
+// A fetch that names no purpose of its own - a mount, TanStack's focus and reconnect refetches -
+// reads `initial` while the page's first load lasts, and `background` after it. The
 // page-load scope opens as the page loads (`main.tsx`) and closes once every read it took has
 // answered and none has joined them for `READ_SCOPE_QUIET_MS`: a read still out holds it open
 // however long it takes, and a mount inside the quiet wait joins it. Once closed it stays closed:
@@ -2336,6 +2337,111 @@ test("a mount inside a person's scope ends the wait of the background read it me
     jest.useRealTimers();
     stop();
     for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+/** Seeds `queryKey` with data and subscribes an observer that polls it every second
+ *  (`refetchInterval`) through its bound client and never fetches it on its mount, and answers
+ *  its unsubscribe. */
+function mountedPoll(queryClient: QueryClient, queryKey: readonly unknown[]): () => void {
+  queryClient.setQueryData(queryKey, { event_head: "0", kind: "user", login: "alice" });
+  return new QueryObserver(queryClient, {
+    queryFn: readsWhoAmI,
+    queryKey,
+    refetchInterval: 1_000,
+    refetchIntervalInBackground: true,
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => {});
+}
+
+// TanStack starts an interval refetch from a timer, whatever scope is open as it fires. Here a
+// person's scope stays open past its quiet wait, held by the person's read still out, as the poll
+// fires. The poll waits for the budget and names `background`. The person's read, and a mount in
+// the same scope after the poll fired, go at once and name `interactive`.
+test("an interval refetch inside a person's scope that their read still out holds open waits for the budget and names background, and the person's reads do not", async () => {
+  jest.useFakeTimers();
+  // Each request is answered 5 s after it is sent: the person's read is out as the poll fires.
+  const server = admittedServer(5_000);
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  const observers = [mountedPoll(queryClient, ["credential-pending"])];
+  try {
+    openInteractiveScope(queryClient);
+    observers.push(mounted(queryClient, ["thread", "CORE-1"]));
+    await settle();
+    expect({ sent: server.sent.map(({ read }) => read), waiting: server.held.waiting() }).toEqual({
+      sent: ["interactive"],
+      waiting: 0,
+    });
+    await advance(READ_SCOPE_QUIET_MS + 600);
+    observers.push(mounted(queryClient, ["issue", "CORE-2"]));
+    await settle();
+    expect({ sent: server.sent.map(({ read }) => read), waiting: server.held.waiting() }).toEqual({
+      sent: ["interactive", "interactive"],
+      waiting: 1,
+    });
+    server.held.grant();
+    await settle();
+    expect({
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ sent: ["interactive", "interactive", "background"], starts: 1, waiting: 0 });
+  } finally {
+    jest.useRealTimers();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.clear();
+  }
+});
+
+// An interval refetch the network paused as its timer fired calls its function only once the
+// network returns, after the timer's callback has ended. A person's scope can still be open then.
+// The poll took its `background` read as the callback ended, so it still waits for the budget and
+// names `background`.
+test("an interval refetch the network paused inside a person's scope still waits for the budget and names background once the network returns", async () => {
+  jest.useFakeTimers();
+  const server = admittedServer(5_000);
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  // Mounted, as the page's provider mounts it, so its queries hear the network come back.
+  queryClient.mount();
+  const queryKey = ["credential-pending"];
+  const observers = [mountedPoll(queryClient, queryKey)];
+  try {
+    openInteractiveScope(queryClient);
+    observers.push(mounted(queryClient, ["thread", "CORE-1"]));
+    await settle();
+    onlineManager.setOnline(false);
+    await advance(READ_SCOPE_QUIET_MS + 600);
+    expect({
+      poll: queryClient.getQueryCache().find({ exact: true, queryKey })?.state.fetchStatus,
+      sent: server.sent.map(({ read }) => read),
+    }).toEqual({ poll: "paused", sent: ["interactive"] });
+    onlineManager.setOnline(true);
+    await settle();
+    observers.push(mounted(queryClient, ["issue", "CORE-2"]));
+    await settle();
+    expect({ sent: server.sent.map(({ read }) => read), waiting: server.held.waiting() }).toEqual({
+      sent: ["interactive", "interactive"],
+      waiting: 1,
+    });
+    server.held.grant();
+    await settle();
+    expect({
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({ sent: ["interactive", "interactive", "background"], starts: 1, waiting: 0 });
+  } finally {
+    onlineManager.setOnline(true);
+    jest.useRealTimers();
+    for (const unsubscribe of observers) unsubscribe();
+    queryClient.unmount();
     queryClient.clear();
   }
 });
