@@ -593,11 +593,12 @@ func (r *renderer) list(n *Node, prefix string) {
 		}
 		marker := listItemMarker(n.Type == "ordered_list", start+index, other)
 		r.writeSyntax(marker)
-		// A task item holding only an empty paragraph is written as an empty item, as the browser
-		// editor writes it: no form of the marker alone reads back as a task, and `- [ ]` reads back
-		// as an item holding the text `[ ]`.
-		emptyTask := holdsOnlyAnEmptyParagraph(item)
-		if checked, ok := item.Attrs["checked"].(bool); ok && !emptyTask {
+		// A task item whose first paragraph is empty is written as the plain item, checked or not:
+		// the same list with the emptied item's box removed. No form of the marker alone reads back
+		// as a task, `- [ ]` reads back as an item holding the text `[ ]`, and a box before another
+		// block on the marker's line would read back as that block's text. The blocks after it keep
+		// their own boxes.
+		if checked, ok := item.Attrs["checked"].(bool); ok && !opensWithEmptyParagraph(item) {
 			if checked {
 				r.writeSyntax("[x] ")
 			} else {
@@ -610,16 +611,10 @@ func (r *renderer) list(n *Node, prefix string) {
 		// a blank line after an empty marker line would end the item, and both parsers read an item
 		// that opens with another block as holding an empty paragraph first (`- # h`). A rule there
 		// is written with the other character from the marker's, since `- ---` and `* ***` are
-		// thematic breaks at the list's level: `***`, and `---` after `* `. A task item cannot
-		// be written so: its marker's line would carry the next block as the task's text, and the
-		// browser editor reads no other form of it as a task.
+		// thematic breaks at the list's level: `***`, and `---` after `* `.
 		children := item.Children
 		skipped := opensWithUnwrittenParagraph(item)
 		if skipped {
-			if _, task := item.Attrs["checked"].(bool); task {
-				r.err = fmt.Errorf("%w: a task item whose first paragraph is empty cannot hold another block after it; the browser editor reads no such item as a task", ErrSchema)
-				return
-			}
 			children = children[1:]
 		}
 		r.enterItem(item, indent, readsLoose)
@@ -655,8 +650,17 @@ func itemWritesOnly(item, block *Node) bool {
 }
 
 func opensWithUnwrittenParagraph(item *Node) bool {
+	return len(item.Children) > 1 && opensWithEmptyParagraph(item)
+}
+
+// opensWithEmptyParagraph reports whether list item item's first paragraph is empty, alone or
+// before other blocks: a task item that does is written as a plain item (list), so it counts as
+// no task (CountTasks). A paragraph of only hard breaks is written empty too (isEmptyParagraph,
+// INFRA-4345 R23), but for the first paragraph of a task item that holds another block, whose
+// breaks are written as they are (keepsEndingBreaks), which keeps its box.
+func opensWithEmptyParagraph(item *Node) bool {
 	children := item.Children
-	return len(children) > 1 && children[0].Type == "paragraph" && len(children[0].Children) == 0
+	return len(children) > 0 && isEmptyParagraph(children[0]) && !keepsEndingBreaks(item)
 }
 
 // itemBlocks writes blocks the browser editor's parser reads as a list item's lines - the item's
@@ -1348,10 +1352,10 @@ func onlyHardBreaks(nodes []*Node) bool {
 
 // keepsEndingBreaks reports whether item is a task item whose first paragraph holds only hard
 // breaks (onlyHardBreaks) and that holds another block after it. Dropping those breaks would
-// leave the task an empty first paragraph before another block, which has no written form: the
-// renderer refuses it, and the browser editor reads no such item as a task. So asWritten leaves
-// that paragraph's breaks, and it is written as at main, `- [ ] \`, which keeps the checkbox and
-// its state (INFRA-4345 R23's one exception,
+// leave the task an empty first paragraph before another block, which the renderer writes as a
+// plain item (opensWithEmptyParagraph), without its box: the browser editor reads no other form
+// of it as a task. So asWritten leaves that paragraph's breaks, and it is written as at main,
+// `- [ ] \`, which keeps the checkbox and its state (INFRA-4345 R23's one exception,
 // dispatch://INFRA-4345/comment/dad167ff-7c92-4953-9795-88de0a32904b).
 func keepsEndingBreaks(item *Node) bool {
 	if item.Type != "list_item" || len(item.Children) < 2 {
