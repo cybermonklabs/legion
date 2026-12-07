@@ -10,6 +10,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/sjawhar/envoy/internal/testport"
 )
 
 // fakeServer speaks just enough of the server's side of the protocol for the relay's cuts: it
@@ -26,7 +28,7 @@ type fakeServer struct {
 
 func startFakeServer(t *testing.T) *fakeServer {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := testport.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
 	}

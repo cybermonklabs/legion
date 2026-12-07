@@ -44,6 +44,9 @@ Their image digest is independent of the integration-base commit.
 Every binary manifest records its source identity, SHA-256, supplied flags and embedded Go build information.
 The build also compiles the canonical source-invariant test once.
 That test scans each control's actual retained source, not the unmodified checkout.
+Local callers without supplied binaries share one fallback build until `cmdtest.Main` ends; `writer` shares a second one that also builds its integration base.
+Children inherit `AUDIT_BINARIES`, so generic fixtures reuse the supplied broker instead of building an unused head.
+Copied probe modules omit only `internal/cipher/proxyrules/lean/.lake`, as the control build does.
 
 `writer` drives the independent catalog in `internal/cipher/store/audit_writer_test.go`.
 It covers all 18 kinds and every declared call-site/detail variant through real HTTP, CLI and broker-command flows.
@@ -126,21 +129,34 @@ The storetest-template case runs each release's real bootstrap on `postgres` und
 `schema` checks the merge-base broker's health, enrollment, request and renewal on the head schema.
 Both preserve the `internal/testbaseline.Commit`/`releases_multiprocess_test.go` builder.
 Only these modes require `BASELINE_SHA` at scenario execution.
+CI selects `BASELINE_SHA` through `.github/scripts/edited-migrations-base.sh` and passes the same commit to `build --integration-base`.
+A dispatch on main must supply `migration-base`; without it, selection fails rather than comparing HEAD with itself.
 
 The control manifest holds both code mutants and seeded faults.
 Patch entries have `kind=patch` and name the retained mutated source and binary.
 Seed entries have `kind=seed` and use the unchanged head binary's source identity and hash.
+A scenario runs a seed only on the head build it judged, and only when each property the seed names, except `seed-fault-observed`, is one of that head run's properties.
 Each `testdata/audit-seeds/<label>.seed` declares its check, `# seed:` id and every `# must fail:`/`# must pass:` property.
+Each `# must fail:` line declares that its property must FAIL, and each `# must pass:` line that its property must PASS.
 The shared child runner passes that id as test-only `AUDIT_SEED`.
 It clears `AUDIT_SEED` for ordinary head and patch runs.
-`TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types.
+`TestEveryRequiredAuditControlIsDeclared` keeps a literal bidirectional inventory of both file types and checks that each row declares one verdict for each property it names.
 Add each delivered seed's filename, check, fail/pass lists and seed id to `requiredAuditControls` with its scenario implementation.
 No wildcard acceptance or future placeholder row is allowed.
+
+Every seed declares `# must pass: seed-fault-observed`, a property only a control run records.
+Its driver records it PASS only when the run's own evidence shows the seeded fault was injected and reached the code under test, and FAIL when it does not; the selected `AUDIT_SEED` alone is not that evidence.
+A seed with `# must fail:` lines is an assertion-fail seed and is judged as a patch is.
+A seed with no `# must fail:` line is a handled fault and names at least one other must-pass property, the head's declared handling.
 
 Head runs every required property of its mode.
 A control runs its declared fail/pass properties through the same driver.
 A completed causal assertion failure still records `scenario-complete`.
+A patch or an assertion-fail seed is caught when each must-fail property fails, each must-pass property passes and its test fails.
+A handled-fault seed is caught when each must-pass property passes and its test passes; a handling property that fails after its fault was observed fails the check.
+A seed whose `seed-fault-observed` did not pass is UNKNOWN.
 A fatal setup error, panic, skip, unrelated failure or missing observation cannot count as a caught control.
+A refusal by the product's own parser, or a substitute error a property forbids, is that property's own PASS or FAIL; only the harness's failure to read its own evidence is UNKNOWN.
 The retained evidence contains normalized producer rows, safe identities, counts, statuses and non-Output test2json events.
 It contains no raw process logs, requests or credentials.
 

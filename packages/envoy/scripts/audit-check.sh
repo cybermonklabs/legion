@@ -44,26 +44,49 @@ property_status() { # <evidence file> <label> <property>
 		elif all(.[]; .status == "PASS") then "PASS" else "UNKNOWN" end' "$1"
 }
 
-# A later panic, skip or unrelated failure is UNKNOWN, even after a causal assertion failed.
+# A declaration names the verdict each of its properties must show. A patch names at least
+# one must-fail property. A seed names seed-fault-observed, the run's own observation that
+# its fault was injected and reached the code under test, as must-pass, and at least one
+# other property: with must-fail properties it is an assertion-fail seed, with none a
+# handled fault whose other must-pass properties are the head's declared handling.
+declaration_valid() { # <declaration JSON>
+	jq -e '(.check | type == "string" and length > 0) and
+		(.must_fail | type == "array") and (.must_pass | type == "array") and
+		all(.must_fail[], .must_pass[]; type == "string" and length > 0) and
+		(any(.must_fail[]; . == "seed-fault-observed") | not) and
+		if .kind == "patch" then .seed == "" and (.must_fail | length > 0) and (any(.must_pass[]; . == "seed-fault-observed") | not)
+		elif .kind == "seed" then (.seed | type == "string" and test("^[a-z0-9][a-z0-9._-]*$")) and
+			any(.must_pass[]; . == "seed-fault-observed") and any(.must_fail[], .must_pass[]; . != "seed-fault-observed")
+		else false end' <<<"$1" >/dev/null 2>&1
+}
+
+# A patch, and a seed with must-fail properties, is caught when each must-fail property
+# failed, each must-pass property passed and the test failed. A handled-fault seed is
+# caught when each must-pass property passed and the test passed; a handling property that
+# failed after its fault was observed fails the check. A seed whose seed-fault-observed did
+# not pass, a skip, a missing observation, an incomplete scenario or a failure of any other
+# property is UNKNOWN, even after a causal assertion failed.
 control_verdict() { # <evidence> <label> <test verdict> <declaration JSON>
-	[[ -s "$1" && ( "$3" == fail || "$3" == pass ) ]] || { echo UNKNOWN; return; }
+	[[ -s "$1" && ( "$3" == fail || "$3" == pass ) ]] && declaration_valid "$4" || { echo UNKNOWN; return; }
 	jq -sr --arg label "$2" --arg test "$3" --argjson declaration "$4" '
 		[.[] | select(.label == $label)] as $rows |
 		def status($id):
 			[$rows[] | select(.property == $id) | .status] |
-			if length == 0 or any(. == "UNKNOWN") then "UNKNOWN"
-			elif any(. == "FAIL") then "FAIL" else "PASS" end;
-		if ($declaration.must_fail | length) == 0 or
-		   ([$rows[] | select(.case == "scenario-complete" and .status == "PASS")] | length) != 1 or
-		   any($rows[]; .status == "FAIL" and (.property as $id | $declaration.must_fail | index($id) | not))
+			if length == 0 or any(.[]; . != "PASS" and . != "FAIL") then "UNKNOWN"
+			elif any(.[]; . == "FAIL") then "FAIL" else "PASS" end;
+		($declaration.kind == "seed" and ($declaration.must_fail | length) == 0) as $handled |
+		(if $handled then $declaration.must_pass else $declaration.must_fail end) as $may_fail |
+		if ([$rows[] | select(.case == "scenario-complete" and .status == "PASS")] | length) != 1 or
+		   any($rows[]; .status == "FAIL" and (.property as $id | any($may_fail[]; . == $id) | not)) or
+		   any($declaration.must_fail[], $declaration.must_pass[]; status(.) == "UNKNOWN") or
+		   ($declaration.kind == "seed" and status("seed-fault-observed") != "PASS")
 		then "UNKNOWN"
-		else ([$declaration.must_fail[] | status(.) == "UNKNOWN"] +
-		      [$declaration.must_pass[] | status(.) == "UNKNOWN"]) as $missing |
-		     if any($missing[]) then "UNKNOWN"
-		     elif all($declaration.must_fail[]; status(.) == "FAIL") and
-		          all($declaration.must_pass[]; status(.) == "PASS") and $test == "fail"
-		     then "PASS" else "FAIL" end
-		end' "$1"
+		elif $handled then
+			if all($declaration.must_pass[]; status(.) == "PASS") then (if $test == "pass" then "PASS" else "UNKNOWN" end)
+			else "FAIL" end
+		elif all($declaration.must_fail[]; status(.) == "FAIL") and
+		     all($declaration.must_pass[]; status(.) == "PASS") and $test == "fail"
+		then "PASS" else "FAIL" end' "$1"
 }
 
 absolute() { [[ "$2" == /* ]] || { printf 'audit-check: %s must be absolute\n' "$1" >&2; return 2; }; }
@@ -139,8 +162,8 @@ build_mode() (
 			if [[ ! "$label" =~ ^[a-zA-Z0-9._-]+$ || "$label" == . || "$label" == .. ]]; then printf 'audit-check: invalid control label: %s\n' "$patch_file" >&2; return 1; fi
 			# A reused --out must not nest this build's tree inside a stale source or keep a stale binary.
 			rm -rf -- "$out/controls/$label" && mkdir -p "$out/controls/$label" || return 1
-			declaration="$(patch_headers "$patch_file")" || return 1
-			if ! jq -e '.check != "" and (.must_fail | length > 0) and .seed == ""' <<<"$declaration" >/dev/null; then printf 'audit-check: invalid control header: %s\n' "$patch_file" >&2; return 1; fi
+			declaration="$(patch_headers "$patch_file" | jq -c '. + {kind:"patch"}')" || return 1
+			if ! declaration_valid "$declaration"; then printf 'audit-check: invalid control header: %s\n' "$patch_file" >&2; return 1; fi
 			tree="$work/$label"
 			mkdir -p "$tree/packages/envoy" || return 1
 			if ! tar -C "$module" --exclude='./internal/cipher/proxyrules/lean/.lake' -cf - . | tar -C "$tree/packages/envoy" -xf -; then return 1; fi
@@ -153,16 +176,16 @@ build_mode() (
 			patch_hash="$(sha256sum "$patch_file")" || return 1
 			record="$(jq --arg patch_sha256 "${patch_hash%% *}" '. + {patch_sha256:$patch_sha256}' <<<"$record")" || return 1
 			jq --argjson binary "$record" --argjson declaration "$declaration" --arg label "$label" --arg patch "$patch_file" \
-				'. + [($declaration + {kind:"patch",label:$label,patch:$patch,binary:$binary})]' "$controls" >"$work/controls.json" || return 1
+				'. + [($declaration + {label:$label,patch:$patch,binary:$binary})]' "$controls" >"$work/controls.json" || return 1
 			mv "$work/controls.json" "$controls" || return 1
 		done
 		local seed_file
 		for seed_file in "$module"/scripts/testdata/audit-seeds/*.seed; do
 			label="$(basename "$seed_file" .seed)"
-			declaration="$(patch_headers "$seed_file")" || return 1
-			if ! jq -e '.check != "" and (.must_fail | length > 0) and (.seed | test("^[a-z0-9][a-z0-9._-]*$"))' <<<"$declaration" >/dev/null; then printf 'audit-check: invalid seed header: %s\n' "$seed_file" >&2; return 1; fi
+			declaration="$(patch_headers "$seed_file" | jq -c '. + {kind:"seed"}')" || return 1
+			if ! declaration_valid "$declaration"; then printf 'audit-check: invalid seed header: %s\n' "$seed_file" >&2; return 1; fi
 			jq --slurpfile binary "$work/broker.json" --argjson declaration "$declaration" --arg label "$label" --arg declaration_file "$seed_file" \
-				'. + [($declaration + {kind:"seed",label:$label,declaration_file:$declaration_file,binary:$binary[0]})]' "$controls" >"$work/controls.json" || return 1
+				'. + [($declaration + {label:$label,declaration_file:$declaration_file,binary:$binary[0]})]' "$controls" >"$work/controls.json" || return 1
 			mv "$work/controls.json" "$controls" || return 1
 		done
 		jq -e 'group_by(.label) | all(.[]; length == 1)' "$controls" >/dev/null || { echo 'audit-check: duplicate control label' >&2; return 1; }
@@ -339,7 +362,15 @@ scenario_mode() {
 			local source_id="$head" seed=""
 			case "$(jq -r .kind <<<"$control")" in
 			patch) source_id="$head+patch:$label" ;;
-			seed) seed="$(jq -er .seed <<<"$control")" || { unknown=1; continue; } ;;
+			seed)
+				seed="$(jq -er .seed <<<"$control")" || { unknown=1; continue; }
+				# A seed runs the head build, whose unseeded run judged and passed each property the seed names.
+				if ! jq -e --argjson broker "$(jq -c .broker "$binaries/manifest.json")" --arg head_properties "$properties" '
+					($head_properties | split(",")) as $judged |
+					.binary.path == $broker.path and .binary.sha256 == $broker.sha256 and
+					all(.must_fail[], .must_pass[]; . as $property | $property == "seed-fault-observed" or any($judged[]; . == $property))' <<<"$control" >/dev/null; then
+					printf 'UNKNOWN: control %s (seed has no passing unseeded head at its build)\n' "$label"; unknown=1; continue
+				fi ;;
 			*) printf 'UNKNOWN: control %s has no supported kind\n' "$label"; unknown=1; continue ;;
 			esac
 			run_child "$control_broker" "$client" "$driver" "control:$label" "$out/controls/$label" "$source" "$test" "$selected" "$previous" "$source_id" "$seed" || { unknown=1; continue; }

@@ -66,12 +66,9 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 	e := openAuditEvidence(t, in)
 	selected := runtimeProperties(t, "cross-release-lock-exclusion", "advisory-try-hold-bounded")
 	requireLockServer(t)
-	builds := releaseBuilds(t)
-	builds.Head.Broker = in.broker
-	builds.Head.Module = filepath.Join(in.source, "packages/envoy")
-	builds.evidence = e
+	module := filepath.Join(in.source, "packages/envoy")
 	if selected["advisory-try-hold-bounded"] {
-		status, observed := runtimeTargetTests(t, builds.Head.Module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}})
+		status, observed := runtimeTargetTests(t, module, "./internal/cipher/store/advisory", []string{"TestTryHoldNeverWaitsAndReleasesWhatItTook"}, map[string][]string{"TestTryHoldNeverWaitsAndReleasesWhatItTook": {"contended TryHold =", "contended TryHold took"}})
 		if status == auditUnknown {
 			e.unknown("advisory-try-hold-bounded", "real-postgres-target", "nonblocking contention returns nil,false,nil", fieldsOf(observed))
 		} else {
@@ -82,6 +79,11 @@ func TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass(t *testing.T) 
 		e.record("", "scenario-complete", auditPass, "all requested observations finished", "complete")
 		return
 	}
+	builds := releaseBuilds(t)
+	builds.Head.Broker = in.broker
+	builds.Head.Module = module
+	builds.evidence = e
+	builds.Base.Bootstrap = buildStoretestBootstrap(t, builds.Base)
 	builds.Head.Bootstrap = buildStoretestBootstrap(t, builds.Head)
 	complete := true
 	seen := map[string]bool{}
@@ -459,6 +461,6 @@ func TestTheMergeBaseBrokerServesOnTheHeadSchema(t *testing.T) {
 	if status, body := pods.signed(pod, "/v1/enrollments/"+pod.enrollmentID+"/renew", nil); status != http.StatusOK {
 		t.Fatalf("base renewal on head schema = %d %s", status, body)
 	}
-	e.judge("merge-base-serves-head-schema", "actual-base-broker", true, "merge-base broker serves health, enrollment, request and renewal on the head schema", map[string]any{"base_commit": builds.Base.Commit, "head_commit": builds.Head.Commit})
+	e.record("merge-base-serves-head-schema", "actual-base-broker", auditPass, "merge-base broker serves health, enrollment, request and renewal on the head schema", map[string]any{"base_commit": builds.Base.Commit, "head_commit": builds.Head.Commit})
 	e.record("", "scenario-complete", auditPass, "all schema compatibility observations finished", "complete")
 }

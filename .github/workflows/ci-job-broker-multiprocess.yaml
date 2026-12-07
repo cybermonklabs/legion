@@ -19,6 +19,14 @@ on:
           (.github/actions/ci-ok-report), as every job of ci.yaml ends.
         type: string
         required: true
+      migration-base:
+        description: >-
+          On a workflow_dispatch run, the commit main pointed at before the push this run tests.
+          A dispatch on main must name it.
+          A dispatch on another branch with none uses that branch's merge base with main.
+        type: string
+        required: false
+        default: ''
 
 # A `|` between proxy entries makes a go command fall through to the next source after ANY error,
 # where a `,` falls through only after a 404 or a 410 (Go's module reference, "GOPROXY protocol").
@@ -57,22 +65,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # Fetch only main's history and the tested head, never every branch or tag.
-      # git archive fetches the merge base's blobs only when the shared test builder reads them.
-      - name: Fetch main and select the lock compatibility baseline
+      # The shared selector fetches the selected baseline's history and blobs for git archive.
+      - name: Select the lock compatibility baseline
         timeout-minutes: 2
         env:
-          MERGE_GROUP_BASE: ${{ github.event.merge_group.base_sha }}
+          MIGRATION_BASE: ${{ inputs.migration-base }}
         run: |
-          args=(--no-tags --filter=blob:none)
-          [[ -f .git/shallow ]] && args+=(--unshallow)
-          git fetch "${args[@]}" origin "$(git rev-parse HEAD)" '+refs/heads/main:refs/remotes/origin/main'
-          if [[ -n "$MERGE_GROUP_BASE" ]]; then
-            baseline=$MERGE_GROUP_BASE
-          else
-            baseline=$(git merge-base origin/main HEAD)
-          fi
-          git cat-file -e "$baseline^{commit}"
+          baseline=$(.github/scripts/edited-migrations-base.sh)
           echo "$baseline" > "$RUNNER_TEMP/baseline-sha"
           echo "lock/schema compatibility baseline: $baseline (not the pinned audit previous-serving image)"
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0

@@ -353,7 +353,5 @@ func releaseMigrationConn(ctx context.Context, conn *pgxpool.Conn) {
 		return
 	}
 	slog.Warn("broker: the migration connection's session reset failed; the connection is closed, not given back to the pool", "error", err)
-	closeCtx, closeCancel := context.WithTimeout(context.WithoutCancel(ctx), pgmigrate.LockTimeout)
-	defer closeCancel()
-	_ = conn.Hijack().Close(closeCtx)
+	closeMigrationRunner(ctx, conn)
 }

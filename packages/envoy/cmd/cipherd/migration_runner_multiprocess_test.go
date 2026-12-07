@@ -49,9 +49,7 @@ func maintenanceBrokerFrom(t *testing.T, module string, long bool) string {
 	})
 	build.Do(func() {
 		source := cmdtest.TempDir(t, "broker-maintenance-source-")
-		if err := os.CopyFS(source, os.DirFS(module)); err != nil {
-			t.Fatal(err)
-		}
+		copyRuntimeModule(t, module, source)
 		expression := "id"
 		if long {
 			expression = "maintenance_probe_slow(id)"
@@ -82,7 +80,7 @@ create trigger maintenance_probe_record before insert on broker_schema_migration
 				t.Fatal(err)
 			}
 		}
-		build.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: fmt.Sprintf("broker-maintenance-long-%t", long), Dir: source, Target: "./cmd/cipherd", Env: append(os.Environ(), "GOWORK=off")})
+		build.binary = cmdtest.BuildCommand(t, cmdtest.Command{Name: fmt.Sprintf("broker-maintenance-long-%t", long), Dir: source, Target: "./cmd/cipherd", Env: append(os.Environ(), "GOWORK=off"), Flags: []string{"-trimpath"}})
 	})
 	if build.binary == "" {
 		t.Fatal("maintenance broker build is incomplete")

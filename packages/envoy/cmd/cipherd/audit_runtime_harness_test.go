@@ -8,16 +8,17 @@ package main
 //ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image runAuditScenario's build mode retains the pinned previous-image identity, separate from BASELINE_SHA
 //ci:builds packages/envoy ./cmd/cipherd ./cmd/cipher CGO_ENABLED=0 runAuditScenario runs the shared audit-check.sh build when CI gave no prebuilt binaries
 
-// Shared with the expansion's audit runtime harness. The parent invokes the
-// script; the child drives the supplied target binaries and writes safe evidence.
-// A child never invokes the script and cannot recursively start another parent.
+// The parent invokes the script. The child drives the supplied target binaries
+// and writes safe evidence. A child never invokes the script or starts another parent.
 import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -138,6 +139,7 @@ func auditScriptsDir(t *testing.T) string {
 	}
 	return dir
 }
+
 func runAuditScenario(t *testing.T, mode string) {
 	t.Helper()
 	if os.Getenv(storetest.DatabaseURLEnv) == "" && os.Getenv("DEV_BROKER_POSTGRES_URL") == "" {
@@ -181,7 +183,7 @@ func runAuditScenario(t *testing.T, mode string) {
 			}
 		}
 	}
-	out, code := runAuditScript(t, args)
+	out, code := runAuditScript(t, args, auditBinariesEnv+"="+binaries)
 	if code != 0 {
 		t.Fatalf("audit-check.sh %s exited %d; want all head properties passed and each causal control caught:\n%s", mode, code, out)
 	}
@@ -203,11 +205,7 @@ func runAuditBuild(t *testing.T, script, root, mode string) map[string]string {
 	entry, _ := auditBuilds.LoadOrStore(root+":"+baseline, &auditBuild{})
 	build := entry.(*auditBuild)
 	build.Do(func() {
-		out, err := exec.Command("git", "-C", root, "rev-parse", "HEAD").Output()
-		if err != nil {
-			t.Fatal(err)
-		}
-		head := strings.TrimSpace(string(out))
+		head := releaseGit(t, root, "rev-parse", "HEAD")
 		args := []string{script, "build", "--source-root", root, "--head", head, "--out", cmdtest.TempDir(t, "audit-build-")}
 		if baseline != "" {
 			args = append(args, "--integration-base", baseline)
@@ -216,25 +214,30 @@ func runAuditBuild(t *testing.T, script, root, mode string) map[string]string {
 		if code != 0 {
 			t.Fatalf("audit-check.sh build exited %d:\n%s", code, text)
 		}
-		build.inputs = map[string]string{}
+		built := map[string]string{}
 		scanner := bufio.NewScanner(strings.NewReader(text))
 		for scanner.Scan() {
 			if name, value, ok := strings.Cut(scanner.Text(), "="); ok && strings.HasPrefix(name, "AUDIT_") {
-				build.inputs[name] = value
+				built[name] = value
 			}
 		}
 		if err := scanner.Err(); err != nil {
 			t.Fatal(err)
 		}
+		if built[auditBinariesEnv] == "" || built[auditDriverEnv] == "" {
+			t.Fatalf("build printed no binaries/driver:\n%s", text)
+		}
+		build.inputs = built
 	})
-	if build.inputs[auditBinariesEnv] == "" || build.inputs[auditDriverEnv] == "" {
-		t.Fatal("audit build produced no complete binaries/driver inputs")
+	if build.inputs == nil {
+		t.Fatal("audit build incomplete")
 	}
 	return build.inputs
 }
-func runAuditScript(t *testing.T, args []string) (string, int) {
+func runAuditScript(t *testing.T, args []string, env ...string) (string, int) {
 	t.Helper()
 	cmd := exec.Command("bash", args...)
+	cmd.Env = append(os.Environ(), env...)
 	output, err := cmd.CombinedOutput()
 	if err != nil && cmd.ProcessState == nil {
 		t.Fatalf("run bash %s: %v", strings.Join(args, " "), err)
@@ -260,4 +263,23 @@ func fieldsOf(m map[string]any) string {
 		return fmt.Sprint(m)
 	}
 	return string(encoded)
+}
+
+// Match audit-check.sh's source copy: omit only Lean's generated .lake tree.
+// Every Go, module and migration input remains from the selected target source.
+func copyRuntimeModule(t *testing.T, module, target string) {
+	t.Helper()
+	if err := os.CopyFS(target, runtimeModuleFS{os.DirFS(module)}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type runtimeModuleFS struct{ fs.FS }
+
+func (source runtimeModuleFS) ReadDir(name string) ([]fs.DirEntry, error) {
+	entries, err := fs.ReadDir(source.FS, name)
+	if name == "internal/cipher/proxyrules/lean" {
+		entries = slices.DeleteFunc(entries, func(entry fs.DirEntry) bool { return entry.Name() == ".lake" })
+	}
+	return entries, err
 }

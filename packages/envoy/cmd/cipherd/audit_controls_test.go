@@ -18,8 +18,39 @@ type auditControlDeclaration struct {
 	seed       string
 }
 
+// auditSeedFaultObserved is the control-only property a seeded run records PASS only when
+// its own evidence shows the seeded fault was injected and reached the code under test.
+const auditSeedFaultObserved = "seed-fault-observed"
+
+// problem names what keeps the row from declaring one verdict for each property it names.
+// A patch fails at least one property. A seed passes auditSeedFaultObserved and names at
+// least one other property: with must-fail properties it is an assertion-fail seed, and
+// with none a handled fault whose other must-pass properties are the head's handling.
+func (d auditControlDeclaration) problem() string {
+	named := slices.Concat(d.fail, d.pass)
+	slices.Sort(named)
+	switch {
+	case slices.Contains(named, ""):
+		return "an empty property name"
+	case len(slices.Compact(named)) != len(d.fail)+len(d.pass):
+		return "a property declared more than once"
+	case slices.Contains(d.fail, auditSeedFaultObserved):
+		return auditSeedFaultObserved + " declared must fail"
+	case d.seed == "" && len(d.fail) == 0:
+		return "a patch with no must-fail property"
+	case d.seed == "" && slices.Contains(d.pass, auditSeedFaultObserved):
+		return "a patch that declares " + auditSeedFaultObserved
+	case d.seed != "" && !slices.Contains(d.pass, auditSeedFaultObserved):
+		return "a seed without must pass " + auditSeedFaultObserved
+	case d.seed != "" && len(d.fail)+len(d.pass) == 1:
+		return "a seed that judges no property beyond its injection"
+	}
+	return ""
+}
+
 // This is the closed inventory of delivered controls. No undeclared patch or
-// placeholder row can satisfy a runtime check.
+// placeholder row can satisfy a runtime check, and each row declares the verdict of
+// every property it names (problem).
 var requiredAuditControls = map[string]auditControlDeclaration{
 	"maintenance-hold-old-boot-lock.patch":       {check: "c-maintenance-prerequisite", fail: []string{"old-boot-during-index"}},
 	"maintenance-work-pool-hook.patch":           {check: "c-maintenance-prerequisite", fail: []string{"work-pool-capacity-auth"}},
@@ -94,9 +125,12 @@ func TestEveryRequiredAuditControlIsDeclared(t *testing.T) {
 		}
 		seen[name] = true
 	}
-	for name := range requiredAuditControls {
+	for name, want := range requiredAuditControls {
 		if !seen[name] {
 			t.Errorf("missing required causal control %s", name)
+		}
+		if problem := want.problem(); problem != "" {
+			t.Errorf("%s: %s", name, problem)
 		}
 	}
 }
