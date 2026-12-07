@@ -1,15 +1,16 @@
 //go:build e2e
 
 // The live proof's driver of a plan of several tasks: the owner of an issue gives Legion a plan
-// whose tasks need each other, and the whole daemon runs each task once the tasks it needs are
-// done, two at one time where neither needs the other; holds a step whose agent works a step of
-// another task until that agent is free; takes a later version of the plan by the state of each
-// task; and refuses a plan whose needs form a cycle. A person reads each task, its needs and the
-// state of each planned step with the real `dispatch steps`, while two tasks run and once the
-// issue is done. The joined case (tasks_joined_live_test.go) runs two implementation tasks at one
-// time and a third that tests and reviews their joined work, across restarts of the daemon, beside
-// an issue of one task the release before left. scripts/e2e/tasks.sh builds this driver with
-// `-tags e2e` and owns the nats-server and the PostgreSQL it runs against.
+// whose tasks need each other, and the whole daemon runs each task once the tasks it needs have
+// passed their own steps, two at one time where neither needs the other; holds a step whose agent
+// works a step of another task until that agent is free; takes a later version of the plan by the
+// state of each task; and refuses a plan whose needs form a cycle. A person reads each task, its
+// needs and the state of each planned step with the real `dispatch steps`, while two tasks run and
+// once the issue is done. The joined case (tasks_joined_live_test.go) runs two implementation
+// tasks at one time and a third that tests and reviews their joined work, whose attestation of
+// that work gates the merge, across restarts of the daemon, beside an issue of one task the
+// release before left. scripts/e2e/tasks.sh builds this driver with `-tags e2e` and owns the
+// nats-server and the PostgreSQL it runs against.
 //
 // The rig is the package's rig of a plan of several tasks (tasksRig, tasks_rig_test.go), booted
 // under the Kubernetes runtime's fake over four issues of one project on the real Dispatch this
@@ -71,9 +72,9 @@ const joinedControlPrefix = "joined-"
 // own code that the script makes before it builds the driver, which reads no change of its own for
 // it; every other is the driver's own change of its input.
 var tasksControls = map[string]string{
-	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b is
-	// done. c's needs taken out alone would leave b needed by no task, a second last task, which
-	// Legion refuses for the reason of one last task.
+	// c needs nothing and d needs a, b and c: c starts at the gate beside a and b, before b has
+	// passed its own steps. c's needs taken out alone would leave b needed by no task, a second
+	// last task, which Legion refuses for the reason of one last task.
 	"c-needs-nothing": "tasks-at-one-time",
 	// the example issue's plan rows deleted once its plan is given: the check reads no task and
 	// ends UNKNOWN, never ok.
@@ -122,7 +123,7 @@ var tasksControls = map[string]string{
 	// implementation commit, the commit its read head was proved to hold, every other rule kept.
 	"joined-old-pass-attests": "joined-post-fix-unattested",
 	// tasks.sh: the merge gate (workflow's mergeAttested) asks every task of the plan to be done,
-	// the task that merges too, which is done only once it merged, so the gate stays closed.
+	// the task that merges too, which is not done before it merges, so the gate stays closed.
 	"joined-merge-never": "joined-merge-ready",
 	// tasks.sh: the owner's retro beside the merge of a plan of several tasks is never enqueued
 	// (workflow's handRetroTask), the move into merging written as before.
@@ -239,8 +240,9 @@ func newTasksLive(t *testing.T) *tasksLive {
 // tasksAtOneTime is the check tasks-at-one-time, on the spec's example plan (examplePlan):
 // once the gate opens, a and b both run, their first steps taken by two agents in two
 // directories, while c, d and e wait; steps-read's first read is made then (readOverlap). The walk
-// then plays every step to e's merge: c starts once b is done, d once a and c are, e once d is,
-// the issue reaches done, and every agent of the issue started in its one pod (onePodOf).
+// then plays every step to e's merge: c starts once b has passed its own steps, d once a and c
+// have, e once d has (startedAfter), the issue reaches done, and every agent of the issue started
+// in its one pod (onePodOf).
 func (l *tasksLive) tasksAtOneTime() {
 	l.t.Helper()
 	ref := l.blockRef
@@ -261,7 +263,7 @@ func (l *tasksLive) tasksAtOneTime() {
 	}
 	for _, task := range []string{"c", "d", "e"} {
 		if tasks[task].state != string(record.TaskWaiting) {
-			l.t.Fatalf("task %s of %s stands %s while a and b run and neither is done, want waiting: c starts once b is done, d once a and c are, e once d is",
+			l.t.Fatalf("task %s of %s stands %s while a and b run and neither has passed its own steps, want waiting: c starts once b has passed its own steps, d once a and c have, e once d has",
 				task, l.key, tasks[task].state)
 		}
 	}
@@ -281,7 +283,7 @@ func (l *tasksLive) tasksAtOneTime() {
 	l.startedAfter("c", "b")
 	l.startedAfter("d", "a", "c")
 	l.startedAfter("e", "d")
-	l.note("c started once b was done, d once a and c were, e once d was; e's pull request merged and %s is done", l.key)
+	l.note("c started once b had passed its own steps, d once a and c had, e once d had; e's pull request merged and %s is done", l.key)
 	launches, creates := l.podLaunches()
 	l.onePodOf(l.key, launches, creates, l.rt.Calls())
 }

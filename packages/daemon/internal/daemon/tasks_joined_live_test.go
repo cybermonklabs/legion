@@ -167,9 +167,10 @@ func (l *tasksLive) joinedCase() {
 // Dispatch and seeded at admitted (seedAdmitted); the daemon booted over the rig's pod (boot); the
 // old issue's reviewer and architect met in the sessions the release before recorded (meet), and
 // the joined issue's architect, its owner, registered as the four issues' run registers each
-// issue's; and a workflow engine over the run's store, which the driver asks the merge gate
-// through (askGate). For the control joined-first-need-only the fake GitHub leaves b out of c's
-// join while it answers as though b were in it (joinOmission).
+// issue's; and a workflow engine over the run's store, built from the daemon's own configuration
+// (engineConfig), which the driver asks the merge gate through (askGate). For the control
+// joined-first-need-only the fake GitHub leaves b out of c's join while it answers as though b
+// were in it (joinOmission).
 func (l *tasksLive) newJoinedRun() *joinedRun {
 	t := l.test
 	t.Helper()
@@ -211,7 +212,7 @@ func (l *tasksLive) newJoinedRun() *joinedRun {
 	architect.turnsAtArrival.Store(true)
 	r.keepSessionFile(issue.Key, architect.session)
 	j := &joinedRun{left: left, joined: issue.Key, old: old, root: l.root, boots: 1,
-		engine: workflow.New(record.NewStore(), workflow.Config{Project: r.cfg.Project}, quietLogger()),
+		engine: workflow.New(record.NewStore(), engineConfig(r.cfg, "", nil), quietLogger()),
 		liveTasksRun: &liveTasksRun{tasksRig: r, variable: tasksControlEnv, controls: tasksControls, control: l.runsControl,
 			played: map[string]map[claim.Token]bool{}}}
 	if l.runsControl == "joined-first-need-only" {
@@ -1166,7 +1167,7 @@ func (j *joinedRun) gateOnceDrained() bool {
 func (j *joinedRun) rolledBack(what string, body func(ctx context.Context, tx pgx.Tx) error) {
 	j.t.Helper()
 	ctx := context.Background()
-	tx, err := j.st.Pool().Begin(ctx)
+	tx, err := j.st.Pool().BeginTx(ctx, pgx.TxOptions{})
 	if err != nil {
 		j.t.Fatalf("%s: begin a transaction: %v", what, err)
 	}
