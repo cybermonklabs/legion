@@ -486,14 +486,16 @@ func TestAStepsTaskPlacesTheOwnersTextLastInsideAFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: daemons, Entry: 3, EntryTask: "the entry's task"}
+	// The reviewer's run stands on entry 3 and holds its task (roundEntry), and its row holds the
+	// commit the daemon recorded.
+	reviewer := record.Run{Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
 	round := reviewedPartOf(daemons) + reviewEntryPartOf(3)
 	for name, composed := range map[string]string{
 		"a start":  task(issue, at, handoff, &record.PullRequest{Number: 42}, "the reviewer asked again"),
 		"a resume": resumeText(issue, at),
 	} {
 		t.Run(name, func(t *testing.T) {
-			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, reviewer)
+			told := namingTheReviewRound(composed, claim.RoleReviewer, phase.Reviewing, daemons, roundEntry(reviewer))
 			if !strings.HasSuffix(told, round) {
 				t.Fatalf("the reviewer's task %q does not end with the daemon's round %q", told, round)
 			}
@@ -547,7 +549,8 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 	}
 	rows := []record.PhaseRow{{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1}}
 	handoff := record.PhaseRow{Role: claim.RoleImplementer, HandoffRecord: "implement-1", HandoffVersion: 1, HandoffCommit: "head"}
-	reviewer := record.PhaseRow{Role: claim.RoleReviewer, ReviewedHead: "1111111111111111111111111111111111111111", Entry: 3, EntryTask: "the entry's task"}
+	const reviewed = "1111111111111111111111111111111111111111"
+	reviewer := record.Run{Entry: record.RunEntry{Entry: 3, Task: "the entry's task"}}
 	// The fence of was's text is five backticks long, and the reason quotes the opening sentence
 	// before a fence of the same length, which only the owner's own part may be read as.
 	reason := "the owner quoted" + ownersSentence + "`````\nnot the owner's part\n`````\nin its reason"
@@ -558,7 +561,7 @@ func TestAStoredTaskTakesALaterTextInPlaceOfItsOwnersPart(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return namingTheReviewRound(compose(issue, at), record.TodaysRole(p), p, reviewer)
+		return namingTheReviewRound(compose(issue, at), record.TodaysRole(p), p, reviewed, roundEntry(reviewer))
 	}
 	start := func(issue record.Issue, at Standing) string {
 		return task(issue, at, handoff, &record.PullRequest{Number: 42}, reason)
@@ -629,9 +632,9 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	move(t, pool, engine, key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 
 	before := planStandingOf(t, pool, engine, key, gen)
-	started := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
-	if !strings.Contains(started.EntryTask, "\nBuild the widget.\n") {
-		t.Fatalf("the implementer's stored start task %q holds no text of version 1", started.EntryTask)
+	started := roleEntryOf(t, pool, engine, key, claim.RoleImplementer)
+	if !strings.Contains(started.Entry.Task, "\nBuild the widget.\n") {
+		t.Fatalf("the implementer's stored start task %q holds no text of version 1", started.Entry.Task)
 	}
 	manual := givenTask(t, "Build the widget, and its manual.", "implementer", "tester", "reviewer")
 	mustTake(t, "version 2 with a's text alone changed", apply(planID(key, gen, 2), ownersPlan(t, key, gen, 2, manual)))
@@ -653,14 +656,16 @@ func TestALaterVersionChangesTheTextOfARunningTaskAlone(t *testing.T) {
 	if !reflect.DeepEqual(kept.issue, before.issue) || kept.outbox != before.outbox+1 {
 		t.Fatalf("version 2 moved %s or queued %d outbox rows, want no move and one row, the plan node", key, kept.outbox-before.outbox)
 	}
-	// Nothing is written for the running task: its stored start task is the one version 1's start
-	// wrote. WithTaskText, the rewrite the send-time read of a held task makes (supervise's
-	// Deps.TaskText), gives that task version 2's text and not version 1's; the send itself is
-	// tested through the whole daemon (running_task_text_test.go, the sent stored implementer).
-	if kept := roleRowOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry != started.Entry || kept.EntryTask != started.EntryTask {
-		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it", kept.Entry, kept.EntryTask, started.Entry)
+	// Nothing is written for the running task: its stored start task, on the run its entry's start
+	// opened, is the one version 1's start wrote. WithTaskText, the rewrite the send-time read of a
+	// held task makes (supervise's Deps.TaskText), gives that task version 2's text and not version
+	// 1's; the send itself is tested through the whole daemon (running_task_text_test.go, the sent
+	// stored implementer).
+	if kept := roleEntryOf(t, pool, engine, key, claim.RoleImplementer); kept.Entry.Entry != started.Entry.Entry || kept.Entry.Task != started.Entry.Task {
+		t.Fatalf("the implementer's stored start task after version 2 = entry %d %q, want entry %d as version 1's start wrote it",
+			kept.Entry.Entry, kept.Entry.Task, started.Entry.Entry)
 	}
-	if sent := WithTaskText(started.EntryTask, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
+	if sent := WithTaskText(started.Entry.Task, manual.Text); !strings.Contains(sent, "\nBuild the widget, and its manual.\n") || strings.Contains(sent, "\nBuild the widget.\n") {
 		t.Fatalf("the send's rewrite of the implementer's stored start task = %q, want version 2's text and not version 1's", sent)
 	}
 }
@@ -725,23 +730,23 @@ func TestAHeldStartTakesTheNewTaskTextAndKeepsTheDaemonsLastLine(t *testing.T) {
 				seedChildPR(t, pool, record.PullRequestMerged)
 				var work string
 				onStored(t, pool, engine, key, func(ctx context.Context, tx pgx.Tx, issue record.Issue) error {
-					row, err := engine.phaseRow(ctx, tx, issue, claim.RoleTester)
-					if err != nil {
-						return err
-					}
-					// The hold keeps the task the tester was given for its entry, before decorations
-					// (entryWork, record.PhaseRow.Given), not the task sent to the tester with its
-					// base-merge sentence.
-					start, ok := row.GivenFor(issue.Generation)
-					if !ok {
-						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, row.Entry)
-					}
-					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
-					pr := &record.PullRequest{State: record.PullRequestMerged}
 					s, err := engine.standingScope(ctx, tx, issue)
 					if err != nil {
 						return err
 					}
+					run, err := engine.entryRunOn(ctx, tx, s.issue, s.walk, claim.RoleTester)
+					if err != nil {
+						return err
+					}
+					// The hold keeps the task the tester was given for its entry, before decorations
+					// (entryWork, record.Run.GivenFor), not the task sent to the tester with its
+					// base-merge sentence.
+					start, ok := run.GivenFor(issue.Generation)
+					if !ok {
+						return fmt.Errorf("%s has no composed testing task for entry %d", issue.Key, run.Entry.Entry)
+					}
+					held := record.ChildrenWait{Start: phase.Testing, Task: start, Children: []string{cwChild}}
+					pr := &record.PullRequest{State: record.PullRequestMerged}
 					returned, err := engine.returnTask(ctx, tx, held, s.issue, s.walk, Standing{}, pr, false)
 					if err != nil {
 						return err

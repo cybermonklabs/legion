@@ -4,22 +4,19 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// A silent phase worker whose claim stands behind the phase entry its row names is sent the
+// A silent phase worker whose claim stands behind the phase entry its run holds is sent the
 // work of that entry at that entry (repairSilence, OwedEntry, sendOwedEntry), as the ready of
 // such a claim is (TestTheReadyOfAWorkerBehindItsEntrySendsThatEntrysWork, readyWorkerTask) and
 // the boot's resume of one is (TestTheBootsResumeOfAWorkerBehindItsEntrySendsThatEntrysWork):
 // the phase's resume task says to carry the existing phase work on, and the work of an entry
 // this claim was never given is work it does not have, so the resume would spend the turn on the
 // wrong prompt and the completion it answered with would be refused as behind that entry. A
-// silent claim level with its row is sent the phase's resume task at no entry, marked as the
-// resume, since it is on the entry its row names already. Neither start moves the row.
+// silent claim level with its run's entry is sent the phase's resume task at no entry, marked as
+// the resume, since it is on that entry already. Neither start raises an entry.
 func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -74,15 +71,11 @@ func TestASilentWorkerIsSentTheWorkOfTheEntryItIsBehind(t *testing.T) {
 				t.Fatalf("the %s notices of %s = %d, want the one its architect is owed", workerSilentNotice, silenceIssue, len(notices))
 			}
 			namesTheSilence(t, notices[0].Reason, tc.did, "")
-			var row record.PhaseRow
-			seedRecord(t, pool, func(tx pgx.Tx) error {
-				rows, err := record.NewStore().Phases(t.Context(), tx, silenceIssue)
-				row = record.PhaseRowOf(rows, claim.RoleTester)
-				return err
-			})
-			if row.Entry != silenceEntry || row.EntryTask != silenceEntryTask {
-				t.Fatalf("after the silence the tester's row is at entry %d carrying %q, want the entry %d and work %q it stood at: the repair hands no new entry",
-					row.Entry, row.EntryTask, silenceEntry, silenceEntryTask)
+			// The tester's entry is its run's (seedSilence seeds it there): the repair raises none,
+			// so the run of its highest entry is the one it stood at, with that entry's work.
+			if run := entryOf(t, pool, silenceIssue, claim.RoleTester); run.Entry.Entry != silenceEntry || run.Entry.Task != silenceEntryTask {
+				t.Fatalf("after the silence the tester's run is at entry %d carrying %q, want the entry %d and work %q it stood at: the repair hands no new entry",
+					run.Entry.Entry, run.Entry.Task, silenceEntry, silenceEntryTask)
 			}
 		})
 	}

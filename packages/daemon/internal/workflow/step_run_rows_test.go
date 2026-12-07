@@ -93,14 +93,14 @@ func runOfKey(runs []runRow, key string) (runRow, bool) {
 // Each start of a step writes one row for its run (record.Store.StartRun): its issue, its
 // generation, the document and the version of the plan in force, its task, its place, its count of
 // starts, the role its step runs as, the full claim token of its agent, which its kept start record
-// names too, the entry its start raised, the text sent, the task composed, the phase it moved from
-// and whether that move was a move back, all as the role's phases row at that step holds them, and
-// its branch and the pull request of that branch. An owner's plan of today's steps walks each kind
-// of step: each step, the owner's acceptance among them, which raises no entry and runs as the
-// issue's own architect, on its claim, the retro, the implementer's, and the merge, the merger's.
-// The tester's fail starts the implementer's step a second time, and the next pass the tester's:
-// each second start adds a row of its own at the count 2, beside the first, which its end left
-// ended, each of the two the role of its place.
+// names too, the entry its start raised, one above the role's last, the text sent, the task
+// composed, the phase it moved from and whether that move was a move back, which the run alone
+// keeps (record.RunEntry), and its branch and the pull request of that branch. An owner's plan of
+// today's steps walks each kind of step: each step, the owner's acceptance among them, which raises
+// no entry and runs as the issue's own architect, on its claim, the retro, the implementer's, and
+// the merge, the merger's. The tester's fail starts the implementer's step a second time, and the
+// next pass the tester's: each second start adds a row of its own at the count 2, beside the first,
+// which its end left ended, each of the two the role of its place.
 //
 // The fault it catches is a start that writes over the run its place ran before (its control:
 // record's StartRun ending `return insertRun(ctx, tx, describe, issue, place, starts, start)` read as
@@ -115,24 +115,29 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 	for i, start := range []struct {
 		why     string
 		trigger TriggerKind
-		// entered is the role whose phases row the start raised; "" for the owner's acceptance,
-		// which raises no entry.
+		// entered is the role whose entry the start raised on its run; "" for the owner's
+		// acceptance, which raises no entry.
 		entered claim.Role
 		// runs is the role its step runs as, whose own claim token runs it.
 		runs   claim.Role
 		kind   string
 		place  int
 		starts int64
+		// entry is the number the start raised, one above the entered role's last, from the phase
+		// the move left, and whether that move went back; 0, "" and false for no entry.
+		entry     int64
+		from      phase.Phase
+		movedBack bool
 	}{
-		{"the gate's opening", TriggerGateOpened, claim.RolePlanner, claim.RolePlanner, record.PlaceStep, 1, 1},
-		{"the planner's completion", TriggerPlannerCompleted, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 1},
-		{"the implementer's completion", TriggerImplementationReady, claim.RoleTester, claim.RoleTester, record.PlaceStep, 3, 1},
-		{"the tester's fail", TriggerTesterFailed, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 2},
-		{"the implementer's second completion", TriggerImplementationReady, claim.RoleTester, claim.RoleTester, record.PlaceStep, 3, 2},
-		{"the tester's pass", TriggerTesterPassed, claim.RoleReviewer, claim.RoleReviewer, record.PlaceStep, 4, 1},
-		{"the review's approval", TriggerReviewApproved, "", claim.RoleArchitect, record.PlaceStep, 5, 1},
-		{"the owner's sign-off", TriggerSignOff, claim.RoleImplementer, claim.RoleImplementer, record.PlaceRetro, 0, 1},
-		{"the retro's completion", TriggerRetroCompleted, claim.RoleMerger, claim.RoleMerger, record.PlaceMerge, 0, 1},
+		{"the gate's opening", TriggerGateOpened, claim.RolePlanner, claim.RolePlanner, record.PlaceStep, 1, 1, 1, phase.Admitted, false},
+		{"the planner's completion", TriggerPlannerCompleted, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 1, 1, phase.Planning, false},
+		{"the implementer's completion", TriggerImplementationReady, claim.RoleTester, claim.RoleTester, record.PlaceStep, 3, 1, 1, phase.Implementing, false},
+		{"the tester's fail", TriggerTesterFailed, claim.RoleImplementer, claim.RoleImplementer, record.PlaceStep, 2, 2, 2, phase.Testing, true},
+		{"the implementer's second completion", TriggerImplementationReady, claim.RoleTester, claim.RoleTester, record.PlaceStep, 3, 2, 2, phase.Implementing, false},
+		{"the tester's pass", TriggerTesterPassed, claim.RoleReviewer, claim.RoleReviewer, record.PlaceStep, 4, 1, 1, phase.Testing, false},
+		{"the review's approval", TriggerReviewApproved, "", claim.RoleArchitect, record.PlaceStep, 5, 1, 0, "", false},
+		{"the owner's sign-off", TriggerSignOff, claim.RoleImplementer, claim.RoleImplementer, record.PlaceRetro, 0, 1, 3, phase.Accepting, false},
+		{"the retro's completion", TriggerRetroCompleted, claim.RoleMerger, claim.RoleMerger, record.PlaceMerge, 0, 1, 1, phase.Retro, false},
 	} {
 		before := runRows(t, pool, root.Key)
 		move(t, pool, engine, root.Key, start.trigger, record.TaskPlace{}, record.PhaseRow{})
@@ -146,14 +151,16 @@ func TestEachStartWritesOneStepRunRow(t *testing.T) {
 		}
 		token := treeRoleToken(t, root.Key, start.runs)
 		want := runRow{issue: root.Key, generation: 1, task: "a", kind: start.kind, place: start.place, starts: start.starts,
-			role: string(start.runs), claim: token, run: string(record.RunOpen), artifact: "plan-artifact", version: 2,
-			branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion", number: 42, agent: token}
+			role: string(start.runs), claim: token, run: string(record.RunOpen), entry: start.entry, entryFrom: string(start.from),
+			movedBack: start.movedBack, artifact: "plan-artifact", version: 2, branch: claim.IssueBranch(root.Key), repo: "sjawhar/legion",
+			number: 42, agent: token}
 		if start.entered != "" {
-			row, ok := rolesRows(t, pool, root.Key, start.entered)[rowStep{"a", start.place}]
-			if !ok || row.Entry == 0 || row.EntryTask == "" || row.Given.Task == "" {
-				t.Fatalf("%s raised the %s's row %+v (found %t), want a row of its step with its entry, its text and its task", start.why, start.entered, row, ok)
+			// The text sent and the task composed are the run's alone: each stands on the run, and
+			// the run is compared whole below.
+			if added[0].entryTask == "" || added[0].given == "" {
+				t.Fatalf("%s raised the %s's run %+v, want its entry's text and its task on it", start.why, start.entered, added[0])
 			}
-			want.entry, want.entryTask, want.given, want.entryFrom, want.movedBack = row.Entry, row.EntryTask, row.Given.Task, string(row.EntryFrom), row.EntryMovedBack
+			want.entryTask, want.given = added[0].entryTask, added[0].given
 		}
 		if added[0] != want {
 			t.Fatalf("%s wrote the run\n%+v\nwant\n%+v", start.why, added[0], want)

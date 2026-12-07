@@ -46,16 +46,11 @@ func reviewsReject(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string,
 	}
 }
 
-// implementerCounts is the counts of returns key's implementer's phases row holds.
-func implementerCounts(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) record.ReturnCounts {
+// implementerCounts is the counts of returns key's implementer's phases row now holds (rowNowOf,
+// record.RoleRowNow: the row of the step whose run raised the implementer's highest entry).
+func implementerCounts(t *testing.T, pool *pgxpool.Pool, key string) record.ReturnCounts {
 	t.Helper()
-	var row record.PhaseRow
-	applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
-		rows, err := engine.store.Phases(ctx, tx, key)
-		row = record.PhaseRowOf(rows, claim.RoleImplementer)
-		return err
-	})
-
+	row := rowNowOf(t, pool, key, claim.RoleImplementer)
 	return record.ReturnCounts{Pass: row.Pass, Rounds: row.Rounds, ConflictRounds: row.ConflictRounds, BackwardMoves: row.BackwardMoves, CapTold: row.CapTold}
 }
 
@@ -110,7 +105,7 @@ func TestAnIssueWithPlanRowsCountsOnItsTask(t *testing.T) {
 	if !sameReturnCounts(counts, countedReturns) {
 		t.Fatalf("the task of %s counts %+v, want %+v", root.Key, counts, countedReturns)
 	}
-	if got := implementerCounts(t, pool, engine, root.Key); !sameReturnCounts(got, record.ReturnCounts{}) {
+	if got := implementerCounts(t, pool, root.Key); !sameReturnCounts(got, record.ReturnCounts{}) {
 		t.Fatalf("the implementer's phases row of %s counts %+v, want nothing: an issue with plan rows counts on its task", root.Key, got)
 	}
 	if view := implementerView(t, pool, root.Key); view.Pass != 5 || view.Rounds != 3 || !reflect.DeepEqual(view.BackwardMoves, countedReturns.BackwardMoves) {

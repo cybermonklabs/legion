@@ -412,7 +412,7 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 			t.Fatalf("the owner's stop was refused: %+v", result.Refusal)
 		}
 		stopped := planStandingOf(t, pool, engine, key, gen)
-		entry := roleRowOf(t, pool, engine, key, claim.RoleImplementer).Entry
+		entry := roleEntryOf(t, pool, engine, key, claim.RoleImplementer).Entry.Entry
 		prompts := len(hookPrompts(t, pool))
 
 		// A version that leaves the stopped task's block as it is changes no task: a stays stopped,
@@ -450,20 +450,20 @@ func TestALaterVersionChangesAWaitingOrStoppedTask(t *testing.T) {
 		if got := len(hookPrompts(t, pool)); got != prompts {
 			t.Fatalf("version 6 fired %d hook prompts, want none", got-prompts)
 		}
-		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
+		run := roleEntryOf(t, pool, engine, key, claim.RoleImplementer)
 		const told = "Reason: the owner gave version 6 of the plan while task a was stopped."
-		if row.Entry != entry+1 || !row.EntryMovedBack || !strings.Contains(row.EntryTask, told) {
-			t.Fatalf("the implementer's row has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
-				row.Entry, row.EntryMovedBack, row.EntryTask, entry+1, told)
+		if run.Entry.Entry != entry+1 || !run.Entry.MovedBack || !strings.Contains(run.Entry.Task, told) {
+			t.Fatalf("the implementer's run has entry %d (moved back %v) and task %q, want entry %d, raised as a move back, whose task holds %q",
+				run.Entry.Entry, run.Entry.MovedBack, run.Entry.Task, entry+1, told)
 		}
 		// The start of step 1 takes the place of the implementer's start the issue still owes,
 		// since no outbox ran here (Store.EnqueueStart): the last start is the one at the new entry.
 		starts := roleStartsOf(t, pool, key, claim.RoleImplementer)
 		if len(starts) == 0 {
-			t.Fatalf("version 6 left %s with no start of the implementer, want one at entry %d", key, row.Entry)
+			t.Fatalf("version 6 left %s with no start of the implementer, want one at entry %d", key, run.Entry.Entry)
 		}
-		if start := starts[len(starts)-1]; start.Phase != phase.Implementing || start.Entry != row.Entry || start.Task != row.EntryTask {
-			t.Fatalf("the last start of the implementer = %+v, want the start of implementing at entry %d with its row's task", start, row.Entry)
+		if start := starts[len(starts)-1]; start.Phase != phase.Implementing || start.Entry != run.Entry.Entry || start.Task != run.Entry.Task {
+			t.Fatalf("the last start of the implementer = %+v, want the start of implementing at entry %d with its run's task", start, run.Entry.Entry)
 		}
 	})
 
@@ -620,16 +620,17 @@ func TestAVersionThatReplacesTheStoppedDefaultTaskStartsTheNewTask(t *testing.T)
 		if after.issue.Phase != phase.Implementing || after.issue.Hold != nil {
 			t.Fatalf("%s after version 1 stands in %s with hold %+v, want implementing, the phase of a's step 1, with no hold", key, after.issue.Phase, after.issue.Hold)
 		}
-		row := roleRowOf(t, pool, engine, key, claim.RoleImplementer)
+		row, run := roleRowOf(t, pool, engine, key, claim.RoleImplementer), roleEntryOf(t, pool, engine, key, claim.RoleImplementer)
 		const told = "Reason: the owner gave version 1 of the plan while task default was stopped."
-		if row.Entry != 1 || !strings.Contains(row.EntryTask, told) {
-			t.Fatalf("the implementer's row has entry %d and task %q, want entry 1, raised, whose task holds %q", row.Entry, row.EntryTask, told)
+		if run.Entry.Entry != 1 || !strings.Contains(run.Entry.Task, told) {
+			t.Fatalf("the implementer's run has entry %d and task %q, want entry 1, raised, whose task holds %q", run.Entry.Entry, run.Entry.Task, told)
 		}
-		if row.StepTask != "a" || row.StepPlace != 1 {
-			t.Fatalf("the implementer's row names step %d of task %q, want step 1 of task a, the step its start raised it for", row.StepPlace, row.StepTask)
+		if row.StepTask != "a" || row.StepPlace != 1 || run.Ref.Place() != (record.StepPlace{Task: "a", Kind: record.PlaceStep, Place: 1}) {
+			t.Fatalf("the implementer's row names step %d of task %q and its run %+v, want step 1 of task a, the step its start raised it for",
+				row.StepPlace, row.StepTask, run.Ref.Place())
 		}
-		if starts := roleStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Entry != row.Entry {
-			t.Fatalf("the starts of the implementer = %+v, want one, of implementing at entry %d", starts, row.Entry)
+		if starts := roleStartsOf(t, pool, key, claim.RoleImplementer); len(starts) != 1 || starts[0].Phase != phase.Implementing || starts[0].Entry != run.Entry.Entry {
+			t.Fatalf("the starts of the implementer = %+v, want one, of implementing at entry %d", starts, run.Entry.Entry)
 		}
 		// The start of a's step 1 takes the place of the planner's start the issue still owed
 		// (Store.EnqueueStart): the step of the removed task never starts.

@@ -79,8 +79,8 @@ func (r *versionNewsLive) standAtTheirEntries() {
 }
 
 // standingEntry is the entry c stands at, and fails the run unless c stands where the daemon's
-// start path leaves every claim it starts: at an entry of 1 or more of its role's phases row, given
-// that entry. Whether a holder takes its news directly compares those two entries
+// start path leaves every claim it starts: at an entry of 1 or more of its role (claimEntries),
+// given that entry. Whether a holder takes its news directly compares those two entries
 // (record.NewsClaimTakes), and a claim at entry 0 drives no such comparison. The FAIL line names the claim
 // and both numbers.
 func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
@@ -95,24 +95,38 @@ func (r *versionNewsLive) standingEntry(c *versionNewsClaimant) int64 {
 	return entry
 }
 
-// claimEntries reads the entry role's phases row on issue names and the entry token's claim was
-// given, each 0 where its row does not exist: the two numbers whose comparison decides whether a
-// holder takes its news directly (record.NewsClaimTakes).
+// claimEntries reads the entry role stands at on issue and the entry token's claim was given, each
+// 0 where nothing holds one: the two numbers whose comparison decides whether a holder takes its
+// news directly (record.NewsClaimTakes). A phase worker's entry is the highest its runs raised
+// (step_starts.entry, of the runs the role works, step_starts.role) on a schema whose runs hold
+// entries, and the architect's, which runs no step, its phases row's, as every role's is on a
+// schema from before the runs held entries, such as the base commit's part one's control builds
+// this file against. So the read is SQL alone, asks the schema which of the two it holds, and
+// takes the highest entry of the role's rows and runs, as the raise does (workflow's enter).
 func claimEntries(ctx context.Context, db *store.Pool, issue string, role claim.Role, token claim.Token) (entry, given int64, err error) {
-	err = db.QueryRow(ctx, `select coalesce((select entry from phases where issue = $1 and role = $2), 0),
+	var runsHold bool
+	if err = db.QueryRow(ctx, `select count(*) = 2 from information_schema.columns
+		where table_schema = current_schema() and table_name = 'step_starts' and column_name in ('entry', 'role')`).Scan(&runsHold); err != nil {
+		return 0, 0, err
+	}
+	runs := `0`
+	if runsHold {
+		runs = `coalesce((select max(entry) from step_starts where issue = $1 and role = $2), 0)`
+	}
+	err = db.QueryRow(ctx, `select greatest(coalesce((select max(entry) from phases where issue = $1 and role = $2), 0), `+runs+`),
 		coalesce((select given_entry from claims where token = $3), 0)`, issue, string(role), string(token)).Scan(&entry, &given)
 	return entry, given, err
 }
 
-// entryRefusal is why a claim, named name, that stands at entry of its role's phases row and was
-// given given does not stand where the daemon's start path leaves every claim it starts: at an
-// entry of 1 or more, given that entry. It is "" where the claim stands there. Both seeds fail a
-// run in setup on it, and the sentence names the claim and both numbers.
+// entryRefusal is why a claim, named name, whose role stands at entry and which was given given
+// does not stand where the daemon's start path leaves every claim it starts: at an entry of 1 or
+// more, given that entry. It is "" where the claim stands there. Both seeds fail a run in setup
+// on it, and the sentence names the claim and both numbers.
 func entryRefusal(name string, entry, given int64) string {
 	if entry >= 1 && given == entry {
 		return ""
 	}
-	return fmt.Sprintf("%s stands at entry %d of its phases row and was given entry %d, where the daemon's start path leaves each claim it starts "+
+	return fmt.Sprintf("%s stands at entry %d of its role and was given entry %d, where the daemon's start path leaves each claim it starts "+
 		"at an entry of 1 or more, given that entry", name, entry, given)
 }
 

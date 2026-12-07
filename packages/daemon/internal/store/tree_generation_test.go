@@ -33,9 +33,19 @@ func runIssue(key string, at phase.Phase, status string) record.Issue {
 
 // putRunIssue records issue standing at its Phase (recordtest.SeedAt), through the record's own
 // write of an issue and the copy of where it stands (record.Postgres.PutStanding), the write the
-// workflow records every issue with, a root's next change among them.
+// workflow records every issue with, a root's next change among them. That write refuses an issue
+// with no repository, so an issue the test names none of is seeded on acme/widgets at main.
 func putRunIssue(t *testing.T, st *Store, issue record.Issue) {
 	t.Helper()
+	if issue.Repo == "" {
+		issue.Repo = "acme/widgets"
+	}
+	if issue.GitHubRepo == "" {
+		issue.GitHubRepo = issue.Repo
+	}
+	if issue.DefaultBranch == "" {
+		issue.DefaultBranch = "main"
+	}
 	recordtest.Seed(t, st.Pool(), issue, issue.Phase)
 }
 

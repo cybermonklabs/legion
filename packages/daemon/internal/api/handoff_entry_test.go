@@ -333,8 +333,8 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 	if retry.Entry != testing {
 		t.Fatalf("the retry's start is of entry %d, want the %d the held phase handed the tester: a later one reaches the worker that still holds the old task", retry.Entry, testing)
 	}
-	if got := rowEntry(t, h, "LEGION-208", claim.RoleTester); got != testing {
-		t.Fatalf("after the retry the tester's row is on entry %d, want the %d its phase handed out", got, testing)
+	if got := roleEntry(t, h, "LEGION-208", claim.RoleTester); got != testing {
+		t.Fatalf("after the retry the tester stands on entry %d, want the %d its phase handed out", got, testing)
 	}
 
 	// The relaunched worker finishes the task it held, and its completion is applied: the issue

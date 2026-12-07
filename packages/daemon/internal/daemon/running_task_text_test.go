@@ -117,16 +117,16 @@ func (r *ownerStepsRig) taskRow(task string) string {
 		state, kind, position, pass, rounds, conflicts, moves, capTold)
 }
 
-// entryTask is the stored start task of role's entry on the walk's issue (record.PhaseRow.EntryTask),
-// which the send of an owed entry sends again.
+// entryTask is the stored start task of role's entry on the walk's issue, on the run whose start
+// raised that entry (record.RunEntry.Task, roleEntryRun), which the send of an owed entry sends
+// again.
 func (r *ownerStepsRig) entryTask(role claim.Role) string {
 	r.t.Helper()
-	var task string
-	if err := r.st.Pool().QueryRow(context.Background(), `select entry_task from phases where issue = $1 and role = $2`,
-		r.key, string(role)).Scan(&task); err != nil {
-		r.t.Fatalf("read the %s's stored start task of %s: %v", role, r.key, err)
+	run := roleEntryRun(r.t, r.st.Pool(), r.key, role)
+	if run.Entry.Entry == 0 {
+		r.t.Fatalf("the %s of %s holds no entry's run, want the run whose start stored its start task", role, r.key)
 	}
-	return task
+	return run.Entry.Task
 }
 
 // launchCount is how many launches of method the runtime has made of token.
