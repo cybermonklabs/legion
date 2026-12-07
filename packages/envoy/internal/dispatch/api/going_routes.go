@@ -201,8 +201,7 @@ func (s *server) createGoingRequestFrom(w http.ResponseWriter, r *http.Request, 
 	// The answer is a copy the run does not read, so shaping it races nothing. It reads the words
 	// where they stand, as a write's own answer does, before the write stores their tree behind its
 	// commit, so for a caller that asked for the tree the store finds that reading in the process's
-	// cache (priorityAnswer). Both take the words from the one walk of the answer
-	// (goingRequest.texts).
+	// cache (priorityAnswer).
 	answer := request
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(r.Context(), request.ID, walkedTexts(answer.texts)...)

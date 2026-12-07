@@ -2,14 +2,15 @@
 // display tree was stored one, and the retention that keeps the text_trees table to the two
 // newest display parser versions (texttrees, migration 20261105121325).
 //
-// Every path that stores a text has stored that text's display tree beside it since INFRA-635
-// (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the
-// stored bytes instead of reading the markdown again. Two sets of texts have no row even so: the
-// ones written before that change - 140,622 of them, holding 5.8 GB of markdown, when it shipped
-// - and, after a parser change raises pmdoc.DisplayTreeVersion, every text there is, since a
-// stored tree is served only at the version that stored it. A read of one of those still reads
-// the markdown and stores what it read, which is the fallback this pass does not touch; what the
-// pass adds is that no reader has to be the first to open a text for its tree to exist.
+// Every path of the server that stores a text stores that text's display tree beside it
+// (api/text_trees.go, docs/ledger.go, architecture/importer.go), so a read of it copies the stored
+// bytes instead of reading the markdown again. Three sets of texts have no row even so: the ones
+// written before their path stored trees; the lens catalogue's, which its migrations and
+// `envoy-dispatch lens-kind-add` write with no tree; and, after a parser change raises
+// pmdoc.DisplayTreeVersion, every text there is, since a stored tree is served only at the version
+// that stored it. A read of one of those still reads the markdown and stores what it read, which
+// is the fallback this pass does not touch; what the pass adds is that no reader has to be the
+// first to open a text for its tree to exist.
 //
 // Each text is stored in the display mode its reader is shown it in (texttrees.ModeOfKind): a
 // comment's, a message's and a broadcast's body in pmdoc.DisplayBody, which drops the HTML
@@ -17,17 +18,13 @@
 // pass reads every stored text, so a new display mode raises pmdoc.DisplayTreeVersion: that raise
 // is what gives the texts stored before the mode existed their trees in it.
 //
-// A result's observed text was the first kind to join the pass after a version's pass had run:
-// that pass runs once (fillVersion returns at once for a version openCursor reads as done), so a
-// result recorded before its write stored the tree gets one from this pass only once
-// pmdoc.DisplayTreeVersion is raised again. Until then the first results read of its issue reads
-// the text and stores its tree (api/results.go), the fallback above. The node model's texts in
-// graph_nodes - a risk's, a constraint's, a lens's verdict, a finding's, a run's words and a lens
-// kind's words - joined the pass the same way, so one stored without its tree (written before its
-// write stored trees, or by the lens catalogue's migrations or `envoy-dispatch lens-kind-add`,
-// which store none) gets it from the pass of the next display tree version, and until then from
-// its first read with `Dispatch-Trees: 1` (api's lens read, constraint list and block schema
-// read); no read answers a run's words whole, so those wait for that pass.
+// A version's pass runs once (fillVersion returns at once for a version openCursor reads as done),
+// so a stored text that holds no tree at a version whose pass has run gets one from this pass only
+// at the next raise of pmdoc.DisplayTreeVersion. Until then a read that answers the whole text
+// stores its tree, the fallback above: the results read of an issue does so for a result's
+// observed text (api/results.go), and the lens read, the constraint list and the block schema
+// read, with `Dispatch-Trees: 1`, for the node model's texts in graph_nodes. No read answers a
+// run's words whole, so those wait for that raise.
 //
 // It is a package of its own for the reason texttrees is: the texts it reads back belong to api
 // (comments, messages, broadcasts, asks, reviews, results and the node model's texts in
@@ -36,7 +33,7 @@
 // reach the stored texts no API list answers - a broadcast's body and a direct message's are two
 // of them. It imports docs for one constant, docs.ReviewOrder, the order every read of
 // artifact_reviews in this module takes its rows in, and graphstore and refs for the node store's
-// kinds, attributes and its one test of a finding's id.
+// kinds, attributes, test of a finding's id and reading of a finding's text.
 package texttreefill
 
 import (
@@ -110,7 +107,7 @@ var fillBatch = 1000
 // (nodeTextAttributes; api/reasoning_routes.go, api/constraint_routes.go, api/going.go, and the
 // lens catalogue's migrations and graphstore.AddLensKind), and a finding of a lens, found from its
 // lens through its part_of tuple, whose text is the newest value of its `text` tuple
-// (findingTextHeld, findingText; api/reasoning_routes.go).
+// (findingTextHeld, refs.FindingTextSQL; api/reasoning_routes.go).
 const (
 	kindComment     = "comment"
 	kindMessage     = "message"
@@ -156,27 +153,17 @@ func nodeTextHeld(kind string) string {
 	return `node.kind = '` + kind + `' and (` + strings.Join(held, ` or `) + `)`
 }
 
-// findingText is the SQL of the text of the finding whose graph_nodes row is node: the newest
-// value of its `text` tuple, and null where that tuple was retracted, as refs' standingText reads
-// a finding's text. The text is a value tuple of the finding's block node and no attribute of its
-// row (graphstore.AttributeText).
-const findingText = `(select case when said.asserted then said.to_id end
-		  from graph_tuples said
-		 where said.from_kind = node.kind and said.from_id = node.id
-		   and said.kind = '` + graphstore.AttributeText + `' and said.to_kind = '` + graphstore.KindValue + `'
-		 order by said.seq desc
-		 limit 1)`
-
 // findingTextHeld is the SQL test that the graph_nodes row node is a finding of a lens whose text
-// holds something. The findings are found from the lenses, through the part_of tuple the finding
-// write states from each finding's block node to its lens (api's writeReasoningNodes), which
-// graph_tuples_as_of_in reads by its far end - the index of a node's inbound tuples, partial on
-// the `to_kind <> 'value'` the lookup repeats: graph_nodes has no index that a test of a block's
-// id prefix (graphstore.FindingIDSQL) could use under the database's collation, so that test
-// alone would walk every block node, the documents' blocks among them, on each of a batch's two
-// statements. Every such tuple, standing or retracted, names a finding the write placed, and the
-// list holds each finding once however many it holds (in), so the rows are those the test of the
-// id names; that test stays, as a guard over the rows the lookup found.
+// holds something: refs.FindingTextSQL, the one reading of a finding's text, which answers the
+// empty string where the finding holds none. The findings are found from the lenses, through the
+// part_of tuple the finding write states from each finding's block node to its lens (api's
+// writeReasoningNodes), which graph_tuples_as_of_in reads by its far end - the index of a node's
+// inbound tuples, partial on the `to_kind <> 'value'` the lookup repeats: graph_nodes has no index
+// that a test of a block's id prefix (graphstore.FindingIDSQL) could use under the database's
+// collation, so that test alone would walk every block node, the documents' blocks among them, on
+// each of a batch's two statements. Every such tuple, standing or retracted, names a finding the
+// write placed, and the list holds each finding once however many it holds (in), so the rows are
+// those the test of the id names; that test stays, as a guard over the rows the lookup found.
 var findingTextHeld = `node.kind = '` + refs.BlockNodeKind + `' and node.id in (
 			select placed.from_id
 			  from graph_nodes lens
@@ -184,7 +171,7 @@ var findingTextHeld = `node.kind = '` + refs.BlockNodeKind + `' and node.id in (
 			   and placed.kind = '` + graphstore.TuplePartOf + `' and placed.from_kind = '` + refs.BlockNodeKind + `'
 			   and placed.to_kind <> '` + graphstore.KindValue + `'
 			 where lens.kind = '` + graphstore.KindLens + `'
-		) and ` + graphstore.FindingIDSQL("node.id") + ` and ` + findingText + ` <> ''`
+		) and ` + graphstore.FindingIDSQL("node.id") + ` and ` + refs.FindingTextSQL("node") + ` <> ''`
 
 // nodeRows is storedTexts' rows of graph_nodes that held tests true of, as the kind of row kind
 // names, each keyed by its id and dated by its made_at, the moment its row was first written.
@@ -567,7 +554,7 @@ func textsOf(ctx context.Context, fill *store.Pool, found []candidate) ([]texttr
 // textsOfKind reads back the stored texts of one kind of row by key. A row a delete took between
 // the batch's listing and this read is simply absent, and so is the text it held. A row of
 // graph_nodes answers each of its texts that holds something: each attribute nodeTextAttributes
-// names for its kind, or a finding's text (findingText).
+// names for its kind, or a finding's text (refs.FindingTextSQL).
 func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids []string) ([]string, error) {
 	switch kind {
 	case kindComment:
@@ -598,7 +585,7 @@ func textsOfKind(ctx context.Context, fill *store.Pool, kind string, owners, ids
 	case kindFinding:
 		return textColumn(ctx, fill, kind, `
 			select finding.said from (
-				select `+findingText+` as said from graph_nodes node
+				select `+refs.FindingTextSQL("node")+` as said from graph_nodes node
 				 where node.kind = '`+refs.BlockNodeKind+`' and node.id = any($1::text[])
 			) finding
 			 where finding.said <> ''

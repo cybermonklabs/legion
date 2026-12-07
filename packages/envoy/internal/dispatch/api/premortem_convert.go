@@ -941,9 +941,8 @@ func (s *server) convertPremortemRoute(w http.ResponseWriter, r *http.Request) {
 	// The report reads its lens's verdict and its risks' texts where they stand, as a write's own
 	// answer does. A conversion that wrote them then stores their trees behind its commit, so for a
 	// caller that asked for the trees the store finds those readings in the process's cache
-	// (priorityAnswer); both take the texts from the one walk of the report (PremortemReport.texts).
-	// A dry run rolled its writes back, and a document converted already wrote nothing and answers
-	// no verdict and no risk, so neither stores a tree.
+	// (priorityAnswer). A dry run rolled its writes back, and a document converted already wrote
+	// nothing and answers no verdict and no risk, so neither stores a tree.
 	shapeBuilt(wantsDisplayTrees(r), report.shape)
 	if !report.DryRun {
 		s.storeDisplayTrees(ctx, r.PathValue("key"), walkedTexts(report.texts)...)

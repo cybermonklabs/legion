@@ -585,7 +585,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 	// issue's references read reads a row's name (referenceLinkReads). Each excerpt stands on the
 	// heap, so its field stays where it is registered however the list grows after it.
 	read := issueProposed{Issue: key, Nodes: []proposedNode{}}
-	shapeBuilt(wantsDisplayTrees(r), func(reader *displayTreeReader) {
+	shapeBuilt(wantsDisplayTrees(r), func(trees *displayTreeReader) {
 		for _, target := range targets {
 			// A node its loader answers none of - a block no version holds now - is no node of the
 			// graph, and the read leaves it out as every read of the graph does.
@@ -593,7 +593,7 @@ func (s *server) listIssueProposed(w http.ResponseWriter, r *http.Request) {
 				proposed := proposedNode{Node: node.Node}
 				if node.Excerpt != nil {
 					proposed.Excerpt = &graphExcerptRead{GraphExcerpt: *node.Excerpt}
-					reader.textIn(graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text)
+					trees.textIn(graphTextMode(node.Node), &proposed.Excerpt.TextTree, node.Excerpt.Text)
 				}
 				read.Nodes = append(read.Nodes, proposed)
 			}

@@ -529,8 +529,7 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer reads its texts where they stand, as a write's own answer does, before the write
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer). Both take the texts from the
-	// one walk of the answer (lensInvoked.texts).
+	// finds those readings in the process's cache (priorityAnswer).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
@@ -616,7 +615,7 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 	}
 	answer := findingWritten(written[0], input.Text)
 	// The answer reads its text where it stands before the write stores its tree behind its
-	// commit, both from the one walk of the answer (lensFinding.texts), as invokeLens does.
+	// commit, as invokeLens does.
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(ctx, answer.ID, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
@@ -755,8 +754,7 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer reads its texts where they stand, as a write's own answer does, before the write
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer). Both take the texts from the
-	// one walk of a risk's texts (riskTexts.texts).
+	// finds those readings in the process's cache (priorityAnswer).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)

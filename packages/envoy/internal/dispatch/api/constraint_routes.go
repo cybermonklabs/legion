@@ -211,8 +211,7 @@ func (s *server) writeConstraint(w http.ResponseWriter, r *http.Request) {
 	}
 	// The answer reads its texts where they stand, as a write's own answer does, before the write
 	// stores their trees behind its commit, so for a caller that asked for the trees the store
-	// finds those readings in the process's cache (priorityAnswer). Both take the texts from the
-	// one walk of the answer (constraintRead.texts).
+	// finds those readings in the process's cache (priorityAnswer).
 	shapeBuilt(wantsDisplayTrees(r), answer.shape)
 	s.storeDisplayTrees(ctx, id, walkedTexts(answer.texts)...)
 	WriteJSON(w, http.StatusCreated, answer)
