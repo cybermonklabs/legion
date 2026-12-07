@@ -442,13 +442,14 @@ job_steps_test(
     ],
 )
 
-# dispatch-ui. Beside its actions, what its two checks that run in the checkout read outside the
-# files its targets hold: the census of the web package's guides and scripts reads the workflows,
-# guides and citing files of //:reads_dispatch_census and the citing files of other packages; the
-# clone gate reads the two packages' sources and its baseline, which the targets hold, and on a
-# merge group runs edited-migrations-base.sh, which fetches through fetch-depth-if-shallow.sh, for
-# main's commit under the group, whose baseline its ratchet reads
-# (packages/dispatch/web/scripts/clone-gate.ts).
+# dispatch-ui: the files the steps of the dispatch-ui job read, a job no workflow holds now; the
+# configuration arm64 requests this target in the pattern set dispatch-ui/dispatch-ui. job-steps.sh
+# parses its actions and YAML files (the workflows of //:reads_dispatch_census and the acceptance
+# compose file) and runs bash -n over its shell scripts; it runs neither of the job's two checks
+# that read the checkout. Those are targets of their own: //packages/dispatch:census_guidance_scripts
+# runs the census of the web package's guides and scripts over the whole tree (//:tree), and
+# //packages/dispatch:check_clones runs the clone gate, which reads its base from the shard plan's
+# CI_BASE_SHA (packages/dispatch/web/scripts/clone-gate.ts).
 job_steps_test(
     name = "dispatch-ui_steps",
     data = [

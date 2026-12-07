@@ -277,9 +277,10 @@ jobs:
         # The image's entrypoint is nats-server, which takes this line as its flags in place of the
         # image's own command, whose configuration file enables no JetStream.
         command: --jetstream
-    # Every value a test reads from the job is a fixed string, the same in every run of an
+    # Every value the job's env: gives a test is a fixed string, the same in every run of an
     # architecture, so it keeps each key (.bazelrc's ci configuration and the configurations'
-    # bare --test_env flags name them).
+    # bare --test_env flags name them). The worker image's contract-order stamp varies with the
+    # commit: the run step below passes it, and only //packages/daemon:worker_image inherits it.
     # why: .github/ci-notes/ci.md#the-services-every-shard-job-starts
     env:
       JOB_TIMEOUT_MINUTES: 60 # this job's timeout-minutes, for gh-read.sh's wait
@@ -322,6 +323,26 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # For an entry that holds the configuration x86-64-stamped or x86-64-worker-image, the
+      # history the contract entries' merge order reads, which the depth-1 checkout lacks, fetched
+      # as worker-image.yaml's contract_order step fetches it; and where the entry holds
+      # x86-64-worker-image, the checked-out commit's stamp, read as that step reads it.
+      # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
+      # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
+      - name: Fetch the history of the contract entries' merge order, and read the worker image's stamp
+        id: contract_order
+        timeout-minutes: 3
+        env:
+          ENTRY: ${{ matrix.entry.entry }}
+        run: |
+          held=$(jq -r --arg entry "$ENTRY" '.shard[] | select(.entry == $entry) | .groups[].configuration | select(. == "x86-64-stamped" or . == "x86-64-worker-image")' "$RUNNER_TEMP/shard-plan/shard-plan.json")
+          [ -n "$held" ] || exit 0
+          head=$(git rev-parse HEAD)
+          git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+          grep -qx x86-64-worker-image <<<"$held" || exit 0
+          stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
+          [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one"; exit 1; }
+          echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
       # The job token for mise's GitHub reads in the tool fallback proofs, at the one path their
       # targets name (.github/ci/jobs/BUILD.bazel), before Bazel runs this entry's tests.
       # why: .github/ci-notes/ci.md#the-tool-fallback-proof-what-it-drives-what-it-only-reasons-about-and-how-to-read-it-when-it-is-red
@@ -357,6 +378,8 @@ jobs:
           # architecture; the runner context is a step's, not a job's env.
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
+          # The stamp the step above read, empty in an entry without x86-64-worker-image.
+          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&

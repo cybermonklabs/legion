@@ -754,11 +754,11 @@ RUN mkdir -p /out \
 # to dependency selection and its listenfd package to `legion start` — static, so it runs on any
 # base. LEGION_REVISION is the commit the workflow builds; it is linked in so `legion version` names
 # it, and the build refuses without it. LEGION_CONTRACT_ORDER is that commit's contract entries in
-# main's merge order, the stamp worker-image.yaml reads with scripts/daemon-contract-order.sh from
-# the history this context leaves out; it is linked in as api.contractOrder, from which the daemon
-# numbers each entry by its rank, and the build refuses without it too: an unstamped `legion`
-# numbers its entries by id instead, and the stamp of a commit of no entry is `v1:`, never an empty
-# value.
+# main's merge order, the stamp that worker-image.yaml, and ci.yaml's shard job for
+# //packages/daemon:worker_image, read with scripts/daemon-contract-order.sh from the history this
+# context leaves out; it is linked in as api.contractOrder, from which the daemon numbers each entry
+# by its rank, and the build refuses without it too: an unstamped `legion` numbers its entries by id
+# instead, and the stamp of a commit of no entry is `v1:`, never an empty value.
 FROM go-source AS go
 # Declared here, after the dependency layers, so a new commit re-runs only the compile.
 ARG LEGION_REVISION

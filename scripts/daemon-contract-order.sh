@@ -32,8 +32,10 @@
 # fails naming the commit it lacks, so a shallow clone never gives a short list.
 #
 # Run from anywhere in the clone: bash scripts/daemon-contract-order.sh --stamp HEAD
-# CI runs it in release.yaml's legion_build, worker-image.yaml's build and the stamped builds of the
-# configuration x86-64-stamped (bazel/go/contract-order-status.sh); scripts/daemon-contract-order.test.sh tests it.
+# CI runs it in release.yaml's legion_build, worker-image.yaml's build, ci.yaml's shard job for the
+# configuration x86-64-worker-image (//packages/daemon:worker_image's stamp) and the stamped builds
+# of the configuration x86-64-stamped (bazel/go/contract-order-status.sh);
+# scripts/daemon-contract-order.test.sh tests it.
 set -euo pipefail
 export LC_ALL=C
 
