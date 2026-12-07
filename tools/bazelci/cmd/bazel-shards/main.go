@@ -35,17 +35,15 @@
 // With --event-name=pull_request, the payload's lane:<suffix> labels enable only their suites;
 // the other held-back pattern sets are omitted before querying. A pull_request_review must be a
 // trusted approval of a non-draft large-pr (the existing large-pr-lanes.yaml gate); it requests
-// every held-back suite. Neither event requests the worker image's pattern set,
-// worker-image/worker-image (//packages/daemon:worker_image and
-// //.github/ci/jobs:worker-image_steps, in the configuration x86-64-worker-image): it is no
-// held-back suite, and no label, lane or approval adds it. Merge groups, schedules, dispatches
-// and local plans with no event name request all targets, the worker image's among them, but a
-// workflow_dispatch whose payload's input formal-models-deep is true (a JSON true or "true";
-// another value but false, "false" or null is refused), which requests none: such a run runs the
-// formal models alone at the depth deep, in ci.yaml's formal-models-deep job, and its shard,
-// browser and lint jobs skip. The event and payload are explicit flags: no changed path selects a
-// target. Run policy changes membership alone, never the flags or tagged filter of a target that
-// remains requested.
+// every held-back suite. Neither event requests a pattern set that declares full_runs_only: no
+// label, lane or approval adds one, and none is a held-back suite's. Merge groups, schedules,
+// dispatches and local plans with no event name request all targets, those of the full_runs_only
+// sets among them, but a workflow_dispatch whose payload's input formal-models-deep is true (a
+// JSON true or "true"; another value but false, "false" or null is refused), which requests none:
+// such a run runs the formal models alone at the depth deep, in ci.yaml's formal-models-deep job,
+// and its shard, browser and lint jobs skip. The event and payload are explicit flags: no changed
+// path selects a target. Run policy changes membership alone, never the flags or tagged filter of
+// a target that remains requested.
 //
 // The shard configurations' labels of one architecture, as (configuration, label) items, are
 // placed over that architecture's shard entries (--shards-x64 x86-64 ones, --shards-arm64 arm64
@@ -94,6 +92,8 @@
 //	  "flags": [...],              the flags after --config=ci, which the job puts first
 //	  "tag": "memory",             optional: a Go build tag whose tests alone run (tagged-tests below)
 //	  "run_under": "<path>",       optional: a wrapper each test runs under, from the checkout's root
+//	  "git_reads": ["order"],      optional: what its tests read of git that a depth-1 checkout lacks
+//	  "database_skips": "broker",  optional: the database skip report of its Go tests (report-skips)
 //	  "pattern_sets": [{"from": "<job>/<unit>", "patterns": ["//a/...", "-//a/b:all"]}, ...]
 //	}
 //
@@ -109,6 +109,27 @@
 // `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel ends a hung test before
 // the runner ends the job. A shard configuration that states none, has a value at or above that
 // bound, or has a value that is no whole number is refused.
+//
+// A configuration states what its tests need besides their targets and flags in fields it
+// declares, so no shared step or script names a configuration or a unit:
+//
+//   - git_reads names, each once, order, the checked-out commit's whole history and main's,
+//     which the daemon API's contract entries' merge order reads, and stamp, that order as
+//     scripts/daemon-contract-order.sh --stamp prints it from the history order fetches. Each
+//     group of the configuration carries it into the shard plan, where ci.yaml's history step
+//     (.github/scripts/ci-entry-history.sh) reads it beside the groups' flags.
+//   - database_skips names the report of report-skips (below) that reads the configuration's Go
+//     test logs, broker or dispatch-api, on a shard configuration, and each report on one
+//     configuration at most.
+//   - A pattern set's "full_runs_only": true leaves the set out of every pull request's plan (the
+//     run policy above); the set of a held-back suite's source job is never full-runs-only, since
+//     a lane enables such a set on a pull request.
+//   - A pattern set's "dispatch_admission": true makes its tests part of the Dispatch
+//     compatibility suite, which the shard plan records as dispatch_admission (below).
+//
+// A git read or report of any other name, a git read named twice, the git read stamp without
+// order, database_skips on a browser or lint configuration or on two configurations of one
+// report, and full_runs_only on a held-back suite's set are refused.
 //
 // # The cold-seconds file
 //
@@ -141,10 +162,11 @@
 //	  "lint": [<entry>, ...]
 //	}
 //
-// dispatch_admission is present when the configuration sources include the Dispatch compatibility
-// suite. It records the full suite even when a pull request holds it back. Its inputs are Bazel's
-// source-file and build-file dependency closure, including the module definition and lock that
-// define external repositories. It selects no CI work and proves no test passed. In these plans,
+// dispatch_admission is present when a pattern set of the configuration file declares
+// dispatch_admission: of each configuration, the tests of those sets. It records the full suite
+// even when a pull request holds it back. Its inputs are Bazel's source-file and build-file
+// dependency closure, including the module definition and lock that define external
+// repositories. It selects no CI work and proves no test passed. In these plans,
 // two_builds_previous records the effective previous build, from the dispatch input or the
 // checkout's pin. Older plans omit it unless --two-builds-previous was given. Each entry is one
 // job of a matrix:
@@ -159,6 +181,7 @@
 //	    "startup_flags": [...],
 //	    "flags": [...],            the configuration's flags, then a tag's --test_filter=<filter>
 //	    "run_under": "<path>",     absent for none
+//	    "git_reads": [...],        the configuration's git_reads, absent for none
 //	    "labels_file": "shard-plan-labels/x86-64-1/<name>.txt",
 //	    "count": <the number of labels>
 //	  }, ...]
@@ -216,12 +239,13 @@
 //
 // report-skips runs the two database skip reports that the envoy-go and envoy-go-race-api jobs
 // ran before the shard plan, each with packages/envoy/scripts/database-skips.sh --report, the
-// module's one skip counter, and runs no test. envoy-go's report reads the Go test logs of the
-// configuration arm64-envoy in internal/cipher and every package under it, cmd/cipherd and
-// internal/holdrecord, and hands the counter each package that has one, as ./<dir>.
-// envoy-go-race-api's reads arm64-race-3000's logs in internal/dispatch/api, and hands it
-// ./internal/dispatch/api/. Each report runs on its own, and a failure of one leaves the other to
-// run.
+// module's one skip counter, and runs no test. Each report reads the Go test logs of the shard
+// configuration whose database_skips names it, and fails where no configuration names it. The
+// broker report, envoy-go's before the plan, reads them in internal/cipher and every package
+// under it, cmd/cipherd and internal/holdrecord, and hands the counter each package that has one,
+// as ./<dir>. The dispatch-api report, envoy-go-race-api's before the plan, reads them in
+// internal/dispatch/api, and hands it ./internal/dispatch/api/. Each report runs on its own, and
+// a failure of one leaves the other to run.
 //
 // --results is the directory the shard jobs' results artifacts were downloaded into. With several
 // matches, each artifact is in a directory of its name, bazel-results-shard-<entry>-<attempt>.
@@ -244,9 +268,9 @@
 // Bazel's last message, and where the counter refuses the count. A report whose group did not pass
 // counts nothing and passes: the shard job's own failure is the verdict, as the old reports ran
 // only after their legs passed. A report whose configuration no group of the plan runs passes only
-// where the configuration file names it as a shard configuration and holds back each of its
-// pattern sets, since the plan leaves out no other configuration a report reads. envoy-go's report
-// with no counted log prints database_skips=NONE; envoy-go-race-api's fails.
+// where the configuration file holds back each of that configuration's pattern sets, since the
+// plan leaves out no other configuration a report reads. The broker report with no counted log
+// prints database_skips=NONE; the dispatch-api report fails.
 //
 // The counter and go tool test2json run with the directory of each executable the binary's
 // LEGION_TOOL_PATH names first on PATH (bazel/tools/defs.bzl, //bazel/tools:with_tools): under

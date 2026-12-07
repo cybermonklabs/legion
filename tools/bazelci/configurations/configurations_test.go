@@ -109,3 +109,95 @@ func TestReadDoesNotBoundBrowserOrLintTimeout(t *testing.T) {
 		})
 	}
 }
+
+// declaredFieldsFixture is a configuration file whose every declared field stands where Read takes
+// it: git_reads on a shard and a lint configuration, each database skip report on a shard
+// configuration of its own, full_runs_only on a set whose source job is no held-back suite, and
+// dispatch_admission on a held-back suite's set.
+func declaredFieldsFixture() File {
+	configuration := func(name, job, from string) Configuration {
+		return Configuration{Name: name, Architecture: "arm64", Job: job, Command: "test", Flags: []string{"--test_timeout=900"},
+			PatternSets: []PatternSet{{From: from + "/unit", Patterns: []string{"//" + from + ":unit"}}}}
+	}
+	file := File{
+		HeldBackSuites: map[string]string{"slow": "slow_lane"},
+		Configurations: []Configuration{
+			configuration("reads-git", "shard", "fast"),
+			configuration("counts-broker", "shard", "slow"),
+			configuration("counts-api", "shard", "slow-api"),
+			configuration("lints", "lint", "lint"),
+		},
+	}
+	file.Configurations[0].GitReads = []string{"stamp", "order"}
+	file.Configurations[0].PatternSets[0].FullRunsOnly = true
+	file.Configurations[1].DatabaseSkips = BrokerSkips
+	file.Configurations[1].PatternSets[0].DispatchAdmission = true
+	file.Configurations[2].DatabaseSkips = DispatchAPISkips
+	file.Configurations[3].GitReads = []string{"order"}
+	return file
+}
+
+// TestReadTakesEachDeclaredField: Read takes each declared field where it stands in the fixture,
+// and gives it back as written.
+func TestReadTakesEachDeclaredField(t *testing.T) {
+	want := declaredFieldsFixture()
+	raw, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	file, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
+	if err != nil {
+		t.Fatalf("Read: %v; want each declared field taken", err)
+	}
+	if got, err := json.Marshal(file); err != nil || string(got) != string(raw) {
+		t.Errorf("Read gave\n%s\nwant\n%s", got, raw)
+	}
+}
+
+// TestReadRefusesADeclaredFieldItCannotHonour: a git read or a database skip report that is none
+// of the reader's, a git read named twice, the git read stamp without order, database_skips on a
+// browser or lint configuration or on two configurations of one report, and full_runs_only on a
+// held-back suite's set are refused, each with its reason, where the fixture otherwise reads.
+func TestReadRefusesADeclaredFieldItCannotHonour(t *testing.T) {
+	workflowPath := writeFixture(t, "workflow.yaml", "jobs:\n  shard:\n    timeout-minutes: 60\n")
+	for _, tc := range []struct {
+		name    string
+		change  func(*File)
+		refusal string
+	}{
+		{"an unknown git read", func(f *File) { f.Configurations[0].GitReads = []string{"order", "tags"} },
+			`configuration "reads-git" names the git read "tags", which is none of order, stamp`},
+		{"a repeated git read", func(f *File) { f.Configurations[3].GitReads = []string{"order", "stamp", "order"} },
+			`configuration "lints" names the git read "order" twice`},
+		{"the git read stamp without order", func(f *File) { f.Configurations[0].GitReads = []string{"stamp"} },
+			`configuration "reads-git" names the git read stamp and not order`},
+		{"an unknown database skip report", func(f *File) { f.Configurations[1].DatabaseSkips = "envoy-go" },
+			`configuration "counts-broker" names the database skip report "envoy-go", which is none of broker, dispatch-api`},
+		{"a database skip report of a lint configuration", func(f *File) {
+			f.Configurations[2].DatabaseSkips = ""
+			f.Configurations[3].DatabaseSkips = DispatchAPISkips
+		}, `configuration "lints" names the database skip report "dispatch-api" and runs in the job lint`},
+		{"a database skip report of a browser configuration", func(f *File) {
+			c := &f.Configurations[2]
+			c.Job, c.BrowserJob = "browser", "alone"
+		}, `configuration "counts-api" names the database skip report "dispatch-api" and runs in the job browser`},
+		{"a database skip report of two configurations", func(f *File) { f.Configurations[0].DatabaseSkips = DispatchAPISkips },
+			`configurations "reads-git" and "counts-api" both name the database skip report "dispatch-api"`},
+		{"full_runs_only on a held-back suite's set", func(f *File) { f.Configurations[1].PatternSets[0].FullRunsOnly = true },
+			`configuration "counts-broker" has the pattern set of slow/unit, which is full_runs_only and of the held-back suite slow`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			file := declaredFieldsFixture()
+			tc.change(&file)
+			raw, err := json.Marshal(file)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := Read(writeFixture(t, "configurations.json", string(raw)), workflowPath)
+			if err == nil || got != nil || !strings.Contains(err.Error(), tc.refusal) {
+				t.Fatalf("Read: file %v, error %v; want refusal %q", got, err, tc.refusal)
+			}
+		})
+	}
+}

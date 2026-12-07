@@ -99,6 +99,7 @@ type planGroup struct {
 	StartupFlags  []string `json:"startup_flags"`
 	Flags         []string `json:"flags"`
 	RunUnder      string   `json:"run_under,omitempty"`
+	GitReads      []string `json:"git_reads,omitempty"`
 	LabelsFile    string   `json:"labels_file"`
 	Count         int      `json:"count"`
 }

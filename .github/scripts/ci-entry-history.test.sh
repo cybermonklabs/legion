@@ -66,7 +66,7 @@ checkout() {
 write_plan() {
   local dir=$1 groups=$2 plan_base=${3:-$base} job=${4:-shard}
   jq -n --arg base "$plan_base" --arg job "$job" --argjson groups "$groups" '
-    [{entry: "selected", groups: [{configuration: "x86-64-worker-image", flags: []}]}] as $image
+    [{entry: "selected", groups: [{configuration: "stamp-reader", flags: [], git_reads: ["order", "stamp"]}]}] as $image
     | {ci_base_sha: $base, shard: $image, browser: $image, lint: $image}
     | .[$job] = [{entry: "selected", groups: $groups}, {entry: "other", groups: $image[0].groups}]
   ' > "$dir/runner/shard-plan/shard-plan.json"
@@ -103,7 +103,11 @@ no_stamp() { check "it appends no stamp or other output" "$(is "$output" 'before
 no_history='[{"configuration":"x86-64-stamped","flags":["--test_env=CI_BASE_SHA=literal"]}]'
 base_history='[{"configuration":"base-reader","flags":["--test_env=CI_BASE_SHA"]}]'
 order_history='[{"configuration":"order-reader","flags":["--workspace_status_command=bazel/go/contract-order-status.sh"]}]'
-image_history='[{"configuration":"x86-64-worker-image","flags":[]}]'
+# A group's git_reads, the field its configuration declares, asks for what it names whatever the
+# configuration is called; a configuration's name asks for nothing.
+order_reads_history='[{"configuration":"order-only","flags":[],"git_reads":["order"]}]'
+stamp_history='[{"configuration":"stamp-reader","flags":[],"git_reads":["order","stamp"]}]'
+named_history='[{"configuration":"x86-64-worker-image","flags":[]}]'
 
 echo 'case: groups needing no history do not fetch, in any job'
 for job in shard browser lint; do
@@ -119,7 +123,7 @@ done
 
 echo 'case: an absent entry selects no other entry or job'
 dir=$(checkout feature --depth=1)
-write_plan "$dir" "$image_history"
+write_plan "$dir" "$stamp_history"
 git -C "$dir" remote set-url origin "$work/absent-origin"
 history "$dir" shard absent
 check "it exits 0" "$(is "$status" 0)"
@@ -161,6 +165,26 @@ check "the unrelated base was not fetched" "$(is "$(holds "$dir" "$base")" false
 check "it fetched once" "$(is "$(fetches "$dir")" 1)"
 no_stamp
 
+echo 'case: git_reads order alone fetches the complete order histories without a stamp'
+dir=$(checkout feature --depth=1)
+write_plan "$dir" "$order_reads_history"
+history "$dir"
+check "it exits 0" "$(is "$status" 0)"
+check "HEAD's whole history is available" "$(is "$(git -C "$dir" rev-list --count HEAD)" 4)"
+check "main's whole history is available" "$(is "$(git -C "$dir" rev-list --count refs/remotes/origin/main)" 3)"
+check "it fetched once" "$(is "$(fetches "$dir")" 1)"
+no_stamp
+
+echo 'case: a group named x86-64-worker-image that declares no git_reads fetches nothing and appends no stamp'
+dir=$(checkout feature --depth=1)
+write_plan "$dir" "$named_history" "$root"
+git -C "$dir" remote set-url origin "$work/absent-origin"
+history "$dir"
+check "it exits 0 despite its unavailable origin" "$(is "$status" 0)"
+check "it makes no fetch" "$(is "$(fetches "$dir")" 0)"
+check "it leaves HEAD one commit deep" "$(is "$(git -C "$dir" rev-list --count HEAD)" 1)"
+no_stamp
+
 echo 'case: order and base requirements from separate groups both run'
 dir=$(checkout feature --depth=1)
 write_plan "$dir" "$(jq -cn --argjson a "$order_history" --argjson b "$base_history" '$a + $b')"
@@ -172,10 +196,10 @@ check "HEAD's root is present" "$(holds "$dir" "$root")"
 check "the whole checkout stays whole when fetching the base" "$(is "$(git -C "$dir" rev-parse --is-shallow-repository)" false)"
 no_stamp
 
-echo 'case: the worker image appends the real merge-order stamp in every job'
+echo 'case: git_reads order and stamp, in a group of any configuration name, append the real merge-order stamp in every job'
 for job in shard browser lint; do
   dir=$(checkout feature --depth=1)
-  write_plan "$dir" "$image_history" "$root" "$job"
+  write_plan "$dir" "$stamp_history" "$root" "$job"
   history "$dir" "$job"
   check "$job exits 0" "$(is "$status" 0)"
   check "$job appends the nonempty stamp in merge order" "$(is "$output" "$(printf 'before=kept\nstamp=%s' "$expected_stamp")")"
@@ -184,7 +208,7 @@ done
 
 echo 'case: order fetching already supplies an ancestral base, so it is not fetched twice'
 dir=$(checkout feature --depth=1)
-write_plan "$dir" "$(jq -cn --argjson a "$image_history" --argjson b "$base_history" '$a + $b')" "$root"
+write_plan "$dir" "$(jq -cn --argjson a "$stamp_history" --argjson b "$base_history" '$a + $b')" "$root"
 history "$dir"
 check "it exits 0" "$(is "$status" 0)"
 check "only one fetch is needed" "$(is "$(fetches "$dir")" 1)"
@@ -206,7 +230,7 @@ no_stamp
 
 echo 'case: a failed order fetch stops before the stamp'
 dir=$(checkout feature --depth=1)
-write_plan "$dir" "$image_history"
+write_plan "$dir" "$stamp_history"
 git -C "$dir" remote set-url origin "$work/absent-origin"
 history "$dir"
 check "git's fetch failure propagates" "$(is "$status" 128)"
@@ -229,7 +253,7 @@ no_stamp
 
 echo 'case: a missing stamp helper cannot emit a successful stamp'
 dir=$(checkout feature --depth=1)
-write_plan "$dir" "$image_history"
+write_plan "$dir" "$stamp_history"
 rm "$dir/scripts/daemon-contract-order.sh"
 history "$dir"
 check "the missing stamp script fails" "$(is "$status" 127)"
@@ -237,7 +261,7 @@ no_stamp
 
 echo 'case: a real stamp refusal propagates without a success output'
 dir=$(checkout duplicate --depth=1)
-write_plan "$dir" "$image_history"
+write_plan "$dir" "$stamp_history"
 history "$dir"
 check "the stamp helper's refusal propagates" "$(is "$status" 1)"
 check "it names the duplicate contract id" "$(contains "$err" 'holds two entries of the id 20260303000000')"
@@ -245,7 +269,7 @@ no_stamp
 
 echo 'case: an order request in a whole clone retains the unshallow refusal'
 dir=$(checkout feature)
-write_plan "$dir" "$image_history"
+write_plan "$dir" "$stamp_history"
 history "$dir"
 check "git's unshallow refusal propagates" "$(is "$status" 128)"
 no_stamp

@@ -68,11 +68,12 @@ The configuration `x86-64-stamped` (the pattern set `daemon-go/merge-order`,
 HEAD's history back to main's first-parent line and main's own history, and fails in a shallow
 clone, naming what the clone lacks; Bazel then fails the configuration's command.
 
-The shard job checks out one commit deep, so its step "Fetch the git history this entry's
-configurations read, and read the worker image's stamp" (`.github/workflows/ci.yaml#shard`)
+The shard job checks out one commit deep, so its step "Fetch the git history this entry's groups
+read, and read the contract-order stamp their git_reads ask for" (`.github/workflows/ci.yaml#shard`)
 fetches that history first, with no blob, in each entry whose plan groups run
 `bazel/go/contract-order-status.sh` as their workspace status command, as `x86-64-stamped` does,
-or hold `x86-64-worker-image`, whose stamp reads the same order
+or have `order` in their `git_reads`, the field a configuration declares, as `x86-64-worker-image`
+does for its stamp, which reads the same order
 (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
 The daemon-go job fetched it the same way before the shard plan, in its step "Fetch history for
 HEAD's contract entries in main's merge order".

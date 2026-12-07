@@ -25,27 +25,61 @@ type File struct {
 
 // Configuration describes one required build or test invocation before its targets are split.
 type Configuration struct {
-	Name         string       `json:"name"`
-	Architecture string       `json:"architecture"`
-	Job          string       `json:"job"`
-	BrowserJob   string       `json:"browser_job,omitempty"`
-	Command      string       `json:"command"`
-	StartupFlags []string     `json:"startup_flags,omitempty"`
-	Flags        []string     `json:"flags"`
-	Tag          string       `json:"tag,omitempty"`
-	RunUnder     string       `json:"run_under,omitempty"`
-	PatternSets  []PatternSet `json:"pattern_sets"`
+	Name         string   `json:"name"`
+	Architecture string   `json:"architecture"`
+	Job          string   `json:"job"`
+	BrowserJob   string   `json:"browser_job,omitempty"`
+	Command      string   `json:"command"`
+	StartupFlags []string `json:"startup_flags,omitempty"`
+	Flags        []string `json:"flags"`
+	Tag          string   `json:"tag,omitempty"`
+	RunUnder     string   `json:"run_under,omitempty"`
+	// GitReads is what the configuration's tests read of git that a depth-1 checkout lacks, each
+	// one of gitReads once. Each group of the configuration in the shard plan carries it, and
+	// ci.yaml's history step reads it there.
+	GitReads []string `json:"git_reads,omitempty"`
+	// DatabaseSkips names the database skip report of bazel-shards report-skips that counts the
+	// skips of the configuration's Go tests: one of DatabaseSkipReports, on one shard
+	// configuration.
+	DatabaseSkips string       `json:"database_skips,omitempty"`
+	PatternSets   []PatternSet `json:"pattern_sets"`
 }
 
 // PatternSet is one set of target patterns, read left to right. A leading - subtracts.
 type PatternSet struct {
 	From     string   `json:"from"`
 	Patterns []string `json:"patterns"`
+	// FullRunsOnly leaves the set out of the plan of every pull request, a trusted approval's
+	// included: only a full run requests it. A lane enables a held-back suite's sets on a pull
+	// request, so such a set is never full-runs-only.
+	FullRunsOnly bool `json:"full_runs_only,omitempty"`
+	// DispatchAdmission makes the set's tests part of the Dispatch compatibility suite, which the
+	// plan records whole as its dispatch_admission evidence, whatever the run requests.
+	DispatchAdmission bool `json:"dispatch_admission,omitempty"`
 }
 
 // tags are the build tags whose tests a configuration may run alone.
 // Each has a configuration of the same name in .bazelrc.
 var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobuild"}
+
+// gitReads are what a configuration's git_reads may name, each of which ci.yaml's history step
+// (.github/scripts/ci-entry-history.sh) gets before Bazel runs: order, the checked-out commit's
+// whole history and main's, which the daemon API's contract entries' merge order reads; and
+// stamp, that order as scripts/daemon-contract-order.sh --stamp prints it from the history order
+// fetches, which the step writes as its output stamp.
+var gitReads = []string{"order", "stamp"}
+
+// The database skip reports of bazel-shards report-skips, each the value of database_skips on
+// the shard configuration whose Go test logs it reads.
+const (
+	// BrokerSkips counts the broker, broker command and hold-record packages.
+	BrokerSkips = "broker"
+	// DispatchAPISkips counts the Dispatch API's package.
+	DispatchAPISkips = "dispatch-api"
+)
+
+// DatabaseSkipReports are what a configuration's database_skips may name.
+var DatabaseSkipReports = []string{BrokerSkips, DispatchAPISkips}
 
 var configurationName = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
 var laneName = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -123,6 +157,8 @@ func (f *File) validate(shardJobSeconds int) error {
 		}
 	}
 	names := map[string]bool{}
+	// The configuration each database skip report reads.
+	skipReports := map[string]string{}
 	// One runner runs each browser or lint job.
 	jobArchitecture := map[string]string{}
 	for _, c := range f.Configurations {
@@ -133,6 +169,18 @@ func (f *File) validate(shardJobSeconds int) error {
 			return fmt.Errorf("two configurations are named %q", c.Name)
 		}
 		names[c.Name] = true
+		if c.DatabaseSkips != "" {
+			if other, ok := skipReports[c.DatabaseSkips]; ok {
+				return fmt.Errorf("configurations %q and %q both name the database skip report %q, which reads the Go test logs of one configuration", other, c.Name, c.DatabaseSkips)
+			}
+			skipReports[c.DatabaseSkips] = c.Name
+		}
+		for _, set := range c.PatternSets {
+			job, _, _ := strings.Cut(set.From, "/")
+			if lane := f.HeldBackSuites[job]; set.FullRunsOnly && lane != "" {
+				return fmt.Errorf("configuration %q has the pattern set of %s, which is full_runs_only and of the held-back suite %s: lane:%s would enable on a pull request a set that no pull request requests", c.Name, set.From, job, lane)
+			}
+		}
 		if c.Job == "shard" {
 			continue
 		}
@@ -183,6 +231,25 @@ func (c Configuration) validate(shardJobSeconds int) error {
 			if strings.HasPrefix(flag, "--test_filter") {
 				return fmt.Errorf("names the tag %q and the flag %s: the tag's filter is computed, never written", c.Tag, flag)
 			}
+		}
+	}
+	for i, read := range c.GitReads {
+		if !slices.Contains(gitReads, read) {
+			return fmt.Errorf("names the git read %q, which is none of %s", read, strings.Join(gitReads, ", "))
+		}
+		if slices.Contains(c.GitReads[:i], read) {
+			return fmt.Errorf("names the git read %q twice", read)
+		}
+	}
+	if slices.Contains(c.GitReads, "stamp") && !slices.Contains(c.GitReads, "order") {
+		return fmt.Errorf("names the git read stamp and not order: the stamp reads the merge-order history that order fetches, which a depth-1 checkout lacks")
+	}
+	if c.DatabaseSkips != "" {
+		if !slices.Contains(DatabaseSkipReports, c.DatabaseSkips) {
+			return fmt.Errorf("names the database skip report %q, which is none of %s", c.DatabaseSkips, strings.Join(DatabaseSkipReports, ", "))
+		}
+		if c.Job != "shard" {
+			return fmt.Errorf("names the database skip report %q and runs in the job %s: report-skips reads the shard jobs' results alone", c.DatabaseSkips, c.Job)
 		}
 	}
 	for _, word := range append(append(slices.Clone(c.StartupFlags), c.Flags...), c.RunUnder) {

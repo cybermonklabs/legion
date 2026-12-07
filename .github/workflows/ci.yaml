@@ -324,18 +324,19 @@ jobs:
       # read off the plan's groups and fetched with no blob before Bazel runs: the plan's
       # ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's
       # history and main's, which the contract entries' merge order reads, for one whose workspace
-      # status command is bazel/go/contract-order-status.sh or that holds x86-64-worker-image,
-      # fetched as worker-image.yaml's contract_order step fetches it. The fetch with no blob makes
-      # origin the checkout's promisor remote, so a blob a test reads later comes from origin then,
-      # and a test's own fetch from origin takes no blob either, as the move registry's of the
-      # commits from the base to HEAD (tools/moves/registry/registry_test.go). Where the entry holds
-      # x86-64-worker-image, the step then reads the checked-out commit's stamp, as that step reads
-      # it. The browser and lint jobs run this step too.
+      # status command is bazel/go/contract-order-status.sh or whose git_reads, the field its
+      # configuration declares, holds order, fetched as worker-image.yaml's contract_order step
+      # fetches it. The fetch with no blob makes origin the checkout's promisor remote, so a blob a
+      # test reads later comes from origin then, and a test's own fetch from origin takes no blob
+      # either, as the move registry's of the commits from the base to HEAD
+      # (tools/moves/registry/registry_test.go). Where a group's git_reads holds stamp, the step
+      # then reads the checked-out commit's contract-order stamp, as that step reads it. The step
+      # names no configuration. The browser and lint jobs run this step too.
       # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
       # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
       - &git_history
-        name: Fetch the git history this entry's configurations read, and read the worker image's stamp
+        name: Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for
         id: history
         timeout-minutes: 3
         env:
@@ -377,7 +378,7 @@ jobs:
           # architecture; the runner context is a step's, not a job's env.
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-          # The stamp the step above read, empty in an entry without x86-64-worker-image.
+          # The stamp the step above read, empty in an entry whose groups' git_reads ask for none.
           LEGION_CONTRACT_ORDER: ${{ steps.history.outputs.stamp }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-

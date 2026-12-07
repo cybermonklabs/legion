@@ -7,18 +7,11 @@ import (
 	"strings"
 )
 
-// workerImageSet is the pattern set of the worker image's targets, //packages/daemon:worker_image
-// and //.github/ci/jobs:worker-image_steps, which the configuration x86-64-worker-image holds. No
-// plan of a pull request requests it: not a pull_request, whatever its labels, and not a trusted
-// pull_request_review approval, which requests every held-back suite. It is no held-back suite,
-// so no lane enables it. A merge group, a schedule, a dispatch and a local plan request it.
-const workerImageSet = "worker-image/worker-image"
-
 // runPolicy changes only membership. A requested target keeps its configuration's flags,
 // tagged filter and environment in every event.
 type runPolicy struct {
 	// pullRequest is a pull_request or a trusted pull_request_review approval: the plan leaves
-	// out workerImageSet.
+	// out each pattern set that declares full_runs_only, which no label, lane or approval adds.
 	pullRequest bool
 	// holdBack is a pull_request alone: the plan also leaves out each held-back suite's pattern
 	// sets, except the sets of each suite whose lane is in lanes.
@@ -88,7 +81,7 @@ func readRunPolicy(name, path string) (runPolicy, error) {
 	if !strings.EqualFold(review.State, "approved") || event.PullRequest.Draft || !large || !trusted {
 		return runPolicy{}, fmt.Errorf("pull_request_review is not a trusted approval of a non-draft large-pr")
 	}
-	// A trusted approval requests every held-back suite, and still not the worker image.
+	// A trusted approval requests every held-back suite, and still no full_runs_only set.
 	return runPolicy{pullRequest: true}, nil
 }
 

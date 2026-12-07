@@ -123,9 +123,9 @@ func evenColdSeconds(t *testing.T, file configurations.File) string {
 
 // sampleConfigurations is a configuration file of each kind: shards on both architectures, a
 // label two configurations share, a tagged configuration, a build configuration whose compile-only
-// target is manual, a test configuration with a manual test, the browser jobs and lint; a
-// cold-seconds file that lists some of their labels; and answers, what the query gives each
-// configuration.
+// target is manual, a test configuration with a manual test, the browser jobs and lint, a shard
+// and the lint configuration declaring git_reads; a cold-seconds file that lists some of their
+// labels; and answers, what the query gives each configuration.
 func sampleConfigurations(t *testing.T, root string) (configs, cold string, answers map[string][]target) {
 	t.Helper()
 	goFile(t, filepath.Join(root, "pkg", "tagged", "memory_test.go"), "memory", "func TestUnderMemory(t *testing.T) {}")
@@ -139,7 +139,7 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 	file := configurations.File{Configurations: []configurations.Configuration{
 		{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=60,300,900,1800"},
 			PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//pkg/a/...", "-//pkg/a/skip:all"}}, {From: "b/b", Patterns: []string{"//pkg/shared:shared_test"}}}},
-		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
+		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"}, GitReads: []string{"order", "stamp"},
 			PatternSets: []configurations.PatternSet{{From: "c/c", Patterns: []string{"//pkg/c/...", "//pkg/shared:shared_test"}}}},
 		{Name: "x86-64-build", Architecture: "x86-64", Job: "shard", Command: "build", Flags: []string{"--test_timeout=60,300,900,1800"},
 			PatternSets: []configurations.PatternSet{{From: "d/compile-only", Patterns: []string{"//pkg/d:d_benchdb_build", "//pkg/d"}}, {From: "d/wild", Patterns: []string{"//pkg/d2/..."}}}},
@@ -151,7 +151,7 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/alone", Patterns: []string{"//web:alone_a", "//web:alone_b"}}}},
 		{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{},
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
-		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{}, GitReads: []string{"order"},
 			PatternSets: []configurations.PatternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
 	}}
 	configs = filepath.Join(root, "configurations.json")
@@ -357,12 +357,13 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 		t.Errorf("the run did not print %q for its %d labels with no row: %s", line, unlisted, stderr.String())
 	}
 
-	// Each group carries its configuration's command and flags, and its label file holds its labels.
+	// Each group carries its configuration's command, flags and git_reads, and its label file holds
+	// its labels.
 	for _, e := range append(append(slices.Clone(p.Shard), p.Browser...), p.Lint...) {
 		for _, g := range e.Groups {
 			c := byName[g.Configuration]
-			if g.Command != c.Command || !slices.Equal(g.StartupFlags, nonNil(c.StartupFlags)) || g.RunUnder != c.RunUnder {
-				t.Errorf("%s/%s: command %s, startup %v, run-under %q; want those of its configuration", e.Entry, g.Configuration, g.Command, g.StartupFlags, g.RunUnder)
+			if g.Command != c.Command || !slices.Equal(g.StartupFlags, nonNil(c.StartupFlags)) || g.RunUnder != c.RunUnder || !slices.Equal(g.GitReads, c.GitReads) {
+				t.Errorf("%s/%s: command %s, startup %v, run-under %q, git reads %v; want those of its configuration", e.Entry, g.Configuration, g.Command, g.StartupFlags, g.RunUnder, g.GitReads)
 			}
 			wantFlags := nonNil(c.Flags)
 			if c.Name == "arm64-memory" {
@@ -945,20 +946,23 @@ func writePreviousPin(t *testing.T, root, previous string) {
 }
 
 // The real planner and query decoders consume the two native query envelopes. The suite metadata
-// remains complete on a held-back pull request without adding any suite target to its jobs.
+// remains complete on a held-back pull request without adding any suite target to its jobs. The
+// suite is the sets that declare dispatch_admission, of a job named pair-builds here; a set of a
+// job named dispatch-two-builds that declares no dispatch_admission is no part of it, so the
+// suite's query and its input graph name //pair:go_test alone.
 func TestPlanRecordsDispatchAdmissionWithoutSelectingWork(t *testing.T) {
 	root, commits := gitRepo(t, "previous", "head")
 	writePreviousPin(t, root, commits[0])
 	file := configurations.File{
-		HeldBackSuites: map[string]string{"dispatch-two-builds": "dispatch_two_builds"},
+		HeldBackSuites: map[string]string{"pair-builds": "pair_builds"},
 		Configurations: []configurations.Configuration{
 			{Name: "pair", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=1800"},
 				PatternSets: []configurations.PatternSet{
-					{From: "fast/unit", Patterns: []string{"//fast:unit"}},
-					{From: "dispatch-two-builds/previous", Patterns: []string{"//pair:go_test"}},
+					{From: "dispatch-two-builds/unit", Patterns: []string{"//fast:unit"}},
+					{From: "pair-builds/previous", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}},
 				}},
 			{Name: "pair-same", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--config=twobuild-same", "--test_timeout=1800"},
-				PatternSets: []configurations.PatternSet{{From: "dispatch-two-builds/same", Patterns: []string{"//pair:go_test"}}}},
+				PatternSets: []configurations.PatternSet{{From: "pair-builds/same", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}}}},
 		},
 	}
 	configs := filepath.Join(root, "configurations.json")

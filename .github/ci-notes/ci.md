@@ -44,7 +44,8 @@ traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 `changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
 
 The same JSON envelope includes versioned `dispatch_admission` metadata for release readers.
-It records the full configured compatibility suite from the existing `dispatch-two-builds/` source metadata, including labels held back from a pull request.
+It records the full configured compatibility suite, the tests of each pattern set of `.github/ci/configurations.json` that declares `"dispatch_admission": true` (the four sets from `dispatch-two-builds/`), including labels held back from a pull request.
+The plan reads that field alone, so a set's source job decides nothing of the evidence.
 It does not add a target to the run or select work from changed paths.
 
 The planner queries Bazel's source-file dependency closure and `buildfiles()` for those labels.
@@ -128,7 +129,7 @@ At five arm64 entries, `arm64-1` with its 2.64 ends at 51.7 and `arm64-4` with i
 
 ## A lane label turns on one slow suite on a pull request
 
-An ordinary `pull_request` run requests all configured targets except the held-back suites below and the worker image's pattern set.
+An ordinary `pull_request` run requests all configured targets except the held-back suites below and each pattern set that declares `"full_runs_only": true`, the worker image's set.
 `.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
 The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
 Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
@@ -161,11 +162,12 @@ Merge groups, `workflow_dispatch` runs (including the full scratch cache drills)
 A pull request's matrices have the same entries as every other run's: six x86-64 shards, five arm64 shards, four browser entries and one lint entry.
 `dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
 
-The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) is no held-back suite and has no lane.
-The plan of a `pull_request` run leaves it out whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-A check request cannot add it either: the plan's rule for it reads no lane.
-Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request it with every other configured target.
-.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why.
+The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) declares `"full_runs_only": true`, and is no held-back suite and has no lane.
+The plan of a `pull_request` run leaves out each set that declares the field, whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+A check request cannot add such a set either: the plan's rule reads the field, and no lane, label or set name.
+`tools/bazelci/configurations/configurations.go#Read` refuses the field on a set whose source job is a held-back suite, since a lane would enable that set on a pull request.
+Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request such a set with every other configured target.
+.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why the worker image's set declares it.
 
 The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
 This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
@@ -190,18 +192,19 @@ The two extra runner jobs, `lead` and the hold, keep an approval run within the 
 Each of the three jobs is a matrix over its entries of the plan: at most 6 x86-64 and 5 arm64 shard entries, the four browser jobs (`alone`, `multiprocess`, `embedder` and `visual`) and the lint job.
 An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64.
 Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan, fetches the git objects its entry's groups read, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
-The checkout is one commit deep, so the step "Fetch the git history this entry's configurations read, and read the worker image's stamp" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
+The checkout is one commit deep, so the step "Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
 - for a group whose flags pass `--test_env=CI_BASE_SHA`, the plan's `ci_base_sha`, one commit deep, where the checkout lacks it (#the-commit-a-change-is-measured-against);
-- for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or that holds `x86-64-worker-image`, the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
+- for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or whose `git_reads` holds `order` (`x86-64-worker-image`), the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
 
 ci.yaml writes the step once, in the shard job, as the anchor `.github/workflows/ci.yaml#git_history`, and the browser and lint jobs repeat it by its alias.
-The step runs `.github/scripts/ci-entry-history.sh`, which calls `.github/scripts/fetch-depth-if-shallow.sh` for a missing base and `scripts/daemon-contract-order.sh --stamp` for the worker image's stamp.
-The flags decide the base's fetch, so a configuration that passes the base gets it in whichever job runs it.
+The step runs `.github/scripts/ci-entry-history.sh`, which calls `.github/scripts/fetch-depth-if-shallow.sh` for a missing base and `scripts/daemon-contract-order.sh --stamp` for the stamp a group's `git_reads` asks for.
+`git_reads` is a field a configuration of `.github/ci/configurations.json` declares, holding `order`, `stamp` or both, and the plan copies it into each group of that configuration; `tools/bazelci/configurations/configurations.go#Read` refuses any other value and a value named twice.
+The flags and `git_reads` decide every fetch, so a configuration that reads git gets what it reads in whichever job runs it, and the step names no configuration.
 The fetch with no blob makes origin the checkout's promisor remote: git fetches a blob a target reads when it reads it, and a test's own fetch from origin takes no blob either.
 `//packages/envoy/internal/dispatch/pmdoc/gen:differential` reads the base with `git archive` and fetches nothing itself: in run 47789266992, whose step fetched for the merge order alone, it failed with `fatal: not a tree object` on the base.
 The other base-reading checks fetch the base themselves where the checkout lacks it, as in a run outside CI, and in CI find it fetched.
 The move registry's test (`arm64-registry`) also fetches the commits from the base to the checked-out commit itself, with `.github/scripts/edited-migrations-base.sh --require-ancestor`, so a base that is no ancestor of that commit fails that test alone.
-An entry that holds `x86-64-worker-image` then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
+An entry whose groups' `git_reads` hold `stamp`, as `x86-64-worker-image`'s do, then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
@@ -354,14 +357,17 @@ The skip reports' two downloads and their count run within the same 10 minutes, 
 
 ## The database skip reports
 
-After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan.
+After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan, named `broker` and `dispatch-api` now.
 Their steps run where the job was not cancelled, so a failed browser row hides neither report, and neither report hides the browser report.
 The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- report-skips` over them; the package doc of that command says the rest.
 
 Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
 So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
-envoy-go's report reads the logs of `arm64-envoy` in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
-envoy-go-race-api's report reads the logs of `arm64-race-3000` in `internal/dispatch/api`, and hands the counter that package whole.
+Each report reads the logs of the configuration whose `database_skips` names it in `.github/ci/configurations.json`, so `report-skips` names no configuration or unit: `arm64-envoy` declares `"database_skips": "broker"`, and `arm64-race-3000` declares `"database_skips": "dispatch-api"`.
+`tools/bazelci/configurations/configurations.go#Read` refuses a report it does not know, a report on a browser or lint configuration, whose results no shard job collects, and one report on two configurations; a report that no configuration names fails.
+The broker report reads its configuration's logs in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
+The dispatch-api report reads its configuration's logs in `internal/dispatch/api`, and hands the counter that package whole.
+Each line a report prints names the report and its configuration, as `broker (arm64-envoy)`; no step or check reads those lines, and the counter's `database_skips=` line is the counter's own.
 Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
 The two reports stay apart, as the old ones were.
 

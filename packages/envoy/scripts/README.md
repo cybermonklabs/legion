@@ -733,14 +733,16 @@ stderr. A run of its own also prints each package's `pass|fail PACKAGE <seconds>
 
 `ci.yaml`'s `browser-report` job runs the two reports with `bazel-shards report-skips`
 (`tools/bazelci/cmd/bazel-shards`) over what the arm64 shard jobs collected, and runs no test
-again. envoy-go's report converts, with `go tool test2json`, the `test.log` of each Go test of
-the shard configuration `arm64-envoy` in a table package, over every shard entry that holds one,
-and runs `database-skips.sh --report` over the table packages that have a log; with none it prints
-`database_skips=NONE`. envoy-go-race-api's report does the same for `arm64-race-3000`'s logs of
-`internal/dispatch/api`, runs it over `./internal/dispatch/api/`, and fails where that suite ran
-and left no log. Each report reads each shard job's newest attempt alone, counts a test the cache
-served from its kept `test.log`, counts nothing where its configuration's group did not pass, and
-passes where a pull request held its suite back; a planned group with no results fails it.
+again. Each report reads the shard configuration whose `database_skips` names it in
+`.github/ci/configurations.json`. The broker report converts, with `go tool test2json`, the
+`test.log` of each Go test of its configuration (`arm64-envoy`) in a table package, over every
+shard entry that holds one, and runs `database-skips.sh --report` over the table packages that
+have a log; with none it prints `database_skips=NONE`. The dispatch-api report does the same for
+the logs of its configuration (`arm64-race-3000`) in `internal/dispatch/api`, runs it over
+`./internal/dispatch/api/`, and fails where that suite ran and left no log. Each report reads
+each shard job's newest attempt alone, counts a test the cache served from its kept `test.log`,
+counts nothing where its configuration's group did not pass, and passes where a pull request held
+its suite back; a planned group with no results fails it.
 `database-skips.test.sh` holds it to eight controls as
 `//packages/envoy/scripts:database_skips_test`: a skip planted through a Go overlay in `./internal/cipher/api/`,
 `./cmd/cipherd/` and `./internal/dispatch/api/` is counted; either variable unset or empty is
