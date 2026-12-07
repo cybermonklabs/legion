@@ -686,7 +686,6 @@ interface RefusedPage {
 test("web: an older build's list refusals on an issue page, the Inbox and the Delivery page read each list's route once, keep one socket open for 60 s, send no list again on it, and the next socket's snapshots make each list current", async ({
   browser,
 }) => {
-  test.setTimeout(240_000);
   const issue = await seedPage();
   await seedDeliveryFixture();
   await setPendingCredentialRequests([webRequest()]);
