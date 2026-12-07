@@ -25,8 +25,9 @@ const attributionReadingVersion = 20261130131127
 // texts row of each input, as its title, after a `Dispatch:` trailer of its body and as a commit
 // message, gives exactly the keys of the input's as_word column in each of the three lists.
 func TestTheTextsTriggerReadsTheKeysFromTheTexts(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
-	store := migratedThrough(t, attributionReadingVersion)
+	store := openMigratedTestStore(t, attributionReadingVersion)
 	if _, err := store.Pool.Exec(ctx, `
 		insert into pull_request_heads (repo, number, head_sha, head_ref, state)
 		values ('acme/widgets', 7, 'aaaa', 'legion/acme-2-fix', 'open');
