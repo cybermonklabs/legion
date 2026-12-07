@@ -33,9 +33,11 @@ const auditExportSubpage = 1000
 // auditLagStatementTimeout bounds each statement of the lag sample.
 const auditLagStatementTimeout = "5s"
 
-// boundIdleSource is the first statement of each read-only source transaction of the exporter:
-// a backend left idle inside it, its client gone, ends after 30 seconds, whatever the pool's own
-// default or the database URL says. A live transaction is never idle that long.
+// boundIdleSource is the first statement of each read-only source transaction of the exporter,
+// and of each projection fill (AuditProjection): a backend left idle inside it, its client gone,
+// ends after 30 seconds, whatever the pool's own default or the database URL says, rather than
+// when TCP keepalive notices. A live transaction is never idle that long. It adds no statement
+// timeout.
 const boundIdleSource = `select set_config('idle_in_transaction_session_timeout', '30s', true)`
 
 var (

@@ -97,6 +97,12 @@ func bfrRunCommand(t *testing.T, binary, dsn string, args []string) bfrResult {
 	return bfrStart(t, binary, dsn, args, nil).result(t)
 }
 
+// start starts the tested broker's real `audit-facts backfill` on dsn, with env added.
+func (b bfrScenario) start(t *testing.T, dsn string, env ...string) *bfrProcess {
+	t.Helper()
+	return bfrStart(t, b.in.broker, dsn, []string{"audit-facts", "backfill"}, env)
+}
+
 func (b bfrScenario) command(t *testing.T, r *writerRig, label string, env []string) bfrResult {
 	return b.commandDSN(t, r, label, r.dbURL, env)
 }
@@ -105,7 +111,7 @@ func (b bfrScenario) commandDSN(t *testing.T, r *writerRig, label, dsn string, e
 	t.Helper()
 	before := bfrOriginal(t, r.db)
 	migrations := bfrDigestQuery(t, r.db, `select to_jsonb(m)::text from broker_schema_migrations m order by version`)
-	p := bfrStart(t, b.in.broker, dsn, []string{"audit-facts", "backfill"}, env).result(t)
+	p := b.start(t, dsn, env...).result(t)
 	b.recordRun(label, p)
 	b.judge("backfill-original-bytes", label, before == bfrOriginal(t, r.db), "every original audit/authority byte remains unchanged across the real command", map[string]any{"original_bytes_equal": before == bfrOriginal(t, r.db)})
 	var login string
@@ -199,12 +205,18 @@ func bfrDigestQuery(t *testing.T, db *pgx.Conn, query string) string {
 		if rows.Scan(&raw) != nil {
 			t.Fatal("read private immutable-byte observation")
 		}
-		_, _ = io.WriteString(h, strconv.Itoa(len(raw))+":"+raw)
+		bfrDigestWrite(h, raw)
 	}
 	if rows.Err() != nil {
 		t.Fatal("read complete immutable-byte observation")
 	}
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+// bfrDigestWrite adds one observed row's text to a digest, length-prefixed so rows cannot run
+// together.
+func bfrDigestWrite(h io.Writer, raw string) {
+	_, _ = io.WriteString(h, strconv.Itoa(len(raw))+":"+raw)
 }
 
 func bfrOriginal(t *testing.T, db *pgx.Conn) string {
@@ -289,12 +301,10 @@ func bfrCompare(t *testing.T, db *pgx.Conn, known []string) (mismatches int, cou
 	if db.QueryRow(context.Background(), `select count(*),count(*) filter(where b.facts<>e.facts or b.at<>a.at or e.facts is null) from audit_facts_backfill b join audit a on a.source_generation=b.source_generation and a.id=b.audit_id left join bfr_expected e on e.enrollment_id=coalesce(a.enrollment_id::text,'') and e.request_id=coalesce(a.request_id::text,'')`).Scan(&count, &mismatches) != nil {
 		t.Fatal("compare every frozen projection with its migration-time oracle")
 	}
-	for _, token := range known {
-		var n int
-		if db.QueryRow(context.Background(), `select count(*) from audit_facts_backfill where position($1 in facts::text)>0`, token).Scan(&n) != nil {
-			t.Fatal("check private caller-text sentinel matches")
-		}
-		matches += n
+	// One scan: each side row's text is checked against every token, and each (row, token) match
+	// counts once, as one count per token would sum them.
+	if db.QueryRow(context.Background(), `select count(*) from (select facts::text f from audit_facts_backfill) b cross join lateral unnest($1::text[]) k where position(k in b.f)>0`, known).Scan(&matches) != nil {
+		t.Fatal("check private caller-text sentinel matches")
 	}
 	return
 }
@@ -334,15 +344,17 @@ func bfrBatchDimensions(t *testing.T, db *pgx.Conn) map[string]any {
 	if len(pairs) > 0 {
 		median = pairs[len(pairs)/2]
 	}
-	return map[string]any{"committed_batches": len(counts), "max_rows": maxRows, "max_distinct_pairs": maxPairs, "median_distinct_pairs": median, "facts_text_bytes": bytesTotal, "largest_complete_row_bytes": largest, "effective_max_candidates": 1000, "facts_json_budget_bytes": 8 << 20, "one_crossing_complete_row_allowed": true, "batch_start_times": starts}
+	// The candidate cap and the facts budget are the command's configured bounds, not measurements.
+	return map[string]any{"committed_batches": len(counts), "max_rows": maxRows, "max_distinct_pairs": maxPairs, "median_distinct_pairs": median, "facts_text_bytes": bytesTotal, "largest_complete_row_bytes": largest, "configured_max_candidates": 1000, "configured_facts_json_budget_bytes": 8 << 20, "one_crossing_complete_row_allowed": true, "batch_start_times": starts}
 }
 
-// bfrPGCommand uses the PG18 service's own client when available. No password or DSN is an argv value.
+// bfrPGProcess is one PG18 client command and whether it runs inside the service container.
 type bfrPGProcess struct {
 	cmd       *exec.Cmd
 	container bool
 }
 
+// bfrPGCommand uses the PG18 service's own client when available. No password or DSN is an argv value.
 func bfrPGCommand(t *testing.T, dsn, tool string, args ...string) bfrPGProcess {
 	t.Helper()
 	u, err := url.Parse(dsn)
@@ -403,17 +415,10 @@ func bfrRestricted(t *testing.T, r *writerRig) (role, passfile, dsn string) {
 	if r.db.QueryRow(context.Background(), `select current_schema()`).Scan(&schema) != nil {
 		t.Fatal("read fixture schema")
 	}
-	// Same serving inventory as store/audit_rights_test.go, plus the schema-version read already needed at serving boot.
-	for _, sql := range []string{
-		"grant usage on schema " + pgx.Identifier{schema}.Sanitize() + " to " + ident,
-		"grant insert,select on audit to " + ident, "grant usage on sequence audit_id_seq to " + ident,
-		"grant select on audit_generations,audit_facts_backfill,broker_schema_migrations to " + ident,
-		"grant select,update on audit_export_cursor to " + ident,
-		"grant execute on function audit_at(),audit_source_generation() to " + ident,
-		"grant execute on function audit_projection_spans_v1(xid8,text,uuid,uuid,uuid,text,jsonb,jsonb) to " + ident,
-		"grant select on enrollments,launcher_credentials,requests,request_secrets to " + ident,
-	} {
-		bfrExec(t, r.db, sql)
+	// The restricted fixture login's rights are audit_facts_test.go's, the serving inventory plus
+	// the schema-version read the backfill's schema check takes.
+	for _, grant := range backfillFixtureRights {
+		bfrExec(t, r.db, fmt.Sprintf(grant, pgx.Identifier{schema}.Sanitize(), ident))
 	}
 	u, err := url.Parse(r.dbURL)
 	if err != nil {

@@ -39,7 +39,8 @@ check 'a skipped child is not a catch' test "$(control_verdict "$work/evidence.j
 check 'a must-pass property that fails does not catch the control' test "$(control_verdict "$work/evidence.jsonl" control:fixture fail "$(patch_declaration '["causal"]' '["causal"]')")" = FAIL
 check 'a missing observation is not a catch' test "$(control_verdict "$work/evidence.jsonl" control:fixture fail "$(patch_declaration '["missing"]' '[]')")" = UNKNOWN
 check 'an unrelated failure is not a catch' test "$(control_verdict "$work/evidence.jsonl" control:fixture fail "$(patch_declaration '["independent"]' '[]')")" = UNKNOWN
-check 'a patch with no must-fail property is not a catch' test "$(control_verdict "$work/evidence.jsonl" control:fixture pass "$(patch_declaration '[]' '["independent"]')")" = UNKNOWN
+jq -c 'select(.property != "causal")' "$work/evidence.jsonl" >"$work/uncaused.jsonl"
+check 'a patch with no must-fail property is not a catch' test "$(control_verdict "$work/uncaused.jsonl" control:fixture pass "$(patch_declaration '[]' '["independent"]')")" = UNKNOWN
 jq -c 'select(.case != "scenario-complete")' "$work/evidence.jsonl" >"$work/unfinished.jsonl"
 check 'a later fatal error cannot turn an earlier assertion into a catch' test "$(control_verdict "$work/unfinished.jsonl" control:fixture fail "$declaration")" = UNKNOWN
 jq -c 'if .property == "independent" then .property="second-cause" | .status="FAIL" else . end' "$work/evidence.jsonl" >"$work/two-causes.jsonl"
@@ -115,8 +116,10 @@ check 'an undelivered mode is a usage error' test "$status" = 2
 status=0
 bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --checks 'c-export-fence,export' >"$work/usage" 2>&1 || status=$?
 check 'a --checks entry that is no check id is a usage error' test "$status" = 2
+check 'the --checks argument check, not a later one, refused that entry' grep -q '^usage: audit-check.sh build' "$work/usage"
 status=0
 bash "$script_dir/audit-check.sh" build --source-root "$work" --head fixture --out "$work/build" --broker-only --checks c-export-fence >"$work/usage" 2>&1 || status=$?
 check 'a broker-only build takes no --checks' test "$status" = 2
+check 'the broker-only argument check, not a later one, refused that build' grep -q '^usage: audit-check.sh build' "$work/usage"
 if [[ "$failed" != 0 ]]; then printf 'audit-check.test: %s failed\n' "$failed"; exit 1; fi
 echo 'audit-check.test: passed'

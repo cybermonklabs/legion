@@ -6,12 +6,14 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fakeServer speaks just enough of the server's side of the protocol for the relay's cuts: it
@@ -187,17 +189,6 @@ func (c *fakeClient) query(t *testing.T, text string) {
 	}
 }
 
-func awaitCut(t *testing.T, cut <-chan Cut) Cut {
-	t.Helper()
-	select {
-	case c := <-cut:
-		return c
-	case <-time.After(30 * time.Second):
-		t.Fatal("the armed cut was never reported")
-		return Cut{}
-	}
-}
-
 // TestTheRelayLosesTheAnswerItIsArmedFor drives the relay against a fake server: it answers an
 // SSLRequest N itself, forwards a whole answer and records its DataRow's length, refuses to arm a
 // backend no connection has, loses the answer to a COMMIT the server received while forwarding
@@ -226,10 +217,10 @@ func TestTheRelayLosesTheAnswerItIsArmedFor(t *testing.T) {
 	committer.query(t, "select 2")
 	committer.answer(t)
 	committer.query(t, "commit")
-	if got, err := committer.read(); err == nil || len(got) != 0 {
+	if got, err := committer.read(); err == nil || errors.Is(err, os.ErrDeadlineExceeded) || len(got) != 0 {
 		t.Fatalf("the COMMIT's answer through an armed relay = %v, %v; want no message and a lost connection", got, err)
 	}
-	if got := awaitCut(t, cut); got.PID != committer.pid || got.Kind != CommitAnswer || got.Dropped != 18 {
+	if got := testwait.Receive(t, "the armed cut's report", cut); got.PID != committer.pid || got.Kind != CommitAnswer || got.Dropped != 18 {
 		t.Fatalf("the relay reported the cut %+v, want backend %d's COMMIT answer, 18 bytes dropped", got, committer.pid)
 	}
 	if sent := server.sent(); len(sent) != 3 || sent[2] != "commit" {
@@ -245,7 +236,7 @@ func TestTheRelayLosesTheAnswerItIsArmedFor(t *testing.T) {
 	if got, err := reader.read(); !errors.Is(err, io.EOF) || len(got) != 0 {
 		t.Fatalf("the next answer through an armed relay = %v, %v; want no message and EOF", got, err)
 	}
-	if got := awaitCut(t, cut); got.PID != reader.pid || got.Kind != NextAnswer {
+	if got := testwait.Receive(t, "the armed cut's report", cut); got.PID != reader.pid || got.Kind != NextAnswer {
 		t.Fatalf("the relay reported the cut %+v, want backend %d's next answer", got, reader.pid)
 	}
 }
@@ -271,7 +262,7 @@ func TestTheRelaySuppressesOnlyOneResponsesDataRowsAfterTheNamedCommits(t *testi
 	if got := client.answer(t); len(got) != 2 || got[0].kind != 'C' || got[1].kind != 'Z' {
 		t.Fatalf("suppressed response=%v; want CommandComplete and ReadyForQuery without a DataRow", got)
 	}
-	if got := awaitCut(t, cut); got.PID != client.pid || got.Kind != NextDataRows || got.Dropped != 12 {
+	if got := testwait.Receive(t, "the armed cut's report", cut); got.PID != client.pid || got.Kind != NextDataRows || got.Dropped != 12 {
 		t.Fatalf("suppressed cut=%+v", got)
 	}
 	client.query(t, "select after suppression")

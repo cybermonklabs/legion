@@ -21,13 +21,13 @@ func (e *JSONStreamError) Error() string {
 	return fmt.Sprintf("audit JSON: %s at byte %d", e.Code, e.Offset)
 }
 
-// ValidateProjectionJSON validates one complete root object without materializing
+// validateProjectionJSON validates one complete root object without materializing
 // values, keys, strings or numbers. Its input buffer is 4096 bytes, its rune buffer
 // is four bytes. Its grammar stack retains one state byte per nesting level,
 // O(depth) metadata with no input-depth cap and no retained scalar/key bytes.
 // Escaped unpaired surrogates, which encoding/json accepts, are accepted;
 // raw invalid UTF-8 is not. A source error is never successful end of input.
-func ValidateProjectionJSON(input io.Reader) error {
+func validateProjectionJSON(input io.Reader) error {
 	return scanProjectionJSON(input, nil)
 }
 
@@ -52,7 +52,7 @@ func (r ProjectionRoot) Cursor() Cursor {
 }
 
 // InspectProjectionJSON validates one complete projection of the recorded version as
-// ValidateProjectionJSON does and reads its root identity on the way. It refuses an unknown
+// validateProjectionJSON does and reads its root identity on the way. It refuses an unknown
 // version before reading. v1's root object holds exactly Projection's fields, in its order,
 // with keys written unescaped, so a missing, repeated, reordered, escaped or extra field fails;
 // a duplicate identity field cannot pass. v1 writes no insignificant whitespace and neither may
@@ -60,7 +60,7 @@ func (r ProjectionRoot) Cursor() Cursor {
 // lowercase UUID, a canonical decimal int64, RFC3339Nano UTC with the shortest fraction, and a
 // canonical decimal xid8 string or null. Only those four values and the root keys pass through
 // a 64-byte token buffer, bounded by that schema; a longer one fails. Every other key and value
-// is validated with ValidateProjectionJSON's buffers and stack, its size unbounded and nothing
+// is validated with validateProjectionJSON's buffers and stack, its size unbounded and nothing
 // of it retained. Errors are a ProjectionError for the version, else a JSONStreamError.
 func InspectProjectionJSON(version uint32, input io.Reader) (ProjectionRoot, error) {
 	if version != ProjectionVersion1 {
@@ -222,7 +222,6 @@ const identityFields = 4
 type rootInspector struct {
 	fields int
 	token  [64]byte
-	kind   byte
 	root   ProjectionRoot
 }
 
@@ -252,7 +251,6 @@ func (r *rootInspector) value(s *jsonStreamScanner, b byte) error {
 		return s.fail("header")
 	}
 	if field < identityFields {
-		r.kind = b
 		s.startCapture(r.token[:0])
 	}
 	return nil
@@ -267,19 +265,20 @@ func (r *rootInspector) valueDone(s *jsonStreamScanner) error {
 	if overflow {
 		return s.fail("header")
 	}
+	// value refused every type projectionV1Values does not allow, and token[0] is the first byte
+	// of the value: generation and at are strings, and xact_id a string or null.
 	var ok bool
 	switch field {
 	case 0:
 		var err error
 		r.root.SourceGeneration, err = ParseSourceGeneration(string(unquoted(token)))
-		ok = err == nil && r.kind == '"'
+		ok = err == nil
 	case 1:
 		r.root.AuditID, ok = canonicalInt64(token)
 	case 2:
 		r.root.At, ok = canonicalUTC(unquoted(token))
-		ok = ok && r.kind == '"'
 	case 3:
-		if r.kind == 'n' {
+		if token[0] == 'n' {
 			r.root.Legacy, ok = true, true
 		} else {
 			r.root.XactID, ok = canonicalUint64(unquoted(token))

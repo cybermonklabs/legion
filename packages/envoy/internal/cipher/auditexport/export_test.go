@@ -168,21 +168,7 @@ func (r *testRow) Window(ctx context.Context, dst []byte) (int, bool, error) {
 		}
 		r.projection = projection
 	}
-	n := 0
-	for n < len(dst) {
-		k, done, err := r.projection.Window(ctx, dst[n:])
-		if err != nil {
-			return 0, false, err
-		}
-		n += k
-		if done {
-			return n, true, nil
-		}
-		if k == 0 {
-			break
-		}
-	}
-	return n, false, nil
+	return fillFrom(ctx, r.projection, dst)
 }
 
 func newExporter(t *testing.T, pool *pgxpool.Pool, archive *auditexport.Archive) *auditexport.Exporter {
@@ -495,7 +481,7 @@ func TestAReleaseSucceedsWhileTheBucketRefusesWrites(t *testing.T) {
 	hold := bucket.HoldNextUpload()
 	drained := make(chan error, 1)
 	go func() { drained <- exporter.Drain(ctx) }()
-	await(t, hold.Entered(), "the held upload")
+	testwait.Receive(t, "the held upload", hold.Entered())
 	if open := openTransactions(t, st); open != 0 {
 		t.Fatalf("%d transactions are open while the exporter's upload is held; want none", open)
 	}
@@ -526,16 +512,14 @@ func TestAReleaseSucceedsWhileTheBucketRefusesWrites(t *testing.T) {
 	if !known || first <= 0 {
 		t.Fatalf("the lag with an unexported backlog reads %v, %t; want a positive value", first, known)
 	}
-	var floor float64
-	if err := st.Pool.QueryRow(ctx, `select extract(epoch from clock_timestamp() - at)::float8 from audit where id = $1`, refused.Cursor.AuditID).Scan(&floor); err != nil {
-		t.Fatal(err)
-	}
+	// floor is the age of row refused, an unexported row, so the lag is at least that.
+	floor := rowAge(t, st, refused.Cursor.AuditID)
 	if err := exporter.SampleLag(ctx); err != nil {
 		t.Fatal(err)
 	}
 	second, _ := exporter.Lag()
 	if second < floor || second <= first {
-		t.Fatalf("the lag read %v, then %v, while the oldest unexported row's age had reached %v; want it rising with the backlog", first, second, floor)
+		t.Fatalf("the lag read %v, then %v, while the unexported row refused's age had reached %v; want it rising with the backlog", first, second, floor)
 	}
 	gone, cancel := context.WithCancel(ctx)
 	cancel()

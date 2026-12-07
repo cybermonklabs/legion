@@ -169,8 +169,8 @@ func (f *GCS) Inspect(key string) (StoredObject, bool) {
 	}, true
 }
 
-// SetObject stores body under key as it stands: an object another writer left, or a corrupted
-// one.
+// SetObject stores body under key as it stands, with no custom metadata (SeedObject): a fixture
+// object, an object another writer left, or a corrupted or replaced one.
 func (f *GCS) SetObject(key, mime string, body []byte) {
 	f.SeedObject(key, Seed{ContentType: mime, Body: body})
 }
@@ -256,7 +256,8 @@ func (h *Hold) Abandoned() bool {
 	return h.abandoned
 }
 
-// Requests is every request the bucket has answered, as "<method> <decoded path>", in order.
+// Requests is every request the bucket has received, as "<method> <decoded path>", in the order
+// they arrived: a held upload is listed before it is answered.
 func (f *GCS) Requests() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()

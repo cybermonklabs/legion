@@ -12,11 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 const (
@@ -29,7 +26,7 @@ const (
 	exitBackfillUsage    = 2
 )
 
-var errBackfillConfiguration = errors.New("BROKER_DATABASE_URL is missing, invalid, or refused")
+var errBackfillConfiguration = errors.New(store.DSNSetting + " is missing, invalid, or refused")
 
 // backfillReceipt reports committed winners and the final missing-facts observation.
 // An unavailable observation has no remaining count or source generation. Its checked_at is
@@ -75,14 +72,8 @@ func auditFactsBackfill(ctx context.Context, stdout, stderr io.Writer) int {
 		return exitBackfillComplete
 	}
 
-	cfg, err := config.LoadDatabase(os.Getenv)
+	cfg, err := databaseConfig()
 	if err != nil {
-		return finish(errBackfillConfiguration)
-	}
-	if err := pgdsn.Refusal(store.DSNSetting, cfg.DatabaseURL); err != nil {
-		return finish(errBackfillConfiguration)
-	}
-	if _, err := pgxpool.ParseConfig(cfg.DatabaseURL); err != nil {
 		return finish(errBackfillConfiguration)
 	}
 	st, err := openStore(ctx, cfg)

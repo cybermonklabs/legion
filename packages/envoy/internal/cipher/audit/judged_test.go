@@ -60,10 +60,10 @@ func TestJudgedAppliedKeepsItsExistingJSONForms(t *testing.T) {
 }
 
 // judgedReads is every field of a request.judged row's detail that a reader outside Go reads,
-// with the JSON type it reads it as: scripts/judge-check.sh's judged_summary,
-// judged_failed_check and judged_field, and requests.Machine's approvalLanded, which reads
-// applied as a boolean and the presence of not_applied. A path into an array names its elements'
-// fields after "[]".
+// with the JSON type it reads it as: scripts/lib/judged.sh's judged_summary, judged_failed_check
+// and judged_field, which scripts/judge-check.sh sources, and requests.Machine's approvalLanded,
+// which reads applied as a boolean and the presence of not_applied. A path into an array names
+// its elements' fields after "[]".
 var judgedReads = []struct {
 	path, jsonType string
 }{

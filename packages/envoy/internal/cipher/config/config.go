@@ -2433,7 +2433,8 @@ func httpURLSetting(name, value string) error {
 }
 
 // AuditExportBucketSetting and AuditTestGCSURLSetting name the audit archive's settings, which
-// Load reads for the exporter and cmd/cipherd's audit-export verify reads alone.
+// Load reads for the exporter. cmd/cipherd's audit-export verify reads AuditTestGCSURLSetting alone
+// and takes its bucket as --bucket.
 const (
 	AuditExportBucketSetting = "BROKER_AUDIT_EXPORT_BUCKET"
 	AuditTestGCSURLSetting   = "BROKER_AUDIT_TEST_GCS_URL"
@@ -2465,7 +2466,7 @@ func ParseAuditTestGCSURL(value string) (string, error) {
 		return "", err
 	}
 	parsed, _ := url.Parse(value)
-	if parsed.User != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if parsed.User != nil || strings.Trim(parsed.Path, "/") != "" || parsed.RawQuery != "" || parsed.ForceQuery || parsed.Fragment != "" || strings.Contains(value, "#") {
 		return "", fmt.Errorf("%s must name a server alone, with no user, path, query or fragment: %q", AuditTestGCSURLSetting, redact.URL(value))
 	}
 	return strings.TrimRight(value, "/"), nil

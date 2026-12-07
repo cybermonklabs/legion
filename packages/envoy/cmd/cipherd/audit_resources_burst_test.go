@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -111,7 +112,18 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 }
 func (b *auditBurst) AwaitFourActive() bool {
 	b.t.Helper()
-	return testwait.Holds(testwait.Bounded(b.t, 3*time.Minute, time.Second), 100*time.Millisecond, func() bool {
+	active, err := b.awaitFourActive()
+	if err != nil {
+		b.t.Fatal(err)
+	}
+	return active
+}
+
+// awaitFourActive is AwaitFourActive for a goroutine other than the test's: a failed read of the
+// backends' states ends the wait and is its error, never a failed t.
+func (b *auditBurst) awaitFourActive() (bool, error) {
+	var err error
+	active := testwait.Holds(testwait.Bounded(b.t, 3*time.Minute, time.Second), 100*time.Millisecond, func() bool {
 		all := true
 		for slot, relay := range b.relays {
 			var pids []int32
@@ -121,12 +133,14 @@ func (b *auditBurst) AwaitFourActive() bool {
 				}
 			}
 			if e := b.db.QueryRow(b.ctx, `select count(*) from pg_stat_activity where pid=any($1) and state='active' and (query like '%left join enrollments e on e.id = a.enrollment_id%' or query like 'fetch %audit_projection_v1%')`, pids).Scan(&b.Active[slot]); e != nil {
-				b.t.Fatal(e)
+				err = e
+				return true
 			}
 			all = all && b.Active[slot] == 4
 		}
 		return all
 	})
+	return active && err == nil, err
 }
 func (b *auditBurst) Release() {
 	b.once.Do(func() {
@@ -145,6 +159,21 @@ func (b *auditBurst) Statuses() []int {
 		out = append(out, testwait.Receive(b.t, "admitted grant-log answer", b.done))
 	}
 	return out
+}
+
+// statusesReceived is Statuses for a goroutine other than the test's: it answers the answers that
+// came before the test binary's give-up moment, and an error when one did not.
+func (b *auditBurst) statusesReceived() ([]int, error) {
+	n := int(b.launched.Load())
+	out := make([]int, 0, n)
+	for range n {
+		status, ok := testwait.Received(b.t, b.done)
+		if !ok {
+			return out, errors.New("gave up waiting for an admitted grant-log answer")
+		}
+		out = append(out, status)
+	}
+	return out, nil
 }
 
 // Maintain keeps three real readers per broker running after the initial four-active

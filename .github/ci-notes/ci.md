@@ -4456,8 +4456,8 @@ The merge-base identity proves lock/schema compatibility; it does not replace th
 harness's separately pinned previous-serving image.
 
 The job runs as a matrix of four legs, each on a runner of its own, so the legs run beside each
-other: `core` is the job as it ran before the legs, and `export`, `export-large` and
-`reader-resources` each run one audit mode, its head and its controls.
+other: `core` is the job as it ran before the legs, under the raised bounds given below, and
+`export`, `export-large` and `reader-resources` each run one audit mode, its head and its controls.
 Before its tagged run, each leg calls `audit-check.sh build` once with `--checks`, which builds and
 declares only the controls whose `# check:` header that leg's modes judge; `core` alone also
 checks the shared parser and passes `--integration-base` set to the same `BASELINE_SHA`.
@@ -4489,14 +4489,12 @@ refuse a missing or skipped runtime entry point.
 `core`'s bound is 60 minutes and its tagged step's `-timeout` is 45 minutes, raised from 30 and 20:
 the maintenance scenario alone waits on concurrent builds of more than 300 seconds, once for the head and
 once for the old-boot control, and runs the scenario again for each of its controls.
-The durations of the `export`, `export-large` and `reader-resources` legs are unmeasured: none
-has run yet.
-Their bounds are measurement guards, not budgets: each child of those modes has a 30-minute guard
+The bounds of the `export`, `export-large` and `reader-resources` legs are measurement guards, not
+budgets: each child of those modes has a 30-minute guard
 (`export`, and each `reader-resources` head group and control) or a 60-minute one
 (`export-large`), and their sums (14, 14 and 21 children) pass GitHub's 360-minute job limit, so
 each leg's job takes that limit and its tagged step a `-timeout` of 340 minutes.
-Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed,
-before this change merges.
+Any leg whose measured time passes the 45-minute bar is split, or the cause of its time fixed.
 The head broker and client, control brokers, integration-base broker and client, the architecture
 checker and its test binary, copied maintenance brokers, archived lock/schema baseline broker,
 storetest bootstraps and copied-source test targets use `-trimpath`.

@@ -43,7 +43,8 @@ var servingInventory = []string{
 // and TRUNCATE of the audit table, the generations and the backfilled facts, and a DELETE and a
 // TRUNCATE of the progress rows. Making a role needs
 // CREATEROLE, which CI's server login holds; elsewhere the test is skipped (testdb.SkipOutsideCI).
-// Everything it makes is made in one transaction it rolls back, the role included.
+// Everything it makes as the role, the role included, is made in one transaction it rolls back;
+// the enrollment and credential it seeds first are committed outside it.
 func TestTheServingRightsInventoryCoversTheExpansion(t *testing.T) {
 	ctx := context.Background()
 	s := expandedStore(t)
@@ -81,7 +82,8 @@ func TestTheServingRightsInventoryCoversTheExpansion(t *testing.T) {
 	}
 
 	// as runs work as the role in a savepoint, which it then releases when keep and rolls back
-	// otherwise, and answers work's error; SET LOCAL ROLE ends with the savepoint.
+	// otherwise, and answers work's error. A rollback ends SET LOCAL ROLE with the savepoint; a
+	// kept savepoint resets the role itself before its release, which would otherwise keep it.
 	as := func(keep bool, work func(sp pgx.Tx) error) error {
 		t.Helper()
 		sp, err := tx.Begin(ctx)

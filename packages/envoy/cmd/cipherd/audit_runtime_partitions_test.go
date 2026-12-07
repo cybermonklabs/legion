@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store/auditpartitiontest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/gcstest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -101,11 +102,10 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	if err != nil {
 		t.Fatal("the fixture DSN does not parse")
 	}
-	query := parsed.Query()
-	query.Set("pool_max_conns", "1")
-	query.Set("application_name", "audit-partition-"+caseName)
-	parsed.RawQuery = query.Encode()
-	f := newPartitionProcessFixture(t, in, parsed.String())
+	// testdb.DatabaseURL keeps the fixture's other query pairs byte for byte: re-encoding them
+	// (url.Values.Encode) would turn an options pair's %20 into a plus, which pgx reads as one.
+	fixtureDSN := testdb.DatabaseURL(*parsed, strings.TrimPrefix(parsed.Path, "/"), "pool_max_conns=1", "application_name="+url.QueryEscape("audit-partition-"+caseName))
+	f := newPartitionProcessFixture(t, in, fixtureDSN)
 	var session requesterSession
 	prime := func() {
 		session = f.enroll(t, "partition-"+caseName)
@@ -168,10 +168,7 @@ func runPartitionRuntimeCase(t *testing.T, in auditInputs, e *auditEvidence, sel
 	if first.exit != 0 {
 		t.Fatalf("the live broker could not write after conversion: exit %d", first.exit)
 	}
-	var firstID int64
-	if err := db.QueryRow(ctx, `select id from audit where enrollment_id=$1 and kind='grant.used' order by xact_id desc,id desc limit 1`, session.enrollmentID).Scan(&firstID); err != nil {
-		t.Fatal(err)
-	}
+	firstID := partitionLatestRelease(t, db, session.enrollmentID).id
 	if selected["sequence-progress"] {
 		p := converted.SequenceProblems(firstID)
 		e.judge("sequence-progress", caseName, len(p) == 0, "same sequence, state, nextval and parent ownership; next real writer id above retained ids", p)
@@ -393,7 +390,7 @@ func partitionReadIDs(t *testing.T, reader *ciphertest.Client, since, until time
 func partitionBackfill(t *testing.T, in auditInputs, dsn string, db *pgx.Conn) string {
 	t.Helper()
 	before := auditpartitiontest.ReadTuples(t, testwait.Context(t), db)
-	run := partitionCLIRun(t, migrationCommand(t, in.broker, dsn, "audit-facts", "backfill"))
+	run := partitionCLIRun(t, backfillCommand(t, in.broker, dsn, nil))
 	if run.exit != 0 {
 		t.Fatalf("the supplied real backfill command failed: exit %d", run.exit)
 	}

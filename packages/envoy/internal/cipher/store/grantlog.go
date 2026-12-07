@@ -149,9 +149,9 @@ const MaxGrantLogPage = 1000
 
 // readGrantLog is the one SQL read behind the grant log. It is ordered by id and filtered on at,
 // and it keeps that numeric cursor although the expansion indexes (at, id): this reader's page
-// and cursor are the route's contract until the contract issue switches the read. Ordered by id
-// with `id > after` paging, Postgres reads the primary-key index forward from the cursor and stops
-// at the page's limit, so reading a closed period costs one forward pass over the table in total
+// and cursor are the route's contract. Ordered by id with `id > after` paging, Postgres reads
+// the primary-key index forward from the cursor and stops at the page's limit, so reading a
+// closed period costs one forward pass over the table in total
 // rather than one per page: only the first page walks the rows older than Since, and only the
 // last page walks past Until to the end. Audit ids come from a bigserial when a row is inserted,
 // so id order is the order the rows took their ids, which is neither the order their transactions

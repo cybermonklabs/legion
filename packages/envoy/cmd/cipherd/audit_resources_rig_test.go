@@ -3,9 +3,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/url"
@@ -154,7 +156,7 @@ func (r *resourceRig) warm() {
 	stageAuditFixtures(t, r.ctx, r.admin, small)
 	before := r.failedRounds(0)
 	p := publishAuditFixture(t, r.ctx, r.admin, small.Name)
-	if _, waited := r.awaitRow(0, p, before); waited != auditPass {
+	if _, _, waited := r.awaitRow(0, p, before); waited != auditPass {
 		t.Fatal("warm small export did not confirm")
 	}
 }
@@ -184,7 +186,7 @@ func (r *resourceRig) warmAnother() {
 	stageAuditFixtures(r.t, r.ctx, r.admin, f)
 	before := r.failedRounds(index)
 	p := publishAuditFixture(r.t, r.ctx, r.admin, f.Name)
-	if _, waited := r.awaitRow(index, p, before); waited != auditPass {
+	if _, _, waited := r.awaitRow(index, p, before); waited != auditPass {
 		r.t.Fatal("second reader small warm export did not confirm")
 	}
 	once.Do(func() { close(release) })
@@ -211,26 +213,17 @@ func (r *resourceRig) releaseCounts() (int, int) {
 }
 func resourceIndexFor(b *containedBroker, s *gcstest.GCS, p auditPublished) (string, bool) {
 	for _, rec := range recordsWith(b.Log(), "audit export batch confirmed", nil) {
-		key, _ := rec["index"].(string)
-		if key == "" {
-			continue
-		}
-		if _, err := readArchivedRowNoWrite(s, key, p.Cursor); err == nil {
+		if key, _ := rec["index"].(string); key != "" && indexHoldsCursor(s, key, p.Cursor) {
 			return key, true
 		}
 	}
 	return "", false
 }
-func readArchivedRowNoWrite(s *gcstest.GCS, key string, c audit.Cursor) (string, error) {
+
+// indexHoldsCursor reports whether the index object key in s holds the row at c.
+func indexHoldsCursor(s *gcstest.GCS, key string, c audit.Cursor) bool {
 	o, ok := s.Inspect(key)
-	if !ok {
-		return "", fmt.Errorf("index absent")
-	}
-	needle := `"cursor":"` + c.Position() + `"`
-	if !strings.Contains(string(o.Body), needle) {
-		return "", fmt.Errorf("row absent")
-	}
-	return key, nil
+	return ok && bytes.Contains(o.Body, []byte(`"cursor":"`+c.Position()+`"`))
 }
 
 // failedRounds is how many failed export rounds reader i has logged so far: the baseline of a
@@ -239,25 +232,30 @@ func (r *resourceRig) failedRounds(i int) int {
 	return len(recordsWith(r.brokers[i].Log(), "audit export: a round left work unexported", nil))
 }
 
-// awaitRow waits for reader i to archive p, and answers its index key with PASS. errorsBefore is
-// reader i's own failedRounds before the export the wait bounds began. A later failed round of
-// that reader, a cursor past p without p's archive, the reader's container stopping, or the
-// existing 10-minute bound ends the wait as FAIL, incomplete. A reader whose log stream ended
-// while docker could not say whether it stopped ends the wait at once as UNKNOWN.
-func (r *resourceRig) awaitRow(i int, p auditPublished, errorsBefore int) (string, auditStatus) {
+// awaitRow waits for p's archive, and answers its index key and the reader whose stand holds it
+// with PASS. errorsBefore is reader i's own failedRounds before the export the wait bounds began.
+// A later failed round of reader i, the shared cursor past p with no reader's stand holding p,
+// reader i's container stopping, or the existing 10-minute bound ends the wait as FAIL,
+// incomplete. A reader whose log stream ended while docker could not say whether it stopped ends
+// the wait at once as UNKNOWN.
+//
+// Reader i's own stand is looked in first. The readers share one cursor, so another reader's CAS
+// can move it past p before reader i has uploaded p: the shared archive is what the wait is about,
+// so then any reader's stand that holds p answers it.
+//
+// Each poll reads the cursor before it looks for the archive. The exporter confirms a batch's
+// objects before its CAS moves the cursor and logs "batch confirmed" only after that CAS, so the
+// object the CAS confirmed finds p's index before that log line reaches the test.
+func (r *resourceRig) awaitRow(i int, p auditPublished, errorsBefore int) (string, int, auditStatus) {
 	var key string
+	holder := i
 	state := readerRunning
 	ok := testwait.Holds(testwait.Bounded(r.t, 10*time.Minute, time.Second), 100*time.Millisecond, func() bool {
-		var found bool
-		key, found = resourceIndexFor(r.brokers[i], r.stands[i], p)
-		if found {
+		cursor, confirmed := r.exportCursor(p.Cursor.Generation)
+		candidates := r.archiveCandidates(confirmed)
+		if key = archivedIn(r.stands[i], candidates, p); key != "" {
+			holder = i
 			return true
-		}
-		for _, candidate := range r.indexKeys {
-			if _, err := readArchivedRowNoWrite(r.stands[i], candidate, p.Cursor); err == nil {
-				key = candidate
-				return true
-			}
 		}
 		if r.failedRounds(i) > errorsBefore {
 			return true
@@ -266,19 +264,90 @@ func (r *resourceRig) awaitRow(i int, p auditPublished, errorsBefore int) (strin
 		if state = r.brokers[i].state(r.t); state != readerRunning {
 			return true
 		}
-		var last int64
-		if err := r.admin.QueryRow(r.ctx, `select last_id from audit_export_cursor where source_generation=$1`, p.Cursor.Generation.String()).Scan(&last); err != nil {
-			r.t.Fatal(err)
+		if cursor.Compare(p.Cursor) < 0 {
+			return false
 		}
-		return last >= p.Cursor.AuditID
+		for j, stand := range r.stands {
+			if j != i {
+				if key = archivedIn(stand, candidates, p); key != "" {
+					holder = j
+					return true
+				}
+			}
+		}
+		return true
 	})
 	switch {
 	case ok && key != "":
-		return key, auditPass
+		return key, holder, auditPass
 	case state == readerExitUnknown:
-		return "", auditUnknown
+		return "", i, auditUnknown
 	}
-	return "", auditFail
+	return "", i, auditFail
+}
+
+// archiveCandidates is every index key a reader's stand may hold an awaited row under: each
+// reader's logged confirmed batches, the keys snapshotted before the export, and confirmed, the
+// object the cursor's last advance named, when there is one.
+func (r *resourceRig) archiveCandidates(confirmed string) []string {
+	var keys []string
+	for _, b := range r.brokers {
+		for _, rec := range recordsWith(b.Log(), "audit export batch confirmed", nil) {
+			if key, _ := rec["index"].(string); key != "" {
+				keys = append(keys, key)
+			}
+		}
+	}
+	keys = append(keys, r.indexKeys...)
+	if confirmed != "" {
+		keys = append(keys, confirmed)
+	}
+	return keys
+}
+
+// archivedIn is the first of keys whose index object in s holds p's row, or "".
+func archivedIn(s *gcstest.GCS, keys []string, p auditPublished) string {
+	for _, key := range keys {
+		if indexHoldsCursor(s, key, p.Cursor) {
+			return key
+		}
+	}
+	return ""
+}
+
+// exportCursor is generation g's committed export cursor and the index object its last advance
+// confirmed, or "" when it names none.
+func (r *resourceRig) exportCursor(g audit.SourceGeneration) (audit.Cursor, string) {
+	r.t.Helper()
+	var phase string
+	var xid, confirmed *string
+	var id int64
+	if err := r.admin.QueryRow(r.ctx, `select phase,xact_id::text,last_id,confirmed_object from audit_export_cursor where source_generation=$1`, g.String()).Scan(&phase, &xid, &id, &confirmed); err != nil {
+		r.t.Fatal(err)
+	}
+	c, err := resourceCursorOf(g, phase, xid, id)
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	if confirmed == nil {
+		return c, ""
+	}
+	return c, *confirmed
+}
+
+// resourceCursorOf is the cursor an audit_export_cursor row's phase, xact_id and last_id name.
+func resourceCursorOf(g audit.SourceGeneration, phase string, xid *string, id int64) (audit.Cursor, error) {
+	c := audit.Cursor{Generation: g, AuditID: id, Phase: audit.CursorLegacy}
+	if phase != "xid" {
+		return c, nil
+	}
+	if xid == nil {
+		return c, errors.New("xid cursor has no xid")
+	}
+	c.Phase = audit.CursorXact
+	var err error
+	c.XactID, err = strconv.ParseUint(*xid, 10, 64)
+	return c, err
 }
 
 func (r *resourceRig) snapshotIndexKeys() {
@@ -301,18 +370,10 @@ func (r *resourceRig) snapshotIndexKeys() {
 			rows.Close()
 			r.t.Fatal(err)
 		}
-		c := audit.Cursor{Generation: g, AuditID: id, Phase: audit.CursorLegacy}
-		if phase == "xid" {
-			c.Phase = audit.CursorXact
-			if xid == nil {
-				rows.Close()
-				r.t.Fatal("xid cursor has no xid")
-			}
-			c.XactID, err = strconv.ParseUint(*xid, 10, 64)
-			if err != nil {
-				rows.Close()
-				r.t.Fatal(err)
-			}
+		c, err := resourceCursorOf(g, phase, xid, id)
+		if err != nil {
+			rows.Close()
+			r.t.Fatal(err)
 		}
 		cursors = append(cursors, c)
 	}
@@ -363,7 +424,7 @@ func compareResourceReference(t *testing.T, f auditFixture, p auditPublished, st
 	go func() { err := f.writeReference(pw, p); _ = pw.CloseWithError(err); done <- err }()
 	w := &resourceCompareWriter{reader: pr, equal: true, first: -1}
 	h := sha256.New()
-	form, err := readArchivedRow(t, stand, key, p.Cursor, io.MultiWriter(w, h))
+	form, err := readArchivedRow(stand, key, p.Cursor, io.MultiWriter(w, h))
 	var extra [1]byte
 	n, end := pr.Read(extra[:])
 	_ = pr.Close()

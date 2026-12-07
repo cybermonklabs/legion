@@ -150,7 +150,7 @@ func (b *Batch) Add(ctx context.Context, row Row) (bool, error) {
 		if err != nil {
 			return false, fmt.Errorf("audit archive row %s: %w", c.Position(), err)
 		}
-		if k < 0 || k > len(b.stage)-n || k == 0 && !last {
+		if !validFill(k, len(b.stage)-n, last) {
 			return false, fmt.Errorf("audit archive row %s: projection window made no valid progress", c.Position())
 		}
 		b.sum.Write(b.stage[n : n+k])
@@ -163,12 +163,13 @@ func (b *Batch) Add(ctx context.Context, row Row) (bool, error) {
 		}
 		return true, nil
 	}
-	key, _ := IndexKey(b.start)
 	root, err := audit.InspectProjectionJSON(b.version, bytes.NewReader(b.stage[:n]))
 	if err != nil {
+		key, _ := IndexKey(b.start)
 		return false, &ArchiveError{Kind: ErrCorrupt, Key: key, Code: "json", Err: err}
 	}
 	if root.Cursor() != c {
+		key, _ := IndexKey(b.start)
 		return false, foreign(key, "identity")
 	}
 	var sum [32]byte
@@ -183,6 +184,10 @@ func (b *Batch) Add(ctx context.Context, row Row) (bool, error) {
 
 // fits reports whether the inline record of a row of size bytes fits the body's remaining space.
 func (b *Batch) fits(size int) bool { return len(b.body)+inlineOverhead+size <= MaxObjectSize }
+
+// validFill reports whether one projection fill into room bytes, which wrote n and answered last,
+// made valid progress: n within the room, and more than zero unless the projection ended.
+func validFill(n, room int, last bool) bool { return n >= 0 && n <= room && (n > 0 || last) }
 
 // pack appends row's inline record, its projection row and SHA-256 sum, which fits.
 func (b *Batch) pack(c audit.Cursor, row []byte, sum *[32]byte) {
@@ -226,7 +231,7 @@ func (b *Batch) fragment(ctx context.Context, c audit.Cursor, window Window, n i
 		if err != nil {
 			return fmt.Errorf("audit archive row %s: %w", c.Position(), err)
 		}
-		if k < 0 || k > fragmentBytes-fill || k == 0 && !last {
+		if !validFill(k, fragmentBytes-fill, last) {
 			return fmt.Errorf("audit archive row %s: projection window made no valid progress", c.Position())
 		}
 		b.sum.Write(buf[fill : fill+k])
@@ -284,8 +289,12 @@ func (b *Batch) Publish(ctx context.Context, observe func(Witness) error) (Index
 		ProjectionVersion: b.version, Bytes: len(b.body), SHA256: sha256.Sum256(b.body),
 	}
 	// The writer publishes nothing the verifier's framing would refuse.
-	if fragmented, err := scanIndex(key, candidate, b.body, nil); err != nil || fragmented != b.fragmented {
+	fragmented, err := scanIndex(key, candidate, b.body, nil)
+	if err != nil {
 		return IndexSummary{}, fmt.Errorf("audit archive batch: candidate framing: %w", err)
+	}
+	if fragmented != b.fragmented {
+		return IndexSummary{}, fmt.Errorf("audit archive batch: candidate framing holds %d manifest records, but the batch wrote %d", fragmented, b.fragmented)
 	}
 	created, err := b.archive.gcs.Create(ctx, key, indexContentType, indexMetadata(candidate), b.body)
 	if err == nil {

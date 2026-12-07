@@ -33,7 +33,7 @@ func resourceBackend(t *testing.T, ctx context.Context, r *resourceRig, pid uint
 	err := r.admin.QueryRow(ctx, `select state,coalesce(wait_event,''),query,backend_xid::text from pg_stat_activity where pid=$1`, int32(pid)).Scan(&s.State, &s.Wait, &s.Query, &s.XID)
 	if err == nil {
 		s.Present = true
-	} else if !strings.Contains(err.Error(), "no rows") {
+	} else if !errors.Is(err, pgx.ErrNoRows) {
 		t.Fatal(err)
 	}
 	// Match only this backend's file names, not unrelated fixture backends sharing the service.
@@ -63,8 +63,13 @@ func resourceWaitClean(t *testing.T, r *resourceRig, pid uint32, bound time.Dura
 
 func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, selected map[string]bool, suite *resourceSuite) {
 	r := newResourceRig(t, in, e, suite)
-	r.start()
-	r.warm()
+	// The serving reader and its warm round feed source-error-no-progress and
+	// native-cancellation-observed. uncertain-connection-discarded is judged by the tested
+	// source's own store test against r.dsn, which needs neither.
+	if selected["source-error-no-progress"] || selected["native-cancellation-observed"] {
+		r.start()
+		r.warm()
+	}
 	if selected["source-error-no-progress"] {
 		// More than the classification buffer remains after the first confirmed fragments. The native
 		// error lands in a subsequent fill, while the logical row is unfinished.
@@ -98,10 +103,10 @@ func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, s
 		// Retry under the same serving process and immutable source, using the already confirmed parts.
 		// The normal 60-second round is not replaced by a test interval. The retry's own baseline
 		// starts after the fault's failed round, which must not end the retry's wait.
-		key, waited := r.awaitRow(0, p, r.failedRounds(0))
+		key, holder, waited := r.awaitRow(0, p, r.failedRounds(0))
 		same := false
 		if waited == auditPass {
-			same, _ = compareResourceReference(t, f, p, r.stands[0], key)
+			same, _ = compareResourceReference(t, f, p, r.stands[holder], key)
 		}
 		// A retry is this fault's recovery only after the fault itself was observed, and only a
 		// reader whose state is known decides it.
@@ -114,8 +119,10 @@ func runResourceSourceFailures(t *testing.T, in auditInputs, e *auditEvidence, s
 		}
 		resourceRecord(e, selected, "source-error-no-progress", "immutable-source-retry", status, why, "normal retry completes the identical reference from the database without files", map[string]any{"complete": waited == auditPass, "reference_equal": same})
 	}
-	if selected["uncertain-connection-discarded"] || selected["native-cancellation-observed"] {
+	if selected["native-cancellation-observed"] {
 		runResourceCancellation(t, r, e, selected)
+	}
+	if selected["uncertain-connection-discarded"] {
 		address, err := auditDirectPGAddress(t)
 		if err != nil {
 			resourceUnknown(e, selected, "uncertain-connection-discarded", "contained-store-prerequisite", "actual direct PostgreSQL service IP: "+err.Error())
@@ -295,7 +302,7 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 			}
 			// Read the backend's resident memory before its client goes: a backend whose client
 			// closed can end before any later read, and its cost is still the orphan's.
-			status, err := resourceOrphanCost(t, s.PID)
+			status, err := resourceOrphanCost(s.PID)
 			mu.Lock()
 			memory.add(status, err)
 			lostAt = time.Now()
@@ -323,7 +330,7 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 		pid := target.Load()
 		initial := resourceBackend(t, r.ctx, r, pid)
 		// A second read while the orphan lives, when it still does; a gone backend adds only why.
-		status, err := resourceOrphanCost(t, pid)
+		status, err := resourceOrphanCost(pid)
 		mu.Lock()
 		memory.add(status, err)
 		cost := memory
@@ -414,20 +421,23 @@ func runResourceOrphans(t *testing.T, in auditInputs, e *auditEvidence, selected
 			_, _ = r.admin.Exec(r.ctx, "select pg_terminate_backend($1)", int32(pid))
 		}
 		raw, _ := json.Marshal(observed)
-		auditFixtureCapture(t, "orphan-"+row.name+".json", []string{"pgrelay.Lose", "pg_stat_activity", "pg_ls_tmpdir", "docker exec -u postgres cat /proc/<pid>/status", "sample-interval=100ms"}, string(raw), 0)
+		auditFixtureCapture(t, "orphan-"+row.name+".json", []string{"pgrelay.Lose", "pg_stat_activity", "pg_ls_tmpdir", "docker exec --user postgres <container> cat /proc/<pid>/status", "sample-interval=100ms"}, string(raw), 0)
 	}
 }
 
 // resourceOrphanCost reads one source backend's /proc status, for the anonymous and shared
-// resident memory that INFRA-8223's headroom inequality counts for an orphan's whole lifetime.
-func resourceOrphanCost(t *testing.T, pid uint32) (procStatus, error) {
-	t.Helper()
+// resident memory that INFRA-8223's headroom inequality counts for an orphan's whole lifetime. It
+// runs in a relay hook too, so a docker that does not start is its error, never a failed t.
+func resourceOrphanCost(pid uint32) (procStatus, error) {
 	container := os.Getenv("AUDIT_PG_SERVICE_CONTAINER")
 	if container == "" {
 		return procStatus{}, errors.New("AUDIT_PG_SERVICE_CONTAINER is missing")
 	}
 	path := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/status"
-	raw, code := auditDocker(t, "exec", "--user", "postgres", container, "cat", path)
+	raw, code, err := auditDockerRun("exec", "--user", "postgres", container, "cat", path)
+	if err != nil {
+		return procStatus{}, err
+	}
 	if code != 0 {
 		return procStatus{}, errors.New("the backend's status was not readable")
 	}

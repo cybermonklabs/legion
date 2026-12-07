@@ -1,4 +1,5 @@
 // Retention and statement protection use the same oracle in store and process tests.
+
 package auditpartitiontest
 
 import (

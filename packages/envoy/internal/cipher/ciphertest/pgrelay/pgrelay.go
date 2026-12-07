@@ -13,9 +13,10 @@
 // when the client sent it. It records the statement text only, never a Bind's parameter values, and
 // it parses no SQL. A CancelRequest packet is recorded with the backend it names and forwarded.
 //
-// A test reads what the relay saw (Statements, Transactions, Connections, Cancels, DataRows) and can
-// steer one statement's answer (Steer): hold the statement at the relay, answer it with an error of
-// its own, rewrite its answer's messages, or lose its client in one of three ways. Each is the way a
+// A test reads what the relay saw (Statements, Transactions, Connections, Cancels, DataRows,
+// HeldAnswers) and can steer one statement's answer (Steer): hold the statement at the relay, hold
+// its answer at its first DataRow over heldAnswerRowBytes, answer it with an error of its own,
+// rewrite its answer's messages, or lose its client in one of three ways. Each is the way a
 // network or a server can behave, so the broker under test runs unchanged.
 //
 // The client's first packets are answered by the relay itself only where a relay that reads the
@@ -98,7 +99,10 @@ type DataRow struct {
 type Action string
 
 const (
-	// ActionHold kept the statement at the relay until its hold was released.
+	// ActionHold is a Steering with Hold or HoldAnswer: Hold kept the statement at the relay until
+	// its hold was released; HoldAnswer holds its answer only at a DataRow over
+	// heldAnswerRowBytes, so a statement whose answer has none is never held (HeldAnswers lists
+	// the holds that happened).
 	ActionHold Action = "hold"
 	// ActionFail answered the statement with the relay's own ErrorResponse (Fault).
 	ActionFail Action = "fail"
@@ -183,6 +187,14 @@ type CancelRequest struct {
 // SocketObservation records effective Linux socket buffers, negotiated MSS and queued receive
 // bytes. It contains no packet data or cancellation secret.
 type SocketObservation struct{ ReceiveBuffer, SendBuffer, MSS, Queued int }
+
+// heldAnswerRowBytes is the body size a DataRow must pass for HoldAnswer to hold the answer there.
+const heldAnswerRowBytes = 64 << 10
+
+// AnswerHold is one answer HoldAnswer held: the statement's connection, backend and ordinal, the
+// rows of its answer forwarded before the held DataRow, that row's encoded bytes, when the hold
+// began, and the relay's server socket then (Socket, or SocketError when it could not be read)
+// with the bytes the relay had read from it but not yet forwarded (Buffered).
 type AnswerHold struct {
 	Conn                int
 	PID                 uint32
@@ -239,9 +251,10 @@ type Steering struct {
 	// Hold, when not nil, keeps the statement, and every byte its client sends after it, from the
 	// server until the channel is closed or the relay stops.
 	Hold <-chan struct{}
-	// HoldAnswer keeps the first message of this execution's answer, before reading its body,
-	// until the channel closes. Unlike Hold, the statement has reached the backend and can be
-	// observed executing or blocked in ClientWrite.
+	// HoldAnswer, when not nil, holds the statement's answer at its first DataRow whose body is over
+	// heldAnswerRowBytes, before the relay reads that row's body, until the channel closes or the
+	// relay stops; an answer with no such row is not held. Unlike Hold, the statement has reached
+	// the backend and can be observed executing or blocked in ClientWrite.
 	HoldAnswer <-chan struct{}
 	// Fail, when not nil, answers the statement with the relay's error.
 	Fail *Fault
@@ -292,7 +305,6 @@ type Relay struct {
 	serial     int
 	rows       []DataRow
 	statements []*Statement
-	steered    []*Statement
 	records    []*Connection
 	cancels    []CancelRequest
 	hooks      []*hook
@@ -450,9 +462,11 @@ func (r *Relay) Statements() []Statement {
 func (r *Relay) Steered() []Statement {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]Statement, len(r.steered))
-	for i, s := range r.steered {
-		out[i] = s.copy()
+	var out []Statement
+	for _, s := range r.statements {
+		if s.Steered != "" {
+			out = append(out, s.copy())
+		}
 	}
 	return out
 }
@@ -465,8 +479,8 @@ func (s *Statement) copy() Statement {
 }
 
 // Transactions is every explicit transaction the relay has seen, connection by connection in the
-// order the relay accepted them, each connection's in order. A statement the server answered with
-// status I and that opened no transaction is in none.
+// order of each connection's first statement, each connection's in order. A statement the server
+// answered with status I and that opened no transaction is in none.
 func (r *Relay) Transactions() []Transaction {
 	statements := r.Statements()
 	byConn := map[int][]Statement{}
@@ -520,7 +534,9 @@ func (r *Relay) Cancels() []CancelRequest {
 }
 
 // RouteDirect bypasses a published-port proxy for later connections. address must be the real
-// PostgreSQL service container's IP:port. Socket bounds are applied before connect on Linux.
+// PostgreSQL service container's IP:port. On Linux each later connection's server socket is
+// bounded before connect (projectionSocketControl); off Linux the bound cannot be set, so every
+// later connection's dial fails and the relay closes its client.
 func (r *Relay) RouteDirect(address string) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil || net.ParseIP(host) == nil {
@@ -534,6 +550,8 @@ func (r *Relay) RouteDirect(address string) error {
 	r.dial, r.bounded = address, true
 	return nil
 }
+
+// HeldAnswers is every answer a HoldAnswer held, in the order the holds began.
 func (r *Relay) HeldAnswers() []AnswerHold {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -719,8 +737,11 @@ func (r *Relay) serve(c *relayConn) {
 	}
 	r.mu.Unlock()
 	// The client's messages go on as they come, each read for the statement record. A
-	// CancelRequest's connection carries that one packet, and the server closes it.
+	// CancelRequest's connection carries that one packet, and the server closes it. close waits
+	// for this goroutine as for the connection's own.
+	r.wg.Add(1)
 	go func() {
+		defer r.wg.Done()
 		r.forwardClient(c, in, server)
 		r.mu.Lock()
 		silent := c.silent
@@ -896,9 +917,6 @@ func (r *Relay) clientMessage(c *relayConn, kind byte, payload []byte) Steering 
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.statements = append(r.statements, stmt)
-	if stmt.Steered != "" {
-		r.steered = append(r.steered, stmt)
-	}
 	switch steer.Lose {
 	case LoseBeforeSend:
 	case LoseSilently:
@@ -1026,7 +1044,7 @@ func (r *Relay) forwardServer(c *relayConn) {
 		if cur != nil {
 			steer = cur.steer
 		}
-		if kind == 'D' && body > 64<<10 && steer.HoldAnswer != nil && !cur.answerHeld {
+		if kind == 'D' && body > heldAnswerRowBytes && steer.HoldAnswer != nil && !cur.answerHeld {
 			cur.answerHeld = true
 			if err := out.Flush(); err != nil {
 				return

@@ -5,6 +5,7 @@ package main
 import (
 	"bytes"
 	"context"
+	"errors"
 	"strconv"
 	"strings"
 	"sync"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var exportProperties = []string{
@@ -220,8 +222,8 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	expected := r.append(25_000, 0, "backlog-")
 	committed := time.Now()
 	planOK, plan := exportLagPlan(t, r, expected[0].Generation)
-	x.judge("backlog-drain", "actual-lag-index-only-plan", planOK, "the real25000-row backlog lag query uses INCLUDE index-only ranges without a Sort or heap scan", plan)
-	burstResult := exportWaitChannel(t, "admitted eight-backend export burst", burstDone)
+	x.judge("backlog-drain", "actual-lag-index-only-plan", planOK, "the real 25000-row backlog lag query uses INCLUDE index-only ranges without a Sort or heap scan", plan)
+	burstResult := awaitBurst(t, "admitted eight-backend export burst", burstDone)
 	activeBurst, burstRelease, burstStatuses := burstResult.active, burstResult.release, burstResult.statuses
 	pagesOK := len(burstStatuses) == 6
 	for _, status := range burstStatuses {
@@ -269,7 +271,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 func exportFourActive(relay *pgrelay.Relay, samples []backendSample, since time.Time) bool {
 	work := map[uint32]bool{}
 	for _, s := range relay.Statements() {
-		if exportSQLIsFill(s.SQL) || exportSQLIsLog(s.SQL) {
+		if exportSQLIsFill(s.SQL) || resourceLogSQL(s.SQL) {
 			work[s.PID] = true
 		}
 	}
@@ -291,25 +293,36 @@ func exportFourActive(relay *pgrelay.Relay, samples []backendSample, since time.
 
 func exportNetwork(t *testing.T, x *exportRun) {
 	r := newExportRig(t, x, "")
-	r.start(0, false, false)
-	r.cliSession()
-	if !r.release() {
-		t.Fatal("warm the actual release")
+	// The warm release and the bucket-failure arm feed release-availability, and the warm
+	// session work-pool-release's held work too; replay-reconciles and no-source-during-output
+	// read neither.
+	availability := x.wants("release-availability", "work-pool-release")
+	if availability {
+		r.start(0, false, false)
+		r.cliSession()
+		if !r.release() {
+			t.Fatal("warm the actual release")
+		}
+		r.stop(0, false)
 	}
-	r.stop(0, false)
 	expected := r.append(3, 0, "network-")
 	start := r.cursor(expected[0].Generation)
-	failure := r.storage.arm(exportIndexUpload, exportStorageAction{Fail: true})
-	r.start(0, true, false)
-	exportWaitChannel(t, "failed real index create", failure.entered)
-	r.brokers[0].p.Await(t, "audit export: a round left work unexported")
-	unchanged := r.cursor(start.Generation) == start
-	available := r.release()
-	x.judge("release-availability", "bucket-failure", unchanged && available, "a failed bucket write advances nothing and stops no actual CLI release", map[string]any{"cursor_unchanged": unchanged, "release": available})
-	r.stop(0, false)
+	if availability {
+		failure := r.storage.arm(exportIndexUpload, exportStorageAction{Fail: true})
+		r.start(0, true, false)
+		testwait.Receive(t, "failed real index create", failure.entered)
+		if r.awaitSettled(expected[len(expected)-1]) {
+			unchanged := r.cursor(start.Generation) == start
+			available := r.release()
+			x.judge("release-availability", "bucket-failure", unchanged && available, "a failed bucket write advances nothing and stops no actual CLI release", map[string]any{"cursor_unchanged": unchanged, "release": available})
+		} else {
+			x.unknown("release-availability", "bucket-failure", "the exporter neither refused the failed index create nor advanced within the bounded wait")
+		}
+		r.stop(0, false)
+	}
 	hold := r.storage.arm(exportIndexUpload, exportStorageAction{Hold: true})
 	r.start(0, true, false)
-	exportWaitChannel(t, "held index upload", hold.entered)
+	testwait.Receive(t, "held index upload", hold.entered)
 	noTx := exportNoSourceTransaction(r, 0)
 	x.judge("no-source-during-output", "held-index-create", noTx, "no source query/portal/transaction remains during the actual held network request", map[string]any{"no_open_source": noTx})
 	if x.wants("work-pool-release", "release-availability") {
@@ -334,7 +347,7 @@ func exportNetwork(t *testing.T, x *exportRun) {
 		return pgrelay.Steering{}
 	})
 	r.start(0, true, false)
-	exportWaitChannel(t, "CAS held after actual object creation", entered)
+	testwait.Receive(t, "CAS held after actual object creation", entered)
 	beforeCAS := r.cursor(old.Generation) == old
 	createdBefore := exportCreatedCount(r.storage)
 	r.stop(0, true)
@@ -353,9 +366,10 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	uncertainRows := r.append(1, 0, "uncertain-")
 	lost := r.storage.arm(exportIndexUpload, exportStorageAction{Lose: true})
 	r.start(0, true, false)
-	exportWaitChannel(t, "lost real storage response", lost.entered)
+	testwait.Receive(t, "lost real storage response", lost.entered)
 	recovered := r.await(uncertainRows[0])
-	x.judge("replay-reconciles", "uncertain-index-response", recovered && exportOccurrences(exportRecords(t, r.storage), uncertainRows[0]) == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "occurrences": exportOccurrences(exportRecords(t, r.storage), uncertainRows[0])})
+	occurrences := exportOccurrences(exportRecords(t, r.storage), uncertainRows[0])
+	x.judge("replay-reconciles", "uncertain-index-response", recovered && occurrences == 1, "create then lost answer reconciles the existing object", map[string]any{"recovered": recovered, "occurrences": occurrences})
 }
 
 // exportRewoundCursor is the export-restored-cursor seed: it rewinds the committed cursor
@@ -439,7 +453,7 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 	count := 0
 	var mu sync.Mutex
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if exportSQLIsLog(s.SQL) {
+		if resourceLogSQL(s.SQL) {
 			mu.Lock()
 			defer mu.Unlock()
 			if count < 3 {
@@ -455,7 +469,7 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 		go func() { done <- r.readLog(r.ctx, 0, token) }()
 	}
 	for range 3 {
-		exportWaitChannel(t, "grant-log Execute held without a database lock", entered)
+		testwait.Receive(t, "grant-log Execute held without a database lock", entered)
 	}
 	fourth := r.readLog(r.ctx, 0, token)
 	available := r.release()
@@ -463,7 +477,7 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 	close(gate)
 	stop()
 	for range 3 {
-		exportWaitChannel(t, "released grant-log page", done)
+		testwait.Receive(t, "released grant-log page", done)
 	}
 	// Saturate all four work acquisitions before permitting the next exporter
 	// discovery. Request releases must remain on their own pool.
@@ -471,7 +485,7 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 	entered = make(chan struct{}, 4)
 	count = 0
 	stop = r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if exportSQLIsLog(s.SQL) {
+		if resourceLogSQL(s.SQL) {
 			mu.Lock()
 			defer mu.Unlock()
 			if count < 4 {
@@ -487,7 +501,7 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 		go func() { done <- r.readLog(r.ctx, 0, token) }()
 	}
 	for range 4 {
-		exportWaitChannel(t, "four work Execute barriers", entered)
+		testwait.Receive(t, "four work Execute barriers", entered)
 	}
 	upload.Release()
 	// The actual confirmed object lets the exporter reach its next work-pool
@@ -511,7 +525,7 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 	close(gate)
 	stop()
 	for range 4 {
-		exportWaitChannel(t, "released saturated page", done)
+		testwait.Receive(t, "released saturated page", done)
 	}
 }
 
@@ -521,7 +535,7 @@ func exportWinner(t *testing.T, x *exportRun) {
 	start := r.cursor(first[0].Generation)
 	hold := r.storage.arm(exportIndexUpload, exportStorageAction{Hold: true})
 	r.start(0, true, false)
-	candidate := exportWaitChannel(t, "older candidate held before conditional create", hold.entered)
+	candidate := testwait.Receive(t, "older candidate held before conditional create", hold.entered)
 	later := r.append(2, 0, "newer-winner-")
 	r.start(1, true, false)
 	won := r.await(later[len(later)-1])
@@ -542,7 +556,7 @@ func exportWinner(t *testing.T, x *exportRun) {
 		for _, tx := range r.relays[0].Transactions() {
 			if tx.Begin.After(winnerReadAt) && !tx.End.IsZero() && sourceKindOf(tx) == "discovery" {
 				for _, stmt := range tx.Statements {
-					if strings.Contains(exportSQLSpace(stmt.SQL), " <= ") {
+					if strings.Contains(sourceSQL(stmt.SQL), " <= ") {
 						return true
 					}
 				}
@@ -605,7 +619,8 @@ func exportLag(t *testing.T, x *exportRun) {
 	before := r.storage.callCount()
 	enabled := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_enabled")
 	lag := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")
-	x.judge("metrics-enabled", "bucket-unset", enabled[""] == 0 && len(lag) == 0 && r.storage.callCount() == before, "disabled scrape has enabled=0, absent lag and no storage request", map[string]any{"enabled": enabled, "lag_series": len(lag), "storage_requests": r.storage.callCount() - before})
+	requests := r.storage.callCount() - before
+	x.judge("metrics-enabled", "bucket-unset", enabled[""] == 0 && len(lag) == 0 && requests == 0, "disabled scrape has enabled=0, absent lag and no storage request", map[string]any{"enabled": enabled, "lag_series": len(lag), "storage_requests": requests})
 	r.stop(0, false)
 	lower := connectToBroker(t, r.dsn)
 	tx, err := lower.Begin(r.ctx)
@@ -627,14 +642,14 @@ func exportLag(t *testing.T, x *exportRun) {
 	entered := make(chan struct{}, 1)
 	var once sync.Once
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if strings.Contains(exportSQLSpace(s.SQL), "set_config('statement_timeout'") {
+		if strings.Contains(sourceSQL(s.SQL), "set_config('statement_timeout'") {
 			once.Do(func() { entered <- struct{}{} })
 			return pgrelay.Steering{Hold: gate}
 		}
 		return pgrelay.Steering{}
 	})
 	b = r.start(0, true, false)
-	exportWaitChannel(t, "first lag sampler held", entered)
+	testwait.Receive(t, "first lag sampler held", entered)
 	absent := len(scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")) == 0
 	close(gate)
 	stop()
@@ -649,7 +664,8 @@ func exportLag(t *testing.T, x *exportRun) {
 	if err := r.db.QueryRow(r.ctx, "select extract(epoch from clock_timestamp()-min(at))::float8 from audit where source_generation=$1", committed.Generation.String()).Scan(&age); err != nil {
 		t.Fatal(err)
 	}
-	x.judge("lag-includes-held", "committed-row-behind-xmin", sampled && first >= 590 && age-first >= -2 && age-first < 5 && exportOccurrences(exportRecords(t, r.storage), committed) == 0, "independent real gauge includes the committed row held behind xmin", map[string]any{"sampled": sampled, "lag_seconds": first, "database_age_seconds": age, "not_yet_exported": exportOccurrences(exportRecords(t, r.storage), committed) == 0})
+	unexported := exportOccurrences(exportRecords(t, r.storage), committed) == 0
+	x.judge("lag-includes-held", "committed-row-behind-xmin", sampled && first >= 590 && age-first >= -2 && age-first < 5 && unexported, "independent real gauge includes the committed row held behind xmin", map[string]any{"sampled": sampled, "lag_seconds": first, "database_age_seconds": age, "not_yet_exported": unexported})
 	x.judge("metrics-enabled", "enabled-before-first-sample", absent && scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_enabled")[""] == 1, "enabled=1 with lag absent before the first successful sample", map[string]any{"lag_absent": absent})
 	// Storage failure cannot block the independent sampler's next observation.
 	r.storage.gcs.Grant("storage.objects.get")
@@ -661,7 +677,8 @@ func exportLag(t *testing.T, x *exportRun) {
 	growing := auditWait(40*time.Second, func() bool {
 		return scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""] > first+1
 	})
-	x.judge("lag-includes-held", "bucket-failure-independent-growth", growing && r.cursor(committed.Generation).Compare(committed) < 0, "lag grows independently while the real bucket refuses creates", map[string]any{"growing": growing, "cursor_unadvanced": r.cursor(committed.Generation).Compare(committed) < 0})
+	unadvanced := r.cursor(committed.Generation).Compare(committed) < 0
+	x.judge("lag-includes-held", "bucket-failure-independent-growth", growing && unadvanced, "lag grows independently while the real bucket refuses creates", map[string]any{"growing": growing, "cursor_unadvanced": unadvanced})
 	// A real lock on the cursor relation causes the existing five-second
 	// sampler statement timeout without conflicting with the held writer.
 	holder := connectToBroker(t, r.dsn)
@@ -672,19 +689,27 @@ func exportLag(t *testing.T, x *exportRun) {
 	if _, err := lock.Exec(r.ctx, "lock table audit_export_cursor in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	b.p.Await(t, "audit export: the lag sample failed")
+	// The held lock makes the sampler's five-second statement timeout fire; a sample that never
+	// reports failing is a missing observation, not a 60-minute wait.
+	sampleFailed := auditWait(30*time.Second, func() bool {
+		return len(recordsWith(b.p.Log(), "audit export: the lag sample failed", nil)) > 0
+	})
 	failed := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""]
 	if err := lock.Rollback(r.ctx); err != nil {
 		t.Fatal(err)
 	}
-	x.judge("lag-includes-held", "sample-timeout-keeps-growing", failed > first, "a failed independent sample publishes the last value plus elapsed time, never false zero", map[string]any{"before": first, "after_timeout": failed})
+	if sampleFailed {
+		x.judge("lag-includes-held", "sample-timeout-keeps-growing", failed > first, "a failed independent sample publishes the last value plus elapsed time, never false zero", map[string]any{"before": first, "after_timeout": failed})
+	} else {
+		x.unknown("lag-includes-held", "sample-timeout-keeps-growing", "no failed lag sample was logged within 30 seconds of the held cursor lock")
+	}
 	r.storage.gcs.Grant("storage.objects.get", "storage.objects.create")
 	r.restart(0)
-	r.await(committed)
+	drained := r.await(committed)
 	empty := auditWait(40*time.Second, func() bool {
 		return scrapeMetric(t, r.brokers[0].p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""] == 0
 	})
-	x.judge("lag-includes-held", "verified-empty-backlog", empty, "zero is published only after the verified backlog is empty", map[string]any{"empty_lag": empty})
+	x.judge("lag-includes-held", "verified-empty-backlog", drained && empty, "zero is published only after the verified backlog is empty", map[string]any{"drained": drained, "empty_lag": empty})
 }
 
 func exportRotation(t *testing.T, x *exportRun) {
@@ -697,6 +722,27 @@ func exportRotation(t *testing.T, x *exportRun) {
 	old := r.generation()
 	fresh := exportFresh()
 	holder := connectToBroker(t, r.dsn)
+	started := time.Now()
+	// The five-second fence and the retry/predecessor rotations feed rotation-fence alone;
+	// rc-rotation-race's sealed-row count reads from started either way.
+	if x.selected["rotation-fence"] {
+		tx, err := holder.Begin(r.ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(r.ctx, "lock table audit in share row exclusive mode"); err != nil {
+			t.Fatal(err)
+		}
+		started = time.Now()
+		code, _ := r.rotate(fresh)
+		elapsed := time.Since(started)
+		unchanged := r.generation() == old
+		if err := tx.Rollback(r.ctx); err != nil {
+			t.Fatal(err)
+		}
+		x.judge("rotation-fence", "five-second-timeout", code == 3 && unchanged && elapsed >= 5*time.Second && elapsed < 10*time.Second, "the real rotation command times out at its five-second fence and changes no generation", map[string]any{"exit": code, "seconds": elapsed.Seconds(), "unchanged": unchanged})
+	}
+	// Queue rotation ahead of a real CLI writer behind the relation fence.
 	tx, err := holder.Begin(r.ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -704,26 +750,17 @@ func exportRotation(t *testing.T, x *exportRun) {
 	if _, err := tx.Exec(r.ctx, "lock table audit in share row exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	started := time.Now()
-	code, _ := r.rotate(fresh)
-	elapsed := time.Since(started)
-	unchanged := r.generation() == old
-	if err := tx.Rollback(r.ctx); err != nil {
-		t.Fatal(err)
+	// The rotation and the release below run on goroutines of their own, so neither may fail t:
+	// each answers the error that kept its command from starting, and the test goroutine fails on it.
+	type commandAnswer struct {
+		exit int
+		ok   bool
+		err  error
 	}
-	x.judge("rotation-fence", "five-second-timeout", code == 3 && unchanged && elapsed >= 5*time.Second && elapsed < 10*time.Second, "the real rotation command times out at its five-second fence and changes no generation", map[string]any{"exit": code, "seconds": elapsed.Seconds(), "unchanged": unchanged})
-	// Queue rotation ahead of a real CLI writer behind the relation fence.
-	tx, err = holder.Begin(r.ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tx.Exec(r.ctx, "lock table audit in share row exclusive mode"); err != nil {
-		t.Fatal(err)
-	}
-	rotation := make(chan int, 1)
+	rotation := make(chan commandAnswer, 1)
 	go func() {
-		exit, _, _ := exportCommand(t, x.in.broker, []string{"BROKER_DATABASE_URL=" + r.dsn}, "audit-generation", "rotate", fresh)
-		rotation <- exit
+		exit, _, _, err := exportRunCommand(r.ctx, x.in.broker, []string{"BROKER_DATABASE_URL=" + r.dsn}, "audit-generation", "rotate", fresh)
+		rotation <- commandAnswer{exit: exit, err: err}
 	}()
 	waiting := auditWait(3*time.Second, func() bool {
 		var n int
@@ -735,25 +772,32 @@ func exportRotation(t *testing.T, x *exportRun) {
 		t.Fatal("rotation did not queue behind its real relation fence")
 	}
 	s := r.cliSession()
-	releaseDone := make(chan bool, 1)
+	releaseDone := make(chan commandAnswer, 1)
 	go func() {
-		code, out, _ := exportCLI(t, x.in.agentSecrets, r.front.URL, s.keyDir, exportReleaseSecret, "--reason", "queued rotation writer", "--", "sh", "-c", "printf rotation-release")
-		releaseDone <- code == 0 && string(out) == "rotation-release"
+		code, out, _, err := exportRunCommand(r.ctx, x.in.agentSecrets, agentSecretsEnv(r.front.URL, s.keyDir), exportReleaseSecret, "--reason", "queued rotation writer", "--", "sh", "-c", "printf rotation-release")
+		releaseDone <- commandAnswer{ok: err == nil && code == 0 && string(out) == "rotation-release", err: err}
 	}()
 	if err := tx.Rollback(r.ctx); err != nil {
 		t.Fatal(err)
 	}
-	rotated := exportWaitChannel(t, "real rotation answer", rotation)
-	released := exportWaitChannel(t, "queued real writer release", releaseDone)
+	rotationAnswer := testwait.Receive(t, "real rotation answer", rotation)
+	releaseAnswer := testwait.Receive(t, "queued real writer release", releaseDone)
+	if err := errors.Join(rotationAnswer.err, releaseAnswer.err); err != nil {
+		t.Fatalf("start supplied command: %v", err)
+	}
+	rotated, released := rotationAnswer.exit, releaseAnswer.ok
 	current := r.generation()
 	var sealedRows int
 	if err := r.db.QueryRow(r.ctx, "select count(*) from audit where source_generation=$1 and kind='grant.used' and at>$2", old.String(), started).Scan(&sealedRows); err != nil {
 		t.Fatal(err)
 	}
-	x.judge("rc-rotation-race", "queued-current-writer", rotated == 0 && released && current.String() == fresh && sealedRows == 0, "a writer queued after rotation obtains the fresh default, never its cached predecessor", map[string]any{"rotation_exit": rotated, "release": released, "fresh": current.String() == fresh, "late_sealed_rows": sealedRows})
-	retry, _ := r.rotate(fresh)
-	predecessor, _ := r.rotate(old.String())
-	x.judge("rotation-fence", "retry-and-predecessor", retry == 0 && predecessor == 4, "identical retry is idempotent and predecessor reuse is refused", map[string]any{"retry_exit": retry, "predecessor_exit": predecessor})
+	freshActive := current.String() == fresh
+	x.judge("rc-rotation-race", "queued-current-writer", rotated == 0 && released && freshActive && sealedRows == 0, "a writer queued after rotation obtains the fresh default, never its cached predecessor", map[string]any{"rotation_exit": rotated, "release": released, "fresh": freshActive, "late_sealed_rows": sealedRows})
+	if x.selected["rotation-fence"] {
+		retry, _ := r.rotate(fresh)
+		predecessor, _ := r.rotate(old.String())
+		x.judge("rotation-fence", "retry-and-predecessor", retry == 0 && predecessor == 4, "identical retry is idempotent and predecessor reuse is refused", map[string]any{"retry_exit": retry, "predecessor_exit": predecessor})
+	}
 }
 
 func exportOpenFill(t *testing.T, x *exportRun) {
@@ -763,14 +807,14 @@ func exportOpenFill(t *testing.T, x *exportRun) {
 	entered := make(chan struct{}, 1)
 	var once sync.Once
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if strings.HasPrefix(exportSQLSpace(s.SQL), "fetch forward ") {
+		if strings.HasPrefix(sourceSQL(s.SQL), "fetch forward ") {
 			once.Do(func() { entered <- struct{}{} })
 			return pgrelay.Steering{Hold: gate}
 		}
 		return pgrelay.Steering{}
 	})
 	r.start(0, true, false)
-	exportWaitChannel(t, "broker A holds its live source fill", entered)
+	testwait.Receive(t, "broker A holds its live source fill", entered)
 	began := time.Now()
 	next := r.append(1, 0, "committed-during-readonly-fill")[0]
 	r.start(1, true, false)

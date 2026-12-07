@@ -7,13 +7,14 @@ The shared runner uses the same real-process driver for the head and its causal 
 Its modes are `build`, `writer`, `judged`, `redaction`, `facts`, `backfill`, `generation-lock`, `partitions`, `architecture`, `maintenance`, `locks`, `schema`, `export`, `export-large` and `reader-resources`.
 
 Run the full build and real-process scenarios in `broker-multiprocess` CI, not an issue pod.
-Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `architecture`, which needs no database.
+Set `BROKER_TEST_DATABASE_URL` to an isolated PostgreSQL 18 test server for every mode but `build` and `architecture`, which need no database.
 `DEV_BROKER_POSTGRES_URL`, when set, supplies that test URL instead.
 `export`, `export-large` and `reader-resources` also need Docker, and their contained rigs need `AUDIT_PG_SERVICE_CONTAINER`, the PostgreSQL service container whose address they route to.
 All path arguments are absolute.
 
 ```bash
 BASELINE_SHA=$(git merge-base origin/main HEAD)
+export BASELINE_SHA
 bash packages/envoy/scripts/audit-check.sh build \
   --source-root "$PWD" --head "$(git rev-parse HEAD)" \
   --integration-base "$BASELINE_SHA" --out "$TMPDIR/audit-build"
@@ -47,12 +48,9 @@ bash packages/envoy/scripts/audit-check.sh maintenance \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/maintenance" \
   --previous-broker "$TMPDIR/audit-build/previous/broker"
-bash packages/envoy/scripts/audit-check.sh build \
-  --source-root "$PWD" --head "$(git rev-parse HEAD)" \
-  --checks c-export-fence --out "$TMPDIR/audit-build-export"
 bash packages/envoy/scripts/audit-check.sh export \
-  --binaries "$TMPDIR/audit-build-export/head" --driver "$TMPDIR/audit-build-export/driver/cipherd.test" \
-  --control-manifest "$TMPDIR/audit-build-export/controls/manifest.json" --out "$TMPDIR/audit-evidence/export"
+  --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
+  --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/export"
 bash packages/envoy/scripts/audit-check.sh export-large \
   --binaries "$TMPDIR/audit-build/head" --driver "$TMPDIR/audit-build/driver/cipherd.test" \
   --control-manifest "$TMPDIR/audit-build/controls/manifest.json" --out "$TMPDIR/audit-evidence/export-large"
@@ -159,7 +157,7 @@ SIGINT and SIGTERM end a held batch within five seconds, and a deferred COMMIT r
 The same command fills the partitioned form, and a byte-cut walk and a partition generation tie each finish on their first fresh count.
 `backfill-copied-timing` expands the integration-base and pinned-production producer captures into a prior-schema corpus of 2,000,000 rows and 10,000 linked identities.
 It copies that corpus with `pg_dump` and `pg_restore` into an empty database, then times a complete initial pass, an interrupted and resumed retry and a no-op repeat on the copy.
-It takes the same build's release captures as `writer` does, made once per build as above; `--writer-catalog`, `--compat-base` and `--compat-previous` supply existing captures instead.
+It takes the same build's release captures as `writer` does, made once per build as above; `--compat-base` and `--compat-previous` supply existing captures instead, and `--writer-catalog` names a producer catalog other than the build's.
 It runs `psql`, `pg_dump` and `pg_restore` in the container `AUDIT_PG_SERVICE_CONTAINER` names, CI's PostgreSQL service, or else from `PATH`; a password goes in their environment, never in an argument.
 Its eight mutants must fail their declared properties.
 The restricted-INSERT seed must fail `backfill-authority`; the deferred-COMMIT seed is a handled fault that must pass `backfill-batch-atomicity` after a real SQLSTATE 23514 at COMMIT.

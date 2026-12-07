@@ -4,11 +4,12 @@
 # The readers of the model judge's own audit row, request.judged, that a shell check reads it
 # through: the SQL read of a request's last row (judged_detail), how many it has (judged_rows), its
 # actor (judged_actor), and the jq reads of its detail (judged_summary, judged_failed_check and
-# judged_field). judge-check.sh reads its stack's rows through them, and audit-check.sh's judged
-# scenario holds them, unchanged, to the rows a broker it runs writes (the driver
+# judged_field). judge-check.sh reads its stack's rows through them. audit-check.sh's judged
+# scenario holds judged_rows, judged_summary, judged_failed_check and judged_field, and through
+# them judged_detail, unchanged, to the rows a broker it runs writes (the driver
 # cmd/cipherd/audit_runtime_judged_test.go sources this file), so a change to the shape of the row
 # that one of these reads stops reading shows up in that scenario, not in a person's run of a
-# check.
+# check. judged_actor is judge-check.sh's alone.
 #
 # Sourced, never run. The caller defines psql_stack, which runs psql -Atq -v ON_ERROR_STOP=1 with
 # the arguments it is given against the database that holds the rows: judge-check.sh's runs it on

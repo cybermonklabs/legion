@@ -314,10 +314,36 @@ func seedIndex(bucket *gcstest.GCS, start, end audit.Cursor, rows int, body stri
 	bucket.SeedObject(indexKey(start), gcstest.Seed{ContentType: "application/x-ndjson", Body: []byte(body), Metadata: indexMetadata(start, end, rows, []byte(body))})
 }
 
+// fragment is fragment part of row: its fragmentBytes bytes from part*fragmentBytes, or what is
+// left of row there.
+func fragment(row []byte, part int) []byte {
+	return row[part*fragmentBytes : min((part+1)*fragmentBytes, len(row))]
+}
+
+// fillFrom is one fill of dst from p as the store's source serves it: Window calls until dst is
+// full or the row ends, stopped early by a call that writes nothing.
+func fillFrom(ctx context.Context, p *audit.Projection, dst []byte) (int, bool, error) {
+	n := 0
+	for n < len(dst) {
+		k, done, err := p.Window(ctx, dst[n:])
+		if err != nil {
+			return 0, false, err
+		}
+		n += k
+		if done {
+			return n, true, nil
+		}
+		if k == 0 {
+			break
+		}
+	}
+	return n, false, nil
+}
+
 // seedFragmented stores row as another writer's fragments and manifest for c.
 func seedFragmented(bucket *gcstest.GCS, c audit.Cursor, row []byte) {
 	for part := 0; part*fragmentBytes < len(row); part++ {
-		bucket.SeedObject(partKey(c, part), gcstest.Seed{ContentType: "application/octet-stream", Body: row[part*fragmentBytes : min((part+1)*fragmentBytes, len(row))], Metadata: partMetadata(c, part)})
+		bucket.SeedObject(partKey(c, part), gcstest.Seed{ContentType: "application/octet-stream", Body: fragment(row, part), Metadata: partMetadata(c, part)})
 	}
 	bucket.SeedObject(manifestKey(c), gcstest.Seed{ContentType: "application/json", Body: []byte(manifestBody(c, row)), Metadata: rowMetadata(c)})
 }

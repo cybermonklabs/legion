@@ -194,12 +194,17 @@ func writerNormalizedCorpus(corpus writerCorpus) (writerCorpus, error) {
 	return corpus, err
 }
 
+// writerWriteCorpus normalizes corpus once and saves it to path.
 func writerWriteCorpus(path string, corpus writerCorpus) error {
-	var err error
-	corpus, err = writerNormalizedCorpus(corpus)
+	corpus, err := writerNormalizedCorpus(corpus)
 	if err != nil {
 		return err
 	}
+	return writerSaveCorpus(path, corpus)
+}
+
+// writerSaveCorpus saves an already normalized corpus to path, replacing it whole.
+func writerSaveCorpus(path string, corpus writerCorpus) error {
 	data, err := json.MarshalIndent(corpus, "", "  ")
 	if err != nil {
 		return err

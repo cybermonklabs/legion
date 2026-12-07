@@ -8,8 +8,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -30,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -66,16 +65,11 @@ func recordRuntimeTarget(t *testing.T, e *auditEvidence, binary, module string) 
 
 func runtimeBinaryDigest(t *testing.T, path string) string {
 	t.Helper()
-	file, err := os.Open(path)
+	digest, err := writerHashFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		t.Fatal(err)
-	}
-	return hex.EncodeToString(hash.Sum(nil))
+	return digest
 }
 
 func TestAuditRuntimeMaintenancePrerequisite(t *testing.T) {
@@ -216,7 +210,7 @@ type redialReplacement struct {
 // readRedialObservation reads output's one redial observation and answers it when it shows what
 // work-pool-token-redial requires: four distinct first backends, the first token refused with
 // 28P01, and two distinct new backends, each started after the change with one fresh mint and a
-// password sign-in. Its errors quote no value of the output.
+// password sign-in. Its errors quote no value of the output, only counts read from it.
 func readRedialObservation(output string) (any, error) {
 	var lines []string
 	for line := range strings.Lines(output) {
@@ -460,14 +454,12 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	if err != nil {
 		t.Fatal("test database URL does not parse")
 	}
-	settings := brokerURL.Query()
-	settings.Set("pool_max_conns", "2")
-	brokerURL.RawQuery = settings.Encode()
+	// testdb.DatabaseURL keeps the other query pairs byte for byte, which url.Values.Encode would not.
+	brokerDSN := testdb.DatabaseURL(*brokerURL, strings.TrimPrefix(brokerURL.Path, "/"), "pool_max_conns=2")
 	f := newApprovalFixture(t)
 	f.binary = binary
-	const reviewer = "system:serviceaccount:example:access-review"
-	env := append(f.signInEnv(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+reviewer)
-	process := f.start(t, brokerURL.String(), "http://127.0.0.1:0", env...)
+	env := append(f.signInEnv(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+partitionAuditReviewer)
+	process := f.start(t, brokerDSN, "http://127.0.0.1:0", env...)
 	base := "http://" + process.Addr
 	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
@@ -488,7 +480,7 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	}
 	observer := connectToBroker(t, dsn)
 	client := ciphertest.NewClient(t, base, process.Addr)
-	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(reviewer, approvalPodAudience))
+	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(partitionAuditReviewer, approvalPodAudience))
 	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
 	done := make(chan grantLogResult, 4)
 	for range 4 {

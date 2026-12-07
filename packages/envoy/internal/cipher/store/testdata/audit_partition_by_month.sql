@@ -2,8 +2,9 @@
 --
 -- The future conversion of the broker's audit table to monthly range partitions of at, with
 -- primary key (at, id). It is a test fixture, not a migration: no migration applies it, no broker
--- code runs it, and this release partitions no production table. store/audit_partition_test.go
--- and store/audit_keep_test.go apply it to databases of their own, as the runtime harness does:
+-- code runs it, and this release partitions no production table. store/audit_partition_test.go,
+-- store/audit_keep_test.go and store/audit_backfill_partition_test.go apply it to databases of
+-- their own (store/auditpartitiontest), as the runtime harness does:
 --
 --   psql -X -v ON_ERROR_STOP=1 [-v history_before=YYYY-MM-01] -f audit_partition_by_month.sql
 --
@@ -27,8 +28,9 @@
 -- bound CHECK it adds to history, once the attach has made the partition bound hold it. The
 -- obsolete key goes only after the unique (at, id) index that replaces it is built and valid.
 --
--- Month bounds are UTC month starts whatever the session's TimeZone: each function sets TimeZone
--- to UTC for its own run, and each bound is computed AT TIME ZONE 'UTC'. History holds every row
+-- Month bounds are UTC month starts whatever the session's TimeZone: create_audit_month_partition
+-- and partition_audit_by_month set TimeZone to UTC for their own run, and each bound is computed
+-- AT TIME ZONE 'UTC'. History holds every row
 -- before its bound. With no history_before the bound is the first UTC month start after both now
 -- and the latest retained row, so rows of the current month stay in history rather than in a
 -- current-month partition that would overlap them. A history_before must be a month's first day
@@ -63,8 +65,8 @@
 -- The standalone id lookup. Today's id primary key is also the grant-log reader's id path; the
 -- partitioned key (at, id) is not, so this index keeps it. CREATE INDEX CONCURRENTLY runs in no
 -- transaction or function, so it stands here, before the conversion, which refuses to start
--- unless the index is valid: a build that failed leaves an invalid index, which is dropped and
--- built again.
+-- unless the index is valid: a build that failed leaves an invalid index, which the operator
+-- drops before applying this file again, as the conversion's refusal says.
 create index concurrently if not exists audit_id_lookup on audit (id);
 
 -- protect_audit_relation installs the statement-level refusal on one relation of the partitioned
@@ -168,8 +170,8 @@ end
 $$;
 
 -- partition_audit_by_month converts audit, in one transaction. Writers wait from its first lock;
--- readers wait from the rename onward. lock_timeout bounds each lock wait, so a conversion behind
--- a long transaction refuses rather than queueing every reader behind it.
+-- readers wait from the swap of the id key onward. lock_timeout bounds each lock wait, so a
+-- conversion behind a long transaction refuses rather than queueing every reader behind it.
 create or replace function partition_audit_by_month(history_before date default null) returns void
 language plpgsql set timezone = 'UTC' set lock_timeout = '5s' as $$
 declare

@@ -54,7 +54,7 @@ func TestEveryArchiveObjectFormIsBoundedAndVerified(t *testing.T) {
 		parts := (len(largeRow) + fragmentBytes - 1) / fragmentBytes
 		for part := range parts {
 			inventory = append(inventory, form{fmt.Sprintf("fragment %d", part), partKey(large.cursor, part), "application/octet-stream",
-				largeRow[part*fragmentBytes : min((part+1)*fragmentBytes, len(largeRow))], partMetadata(large.cursor, part), fragmentBytes})
+				fragment(largeRow, part), partMetadata(large.cursor, part), fragmentBytes})
 		}
 		for _, form := range inventory {
 			stored, held := bucket.Inspect(form.key)
@@ -375,7 +375,6 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 	start := audit.GenerationStart(testGeneration)
 	large, row := oversized(t, xactRow(80, 3))
 	c := large.cursor
-	partBody := func(i int) []byte { return row[i*fragmentBytes : min((i+1)*fragmentBytes, len(row))] }
 	seedPart := func(bucket *gcstest.GCS, part int, body []byte, metadata map[string]string) gcstest.StoredObject {
 		bucket.SeedObject(partKey(c, part), gcstest.Seed{ContentType: "application/octet-stream", Body: body, Metadata: metadata})
 		object, _ := bucket.Inspect(partKey(c, part))
@@ -400,7 +399,7 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 	t.Run("matching part is reused", func(t *testing.T) {
 		t.Parallel()
 		archive, bucket := newArchive(t)
-		before := seedPart(bucket, 0, partBody(0), partMetadata(c, 0))
+		before := seedPart(bucket, 0, fragment(row, 0), partMetadata(c, 0))
 		batch := newBatch(t, archive, start)
 		mustAdd(t, batch, large)
 		mustPublish(t, batch)
@@ -415,7 +414,7 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 	t.Run("conflicting bytes are refused", func(t *testing.T) {
 		t.Parallel()
 		archive, bucket := newArchive(t)
-		body := bytes.Clone(partBody(1))
+		body := bytes.Clone(fragment(row, 1))
 		body[100] ^= 0x01
 		before := seedPart(bucket, 1, body, partMetadata(c, 1))
 		refused(t, archive, bucket, auditexport.ErrCorrupt)
@@ -430,7 +429,7 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 	t.Run("conflicting metadata is refused", func(t *testing.T) {
 		t.Parallel()
 		archive, bucket := newArchive(t)
-		seedPart(bucket, 0, partBody(0), partMetadata(c, 1))
+		seedPart(bucket, 0, fragment(row, 0), partMetadata(c, 1))
 		refused(t, archive, bucket, auditexport.ErrCorrupt)
 	})
 
@@ -441,7 +440,7 @@ func TestAnExistingPositionalPartMustMatchItsContent(t *testing.T) {
 		batch := newBatch(t, archive, start)
 		mustAdd(t, batch, large)
 		mustPublish(t, batch)
-		if stored, _ := bucket.Inspect(partKey(c, 0)); !bytes.Equal(stored.Body, partBody(0)) {
+		if stored, _ := bucket.Inspect(partKey(c, 0)); !bytes.Equal(stored.Body, fragment(row, 0)) {
 			t.Fatal("the part whose answer was lost does not hold its bytes")
 		}
 	})
@@ -704,7 +703,7 @@ func TestAnArchiveIdentityIsCountedOnceAcrossCrashStages(t *testing.T) {
 			})
 			done <- r
 		}()
-		await(t, hold.Entered(), "the first exporter's index create")
+		testwait.Receive(t, "the first exporter's index create", hold.Entered())
 		won := mustPublish(t, b)
 		hold.Release()
 		lost := testwait.Receive(t, "the held exporter's publish", done)
@@ -853,21 +852,7 @@ type fillingWindow struct {
 
 func (w fillingWindow) Window(ctx context.Context, dst []byte) (int, bool, error) {
 	w.count.fills = append(w.count.fills, len(dst))
-	n := 0
-	for n < len(dst) {
-		k, done, err := w.projection.Window(ctx, dst[n:])
-		if err != nil {
-			return 0, false, err
-		}
-		n += k
-		if done {
-			return n, true, nil
-		}
-		if k == 0 {
-			break
-		}
-	}
-	return n, false, nil
+	return fillFrom(ctx, w.projection, dst)
 }
 
 // counted is f's row, whose opens and fills count records.
@@ -943,7 +928,7 @@ func TestABatchFillsEachRowOnce(t *testing.T) {
 		t.Fatalf("the third index = %+v; want the inline row and the oversized row's manifest record", three)
 	}
 	for part := 0; part*fragmentBytes < len(largeRow); part++ {
-		if stored, _ := bucket.Inspect(partKey(large.cursor, part)); !bytes.Equal(stored.Body, largeRow[part*fragmentBytes:min((part+1)*fragmentBytes, len(largeRow))]) {
+		if stored, _ := bucket.Inspect(partKey(large.cursor, part)); !bytes.Equal(stored.Body, fragment(largeRow, part)) {
 			t.Fatalf("fragment %d does not hold its bytes of the row", part)
 		}
 	}

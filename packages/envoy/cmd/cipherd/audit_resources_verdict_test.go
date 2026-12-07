@@ -18,7 +18,8 @@ import (
 
 // resourceFamilyProperties is each scenario family and the properties that select it.
 // backend-resource-observations, source-xact-within-premise and source-xact-no-xid select no
-// family: each family that runs judges them on its own rigs.
+// family: the fixtures and orphans families judge backend-resource-observations, and each family
+// that runs judges the two premise properties on its own rigs.
 var resourceFamilyProperties = []struct {
 	family     string
 	properties []string

@@ -103,19 +103,26 @@ func openAuditEvidence(t *testing.T, in auditInputs) *auditEvidence {
 	t.Cleanup(func() { _ = file.Close() })
 	return &auditEvidence{t: t, label: in.label, file: file}
 }
+
+// record writes one evidence line. Drivers record from subtests, on goroutines other than the one
+// running e.t, so a failure to encode or write is reported with Errorf and the line is left out,
+// never with FailNow: the property it would have carried then has no record, which the runner
+// reads as UNKNOWN.
 func (e *auditEvidence) record(property auditProperty, caseName string, status auditStatus, expected, observed any) {
 	e.t.Helper()
 	line, err := json.Marshal(auditRecord{Label: e.label, Property: property, Case: caseName, Status: status, Expected: expected, Observed: observed, At: time.Now().UTC().Format(time.RFC3339Nano)})
 	if err != nil {
-		e.t.Fatalf("encode evidence of %s in %s: %v", property, caseName, err)
+		e.t.Errorf("encode evidence of %s in %s: %v", property, caseName, err)
+		return
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if _, err := e.file.Write(append(line, '\n')); err != nil {
-		e.t.Fatalf("write evidence of %s in %s: %v", property, caseName, err)
+		e.t.Errorf("write evidence of %s in %s: %v", property, caseName, err)
+		return
 	}
 	if err := e.file.Sync(); err != nil {
-		e.t.Fatalf("sync evidence: %v", err)
+		e.t.Errorf("sync evidence: %v", err)
 	}
 }
 func (e *auditEvidence) judge(property auditProperty, caseName string, ok bool, expected, observed any) {

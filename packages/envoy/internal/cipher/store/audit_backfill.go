@@ -378,17 +378,17 @@ func observeMissingFacts(ctx context.Context, pool *pgxpool.Pool) (AuditFactsObs
 	return observed, nil
 }
 
-// backfillTx uses the canonical work pool and the existing five-second lock-wait bound.
-// Work commits its writes; anything left open rolls back. On context cancellation pgx 5.13's
-// pgconn.asyncClose sends CancelRequest, terminates the connection and drains its response.
-// Pool shutdown waits for that cleanup, so no second cancel connection or timeout is needed.
+// backfillTx runs work in one transaction of pool, the canonical work pool, whose lock waits are
+// bounded by auditLockTimeout. Work commits its writes; anything left open rolls back. A
+// cancelled context is pgx 5.13's to clean up: pgconn.asyncClose sends CancelRequest, terminates
+// the connection and drains its response, and the pool's shutdown waits for that cleanup.
 func backfillTx(ctx context.Context, pool *pgxpool.Pool, opts pgx.TxOptions, work func(tx pgx.Tx) error) error {
 	tx, err := pool.BeginTx(ctx, opts)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, rotationLockTimeout); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, auditLockTimeout); err != nil {
 		return err
 	}
 	return work(tx)

@@ -229,7 +229,8 @@ func checkSourcePremise(txs []pgrelay.Transaction, samples []backendSample, excl
 }
 
 // safeRelayCapture preserves SQL identities, never parameter or row values. SQL text remains in
-// memory for the closed statement-list assertion; persisted statements carry a class and hash.
+// memory for the closed statement-list assertion; a persisted statement carries only its first
+// SQL word as its class.
 func safeRelayCapture(t *testing.T, r *pgrelay.Relay) {
 	t.Helper()
 	type safe struct {

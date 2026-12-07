@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -16,8 +15,6 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/migrationid"
 )
 
 // expandedStore is a store on a database of the test's own on the BROKER_TEST_DATABASE_URL
@@ -125,6 +122,7 @@ func storedFacts(t *testing.T, q queryer) map[int64]*string {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer rows.Close()
 	stored := map[int64]*string{}
 	for rows.Next() {
 		var id int64
@@ -443,9 +441,9 @@ func TestFactsDoNotFollowLaterChanges(t *testing.T) {
 	}
 }
 
-// appendAuditAtBase is the previous release's writer (store/audit.go's appendAudit at the
-// expansion's base): every column but at, facts, xact_id and source_generation named, so those
-// four come from the table's defaults.
+// appendAuditAtBase is the previous release's writer: main's own `insert into audit (kind,
+// enrollment_id, request_id, grant_id, actor, detail)` statements, every column but at, facts,
+// xact_id and source_generation named, so those four come from the table's defaults.
 const appendAuditAtBase = `insert into audit (kind, enrollment_id, request_id, grant_id, actor, detail)
 	select r.kind, r.enrollment_id::uuid, r.request_id::uuid, r.grant_id::uuid, r.actor,
 		r.detail::jsonb || coalesce((select jsonb_object_agg(t.key, to_jsonb(t.value::timestamptz))
@@ -465,35 +463,17 @@ const appendAuditAtBase = `insert into audit (kind, enrollment_id, request_id, g
 func TestARowFromBeforeTheExpansionHasNoFacts(t *testing.T) {
 	ctx := context.Background()
 	s := emptySchemaStore(t)
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	versions := make(map[int]string, len(migrations))
-	for _, migration := range migrations {
-		versions[migration.Version] = migration.Name
-	}
-	closedAt, err := migrationid.ClosedAt(versions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	numbered := fstest.MapFS{}
-	for _, migration := range migrations {
-		if migration.Version <= closedAt {
-			numbered["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
-		}
-	}
-	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
+	if err := baseRunnerMigrate(ctx, s, numberedMigrations(t)); err != nil {
 		t.Fatalf("base runner: %v", err)
 	}
+	// appendAtBase appends one row of each kind as the previous release did.
 	appendAtBase := func(q execer, kinds ...string) {
 		t.Helper()
-		n := len(kinds)
-		actors, details := make([]string, n), make([]string, n)
-		for i := range kinds {
-			actors[i], details[i] = "broker", `{"reason":"written by the previous release"}`
+		rows := make([]previousRow, len(kinds))
+		for i, kind := range kinds {
+			rows[i] = previousRow{kind: kind, detail: `{"reason":"written by the previous release"}`}
 		}
-		mustExec(t, q, appendAuditAtBase, kinds, make([]*string, n), make([]*string, n), make([]*string, n), actors, details, make([]*string, n))
+		appendAsPreviousRelease(t, q, rows...)
 	}
 	appendAtBase(s.Pool, "enrollment.revoked", "grant.revoked", "launcher_credential.retired")
 

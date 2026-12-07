@@ -345,7 +345,7 @@ func exportBatchOperations(t *testing.T, x *exportRun, r *exportRig, name string
 	selects := 0
 	for _, relay := range r.relays {
 		for _, statement := range relay.Statements() {
-			if strings.HasPrefix(exportSQLSpace(statement.SQL), "declare audit_projection_v1 ") {
+			if strings.HasPrefix(sourceSQL(statement.SQL), "declare audit_projection_v1 ") {
 				selects++
 			}
 		}

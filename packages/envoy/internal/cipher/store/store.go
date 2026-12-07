@@ -121,6 +121,10 @@ func IsUniqueViolation(err error) bool {
 // between dials: what this bounds is dials in flight, not connections held.
 const listenerPoolSize = 1
 
+// workPoolSize bounds WorkPool: four connections of its own, which never borrow request
+// capacity.
+const workPoolSize = 4
+
 // Listener returns one connection of its own for LISTEN, from a one-connection pool opened from
 // the shared pool's own configuration and hijacked, so it holds no connection of the shared pool
 // and the caller owns, and closes, what it gets. The pool is opened on first use and kept, so
@@ -178,9 +182,10 @@ func (s *Store) listenerPool() (*pgxpool.Pool, error) {
 	return opened, nil
 }
 
-// WorkPool returns the Store's one pool for exports and other background work.
-// Its four connections never borrow request capacity. Copying the request pool's
-// configuration keeps its connection hooks, sign-in and session defaults.
+// WorkPool returns the Store's one pool for work beside the requests: the audit exporter, an
+// audit projection's fills, the audit facts backfill and the grant-log read. Its workPoolSize
+// connections never borrow request capacity. Copying the request pool's configuration keeps its
+// connection hooks, sign-in and session defaults.
 func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -194,7 +199,7 @@ func (s *Store) WorkPool(ctx context.Context) (*pgxpool.Pool, error) {
 		return s.work, nil
 	}
 	config := s.Pool.Config().Copy()
-	config.MaxConns = 4
+	config.MaxConns = workPoolSize
 	config.MinConns = 0
 	config.MinIdleConns = 0
 	// The pool outlives the request that first asks for it, as listenerPool does.

@@ -30,12 +30,17 @@ type rotationRun struct {
 // databaseURL and with only the database setting a serving broker could not start on.
 func rotate(t *testing.T, binary, databaseURL string, args ...string) rotationRun {
 	t.Helper()
-	cmd := migrationCommand(t, binary, databaseURL, append([]string{auditGenerationCommand, auditGenerationRotateCommand}, args...)...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	run := rotationRun{exit: exitCodeOf(t, cmd.Run()), stdout: stdout.String(), stderr: stderr.String()}
+	run := runRotation(t, migrationCommand(t, binary, databaseURL, append([]string{auditGenerationCommand, auditGenerationRotateCommand}, args...)...))
 	t.Logf("audit-generation rotate %s exited %d; stdout %q; stderr %q", strings.Join(args, " "), run.exit, run.stdout, run.stderr)
 	return run
+}
+
+// runRotation runs cmd to its end and answers its exit and output.
+func runRotation(t *testing.T, cmd *exec.Cmd) rotationRun {
+	t.Helper()
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	return rotationRun{exit: exitCodeOf(t, cmd.Run()), stdout: stdout.String(), stderr: stderr.String()}
 }
 
 // refused fails t unless run exited want with nothing on standard output and one line on standard
@@ -52,7 +57,7 @@ func (run rotationRun) refused(t *testing.T, what string, want int) {
 func (run rotationRun) rotated(t *testing.T, what string, result store.RotationResult, generation, predecessor uuid.UUID) {
 	t.Helper()
 	want, _ := json.Marshal(rotationLine{Result: result, Generation: generation.String(), Predecessor: predecessor.String()})
-	if run.exit != 0 || run.stdout != string(want)+"\n" || run.stderr != "" {
+	if run.exit != exitRotated || run.stdout != string(want)+"\n" || run.stderr != "" {
 		t.Errorf("%s exited %d with stdout %q and stderr %q; want exit 0 and the one line %s", what, run.exit, run.stdout, run.stderr, want)
 	}
 }
@@ -80,7 +85,9 @@ func TestTheRotationExitsTellTheCallerWhatChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer st.Close()
+	// A cleanup, not a defer: Close waits for every checked-out connection, so it must run after
+	// the cleanups that roll back the held writer and holders, also when a Fatal ends the test.
+	t.Cleanup(st.Close)
 	generations := func() string {
 		t.Helper()
 		var state string
@@ -100,25 +107,22 @@ func TestTheRotationExitsTellTheCallerWhatChanged(t *testing.T) {
 
 	start := generations()
 	for _, args := range [][]string{{}, {first.String(), "extra"}, {"not-a-uuid"}, {uuid.Nil.String()}} {
-		rotate(t, binary, databaseURL, args...).refused(t, "rotate "+strings.Join(args, " "), 2)
+		rotate(t, binary, databaseURL, args...).refused(t, "rotate "+strings.Join(args, " "), exitRotationUsage)
 	}
 	for _, args := range [][]string{{auditGenerationCommand}, {auditGenerationCommand, "seal", first.String()}} {
-		cmd := migrationCommand(t, binary, databaseURL, args...)
-		var stdout, stderr bytes.Buffer
-		cmd.Stdout, cmd.Stderr = &stdout, &stderr
-		rotationRun{exit: exitCodeOf(t, cmd.Run()), stdout: stdout.String(), stderr: stderr.String()}.refused(t, strings.Join(args, " "), 2)
+		runRotation(t, migrationCommand(t, binary, databaseURL, args...)).refused(t, strings.Join(args, " "), exitRotationUsage)
 	}
-	rotate(t, binary, "", first.String()).refused(t, "rotate with no BROKER_DATABASE_URL", 2)
+	rotate(t, binary, "", first.String()).refused(t, "rotate with no BROKER_DATABASE_URL", exitRotationUsage)
 	rotate(t, binary, "postgres://broker@127.0.0.1:1/broker?sslmode=disable&connect_timeout=5", first.String()).
-		refused(t, "rotate against a database it cannot reach", 1)
-	rotate(t, binary, databaseURL, initial.String()).refused(t, "rotate to the initial generation", 4)
+		refused(t, "rotate against a database it cannot reach", exitRotationFailed)
+	rotate(t, binary, databaseURL, initial.String()).refused(t, "rotate to the initial generation", exitRotationNotFresh)
 	if after := generations(); after != start {
 		t.Fatalf("the refused runs changed the generations from %s to %s", start, after)
 	}
 
 	rotate(t, binary, databaseURL, first.String()).rotated(t, "the first rotation", store.Rotated, first, initial)
 	rotate(t, binary, databaseURL, first.String()).rotated(t, "its retry", store.AlreadyActive, first, initial)
-	rotate(t, binary, databaseURL, initial.String()).refused(t, "rotate to a predecessor", 4)
+	rotate(t, binary, databaseURL, initial.String()).refused(t, "rotate to a predecessor", exitRotationNotFresh)
 	rotated := generations()
 
 	// 3: a writer holds an append, so the fence's lock wait runs out.
@@ -126,11 +130,12 @@ func TestTheRotationExitsTellTheCallerWhatChanged(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = writer.Rollback(context.Background()) })
 	if err := store.AppendAudit(ctx, writer, audit.TokenLogin{Actor: "launcher:held", CredentialID: "held", Service: "s", Subject: "sub",
 		KeyThumbprint: "tp", Expires: time.Now().Add(time.Hour), TokenExpires: time.Now().Add(time.Hour)}); err != nil {
 		t.Fatal(err)
 	}
-	rotate(t, binary, databaseURL, second.String()).refused(t, "rotate behind a held fence", 3)
+	rotate(t, binary, databaseURL, second.String()).refused(t, "rotate behind a held fence", exitRotationFenceTimeout)
 	if err := writer.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -199,7 +204,7 @@ func TestTheRotationExitsTellTheCallerWhatChanged(t *testing.T) {
 	}
 	cut := exited(held)
 	t.Logf("the rotation whose backend was terminated at COMMIT exited %d; stderr %q", cut.exit, cut.stderr)
-	cut.refused(t, "a rotation whose COMMIT got no answer", 5)
+	cut.refused(t, "a rotation whose COMMIT got no answer", exitRotationOutcomeUnknown)
 	if err := held.holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -234,7 +239,7 @@ func TestTheRotationExitsTellTheCallerWhatChanged(t *testing.T) {
 	}
 	answerless := exited(held)
 	t.Logf("the rotation whose applied COMMIT's answer the relay dropped exited %d; stdout %q; stderr %q", answerless.exit, answerless.stdout, answerless.stderr)
-	answerless.refused(t, "a rotation whose applied COMMIT's answer was lost", 5)
+	answerless.refused(t, "a rotation whose applied COMMIT's answer was lost", exitRotationOutcomeUnknown)
 	var active, predecessor uuid.UUID
 	if err := st.Pool.QueryRow(ctx, `select r.active, g.predecessor from audit_generation_registry r join audit_generations g on g.id = r.active`).Scan(&active, &predecessor); err != nil {
 		t.Fatal(err)

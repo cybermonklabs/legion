@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/cipher/store"
+	"github.com/sjawhar/envoy/internal/cipher/store/advisory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -81,7 +82,7 @@ func TestTheBinaryMigrateCancelsOnInterruptAndTerminate(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer held.Rollback(context.Background())
-			if _, err := held.Exec(ctx, "select pg_advisory_xact_lock(8330001)"); err != nil {
+			if err := advisory.Xact(ctx, held, advisory.Migrate()); err != nil {
 				t.Fatal(err)
 			}
 			cmd := migrationCommand(t, binary, dsn, migrateCommand)

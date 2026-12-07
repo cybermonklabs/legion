@@ -13,7 +13,6 @@ import (
 	"strings"
 	"sync"
 	"testing"
-	"testing/fstest"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,9 +21,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/migrationid"
 )
 
 // BackfillTrace is a pgx.QueryTracer that counts the walks and the fresh missing-facts
@@ -420,25 +417,7 @@ func TestBackfillIncludesRolloutRowsWithTransactionIDs(t *testing.T) {
 	s := emptySchemaStore(t)
 	// The pass opens the store's work pool, which emptySchemaStore's cleanup does not close.
 	t.Cleanup(s.Close)
-	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
-	if err != nil {
-		t.Fatal(err)
-	}
-	versions := make(map[int]string, len(migrations))
-	for _, migration := range migrations {
-		versions[migration.Version] = migration.Name
-	}
-	closedAt, err := migrationid.ClosedAt(versions)
-	if err != nil {
-		t.Fatal(err)
-	}
-	numbered := fstest.MapFS{}
-	for _, migration := range migrations {
-		if migration.Version <= closedAt {
-			numbered["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
-		}
-	}
-	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
+	if err := baseRunnerMigrate(ctx, s, numberedMigrations(t)); err != nil {
 		t.Fatalf("base runner: %v", err)
 	}
 	if pass, err := BackfillAuditFacts(ctx, s); !errors.Is(err, ErrAuditBackfillSchema) || pass.Complete() || pass.SchemaDigest != "" {

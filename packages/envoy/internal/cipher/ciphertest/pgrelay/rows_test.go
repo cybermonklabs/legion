@@ -1,39 +1,18 @@
 package pgrelay
 
 import (
-	"context"
 	"errors"
-	"net/url"
-	"os"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/internal/testpg/testdb"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func TestSuppressingOneRowsAnswerKeepsTheBackendUsable(t *testing.T) {
 	t.Parallel()
-	raw := os.Getenv("BROKER_TEST_DATABASE_URL")
-	if raw == "" {
-		t.Fatal("BROKER_TEST_DATABASE_URL is required for the actual PostgreSQL protocol proof")
-	}
-	dsn := testdb.DatabaseOn(t, raw, "", "broker_relay_rows")
-	server, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatal("test database URL does not parse")
-	}
-	relay := Start(t, server.Host)
-	through, err := relay.URL(dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
+	_, through, relay := relayDatabase(t, "broker_relay_rows")
 	ctx := testwait.Context(t)
-	conn, err := pgx.Connect(ctx, through)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close(context.Background())
+	conn := connect(t, ctx, through)
 	pid := conn.PgConn().PID()
 	tx, err := conn.Begin(ctx)
 	if err != nil {

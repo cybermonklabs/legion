@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 )
 
 // fieldRule is how ProjectDetail answers one key of a detail object.
@@ -181,7 +182,8 @@ func projectLeaves(value json.RawMessage) (json.RawMessage, error) {
 	if err := decoder.Decode(&doc); err != nil {
 		return nil, err
 	}
-	if decoder.More() {
+	// More is false before a stray `]` or `}` too, so the end of the input is read instead.
+	if _, err := decoder.Token(); err != io.EOF {
 		return nil, fmt.Errorf("more than one JSON value")
 	}
 	return json.Marshal(redactLeaves(doc))

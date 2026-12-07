@@ -44,7 +44,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -71,9 +70,6 @@ const (
 	// architectureMark starts each line the helper writes for this driver (coverageMark in
 	// cmd/architecture-check/coverage_harness_test.go).
 	architectureMark = "architecture-coverage: "
-	// architectureSeedFault is the control-only property each seeded run judges, and the head
-	// run never selects.
-	architectureSeedFault = "seed-fault-observed"
 	// architectureRunLimit bounds one run of the checker or the helper, each of which reads a
 	// directory of notes and answers in a second.
 	architectureRunLimit = 2 * time.Minute
@@ -91,17 +87,17 @@ func TestAuditRuntimeArchitecture(t *testing.T) {
 	}
 	in := childInputs(t)
 	e := openAuditEvidence(t, in)
-	selected := runtimeProperties(t, "validity", "parse", "coverage", architectureSeedFault)
+	selected := runtimeProperties(t, "validity", "parse", "coverage", auditSeedFaultObserved)
 	seed := os.Getenv(architectureSeedEnv)
 	if seed != "" && seed != architectureUncoveredSeed && seed != architectureInvalidSeed {
 		t.Fatalf("%s=%q is no seed of the architecture scenario (%s, %s)", architectureSeedEnv, seed, architectureUncoveredSeed, architectureInvalidSeed)
 	}
-	if (seed != "") != selected[architectureSeedFault] {
-		t.Fatalf("%s is selected exactly in a seeded run: %s=%q, selected=%t", architectureSeedFault, architectureSeedEnv, seed, selected[architectureSeedFault])
+	if (seed != "") != selected[auditSeedFaultObserved] {
+		t.Fatalf("%s is selected exactly in a seeded run: %s=%q, selected=%t", auditSeedFaultObserved, architectureSeedEnv, seed, selected[auditSeedFaultObserved])
 	}
 	inputs, why := readArchitectureInputs(in)
 	if why != "" {
-		for _, property := range []auditProperty{"validity", "parse", "coverage", architectureSeedFault} {
+		for _, property := range []auditProperty{"validity", "parse", "coverage", auditSeedFaultObserved} {
 			if selected[string(property)] {
 				e.unknown(property, "inputs", "the checker and helper the build made from the head, and its go list inventory", why)
 			}
@@ -131,14 +127,14 @@ func TestAuditRuntimeArchitecture(t *testing.T) {
 	})
 
 	var checker architectureCheckerRun
-	if selected["validity"] || selected[architectureSeedFault] {
+	if selected["validity"] || selected[auditSeedFaultObserved] {
 		checker = runArchitectureChecker(t, inputs.checker.Path, dir, notesHeld, seeded.note)
 		if selected["validity"] {
 			judgeArchitectureValidity(e, checker, seed)
 		}
 	}
 	var helper architectureHelperRun
-	if selected["parse"] || selected["coverage"] || selected[architectureSeedFault] {
+	if selected["parse"] || selected["coverage"] || selected[auditSeedFaultObserved] {
 		packagesFile := filepath.Join(scratch, "packages.txt")
 		if err := os.WriteFile(packagesFile, []byte(strings.Join(inputs.packages, "\n")+"\n"), 0o600); err != nil {
 			t.Fatal(err)
@@ -149,7 +145,7 @@ func TestAuditRuntimeArchitecture(t *testing.T) {
 			judgeArchitectureCoverage(e, helper, parsed, inputs.packages, seed)
 		}
 	}
-	if selected[architectureSeedFault] {
+	if selected[auditSeedFaultObserved] {
 		judgeArchitectureSeedFault(e, seeded, observeArchitectureSeed(t, headDir, dir, seeded), checker, helper, notesHeld)
 	}
 	e.record("", "scenario-complete", auditPass, "every requested scenario finished", "complete")
@@ -217,7 +213,7 @@ func readArchitectureInputs(in auditInputs) (architectureInputs, string) {
 		if !filepath.IsAbs(binary.Path) || binary.SHA256 == "" {
 			return architectureInputs{}, "the manifest records no absolute path and digest for the " + name
 		}
-		if digest, err := architectureFileDigest(binary.Path); err != nil || digest != binary.SHA256 {
+		if digest, err := writerHashFile(binary.Path); err != nil || digest != binary.SHA256 {
 			return architectureInputs{}, "the " + name + " is missing or is not the binary the build recorded"
 		}
 	}
@@ -406,7 +402,7 @@ func judgeArchitectureSeedFault(e *auditEvidence, seeded architectureSeeded, dis
 	observed["required_judged"] = targetsJudged
 	helperRead := helper.ParseRefused || (helper.Parsed && helper.ParsedNotes == held)
 	if disk.Why != "" || checker.Why != "" || helper.Why != "" || !(checker.ValidLine || checker.RefusedLine) || !(helper.Parsed || helper.ParseRefused) {
-		e.unknown(architectureSeedFault, "scratch-notes", expected, "a run or an observation is missing: "+fieldsOf(observed))
+		e.unknown(auditSeedFaultObserved, "scratch-notes", expected, "a run or an observation is missing: "+fieldsOf(observed))
 		return
 	}
 	injected := disk.EditedChanged && disk.ScratchNotes == held
@@ -415,24 +411,24 @@ func judgeArchitectureSeedFault(e *auditEvidence, seeded architectureSeeded, dis
 		injected = injected && len(seeded.Removed) > 0 && disk.CoveringPathsLeft == 0
 		switch {
 		case !injected || !helperRead || helper.CoveringClaims > 0:
-			e.judge(architectureSeedFault, "scratch-notes", false, expected, observed)
+			e.judge(auditSeedFaultObserved, "scratch-notes", false, expected, observed)
 		case !targetsJudged:
-			e.unknown(architectureSeedFault, "scratch-notes", expected, "the helper judged no required package: "+fieldsOf(observed))
+			e.unknown(auditSeedFaultObserved, "scratch-notes", expected, "the helper judged no required package: "+fieldsOf(observed))
 		default:
-			e.judge(architectureSeedFault, "scratch-notes", true, expected, observed)
+			e.judge(auditSeedFaultObserved, "scratch-notes", true, expected, observed)
 		}
 	case architectureInvalidSeed:
 		injected = injected && disk.UnknownKeyInserted && !disk.UnknownKeyInHead
 		switch {
 		case !injected || !helperRead:
-			e.judge(architectureSeedFault, "scratch-notes", false, expected, observed)
+			e.judge(auditSeedFaultObserved, "scratch-notes", false, expected, observed)
 		case !(checker.RefusedLine && checker.NamesSeededNote) && !(helper.ParseRefused && helper.NamesSeededNote):
-			e.unknown(architectureSeedFault, "scratch-notes", expected, "no refusal names the seeded note and key: "+fieldsOf(observed))
+			e.unknown(auditSeedFaultObserved, "scratch-notes", expected, "no refusal names the seeded note and key: "+fieldsOf(observed))
 		default:
-			e.judge(architectureSeedFault, "scratch-notes", true, expected, observed)
+			e.judge(auditSeedFaultObserved, "scratch-notes", true, expected, observed)
 		}
 	default:
-		e.unknown(architectureSeedFault, "scratch-notes", expected, "no seed was applied")
+		e.unknown(auditSeedFaultObserved, "scratch-notes", expected, "no seed was applied")
 	}
 }
 
@@ -520,7 +516,7 @@ func architectureNotesDigest(t *testing.T, dir string) (int, string) {
 		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), ".md") {
 			continue
 		}
-		digest, err := architectureFileDigest(filepath.Join(dir, entry.Name()))
+		digest, err := writerHashFile(filepath.Join(dir, entry.Name()))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -534,19 +530,6 @@ func architectureNotesDigest(t *testing.T, dir string) (int, string) {
 func architectureListDigest(dirs []string) string {
 	sum := sha256.Sum256([]byte(strings.Join(dirs, "\n") + "\n"))
 	return hex.EncodeToString(sum[:])
-}
-
-func architectureFileDigest(path string) (string, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return "", err
-	}
-	defer file.Close()
-	hash := sha256.New()
-	if _, err := io.Copy(hash, file); err != nil {
-		return "", err
-	}
-	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // architectureCheckerRun is one run of the checker, as counts and booleans: no text of the notes.
@@ -603,7 +586,7 @@ func runArchitectureChecker(t *testing.T, checker, dir string, held int, note st
 }
 
 // architectureHelperRun is one run of the helper: its exact test's terminal event and what its
-// marked lines claimed. CoveringClaims counts the covered lines that cite a path covering a
+// marked lines claimed. CoveringClaims counts the paths its covered lines cite that cover a
 // required package (architectureCoveringPaths), which the uncovered seed removed from every note.
 type architectureHelperRun struct {
 	Terminal        string          `json:"terminal"`

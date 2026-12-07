@@ -290,6 +290,15 @@ const (
 	auditDir    = "internal/cipher/audit"
 )
 
+// auditFixturePackages are the test-support packages, below the envoy module's directory, that
+// append audit rows through the one writer to build a test's fixture. They are no producer of the
+// broker, so the producer inventory leaves them out; a new package that appends audit rows is in
+// the scan until it is named here.
+var auditFixturePackages = []string{
+	// TokenLogin rows that the partition conversion's checks read back (appendTokenLogin).
+	"internal/cipher/store/auditpartitiontest",
+}
+
 // auditSource is what Go source does with audit rows, by the function that does it: how many
 // times it names each audit writer of package store (writes), a call and a function value alike,
 // and the audit.Event types of the values it makes (makes), one for each literal of an Event type
@@ -355,10 +364,10 @@ func (f sourceFile) answered(fun ast.Expr, funcs map[string]string, methods map[
 
 // auditSourceOf reads what auditSource holds from every non-test Go file under root, the envoy
 // module's directory, that is package store's or imports package store or package audit; a
-// testdata or vendor directory holds no source. events are the Event types package audit's source
-// seals. A function or method whose one result is an Event type answers one; a call names such a
-// function by its package, and such a method by its name alone, since the scan reads syntax and
-// no types.
+// testdata or vendor directory and the auditFixturePackages hold no producer. events are the
+// Event types package audit's source seals. A function or method whose one result is an Event
+// type answers one; a call names such a function by its package, and such a method by its name
+// alone, since the scan reads syntax and no types.
 func auditSourceOf(t *testing.T, root string, events []string) auditSource {
 	t.Helper()
 	fset := token.NewFileSet()
@@ -370,6 +379,9 @@ func auditSourceOf(t *testing.T, root string, events []string) auditSource {
 		name := d.Name()
 		if d.IsDir() {
 			if path != root && (name == "testdata" || name == "vendor" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")) {
+				return filepath.SkipDir
+			}
+			if dir, err := filepath.Rel(root, path); err == nil && slices.Contains(auditFixturePackages, filepath.ToSlash(dir)) {
 				return filepath.SkipDir
 			}
 			return nil
@@ -549,9 +561,9 @@ var insertIntoAudit = regexp.MustCompile(`(?i)\binsert\s+into\s+(?:\w+\.)?(?:"au
 // own writer, whose rows take the expansion's defaults and no facts (store/audit_facts_test.go),
 // the rows of past, current and future months the partition conversion keeps and routes,
 // which AppendAudit, whose rows take the clock's time, cannot date (insertAuditAt in the shared
-// test-only store/auditpartitiontest/partition.go, which the store's partition tests and the
-// broker's runtime partition driver call), the rows a restore copies from another
-// history with that history's transaction ids (auditexport/export_test.go's copyRows), the
+// test-only store/auditpartitiontest/partition.go, which the store's partition tests call), the
+// rows a restore copies from another history with that history's transaction ids
+// (auditexport/export_test.go's copyRows), the
 // rows the projection source reads of shapes no writer produces, a root string detail, JSON null
 // facts and deep and huge values (store/audit_projection_test.go), the 32-MiB scalar the resumed
 // native-FETCH cancellation proof needs to prove cleanup before the Store closes

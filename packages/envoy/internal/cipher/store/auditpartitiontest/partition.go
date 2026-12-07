@@ -78,26 +78,14 @@ const (
 	duplicateAtID = "INDEX USING btree (at, id)"
 )
 
-// tokenLoginKind is the kind of the rows the fixtures write, one the grant log reads without an
-// enrollment or a request.
-const tokenLoginKind = "launcher_credential.token_login"
-
-// expandedURL is a database of the test's own (storetest.URL) with every embedded migration
-// applied, the expansion's concurrent indexes included (store.MigrateAll), so the conversion
-// meets the audit table the expansion leaves: its facts and xid columns, its xid, clock and
-// generation defaults, the non-unique (at, id) index and the keyset and partial export indexes.
+// expandedURL is a database of the test's own (storetest.URL), a copy of a template built with
+// every embedded migration applied, the expansion's concurrent indexes included
+// (store.Store.MigrateAll), so the conversion meets the audit table the expansion leaves: its
+// facts and xid columns, its xid, clock and generation defaults, the non-unique (at, id) index and
+// the keyset and partial export indexes.
 func expandedURL(t *testing.T) string {
 	t.Helper()
-	databaseURL := storetest.URL(t)
-	st, err := store.Open(t.Context(), databaseURL)
-	if err != nil {
-		t.Fatalf("open a store: %v", err)
-	}
-	defer st.Close()
-	if err := st.MigrateAll(t.Context()); err != nil {
-		t.Fatalf("apply every embedded migration: %v", err)
-	}
-	return databaseURL
+	return storetest.URL(t)
 }
 
 // shapeTheExpansionLacks adds to the expanded audit table a CHECK constraint and a table
@@ -182,10 +170,7 @@ func applyConversion(t *testing.T, databaseURL, sql string, vars ...string) (int
 	t.Helper()
 	psql, err := exec.LookPath("psql")
 	if err != nil {
-		if os.Getenv("GITHUB_ACTIONS") == "true" {
-			t.Fatalf("psql is not on PATH (%v), and on GitHub Actions the conversion must run as the harness runs it", err)
-		}
-		t.Skipf("psql is not on PATH (%v): the conversion is applied only as the harness applies it", err)
+		testdb.SkipOutsideCI(t, "psql is not on PATH (%v): the conversion is applied only as the harness applies it", err)
 	}
 	args := []string{"-X", "-q", "-v", "ON_ERROR_STOP=1"}
 	for _, v := range vars {
@@ -306,7 +291,7 @@ func insertAuditAt(t *testing.T, ctx context.Context, q auditQuerier, at time.Ti
 	t.Helper()
 	var id int64
 	if err := q.QueryRow(ctx, `insert into audit (at, kind, actor, detail) values ($1, $2, $3, '{"host":"devbox"}') returning id`,
-		at, tokenLoginKind, actor).Scan(&id); err != nil {
+		at, string(audit.KindCredentialTokenLogin), actor).Scan(&id); err != nil {
 		t.Fatalf("insert an audit row at %s: %v", at, err)
 	}
 	return id

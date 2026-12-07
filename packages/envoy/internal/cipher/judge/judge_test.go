@@ -207,11 +207,11 @@ func TestTheChecksBeforeTheModel(t *testing.T) {
 			} else {
 				row = theOneRow(t, machine)
 			}
-			if got := failedCheck(t, row); got != c.want {
+			if got := failedCheck(row); got != c.want {
 				t.Errorf("the row names %q as the check that failed; want %q", got, c.want)
 			}
-			if c.wantDetail != "" && !strings.Contains(failedDetail(t, row), c.wantDetail) {
-				t.Errorf("the failed check reads %q; want it to say %q", failedDetail(t, row), c.wantDetail)
+			if c.wantDetail != "" && !strings.Contains(failedDetail(row), c.wantDetail) {
+				t.Errorf("the failed check reads %q; want it to say %q", failedDetail(row), c.wantDetail)
 			}
 			if model.asked() != 0 || row.Asked {
 				t.Errorf("the model got %d requests and the row reads asked %v; want neither", model.asked(), row.Asked)
@@ -389,7 +389,7 @@ func TestAKeyGrantedAtOnceBesideAJudgeKeyIsNoKeyTheJudgeDecides(t *testing.T) {
 	if len(applied) != 1 || len(logged) != 0 || model.asked() != 1 {
 		t.Fatalf("the run applied %d grants and logged %d rows, with the model asked %d times; want one grant after one model call", len(applied), len(logged), model.asked())
 	}
-	if failed := failedCheck(t, applied[0]); failed != "" {
+	if failed := failedCheck(applied[0]); failed != "" {
 		t.Errorf("the grant's row names %q as the check that failed; want every check passed", failed)
 	}
 	if data := model.data(t); len(data.Keys) != 1 || data.Keys[0].Name != testSecret {
@@ -657,7 +657,7 @@ func TestSkipChecksAsksTheModelAboutARequestACheckWouldHaveStopped(t *testing.T)
 	if len(applied) != 1 || len(logged) != 0 {
 		t.Fatalf("the run applied %d decisions and logged %d rows; want the model's grant applied", len(applied), len(logged))
 	}
-	if failed := failedCheck(t, applied[0]); failed != checkLifetime {
+	if failed := failedCheck(applied[0]); failed != checkLifetime {
 		t.Errorf("the row names %q as the check that failed; want the lifetime check recorded all the same", failed)
 	}
 }
@@ -698,10 +698,10 @@ func TestARunnerWhoseOwnDeadlineComesFirstEndsItsRunsThere(t *testing.T) {
 		return len(applied) + len(logged), len(applied)+len(logged) > 0
 	})
 	row := theOneRow(t, machine)
-	if failed := failedCheck(t, row); failed != checkProject {
+	if failed := failedCheck(row); failed != checkProject {
 		t.Fatalf("the row names %q as the check that failed; want %q, the read the phase cut short JudgeRowReserve before the runner's own deadline", failed, checkProject)
 	}
-	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
+	if detail := failedDetail(row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
 		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
 	}
 	if row.Asked || model.asked() != 0 {
@@ -795,7 +795,7 @@ func TestTheWorstCaseStillWritesItsJudgedRow(t *testing.T) {
 	if fault := fmt.Sprintf("the model run ended in %s: the run went past %s", agentloop.FaultTime, modelBound); !strings.Contains(orNone(row.Error), fault) {
 		t.Errorf("the row carries error %q; want the model call's own timeout, %q", orNone(row.Error), fault)
 	}
-	if failed := failedCheck(t, row); failed != "" {
+	if failed := failedCheck(row); failed != "" {
 		t.Errorf("the row names %q as a failed check; want every check passed before the model", failed)
 	}
 }
@@ -822,7 +822,7 @@ func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	New(t.Context(), testOptions(t, dispatch, model, machine)).consider(ctx, citedPending())
 
 	row := theOneRow(t, machine)
-	if failed := failedCheck(t, row); failed != checkProject {
+	if failed := failedCheck(row); failed != checkProject {
 		t.Fatalf("the row names %q as the check that failed; want %q, the read the bound cut short", failed, checkProject)
 	}
 	// The row's record of why the check failed: whether the project is private could not be read,
@@ -830,7 +830,7 @@ func TestASlowProjectReadStillWritesItsJudgedRow(t *testing.T) {
 	// stand-in answers not private), and one that refused names a private project. The only
 	// deadline short of projectTakes is the phase's, JudgeRowReserve before the run's end, so the
 	// phase cut the read short.
-	if detail := failedDetail(t, row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
+	if detail := failedDetail(row); !strings.Contains(detail, "could not be read: "+context.DeadlineExceeded.Error()) {
 		t.Errorf("the project check reads %q; want it to say the read could not finish, cut by a deadline", detail)
 	}
 	if row.Asked || model.asked() != 0 || len(dispatch.got()) != 0 {
@@ -879,7 +879,7 @@ func TestARequestThatIsNoLongerPendingIsNeverPutToTheModel(t *testing.T) {
 			if row.NotPending != c.want || row.Asked {
 				t.Errorf("the row reads not_pending %q, asked %v; want %q and the model never asked", row.NotPending, row.Asked, c.want)
 			}
-			if failed := failedCheck(t, row); failed != "" {
+			if failed := failedCheck(row); failed != "" {
 				t.Errorf("the row names %q as a failed check; want every check passed: the request itself was fine", failed)
 			}
 		})

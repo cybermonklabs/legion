@@ -202,7 +202,7 @@ func oneLine(text string) string { return strings.Join(strings.Fields(text), " "
 // once, then every 60 seconds, and samples its lag every 30 seconds (auditexport.Exporter.Run).
 // cipher_audit_export_enabled reads 1 then, and 0 with the bucket unset, when the lag series is
 // not registered at all and nothing reaches for Cloud Storage. rows opens each selected row's
-// projection (auditexport.RowSource); a bucket with no row source refuses the start.
+// projection (auditexport.RowSource).
 func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.Registry, work *pgxpool.Pool, rows auditexport.RowSource) error {
 	enabled := cfg.AuditExportBucket != ""
 	registry.NewGaugeFunc(auditExportEnabledSeries, "1 when BROKER_AUDIT_EXPORT_BUCKET is set and the broker exports its audit rows, 0 when it is unset and nothing is exported.", func() int64 {
@@ -214,9 +214,6 @@ func startAuditExport(ctx context.Context, cfg config.Config, registry *metrics.
 	if !enabled {
 		slog.Info("audit export off", "detail", "BROKER_AUDIT_EXPORT_BUCKET is unset: no audit row is archived and no storage request is made")
 		return nil
-	}
-	if rows == nil {
-		return errors.New("BROKER_AUDIT_EXPORT_BUCKET is set, and this build has no source of audit rows to export them from; unset it")
 	}
 	var opts []option.ClientOption
 	if cfg.AuditTestGCSURL != "" {

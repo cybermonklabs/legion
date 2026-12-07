@@ -46,17 +46,7 @@ func newMemorySpanSource(fields map[ProjectionSegment]json.RawMessage, pieceByte
 			switch value := value.(type) {
 			case map[string]any:
 				add(SpanObjectOpen, nil, false)
-				keys := make([]string, 0, len(value))
-				for key := range value {
-					keys = append(keys, key)
-				}
-				sort.Slice(keys, func(i, j int) bool {
-					if len(keys[i]) != len(keys[j]) {
-						return len(keys[i]) < len(keys[j])
-					}
-					return keys[i] < keys[j]
-				})
-				for _, key := range keys {
+				for _, key := range jsonbKeyOrder(value) {
 					add(SpanKey, []byte(key), false)
 					walk(value[key])
 				}
@@ -99,6 +89,21 @@ func newMemorySpanSource(fields map[ProjectionSegment]json.RawMessage, pieceByte
 		add(SpanEndSegment, nil, false)
 	}
 	return s, nil
+}
+
+// jsonbKeyOrder is an object's keys in JSONB's order: length, then bytes.
+func jsonbKeyOrder(object map[string]any) []string {
+	keys := make([]string, 0, len(object))
+	for key := range object {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		if len(keys[i]) != len(keys[j]) {
+			return len(keys[i]) < len(keys[j])
+		}
+		return keys[i] < keys[j]
+	})
+	return keys
 }
 
 func (s *memorySpanSource) ReadSpans(ctx context.Context, at SpanPosition, dst []ProjectionSpan) (int, error) {

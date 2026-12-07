@@ -71,7 +71,7 @@ func TestAuditExportStorageFaultsReachRealGCSClient(t *testing.T) {
 	got, err := io.ReadAll(object.Body)
 	_ = object.Body.Close()
 	if len(got) != 17 || !errors.Is(err, io.ErrUnexpectedEOF) {
-		t.Fatalf("media-body cut produced bytes=%d error=%v; want17 and the native read error", len(got), err)
+		t.Fatalf("media-body cut produced bytes=%d error=%v; want 17 and the native read error", len(got), err)
 	}
 	stand.hide("fixture", true)
 	if _, err := client.Open(context.Background(), "fixture"); err == nil {

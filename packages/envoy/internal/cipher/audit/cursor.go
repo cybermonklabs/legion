@@ -131,12 +131,14 @@ func (c Cursor) Position() string {
 // AppendPosition appends c's fixed-width position text to dst. c must be valid.
 func (c Cursor) AppendPosition(dst []byte) []byte {
 	dst = append(dst, byte(c.Phase), '-')
-	dst = appendZeroPadded(dst, c.XactID, 20)
+	dst = AppendZeroPadded(dst, c.XactID, 20)
 	dst = append(dst, '-')
-	return appendZeroPadded(dst, uint64(c.AuditID), 19)
+	return AppendZeroPadded(dst, uint64(c.AuditID), 19)
 }
 
-func appendZeroPadded(dst []byte, value uint64, width int) []byte {
+// AppendZeroPadded appends value's decimal digits to dst, zero-padded to width. width is at most
+// 20, and value has at most width digits.
+func AppendZeroPadded(dst []byte, value uint64, width int) []byte {
 	var digits [20]byte
 	for i := width - 1; i >= 0; i-- {
 		digits[i] = '0' + byte(value%10)

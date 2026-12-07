@@ -3,6 +3,7 @@ package audit
 import (
 	"context"
 	"errors"
+	"math"
 )
 
 // MaxProjectionPayloadBytes bounds a native payload, not a scalar or a row.
@@ -146,8 +147,7 @@ func spanPieceCount(length int64, pieceBytes int) int64 {
 
 func advanceSpanOrdinal(ordinal *int64, length int64, pieceBytes int) bool {
 	pieces := spanPieceCount(length, pieceBytes)
-	const maxOrdinal = int64(^uint64(0) >> 1)
-	if pieces > maxOrdinal-*ordinal {
+	if pieces > math.MaxInt64-*ordinal {
 		return false
 	}
 	*ordinal += pieces

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/gcstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 var exportLargeProperties = []string{
@@ -42,12 +43,29 @@ func TestAuditRuntimeExportLarge(t *testing.T) {
 	}
 	if x.wants("no-partial-progress", "manifest-last", "no-source-during-output") {
 		for _, stage := range []string{"start-source", "crash-partial-parts", "crash-before-manifest", "crash-after-manifest", "crash-before-cursor", "restart-after-cursor"} {
+			// restart-after-cursor judges no-partial-progress alone.
+			if stage == "restart-after-cursor" && !x.selected["no-partial-progress"] {
+				continue
+			}
 			x.subcase(t, stage, func(t *testing.T) { exportLargeCrash(t, x, stage) })
 		}
 	}
-	if x.wants("positional-conflict", "witness-refused", "projection-version", "concurrent-large-row") {
-		for _, name := range []string{"uncertain-part-create", "conflicting-part", "invalid-row-reference", "concurrent-large-row", "projection-version"} {
-			x.subcase(t, name, func(t *testing.T) { exportLargeIntegrity(t, x, name) })
+	// Each integrity case runs only for the properties it judges. projection-version also judges
+	// witness-refused when its exported row is missing. invalid-row-reference's
+	// seed-fault-observed belongs to the export-large-referenced-fragment seed, whose run always
+	// selects witness-refused.
+	for _, c := range []struct {
+		name  string
+		reads []string
+	}{
+		{"uncertain-part-create", []string{"positional-conflict"}},
+		{"conflicting-part", []string{"positional-conflict"}},
+		{"invalid-row-reference", []string{"witness-refused"}},
+		{"concurrent-large-row", []string{"concurrent-large-row"}},
+		{"projection-version", []string{"projection-version", "witness-refused"}},
+	} {
+		if x.wants(c.reads...) {
+			x.subcase(t, c.name, func(t *testing.T) { exportLargeIntegrity(t, x, c.name) })
 		}
 	}
 	if x.wants("source-error-not-eof") {
@@ -110,7 +128,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	burstDone := r.observeBurst(burst)
 	began := time.Now()
 	published, reference, committed, observed := fixture.commit(t, r)
-	burstResult := exportWaitChannel(t, "admitted eight-backend judged export burst", burstDone)
+	burstResult := awaitBurst(t, "admitted eight-backend judged export burst", burstDone)
 	activeBurst, burstRelease, burstStatuses := burstResult.active, burstResult.release, burstResult.statuses
 	pagesOK := len(burstStatuses) == 6
 	for _, status := range burstStatuses {
@@ -131,9 +149,11 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	var actual bytes.Buffer
 	content := found && exportReadRecord(r.storage, row, &actual) == nil && bytes.Equal(actual.Bytes(), reference.body)
 	x.judge("large-two-minute-delivery", "newly-committed-max-key-judged", observed.Complete && delivered && content && elapsed <= 2*time.Minute && released && good > 0 && bad == 0, "maximum-key judged content confirms within two minutes of real COMMIT, normal scheduling, two 500m/1GiB brokers and ordinary releases", map[string]any{"bytes": reference.Bytes, "seconds": elapsed.Seconds(), "delivered": delivered, "content_equal": content, "release": released, "page_successes": good, "page_failures": bad, "commit_observed": observed.CommitObserved})
-	if found {
+	// The contained verifier feeds judged-over-8m alone.
+	if found && x.selected["judged-over-8m"] {
 		code, out := r.verify(row, true)
-		x.judge("judged-over-8m", "limited-real-verifier", code == 0 && exportWitnessMatches(out, row, auditReference{Bytes: reference.Bytes, SHA256: reference.SHA256}), "the real read-only CLI witnesses reconstructed judged content under the 1GiB process limit", map[string]any{"exit": code, "witness_matches": exportWitnessMatches(out, row, auditReference{Bytes: reference.Bytes, SHA256: reference.SHA256})})
+		witnessed := exportWitnessMatches(out, row, auditReference{Bytes: reference.Bytes, SHA256: reference.SHA256})
+		x.judge("judged-over-8m", "limited-real-verifier", code == 0 && witnessed, "the real read-only CLI witnesses reconstructed judged content under the 1GiB process limit", map[string]any{"exit": code, "witness_matches": witnessed})
 	}
 	exportBatchOperations(t, x, r, "new-max-key-judged")
 	for slot := range 2 {
@@ -142,7 +162,7 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 	}
 	for slot := range 2 {
 		isolation := r.brokers[slot].container.Isolation(t)
-		x.judge("large-two-minute-delivery", "effective-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "both timed brokers retain500m/1GiB limits and readonly non-root mounts", isolation)
+		x.judge("large-two-minute-delivery", "effective-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "both timed brokers retain 500m/1GiB limits and readonly non-root mounts", isolation)
 	}
 	auditWait(10*time.Second, func() bool {
 		for _, relay := range r.relays {
@@ -167,40 +187,64 @@ func exportLargeJudged(t *testing.T, x *exportRun) {
 
 func exportLargeContent(t *testing.T, x *exportRun) {
 	r := newExportRig(t, x, "")
+	// The legacy row feeds legacy-over-128m, complete-content, one-logical-row and
+	// large-object-bounds. Its reference and comparison feed only legacy-over-128m and
+	// complete-content, and the CLI verifier only complete-content. The cut row's comparison
+	// feeds sentinel-across-cuts alone.
+	withLegacy := x.wants("legacy-over-128m", "complete-content", "one-logical-row", "large-object-bounds")
+	compareLegacy := x.wants("legacy-over-128m", "complete-content")
 	legacy := auditFixtureLegacy128()
 	cuts := exportCutFixture("export-exact-cuts")
-	stageAuditFixtures(t, r.ctx, r.db, legacy, cuts)
+	staged := []auditFixture{cuts}
+	if withLegacy {
+		staged = []auditFixture{legacy, cuts}
+	}
+	stageAuditFixtures(t, r.ctx, r.db, staged...)
 	// Preparation and reference generation occur outside the broker. Publish
 	// legacy-shape NULL facts with the real expanded generation/xid defaults.
-	p := publishAuditFixture(t, r.ctx, r.db, legacy.Name)
+	var p auditPublished
+	if withLegacy {
+		p = publishAuditFixture(t, r.ctx, r.db, legacy.Name)
+	}
 	q := publishAuditFixture(t, r.ctx, r.db, cuts.Name)
-	reference := legacy.reference(p)
+	var reference auditReference
+	if compareLegacy {
+		reference = legacy.reference(p)
+	}
 	r.start(0, true, false)
 	delivered := r.await(q.Cursor)
 	records := exportRecords(t, r.storage)
-	legacyRow, found := exportFind(records, p.Cursor)
+	var legacyRow exportArchived
+	found := false
+	if withLegacy {
+		legacyRow, found = exportFind(records, p.Cursor)
+	}
 	cutsRow, cutsFound := exportFind(records, q.Cursor)
 	complete, n := false, int64(0)
-	if found {
+	if found && compareLegacy {
 		complete, n = exportCompareFixture(t, r.storage, legacyRow, legacy, p)
 	}
 	x.judge("legacy-over-128m", "separate-valid-legacy-fixture", delivered && reference.Bytes >= 128<<20 && complete && n == reference.Bytes, "a separately prepared valid >=128-MiB legacy projection equals independent complete reference bytes", map[string]any{"bytes": reference.Bytes, "reconstructed_bytes": n, "content_equal": complete, "delivered": delivered})
 	x.judge("complete-content", "legacy-byte-exact-reference", found && complete && n == reference.Bytes, "all reconstructed bytes, lengths and whole-row SHA-256 match an independent fixture, not the archive's own digest", map[string]any{"found": found, "equal": complete, "bytes": n})
-	cutEqual := false
-	sentinel := &exportSentinelWriter{}
-	if cutsFound {
-		cutEqual, _ = exportCompareFixture(t, r.storage, cutsRow, cuts, q)
-		if err := exportReadRecord(r.storage, cutsRow, sentinel); err != nil {
-			cutEqual = false
+	if x.selected["sentinel-across-cuts"] {
+		cutEqual := false
+		sentinel := &exportSentinelWriter{}
+		if cutsFound {
+			cutEqual, _ = exportCompareFixture(t, r.storage, cutsRow, cuts, q)
+			if err := exportReadRecord(r.storage, cutsRow, sentinel); err != nil {
+				cutEqual = false
+			}
 		}
+		x.judge("sentinel-across-cuts", "utf8-escape-and-credential-boundaries", cutsFound && cutEqual && !sentinel.found, "field redaction precedes fragmentation; UTF-8/escape cuts, >2^53 numbers, long unmatched headers and EOF PEM retain exact expected content", map[string]any{"found": cutsFound, "full_reference_equal": cutEqual, "known_shape_found": sentinel.found, "bytes": cuts.reference(q).Bytes})
 	}
-	x.judge("sentinel-across-cuts", "utf8-escape-and-credential-boundaries", cutsFound && cutEqual && !sentinel.found, "field redaction precedes fragmentation; UTF-8/escape cuts, >2^53 numbers, long unmatched headers and EOF PEM retain exact expected content", map[string]any{"found": cutsFound, "full_reference_equal": cutEqual, "known_shape_found": sentinel.found, "bytes": cuts.reference(q).Bytes})
 	bounded, objects := exportObjectBounds(r.storage)
 	x.judge("large-object-bounds", "all-physical-forms", bounded, "indexes <=10000 rows/8 MiB, parts <=4 MiB, manifests <=512 bytes", objects)
-	x.judge("one-logical-row", "fragments-are-not-rows", exportOccurrences(records, p.Cursor) == 1 && exportOccurrences(records, q.Cursor) == 1 && bounded, "each source generation/id occurs once regardless of fragment count", map[string]any{"legacy_occurrences": exportOccurrences(records, p.Cursor), "cut_occurrences": exportOccurrences(records, q.Cursor), "physical": objects})
-	if found {
+	legacyOccurrences, cutOccurrences := exportOccurrences(records, p.Cursor), exportOccurrences(records, q.Cursor)
+	x.judge("one-logical-row", "fragments-are-not-rows", legacyOccurrences == 1 && cutOccurrences == 1 && bounded, "each source generation/id occurs once regardless of fragment count", map[string]any{"legacy_occurrences": legacyOccurrences, "cut_occurrences": cutOccurrences, "physical": objects})
+	if found && x.selected["complete-content"] {
 		code, out := r.verify(legacyRow, false)
-		x.judge("complete-content", "actual-archive-verifier", code == 0 && exportWitnessMatches(out, legacyRow, reference), "the supplied CLI reconstructs content and prints only its verified identity/length/digest witness", map[string]any{"exit": code, "witness_matches": exportWitnessMatches(out, legacyRow, reference)})
+		witnessed := exportWitnessMatches(out, legacyRow, reference)
+		x.judge("complete-content", "actual-archive-verifier", code == 0 && witnessed, "the supplied CLI reconstructs content and prints only its verified identity/length/digest witness", map[string]any{"exit": code, "witness_matches": witnessed})
 	}
 }
 
@@ -214,10 +258,13 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 		r.start(0, true, false)
 		done := r.await(p.Cursor)
 		before := exportCreatedCount(r.storage)
-		r.restart(0)
-		r.awaitRound(0, time.Now().Add(-time.Second))
+		r.stop(0, false)
+		began := time.Now()
+		r.start(0, true, false)
+		round := r.awaitRound(0, began)
 		rows := exportRecords(t, r.storage)
-		x.judge("no-partial-progress", stage, done && before == exportCreatedCount(r.storage) && exportOccurrences(rows, p.Cursor) == 1, "committed cursor restarts strictly after the logical row", map[string]any{"drained": done, "new_creates": exportCreatedCount(r.storage) - before, "occurrences": exportOccurrences(rows, p.Cursor)})
+		created, occurrences := exportCreatedCount(r.storage)-before, exportOccurrences(rows, p.Cursor)
+		x.judge("no-partial-progress", stage, done && round && created == 0 && occurrences == 1, "the restarted exporter finishes a round and its committed cursor restarts strictly after the logical row", map[string]any{"drained": done, "restarted_round": round, "new_creates": created, "occurrences": occurrences})
 		return
 	}
 	var hold *exportStorageBarrier
@@ -278,7 +325,8 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 	x.judge("manifest-last", stage, reached && manifestExists == needManifest, "a manifest exists only after EOF and every part is confirmed", map[string]any{"stage_reached": reached, "manifest": manifestExists, "expected_manifest": needManifest, "confirmed_parts": parts})
 	x.judge("no-partial-progress", stage, reached && cursorOld, "no partial row or confirmed object before CAS advances the durable cursor", map[string]any{"stage_reached": reached, "cursor_unchanged": cursorOld, "confirmed_parts": parts})
 	if hold != nil {
-		x.judge("no-source-during-output", stage, reached && exportNoSourceTransaction(r, 0), "every database query/portal/transaction ends before the actual held object create", map[string]any{"no_open_source": exportNoSourceTransaction(r, 0)})
+		quiet := exportNoSourceTransaction(r, 0)
+		x.judge("no-source-during-output", stage, reached && quiet, "every database query/portal/transaction ends before the actual held object create", map[string]any{"no_open_source": quiet})
 	}
 	r.stop(0, true)
 	if hold != nil {
@@ -290,9 +338,10 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 	if stop != nil {
 		stop()
 	}
-	if !cursorOld {
+	// The causal early-progress fault is already recorded, and the retry judges no-partial-progress alone.
+	if !cursorOld || !x.selected["no-partial-progress"] {
 		return
-	} // The causal early-progress fault is already recorded.
+	}
 	before := r.storage.inventory()
 	r.start(0, true, false)
 	done := r.await(p.Cursor)
@@ -306,7 +355,8 @@ func exportLargeCrash(t *testing.T, x *exportRun, stage string) {
 		now, ok := r.storage.gcs.Inspect(key)
 		reused = reused && ok && bytes.Equal(object.Body, now.Body) && object.Generation == now.Generation
 	}
-	x.judge("no-partial-progress", stage+"-retry", done && equal && reused && exportOccurrences(exportRecords(t, r.storage), p.Cursor) == 1, "retry rereads immutable source and reuses confirmed parts/manifest/index without a second logical occurrence", map[string]any{"drained": done, "content_equal": equal, "objects_reused": reused, "occurrences": exportOccurrences(exportRecords(t, r.storage), p.Cursor)})
+	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
+	x.judge("no-partial-progress", stage+"-retry", done && equal && reused && occurrences == 1, "retry rereads immutable source and reuses confirmed parts/manifest/index without a second logical occurrence", map[string]any{"drained": done, "content_equal": equal, "objects_reused": reused, "occurrences": occurrences})
 }
 
 func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
@@ -318,14 +368,15 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 	if name == "conflicting-part" {
 		r.storage.seed(exportPartKey(p.Cursor, 0), gcstest.Seed{ContentType: "application/octet-stream", Body: bytes.Repeat([]byte{'!'}, 4<<20), Metadata: map[string]string{"source_generation": p.Cursor.Generation.String(), "audit_id": strconv.FormatInt(p.Cursor.AuditID, 10), "projection_version": "1", "part": "0"}})
 		r.start(0, true, false)
-		r.brokers[0].p.Await(t, "audit export: a round left work unexported")
+		if !r.awaitSettled(p.Cursor) {
+			x.unknown("positional-conflict", name, "the exporter neither refused the conflicting part nor advanced within the bounded wait")
+			return
+		}
 		_, manifest := r.storage.gcs.Inspect(exportManifestKey(p.Cursor))
 		_, second := r.storage.gcs.Inspect(exportPartKey(p.Cursor, 1))
 		conflict := strings.Contains(r.brokers[0].p.Log(), "conflict")
-		x.judge("positional-conflict", name, conflict && !manifest && !second && r.cursor(p.Cursor.Generation) == initial, "the positional key's conflicting bytes cause an immediate content-conflict refusal, no subsequent part/manifest/progress, no overwrite", map[string]any{"conflict_error": conflict, "manifest": manifest, "second_part": second, "cursor_unchanged": r.cursor(p.Cursor.Generation) == initial})
-		if x.seed != "" {
-			x.e.record("seed-fault-observed", name, auditPass, x.seed, map[string]any{"positional_conflict": true})
-		}
+		unchanged := r.cursor(p.Cursor.Generation) == initial
+		x.judge("positional-conflict", name, conflict && !manifest && !second && unchanged, "the positional key's conflicting bytes cause an immediate content-conflict refusal, no subsequent part/manifest/progress, no overwrite", map[string]any{"conflict_error": conflict, "manifest": manifest, "second_part": second, "cursor_unchanged": unchanged})
 		return
 	}
 	if name == "uncertain-part-create" {
@@ -334,14 +385,15 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 	if name == "concurrent-large-row" {
 		hold := r.storage.arm(exportUpload("/part-1"), exportStorageAction{Hold: true})
 		r.start(0, true, false)
-		exportWaitChannel(t, "large row first exporter held", hold.entered)
+		testwait.Receive(t, "large row first exporter held", hold.entered)
 		later := r.append(2, 0, "different-large-candidate-")
 		r.start(1, true, false)
 		done := r.await(later[len(later)-1])
 		hold.Release()
-		r.await(p.Cursor)
+		heldDone := r.await(p.Cursor)
 		rows := exportRecords(t, r.storage)
-		x.judge("concurrent-large-row", name, done && exportAllOnce(rows, append([]audit.Cursor{p.Cursor}, later...)), "two real exporters with different candidates confirm one authoritative start-index chain", map[string]any{"drained": done, "all_once": exportAllOnce(rows, append([]audit.Cursor{p.Cursor}, later...))})
+		allOnce := exportAllOnce(rows, append([]audit.Cursor{p.Cursor}, later...))
+		x.judge("concurrent-large-row", name, done && heldDone && allOnce, "two real exporters with different candidates confirm one authoritative start-index chain", map[string]any{"drained": done, "held_row_drained": heldDone, "all_once": allOnce})
 		return
 	}
 	r.start(0, true, false)
@@ -371,9 +423,13 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 		r.restoreCursor(initial)
 		exportSeedIndex(r.storage, row.Index, object, "export-unsupported-version")
 		r.start(0, true, false)
-		r.brokers[0].p.Await(t, "audit export: a round left work unexported")
+		if !r.awaitSettled(p.Cursor) {
+			x.unknown("projection-version", name, "the exporter neither refused the unsupported codec nor advanced within the bounded wait")
+			return
+		}
 		code, out := r.verify(row, false)
-		x.judge("projection-version", name, code == 1 && exportNoWitness(out) && r.cursor(p.Cursor.Generation) == initial, "an unsupported recorded codec is refused rather than reinterpreted under current rules", map[string]any{"verifier_exit": code, "no_witness": exportNoWitness(out), "cursor_unchanged": r.cursor(p.Cursor.Generation) == initial})
+		unchanged := r.cursor(p.Cursor.Generation) == initial
+		x.judge("projection-version", name, code == 1 && exportNoWitness(out) && unchanged, "an unsupported recorded codec is refused rather than reinterpreted under current rules", map[string]any{"verifier_exit": code, "no_witness": exportNoWitness(out), "cursor_unchanged": unchanged})
 		return
 	}
 	// Each fault runs against an actual exported row. Restoring the cursor makes
@@ -401,19 +457,38 @@ func exportLargeIntegrity(t *testing.T, x *exportRun, name string) {
 			expectedExit = 5
 		}
 		manifest, _ := r.storage.gcs.Inspect(exportManifestKey(p.Cursor))
+		faultKey, intact := exportPartKey(p.Cursor, 1), original.Body
 		if fault == "foreign-manifest" {
 			data := bytes.Replace(manifest.Body, []byte(p.Cursor.Generation.String()), []byte(exportFresh()), 1)
 			r.storage.seed(exportManifestKey(p.Cursor), gcstest.Seed{ContentType: manifest.ContentType, Body: data, Metadata: manifest.Metadata})
+			faultKey, intact = exportManifestKey(p.Cursor), manifest.Body
 		} else {
 			r.storage.seed(exportPartKey(p.Cursor, 1), gcstest.Seed{ContentType: part.ContentType, Body: part.Body, Metadata: part.Metadata})
 		}
+		stored, _ := r.storage.gcs.Inspect(faultKey)
+		differs := !bytes.Equal(stored.Body, intact)
+		mark := r.storage.callCount()
 		code, out := r.verify(row, false)
 		r.start(0, true, false)
-		r.brokers[0].p.Await(t, "audit export: a round left work unexported")
+		settled := r.awaitSettled(p.Cursor)
 		unchanged := r.cursor(p.Cursor.Generation) == initial
-		x.judge("witness-refused", name+"-"+fault, code == expectedExit && exportNoWitness(out) && unchanged, "missing/corrupt/repeated/reordered/foreign referenced content yields the exact refusal, no witness or progress", map[string]any{"fault": fault, "exit": code, "expected_exit": expectedExit, "no_witness": exportNoWitness(out), "cursor_unchanged": unchanged})
-		if x.seed != "" {
-			x.e.record("seed-fault-observed", name+"-"+fault, auditPass, x.seed, map[string]any{"fault": fault, "verifier_exit": code})
+		if settled {
+			x.judge("witness-refused", name+"-"+fault, code == expectedExit && exportNoWitness(out) && unchanged, "missing/corrupt/repeated/reordered/foreign referenced content yields the exact refusal, no witness or progress", map[string]any{"fault": fault, "exit": code, "expected_exit": expectedExit, "no_witness": exportNoWitness(out), "cursor_unchanged": unchanged})
+		} else {
+			x.unknown("witness-refused", name+"-"+fault, "the exporter neither refused the faulted row nor advanced within the bounded wait")
+		}
+		// The seed's evidence is this run's own: the faulted object differs in storage, or a
+		// hidden part answered 404, and the verifier or the exporter read that object.
+		if x.seed == "export-large-referenced-fragment" {
+			read, hidden := false, false
+			for _, call := range r.storage.callsSince(mark) {
+				if call.Method == http.MethodGet && call.Key == faultKey {
+					read = true
+					hidden = hidden || call.Status == http.StatusNotFound
+				}
+			}
+			injected := differs || fault == "missing" && hidden
+			x.judge("seed-fault-observed", name+"-"+fault, injected && read, "the seeded referenced-content fault is in storage and the verifier or exporter read the faulted object", map[string]any{"fault": fault, "stored_object_differs": differs, "hidden_part_refused": hidden, "faulted_object_read": read, "verifier_exit": code})
 		}
 		r.stop(0, false)
 		r.storage.hide(exportPartKey(p.Cursor, 1), false)

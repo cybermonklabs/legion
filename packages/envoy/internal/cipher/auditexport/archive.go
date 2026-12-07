@@ -39,7 +39,8 @@ import (
 // application/octet-stream bytes of the projection, audit.ProjectionFragmentBytes each but the
 // last, cut wherever that falls, inside a UTF-8 sequence or a JSON escape included. The keys and
 // the last fragment's length follow from those fields. Fragments and manifests carry custom
-// metadata naming their row (source_generation, audit_id, projection_version, and part).
+// metadata naming their row (source_generation, audit_id and projection_version), and a
+// fragment's also names its part.
 // Neither is a logical row; the one record in the index is.
 const (
 	// MaxIndexRows is the most logical source rows one batch index holds.
@@ -91,22 +92,13 @@ func appendRecord(dst []byte, form recordForm, cursor audit.Cursor, size int64, 
 	dst = append(dst, recordCursor...)
 	dst = cursor.AppendPosition(dst)
 	dst = append(dst, recordBytes...)
-	dst = appendZeroPadded(dst, uint64(size), recordSizeDigits)
+	dst = audit.AppendZeroPadded(dst, uint64(size), recordSizeDigits)
 	dst = append(dst, recordSHA...)
 	dst = hex.AppendEncode(dst, sum[:])
 	if form == recordInline {
 		return append(dst, recordRow...)
 	}
 	return append(dst, recordManifestEnd...)
-}
-
-func appendZeroPadded(dst []byte, value uint64, width int) []byte {
-	var digits [20]byte
-	for i := width - 1; i >= 0; i-- {
-		digits[i] = '0' + byte(value%10)
-		value /= 10
-	}
-	return append(dst, digits[:width]...)
 }
 
 // IndexKey is the key of the batch index that starts after start.

@@ -47,9 +47,10 @@ var (
 	ErrAuditRotationOutcomeUnknown = errors.New("store: the audit rotation's commit outcome is unknown")
 )
 
-// rotationLockTimeout is the rotation's transaction-local lock_timeout: the migration runner's
-// bound on a lock wait (pgmigrate.LockTimeout, 5 s).
-var rotationLockTimeout = strconv.FormatInt(pgmigrate.LockTimeout.Milliseconds(), 10) + "ms"
+// auditLockTimeout is the transaction-local lock_timeout of a rotation and of each audit facts
+// backfill transaction (backfillTx): the migration runner's bound on a lock wait
+// (pgmigrate.LockTimeout, 5 s).
+var auditLockTimeout = strconv.FormatInt(pgmigrate.LockTimeout.Milliseconds(), 10) + "ms"
 
 // RotateAuditGeneration makes fresh the active source generation of st's audit rows, sealing the
 // one active now, in one READ COMMITTED transaction of st's pool. It is the database half of a
@@ -57,7 +58,7 @@ var rotationLockTimeout = strconv.FormatInt(pgmigrate.LockTimeout.Milliseconds()
 // destination's later rows belong to a generation no other history holds, whatever its row and
 // transaction counters repeat.
 //
-// Every lock wait is bounded by a transaction-local lock_timeout of rotationLockTimeout. It takes
+// Every lock wait is bounded by a transaction-local lock_timeout of auditLockTimeout. It takes
 // the audit table in SHARE ROW EXCLUSIVE mode first, which waits for every writer already
 // appending and holds off every later one, holds off a concurrent index build, and conflicts with
 // itself, so two rotations run one after the other and nothing else serializes them; then the
@@ -100,7 +101,7 @@ func RotateAuditGeneration(ctx context.Context, st *Store, fresh uuid.UUID) (Aud
 
 // rotateAuditGeneration is RotateAuditGeneration's statements in tx, everything but the COMMIT.
 func rotateAuditGeneration(ctx context.Context, tx pgx.Tx, fresh uuid.UUID) (AuditGenerationRotation, error) {
-	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, rotationLockTimeout); err != nil {
+	if _, err := tx.Exec(ctx, `select set_config('lock_timeout', $1, true)`, auditLockTimeout); err != nil {
 		return AuditGenerationRotation{}, err
 	}
 	if _, err := tx.Exec(ctx, `lock table audit in share row exclusive mode`); err != nil {

@@ -257,6 +257,22 @@ func (e GrantUsed) Row() (Row, error) {
 		[]Kind{KindGrantUsed}, detail)
 }
 
+// Attrs is the release's ReleasedMessage line (requests.ReleasedMessage) as slog takes it: grant,
+// request and enrollment, then the fields of Row's detail in the order the line writes them:
+// names and reason, then airlock=true for the proxy's release, or call_reason where it is set and
+// command for the session's. Row and Attrs change together, so a field the detail gains reaches
+// the line too, redacted alike.
+func (e GrantUsed) Attrs() []any {
+	attrs := []any{"grant", e.GrantID, "request", e.RequestID, "enrollment", e.EnrollmentID, "names", e.Names, "reason", e.Reason.String()}
+	if e.Session == nil {
+		return append(attrs, "airlock", true)
+	}
+	if callReason := e.Session.CallReason.String(); callReason != "" {
+		attrs = append(attrs, "call_reason", callReason)
+	}
+	return append(attrs, "command", e.Session.Command.Args())
+}
+
 // RequestCreated is the request.created row of request RequestID.
 type RequestCreated struct {
 	EnrollmentID string `source:"broker"`

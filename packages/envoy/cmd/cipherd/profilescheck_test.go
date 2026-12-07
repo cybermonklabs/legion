@@ -1300,8 +1300,9 @@ func TestProfilesCheckRefusesAUsageError(t *testing.T) {
 // `rotate <fresh-uuid>` as a usage error before it reads any setting; `audit-facts` reaches its
 // own, refusing any use but `backfill` with nothing after it as a usage error before it reads any
 // setting; `audit-export` reaches its own, refusing any use but `verify` with a bucket, an index
-// key and one row selection as a usage error before it reads the archive; and an unknown word is
-// refused naming every subcommand, `audit-facts backfill` among them.
+// key and one row selection as a usage error before it reads the archive; `migrate` with an
+// argument is a usage error; and an unknown word is refused with a usage that names
+// `audit-generation rotate`, `audit-facts backfill`, `audit-export verify` and `profiles check`.
 func TestTheBinaryRoutesEachSubcommandWord(t *testing.T) {
 	t.Parallel()
 	binPath := buildBroker(t)

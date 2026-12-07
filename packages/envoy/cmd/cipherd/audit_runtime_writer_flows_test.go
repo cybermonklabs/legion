@@ -336,12 +336,7 @@ func (w *writerRun) withholdFlows(t *testing.T) {
 					if row.GrantID == *sibling.Grant {
 						site = "requests.withhold"
 					}
-					for _, want := range w.catalog {
-						if want.Kind == row.Kind && want.Site == site && writerVariant(want.Variant, d, row.Actor) {
-							c.Claims = append(c.Claims, want)
-							w.covered[want] = append(w.covered[want], c.Name)
-						}
-					}
+					w.claim(c, row.Kind, site, row.Actor, d)
 				}
 			})
 		}

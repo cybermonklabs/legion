@@ -305,6 +305,9 @@ func TestAnOldSnapshotCannotAppendIntoASealedGeneration(t *testing.T) {
 		if !errors.As(err, &pgErr) || pgErr.Code != "40001" {
 			t.Errorf("a %s read transaction from before the rotation appended with %v; want SQLSTATE 40001", name, err)
 		}
+		// Commit what the transaction holds, so the count below sees any row it wrote; after the
+		// refused append the commit only rolls back.
+		_ = tx.Commit(ctx)
 	}
 	if err := AppendAudit(ctx, committed, loginEvent("committed")); err != nil {
 		t.Fatal(err)
@@ -365,7 +368,7 @@ func TestAnAuditRowsTimeIsReadAfterItsTransactionID(t *testing.T) {
 	if err := s.Pool.QueryRow(ctx, `select pg_snapshot_xmax(pg_current_snapshot())::text`).Scan(&xmax); err != nil {
 		t.Fatal(err)
 	}
-	mustExec(t, writer, appendAuditAtBase, []string{"grant.revoked"}, []*string{nil}, []*string{nil}, []*string{nil}, []string{"broker"}, []string{`{}`}, []*string{nil})
+	appendAsPreviousRelease(t, writer, previousRow{kind: "grant.revoked"})
 	var at time.Time
 	var atOrAbove bool
 	if err := writer.QueryRow(ctx, `select at, xact_id >= $1::text::xid8 from audit where xact_id = pg_current_xact_id()`, xmax).Scan(&at, &atOrAbove); err != nil {

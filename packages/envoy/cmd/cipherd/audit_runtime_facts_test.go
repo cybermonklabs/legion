@@ -321,8 +321,8 @@ func (f auditFieldsRun) legacyFacts(t *testing.T) bool {
 
 func fieldsReaderContract(f auditFieldsRun, r *writerRig) {
 	ctx := context.Background()
-	// Insert immutable fixtures with explicit historical at values. Do not change a default
-	// in this scenario: the identifier-before-clock proof reads the real installed defaults.
+	// Insert immutable fixtures with explicit historical at values; no default is changed here.
+	// The identifier-before-clock proof reads the installed defaults on a rig of its own.
 	at := time.Now().Add(-48 * time.Hour).UTC().Truncate(time.Second)
 	ids := []int64{}
 	for range 3 {

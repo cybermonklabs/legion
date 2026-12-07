@@ -95,14 +95,23 @@ func (r *backendResources) fail(why string) {
 		r.err = why
 	}
 }
+
+// begin, status, sample and end run in the relay's hook and the sampler's goroutine, never the
+// test's, so each reports what it could not observe through fail, which Report answers, and none
+// fails r.t.
 func (r *backendResources) begin(pid uint32) {
 	if r.container == "" {
 		r.fail("AUDIT_PG_SERVICE_CONTAINER is missing")
 		return
 	}
 	script := fmt.Sprintf("echo 5 > /proc/%d/clear_refs; printf 'reset=%%s\\n' \"$?\"", pid)
-	raw, code := auditDocker(r.t, "exec", "--user", "postgres", r.container, "sh", "-c", script)
-	auditFixtureCapture(r.t, "pg-backend-clear-refs.txt", []string{"docker", "exec", "-u", "postgres", r.container, "sh", "-c", script}, raw, code)
+	args := r.postgresExec("sh", "-c", script)
+	raw, code, err := auditDockerRun(args...)
+	if err != nil {
+		r.fail(err.Error())
+		return
+	}
+	r.capture("pg-backend-clear-refs.txt", args, raw, code)
 	ok := code == 0 && parseAuditClearRefs(raw)
 	r.mu.Lock()
 	index := len(r.operations)
@@ -120,14 +129,30 @@ func (r *backendResources) begin(pid uint32) {
 		r.observe(pid, p)
 	}
 }
+
+// postgresExec is the docker argv that runs argv in the PostgreSQL service container as postgres.
+func (r *backendResources) postgresExec(argv ...string) []string {
+	return append([]string{"exec", "--user", "postgres", r.container}, argv...)
+}
+
+// capture keeps a hook's first docker output as the capture name, under the command that ran.
+func (r *backendResources) capture(name string, args []string, raw string, code int) {
+	if err := auditFixtureRecord(name, append([]string{"docker"}, args...), raw, code); err != nil {
+		r.fail("keep the " + name + " capture: " + err.Error())
+	}
+}
 func (r *backendResources) status(pid uint32) (procStatus, bool) {
-	path := "/proc/" + strconv.FormatUint(uint64(pid), 10) + "/status"
-	raw, code := auditDocker(r.t, "exec", "--user", "postgres", r.container, "cat", path)
+	args := r.postgresExec("cat", "/proc/"+strconv.FormatUint(uint64(pid), 10)+"/status")
+	raw, code, err := auditDockerRun(args...)
+	if err != nil {
+		r.fail(err.Error())
+		return procStatus{}, false
+	}
 	if code != 0 {
 		r.fail("owned source backend status became unavailable")
 		return procStatus{}, false
 	}
-	auditFixtureCapture(r.t, "pg-backend-status.txt", []string{"docker", "exec", "-u", "postgres", r.container, "cat", path}, raw, code)
+	r.capture("pg-backend-status.txt", args, raw, code)
 	p, e := parseAuditProcStatus(raw)
 	if e != nil || p.needs("VmRSS", "VmHWM", "RssAnon", "RssShmem") != nil {
 		r.fail("backend VmRSS/VmHWM/RssAnon/RssShmem unavailable")
@@ -183,7 +208,10 @@ func (r *backendResources) Close() {
 	r.cancel()
 	<-r.done
 	r.cancel = nil
+	// A hook that already passed Steer's stop may still hold the connection.
+	r.dbMu.Lock()
 	_ = r.db.Close(context.Background())
+	r.dbMu.Unlock()
 }
 func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 	r.mu.Lock()
@@ -281,8 +309,9 @@ func (r *backendResources) Report(ctx context.Context) (map[string]any, error) {
 		return nil, e
 	}
 	auditFixtureCapture(r.t, "pg-ls-tmpdir.json", []string{"SQL", "select coalesce(json_agg(t),'[]') from pg_ls_tmpdir() t"}, string(tmp), 0)
-	kernel, code := auditDocker(r.t, "exec", "--user", "postgres", r.container, "sh", "-c", `cat /proc/sys/net/ipv4/tcp_retries2 /proc/sys/net/ipv4/tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_probes; df -Pk "$PGDATA"; cat /sys/fs/cgroup/memory.max`)
-	auditFixtureCapture(r.t, "pg-kernel-and-headroom.txt", []string{"docker", "exec", "-u", "postgres", r.container, "sh", "-c", "read TCP settings, data-directory free space and memory.max"}, kernel, code)
+	args := r.postgresExec("sh", "-c", `cat /proc/sys/net/ipv4/tcp_retries2 /proc/sys/net/ipv4/tcp_keepalive_time /proc/sys/net/ipv4/tcp_keepalive_intvl /proc/sys/net/ipv4/tcp_keepalive_probes; df -Pk "$PGDATA"; cat /sys/fs/cgroup/memory.max`)
+	kernel, code := auditDocker(r.t, args...)
+	auditFixtureCapture(r.t, "pg-kernel-and-headroom.txt", append([]string{"docker"}, args...), kernel, code)
 	if code != 0 {
 		return nil, fmt.Errorf("database kernel/headroom observations unavailable")
 	}

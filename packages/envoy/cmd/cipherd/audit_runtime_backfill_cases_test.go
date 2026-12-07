@@ -29,7 +29,7 @@ func (b bfrScenario) authority(t *testing.T) {
 		t.Fatal("observe actual fixture ACL")
 	}
 	relay, proxied := bfrRelay(t, dsn)
-	p := bfrStart(t, b.in.broker, proxied, []string{"audit-facts", "backfill"}, []string{"PGPASSFILE=" + passfile}).result(t)
+	p := b.start(t, proxied, "PGPASSFILE="+passfile).result(t)
 	b.recordRun("restricted-login", p)
 	denied := false
 	identityRead := false
@@ -51,7 +51,7 @@ func (b bfrScenario) authority(t *testing.T) {
 	if os.Chmod(wrong, 0600) != nil {
 		t.Fatal("protect wrong-password fixture")
 	}
-	bad := bfrStart(t, b.in.broker, dsn, []string{"audit-facts", "backfill"}, []string{"PGPASSFILE=" + wrong}).result(t)
+	bad := b.start(t, dsn, "PGPASSFILE="+wrong).result(t)
 	b.recordRun("wrong-passfile", bad)
 	b.judge("backfill-authority", "actual-authentication-hook", bad.code == 1 && bad.valid && !bad.receipt.Complete && bad.receipt.SessionUser == "" && strings.Contains(bad.stderr, "authentication failed"), "the real password hook rejects the wrong passfile before a work login is observed", map[string]any{"exit": bad.code, "receipt_valid": bad.valid, "login_observed": bad.receipt.SessionUser != "", "authentication_refused": strings.Contains(bad.stderr, "authentication failed")})
 	left := bfrMissing(r)
@@ -59,12 +59,20 @@ func (b bfrScenario) authority(t *testing.T) {
 	b.judge("backfill-authority", "supplied-job-login-writes", good.complete(left) && bfrMissing(r) == 0, "the supplied migration-login command fills only the remaining rows after the denied attempt", map[string]any{"remaining_before": left, "inserted": good.receipt.Inserted, "remaining_after": bfrMissing(r)})
 }
 
+// bfrHold holds the fixture barrier on a connection of its own. PostgreSQL keeps one snapshot of
+// pg_stat_activity for a whole transaction, so a holder opened on r.db would freeze every later
+// waiter and cleanup observation made through r.db at the moment the barrier was taken.
 func bfrHold(t *testing.T, r *writerRig, id int64) pgx.Tx {
 	t.Helper()
 	bfrExec(t, r.db, `create function bfr_insert_waits() returns trigger language plpgsql as $$begin
 		perform set_config('lock_timeout','0',true);perform pg_advisory_xact_lock(712312305);return new;end$$`)
 	bfrExec(t, r.db, fmt.Sprintf(`create trigger bfr_insert_waits before insert on audit_facts_backfill for each row when(new.audit_id=%d) execute function bfr_insert_waits()`, id))
-	holder, err := r.db.Begin(context.Background())
+	conn, err := pgx.Connect(context.Background(), r.dbURL)
+	if err != nil {
+		t.Fatal("open owned batch barrier connection")
+	}
+	t.Cleanup(func() { _ = conn.Close(context.Background()) })
+	holder, err := conn.Begin(context.Background())
 	if err != nil {
 		t.Fatal("start owned batch barrier")
 	}
@@ -114,13 +122,17 @@ func bfrDropHold(t *testing.T, r *writerRig, holder pgx.Tx) {
 }
 
 func (b bfrScenario) cancellation(t *testing.T) {
+	// A fatal setup inside one signal's subtest stops only that subtest, so the parent fails too:
+	// otherwise run would count a signal that was never judged as a complete case.
+	finished := true
 	for _, signal := range []os.Signal{os.Interrupt, syscall.SIGTERM} {
+		complete := false
 		t.Run(signal.String(), func(t *testing.T) {
 			r := b.fresh(t)
 			bfrStop(r)
 			ids := bfrRows(r, 1003, "", "")
 			holder := bfrHold(t, r, ids[len(ids)-1])
-			p := bfrStart(t, b.in.broker, r.dbURL, []string{"audit-facts", "backfill"}, nil)
+			p := b.start(t, r.dbURL)
 			pid := bfrWaiters(t, r, holder, 1)[0]
 			committed := bfrWinners(t, r.db)
 			noListener := bfrNoListener(t, p.cmd.Process.Pid)
@@ -153,7 +165,12 @@ func (b bfrScenario) cancellation(t *testing.T) {
 			left := bfrMissing(r)
 			retry := b.command(t, r, "retry-after-"+signal.String(), nil)
 			b.judge("backfill-cancel", "retry-"+signal.String(), retry.complete(left) && bfrMissing(r) == 0 && bfrKeeps(committed, bfrWinners(t, r.db)), "retry fills precisely the rolled-back batch and keeps earlier winners", map[string]any{"inserted": retry.receipt.Inserted, "missing_before_retry": left, "remaining": bfrMissing(r), "earlier_winners_kept": bfrKeeps(committed, bfrWinners(t, r.db))})
+			complete = true
 		})
+		finished = finished && complete
+	}
+	if !finished {
+		t.FailNow()
 	}
 }
 
@@ -215,7 +232,7 @@ func (b bfrScenario) lateCommit(t *testing.T) {
 	ids := bfrRows(r, 1003, "", "")
 	holder := bfrHold(t, r, ids[len(ids)-1])
 	relay, dsn := bfrRelay(t, r.dbURL)
-	p := bfrStart(t, b.in.broker, dsn, []string{"audit-facts", "backfill"}, nil)
+	p := b.start(t, dsn)
 	_ = bfrWaiters(t, r, holder, 1)
 	if tx.Commit(context.Background()) != nil {
 		t.Fatal("commit the genuine lower-id row behind the walk")
@@ -235,8 +252,8 @@ func (b bfrScenario) race(t *testing.T, r *writerRig, earlier map[string]bfrWinn
 	ids := bfrRows(r, 1003, "", "")
 	holder := bfrHold(t, r, ids[0])
 	before := r.count(`select count(*) from audit_facts_backfill`)
-	a := bfrStart(t, b.in.broker, r.dbURL, []string{"audit-facts", "backfill"}, nil)
-	c := bfrStart(t, b.in.broker, r.dbURL, []string{"audit-facts", "backfill"}, nil)
+	a := b.start(t, r.dbURL)
+	c := b.start(t, r.dbURL)
 	// An overwriting control can make one command wait on the other, or end with 55P03/40001.
 	// So the overlap observation is bounded and also ends when either real command exits.
 	var waiters []int32

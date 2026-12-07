@@ -8,15 +8,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
-	"strings"
 	"syscall"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/store"
-	"github.com/sjawhar/envoy/pgdsn"
 )
 
 // auditGenerationCommand and auditGenerationRotateCommand name the subcommand that rotates the
@@ -70,22 +66,16 @@ func auditGenerationRotate(ctx context.Context, freshArg string, stdout, stderr 
 	ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	refuse := func(exit int, err error) int {
-		fmt.Fprintf(stderr, "%s: %s\n", auditGenerationRotateForm, strings.Join(strings.Fields(err.Error()), " "))
+		fmt.Fprintf(stderr, "%s: %s\n", auditGenerationRotateForm, oneLine(err.Error()))
 		return exit
 	}
 	fresh, err := uuid.Parse(freshArg)
 	if err != nil || fresh == uuid.Nil {
 		return refuse(exitRotationUsage, fmt.Errorf("%q is not a fresh UUID", freshArg))
 	}
-	cfg, err := config.LoadDatabase(os.Getenv)
+	cfg, err := databaseConfig()
 	if err != nil {
 		return refuse(exitRotationUsage, err)
-	}
-	if err := pgdsn.Refusal(store.DSNSetting, cfg.DatabaseURL); err != nil {
-		return refuse(exitRotationUsage, err)
-	}
-	if _, err := pgxpool.ParseConfig(cfg.DatabaseURL); err != nil {
-		return refuse(exitRotationUsage, pgdsn.ConnectError(store.DSNSetting, cfg.DatabaseURL, err))
 	}
 	st, err := openStore(ctx, cfg)
 	if err != nil {

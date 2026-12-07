@@ -95,6 +95,7 @@ func TestBackfillBreaksAGenerationTieAtAPageBoundary(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer got.Close()
 	var frozen []frozenRow
 	for got.Next() {
 		var row frozenRow

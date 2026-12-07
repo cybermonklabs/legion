@@ -4,7 +4,6 @@ package main
 
 import (
 	"bytes"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -75,7 +74,7 @@ func exportCandidateRows(t *testing.T, r *exportRig, p auditPublished, l exportE
 }
 
 func exportAbsolute(sql, prefix, suffix string) (int64, bool) {
-	sql = exportSQLSpace(sql)
+	sql = sourceSQL(sql)
 	if !strings.HasPrefix(sql, prefix) || !strings.HasSuffix(sql, suffix) {
 		return 0, false
 	}
@@ -298,7 +297,14 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	}
 	initial := r.cursor(p.Cursor.Generation)
 	candidates, descriptors, probe := exportCandidateRows(t, r, p, layout)
-	headerFill, plan, planned := layout.exportHeaderPlan(p)
+	// The independent reference is built once: the header plan, the confirmed prefix and the
+	// retry's complete comparison all read it. A fixture that cannot write one panics here, as
+	// auditFixture.reference would.
+	var reference bytes.Buffer
+	if err := fixture.writeReference(&reference, p); err != nil {
+		panic(err)
+	}
+	headerFill, plan, planned := layout.exportHeaderPlanFor(p, int64(reference.Len()))
 	target := newExportSiteTarget(site, candidates, headerFill)
 	if layout.prefixed >= 0 {
 		target.cache(exportPrefixTrace(layout, descriptors))
@@ -307,7 +313,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	var mu sync.Mutex
 	fired := make(chan struct{}, 1)
 	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		sql := exportSQLSpace(s.SQL)
+		sql := sourceSQL(s.SQL)
 		if !strings.Contains(sql, "audit_projection_v1") {
 			return pgrelay.Steering{}
 		}
@@ -335,8 +341,11 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	hit, confirmed, fills := target.fired, target.confirmed, target.fills
 	placement := target.placement()
 	mu.Unlock()
+	// After the fault fired, the round that met it reports it or moves the cursor within 20
+	// seconds; the evidence keeps whether it did, and native and old below judge what it did.
+	settled := false
 	if hit {
-		auditWait(20*time.Second, func() bool {
+		settled = auditWait(20*time.Second, func() bool {
 			return r.cursor(p.Cursor.Generation) != initial || len(recordsWith(r.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
 		})
 	}
@@ -357,7 +366,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	_, manifest := r.storage.gcs.Inspect(exportManifestKey(p.Cursor))
 	old := r.cursor(p.Cursor.Generation) == initial
 	clean := exportNoSourceTransaction(r, 0)
-	prefixEqual := exportConfirmedPrefix(t, r.storage, fixture, p)
+	prefixEqual := exportConfirmedPrefix(r.storage, reference.Bytes(), p)
 	// The candidate's own mark began in the fragment that ends at the header site's boundary: that
 	// stored, confirmed prefix shows its bounds were confirmed and still cached when the next
 	// fill's header FETCH ran.
@@ -381,7 +390,7 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 		replay.cache(exportPrefixTrace(layout, descriptors))
 	}
 	stopReplay := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if sql := exportSQLSpace(s.SQL); strings.Contains(sql, "audit_projection_v1") {
+		if sql := sourceSQL(s.SQL); strings.Contains(sql, "audit_projection_v1") {
 			mu.Lock()
 			replay.step(s.Conn, sql)
 			mu.Unlock()
@@ -422,37 +431,43 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, confi
 	placement["header_fill"], placement["header_plan"], placement["header_planned"] = headerFill, plan, planned
 	placement["replay_header_fill_first_row"], placement["probe"] = replayFirst, probe
 	placement["counters_read_in_publishing_transaction"] = countersExact
-	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes", map[string]any{"site": site, "state": state, "injection_fired": hit, "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "fills": fills})
+	x.judge("source-error-not-eof", caseName, attempted && hit && replayed && confirmed && wireError && native && !substitute && !manifest && old && clean && prefixEqual, "after a confirmed fragment, the exact injected native error is reported at this site, in the observed candidate state, with no manifest/progress/unsafe or end-redacted object bytes", map[string]any{"site": site, "state": state, "injection_fired": hit, "round_settled": settled, "placement": placement, "wire_error_observed": wireError, "fragment_preconfirmed": confirmed, "exact_native_error": native, "substitute_error": substitute, "manifest": manifest, "cursor_unchanged": old, "source_closed": clean, "confirmed_prefix_reference_equal": prefixEqual, "fills": fills})
 	row, found := exportFind(exportRecords(t, r.storage), p.Cursor)
 	equal := false
 	if found {
-		equal, _ = exportCompareFixture(t, r.storage, row, fixture, p)
+		equal = exportCompareBytes(r.storage, row, reference.Bytes())
 	}
 	reused := true
 	for key, o := range before {
 		now, ok := r.storage.gcs.Inspect(key)
 		reused = reused && ok && now.Generation == o.Generation && bytes.Equal(now.Body, o.Body)
 	}
-	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && exportOccurrences(exportRecords(t, r.storage), p.Cursor) == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": exportOccurrences(exportRecords(t, r.storage), p.Cursor)})
+	occurrences := exportOccurrences(exportRecords(t, r.storage), p.Cursor)
+	x.judge("source-error-not-eof", caseName+"/byte-identical-retry", done && equal && reused && occurrences == 1, "retry starts from the same immutable source, reuses byte-identical parts and completes once without a spool", map[string]any{"delivered": done, "full_reference_equal": equal, "preconfirmed_objects_reused": reused, "occurrences": occurrences})
 }
-func exportConfirmedPrefix(t *testing.T, s *exportStorage, f auditFixture, p auditPublished) bool {
-	t.Helper()
-	reader, writer := io.Pipe()
-	done := make(chan error, 1)
-	go func() { err := f.writeReference(writer, p); _ = writer.CloseWithError(err); done <- err }()
-	compare := &exportEqualWriter{reference: reader}
-	parts := 0
+
+// exportConfirmedPrefix reports whether p's stored parts, in order, are a prefix of its
+// independent reference.
+func exportConfirmedPrefix(s *exportStorage, reference []byte, p auditPublished) bool {
+	at, parts := 0, 0
+	equal := true
 	for {
 		_, part, ok := s.gcs.Object(exportPartKey(p.Cursor, parts))
 		if !ok {
 			break
 		}
-		_, _ = compare.Write(part)
+		equal = equal && at+len(part) <= len(reference) && bytes.Equal(part, reference[at:at+len(part)])
+		at += len(part)
 		parts++
 	}
-	_ = reader.Close()
-	<-done
-	return parts > 0 && compare.equal
+	return parts > 0 && equal
+}
+
+// exportCompareBytes reports whether the archived row reconstructs to exactly reference.
+func exportCompareBytes(s *exportStorage, row exportArchived, reference []byte) bool {
+	compare := &exportEqualWriter{reference: bytes.NewReader(reference)}
+	err := exportReadRecord(s, row, compare)
+	return err == nil && compare.equal && compare.bytes == int64(len(reference))
 }
 
 func exportVerifierError(t *testing.T, x *exportRun, state string) {
@@ -719,8 +734,14 @@ func TestAuditExportErrorSiteMatching(t *testing.T) {
 			target.cache(prefix, 11, 30)
 			target.confirmed = true
 			fires := 0
-			for i, sql := range sequence {
-				if inject, _ := target.step(7+i/9, sql); inject {
+			// Each fill runs on a connection of its own, the next one at each DECLARE, so the
+			// shorter no-scan sequence's second fill reaches the target too.
+			conn := 6
+			for _, sql := range sequence {
+				if sql == declare {
+					conn++
+				}
+				if inject, _ := target.step(conn, sql); inject {
 					fires++
 				}
 			}

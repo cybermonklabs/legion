@@ -24,7 +24,6 @@ import (
 	"net/url"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -35,8 +34,11 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/cipher/judge"
+	"github.com/sjawhar/envoy/internal/cipher/policy"
+	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -229,31 +231,15 @@ func startPlainService(t *testing.T, answer proxyrulestest.Answer) *proxyruleste
 // whose judge tag gives the judge 900 seconds of it.
 func judgedSecretsFile(t *testing.T) string {
 	t.Helper()
-	type secret struct {
-		Name  string            `json:"name"`
-		Tags  map[string]string `json:"tags"`
-		Value string            `json:"value"`
-	}
-	var secrets []secret
+	var secrets []memory.Secret
 	for _, c := range judgedCases {
-		secrets = append(secrets, secret{
-			Name: testSecretsPrefix + strings.ReplaceAll(strings.ToLower(c.secret), "_", "-"),
-			Tags: map[string]string{
-				"owner": judgedOwner, "tier": "human", "judge": "900",
-				"guidance": "grant the audit scenario's requests",
-			},
-			Value: "audit-judged-value-" + c.name,
-		})
+		secrets = append(secrets, policytest.Judged(policytest.Secret(c.secret, judgedOwner, policy.TierHuman, "audit-judged-value-"+c.name), 900, "grant the audit scenario's requests"))
 	}
 	body, err := json.Marshal(map[string]any{"secrets": secrets})
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(t.TempDir(), "memory-secrets.json")
-	if err := os.WriteFile(path, body, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	return path
+	return writeTempFile(t, "memory-secrets.json", body)
 }
 
 // libpqURL is databaseURL as psql takes it: libpq refuses the search_path pair pgx sends as a

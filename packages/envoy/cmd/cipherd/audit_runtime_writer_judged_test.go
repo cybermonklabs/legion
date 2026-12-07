@@ -146,12 +146,7 @@ func (w *writerRun) claimJudgedRows(t *testing.T, c *writerCaptureCase) {
 		if _, ok := d["applied"].(bool); ok && d["not_applied"] == nil {
 			site = writerDecideSite
 		}
-		for _, want := range w.catalog {
-			if want.Kind == row.Kind && want.Site == site && writerVariant(want.Variant, d, row.Actor) {
-				c.Claims = append(c.Claims, want)
-				w.covered[want] = append(w.covered[want], c.Name)
-			}
-		}
+		w.claim(c, row.Kind, site, row.Actor, d)
 	}
 	// A successful judge decision is applyDecisionAttempt's row (applied true, verdict granted).
 	// A landed approval whose COMMIT answer was lost leaves that one row: LogJudged answers

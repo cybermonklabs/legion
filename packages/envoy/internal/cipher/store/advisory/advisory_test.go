@@ -1,10 +1,10 @@
 package advisory
 
 //ci:reads packages/envoy/internal/cipher/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals, including storetest
-//ci:reads packages/envoy/cmd/cipherd/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/cmd/cipher/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/cmd/cipher-helper/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
-//ci:reads packages/envoy/internal/cipherclient/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
+//ci:reads packages/envoy/cmd/cipherd/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
+//ci:reads packages/envoy/cmd/cipher/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
+//ci:reads packages/envoy/cmd/cipher-helper/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
+//ci:reads packages/envoy/internal/cipherclient/**/*.go !**/*_test.go TestNoCipherFileButTheHelperTakesAnAdvisoryLock parses non-test Go string literals
 
 import (
 	"context"
@@ -33,7 +33,7 @@ func TestNoCipherFileButTheHelperTakesAnAdvisoryLock(t *testing.T) {
 			if err != nil {
 				return err
 			}
-			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") || filepath.Dir(path) == "." {
+			if d.IsDir() || !strings.HasSuffix(path, ".go") || strings.HasSuffix(path, "_test.go") {
 				return nil
 			}
 			rel, err := filepath.Rel(root, path)

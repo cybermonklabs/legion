@@ -14,10 +14,10 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/gcstest"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 )
@@ -160,7 +160,7 @@ func TestGCSHeldUploadAllowsOtherRequestsAndHonorsCancellation(t *testing.T) {
 		_, err := client.Create(ctx, "held", "text/plain", nil, []byte("held upload"))
 		result <- err
 	}()
-	await(t, hold.Entered(), "held upload entering barrier")
+	testwait.Receive(t, "held upload entering barrier", hold.Entered())
 	// These complete before release: neither the barrier nor network writes may hold
 	// the stand's global state lock.
 	if _, got := readObject(t, client, "readable"); string(got) != "still readable" {
@@ -173,15 +173,10 @@ func TestGCSHeldUploadAllowsOtherRequestsAndHonorsCancellation(t *testing.T) {
 		t.Fatalf("unrelated upload while held: %v", err)
 	}
 	cancel()
-	select {
-	case err := <-result:
-		if !errors.Is(err, context.Canceled) {
-			t.Fatalf("cancelled upload = %v", err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("cancelled upload did not return")
+	if err := testwait.Receive(t, "the cancelled upload's return", result); !errors.Is(err, context.Canceled) {
+		t.Fatalf("cancelled upload = %v", err)
 	}
-	await(t, hold.Done(), "server observing request cancellation")
+	testwait.Receive(t, "server observing request cancellation", hold.Done())
 	if !hold.Abandoned() {
 		t.Fatal("held upload was not abandoned on cancellation")
 	}
@@ -204,19 +199,14 @@ func TestGCSReleasedBarrierCreatesTheHeldObject(t *testing.T) {
 		_, err := client.Create(t.Context(), "released", "text/plain", nil, []byte("released upload"))
 		result <- err
 	}()
-	await(t, hold.Entered(), "held upload entering barrier")
+	testwait.Receive(t, "held upload entering barrier", hold.Entered())
 	if _, _, held := bucket.Object("released"); held {
 		t.Fatal("upload created the object before barrier release")
 	}
 	hold.Release()
 	hold.Release()
-	select {
-	case err := <-result:
-		if err != nil {
-			t.Fatal(err)
-		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("released upload did not return")
+	if err := testwait.Receive(t, "the released upload's return", result); err != nil {
+		t.Fatal(err)
 	}
 	if hold.Abandoned() {
 		t.Fatal("released upload was abandoned")
@@ -325,14 +315,5 @@ func TestGCSOpenRetainsHTTPErrorCodes(t *testing.T) {
 		if !errors.As(err, &apiErr) || apiErr.Code != status {
 			t.Fatalf("open under %d = %v", status, err)
 		}
-	}
-}
-
-func await(t *testing.T, signal <-chan struct{}, what string) {
-	t.Helper()
-	select {
-	case <-signal:
-	case <-time.After(5 * time.Second):
-		t.Fatalf("timed out waiting for %s", what)
 	}
 }

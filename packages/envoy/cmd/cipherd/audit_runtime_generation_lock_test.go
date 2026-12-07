@@ -53,19 +53,17 @@ func TestAuditRuntimeGenerationLock(t *testing.T) {
 		rotator := auditWaitBehind(t, db, earlyDB.PgConn().PID(), "%lock table audit%")
 		// While the rotator waits for audit, it must not hold the registry relation/tuple lock.
 		registryLocks := auditCount(t, db, `select count(*) from pg_locks where pid=$1 and relation='audit_generation_registry'::regclass`, int32(rotator))
-		lateDone := make(chan auditCLIRun, 1)
 		cmd := f.command(t, late, "request", partitionAuditSecret, "--reason", "audit runtime fixture")
 		operation := startAuditCommand(t, cmd)
-		go func() { lateDone <- operation.finish() }()
 		auditWaitBehind(t, db, rotator, "%insert into audit%")
 		if err := early.Commit(ctx); err != nil {
 			t.Fatal(err)
 		}
-		run := rotation.finish()
+		run := rotation.wait(t, "the queued real rotation")
 		if run.exit != 0 {
 			t.Fatalf("the queued real rotation failed: exit %d", run.exit)
 		}
-		lateRun := testwait.Receive(t, "the real queued CLI request", lateDone)
+		lateRun := operation.wait(t, "the real queued CLI request")
 		if lateRun.exit != 0 {
 			t.Fatalf("the queued real CLI request did not append: exit %d", lateRun.exit)
 		}
@@ -140,7 +138,7 @@ func TestAuditRuntimeGenerationLock(t *testing.T) {
 		if err := holder.Rollback(ctx); err != nil {
 			t.Fatal(err)
 		}
-		run := rotation.finish()
+		run := rotation.wait(t, "the real rotation after the registry lock")
 		if run.exit != 0 {
 			t.Fatalf("rotation after registry barrier failed: exit %d", run.exit)
 		}
@@ -196,13 +194,11 @@ func TestAuditRuntimeGenerationLock(t *testing.T) {
 		defer holder.Rollback(context.Background())
 		auditFixtureExec(t, holder, `lock table audit in share row exclusive mode`)
 		before := auditCount(t, db, `select count(*) from audit where kind='grant.used' and enrollment_id=$1`, session.enrollmentID)
-		done := make(chan auditCLIRun, 1)
 		cmd := f.releaseCommand(t, session, generationAuditApp)
 		start := time.Now()
 		operation := startAuditCommand(t, cmd)
-		go func() { done <- operation.finish() }()
 		pid := auditWaitBehind(t, db, holderDB.PgConn().PID(), "%insert into audit%")
-		run := testwait.Receive(t, "the release's real request deadline", done)
+		run := operation.wait(t, "the release's real request deadline")
 		elapsed := time.Since(start)
 		gaveBack := auditWait(10*time.Second, func() bool { return f.revoked.Load() == 2 })
 		after := auditCount(t, db, `select count(*) from audit where kind='grant.used' and enrollment_id=$1`, session.enrollmentID)
@@ -259,7 +255,10 @@ func startAuditCommand(t *testing.T, cmd *exec.Cmd) *runningAuditCommand {
 	return r
 }
 
-func (r *runningAuditCommand) finish() auditCLIRun {
-	<-r.exited
+// wait answers the command's run once it exited, giving up at the test's give-up and naming what
+// it waited for then.
+func (r *runningAuditCommand) wait(t *testing.T, what string) auditCLIRun {
+	t.Helper()
+	testwait.Receive(t, what, r.exited)
 	return r.answer
 }

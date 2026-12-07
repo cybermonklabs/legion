@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"regexp"
 	"sort"
@@ -26,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // fillTrace is a pgx.QueryTracer on the projection store's pools: it records every statement a
@@ -156,6 +158,14 @@ func newProjectionHarness(t *testing.T) *projectionHarness {
 	}
 	t.Cleanup(st.Close)
 	return &projectionHarness{t: t, admin: admin, st: st, relay: relay, trace: trace}
+}
+
+// in is h for subtest t: the same database, stores, relay and trace, with t as the test its
+// helpers fail, since a subtest may not fail its parent.
+func (h *projectionHarness) in(t *testing.T) *projectionHarness {
+	in := *h
+	in.t = t
+	return &in
 }
 
 // sourceRow is one audit row a test writes directly: a shape no writer of the broker's produces
@@ -498,6 +508,9 @@ func readMemory(t *testing.T, identity audit.ProjectionIdentity, source audit.Pr
 		if err != nil {
 			t.Fatal(err)
 		}
+		if n == 0 && !done {
+			t.Fatal("a window made no progress")
+		}
 		out.Write(buf[:n])
 		if done {
 			return out.Bytes()
@@ -617,10 +630,14 @@ func TestProjectionWindowsKeepLargeScalarsAndNumbers(t *testing.T) {
 				`},"lifetime_seconds":18446744073709551616,"secrets":[{"name":"A","decision":"automatic"}]}`)}},
 	}
 	pids := map[uint32]bool{}
-	for _, fixture := range rows {
+	for i, fixture := range rows {
 		t.Run(fixture.name, func(t *testing.T) {
+			h := h.in(t)
 			identity := h.insert(fixture.row)
 			columns := h.storedColumns(identity.AuditID)
+			if i == 0 && !bytes.Contains(columns[audit.SegmentDetail], []byte("9007199254740993")) {
+				t.Fatal("PostgreSQL's stored detail lost the fixture's number past 2^53")
+			}
 			var facts []byte
 			if raw, ok := columns[audit.SegmentFacts]; ok {
 				facts = canonical(t, raw)
@@ -643,11 +660,9 @@ func TestProjectionWindowsKeepLargeScalarsAndNumbers(t *testing.T) {
 			}
 		})
 	}
-	if !bytes.Contains([]byte(detail), []byte("9007199254740993")) {
-		t.Fatal("the fixture lost its number past 2^53")
-	}
 
 	t.Run("a detail nested 10,001 deep", func(t *testing.T) {
+		h := h.in(t)
 		identity := h.insert(sourceRow{kind: "legacy.kind", actor: "broker:test", detail: deep})
 		columns := h.storedColumns(identity.AuditID)
 		if string(columns[audit.SegmentDetail]) != deep {
@@ -741,7 +756,7 @@ func TestProjectionFillHasOneSelectedAuditRow(t *testing.T) {
 			selections += len(selectAudit.FindAllString(statement.sql, -1))
 		}
 		n := len(fill)
-		valid := n >= 7 && fill[0].sql == fillBegin && fill[1].sql == auditProjectionIdleBound && fill[2].sql == declare &&
+		valid := n >= 7 && fill[0].sql == fillBegin && fill[1].sql == boundIdleSource && fill[2].sql == declare &&
 			fill[3].sql == "fetch absolute 1 from "+auditProjectionCursor && fill[n-2].sql == "close "+auditProjectionCursor && fill[n-1].sql == "commit"
 		for _, statement := range fill[4:max(4, n-2)] {
 			valid = valid && fillMiddle.MatchString(statement.sql)
@@ -1005,24 +1020,33 @@ func rewindExpected(t *testing.T, h *projectionHarness, identity audit.Projectio
 	return expectedRow(t, identity, h.storedColumns(identity.AuditID), []byte(detail), nil)
 }
 
-// fillPositions walks one fill's statements as the cursor moves and answers whether a MOVE took
+// cursorAfter is where a fill's cursor stands after sql, sent from position: the header's FETCH
+// ABSOLUTE 1 puts it at row 1, a MOVE ABSOLUTE at its target and a FETCH FORWARD that many rows
+// on; any other statement leaves it where it was.
+func cursorAfter(position int64, sql string) int64 {
+	switch {
+	case sql == "fetch absolute 1 from "+auditProjectionCursor:
+		return 1
+	case moveTarget.MatchString(sql):
+		target, _ := strconv.ParseInt(moveTarget.FindStringSubmatch(sql)[1], 10, 64)
+		return target
+	case fetchCount.MatchString(sql):
+		count, _ := strconv.ParseInt(fetchCount.FindStringSubmatch(sql)[1], 10, 64)
+		return position + count
+	}
+	return position
+}
+
+// fillMovesBack walks one fill's statements as the cursor moves and answers whether a MOVE took
 // the cursor back from where the last FETCH left it.
 func fillMovesBack(fill []tracedStatement) bool {
 	position := int64(0)
 	for _, statement := range fill {
-		switch {
-		case statement.sql == "fetch absolute 1 from "+auditProjectionCursor:
-			position = 1
-		case moveTarget.MatchString(statement.sql):
-			target, _ := strconv.ParseInt(moveTarget.FindStringSubmatch(statement.sql)[1], 10, 64)
-			if target < position {
-				return true
-			}
-			position = target
-		case fetchCount.MatchString(statement.sql):
-			count, _ := strconv.ParseInt(fetchCount.FindStringSubmatch(statement.sql)[1], 10, 64)
-			position += count
+		next := cursorAfter(position, statement.sql)
+		if moveTarget.MatchString(statement.sql) && next < position {
+			return true
 		}
+		position = next
 	}
 	return false
 }
@@ -1075,7 +1099,7 @@ func TestProjectionRewindFixtureIsReconstructedExactly(t *testing.T) {
 // of a fill of the rewind fixture: the header's FETCH; a FETCH in the middle of the scalar while
 // the search is inside the unfinished PEM candidate; and the MOVE that takes the cursor back to
 // the scalar's first piece once a search has read the whole scalar. Each fill fails with an error, publishes no byte,
-// leaves no redacted end of the scalar, and fails every later call the same way; the connection
+// leaves no redacted end of the scalar, and fails the call after it too; the connection
 // whose answer was lost is taken out of the pool. A new projection of the row then reads it whole
 // and identical to the independent rendering.
 func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
@@ -1103,14 +1127,11 @@ func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
 			return fetchCount.MatchString(sql) && position+1 == detail+17
 		}},
 		{"the MOVE back once a search read the whole scalar", func(sql string, position int64) bool {
-			if !moveTarget.MatchString(sql) {
-				return false
-			}
-			target, _ := strconv.ParseInt(moveTarget.FindStringSubmatch(sql)[1], 10, 64)
-			return target == detail && position > detail+16
+			return moveTarget.MatchString(sql) && cursorAfter(position, sql) == detail && position > detail+16
 		}},
 	} {
 		t.Run(site.name, func(t *testing.T) {
+			h := h.in(t)
 			var cut <-chan pgrelay.Cut
 			var armErr error
 			position := int64(0)
@@ -1118,15 +1139,7 @@ func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
 				if cut == nil && armErr == nil && site.at(sql, position) {
 					cut, armErr = h.relay.Arm(conn.PgConn().PID(), pgrelay.NextAnswer)
 				}
-				switch {
-				case sql == "fetch absolute 1 from "+auditProjectionCursor:
-					position = 1
-				case moveTarget.MatchString(sql):
-					position, _ = strconv.ParseInt(moveTarget.FindStringSubmatch(sql)[1], 10, 64)
-				case fetchCount.MatchString(sql):
-					count, _ := strconv.ParseInt(fetchCount.FindStringSubmatch(sql)[1], 10, 64)
-					position += count
-				}
+				position = cursorAfter(position, sql)
 			})
 			defer h.trace.setStart(nil)
 			p, err := NewAuditProjection(h.st, audit.ProjectionVersion1, identity, audit.Redactor{})
@@ -1138,12 +1151,8 @@ func TestProjectionSourceErrorFailsTheFill(t *testing.T) {
 			if armErr != nil || cut == nil {
 				t.Fatalf("the cut was never armed (%v): the fill sent no statement at %s", armErr, site.name)
 			}
-			select {
-			case got := <-cut:
-				t.Logf("the relay lost %d bytes of backend %d's answer", got.Dropped, got.PID)
-			case <-time.After(30 * time.Second):
-				t.Fatal("the relay never reported its cut")
-			}
+			report := testwait.Receive(t, "the relay's report of its cut", cut)
+			t.Logf("the relay lost %d bytes of backend %d's answer", report.Dropped, report.PID)
 			if err == nil || errors.Is(err, io.EOF) || n != 0 || done {
 				t.Fatalf("the fill whose answer was lost answered %d bytes, done %t, %v; want an error and no byte", n, done, err)
 			}
@@ -1220,6 +1229,9 @@ func TestProjectionCancelRollsBackAndKeepsAConfirmedConnection(t *testing.T) {
 	n, done, err := p.Window(ctx, buf)
 	returned := time.Now()
 	h.trace.setStart(nil)
+	if pid == 0 {
+		t.Fatalf("the fill never sent its header FETCH: %v", err)
+	}
 	if watchErr := <-observed; watchErr != nil {
 		t.Fatal(watchErr)
 	}
@@ -1334,7 +1346,7 @@ func TestProjectionChecksNativeHeadersAndContinuity(t *testing.T) {
 			case "negative count":
 				bad.counts[0] = -1
 			case "overflow":
-				bad.counts[1] = maxInt64
+				bad.counts[1] = math.MaxInt64
 			}
 			if err := f.header(&bad); err == nil {
 				t.Fatal("accepted the corrupted header")
@@ -1385,8 +1397,8 @@ func TestProjectionChecksNativeHeadersAndContinuity(t *testing.T) {
 			t.Fatalf("segment %d: %d spans of kind %d, %v; want one descriptor of kind %d", column.segment, n, span[0].Kind, err, column.kind)
 		}
 	}
-	// The independent FETCH above repositioned the portal. This fill itself only uses the
-	// validated bases and its tracked position from this point on.
+	// The independent FETCH below moves the portal where the fill's tracking cannot see, so the
+	// fill forgets its tracked position first: its next read moves the portal by MOVE ABSOLUTE.
 	f.position = -1
 	var native projectionRow
 	if _, err := f.fetch("fetch absolute "+strconv.FormatInt(f.bases[audit.SegmentDetail], 10)+" from "+auditProjectionCursor,

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"sync"
 	"time"
 
@@ -335,37 +336,37 @@ func (e *Exporter) checkCoverage(ctx context.Context, summary IndexSummary) erro
 	}
 	sealed := local.Sealed
 	if len(local.Candidates) > summary.Rows {
-		return coverageError(summary.Key, coverageMissing)
+		return incomplete(summary.Key, coverageMissing, nil)
 	}
 	archiveOnly := 0
 	next := 0
 	for _, row := range local.Candidates {
 		for next < len(e.witnesses) && e.witnesses[next].Cursor().Compare(row.Cursor) < 0 {
 			if !sealed {
-				return coverageError(summary.Key, coverageAbsent)
+				return foreign(summary.Key, coverageAbsent)
 			}
 			archiveOnly++
 			next++
 		}
 		if next == len(e.witnesses) || e.witnesses[next].Cursor() != row.Cursor {
-			return coverageError(summary.Key, coverageMissing)
+			return incomplete(summary.Key, coverageMissing, nil)
 		}
 		witness := e.witnesses[next]
 		next++
 		if !witness.At.Equal(row.At) {
-			return coverageError(summary.Key, coverageConflict)
+			return corrupt(summary.Key, coverageConflict)
 		}
 		size, sum, err := e.digest(ctx, summary.ProjectionVersion, row)
 		if err != nil {
 			return err
 		}
 		if size != witness.Bytes || sum != witness.SHA256 {
-			return coverageError(summary.Key, coverageConflict)
+			return corrupt(summary.Key, coverageConflict)
 		}
 	}
 	if remaining := len(e.witnesses) - next; remaining > 0 {
 		if !sealed {
-			return coverageError(summary.Key, coverageAbsent)
+			return foreign(summary.Key, coverageAbsent)
 		}
 		archiveOnly += remaining
 	}
@@ -395,7 +396,7 @@ func (e *Exporter) digest(ctx context.Context, version uint32, row store.AuditEx
 		if err != nil {
 			return 0, sum, err
 		}
-		if n < 0 || n > len(e.scratch) || n == 0 && !done {
+		if !validFill(n, len(e.scratch), done) {
 			return 0, sum, fmt.Errorf("audit row %s: projection window made no valid progress", row.Cursor.Position())
 		}
 		hash.Write(e.scratch[:n])
@@ -409,25 +410,13 @@ func (e *Exporter) digest(ctx context.Context, version uint32, row store.AuditEx
 }
 
 // The ways an adopted index can fail to cover the local rows of its range: a local row it leaves
-// out, a row an active generation's database does not hold, and a row whose projection differs.
+// out (incomplete), a row an active generation's database does not hold (foreign), and a row whose
+// projection differs (corrupt).
 const (
 	coverageMissing  = "coverage missing"
 	coverageAbsent   = "coverage absent"
 	coverageConflict = "coverage conflict"
 )
-
-// coverageError is one coverage failure of the index at key: incomplete for a missing local row,
-// foreign for a row the database does not hold, corrupt for a conflicting projection.
-func coverageError(key, code string) error {
-	kind := ErrCorrupt
-	switch code {
-	case coverageMissing:
-		kind = ErrIncomplete
-	case coverageAbsent:
-		kind = ErrForeign
-	}
-	return &ArchiveError{Kind: kind, Key: key, Code: code}
-}
 
 // validationFailure reports whether err is a verdict on stored archive content, which only a
 // change of that content could undo, rather than a failed storage or database call: an archive
@@ -467,10 +456,7 @@ func (e *Exporter) confirm(c audit.Cursor) {
 // the gauge then reads the last successful value plus the time since it.
 func (e *Exporter) SampleLag(ctx context.Context) error {
 	e.mu.Lock()
-	from := make(map[audit.SourceGeneration]audit.Cursor, len(e.stopped))
-	for generation, c := range e.stopped {
-		from[generation] = c
-	}
+	from := maps.Clone(e.stopped)
 	e.mu.Unlock()
 	lag, err := store.SampleAuditExportLag(ctx, e.pool, from)
 	e.mu.Lock()

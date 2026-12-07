@@ -2,12 +2,13 @@
 
 package main
 
-//ci:reads packages/envoy/internal/testpg/testpg.go pinnedTestpgImage reads the pinned PostgreSQL image, the contained brokers' runtime image and the second export history's server, from its source
+//ci:reads packages/envoy/internal/testpg/testpg.go pinnedTestpgImage reads the pinned PostgreSQL image, the contained brokers' runtime image, from its source
 
 import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"go/ast"
 	"go/parser"
@@ -67,23 +68,10 @@ func pinnedTestpgImage(t *testing.T) string {
 	if e != nil {
 		t.Fatal(e)
 	}
-	for _, d := range f.Decls {
-		g, ok := d.(*ast.GenDecl)
-		if !ok || g.Tok != token.CONST {
-			continue
-		}
-		for _, s := range g.Specs {
-			v := s.(*ast.ValueSpec)
-			for i, n := range v.Names {
-				if n.Name == "Image" && i < len(v.Values) {
-					if lit, ok := v.Values[i].(*ast.BasicLit); ok {
-						image, e := strconv.Unquote(lit.Value)
-						if e == nil && strings.Contains(image, "@sha256:") {
-							return image
-						}
-					}
-				}
-			}
+	if lit, ok := cmdtest.ConstExpr(f, "Image").(*ast.BasicLit); ok {
+		image, e := strconv.Unquote(lit.Value)
+		if e == nil && strings.Contains(image, "@sha256:") {
+			return image
 		}
 	}
 	t.Fatal("testpg.Image is not a pinned literal image")
@@ -91,48 +79,64 @@ func pinnedTestpgImage(t *testing.T) string {
 }
 func auditDocker(t *testing.T, args ...string) (string, int) {
 	t.Helper()
+	out, code, e := auditDockerRun(args...)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return out, code
+}
+
+// auditDockerRun is auditDocker for a goroutine other than the test's: a docker that does not
+// start is its error, never a failed t.
+func auditDockerRun(args ...string) (string, int, error) {
 	cmd := exec.Command("docker", args...)
 	b, e := cmd.CombinedOutput()
 	if e != nil && cmd.ProcessState == nil {
-		t.Fatalf("start docker %s: %v", args[0], e)
+		return "", 0, fmt.Errorf("start docker %s: %v", args[0], e)
 	}
-	return string(b), cmd.ProcessState.ExitCode()
+	return string(b), cmd.ProcessState.ExitCode(), nil
 }
 func auditFixtureCapture(t *testing.T, name string, command []string, raw string, exit int) {
 	t.Helper()
+	if e := auditFixtureRecord(name, command, raw, exit); e != nil {
+		t.Fatal(e)
+	}
+}
+
+// auditFixtureRecord is auditFixtureCapture for a goroutine other than the test's, answering
+// what kept the capture from being kept.
+func auditFixtureRecord(name string, command []string, raw string, exit int) error {
 	base := filepath.Dir(os.Getenv(auditEvidenceFileEnv))
 	if base == "." || base == "" {
-		t.Fatal("capture needs AUDIT_EVIDENCE_FILE")
+		return errors.New("capture needs AUDIT_EVIDENCE_FILE")
 	}
 	dir := filepath.Join(base, "captures")
 	if e := os.MkdirAll(dir, 0700); e != nil {
-		t.Fatal(e)
+		return e
 	}
 	// O_EXCL preserves the first actual observation of each parsed shape. Later observations remain
 	// in the scenario records, but cannot silently replace the parser's first real fixture.
 	f, e := os.OpenFile(filepath.Join(dir, name), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if os.IsExist(e) {
-		return
+		return nil
 	}
 	if e != nil {
-		t.Fatal(e)
+		return e
 	}
 	if _, e = f.WriteString(raw); e != nil {
 		_ = f.Close()
-		t.Fatal(e)
+		return e
 	}
 	if e = f.Close(); e != nil {
-		t.Fatal(e)
+		return e
 	}
 	sum := sha256.Sum256([]byte(raw))
 	p := auditCaptureProvenance{Command: command, At: time.Now().UTC().Format(time.RFC3339Nano), Exit: exit, SHA256: hex.EncodeToString(sum[:]), File: name}
 	meta, e := json.Marshal(p)
 	if e != nil {
-		t.Fatal(e)
+		return e
 	}
-	if e = os.WriteFile(filepath.Join(dir, name+".capture.json"), append(meta, '\n'), 0600); e != nil {
-		t.Fatal(e)
-	}
+	return os.WriteFile(filepath.Join(dir, name+".capture.json"), append(meta, '\n'), 0600)
 }
 func makeContained(t *testing.T, o containedOptions) *containedBroker {
 	t.Helper()
@@ -204,21 +208,32 @@ func startContainedBroker(t *testing.T, o containedOptions) *containedBroker {
 	b.AwaitListening(t)
 	return b
 }
+
+// execArgs is the docker argv Exec runs: script through sh -c as the reader's own user.
+func (b *containedBroker) execArgs(script string) []string {
+	return []string{"exec", "--user", b.uid, b.Container, "sh", "-c", script}
+}
 func (b *containedBroker) Exec(t *testing.T, script string) (string, int) {
 	t.Helper()
-	return auditDocker(t, "exec", "--user", b.uid, b.Container, "sh", "-c", script)
+	return auditDocker(t, b.execArgs(script)...)
+}
+
+// execCapture runs script as Exec does and keeps its first output as capture file name, recorded
+// under the docker command that actually ran.
+func (b *containedBroker) execCapture(t *testing.T, name, script string) (string, int) {
+	t.Helper()
+	raw, code := b.Exec(t, script)
+	auditFixtureCapture(t, name, append([]string{"docker"}, b.execArgs(script)...), raw, code)
+	return raw, code
 }
 func (b *containedBroker) ClearRefs(t *testing.T) (bool, string) {
 	t.Helper()
-	script := "echo 5 > /proc/1/clear_refs; printf 'reset=%s\\n' \"$?\""
-	raw, code := b.Exec(t, script)
-	auditFixtureCapture(t, "clear-refs-write-linux.txt", []string{"docker", "exec", "--user", b.uid, b.Container, "sh", "-c", script}, raw, code)
+	raw, code := b.execCapture(t, "clear-refs-write-linux.txt", "echo 5 > /proc/1/clear_refs; printf 'reset=%s\\n' \"$?\"")
 	return code == 0 && parseAuditClearRefs(raw), raw
 }
 func (b *containedBroker) Status(t *testing.T) (procStatus, string) {
 	t.Helper()
-	raw, code := b.Exec(t, "cat /proc/1/status")
-	auditFixtureCapture(t, "proc-status-linux.txt", []string{"docker", "exec", "--user", b.uid, b.Container, "cat", "/proc/1/status"}, raw, code)
+	raw, code := b.execCapture(t, "proc-status-linux.txt", "cat /proc/1/status")
 	p, e := parseAuditProcStatus(raw)
 	if code != 0 || e != nil {
 		p.Has = map[string]bool{}
@@ -266,8 +281,7 @@ func (b *containedBroker) Isolation(t *testing.T) containerIsolation {
 			return result
 		}
 	}
-	cg, code := b.Exec(t, "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max /sys/fs/cgroup/cpu.max")
-	auditFixtureCapture(t, "cgroup-limits.txt", []string{"docker", "exec", b.Container, "cat", "/sys/fs/cgroup/memory.max", "/sys/fs/cgroup/memory.swap.max", "/sys/fs/cgroup/cpu.max"}, cg, code)
+	cg, code := b.execCapture(t, "cgroup-limits.txt", "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory.swap.max /sys/fs/cgroup/cpu.max")
 	var e error
 	result.Cgroup, e = parseAuditCgroup(cg)
 	if code != 0 || e != nil {
@@ -275,8 +289,7 @@ func (b *containedBroker) Isolation(t *testing.T) containerIsolation {
 		return result
 	}
 	// The fixture UID must not create a regular file on root, tmp, or the IPC filesystem.
-	probe, code := b.Exec(t, `for d in / /tmp /var/tmp /dev/shm; do if touch "$d/audit-spool-probe" 2>/dev/null; then printf 'writable:%s\n' "$d"; rm "$d/audit-spool-probe"; fi; done`)
-	auditFixtureCapture(t, "container-writable-probe.txt", []string{"docker", "exec", b.Container, "sh", "-c", "probe root, tmp, var/tmp, dev/shm for regular-file creation"}, probe, code)
+	probe, code := b.execCapture(t, "container-writable-probe.txt", `for d in / /tmp /var/tmp /dev/shm; do if touch "$d/audit-spool-probe" 2>/dev/null; then printf 'writable:%s\n' "$d"; rm "$d/audit-spool-probe"; fi; done`)
 	result.Writable = probe
 	c := result.Cgroup
 	result.Valid = h.Memory == 1<<30 && h.MemorySwap == 1<<30 && h.NanoCpus == 500000000 && h.ReadonlyRootfs && h.IpcMode == "none" && h.NetworkMode == "host" && len(h.Tmpfs) == 0 && c.Memory == 1<<30 && c.Swap == 0 && c.CPUQuota*2 == c.CPUPeriod && probe == "" && !result.OOMKilled

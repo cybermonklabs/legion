@@ -20,11 +20,18 @@ import (
 
 func resourceHTTPLog(ctx context.Context, r *resourceRig, slot int, since, until time.Time, limit int) int {
 	q := url.Values{"since": {since.UTC().Format(time.RFC3339)}, "until": {until.UTC().Format(time.RFC3339)}, "limit": {strconv.Itoa(limit)}}
-	req, err := http.NewRequestWithContext(ctx, "GET", "http://"+r.brokers[slot].Addr+"/v1/grant-log?"+q.Encode(), nil)
+	return grantLogStatus(ctx, r.brokers[slot].Addr, r.uiToken, q)
+}
+
+// grantLogStatus reads one grant-log page of the broker at addr with q as token's bearer, on a
+// transport of its own, and answers its status, or 0 when no whole answer arrived. The body is
+// drained, never kept.
+func grantLogStatus(ctx context.Context, addr, token string, q url.Values) int {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+addr+"/v1/grant-log?"+q.Encode(), nil)
 	if err != nil {
 		return 0
 	}
-	req.Header.Set("Authorization", "Bearer "+r.uiToken)
+	req.Header.Set("Authorization", "Bearer "+token)
 	transport := &http.Transport{}
 	defer transport.CloseIdleConnections()
 	resp, err := (&http.Client{Transport: transport}).Do(req)
@@ -93,9 +100,11 @@ func runResourceConnections(t *testing.T, in auditInputs, e *auditEvidence, sele
 				return false
 			}
 		})
-		resourceJudge(e, selected, "work-connection-release", "three-execute-holds-and-one-upload", reached && len(pids) == 3 && free && probeStatus == http.StatusOK, "three held grant-log queries plus held upload leave one work connection usable", map[string]any{"held_queries": len(pids), "upload_held": reached, "further_query_finished": free, "status": probeStatus, "open_sources": resourceOpenSources(r.relays[0].Transactions())})
+		// The held upload is this assertion's precondition: without it nothing was observed.
+		status, why := resourceGate(reached, "no export upload reached its hold, so no work connection was observed held by one", len(pids) == 3 && free && probeStatus == http.StatusOK)
+		resourceRecord(e, selected, "work-connection-release", "three-execute-holds-and-one-upload", status, why, "three held grant-log queries plus held upload leave one work connection usable", map[string]any{"held_queries": len(pids), "upload_held": reached, "further_query_finished": free, "status": probeStatus, "open_sources": resourceOpenSources(r.relays[0].Transactions())})
 		upload.Release()
-		if _, waited := r.awaitRow(0, p, errorsBefore); waited != auditPass {
+		if _, _, waited := r.awaitRow(0, p, errorsBefore); waited != auditPass {
 			t.Fatal("resource connection fixture did not complete after upload release")
 		}
 		if selected["work-pool-no-fallback"] {
@@ -127,7 +136,7 @@ func runResourceConnections(t *testing.T, in auditInputs, e *auditEvidence, sele
 			for range 4 {
 				completed = completed && testwait.Receive(t, "held grant-log query completes after work release", done) == http.StatusOK
 			}
-			_, exported := r.awaitRow(0, next, nextErrors)
+			_, _, exported := r.awaitRow(0, next, nextErrors)
 			// Observed failures decide first; a reader whose stop docker could not confirm leaves
 			// the export after release unjudged.
 			status, why := auditPass, ""
@@ -170,7 +179,7 @@ func runResourceAdmittedBurst(t *testing.T, in auditInputs, e *auditEvidence, se
 	for _, status := range statuses {
 		all = all && status == http.StatusOK
 	}
-	_, waited := r.awaitRow(0, burst.Fixture, errorsBefore)
+	_, _, waited := r.awaitRow(0, burst.Fixture, errorsBefore)
 	mon.Stop()
 	// The brokers still serve, so a source transaction may be running now: the suite's rule judges
 	// only an observed end, or a transaction already past its premise.

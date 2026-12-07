@@ -33,7 +33,7 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 		trim := bytes.TrimSpace([]byte(doc))
 		want := json.Valid([]byte(doc)) && utf8.ValidString(doc) && len(trim) > 0 && trim[0] == '{'
 		for _, size := range []int{1, 2, 3, 7, 4096} {
-			err := ValidateProjectionJSON(shortJSONReader{strings.NewReader(doc), size})
+			err := validateProjectionJSON(shortJSONReader{strings.NewReader(doc), size})
 			if (err == nil) != want {
 				t.Fatalf("oracle mismatch for fixture length=%d chunk=%d: %v", len(doc), size, err)
 			}
@@ -50,18 +50,18 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 			prefix := doc[:cut]
 			trim := bytes.TrimSpace([]byte(prefix))
 			want := json.Valid([]byte(prefix)) && utf8.ValidString(prefix) && len(trim) > 0 && trim[0] == '{'
-			if err := ValidateProjectionJSON(shortJSONReader{strings.NewReader(prefix), 1}); (err == nil) != want {
+			if err := validateProjectionJSON(shortJSONReader{strings.NewReader(prefix), 1}); (err == nil) != want {
 				t.Fatalf("truncation oracle mismatch at %d/%d: %v", cut, len(doc), err)
 			}
 		}
 	}
 	for _, raw := range []string{`{"x":"\ud800"}`, `{"x":"\udc00"}`} {
 		// encoding/json accepts unpaired escaped surrogates; v1 validation does too.
-		if err := ValidateProjectionJSON(strings.NewReader(raw)); err != nil {
+		if err := validateProjectionJSON(strings.NewReader(raw)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := ValidateProjectionJSON(&failedJSONReader{data: []byte(`{}`)}); err == nil {
+	if err := validateProjectionJSON(&failedJSONReader{data: []byte(`{}`)}); err == nil {
 		t.Fatal("a read error after a valid object was treated as complete EOF")
 	}
 }
@@ -117,6 +117,9 @@ func TestASourceErrorIsNotTheEndOfAString(t *testing.T) {
 				if done {
 					t.Fatal("a source error became the end of a PEM string")
 				}
+				if n == 0 {
+					t.Fatal("a window made no progress")
+				}
 			}
 			if bytes.Contains(published.Bytes(), []byte("PRIVATE KEY")) || bytes.Contains(published.Bytes(), []byte("fixture-credential")) {
 				t.Fatal("credential bytes were published before the source failure")
@@ -141,7 +144,7 @@ func TestLargeScalarsDoNotChangeAtWindowBoundaries(t *testing.T) {
 		if !bytes.Equal(projectedField(t, got, "detail"), want) {
 			t.Fatalf("large scalar changed: piece=%d batch=%d window=%d", config[0], config[1], config[2])
 		}
-		if err := ValidateProjectionJSON(shortJSONReader{bytes.NewReader(got), 31}); err != nil {
+		if err := validateProjectionJSON(shortJSONReader{bytes.NewReader(got), 31}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -150,11 +153,11 @@ func TestLargeScalarsDoNotChangeAtWindowBoundaries(t *testing.T) {
 func TestTheStreamingVerifierHasNoInputDepthCap(t *testing.T) {
 	const depth = 12000
 	deep := `{"x":` + strings.Repeat("[", depth) + `{"snow":"雪🙂"}` + strings.Repeat("]", depth) + `}`
-	if err := ValidateProjectionJSON(shortJSONReader{strings.NewReader(deep), 3}); err != nil {
+	if err := validateProjectionJSON(shortJSONReader{strings.NewReader(deep), 3}); err != nil {
 		t.Fatalf("valid nesting beyond encoding/json's oracle range was refused: %v", err)
 	}
 	mismatched := `{"x":` + strings.Repeat("[", depth) + `0}` + strings.Repeat("]", depth) + `}`
-	if err := ValidateProjectionJSON(shortJSONReader{strings.NewReader(mismatched), 3}); err == nil {
+	if err := validateProjectionJSON(shortJSONReader{strings.NewReader(mismatched), 3}); err == nil {
 		t.Fatal("a mismatched closing delimiter at depth 12,000 was accepted")
 	}
 }

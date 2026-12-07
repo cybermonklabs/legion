@@ -5,10 +5,12 @@ package main
 //ci:reads packages/envoy/internal/cipher/store/audit_writer_test.go writerCatalog reads the same independent producer inventory for all three builds
 //ci:reads packages/envoy/scripts/testdata/audit-previous-broker-image writerRun.finish checks the previous capture's actual image identity
 // Writer input contract (test-only): AUDIT_SOURCE_ROOT is the manifest's tested source tree.
+// AUDIT_SOURCE_CHECK is the prebuilt store test binary that holds the canonical source invariant.
 // AUDIT_WRITER_CATALOG is the head's store/audit_writer_test.go, shared by all three releases.
 // AUDIT_CAPTURE_BASELINE names an output directory for capture-only. Otherwise
 // AUDIT_COMPAT_BASE and AUDIT_COMPAT_PREVIOUS name real corpus.json captures. AUDIT_SOURCE_ID
-// identifies the tested commit or pinned image digest. No capture is embedded or invented here.
+// identifies the tested commit or pinned image digest, and AUDIT_CAPTURE_COMMAND, when set, the
+// capture's recorded command. No capture is embedded or invented here.
 // The parent entry remains runAuditScenario(t, "writer"), and all binaries come from childInputs.
 
 import (
@@ -99,7 +101,7 @@ func TestAuditRuntimeWriter(t *testing.T) {
 	if w.corpus.Command == "" {
 		w.corpus.Command = strings.Join(os.Args, " ")
 	}
-	w.corpus.SQL = "select kind, actor, coalesce(enrollment_id::text,''), coalesce(request_id::text,''), coalesce(grant_id::text,''), detail from audit where id > $1 order by id"
+	w.corpus.SQL = writerCaptureSQL
 	w.corpus.BrokerSHA256, err = writerHashFile(in.broker)
 	if err != nil || w.corpus.Source == "" {
 		w.evidence.unknown(writerCompatibility, "source-input", true, "AUDIT_SOURCE_ID and a readable tested broker are required")
@@ -185,10 +187,9 @@ func (w *writerRun) sourceInvariant(t *testing.T) {
 	cmd := exec.Command(binary, "-test.v", "-test.run=^TestOnlyTheAuditWriterInsertsIntoAudit$", "-test.timeout=1m")
 	cmd.Dir = filepath.Join(root, "packages", "envoy", "internal", "cipher", "store")
 	out, err := cmd.CombinedOutput()
-	// Keep only the canonical assertion's safe file paths and Go's named verdict.
+	// Only Go's named verdict is read from the output; none of the output is kept.
 	named := strings.Contains(string(out), "--- PASS: TestOnlyTheAuditWriterInsertsIntoAudit") || strings.Contains(string(out), "--- FAIL: TestOnlyTheAuditWriterInsertsIntoAudit")
-	compileFailure := strings.Contains(string(out), "build failed") || strings.Contains(string(out), "no Go files")
-	if !named || compileFailure {
+	if !named {
 		w.evidence.unknown(writerSourceOne, "tested-source", "canonical invariant executes", "source invariant did not produce its own non-skipped verdict")
 		return
 	}
@@ -476,6 +477,9 @@ func (r *writerRig) await(query string, args ...any) {
 	}
 }
 
+// writerCaptureSQL is the query each step captures its committed rows with, recorded in the corpus.
+const writerCaptureSQL = "select kind, actor, coalesce(enrollment_id::text,''), coalesce(request_id::text,''), coalesce(grant_id::text,''), detail from audit where id > $1 order by id"
+
 // A step reads its committed rows once, after its HTTP/CLI response or explicit state barrier.
 // The source site is supplied by the flow, not guessed from audit.Forms or the event kind.
 func (r *writerRig) step(name, flow string, sites map[string]string, action func()) {
@@ -484,7 +488,7 @@ func (r *writerRig) step(name, flow string, sites map[string]string, action func
 		r.t.Fatal(err)
 	}
 	action()
-	rows, err := r.db.Query(context.Background(), `select kind, actor, coalesce(enrollment_id::text,''), coalesce(request_id::text,''), coalesce(grant_id::text,''), detail from audit where id > $1 order by id`, before)
+	rows, err := r.db.Query(context.Background(), writerCaptureSQL, before)
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -509,12 +513,7 @@ func (r *writerRig) step(name, flow string, sites map[string]string, action func
 		if err := decoder.Decode(&detail); err != nil {
 			r.t.Fatal(err)
 		}
-		for _, want := range r.w.catalog {
-			if want.Kind == row.Kind && want.Site == sites[row.Kind] && writerVariant(want.Variant, detail, row.Actor) {
-				captured.Claims = append(captured.Claims, want)
-				r.w.covered[want] = append(r.w.covered[want], name)
-			}
-		}
+		r.w.claim(&captured, row.Kind, sites[row.Kind], row.Actor, detail)
 		for _, key := range []string{"expires_at", "token_expires_at"} {
 			if value, ok := detail[key].(string); ok {
 				shape := writerTimeShape(value)
@@ -542,6 +541,17 @@ func (r *writerRig) step(name, flow string, sites map[string]string, action func
 	}
 	if err := writerWriteCorpus(filepath.Join(directory, "corpus.partial.json"), partial); err != nil {
 		r.t.Fatal(err)
+	}
+}
+
+// claim records each catalog variant that a row of kind from site, with detail d and actor,
+// matches as one of c's claims and as covered by c.
+func (w *writerRun) claim(c *writerCaptureCase, kind, site, actor string, d map[string]any) {
+	for _, want := range w.catalog {
+		if want.Kind == kind && want.Site == site && writerVariant(want.Variant, d, actor) {
+			c.Claims = append(c.Claims, want)
+			w.covered[want] = append(w.covered[want], c.Name)
+		}
 	}
 }
 
@@ -665,7 +675,7 @@ func (w *writerRun) finish(t *testing.T) {
 	if w.capture {
 		out = filepath.Join(os.Getenv("AUDIT_CAPTURE_BASELINE"), "corpus.json")
 	}
-	if err := writerWriteCorpus(out, w.corpus); err != nil {
+	if err := writerSaveCorpus(out, w.corpus); err != nil {
 		t.Fatal(err)
 	}
 	if w.capture {

@@ -108,7 +108,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	b.e.record("", "copied-corpus-prepared", auditPass, "scenario-owned prior-schema data logically copied before real destination expansion", map[string]any{"seed": bfrCorpusSeed, "source_fixture": captureIdentity, "source_rows": priorCount, "source_identities": bfrCorpusIdentities, "prepared_ns": preparation.Nanoseconds(), "logical_copy_ns": copyElapsed.Nanoseconds(), "logical_dump_bytes": copyBytes, "pg_dump_version": dumpVersion, "copy_original_bytes_equal": true, "old_writer_rows_with_xid": oldXid, "side_table_preexistence": preexisting, "dimensions": dimensions})
 	// Time a complete initial pass over the full copied corpus, not an extrapolation from an interrupted prefix.
 	observed, measuredDSN := bfrRelay(t, r.dbURL)
-	full := bfrStart(t, b.in.broker, measuredDSN, []string{"audit-facts", "backfill"}, nil).result(t)
+	full := b.start(t, measuredDSN).result(t)
 	b.recordRun("copied-initial-complete", full)
 	originalAfterFull := original == bfrOriginal(t, r.db)
 	initialWinners := bfrWinnerWitness(t, r.db)
@@ -121,7 +121,7 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	original = bfrOriginal(t, r.db)
 	holder := bfrHold(t, r, ids[len(ids)-1])
 	retryPreparation := time.Since(retryPrepared)
-	interrupted := bfrStart(t, b.in.broker, measuredDSN, []string{"audit-facts", "backfill"}, nil)
+	interrupted := b.start(t, measuredDSN)
 	_ = bfrWaiters(t, r, holder, 1)
 	signalled := time.Now()
 	if interrupted.cmd.Process.Signal(syscall.SIGTERM) != nil {
@@ -139,15 +139,13 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 	bfrDropHold(t, r, holder)
 	b.recordRun("copied-retry-interrupted", first)
 	partial := r.count(`select count(*) from audit_facts_backfill`) - initialWinners.count
-	initialKept := initialWinners.kept(t, r.db)
-	witness := bfrWinnerWitness(t, r.db)
+	witness, initialKept := initialWinners.witnessKeeping(t, r.db)
 	originalAfterFirst := original == bfrOriginal(t, r.db)
-	retry := bfrStart(t, b.in.broker, measuredDSN, []string{"audit-facts", "backfill"}, nil).result(t)
+	retry := b.start(t, measuredDSN).result(t)
 	b.recordRun("copied-interrupted-retry-resumed", retry)
-	keptAfterRetry := witness.kept(t, r.db)
+	all, keptAfterRetry := witness.witnessKeeping(t, r.db)
 	originalAfterRetry := original == bfrOriginal(t, r.db)
-	all := bfrWinnerWitness(t, r.db)
-	repeat := bfrStart(t, b.in.broker, measuredDSN, []string{"audit-facts", "backfill"}, nil).result(t)
+	repeat := b.start(t, measuredDSN).result(t)
 	b.recordRun("copied-no-op-repeat", repeat)
 	originalAfterRepeat := original == bfrOriginal(t, r.db)
 	allWinnersKept := all.kept(t, r.db)
@@ -186,9 +184,10 @@ func (b bfrScenario) copiedTiming(t *testing.T) {
 		})
 }
 
-// captureTemplates reads the actual previous producer rows only after the same distinct-release rule
-// writerRun.finish applies: the base is the build's integration-base binary, the previous capture is
-// the pinned image and the supplied previous binary, and neither is the tested head or the other.
+// captureTemplates reads the actual previous producer rows only after a distinct-release rule
+// stricter than writerRun.finish's: the base is the build manifest's integration-base head and
+// binary, the previous capture is the pinned image and the supplied previous binary, neither is the
+// tested head or the other, and the two capture files differ.
 func (b bfrScenario) captureTemplates(t *testing.T) (writerCorpus, []writerCapturedRow, map[string]string, bool) {
 	t.Helper()
 	unknown := func(name, why string) (writerCorpus, []writerCapturedRow, map[string]string, bool) {
@@ -434,13 +433,9 @@ func bfrExpandCorpus(t *testing.T, r *writerRig, p pod, a writerAsk, templates [
 			t.Fatal("verify generated signed authority before retaining it")
 		}
 		body := record.Body{Request: signed, Approver: ada, Enrollment: record.Enrollment{Kind: "pod", RuntimeID: fmt.Sprintf("bfr-pod-%05d", i), Operator: ada}, LifetimeSeconds: &lifetime, RulesVersion: "bfr-captured-scale-v1", ExpiresAt: expiry}
-		canonical := body.Canonical()
-		sum := sha256.Sum256([]byte(canonical))
-		if body.ID() != hex.EncodeToString(sum[:]) {
-			t.Fatal("canonical record identity mismatch")
-		}
-		identityRows = append(identityRows, []any{i, eid, rid, gid, body.ID(), thumbprint})
-		recordRows = append(recordRows, []any{body.ID(), canonical, "agent_secret", ada, eid, fixed, expiry})
+		canonical, id := body.Canonical(), body.ID()
+		identityRows = append(identityRows, []any{i, eid, rid, gid, id, thumbprint})
+		recordRows = append(recordRows, []any{id, canonical, "agent_secret", ada, eid, fixed, expiry})
 	}
 	if _, err := r.db.CopyFrom(ctx, pgx.Identifier{"bfr_identities"}, []string{"n", "enrollment_id", "request_id", "grant_id", "record_id", "thumbprint"}, pgx.CopyFromRows(identityRows)); err != nil {
 		t.Fatal("load deterministic linked identities")
@@ -601,6 +596,39 @@ func (p bfrWinnerProof) kept(t *testing.T, db *pgx.Conn) bool {
 	return p.digest == bfrWinnerDigest(t, db, p.frozen)
 }
 
+// witnessKeeping is bfrWinnerWitness and p.kept read in one ordered pass over the committed
+// winners, for a caller that wrote nothing between the two reads: every row is in the new
+// witness, and the rows frozen by p.frozen are p's.
+func (p bfrWinnerProof) witnessKeeping(t *testing.T, db *pgx.Conn) (bfrWinnerProof, bool) {
+	t.Helper()
+	var w bfrWinnerProof
+	if db.QueryRow(context.Background(), `select count(*),coalesce(max(frozen_at),'epoch'::timestamptz) from audit_facts_backfill`).Scan(&w.count, &w.frozen) != nil {
+		t.Fatal("read committed winner witness")
+	}
+	rows, err := db.Query(context.Background(), `select jsonb_build_array(source_generation,audit_id,at,facts,frozen_at)::text,frozen_at from audit_facts_backfill where frozen_at<=$1 order by source_generation,audit_id`, w.frozen)
+	if err != nil {
+		t.Fatal("open private immutable-byte observation")
+	}
+	defer rows.Close()
+	all, earlier := sha256.New(), sha256.New()
+	for rows.Next() {
+		var raw string
+		var frozen time.Time
+		if rows.Scan(&raw, &frozen) != nil {
+			t.Fatal("read private immutable-byte observation")
+		}
+		bfrDigestWrite(all, raw)
+		if !frozen.After(p.frozen) {
+			bfrDigestWrite(earlier, raw)
+		}
+	}
+	if rows.Err() != nil {
+		t.Fatal("read complete immutable-byte observation")
+	}
+	w.digest = hex.EncodeToString(all.Sum(nil))
+	return w, p.digest == hex.EncodeToString(earlier.Sum(nil))
+}
+
 type bfrBounds struct {
 	OK              bool  `json:"ok"`
 	Rows            int64 `json:"rows"`
@@ -719,5 +747,6 @@ func bfrBatchTrace(transactions []pgrelay.Transaction, run bfrResult) map[string
 		median = durations[len(durations)/2]
 		longest = durations[len(durations)-1]
 	}
-	return map[string]any{"completed_writing_transactions": committed, "failed_or_interrupted_writing_transactions": failed, "observed_transaction_durations": len(durations), "median_transaction_ns": median, "max_transaction_ns": longest, "max_projectFacts_statements_per_batch": maxProjectors, "max_page_rows": maxPage, "effective_lock_timeout_ms": 5000, "execution_budget": "the invoking test/Job deadline; no command timeout argument"}
+	// The lock timeout is the command's configured bound, not a measurement.
+	return map[string]any{"completed_writing_transactions": committed, "failed_or_interrupted_writing_transactions": failed, "observed_transaction_durations": len(durations), "median_transaction_ns": median, "max_transaction_ns": longest, "max_projectFacts_statements_per_batch": maxProjectors, "max_page_rows": maxPage, "configured_lock_timeout_ms": 5000, "execution_budget": "the invoking test/Job deadline; no command timeout argument"}
 }

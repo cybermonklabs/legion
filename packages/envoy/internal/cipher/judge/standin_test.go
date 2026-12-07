@@ -874,8 +874,7 @@ func theOneRefusal(t *testing.T, f *fakeRequests) (audit.Judged, string) {
 // failedCheck is the check a detail reports as the one the run ended at (decidingFailure): the
 // first that failed for good, else the first that failed, and "" when every check it names
 // passed.
-func failedCheck(t *testing.T, detail audit.Judged) string {
-	t.Helper()
+func failedCheck(detail audit.Judged) string {
 	if c := decidingFailure(detail.Checks); c != nil {
 		return c.Check
 	}
@@ -885,8 +884,7 @@ func failedCheck(t *testing.T, detail audit.Judged) string {
 // failedDetail is what that same check of a detail says it read, and "" when every check passed.
 // It is the sentence GET /v1/grant-log then serves a person, so a test that must tell two
 // failures of one check apart reads it rather than the check's name.
-func failedDetail(t *testing.T, detail audit.Judged) string {
-	t.Helper()
+func failedDetail(detail audit.Judged) string {
 	if c := decidingFailure(detail.Checks); c != nil {
 		return c.Detail
 	}

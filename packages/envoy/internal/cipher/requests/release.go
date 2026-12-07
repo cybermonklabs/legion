@@ -139,7 +139,7 @@ func (m *Machine) logMinted(grantID, enrollmentID, name, way string, released re
 
 // ReleasedMessage is logged, at INFO, once for each release of a grant, once its grant.used row
 // is written, followed by grant=, request=, enrollment= and the fields of that row's detail
-// (releasedAttrs): names=<the names it released>, reason=<the reason the grant's
+// (audit.GrantUsed.Attrs): names=<the names it released>, reason=<the reason the grant's
 // request gave> and then, for the session's release (Values), call_reason=<the reason the
 // session's own call gave, as record.Sanitize leaves it> where that says something the grant's
 // reason does not, and command=<the argument vector the session said the release starts, as
@@ -187,8 +187,8 @@ type grantUse struct {
 
 // event is this release of grantID, which checked read, as its grant.used row, whose detail
 // names the reason of the grant's request beside what use records, each text redacted by the
-// release's redactor. Its detail is also every field its ReleasedMessage line writes
-// (releasedAttrs), so a field added here reaches both, redacted alike. A call's reason that
+// release's redactor. Its ReleasedMessage line writes the same fields (audit.GrantUsed.Attrs,
+// kept beside Row so the two change together), redacted alike. A call's reason that
 // record.Sanitize may have cut, at its whole length, is held to the rule at the cut
 // (audit.Redactor.CutText); the request's own reason was signed whole. The event carries the
 // redactor itself too, which redacts the reason and the decision's detail the row's facts freeze
@@ -207,19 +207,6 @@ func (u grantUse) event(grantID string, checked grantRelease) audit.GrantUsed {
 		used.Session = &audit.SessionRelease{CallReason: redactCall(u.callReason), Command: u.redact.Command(u.command)}
 	}
 	return used
-}
-
-// releasedAttrs is the ReleasedMessage line of the release used records: the grant, request and
-// enrollment it names, then the fields of its detail in the order the line writes them.
-func releasedAttrs(used audit.GrantUsed) []any {
-	attrs := []any{"grant", used.GrantID, "request", used.RequestID, "enrollment", used.EnrollmentID, "names", used.Names, "reason", used.Reason.String()}
-	if used.Session == nil {
-		return append(attrs, "airlock", true)
-	}
-	if callReason := used.Session.CallReason.String(); callReason != "" {
-		attrs = append(attrs, "call_reason", callReason)
-	}
-	return append(attrs, "command", used.Session.Command.Args())
 }
 
 // callReasonOf is the reason a session's call gave (said) as its release records it, beside
@@ -446,8 +433,8 @@ func releasedNames(read []releasedName) []string {
 
 // auditGrantUsed writes the one grant.used row a release writes and then its ReleasedMessage
 // line, both holding what use records beside the reason of the grant's request (grantUse.event,
-// releasedAttrs). The row says the values did leave the broker, so each caller writes it last,
-// once everything that release hands over is minted and recorded.
+// audit.GrantUsed.Attrs). The row says the values did leave the broker, so each caller writes it
+// last, once everything that release hands over is minted and recorded.
 //
 // checkRelease found the grant live before the reads, which can take seconds and may not hold a
 // database transaction, so the grant can end while they run. The row is written in a short READ
@@ -494,6 +481,6 @@ func (m *Machine) auditGrantUsed(ctx context.Context, grantID string, checked gr
 	if err := tx.Commit(ctx); err != nil {
 		return err
 	}
-	m.logger().Info(ReleasedMessage, releasedAttrs(used)...)
+	m.logger().Info(ReleasedMessage, used.Attrs()...)
 	return nil
 }

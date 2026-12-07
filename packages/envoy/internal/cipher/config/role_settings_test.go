@@ -105,10 +105,10 @@ var settingRoles = map[string]settingRole{
 	"BROKER_AIRLOCK_TEST_AZURE_AUTHORITY": givesNone("a test-only host"),
 	"BROKER_AIRLOCK_TEST_GITHUB_API_HOST": givesNone("a test-only host"),
 	"BROKER_JUDGE_TEST_SKIP_CHECKS":       givesNone("a test-only switch"),
+	"BROKER_AUDIT_EXPORT_BUCKET":          givesNone("a storage bucket's name"),
+	"BROKER_AUDIT_TEST_GCS_URL":           givesNone("a test-only URL"),
 	"BROKER_RESULT_GRANT_TEST_SECONDS":    givesNone("a test-only lifetime"),
 	"BROKER_TEST_SECOND":                  givesNone("a test-only duration"),
-	"BROKER_AUDIT_TEST_GCS_URL":           givesNone("a test-only URL"),
-	"BROKER_AUDIT_EXPORT_BUCKET":          givesNone("a storage bucket's name"),
 
 	"BROKER_PROJECT_ACCESS_TEST_FAILURE_TTL": givesNone("a test-only duration"),
 

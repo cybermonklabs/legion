@@ -8,7 +8,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"strconv"
@@ -114,8 +113,7 @@ func resourceSourceError(b *containedBroker, after int) string {
 	return s
 }
 func resourceHasRow(s *gcstest.GCS, p auditPublished, tail string) bool {
-	key := fmt.Sprintf("audit/v1/rows/%s/%d/1/%s", p.Cursor.Generation, p.Cursor.AuditID, tail)
-	_, ok := s.Inspect(key)
+	_, ok := s.Inspect(exportRowPrefix(p.Cursor) + tail)
 	return ok
 }
 
@@ -147,7 +145,11 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 			h.Release()
 		}
 	}()
-	backend := startBackendResources(t, r.ctx, r.dsn, r.relays[0])
+	// The relay-0 hook and its sampler feed backend-resource-observations alone.
+	var backend *backendResources
+	if selected["backend-resource-observations"] {
+		backend = startBackendResources(t, r.ctx, r.dsn, r.relays[0])
+	}
 	baseline := make([]procStatus, len(r.brokers))
 	resetOK := make([]bool, len(r.brokers))
 	for i, b := range r.brokers {
@@ -228,6 +230,8 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		t.Fatal(err)
 	}
 	armed.Store(len(r.brokers) > 1)
+	// The drain's ordinary releases are those from here on: the warm releases came before it.
+	releasesBefore, _ := r.releaseCounts()
 	releaseCtx, stopReleases := context.WithCancel(r.ctx)
 	releaseDone := make(chan struct{})
 	go func() {
@@ -281,16 +285,22 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	heldStatus, heldWhy := resourceGate(held, "no upload reached its hold, so no output was held", openSources == 0)
 	resourceRecord(e, selected, "no-source-during-output", "held-upload", heldStatus, heldWhy, "no source transaction or portal while an upload is held", map[string]any{"upload_reached": held, "open_sources": openSources})
 	resourceJudge(e, selected, "ordinary-releases-continue", "held-upload", releaseOK, "real CLI release succeeds while upload is held", map[string]any{"release_ok": releaseOK})
+	// keys[i][j] is fixture j's index key as reader i's wait found it, and stands[i][j] the stand
+	// that holds it: reader i's own, or another reader's when that one's advance outran reader i.
 	keys := make([][]string, len(r.brokers))
+	stands := make([][]*gcstest.GCS, len(r.brokers))
 	waits := make([][]auditStatus, len(r.brokers))
 	for i := range keys {
 		keys[i] = make([]string, len(fs))
+		stands[i] = make([]*gcstest.GCS, len(fs))
 		waits[i] = make([]auditStatus, len(fs))
 	}
 	complete := true
 	for i := range r.brokers {
 		for j, p := range published {
-			keys[i][j], waits[i][j] = r.awaitRow(i, p, beforeErrors[i])
+			var holder int
+			keys[i][j], holder, waits[i][j] = r.awaitRow(i, p, beforeErrors[i])
+			stands[i][j] = r.stands[holder]
 			complete = complete && waits[i][j] == auditPass
 		}
 		if i == 1 {
@@ -307,7 +317,8 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	stopReleases()
 	<-releaseDone
 	released, failedReleases := r.releaseCounts()
-	resourceJudge(e, selected, "ordinary-releases-continue", "through-complete-source-read", released > 2 && failedReleases == 0, "ordinary real CLI releases continue through the complete source read", map[string]any{"releases": released, "failed": failedReleases})
+	// The held-upload release is one of them, so a ticker release that ran is a second.
+	resourceJudge(e, selected, "ordinary-releases-continue", "through-complete-source-read", released-releasesBefore > 1 && failedReleases == 0, "ordinary real CLI releases continue through the complete source read", map[string]any{"releases": released, "drain_releases": released - releasesBefore, "failed": failedReleases})
 	// Whether the drain completed and served is read whatever this run selected, so a control that
 	// judges a few properties never counts a drain that broke for another reason as its catch. An
 	// OOM-killed reader answers nothing more: its state is read before any request is sent to it.
@@ -382,7 +393,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 			resourceUnknown(e, selected, "replay-reference-bytes", "seeded-replay", "the head refused the rewritten replay instead of archiving it; not this control's causal path")
 		default:
 			for j, p := range published {
-				equal, obs := compareResourceReference(t, fs[j], p, r.stands[0], keys[0][j])
+				equal, obs := compareResourceReference(t, fs[j], p, stands[0][j], keys[0][j])
 				resourceJudge(e, selected, "replay-reference-bytes", fs[j].Name+"-seeded-read-0", equal, "all reconstructed bytes equal independent reference", obs)
 			}
 		}
@@ -421,7 +432,7 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 	}
 	for j, p := range published {
 		for i := range r.brokers {
-			equal, obs := compareResourceReference(t, fs[j], p, r.stands[i], keys[i][j])
+			equal, obs := compareResourceReference(t, fs[j], p, stands[i][j], keys[i][j])
 			resourceJudge(e, selected, "replay-reference-bytes", fs[j].Name+"-read-"+strconv.Itoa(i), equal, "all reconstructed bytes equal independent reference", obs)
 			if fs[j].Name == "backfill-independent" {
 				resourceJudge(e, selected, "archive-v1-immutable", "backfilled-null-facts", equal, "archive v1 keeps own SQL NULL facts despite later side-table facts", obs)
@@ -468,10 +479,16 @@ func runResourceFixtures(t *testing.T, in auditInputs, e *auditEvidence, selecte
 		}
 	}
 	for j, p := range published {
-		result := runContained(t, containedOptions{Binary: in.broker, Env: []string{"BROKER_SECRETS_STORE=memory", "BROKER_AUDIT_TEST_GCS_URL=" + r.stands[0].URL()}, Args: []string{"audit-export", "verify", "--bucket", "audit-resource-fixture", "--index", keys[0][j], "--row-id", strconv.FormatInt(p.Identity.AuditID, 10)}, Name: "verifier"})
-		resourceJudge(e, selected, "verifier-process-bound", fs[j].Name, result.Exit == 0 && result.Isolation.Valid && !result.OOMKilled && strings.Contains(result.Output, "PASS:"), "complete independent verifier process stays within 1GiB", map[string]any{"exit": result.Exit, "oom": result.OOMKilled, "isolation_valid": result.Isolation.Valid})
-		if fs[j].Name == "deep-10001" && selected["deep-malformed-refused"] {
-			runResourceDeepVariants(t, e, selected, in, r.stands[0], keys[0][j], p, seed)
+		deep := fs[j].Name == "deep-10001" && selected["deep-malformed-refused"]
+		// The verifier run feeds verifier-process-bound and, on a run with no seed, the deep
+		// fixture's valid-native-depth.
+		var result containedRun
+		if selected["verifier-process-bound"] || deep && seed == "" {
+			result = runContained(t, containedOptions{Binary: in.broker, Env: []string{"BROKER_SECRETS_STORE=memory", "BROKER_AUDIT_TEST_GCS_URL=" + stands[0][j].URL()}, Args: []string{"audit-export", "verify", "--bucket", "audit-resource-fixture", "--index", keys[0][j], "--row-id", strconv.FormatInt(p.Identity.AuditID, 10)}, Name: "verifier"})
+			resourceJudge(e, selected, "verifier-process-bound", fs[j].Name, result.Exit == 0 && result.Isolation.Valid && !result.OOMKilled && strings.Contains(result.Output, "PASS:"), "complete independent verifier process stays within 1GiB", map[string]any{"exit": result.Exit, "oom": result.OOMKilled, "isolation_valid": result.Isolation.Valid})
+		}
+		if deep {
+			runResourceDeepVariants(t, e, selected, in, stands[0][j], keys[0][j], p, seed, result)
 		}
 	}
 	if selected["native-source-contract"] {
@@ -601,13 +618,20 @@ func resourceSeedObserved(e *auditEvidence, selected map[string]bool, caseName s
 	resourceJudge(e, selected, "seed-fault-observed", caseName, true, "the seeded fault was injected and reached the code under test", observed)
 }
 
-func runResourceDeepVariants(t *testing.T, e *auditEvidence, selected map[string]bool, in auditInputs, stand *gcstest.GCS, key string, p auditPublished, seed string) {
+// runResourceDeepVariants judges deep-malformed-refused. With no seed, valid is the deep fixture's
+// own verifier run, which must verify to EOF.
+func runResourceDeepVariants(t *testing.T, e *auditEvidence, selected map[string]bool, in auditInputs, stand *gcstest.GCS, key string, p auditPublished, seed string, valid containedRun) {
 	obj, ok := stand.Inspect(key)
 	if !ok {
 		t.Fatal("deep fixture index absent")
 	}
 	if seed == "" {
-		resourceJudge(e, selected, "deep-malformed-refused", "valid-native-depth", true, "actual native source above depth 10000 verifies to EOF", map[string]any{"depth": 10001, "audit_id": p.Identity.AuditID})
+		if !valid.Isolation.Valid || valid.OOMKilled {
+			resourceUnknown(e, selected, "deep-malformed-refused", "valid-native-depth", "the verifier container did not run under its declared isolation")
+			return
+		}
+		verified := valid.Exit == exitArchiveVerified && strings.Contains(valid.Output, "PASS:")
+		resourceJudge(e, selected, "deep-malformed-refused", "valid-native-depth", verified, "actual native source above depth 10000 verifies to EOF", map[string]any{"depth": 10001, "audit_id": p.Identity.AuditID, "exit": valid.Exit, "verified": verified})
 		return
 	}
 	if seed != "resources-deep-malformed" {

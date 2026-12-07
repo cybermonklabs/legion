@@ -29,10 +29,10 @@ func TestTheJudgeLeavesAPrivateProjectsSecretToItsPerson(t *testing.T) {
 			New(t.Context(), testOptions(t, dispatch, model, machine)).consider(t.Context(), pending())
 
 			row := theOneRow(t, machine)
-			if got := failedCheck(t, row); got != checkProject {
+			if got := failedCheck(row); got != checkProject {
 				t.Fatalf("the row names %q as the check that failed; want %q: the judge decided a private project's secret", got, checkProject)
 			}
-			if detail := failedDetail(t, row); !strings.Contains(detail, testSecret) || !strings.Contains(detail, c.wantDetail) {
+			if detail := failedDetail(row); !strings.Contains(detail, testSecret) || !strings.Contains(detail, c.wantDetail) {
 				t.Errorf("the project check reads %q; want it to name %s and say %q", detail, testSecret, c.wantDetail)
 			}
 			if row.Asked || model.asked() != 0 {

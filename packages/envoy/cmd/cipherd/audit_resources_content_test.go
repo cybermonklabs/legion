@@ -83,20 +83,6 @@ func projectionPrefixColumns(head []byte) ([][]byte, []int32) {
 	}
 	return cols, widths
 }
-func relaySelectedAuditID(r *pgrelay.Relay, id int64) bool {
-	for _, s := range r.Statements() {
-		if sourceSQL(s.SQL) != "fetch absolute 1 from audit_projection_v1" {
-			continue
-		}
-		for _, h := range s.Heads {
-			cols, _ := projectionPrefixColumns(h)
-			if len(cols) > 2 && len(cols[2]) == 8 && int64(binary.BigEndian.Uint64(cols[2])) == id {
-				return true
-			}
-		}
-	}
-	return false
-}
 
 // relayDiscoveredAuditID reports whether an export discovery keyset read on this relay answered
 // audit id. It decodes only the id column of each captured row head, binary or text.
@@ -232,12 +218,18 @@ func runResourceJudgedProof(t *testing.T, in auditInputs, e *auditEvidence, sele
 		all = all && found && equal
 		e.judge("judged-large-reference", "read-"+strconv.Itoa(i), found && equal, "every judged-call byte equals the independent complete reference under a separate 1GiB broker", map[string]any{"complete": found, "reference_equal": equal, "bytes": size, "expected_bytes": ref.Bytes, "sha256": hex.EncodeToString(ref.SHA256[:]), "preconditions": obs})
 		if found {
-			code, out := r.verify(row, true)
+			// The first store's row is verified by the rig's contained CLI, the second's by a
+			// verifier container of its own reading that store.
+			var code int
+			var out []byte
 			if i == 1 {
 				result := runContained(t, containedOptions{Binary: in.broker, Env: []string{"BROKER_SECRETS_STORE=memory", "BROKER_AUDIT_TEST_GCS_URL=" + storage.server.URL}, Args: []string{"audit-export", "verify", "--bucket", "audit-runtime", "--index", row.Index, "--row-id", strconv.FormatInt(p.Identity.AuditID, 10)}, Name: "judged-verifier"})
 				code, out = result.Exit, []byte(result.Output)
+			} else {
+				code, out = r.verify(row, true)
 			}
-			e.judge("judged-large-reference", "verifier-"+strconv.Itoa(i), code == 0 && exportWitnessMatches(out, row, auditReference{Bytes: ref.Bytes, SHA256: ref.SHA256}), "independent verifier reconstructs actual judged content inside 1GiB", map[string]any{"exit": code, "witness_matches": exportWitnessMatches(out, row, auditReference{Bytes: ref.Bytes, SHA256: ref.SHA256})})
+			witnessed := exportWitnessMatches(out, row, auditReference{Bytes: ref.Bytes, SHA256: ref.SHA256})
+			e.judge("judged-large-reference", "verifier-"+strconv.Itoa(i), code == 0 && witnessed, "independent verifier reconstructs actual judged content inside 1GiB", map[string]any{"exit": code, "witness_matches": witnessed})
 		}
 	}
 	e.judge("judged-large-reference", "two-complete-source-reads", all, "both complete reads confirm the committed row and equal its independent reference", map[string]any{"both_complete": all})

@@ -193,7 +193,7 @@ func (p *Projection) findKnown(ctx context.Context, descriptor scalarDescriptor,
 // scalar. Each value stream includes overlapping matches, unlike the regexp's
 // deliberately leftmost-first, non-overlapping stream. Their interval union is
 // exactly redactRuns, including adjacent intervals and a longer value with the
-// same start. A release's existing eight-byte rule was applied by NewRedactor.
+// same start. NewRedactor has already dropped release values shorter than eight bytes.
 func (p *Projection) findExact(ctx context.Context, descriptor scalarDescriptor, cache *matchBounds) error {
 	if cache.ready {
 		return nil

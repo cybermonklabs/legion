@@ -29,7 +29,7 @@
 //     CI gives each job a server of its own. A server that outlives runs (a dev box's) keeps one
 //     template per login and migration set, which drop database reclaims when no run is using it.
 //     The name comes from the embedded migration files (store.MigrationsDigest) and the login
-//     alone, so a change to how Migrate applies them that leaves the files as they are reuses the
+//     alone, so a change to how MigrateAll applies them that leaves the files as they are reuses the
 //     template the earlier code built; drop it there to build it again.
 //   - A test drops its own database in its own cleanup and waits for the drop's checkpoint, where
 //     Dispatch's drops run in the background and its TestMain waits for them: no package of the

@@ -110,7 +110,10 @@ func TestTheRelayRecordsEachStatementOfATransaction(t *testing.T) {
 		if s.PID != pid || s.Conn == 0 {
 			t.Errorf("statement %q names connection %d backend %d, want backend %d", s.SQL, s.Conn, s.PID, pid)
 		}
-		if strings.Contains(s.SQL, parameter) || slices.ContainsFunc(s.Heads, func(h []byte) bool { return strings.Contains(string(h), parameter) }) && s.SQL != "select $1::text" {
+		// A row head holds 16 bytes (KeepRowHeads above), so it is searched for the parameter's
+		// start; the autocommit select's own answer echoes the parameter.
+		if strings.Contains(s.SQL, parameter) ||
+			(s.SQL != "select $1::text" && slices.ContainsFunc(s.Heads, func(h []byte) bool { return strings.Contains(string(h), parameter[:10]) })) {
 			t.Errorf("a parameter value reached the record of %q", s.SQL)
 		}
 		if s.End.Before(s.Start) || s.Ready.Before(s.End) {
@@ -144,7 +147,11 @@ func TestTheRelayRecordsEachStatementOfATransaction(t *testing.T) {
 	}
 	got := transactions[0]
 	if got.PID != pid || len(got.Statements) != 6 || got.Statements[0].SQL != want[1] || got.End.IsZero() || got.End.Before(got.Begin) {
-		t.Fatalf("the transaction = backend %d, %d statements from %q, begin %s end %s", got.PID, len(got.Statements), got.Statements[0].SQL, got.Begin, got.End)
+		var sqls []string
+		for _, s := range got.Statements {
+			sqls = append(sqls, s.SQL)
+		}
+		t.Fatalf("the transaction = backend %d, statements %q, begin %s end %s", got.PID, sqls, got.Begin, got.End)
 	}
 	if conns := relay.Connections(); len(conns) != 1 || conns[0].PID != pid || conns[0].Cancel {
 		t.Fatalf("the relay recorded the connections %+v, want one session of backend %d", conns, pid)
@@ -357,6 +364,9 @@ func TestEachLossEndsItsBackendItsOwnWay(t *testing.T) {
 			}
 		}
 		steered := relay.Steered()
+		if len(steered) == 0 {
+			t.Fatalf("%s: the relay recorded no steered statement", row.name)
+		}
 		if last := steered[len(steered)-1]; last.PID != pid || last.SQL != marker {
 			t.Fatalf("%s: the last steered statement is %q on backend %d", row.name, last.SQL, last.PID)
 		}

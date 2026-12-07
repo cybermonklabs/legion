@@ -60,9 +60,10 @@ func baseRunnerMigrate(ctx context.Context, s *Store, set fs.FS) error {
 	})
 }
 
-func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *testing.T) {
-	ctx := context.Background()
-	s := emptySchemaStore(t)
+// numberedMigrations is the embedded set's numbered files, the ones the base's runner applied:
+// every migration at or below the version that closed the numbered series (migrationid.ClosedAt).
+func numberedMigrations(t *testing.T) fstest.MapFS {
+	t.Helper()
 	migrations, err := pgmigrate.LoadBuilt(migrationFiles, "migrations")
 	if err != nil {
 		t.Fatal(err)
@@ -81,6 +82,13 @@ func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *tes
 			numbered["migrations/"+migration.Name] = &fstest.MapFile{Data: []byte(migration.SQL)}
 		}
 	}
+	return numbered
+}
+
+func TestMigrateWidensTheBaseRunners57VersionsWithoutChangingTheirHistory(t *testing.T) {
+	ctx := context.Background()
+	s := emptySchemaStore(t)
+	numbered := numberedMigrations(t)
 	if err := baseRunnerMigrate(ctx, s, numbered); err != nil {
 		t.Fatalf("base runner: %v", err)
 	}

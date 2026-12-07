@@ -45,7 +45,6 @@ type auditFixtureValue struct {
 }
 type auditFixture struct {
 	Name, Kind string
-	Actor      *string
 	Detail     auditFixtureValue
 }
 type auditPublished struct {
@@ -160,10 +159,8 @@ func stageAuditFixtures(t *testing.T, ctx context.Context, admin *pgx.Conn, fs .
 		t.Fatal(err)
 	}
 	for _, f := range fs {
+		// Every staged fixture's actor is "fixture".
 		actor := "fixture"
-		if f.Actor != nil {
-			actor = *f.Actor
-		}
 		s := &fixtureSQL{}
 		name, k, a := s.arg(f.Name), s.arg(f.Kind), s.arg(actor)
 		detail := s.value(f.Detail)
@@ -328,8 +325,7 @@ func (f auditFixture) reference(p auditPublished) auditReference {
 
 // readArchivedRow reconstructs from the stored framing independently of the verifier. It checks
 // each record's declared byte count and digest before returning its form.
-func readArchivedRow(t *testing.T, stand *gcstest.GCS, indexKey string, row audit.Cursor, w io.Writer) (string, error) {
-	t.Helper()
+func readArchivedRow(stand *gcstest.GCS, indexKey string, row audit.Cursor, w io.Writer) (string, error) {
 	obj, ok := stand.Inspect(indexKey)
 	if !ok {
 		return "", errors.New("index missing")
@@ -350,7 +346,7 @@ func readArchivedRow(t *testing.T, stand *gcstest.GCS, indexKey string, row audi
 				return "", err
 			}
 		case "manifest":
-			prefix := fmt.Sprintf("audit/v1/rows/%s/%d/1/", row.Generation, row.AuditID)
+			prefix := exportRowPrefix(row)
 			manifest, ok := stand.Inspect(prefix + "manifest.json")
 			if !ok {
 				return "", errors.New("manifest missing")

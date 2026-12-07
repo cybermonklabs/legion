@@ -2,7 +2,6 @@ package audit
 
 import (
 	"context"
-	"encoding/hex"
 	"fmt"
 	"io"
 	"strconv"
@@ -115,7 +114,7 @@ type projectionContinuation struct {
 //   - encoding/json-compatible escaping: short control escapes, lowercase hex,
 //     HTML escapes for <>&, U+2028/U+2029 escapes, other valid UTF-8 unchanged;
 //   - keys are never redacted; broker/operator headers are kept; detail and calls
-//     use the existing per-kind tables; facts use the source table above; unknown
+//     use ProjectDetail's per-kind tables; facts use the source table above; unknown
 //     fields' strings are redacted; transport cuts NEVER invoke CutText/Command;
 //   - knownCredential's actual regexp priority/nonoverlap, exact release values
 //     of at least eight bytes, union of overlapping/adjacent intervals, one mark;
@@ -153,16 +152,9 @@ func NewProjection(version uint32, identity ProjectionIdentity, source Projectio
 	if len(p.exact) > 0 {
 		p.exactState = make([]int, len(p.exact))
 	}
-	var uuid [36]byte
-	for _, part := range []struct{ start, end, dest int }{{0, 4, 0}, {4, 6, 9}, {6, 8, 14}, {8, 10, 19}, {10, 16, 24}} {
-		hex.Encode(uuid[part.dest:], identity.SourceGeneration[part.start:part.end])
-	}
-	for _, at := range []int{8, 13, 18, 23} {
-		uuid[at] = '-'
-	}
 	var header [192]byte
 	buf := append(header[:0], `{"source_generation":"`...)
-	buf = append(buf, uuid[:]...)
+	buf = SourceGeneration(identity.SourceGeneration).appendTo(buf)
 	buf = append(buf, `","audit_id":`...)
 	buf = strconv.AppendInt(buf, identity.AuditID, 10)
 	buf = append(buf, `,"at":"`...)
@@ -326,11 +318,7 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 		}
 		frame.nextPolicy = policy
 		frame.expectKey = false
-		if frame.count > 0 {
-			s.literal = `,"`
-		} else {
-			s.literal = `"`
-		}
+		s.literal = separated(`,"`, frame.count > 0)
 		p.lookahead.active = false
 		s.scalar = projectionScalar{active: true, descriptor: descriptorOf(span, ordinal)}
 		if !advanceSpanOrdinal(&s.ordinal, span.Length, span.PieceBytes) {
@@ -365,17 +353,9 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 		}
 		s.stack = append(s.stack, projectionFrame{kind: span.Kind, policy: policy, expectKey: span.Kind == SpanObjectOpen})
 		if span.Kind == SpanObjectOpen {
-			if comma {
-				s.literal = ",{"
-			} else {
-				s.literal = "{"
-			}
+			s.literal = separated(",{", comma)
 		} else {
-			if comma {
-				s.literal = ",["
-			} else {
-				s.literal = "["
-			}
+			s.literal = separated(",[", comma)
 		}
 	case SpanString, SpanNumber:
 		descriptor := descriptorOf(span, ordinal)
@@ -399,38 +379,31 @@ func (p *Projection) descriptor(ctx context.Context, span ProjectionSpan, ordina
 			return p.fail("position")
 		}
 		if span.Kind == SpanString {
-			if comma {
-				s.literal = `,"`
-			} else {
-				s.literal = `"`
-			}
+			s.literal = separated(`,"`, comma)
 		} else if comma {
 			s.literal = ","
 		}
 	case SpanBoolean:
 		if span.Boolean {
-			if comma {
-				s.literal = ",true"
-			} else {
-				s.literal = "true"
-			}
+			s.literal = separated(",true", comma)
 		} else {
-			if comma {
-				s.literal = ",false"
-			} else {
-				s.literal = "false"
-			}
+			s.literal = separated(",false", comma)
 		}
 	case SpanNull, SpanAbsent:
-		if comma {
-			s.literal = ",null"
-		} else {
-			s.literal = "null"
-		}
+		s.literal = separated(",null", comma)
 	default:
 		return p.fail("structure")
 	}
 	return nil
+}
+
+// separated is commaLiteral, a static literal that starts with a comma, as written after a
+// sibling value, or the same literal without its comma, as written first.
+func separated(commaLiteral string, comma bool) string {
+	if comma {
+		return commaLiteral
+	}
+	return commaLiteral[1:]
 }
 
 func (p *Projection) beforeValue(kind SpanKind) (projectionPolicy, bool, error) {

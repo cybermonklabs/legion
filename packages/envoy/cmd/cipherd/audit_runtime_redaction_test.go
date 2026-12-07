@@ -221,35 +221,38 @@ func (f auditFieldsRun) redaction(t *testing.T) bool {
 	grantLines := fieldsJSON(recordsWith(releaseLog+r.broker.Log(), store.GrantLogMessage, nil))
 	f.judge("redaction-request-reason", "actual-grant-log-line", fieldsMatches(grantLines, known) == 0, "no request-reason sentinel on the grant-log line", map[string]int{"matches": fieldsMatches(grantLines, known)})
 
-	bucket := gcstest.ServeGCS(t, "audit-redaction-fixture")
-	r.boot("BROKER_AUDIT_EXPORT_BUCKET=audit-redaction-fixture", "BROKER_AUDIT_TEST_GCS_URL="+bucket.URL())
-	archived, fragments, archiveOK := fieldsWaitArchive(r, bucket)
-	exportMatches := 0
-	contentOK := archiveOK
-	for id, raw := range archived {
-		exportMatches += fieldsMatches(raw, known)
+	// The export phase feeds redaction-export and sentinel-across-cuts alone.
+	if f.selected["redaction-export"] || f.selected["sentinel-across-cuts"] {
+		bucket := gcstest.ServeGCS(t, "audit-redaction-fixture")
+		r.boot("BROKER_AUDIT_EXPORT_BUCKET=audit-redaction-fixture", "BROKER_AUDIT_TEST_GCS_URL="+bucket.URL())
+		archived, fragments, archiveOK := fieldsWaitArchive(r, bucket)
+		exportMatches := 0
+		contentOK := archiveOK
+		for id, raw := range archived {
+			exportMatches += fieldsMatches(raw, known)
+			var projection struct {
+				Detail json.RawMessage `json:"detail"`
+			}
+			if json.Unmarshal(raw, &projection) != nil {
+				contentOK = false
+				continue
+			}
+			if want, ok := legacy[id]; ok {
+				contentOK = contentOK && fieldsEqualJSON(projection.Detail, want)
+			}
+		}
+		f.judge("redaction-export", "real-exporter-reconstructed-content", contentOK && exportMatches == 0 && len(archived) > len(legacy), "actual exporter objects reconstruct all rows with valid lengths/hashes and redacted legacy content", map[string]any{"rows": len(archived), "fragmented_rows": fragments, "known_shape_matches": exportMatches, "content_equal": contentOK})
+		large := archived[largeID]
 		var projection struct {
-			Detail json.RawMessage `json:"detail"`
+			Detail struct {
+				Note string `json:"note"`
+			} `json:"detail"`
 		}
-		if json.Unmarshal(raw, &projection) != nil {
-			contentOK = false
-			continue
-		}
-		if want, ok := legacy[id]; ok {
-			contentOK = contentOK && fieldsEqualJSON(projection.Detail, want)
-		}
+		largeOK := json.Unmarshal(large, &projection) == nil && projection.Detail.Note == largeWant
+		marker := bytes.Index(large, []byte("[redacted]"))
+		across := marker < audit.ProjectionFragmentBytes && marker+len("[redacted]") > audit.ProjectionFragmentBytes
+		f.judge("sentinel-across-cuts", "legacy-token-spans-four-mib-fragments", sourceCut && largeOK && across && fragments > 0, "source token and redacted marker cross a real 4-MiB fragment cut, with complete expected content", map[string]any{"source_straddles": sourceCut, "marker_straddles": across, "complete_content_equal": largeOK, "rendered_bytes": len(large), "fragmented_rows": fragments})
 	}
-	f.judge("redaction-export", "real-exporter-reconstructed-content", contentOK && exportMatches == 0 && len(archived) > len(legacy), "actual exporter objects reconstruct all rows with valid lengths/hashes and redacted legacy content", map[string]any{"rows": len(archived), "fragmented_rows": fragments, "known_shape_matches": exportMatches, "content_equal": contentOK})
-	large := archived[largeID]
-	var projection struct {
-		Detail struct {
-			Note string `json:"note"`
-		} `json:"detail"`
-	}
-	largeOK := json.Unmarshal(large, &projection) == nil && projection.Detail.Note == largeWant
-	marker := bytes.Index(large, []byte("[redacted]"))
-	across := marker < audit.ProjectionFragmentBytes && marker+len("[redacted]") > audit.ProjectionFragmentBytes
-	f.judge("sentinel-across-cuts", "legacy-token-spans-four-mib-fragments", sourceCut && largeOK && across && fragments > 0, "source token and redacted marker cross a real 4-MiB fragment cut, with complete expected content", map[string]any{"source_straddles": sourceCut, "marker_straddles": across, "complete_content_equal": largeOK, "rendered_bytes": len(large), "fragmented_rows": fragments})
 	after := fieldsReadAuthority(r, a.ID)
 	f.judge("authority-unchanged", "signed-object-authority-canonical-hash-events", original && before == after, "original signed request, authority reason, canonical record, hash and events unchanged", map[string]any{"original_signed_bytes_present": original, "reason_equal": before.Reason == after.Reason, "record_id_equal": before.RecordID == after.RecordID, "canonical_equal": before.Body == after.Body, "events_equal": before.Events == after.Events})
 	return true

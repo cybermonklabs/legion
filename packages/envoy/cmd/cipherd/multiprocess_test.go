@@ -496,9 +496,10 @@ func countRows(t *testing.T, conn *pgx.Conn, query string, args ...any) int {
 // countMigrations is how many migrations a serving boot applies to an empty database, counted from
 // the directory the binary embeds (internal/cipher/store's `//go:embed all:migrations`) rather than
 // written down here, so a migration added without touching this file still has to show up in the
-// table a row reads: every file in version order up to the first one marked
+// table a row reads: every file in name order up to the first one marked
 // `-- pgmigrate:non-transactional`, which the boot leaves, with every file after it, to
-// `envoy-broker migrate` (store.Store.Migrate). Numbered names sort before timestamped ones.
+// `envoy-broker migrate` (store.Store.Migrate). For these names, name order is the runner's version
+// order: zero-padded numbered names sort before timestamped ones.
 func countMigrations(t *testing.T) int {
 	t.Helper()
 	const dir = "../../internal/cipher/store/migrations"

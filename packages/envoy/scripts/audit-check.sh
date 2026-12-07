@@ -294,7 +294,8 @@ build_mode() (
 		if [[ -n "$integration_base" ]]; then
 			need git || return 2
 			integration_base="$(git -C "$source_root" rev-parse --verify "$integration_base^{commit}")" || return 1
-			mkdir -p "$out/base/source" || return 1
+			# A reused --out must not compile another integration base's files into this one.
+			rm -rf -- "$out/base" && mkdir -p "$out/base/source" || return 1
 			if ! git -C "$source_root" archive "$integration_base" packages/envoy | tar -x -C "$out/base/source"; then return 1; fi
 			if ! build_mode --source-root "$out/base/source" --head "$integration_base" --broker-only --out "$out/base" >"$out/base/build.env"; then return 1; fi
 			base_binaries="$out/base/head"

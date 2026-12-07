@@ -39,16 +39,16 @@ env:
 
 jobs:
   # One job per leg, each building only its own controls, so the legs run beside each other.
-  # `core` is the job as it ran before the legs, its bounds unchanged; each other leg is one audit
-  # mode whose head and controls run serially there
+  # `core` is the job as it ran before the legs, under a 60-minute job bound and a 45-minute
+  # go test -timeout; each other leg is one audit mode whose head and controls run serially there
   # (.github/ci-notes/ci.md#the-secrets-brokers-two-process-tests).
   # A new leg's job_minutes and its go test -timeout (the tagged step's case) are measurement
-  # guards, not measured times: no new leg has run yet. Its children hold audit-check.sh's
-  # per-child guard (30 minutes for export and reader-resources, 60 for export-large) and add up
-  # to more than GitHub's 360-minute job limit (export 14 x 30, export-large 14 x 60,
-  # reader-resources 21 x 30 minutes), so the leg takes that limit, and its go test -timeout of 340
-  # minutes leaves 20 for setup, the build and the uploads, so a hung test prints its dump before
-  # GitHub cancels the job.
+  # guards, not measured times. Its children hold audit-check.sh's per-child guard (30 minutes
+  # for export and reader-resources, 60 for export-large) and add up to more than GitHub's
+  # 360-minute job limit (export 14 x 30, export-large 14 x 60, reader-resources 21 x 30
+  # minutes), so the leg takes that limit, and its go test -timeout of 340 minutes leaves 20 for
+  # setup, the build and the uploads, so a hung test prints its dump before GitHub cancels the
+  # job.
   broker-multiprocess:
     name: broker-multiprocess (${{ matrix.leg }})
     runs-on: ubuntu-24.04-arm
@@ -136,9 +136,9 @@ jobs:
           base=()
           [[ "${{ matrix.leg }}" != core ]] || base=(--integration-base "$baseline")
           bash packages/envoy/scripts/audit-check.sh build --source-root "$GITHUB_WORKSPACE" --head "$GITHUB_SHA" "${base[@]}" --checks "${{ matrix.checks }}" --out "$RUNNER_TEMP/audit-build" | tee "$RUNNER_TEMP/audit-build.env"
-      # core runs every tagged test of ./cmd/cipherd but the parents the other legs run, under the
-      # job's old bounds; each other leg runs its one parent under the guard the job's comment
-      # sizes. Each leg then requires the pass event of each parent it ran.
+      # core runs every tagged test of ./cmd/cipherd but the parents the other legs run, under a
+      # 60-minute job bound and a 45-minute -timeout; each other leg runs its one parent under the
+      # guard the job's comment sizes. Each leg then requires the pass event of each parent it ran.
       - name: Two-process tests of the secrets broker
         env:
           # The job's own PostgreSQL service container: TestAuditRuntimeBackfill runs psql, pg_dump

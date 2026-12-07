@@ -34,8 +34,6 @@ type exportJudgedReference struct {
 	body   []byte
 }
 
-func (v exportJudgedReference) writeTo(w io.Writer) error { _, err := w.Write(v.body); return err }
-
 type exportJudgedObservation struct {
 	SignedBodyBytes  int     `json:"signed_body_bytes"`
 	Calls            int     `json:"calls"`
@@ -48,16 +46,6 @@ type exportJudgedObservation struct {
 	Complete         bool    `json:"complete"`
 }
 
-func exportPlainService(t *testing.T, answer proxyrulestest.Answer) *proxyrulestest.Service {
-	t.Helper()
-	s, err := proxyrulestest.NewService(proxyrulestest.ServiceOptions{Plain: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(s.Close)
-	s.AnswerWith(answer)
-	return s
-}
 func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
 	t.Helper()
 	f := &exportJudgedFixture{}
@@ -83,9 +71,9 @@ func newExportJudgedFixture(t *testing.T) *exportJudgedFixture {
 	const tail = `"}`
 	answer := head + strings.Repeat("界", 2000-utf8.RuneCountInString(head+tail)) + tail
 	model := proxyrulestest.NewModelStand(proxyrulestest.ModelOptions{Answer: proxyrulestest.ModelAnswer{Text: answer}})
-	f.model = exportPlainService(t, model.Answer)
-	f.dispatch = exportPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
-	f.metadata = exportPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
+	f.model = startPlainService(t, model.Answer)
+	f.dispatch = startPlainService(t, proxyrulestest.NewDispatchStand(proxyrulestest.DispatchOptions{}).Answer)
+	f.metadata = startPlainService(t, proxyrulestest.NewMetadataStand(proxyrulestest.MetadataOptions{}).Answer)
 	return f
 }
 func (f *exportJudgedFixture) configure(r *exportRig) {
@@ -198,7 +186,7 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 				}
 				appended, commit := false, false
 				for _, s := range tx.Statements {
-					sql := exportSQLSpace(s.SQL)
+					sql := sourceSQL(s.SQL)
 					appended = appended || strings.HasPrefix(sql, "insert into audit (")
 					commit = commit || s.Tag == "COMMIT"
 				}
@@ -431,6 +419,11 @@ func exportUnterminatedBlock() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{exportPEMHeader, 1}, {"A ", 3 << 20}}, end: int64(len(exportPEMHeader)) + 6<<20, state: true}
 }
 
+// exportSafeFiller is a layout's element 0: safe filler, a fresh one per layout, which finish sizes.
+func exportSafeFiller() exportStateElement {
+	return exportStateElement{parts: []auditFixturePart{{"safe-界\\\"<&-", 350000}}}
+}
+
 // exportErrorLayoutFor builds state's layout for a row whose output bytes before its detail value
 // number header. Each state element has a candidate starting at a scalar start, which each scan
 // reaches through a backward reposition, and a mid-scalar run of candidate pieces. An unfinished
@@ -440,7 +433,7 @@ func exportUnterminatedBlock() exportStateElement {
 // first source read is then the scan of the candidate at piece 1.
 func exportErrorLayoutFor(state, name string, header int64) exportErrorLayout {
 	l := exportErrorLayout{marked: -1, prefixed: -1}
-	l.elements = []exportStateElement{{parts: []auditFixturePart{{"safe-界\\\"<&-", 350000}}}}
+	l.elements = []exportStateElement{exportSafeFiller()}
 	switch state {
 	case "unfinished-pem-header":
 		for range 4 {
@@ -469,7 +462,7 @@ func exportErrorLayoutFor(state, name string, header int64) exportErrorLayout {
 // writeScalar clears them only when the mark is complete.
 func exportConfirmedBlockLayout(name string, header int64) exportErrorLayout {
 	l := exportErrorLayout{marked: 1, ownMark: true, prefixed: -1}
-	l.elements = []exportStateElement{{parts: []auditFixturePart{{"safe-界\\\"<&-", 350000}}}, exportUnterminatedBlock()}
+	l.elements = []exportStateElement{exportSafeFiller(), exportUnterminatedBlock()}
 	l.finish(name, header)
 	return l
 }
@@ -486,7 +479,7 @@ func exportPrefixedBlockLayout(name string) exportErrorLayout {
 	block.parts = append([]auditFixturePart{{"q", int(prefix)}}, block.parts...)
 	block.start, block.end = prefix, prefix+block.end
 	l := exportErrorLayout{marked: -1, prefixed: 1}
-	l.elements = []exportStateElement{{parts: []auditFixturePart{{"safe-界\\\"<&-", 350000}}}, block}
+	l.elements = []exportStateElement{exportSafeFiller(), block}
 	l.finish(name, 0)
 	return l
 }
@@ -560,12 +553,17 @@ func exportHeaderBytes(p auditPublished) int64 {
 // the row actually published as p, with its safe evidence. ok also requires the layout's
 // arithmetic to reproduce the independent reference's length.
 func (l exportErrorLayout) exportHeaderPlan(p auditPublished) (int, map[string]any, bool) {
+	return l.exportHeaderPlanFor(p, l.fixture.reference(p).Bytes)
+}
+
+// exportHeaderPlanFor is exportHeaderPlan for a caller that already holds the independent
+// reference of the row published as p, reference bytes long.
+func (l exportErrorLayout) exportHeaderPlanFor(p auditPublished, reference int64) (int, map[string]any, bool) {
 	header := exportHeaderBytes(p)
 	total := header + int64(len(`{"note":[`)+len(`]}`)+len(`,"facts":null}`)) + int64(len(l.outputs)-1)
 	for _, n := range l.outputs {
 		total += n
 	}
-	reference := l.fixture.reference(p).Bytes
 	evidence := map[string]any{"header_bytes": header, "layout_bytes": total, "reference_bytes": reference}
 	if total != reference {
 		return 0, evidence, false

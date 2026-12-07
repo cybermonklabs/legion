@@ -6,9 +6,7 @@ import (
 	"bytes"
 	"context"
 	"fmt"
-	"net"
 	"os"
-	"os/exec"
 	"strconv"
 	"strings"
 	"testing"
@@ -16,12 +14,15 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
-	"github.com/sjawhar/envoy/internal/testport"
 )
 
-// A second database on the source server cannot prove a lower transaction
-// history. This helper starts an independent PG18 server, never pg_resetwal.
+// startSecondHistoryServer is the second PostgreSQL 18 history: the server AUDIT_SECOND_PG_DSN
+// names, or one testpg.Server starts for this test alone. A second database on the source server
+// cannot prove a lower transaction history, and pg_resetwal is never used. Each history's database
+// is taken on that server with testdb.DatabaseOn. When the first answer is empty, the second says
+// why there is no server.
 func startSecondHistoryServer(t *testing.T) (string, string) {
 	t.Helper()
 	if raw := os.Getenv("AUDIT_SECOND_PG_DSN"); raw != "" {
@@ -30,39 +31,11 @@ func startSecondHistoryServer(t *testing.T) (string, string) {
 	if ok, why := containerAvailable(); !ok {
 		return "", why
 	}
-	address := testport.LoopbackIP().String()
-	// The server is the test's own, published on a loopback address alone, so it trusts each
-	// connection: no password is made, passed or held.
-	cmd := exec.Command("docker", "run", "--detach", "--cpus=2", "--memory=2g", "--memory-swap=2g", "--tmpfs", "/var/lib/postgresql:rw", "--publish", address+"::5432", "--env", "POSTGRES_HOST_AUTH_METHOD=trust", pinnedTestpgImage(t))
-	out, err := cmd.Output()
+	server, err := testpg.Server(t)
 	if err != nil {
-		return "", "could not start the owned second PostgreSQL container"
+		return "", "could not start the owned second PostgreSQL server"
 	}
-	id := strings.TrimSpace(string(out))
-	t.Cleanup(func() { _ = exec.Command("docker", "rm", "-f", "-v", id).Run() })
-	out, err = exec.Command("docker", "port", id, "5432/tcp").Output()
-	if err != nil {
-		t.Fatal("read the second history's published port")
-	}
-	hostPort := strings.TrimSpace(strings.SplitN(string(out), "\n", 2)[0])
-	if _, _, err := net.SplitHostPort(hostPort); err != nil {
-		t.Fatal("second history port is not host:port")
-	}
-	dsn := "postgres://postgres@" + hostPort + "/postgres?sslmode=disable"
-	ready := auditWait(60*time.Second, func() bool {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		defer cancel()
-		c, err := pgx.Connect(ctx, dsn)
-		if err != nil {
-			return false
-		}
-		defer c.Close(ctx)
-		return c.Ping(ctx) == nil
-	})
-	if !ready {
-		return "", "second PostgreSQL did not become ready"
-	}
-	return dsn, id
+	return server, "testpg"
 }
 
 type exportHistorySnapshot struct {
@@ -211,21 +184,32 @@ func exportHistories(t *testing.T, x *exportRun) {
 	old := src.append(4, 0, "copied-high-xid-")
 	snapshot := exportTakeHistory(t, src)
 	copiedGeneration := old[0].Generation
-	exportRestoreHistory(t, dst, snapshot)
-	horizon := exportHorizon(t, dst.db)
-	lower := horizon < old[0].XactID
-	fresh := exportFresh()
-	code, _ := dst.rotate(fresh)
-	active := dst.append(2, 0, "new-low-xid-")
-	lowIDs := active[0].XactID < old[0].XactID
-	dst.storage = src.storage
-	dst.start(0, true, false)
-	drainedOld := dst.await(old[len(old)-1])
-	drainedNew := dst.await(active[len(active)-1])
-	rows := exportRecords(t, dst.storage)
-	x.judge("sealed-drain", "copied-high-ids-lower-destination-horizon", lower && code == 0 && lowIDs && drainedOld && exportAllOnce(rows, old), "sealed predecessor rows drain without comparison to the destination's lower transaction horizon", map[string]any{"different_system_identifiers": sourceSystem != destinationSystem, "destination_xmax": horizon, "copied_min_xid": old[0].XactID, "destination_below_copied": lower, "rotation_exit": code, "new_xid_below_copied": lowIDs, "old_drained": drainedOld})
-	x.judge("once-across-histories", "logical-move-fresh-generation", drainedOld && drainedNew && exportAllOnce(rows, append(old, active...)) && active[0].Generation != copiedGeneration, "old high-counter and new low-counter identities each appear once under their own UUID", map[string]any{"old_rows": len(old), "new_rows": len(active), "all_once": exportAllOnce(rows, append(old, active...)), "fresh_generation": active[0].Generation != copiedGeneration})
-	dst.stop(0, false)
+	// The logical move feeds sealed-drain and once-across-histories, and the rewind's
+	// reconciliation archive-only-rows and once-across-histories. The skipped-rotation restores
+	// also need the rewind's preparation: the second history burned through the source's later
+	// rows, which puts the copied ids below its xmax, and those rows' archive.
+	if x.wants("sealed-drain", "once-across-histories") {
+		exportRestoreHistory(t, dst, snapshot)
+		horizon := exportHorizon(t, dst.db)
+		lower := horizon < old[0].XactID
+		fresh := exportFresh()
+		code, _ := dst.rotate(fresh)
+		active := dst.append(2, 0, "new-low-xid-")
+		lowIDs := active[0].XactID < old[0].XactID
+		dst.storage = src.storage
+		dst.start(0, true, false)
+		drainedOld := dst.await(old[len(old)-1])
+		drainedNew := dst.await(active[len(active)-1])
+		rows := exportRecords(t, dst.storage)
+		x.judge("sealed-drain", "copied-high-ids-lower-destination-horizon", lower && code == 0 && lowIDs && drainedOld && exportAllOnce(rows, old), "sealed predecessor rows drain without comparison to the destination's lower transaction horizon", map[string]any{"different_system_identifiers": sourceSystem != destinationSystem, "destination_xmax": horizon, "copied_min_xid": old[0].XactID, "destination_below_copied": lower, "rotation_exit": code, "new_xid_below_copied": lowIDs, "old_drained": drainedOld})
+		allOnce := exportAllOnce(rows, append(old, active...))
+		x.judge("once-across-histories", "logical-move-fresh-generation", drainedOld && drainedNew && allOnce && active[0].Generation != copiedGeneration, "old high-counter and new low-counter identities each appear once under their own UUID", map[string]any{"old_rows": len(old), "new_rows": len(active), "all_once": allOnce, "fresh_generation": active[0].Generation != copiedGeneration})
+		dst.stop(0, false)
+	}
+	rewound := x.wants("archive-only-rows", "once-across-histories")
+	if !rewound && !x.wants("skipped-rotation-diagnostic") {
+		return
+	}
 	// Prepare the rewind destination on the second history before the longer source
 	// history exists: restore the earlier snapshot, rotate, and restore row-sequence
 	// progress. The second history then stays idle, so its next transaction id is the
@@ -254,20 +238,27 @@ func exportHistories(t *testing.T, x *exportRun) {
 	src.start(0, true, false)
 	archived := src.await(more[len(more)-1])
 	src.stop(0, false)
-	sourceRange := exportStartRange(src.storage, copiedGeneration)
-	singleRange := sourceRange == len(old)+len(more)
-	rewind.storage = src.storage
-	rewind.start(0, true, false)
-	reconciled := rewind.await(more[len(more)-1])
-	reported := exportArchiveOnlyReported(rewind, len(more))
-	var local int
-	if err := rewind.db.QueryRow(rewind.ctx, "select count(*) from audit where source_generation=$1 and id=any($2::bigint[])", copiedGeneration.String(), []int64{more[0].AuditID, more[1].AuditID}).Scan(&local); err != nil {
-		t.Fatal(err)
+	if rewound {
+		sourceRange := exportStartRange(src.storage, copiedGeneration)
+		singleRange := sourceRange == len(old)+len(more)
+		rewind.storage = src.storage
+		rewind.start(0, true, false)
+		reconciled := rewind.await(more[len(more)-1])
+		reported := exportArchiveOnlyReported(rewind, len(more))
+		var local int
+		if err := rewind.db.QueryRow(rewind.ctx, "select count(*) from audit where source_generation=$1 and id=any($2::bigint[])", copiedGeneration.String(), []int64{more[0].AuditID, more[1].AuditID}).Scan(&local); err != nil {
+			t.Fatal(err)
+		}
+		x.judge("archive-only-rows", "rewind-sealed-range", rotated == 0 && visible && archived && singleRange && reconciled && reported && local == 0, "the sealed chain covers all local rows and reports preserved archive-only rows without claiming them local", map[string]any{"source_visible": visible, "source_archived": archived, "source_start_range_rows": sourceRange, "reconciled": reconciled, "reported_archive_only": reported, "archive_only_local_count": local})
+		repeatedDone := rewind.await(repeated)
+		rewindRows := exportRecords(t, rewind.storage)
+		repeatedOnce, moreOnce := exportOccurrences(rewindRows, repeated) == 1, exportOccurrences(rewindRows, more[0]) == 1
+		x.judge("once-across-histories", "restored-row-counter-fresh-uuid", repeatedDone && repeated.AuditID == more[0].AuditID && repeated.XactID == more[0].XactID && repeated.Generation.String() == fresh2 && repeatedOnce && moreOnce, "rewound row and actual transaction counters are distinct under a fresh UUID and export once", map[string]any{"prepared_second_history_xmax": prepared, "row_counter_repeated": repeated.AuditID == more[0].AuditID, "transaction_counter_repeated": repeated.XactID == more[0].XactID, "xid": repeated.XactID, "fresh_uuid": repeated.Generation.String() == fresh2, "exported": repeatedDone})
+		rewind.stop(0, false)
 	}
-	x.judge("archive-only-rows", "rewind-sealed-range", rotated == 0 && visible && archived && singleRange && reconciled && reported && local == 0, "the sealed chain covers all local rows and reports preserved archive-only rows without claiming them local", map[string]any{"source_visible": visible, "source_archived": archived, "source_start_range_rows": sourceRange, "reconciled": reconciled, "reported_archive_only": reported, "archive_only_local_count": local})
-	repeatedDone := rewind.await(repeated)
-	x.judge("once-across-histories", "restored-row-counter-fresh-uuid", repeatedDone && repeated.AuditID == more[0].AuditID && repeated.XactID == more[0].XactID && repeated.Generation.String() == fresh2 && exportOccurrences(exportRecords(t, rewind.storage), repeated) == 1 && exportOccurrences(exportRecords(t, rewind.storage), more[0]) == 1, "rewound row and actual transaction counters are distinct under a fresh UUID and export once", map[string]any{"prepared_second_history_xmax": prepared, "row_counter_repeated": repeated.AuditID == more[0].AuditID, "transaction_counter_repeated": repeated.XactID == more[0].XactID, "xid": repeated.XactID, "fresh_uuid": repeated.Generation.String() == fresh2, "exported": repeatedDone})
-	rewind.stop(0, false)
+	if !x.wants("skipped-rotation-diagnostic") {
+		return
+	}
 	// Omitting rotation is deliberately a different, invalid restore. An active
 	// cursor at/above xmax must stop while its unresolved backlog remains visible.
 	skippedDSN := testdb.DatabaseOn(t, server, "", "audit_export_skipped")
@@ -279,8 +270,10 @@ func exportHistories(t *testing.T, x *exportRun) {
 	skipped.restoreCursor(ahead)
 	skippedBegan := time.Now()
 	skipped.start(0, true, false)
-	skipped.awaitRound(0, skippedBegan)
-	auditWait(5*time.Second, func() bool {
+	// Each wait below is a bound, not a verdict: the round and the refusal it logs are kept as
+	// evidence, and what the log says is judged.
+	round := skipped.awaitRound(0, skippedBegan)
+	refused := auditWait(5*time.Second, func() bool {
 		return len(recordsWith(skipped.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
 	})
 	stopped := strings.Contains(skipped.brokers[0].p.Log(), "ahead of the database's transactions")
@@ -289,28 +282,31 @@ func exportHistories(t *testing.T, x *exportRun) {
 		return present && value > 0
 	})
 	lag := scrapeMetric(t, skipped.brokers[0].p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""]
-	x.judge("skipped-rotation-diagnostic", "active-cursor-at-or-above-xmax", stopped && skipped.cursor(copiedGeneration) == ahead && lagKnown && lag > 0, "detectable missed rotation stops only that generation and preserves unresolved lag", map[string]any{"diagnostic": stopped, "cursor_unchanged": skipped.cursor(copiedGeneration) == ahead, "lag_present": lagKnown, "lag_seconds": lag})
+	unchanged := skipped.cursor(copiedGeneration) == ahead
+	x.judge("skipped-rotation-diagnostic", "active-cursor-at-or-above-xmax", stopped && unchanged && lagKnown && lag > 0, "detectable missed rotation stops only that generation and preserves unresolved lag", map[string]any{"round_finished": round, "round_refused": refused, "diagnostic": stopped, "cursor_unchanged": unchanged, "lag_present": lagKnown, "lag_seconds": lag})
 	skipped.stop(0, false)
 	// An active archive/source mismatch is not the sealed archive-only case.
 	skipped.restoreCursor(audit.GenerationStart(copiedGeneration))
 	skippedBegan = time.Now()
 	skipped.start(0, true, false)
-	skipped.awaitRound(0, skippedBegan)
-	auditWait(5*time.Second, func() bool {
+	round = skipped.awaitRound(0, skippedBegan)
+	refused = auditWait(5*time.Second, func() bool {
 		return len(recordsWith(skipped.brokers[0].p.Log(), "audit export: a round left work unexported", nil)) > 0
 	})
 	mismatch := strings.Contains(skipped.brokers[0].p.Log(), "coverage absent")
-	x.judge("skipped-rotation-diagnostic", "active-archive-source-mismatch", mismatch && skipped.cursor(copiedGeneration) == audit.GenerationStart(copiedGeneration), "archive-only identities in an active generation stop progress instead of adopting a rewind as local truth", map[string]any{"active_mismatch": mismatch, "cursor_unchanged": skipped.cursor(copiedGeneration) == audit.GenerationStart(copiedGeneration)})
+	unchanged = skipped.cursor(copiedGeneration) == audit.GenerationStart(copiedGeneration)
+	x.judge("skipped-rotation-diagnostic", "active-archive-source-mismatch", mismatch && unchanged, "archive-only identities in an active generation stop progress instead of adopting a rewind as local truth", map[string]any{"round_finished": round, "round_refused": refused, "active_mismatch": mismatch, "cursor_unchanged": unchanged})
 	skipped.stop(0, false)
 	missing := audit.Cursor{Generation: copiedGeneration, Phase: audit.CursorXact, XactID: old[0].XactID, AuditID: snapshot.sequence + 1}
 	skipped.restoreCursor(missing)
 	skippedBegan = time.Now()
 	skipped.start(0, true, false)
-	skipped.awaitRound(0, skippedBegan)
+	round = skipped.awaitRound(0, skippedBegan)
 	anchorDiagnostic := auditWait(5*time.Second, func() bool {
 		return len(recordsWith(skipped.brokers[0].p.Log(), "audit export: a generation's progress stopped", nil)) > 0
 	})
-	x.judge("skipped-rotation-diagnostic", "missing-active-cursor-anchor", anchorDiagnostic && skipped.cursor(copiedGeneration) == missing, "a non-start active cursor with no local anchor stops even when it is below xmax and has no later local candidates", map[string]any{"missing_anchor_stopped": anchorDiagnostic, "cursor_unchanged": skipped.cursor(copiedGeneration) == missing})
+	unchanged = skipped.cursor(copiedGeneration) == missing
+	x.judge("skipped-rotation-diagnostic", "missing-active-cursor-anchor", anchorDiagnostic && unchanged, "a non-start active cursor with no local anchor stops even when it is below xmax and has no later local candidates", map[string]any{"round_finished": round, "missing_anchor_stopped": anchorDiagnostic, "cursor_unchanged": unchanged})
 	skipped.stop(0, false)
 	// A stopped active history must not prevent an independently valid sealed
 	// generation from reconciling or a real request from releasing its value.
@@ -324,5 +320,6 @@ func exportHistories(t *testing.T, x *exportRun) {
 	otherDrained := skipped.await(more[len(more)-1])
 	sealedReported := exportArchiveOnlyReported(skipped, len(more))
 	releaseContinues := skipped.release()
-	x.judge("skipped-rotation-diagnostic", "other-valid-generation-and-release-continue", rotationExit == 0 && otherDrained && sealedReported && releaseContinues && skipped.cursor(validNew.Generation) == badActive, "one stopped active generation stops neither a valid sealed archive chain nor actual CLI releases", map[string]any{"sealed_drained": otherDrained, "sealed_archive_only_reported": sealedReported, "release": releaseContinues, "active_cursor_unchanged": skipped.cursor(validNew.Generation) == badActive})
+	activeUnchanged := skipped.cursor(validNew.Generation) == badActive
+	x.judge("skipped-rotation-diagnostic", "other-valid-generation-and-release-continue", rotationExit == 0 && otherDrained && sealedReported && releaseContinues && activeUnchanged, "one stopped active generation stops neither a valid sealed archive chain nor actual CLI releases", map[string]any{"sealed_drained": otherDrained, "sealed_archive_only_reported": sealedReported, "release": releaseContinues, "active_cursor_unchanged": activeUnchanged})
 }

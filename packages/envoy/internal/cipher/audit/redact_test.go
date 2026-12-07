@@ -182,11 +182,11 @@ func recordTypes(t *testing.T) []reflect.Type {
 }
 
 // TestEveryTextFieldDeclaresItsSource holds the inventory of the text the broker writes into an
-// audit row's detail, a grant-log answer, a grant-log line and a release's line: every text field
-// of every Event type, of each detail type inside one, and of store.GrantLogEvent declares who
-// wrote it (session, model, broker or operator) in its source tag. A field with no source, or one
-// none of the four, fails by its name, so a field added to a record is placed on one side of the
-// redactor or the other before it reaches one.
+// audit row's detail and facts, a grant-log answer, a grant-log line and a release's line: every
+// text field of every Event type, of each detail type inside one, of audit.Facts and of
+// store.GrantLogEvent declares who wrote it (session, model, broker or operator) in its source
+// tag. A field with no source, or one none of the four, fails by its name, so a field added to a
+// record is placed on one side of the redactor or the other before it reaches one.
 func TestEveryTextFieldDeclaresItsSource(t *testing.T) {
 	t.Parallel()
 	redacted := 0

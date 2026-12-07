@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp/syntax"
-	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -93,18 +92,8 @@ func canonicalFixture(t *testing.T, raw []byte) []byte {
 	walk = func(v any) {
 		switch v := v.(type) {
 		case map[string]any:
-			keys := make([]string, 0, len(v))
-			for key := range v {
-				keys = append(keys, key)
-			}
-			sort.Slice(keys, func(i, j int) bool {
-				if len(keys[i]) != len(keys[j]) {
-					return len(keys[i]) < len(keys[j])
-				}
-				return keys[i] < keys[j]
-			})
 			out.WriteByte('{')
-			for i, key := range keys {
+			for i, key := range jsonbKeyOrder(v) {
 				if i > 0 {
 					out.WriteByte(',')
 				}
@@ -294,6 +283,9 @@ func TestProjectionRefusesDiscontinuousSpans(t *testing.T) {
 				}
 				if done {
 					t.Fatal("discontinuous spans accepted")
+				}
+				if n == 0 {
+					t.Fatal("a window made no progress")
 				}
 			}
 		})

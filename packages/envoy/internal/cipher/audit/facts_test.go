@@ -123,7 +123,10 @@ func sameShape(t *testing.T, name string, got, want reflect.Type) {
 func TestFrozenFactsKeepNoReleasedValue(t *testing.T) {
 	t.Parallel()
 	redact := audit.NewRedactor(handedOut)
-	joined := audit.Facts{Person: "ada@example.com", Reason: callerText, Detail: callerText, Service: "joined-service"}
+	joined := audit.Facts{Person: "ada@example.com", Reason: callerText, Detail: callerText, Service: "joined-service",
+		Secrets: []audit.FactsSecret{{Name: "joined-name", Decision: "automatic"}}}
+	before := joined
+	before.Secrets = slices.Clone(joined.Secrets)
 	for _, row := range []struct {
 		event         audit.Event
 		secrets, kept []string
@@ -151,7 +154,7 @@ func TestFrozenFactsKeepNoReleasedValue(t *testing.T) {
 			t.Errorf("%s froze service %q and person %q, want %q and %q", name, frozen.Service, frozen.Person, row.service, joined.Person)
 		}
 	}
-	if joined.Reason != callerText || joined.Service != "joined-service" {
+	if !reflect.DeepEqual(joined, before) {
 		t.Error("FreezeFacts changed the joined facts it was given")
 	}
 	used, err := json.Marshal(audit.GrantUsed{Actor: "broker", Redactor: redact})

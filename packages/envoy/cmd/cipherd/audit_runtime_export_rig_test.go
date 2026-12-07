@@ -7,8 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"io"
-	"net/http"
+	"errors"
 	"net/url"
 	"os"
 	"os/exec"
@@ -238,15 +237,25 @@ func (r *exportRig) restart(slot int) { r.stop(slot, false); r.start(slot, true,
 
 func exportCommand(t *testing.T, binary string, env []string, args ...string) (int, []byte, []byte) {
 	t.Helper()
-	cmd := exec.CommandContext(testwait.Context(t), binary, args...)
+	code, out, errs, err := exportRunCommand(testwait.Context(t), binary, env, args...)
+	if err != nil {
+		t.Fatalf("start supplied command: %v", err)
+	}
+	return code, out, errs
+}
+
+// exportRunCommand runs binary under ctx and answers its exit and output, or the error that kept
+// it from starting: exportCommand for a goroutine other than the test's, which must not fail t.
+func exportRunCommand(ctx context.Context, binary string, env []string, args ...string) (int, []byte, []byte, error) {
+	cmd := exec.CommandContext(ctx, binary, args...)
 	cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "TMPDIR=" + os.Getenv("TMPDIR")}, env...)
 	var out, errs bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errs
 	err := cmd.Run()
 	if cmd.ProcessState == nil {
-		t.Fatalf("start supplied command: %v", err)
+		return 0, nil, nil, err
 	}
-	return cmd.ProcessState.ExitCode(), out.Bytes(), errs.Bytes()
+	return cmd.ProcessState.ExitCode(), out.Bytes(), errs.Bytes(), nil
 }
 func (r *exportRig) rotate(fresh string) (int, []byte) {
 	code, out, _ := exportCommand(r.t, r.x.in.broker, []string{"BROKER_DATABASE_URL=" + r.dsn}, "audit-generation", "rotate", fresh)
@@ -313,17 +322,31 @@ func (r *exportRig) append(n int, width int, label string) []audit.Cursor {
 }
 func (r *exportRig) await(c audit.Cursor) bool {
 	auditWait(120*time.Second, func() bool {
-		if r.cursor(c.Generation).Compare(c) >= 0 {
-			return true
-		}
-		for _, broker := range r.brokers {
-			if broker != nil && len(recordsWith(broker.p.Log(), "audit export: a round left work unexported", nil)) > 0 {
-				return true
-			}
-		}
-		return false
+		return r.cursor(c.Generation).Compare(c) >= 0 || r.unexported()
 	})
 	return r.cursor(c.Generation).Compare(c) >= 0
+}
+
+// awaitSettled waits as await does and reports whether the exporter settled on the row at c: the
+// cursor reached c, or a running exporter logged that a round left work unexported. False is a
+// missing observation, never the outcome a caller judges.
+func (r *exportRig) awaitSettled(c audit.Cursor) bool {
+	return r.await(c) || r.unexported()
+}
+
+// unexported reports whether a running exporter logged that a round left work unexported.
+func (r *exportRig) unexported() bool {
+	const message = "audit export: a round left work unexported"
+	for _, broker := range r.brokers {
+		if broker == nil {
+			continue
+		}
+		// The substring test skips parsing a log that cannot hold the record.
+		if log := broker.p.Log(); strings.Contains(log, message) && len(recordsWith(log, message, nil)) > 0 {
+			return true
+		}
+	}
+	return false
 }
 func (r *exportRig) awaitRound(slot int, after time.Time) bool {
 	return auditWait(30*time.Second, func() bool {
@@ -344,9 +367,18 @@ func (r *exportRig) cliSession() requesterSession {
 	return r.session
 }
 func (r *exportRig) release() bool {
-	s := r.cliSession()
-	code, out, _ := exportCLI(r.t, r.x.in.agentSecrets, r.front.URL, s.keyDir, exportReleaseSecret, "--reason", "audit archive availability", "--", "sh", "-c", `test "$AUDIT_EXPORT_RELEASE" = audit-export-synthetic-value && printf release-ok`)
-	return code == 0 && string(out) == "release-ok"
+	ok, err := r.releaseIn(r.cliSession())
+	if err != nil {
+		r.t.Fatalf("start supplied command: %v", err)
+	}
+	return ok
+}
+
+// releaseIn is release through the already open session s, for a goroutine other than the test's:
+// a CLI that does not start is its error.
+func (r *exportRig) releaseIn(s requesterSession) (bool, error) {
+	code, out, _, err := exportRunCommand(r.ctx, r.x.in.agentSecrets, agentSecretsEnv(r.front.URL, s.keyDir), exportReleaseSecret, "--reason", "audit archive availability", "--", "sh", "-c", `test "$AUDIT_EXPORT_RELEASE" = audit-export-synthetic-value && printf release-ok`)
+	return err == nil && code == 0 && string(out) == "release-ok", err
 }
 func exportCLI(t *testing.T, binary, base, keyDir string, args ...string) (int, []byte, []byte) {
 	t.Helper()
@@ -367,23 +399,7 @@ func (r *exportRig) readLogPeriod(ctx context.Context, slot int, token string, s
 		return 0
 	}
 	period := url.Values{"since": {since.UTC().Format(time.RFC3339Nano)}, "until": {until.UTC().Format(time.RFC3339Nano)}, "limit": {"1000"}}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://"+b.p.Addr+"/v1/grant-log?"+period.Encode(), nil)
-	if err != nil {
-		return 0
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	transport := &http.Transport{}
-	defer transport.CloseIdleConnections()
-	response, err := (&http.Client{Transport: transport}).Do(req)
-	if err != nil {
-		return 0
-	}
-	defer response.Body.Close()
-	_, err = io.Copy(io.Discard, response.Body)
-	if err != nil {
-		return 0
-	}
-	return response.StatusCode
+	return grantLogStatus(ctx, b.p.Addr, token, period)
 }
 
 type exportLoad struct {
@@ -473,37 +489,44 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 
 func exportDigest(data []byte) string { sum := sha256.Sum256(data); return hex.EncodeToString(sum[:]) }
 func exportFresh() string             { return uuid.NewString() }
-func exportSQLSpace(sql string) string {
-	return strings.ToLower(strings.Join(strings.Fields(sql), " "))
-}
 func exportSQLIsFill(sql string) bool {
-	return strings.Contains(exportSQLSpace(sql), "audit_projection_v1")
-}
-func exportSQLIsLog(sql string) bool {
-	return strings.Contains(exportSQLSpace(sql), "left join enrollments e on e.id = a.enrollment_id")
+	return strings.Contains(sourceSQL(sql), "audit_projection_v1")
 }
 func exportSQLIsCAS(sql string) bool {
-	return strings.HasPrefix(exportSQLSpace(sql), "update audit_export_cursor")
-}
-func exportWaitChannel[T any](t *testing.T, why string, ch <-chan T) T {
-	t.Helper()
-	return testwait.Receive(t, why, ch)
+	return strings.HasPrefix(sourceSQL(sql), "update audit_export_cursor")
 }
 
 type exportBurstResult struct {
 	active, release bool
 	statuses        []int
+	// err is why an observation is missing; the test goroutine that receives the result fails on it.
+	err error
 }
 
+// observeBurst observes the burst on a goroutine of its own, so nothing it calls fails r.t: each
+// missing observation is carried in err, for the receiving test goroutine to fail on.
 func (r *exportRig) observeBurst(burst *auditBurst) <-chan exportBurstResult {
+	session := r.cliSession()
 	done := make(chan exportBurstResult, 1)
 	go func() {
 		result := exportBurstResult{}
 		defer func() { burst.Release(); done <- result; close(done) }()
-		result.active = burst.AwaitFourActive()
-		result.release = r.release()
+		var activeErr, releaseErr, statusErr error
+		result.active, activeErr = burst.awaitFourActive()
+		result.release, releaseErr = r.releaseIn(session)
 		burst.Release()
-		result.statuses = burst.Statuses()
+		result.statuses, statusErr = burst.statusesReceived()
+		result.err = errors.Join(activeErr, releaseErr, statusErr)
 	}()
 	return done
+}
+
+// awaitBurst receives observeBurst's result on the test goroutine and fails t on what it lacked.
+func awaitBurst(t *testing.T, why string, done <-chan exportBurstResult) exportBurstResult {
+	t.Helper()
+	result := testwait.Receive(t, why, done)
+	if result.err != nil {
+		t.Fatal(result.err)
+	}
+	return result
 }

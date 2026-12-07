@@ -831,8 +831,9 @@ TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 # The step of every leg of the broker-multiprocess matrix: core runs every tagged test of the
-# package but the three audit parents the other legs run, under the job's old bounds, and each
-# other leg runs its one parent; each leg then requires the pass event of each parent it ran.
+# package but the three audit parents the other legs run, under a 60-minute job bound and a
+# 45-minute -timeout, and each other leg runs its one parent; each leg then requires the pass
+# event of each parent it ran.
 BROKER_MP_SCRIPT = f"""\
 BASELINE_SHA=$(cat "$RUNNER_TEMP/baseline-sha")
 export BASELINE_SHA

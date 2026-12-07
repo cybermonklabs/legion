@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"strconv"
 	"sync"
 
@@ -84,7 +85,7 @@ var ErrAuditProjectionRowMissing = errors.New("store: no audit row has the proje
 // AuditProjection is one audit row's projection, read from the store's work pool. Its Window is
 // auditexport.Window. Each Window call is one caller fill: it takes a work-pool connection, opens
 // one READ COMMITTED READ ONLY transaction, bounds that transaction's idle time to 30 s
-// (auditProjectionIdleBound), and in it opens one SCROLL WITHOUT HOLD cursor over the source
+// (boundIdleSource), and in it opens one SCROLL WITHOUT HOLD cursor over the source
 // query, which selects the row once, and reads the row's header, the span count of each segment.
 // It then drives the pure audit.Projection's Window over that same cursor, through every early
 // return, lookahead replay and descriptor prepass, until dst is full, the row ends or an error. A
@@ -303,9 +304,10 @@ func watchFill(ctx context.Context, conn *pgxpool.Conn, identity audit.Projectio
 	return f
 }
 
-// cancelNative starts the existing five-second cleanup bound and sends a native cancel before
-// a failed query is drained. If the backend does not answer in time, cut interrupts the detached
-// statement context, so neither Rows.Close nor rollback can hold the connection indefinitely.
+// cancelNative starts a five-second cleanup bound (pgmigrate.LockTimeout) and sends a native
+// cancel before a failed query is drained. If the backend does not answer in time, cut interrupts
+// the detached statement context, so neither Rows.Close nor rollback can hold the connection
+// indefinitely.
 func (f *projectionFill) cancelNative() {
 	f.cancelOnce.Do(func() {
 		defer close(f.watched)
@@ -315,13 +317,6 @@ func (f *projectionFill) cancelNative() {
 	})
 }
 
-// auditProjectionIdleBound is a fill's first statement in its transaction: an
-// idle_in_transaction_session_timeout of 30 s for that transaction alone, as enroll/serving.go
-// bounds its beat, whatever the session's own. A live fill is never idle that long; a fill whose
-// client is lost while its backend waits idle inside the transaction ends there, rather than when
-// TCP keepalive notices. It adds no statement timeout.
-const auditProjectionIdleBound = "select set_config('idle_in_transaction_session_timeout', '30s', true)"
-
 // open begins the fill's transaction, bounds its idle time, declares its cursor and reads the
 // header, native row 1.
 func (f *projectionFill) open() error {
@@ -330,7 +325,7 @@ func (f *projectionFill) open() error {
 		return err
 	}
 	f.tx = tx
-	if _, err := tx.Exec(f.statements, auditProjectionIdleBound); err != nil {
+	if _, err := tx.Exec(f.statements, boundIdleSource); err != nil {
 		return err
 	}
 	id := f.identity
@@ -359,7 +354,7 @@ func (f *projectionFill) header(row *projectionRow) error {
 	}
 	total := int64(1)
 	for segment, count := range row.counts {
-		if count < 2 || count > maxInt64-total {
+		if count < 2 || count > math.MaxInt64-total {
 			return fmt.Errorf("store: the projection header counts %d spans in segment %d", count, segment)
 		}
 		f.bases[segment] = total + 1
@@ -368,8 +363,6 @@ func (f *projectionFill) header(row *projectionRow) error {
 	f.counts = row.counts
 	return nil
 }
-
-const maxInt64 = int64(^uint64(0) >> 1)
 
 // readSpans is ReadSpans on the fill's cursor: at most len(dst) spans of at's segment from at,
 // and (0, io.EOF) only past the segment's end.

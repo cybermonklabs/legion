@@ -3663,7 +3663,7 @@ func TestLoadRefusesAnAirlockTestSettingItCannotActOn(t *testing.T) {
 }
 
 // TestLoadReadsTheAuditArchiveSettings pins the audit archive's two settings: unset, there is no
-// bucket and no stand-in; set, the bucket is read as given and the stand-in's URL without the
+// bucket and no stand-in; set, the bucket is read trimmed and the stand-in's URL without the
 // slash it ends in. A value the exporter could not act on refuses the start naming the setting:
 // a gs:// URL or an uppercase name for the bucket, a stand-in that is no http(s) server root, and
 // a stand-in with no bucket to write to.
@@ -3691,6 +3691,8 @@ func TestLoadReadsTheAuditArchiveSettings(t *testing.T) {
 		{"example-audit", "127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "must be an absolute http(s) URL"},
 		{"example-audit", "http://127.0.0.1:18090/storage/v1/", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
 		{"example-audit", "http://127.0.0.1:18090?x=1", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090?", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
+		{"example-audit", "http://127.0.0.1:18090#", "BROKER_AUDIT_TEST_GCS_URL", "must name a server alone"},
 		{"", "http://127.0.0.1:18090", "BROKER_AUDIT_TEST_GCS_URL", "BROKER_AUDIT_EXPORT_BUCKET is unset"},
 	} {
 		e := validEnv()

@@ -28,9 +28,9 @@ func widenVersions(columns map[string]string) []string {
 
 // migrateTransactional applies the pending transactional prefix atomically and
 // returns the first pending non-transactional file. The initial ALTER commits in
-// its own short transaction, as in the previous runner, so its ACCESS EXCLUSIVE
-// lock is gone before any pending migration runs. Both transactions use the
-// previous release's transaction-level advisory key, never a session-level one.
+// its own short transaction, so its ACCESS EXCLUSIVE lock is gone before any
+// pending migration runs. Both transactions take advisory.Migrate() at transaction
+// level (lockAndPin), the key the previous release takes too, never at session level.
 func (s *Store) migrateTransactional(ctx context.Context, migrations []pgmigrate.Migration) (*pgmigrate.Migration, error) {
 	conn, err := s.Pool.Acquire(ctx)
 	if err != nil {

@@ -32,8 +32,8 @@ func RowID(id int64) Selection { return Selection{one: true, id: id} }
 // bytes must match its recorded length and SHA-256, validate under the recorded projection
 // version as JSON to their end, and state the identity the index and manifest claim. observe
 // receives a row's Witness only after all of that, the whole index's framing included; its
-// error ends the verification. The returned error is an ArchiveError, or the error of a key
-// that names no batch index.
+// error ends the verification. The returned error is observe's own, an ArchiveError, or the error
+// of a key that names no batch index.
 //
 // It holds the index (at most MaxObjectSize) and the scanner's fixed buffers, never a
 // fragmented row: fragments stream through the hash and the JSON scanner.
@@ -99,11 +99,17 @@ func readExactly(key string, r io.Reader, body []byte) error {
 	if _, err := io.ReadFull(r, body); err != nil {
 		return unknown(key, "read", err)
 	}
+	return requireEnd(key, "size", r)
+}
+
+// requireEnd reads r on to its end and requires nothing more of it: a further byte is corrupt with
+// code, and a failed read unknown.
+func requireEnd(key, code string, r io.Reader) error {
 	var extra [1]byte
 	for {
 		n, err := r.Read(extra[:])
 		if n > 0 {
-			return corrupt(key, "size")
+			return corrupt(key, code)
 		}
 		if err == io.EOF {
 			return nil
@@ -481,18 +487,8 @@ func (r *partReader) open() error {
 // finish requires the open fragment's body to end after its expected length.
 func (r *partReader) finish() error {
 	if !r.ended {
-		var extra [1]byte
-		for {
-			n, err := r.body.Read(extra[:])
-			if n > 0 {
-				return corrupt(r.key, "fragment size")
-			}
-			if err == io.EOF {
-				break
-			}
-			if err != nil {
-				return unknown(r.key, "read", err)
-			}
+		if err := requireEnd(r.key, "fragment size", r.body); err != nil {
+			return err
 		}
 	}
 	r.close()

@@ -126,7 +126,7 @@ func TestATokenInCallerTextReachesNoRecord(t *testing.T) {
 	if kinds["grant.used"] != 2 || kinds["request.judged"] != 1 || kinds["request.created"] != 1 {
 		t.Fatalf("the grant log answered kinds %v, want the request, the release's row and the two older rows", kinds)
 	}
-	noneOf(t, "the grant-log route's answer", string(body), recordTokens...)
+	noneOf(t, "the grant-log route's answer", string(body), secrets...)
 
 	lines := grantLogLines(t, capture)
 	if len(lines) == 0 {

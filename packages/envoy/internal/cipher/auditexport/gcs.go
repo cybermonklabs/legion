@@ -59,8 +59,9 @@ type GCS struct {
 }
 
 // NewGCS opens a client using Application Default Credentials and the standard
-// endpoint. It makes no storage request. opts let tests point the SDK at gcstest;
-// production callers pass none.
+// endpoint, with the read-write storage scope. It makes no storage request. opts follow
+// those defaults: tests and the broker's local stack point the SDK at gcstest, and the
+// archive verify command narrows the scope to read-only.
 func NewGCS(ctx context.Context, bucket string, opts ...option.ClientOption) (*GCS, error) {
 	if bucket == "" {
 		return nil, errors.New("open audit archive: bucket is empty")

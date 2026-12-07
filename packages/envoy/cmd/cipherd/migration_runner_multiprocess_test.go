@@ -42,10 +42,27 @@ var maintenanceBuilds sync.Map
 type maintenanceBuild struct {
 	sync.Once
 	source, binary string
-	target         struct {
-		sync.Once
-		path string
+	target         cipherdTarget
+}
+
+// cipherdTarget is one cipherd test executable, compiled at most once. path stays "" until a
+// compile succeeded.
+type cipherdTarget struct {
+	sync.Once
+	path string
+}
+
+// compileCipherdTarget compiles source's ./cmd/cipherd test executable into a new directory named
+// after prefix. what names the build in the failure of a compile.
+func compileCipherdTarget(t *testing.T, source, prefix, what string) string {
+	t.Helper()
+	path := filepath.Join(cmdtest.TempDir(t, prefix), "cipherd-target.test")
+	cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", path, "./cmd/cipherd")
+	cmd.Dir, cmd.Env = source, append(os.Environ(), "GOWORK=off")
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%s: %v\n%s", what, err, out)
 	}
+	return path
 }
 
 // maintenanceBrokerFrom adds migrations to a private source copy. The executable's
@@ -110,13 +127,7 @@ func maintenanceTargetFrom(t *testing.T, module string) string {
 	t.Helper()
 	build := maintenanceBuildFrom(t, module, false)
 	build.target.Do(func() {
-		path := filepath.Join(cmdtest.TempDir(t, "broker-maintenance-target-"), "cipherd-target.test")
-		cmd := exec.Command("go", "test", "-c", "-trimpath", "-o", path, "./cmd/cipherd")
-		cmd.Dir, cmd.Env = build.source, append(os.Environ(), "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("compile the probe source's migrate target from %s: %v\n%s", module, err, out)
-		}
-		build.target.path = path
+		build.target.path = compileCipherdTarget(t, build.source, "broker-maintenance-target-", "compile the probe source's migrate target from "+module)
 	})
 	if build.target.path == "" {
 		t.Fatal("maintenance migrate target build is incomplete")
@@ -245,13 +256,9 @@ func assertRunnerClass(t *testing.T, db *pgx.Conn, pid int32) {
 // This observes two completed try statements with a different query_start, not
 // an inferred sleep or a log alone. At each idle reading there is no transaction,
 // snapshot or advisory waiter; any build/drop by B is an immediate failure.
-func awaitIdleRunnerRetries(t *testing.T, db *pgx.Conn, app string, evidence ...*auditEvidence) int32 {
+func awaitIdleRunnerRetries(t *testing.T, db *pgx.Conn, app string, e *auditEvidence) int32 {
 	t.Helper()
 	ctx := testwait.Context(t)
-	var e *auditEvidence
-	if len(evidence) > 0 {
-		e = evidence[0]
-	}
 	var first time.Time
 	return testwait.Until(t, "two idle session-class retries from "+app, func() (int32, bool) {
 		var pid int32

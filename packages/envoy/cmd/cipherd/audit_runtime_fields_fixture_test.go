@@ -10,7 +10,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"net/url"
 	"os"
@@ -252,7 +251,7 @@ func fieldsArchiveRows(r *writerRig, bucket *gcstest.GCS) (map[int64][]byte, int
 			body := []byte(envelope.Row)
 			if envelope.Form == "manifest" {
 				fragmented++
-				prefix := fmt.Sprintf("audit/v1/rows/%s/%d/1/", start.Generation.String(), cursor.AuditID)
+				prefix := exportRowPrefix(cursor)
 				manifest, ok := bucket.Inspect(prefix + "manifest.json")
 				if !ok {
 					valid = false
@@ -322,7 +321,8 @@ func fieldsWaitArchive(r *writerRig, bucket *gcstest.GCS) (map[int64][]byte, int
 	return rows, fragmented, valid && complete
 }
 
-// The binary is always supplied. The fixture's path is never a request to rebuild it.
+// fieldsSourceCatalog loads the producer catalog from AUDIT_WRITER_CATALOG, or else from the tested
+// source's store/audit_writer_test.go. It only reads that file; nothing is rebuilt from it.
 func fieldsSourceCatalog(t *testing.T, in auditInputs, w *writerRun) bool {
 	path := os.Getenv("AUDIT_WRITER_CATALOG")
 	if path == "" {
