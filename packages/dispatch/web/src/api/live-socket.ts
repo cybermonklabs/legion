@@ -253,10 +253,14 @@ export interface LiveListHandlers {
   /** Each snapshot and delta the subscription takes, once the body it leaves is written under the
    *  subscription's key. */
   onFrame(frame: DeliveryLiveSnapshot | DeliveryLiveDelta): void;
-  /** A process of an older build refused a list view on the subscription's socket
-   *  (`INVALID_FRAME`), this one or another, the first time since Dispatch last took this one:
-   *  once for each run of such refusals in a row. */
-  onRefused(): void;
+  /** A process refused the subscription, and the kind reads the route the view replaces into the
+   *  read, once. With no `failure`, a process of an older build refused a list view on the
+   *  subscription's socket (`INVALID_FRAME`), this one or another, the first time since Dispatch
+   *  last took this one: once for each run of such refusals in a row, and the route's answer is
+   *  the read's. With `failure`, Dispatch serves the view but could not answer it: from now until
+   *  the view's next frame the read fails with `failure`, holding its rows and then the route's,
+   *  which no answer keeps current. Told before the view's own body fails (`failView`). */
+  onRefused(failure?: Error): void;
   /** How many rows the read the body is projected into holds now. */
   projectedRows(): number;
 }
@@ -377,11 +381,6 @@ interface ListSubscription {
   /** Whether it is in a run of refusals: a process of an older build refused it, or another list
    *  view on its socket (`INVALID_FRAME`), since Dispatch last took it. */
   refused: boolean;
-  /** Dispatch's refusals of it with any other code in a row since it last took a frame: the
-   *  backoff of its next send. */
-  refusals: number;
-  /** Cancels the send a refusal scheduled, while one waits. */
-  cancelRetry: (() => void) | undefined;
   /** The place of a scoped `agents` view among the page's chunks, which a subscription of the
    *  chunk's next set takes over (`subscribeList`'s `slot`); undefined for every other view. */
   readonly slot: string | undefined;
@@ -427,10 +426,10 @@ function after(ms: number, fn: () => void): () => void {
   return () => clearTimeout(handle);
 }
 
-/** The wait before an events or list subscription Dispatch refused, or an events subscription it
- *  ended unstarted, is sent again, the `refusals`-th in a row: 1 s doubling to 30 s, give or take
- *  a quarter, so pages Dispatch refused together do not all ask again at the same moment. The
- *  socket is still open, so this is not a reconnect and keeps no first-attempt spread. */
+/** The wait before an events subscription Dispatch refused or ended unstarted is sent again, the
+ *  `refusals`-th in a row: 1 s doubling to 30 s, give or take a quarter, so pages Dispatch refused
+ *  together do not all ask again at the same moment. The socket is still open, so this is not a
+ *  reconnect and keeps no first-attempt spread. */
 function resubscribeDelayMs(refusals: number): number {
   const ceiling = Math.min(BASE_RECONNECT_DELAY_MS * 2 ** refusals, MAX_RECONNECT_DELAY_MS);
   return ceiling * (0.75 + Math.random() * 0.5);
@@ -524,19 +523,18 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
   };
 
   /** Sends `sub` when a socket is open; otherwise the next open sends it. A list view the hidden tab
-   *  let go waits for the tab to show. A send that a refusal's backoff waits for goes now. */
+   *  let go waits for the tab to show. */
   const sendSubscribe = (sub: Subscription) => {
     if (socket === null || !isOpen || (sub.kind === "list" && sub.asleep)) return;
     socket.send(JSON.stringify(subscribeFrame(sub)));
-    if (sub.kind !== "events" && sub.kind !== "list") return;
+    if (sub.kind !== "events") return;
     sub.cancelRetry?.();
     sub.cancelRetry = undefined;
-    if (sub.kind === "events") sub.started = false;
+    sub.started = false;
   };
 
-  /** Sends `sub` again once the backoff of its refusals in a row (`refusals`), and of an event
-   *  feed's ends with no start, is over. */
-  const resendLater = (sub: EventsSubscription | ListSubscription) => {
+  /** Sends `sub` again once the backoff of its refusals and ends in a row (`refusals`) is over. */
+  const resendLater = (sub: EventsSubscription) => {
     sub.cancelRetry?.();
     sub.cancelRetry = after(resubscribeDelayMs(sub.refusals), () => {
       sub.cancelRetry = undefined;
@@ -628,7 +626,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         if (sub.asleep || !applyViewFrame(sub, frame)) return;
         sub.resumeBody = undefined;
         sub.refused = false;
-        sub.refusals = 0;
         sub.handlers.onFrame(frame);
         reportListViews();
         return;
@@ -735,11 +732,14 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
             list.handlers.onRefused();
           }
         } else {
-          // Dispatch holds no list view it refused, as it holds no event feed it refused: the page
-          // sends it again after a backoff of its own, and it reads as a failed refetch meanwhile,
-          // keeping its rows (`failView`).
+          // Dispatch serves the view but could not answer it, and holds nothing of it. Its kind
+          // reads the route once, and the rows stay failed, not current, until a frame serves the
+          // view again (`onRefused`, told first so that the body's failure is the refusal's and
+          // answers no hold of its own). No timer sends it: the next socket does, a reconnect or
+          // the shown tab's resume, so a refused view repeats no request until a snapshot
+          // restores it. The socket and every other view on it stay.
+          sub.handlers.onRefused(refusal(frame));
           failView(sub, frame);
-          resendLater(sub);
         }
         break;
       case "agent":
@@ -1135,7 +1135,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       if (sub.slot !== undefined && slots.get(sub.slot) === sub) slots.delete(sub.slot);
       listsChanged();
     }
-    if (sub.kind === "events" || sub.kind === "list") sub.cancelRetry?.();
+    if (sub.kind === "events") sub.cancelRetry?.();
     if ((sub.kind === "delivery" || sub.kind === "list") && byHash.get(sub.hash) === sub) {
       byHash.delete(sub.hash);
     }
@@ -1255,8 +1255,6 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
         pending,
         queryKey,
         refused: false,
-        refusals: 0,
-        cancelRetry: undefined,
         resumeBody: kept?.body,
         revs: kept?.revs ?? null,
         seq: kept?.seq ?? null,
@@ -1308,9 +1306,7 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
     },
     close() {
       stopCache();
-      for (const sub of subs.values()) {
-        if (sub.kind === "events" || sub.kind === "list") sub.cancelRetry?.();
-      }
+      for (const sub of subs.values()) if (sub.kind === "events") sub.cancelRetry?.();
       const heldLists = projectedReads.size > 0;
       subs.clear();
       reportAgentSubscriptions();

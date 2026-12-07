@@ -1915,6 +1915,63 @@ test("Send pressed before a refused view of every session answers goes once the 
   }
 });
 
+// Dispatch, which serves the view of every session, refuses it with another code - it could not
+// read the reader's viewer - and its list reads `GET /api/v1/agents` once in its place, with no
+// timer and no next socket: that one read's answer ends a waiting press too, and the press goes in
+// the mode its rows give, though those rows read as not current.
+test("Send pressed before a view of every session Dispatch refuses with INTERNAL_ERROR goes once the one route read answers, in the mode its rows give", async () => {
+  const user = userEvent.setup();
+  const views = serveListViews();
+  views.agents.hold();
+  const listAgents = spyOn(api, "listAgents").mockResolvedValue([
+    { ...planner, capabilities: ["aside", "btw"] },
+  ]);
+  const createComment = spyOn(api, "createComment").mockResolvedValue(createdComment);
+  const { view } = renderComposer();
+
+  try {
+    const field = screen.getByLabelText<HTMLTextAreaElement>("Comment");
+    await user.click(field);
+    await user.paste("[@Planner](dispatch://agent/A) please look");
+    await user.click(screen.getByRole("button", { name: "Send" }));
+    await screen.findByText(COMPOSER_WORDS.waitingForSessions);
+    const full = views.agents
+      .subscribes()
+      .find(({ view }) => view.kind === "agents" && "all" in view && view.seen !== true);
+    if (full === undefined) throw new Error("the composer held no view of every session");
+    const socket = views.sockets.latest();
+    const opened = views.sockets.sockets.length;
+    expect(createComment).not.toHaveBeenCalled();
+
+    await act(async () =>
+      socket.receive({
+        type: "error",
+        sub: full.sub,
+        code: "INTERNAL_ERROR",
+        message: "the viewer of the socket's credential could not be read",
+      })
+    );
+    await waitFor(() =>
+      expect(createComment).toHaveBeenCalledWith(
+        "CORE-1",
+        { body: "[@Planner](dispatch://agent/A) please look", delivery: "aside" },
+        keyedAttempt
+      )
+    );
+    expect(createComment).toHaveBeenCalledTimes(1);
+    expect(listAgents).toHaveBeenCalledTimes(1);
+    // It went with no next socket: none opened, the refusal closed none (the 4000 a refused frame
+    // of an older build closes with), and the view was not sent again.
+    expect(views.sockets.sockets).toHaveLength(opened);
+    expect(socket.closedWith).not.toBe(4000);
+    expect(views.agents.subscribes().filter(({ sub }) => sub === full.sub)).toHaveLength(1);
+  } finally {
+    view.unmount();
+    listAgents.mockRestore();
+    createComment.mockRestore();
+  }
+});
+
 // A host that moves the composer to another address while a press waits - a Reply on another
 // comment - ends the wait with nothing sent: the press was for the address it left, so once the
 // view answers, nothing goes to the address the composer shows now, though its draft names a

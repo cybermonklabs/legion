@@ -8,6 +8,7 @@ import { hashKey, QueryObserver } from "@tanstack/react-query";
 
 import credentialRequestsDelta from "../../../../contracts/fixtures/live/credential_requests_delta.json";
 import credentialRequestsSnapshot from "../../../../contracts/fixtures/live/credential_requests_snapshot.json";
+import { appQueryClient, inABrowser } from "../__tests__/app-query-client";
 import {
   credentialTestList,
   errorFrame,
@@ -259,29 +260,83 @@ test("the projected read's queryFn sends no request", async () => {
   }
 });
 
-// A view that has answered and that Dispatch then refuses for another reason stays held, and the
-// socket sends it again. Until the view's next frame its read fails with that refusal, keeping the
-// rows it holds, rather than standing as the view's current answer.
-test("a refusal of a view that has answered fails its read, keeping its rows, until the view's next frame", async () => {
-  const { list, routeReads } = credentialTestList();
+// A view that has answered and that Dispatch, which serves it, then refuses for another reason
+// reads its route once, as an older build's refusal does. Nothing keeps those rows current until
+// the view's next frame, so the read then fails with that refusal, keeping the route's rows,
+// rather than standing as the view's current answer.
+test("a refusal of a view that has answered reads its route once and fails its read, keeping those rows, until the view's next frame", async () => {
+  const route = { pending: afterBody.pending };
+  const { list, routeReads } = credentialTestList(route);
   const { socket, sub, read } = await held(list);
   socket.receive({ ...snapshotFrame, sub });
   await settle();
   expect(read.getCurrentResult().status).toBe("success");
 
   socket.receive(errorFrame(sub, "INTERNAL_ERROR", "the viewer was not resolved"));
-  await settle();
+  await until("the refused view's read fails after the route's answer", () => {
+    const { fetchStatus, status } = read.getCurrentResult();
+    return routeReads() === 1 && status === "error" && fetchStatus === "idle";
+  });
   const failed = read.getCurrentResult();
-  expect(failed.status, "the refused view's read stood as its answer").toBe("error");
   expect(failed.error).toMatchObject({ code: "INTERNAL_ERROR" });
-  expect(failed.data).toEqual({ pending: snapshotBody.pending });
+  expect(failed.data, "the route's rows").toEqual(route);
+  expect(routeReads(), "reads of the route the view replaces").toBe(1);
 
-  socket.receive({ ...deltaFrame, sub });
+  // The view's next frame: the next socket's snapshot.
+  socket.receive({ ...snapshotFrame, sub });
   await settle();
   const answered = read.getCurrentResult();
   expect(answered.status).toBe("success");
-  expect(answered.data).toEqual({ pending: afterBody.pending });
-  expect(routeReads(), "reads of the route the view replaces").toBe(0);
+  expect(answered.data).toEqual({ pending: snapshotBody.pending });
+  expect(routeReads()).toBe(1);
+});
+
+// The page's own query defaults ask a failed read again (`APP_QUERY_DEFAULTS`, a 500 among the
+// failures they retry). A refused view's read still shows no success from the refusal until the
+// view's next frame: it settles at once as the refusal, holding the route's rows, and asks nothing
+// again.
+test("under the page's query defaults a refused view's read is never a success before its next frame", async () => {
+  await inABrowser(async () => {
+    const app = appQueryClient();
+    const route = { pending: afterBody.pending };
+    const { list, routeReads } = credentialTestList(route);
+    const read = new QueryObserver(app, projectedReadQuery(list));
+    const shown: string[] = [];
+    let refused = false;
+    const stopView = new QueryObserver(app, listViewQuery(list)).subscribe(() => {});
+    const stopRead = read.subscribe((result) => {
+      if (refused) shown.push(result.status);
+    });
+    try {
+      await settle();
+      const socket = sockets.latest();
+      socket.open();
+      const { sub } = socket.subscribed("credential_requests");
+      socket.receive({ ...snapshotFrame, sub });
+      await until("the snapshot lands in the read", () => read.getCurrentResult().isSuccess);
+
+      refused = true;
+      socket.receive(errorFrame(sub, "INTERNAL_ERROR", "the viewer was not resolved"));
+      await until("the route's rows land in the failed read", () => {
+        const { fetchStatus, status } = read.getCurrentResult();
+        return routeReads() === 1 && status === "error" && fetchStatus === "idle";
+      });
+      await settle();
+      expect(shown, "the read's states from the refusal on").not.toContain("success");
+      expect(read.getCurrentResult()).toMatchObject({
+        data: route,
+        error: { code: "INTERNAL_ERROR" },
+        fetchStatus: "idle",
+        status: "error",
+      });
+      expect(routeReads()).toBe(1);
+    } finally {
+      stopRead();
+      stopView();
+      liveSocketFor(app).close();
+      app.clear();
+    }
+  });
 });
 
 // A projection lives while the cache holds its read or its view's body. A refusal while no read

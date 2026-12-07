@@ -37,6 +37,7 @@ import {
   type LiveListName,
   listViewQuery,
   projectedReadQuery,
+  useLiveAnswered,
 } from "./live-list-projection";
 import {
   type AgentHandlers,
@@ -2732,63 +2733,66 @@ test("a list frame leaves the change time as it was", async () => {
   }
 });
 
-// Dispatch that cannot read the reader's viewer refuses a list view's resume with another code and
-// holds nothing of it, as it holds nothing of an event feed it refused.
-test("a list view's resume Dispatch refuses reads as failed and is sent again after a backoff", async () => {
+// Dispatch that cannot answer a list view it serves - the reader's viewer not read - refuses it
+// with another code and holds nothing of it. The page reads the route once and repeats no request
+// on a timer: the next socket subscribes the view again, and that snapshot restores it.
+test("a list subscribe refused with INTERNAL_ERROR reads its route once and waits, not current, for the next socket", async () => {
   jest.useFakeTimers();
-  // The backoff's draw at its middle: 1 s for the first refusal, 2 s for a second in a row.
-  const random = spyOn(Math, "random").mockReturnValue(0.5);
-  const { list, routeReads } = credentialTestList();
+  const route = { pending: credentialAfter.pending };
+  const { list, routeReads } = credentialTestList(route);
   const stop = holdList(list);
-  const refusal = (sub: string) =>
-    errorFrame(sub, "INTERNAL_ERROR", "the viewer of the socket's credential could not be read");
+  const wrapper = ({ children }: { children: ReactNode }) =>
+    createElement(QueryClientProvider, { client: queryClient }, children);
+  const answered = renderHook(() => useLiveAnswered(list.readQuery.queryKey), { wrapper });
+  const read = () => queryClient.getQueryState<CredentialRead>(list.readQuery.queryKey);
   try {
     const socket = await openedLists();
-    await deliver(socket, {
-      ...credentialSnapshotFrame,
-      sub: socket.subscribed("credential_requests").sub,
-    });
-    // A tab hidden 15 s lets the view go, and shown again resumes it.
-    setHidden(true);
-    jest.advanceTimersByTime(15_000);
-    setHidden(false);
-    const resumed = socket.subscribed("credential_requests");
-    expect(resumed.resume).toEqual({ seq: "1", revs: credentialSnapshotFrame.revs });
-
-    await deliver(socket, refusal(resumed.sub));
-    const waiting = queryClient.getQueryState<LiveListBody>(list.bodyQuery.queryKey);
-    expect(waiting?.status, "the view's state while its send waits").toBe("error");
-    expect(waiting?.error).toMatchObject({ status: 500, code: "INTERNAL_ERROR" });
-    expect(waiting?.data, "the rows the view holds").toEqual(credentialBody);
+    const { sub } = socket.subscribed("credential_requests");
     const sent = socket.subscribes().length;
-    jest.advanceTimersByTime(999);
-    expect(socket.subscribes(), "sends before the backoff is over").toHaveLength(sent);
-    jest.advanceTimersByTime(1);
-    expect(socket.subscribes()).toHaveLength(sent + 1);
-    expect(socket.subscribes().at(-1)).toEqual(resumed);
-
-    // A second refusal in a row waits twice as long.
-    await deliver(socket, refusal(resumed.sub));
-    jest.advanceTimersByTime(1_999);
-    expect(socket.subscribes()).toHaveLength(sent + 1);
-    jest.advanceTimersByTime(1);
-    expect(socket.subscribes()).toHaveLength(sent + 2);
-    expect(socket.subscribes().at(-1)).toEqual(resumed);
-
-    // Dispatch answers the retry with the resume's one delta.
-    await deliver(socket, { ...credentialDeltaFrame, sub: resumed.sub });
-    expect(queryClient.getQueryState(list.bodyQuery.queryKey)?.status).toBe("success");
-    expect(queryClient.getQueryData<CredentialRead>(list.readQuery.queryKey)).toEqual({
-      pending: credentialAfter.pending,
+    await act(async () => {
+      await deliver(
+        socket,
+        errorFrame(sub, "INTERNAL_ERROR", "the viewer of the socket's credential could not be read")
+      );
     });
-    expect(routeReads()).toBe(0);
-    // The socket itself stayed throughout.
+    // A minute passes, the server's heartbeat keeping the socket open: nothing sends the view or
+    // reads its route again.
+    for (let at = 15_000; at <= 60_000; at += 15_000) {
+      jest.advanceTimersByTime(15_000);
+      socket.receive({ type: "heartbeat" });
+      await act(async () => settle());
+      expect(socket.subscribes(), `subscribes ${at / 1_000} s after the refusal`).toHaveLength(
+        sent
+      );
+    }
+    expect(routeReads(), "route reads in the minute after the refusal").toBe(1);
+    // The route read answers the view's hold, in a read that fails, keeping its rows: not current.
+    expect(read()?.data, "the read's rows").toEqual(route);
+    expect(read()?.status, "the read's state").toBe("error");
+    expect(read()?.error).toMatchObject({ status: 500, code: "INTERNAL_ERROR" });
+    expect(answered.result.current, "the hold has its answer").toBe(true);
     expect(sockets.sockets).toHaveLength(1);
     expect(socket.closedWith).toBeUndefined();
+
+    // The next socket subscribes the view again, and its snapshot restores it.
+    restart(socket);
+    const again = sockets.latest();
+    again.open();
+    expect(again.subscribed("credential_requests")).toEqual({
+      type: "subscribe",
+      sub,
+      view: { kind: "credential_requests" },
+    });
+    await act(async () => {
+      await deliver(again, { ...credentialSnapshotFrame, sub });
+    });
+    expect(read()?.data).toEqual({ pending: credentialBody.pending });
+    expect(read()?.status).toBe("success");
+    expect(answered.result.current, "the hold has its answer").toBe(true);
+    expect(routeReads()).toBe(1);
   } finally {
-    random.mockRestore();
+    answered.unmount();
     letListsGo(stop);
-    Reflect.deleteProperty(document, "visibilityState");
   }
 });
 
