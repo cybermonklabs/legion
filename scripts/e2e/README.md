@@ -5227,6 +5227,18 @@ A bridge prompt starts one foreground Bash call that sleeps, and once the call r
 The head must show that row under `Claude Code` with its exact words, between the stopped call and the next reply, live and after reload; the baseline must draw it as the person's own message.
 The baseline builds the plugins and the web app from [main at #7231](https://github.com/cybermonklabs/legion/commit/f038551e7c3440bf5c3a087b4471834a6b65f95a), since the regular proof's pinned revision has no Stop, and each run writes `<head|baseline>-claude-stop-trace.zip` and `report.json`.
 
+### Claude Code commands from Dispatch
+
+`--claude-commands` runs two cases against the same `main`, alone or after the Stop on one stack with `--claude-stop --claude-commands` (`<head|baseline>-claude-stop-claude-commands-trace.zip`):
+
+```sh
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-commands --baseline  # expect exit 1
+bun scripts/e2e/live-conversation.ts --chromium "$CHROMIUM" --claude-commands             # expect exit 0
+```
+
+The person sends a Dispatch Send whose whole text is a `<local-command-stdout>` block of the driver's own words, and then picks another model in the live view's model picker (or posts the picker's own `/model` line where the page offers no other model); the head must show the Send as the person's own row with its Dispatch tag and exact words, and Claude Code's `/model` output under `Claude Code command output`, in their places, live and after reload.
+The baseline's session draws neither, so both cases expect `missing`; its page still shows Dispatch's own stored copy of the Send, which that case does not count.
+
 ## envoy-session-delivery.sh
 
 INFRA-594's live proof: every Envoy event reaches a real Oh My Pi session and a real Claude Code session exactly once, also when it was published while the session, its NATS connection, either listener or Dispatch was down, and when it was stored for a session before that session first registered (INFRA-771).

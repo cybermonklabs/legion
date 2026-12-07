@@ -249,7 +249,8 @@ function assess(
     if (
       (nativeId !== undefined && message.id === nativeId) ||
       (row && baselinePersonId && message.id === baselinePersonId(row, message.at)) ||
-      (event && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
+      // Where the row is expected missing, any frame of it counts, whatever sender it names.
+      ((event || expected === "missing") && uuid !== "" && text(message.id).endsWith(`:${uuid}`)) ||
       matchesMissingSource(parts[0]?.text) ||
       (attachmentWords !== undefined &&
         message.role === "user" &&
@@ -289,7 +290,11 @@ function assess(
   const result = fields(resultFrame?.result);
   const matchesDom = rows.flatMap((shown, index) => {
     if (ids.has(shown.id) || (nativeId !== undefined && shown.id === nativeId)) return [index];
-    if (dispatch && dispatchKey(shown) === `dispatch:${dispatch.id}`) return [index];
+    // The page draws Dispatch's own copy of a stored Send whatever the session does, so where the
+    // session's row of it is expected missing, that copy is not counted.
+    if (dispatch && expected !== "missing" && dispatchKey(shown) === `dispatch:${dispatch.id}`) {
+      return [index];
+    }
     if (
       attachmentWords !== undefined &&
       (shown.testId === eventRow ||
@@ -669,10 +674,16 @@ export async function checkPhase({
           ]),
         ].filter((value) => value !== "");
   const wireGuards = globalGuards.map((value) => JSON.stringify(value).slice(1, -1));
+  // A person's Send may hold any words, a Claude Code row's tags among them, and its own words
+  // are no excluded fixture data.
+  const sent = cases.flatMap(({ dispatch }) =>
+    dispatch === undefined ? [] : [dispatch.body, JSON.stringify(dispatch.body).slice(1, -1)]
+  );
+  const unsent = (value: string) => sent.reduce((rest, body) => rest.replaceAll(body, ""), value);
   const exposes = (id: string, value: string, event: boolean) =>
     excludedIds.has(id.slice(id.lastIndexOf(":") + 1)) ||
     reveals(privateByUuid.get(id.slice(id.lastIndexOf(":") + 1)), value) ||
-    excludedMarkers.some((marker) => value.includes(marker)) ||
+    excludedMarkers.some((marker) => unsent(value).includes(marker)) ||
     (!event &&
       eventOnlyMarkers.some(
         (marker) =>

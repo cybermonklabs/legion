@@ -2124,7 +2124,8 @@ export async function scenarios(
   return reports;
 }
 
-/** The texts of the row Claude Code writes for a person's interrupt, in the pinned 2.1.310. */
+/** The texts of the row Claude Code writes for a person's interrupt, measured in the 2.1.310
+ *  bundle. */
 const claudeInterrupts = [
   "[Request interrupted by user for tool use]",
   "[Request interrupted by user]",
@@ -2240,6 +2241,110 @@ export async function claudeStopScenario(
       report.failures.push(`native operation: ${failure}`);
       delete report.verdict;
     }
+  }
+  return reports;
+}
+
+/**
+ * Claude Code's command-output rows of what Dispatch sends: a person's Send whose whole text is a
+ * command-output block, the person's own row with its Dispatch tag, and the `/model` the live
+ * view's model picker sends, whose output Claude Code writes as its own row. Both are checked live
+ * and after a reload. The pick comes last, so no turn runs on the model it picked.
+ */
+export async function claudeCommandScenario(
+  view: ConversationPage,
+  rig: Rig,
+  baseline: boolean
+): Promise<Report[]> {
+  const { signal } = view;
+  const runtime = rig.cc;
+  const journal = new Journal(runtime.transcript);
+  const phase = "Claude Code commands from Dispatch";
+  const sendOperation = "Dispatch Send of a command-output block";
+  const shapedBody =
+    "<local-command-stdout>CONVERSATION-CLAUDE-SHAPED-SEND. Reply OK only and call no tools.</local-command-stdout>";
+  let pickOperation = "Dispatch /model from the live view's model picker";
+  await waitIdle(runtime, signal);
+  await view.open(runtime.id);
+  view.clearCapture();
+  const floor = (await journal.read()).length;
+  const scope = (rows: TranscriptRow[]) =>
+    only("cc", rows, runtime.id).filter((row) => row.line > floor);
+  const failures = new Map<string, string>();
+  const fail = (operation: string, error: unknown) => {
+    signal.throwIfAborted();
+    const status = (error instanceof Error ? error.message.split("\n", 1)[0] : "") || "failed";
+    failures.set(operation, status);
+    console.error(`${phase} / ${operation}: ${status}`);
+  };
+  let shaped: StoredSend | undefined;
+  try {
+    shaped = await view.send(shapedBody);
+    try {
+      await waitFor(
+        "Claude Code's row of the Send",
+        async () => scope(await journal.read()).find((row) => exactUserText(row, shapedBody)),
+        60000,
+        signal
+      );
+    } finally {
+      // This Send checks no reader's place, so its watch is only ended.
+      await view.endSendWatch();
+    }
+    await waitIdle(runtime, signal);
+  } catch (error) {
+    fail(sendOperation, error);
+  }
+  const modelOutput = commandOutput(pickOperation, "/model");
+  try {
+    if (!(await view.pickModel())) {
+      // The page offers no other model: send what its picker sends (`switchMessageInput`).
+      pickOperation = "Dispatch /model as the live view's model picker sends it";
+      await post(
+        rig.url,
+        `/api/v1/agents/${encodeURIComponent(runtime.id)}/messages`,
+        { body: "/model anthropic/haiku", connected_only: true, delivery: "steer" },
+        signal,
+        { "X-Dispatch-User": rig.person }
+      );
+    }
+    await waitFor(
+      "Claude Code's /model output row",
+      async () => modelOutput.select?.(scope(await journal.read())),
+      60000,
+      signal
+    );
+    await waitIdle(runtime, signal);
+  } catch (error) {
+    fail(pickOperation, error);
+  }
+  const reports = await checkPhase({
+    baseline,
+    journal,
+    mode: "frame",
+    phase,
+    scope,
+    view,
+    cases: [
+      {
+        // `main` drops the row, a command-output shape on the `command` door, so the session draws
+        // nothing of the Send; its page still draws Dispatch's own copy, which this does not count.
+        baseline: "missing",
+        ...(shaped === undefined ? {} : { dispatch: shaped }),
+        kind: "Send in a command-output shape",
+        operation: sendOperation,
+        role: "user",
+        select: (rows) => rows.find((row) => exactUserText(row, shapedBody)),
+        testId: user,
+      },
+      { ...modelOutput, operation: pickOperation },
+    ],
+  });
+  for (const report of reports) {
+    const failed = failures.get(report.operation);
+    if (failed === undefined) continue;
+    report.failures.push(`native operation: ${failed}`);
+    delete report.verdict;
   }
   return reports;
 }

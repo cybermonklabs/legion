@@ -508,6 +508,49 @@ export class ConversationPage {
     await this.page.getByText("The turn stopped.", { exact: true }).waitFor({ timeout: 15000 });
   }
 
+  /**
+   * Pick another model in the live view's own model picker, a Haiku where it offers one, and wait
+   * for Dispatch to store the `/model` line the pick sends. False where the page shows no picker,
+   * or one with no other model, within 15 s.
+   */
+  async pickModel(): Promise<boolean> {
+    const picker = this.page.getByRole("combobox", { exact: true, name: "Model" });
+    const shown = await picker.waitFor({ timeout: 15000 }).then(
+      () => true,
+      () => false
+    );
+    this.signal.throwIfAborted();
+    if (!shown) return false;
+    const { current, offered } = await picker.evaluate((node) => {
+      const select = node as HTMLSelectElement;
+      return {
+        current: select.value,
+        offered: Array.from(select.options).flatMap((option) =>
+          option.disabled ? [] : [option.value]
+        ),
+      };
+    });
+    const others = offered.filter((model) => model !== current);
+    const model = others.find((value) => value.includes("haiku")) ?? others[0];
+    if (model === undefined) return false;
+    const url = `${this.url}/api/v1/agents/${encodeURIComponent(this.session)}/messages`;
+    const body = `/model ${model}`;
+    const [stored] = await Promise.all([
+      this.page.waitForResponse(
+        (response) =>
+          response.url() === url &&
+          response.request().method() === "POST" &&
+          fields(response.request().postDataJSON()).body === body,
+        { timeout: 60000 }
+      ),
+      picker.selectOption(model),
+    ]);
+    if (stored.status() !== 201) {
+      throw new Error(`The model picker's switch: HTTP ${stored.status()}`);
+    }
+    return true;
+  }
+
   async rows(budget: Budget, expandTools: boolean, eventIds: ReadonlySet<string>): Promise<Row[]> {
     // Open only collapsed cards. Use the same deadline for all the clicks and the DOM read.
     const thread = this.page.getByTestId("agent-thread");
