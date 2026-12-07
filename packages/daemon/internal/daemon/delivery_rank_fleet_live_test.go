@@ -152,7 +152,7 @@ func (p *deliveryRankProof) earlierBuild() string {
 		if dir == "" {
 			dir = filepath.Join(b.work, "dispatch-earlier")
 		}
-		rankRun(t, b.root, "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
+		rankRun(t, b.root, "env", "GIT_ALLOW_PROTOCOL=https:file", "bash", "packages/envoy/scripts/build-dispatch-build.sh", "--commit", commit, "--out", dir)
 		if built, err := os.ReadFile(filepath.Join(dir, "COMMIT")); err != nil || strings.TrimSpace(string(built)) != commit {
 			t.Fatalf("%s holds no complete build of %s: COMMIT %q (%v)", dir, commit, built, err)
 		}
