@@ -78,7 +78,7 @@ if [ -n "$(unmerged "${documents[@]}")" ]; then
   fi
   (cd packages/envoy && go run ./cmd/dispatch openapi)
   if [ "$vcs" = git ]; then
-    git rm -q --cached -f -- "${documents[@]}"
+    git rm -q --cached -f --ignore-unmatch -- "${documents[@]}"
     git add -- packages/contracts/schemas/dispatch-openapi/ packages/contracts/schemas/dispatch-openapi-v2/
   fi
   echo "adopt-api-layout: ${documents[*]} emitted again from the merged route table"
