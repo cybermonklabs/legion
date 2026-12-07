@@ -1474,7 +1474,7 @@ func (r *outbox) ownWrite(ctx context.Context, row record.OutboxRow, read dispat
 	}
 	own := record.OwnWriteAsker{Issue: row.Issue, ReadingSeq: read.LastSeq, Status: status, Operation: fmt.Sprintf("legion:outbox:%d", row.ID)}
 	// A refused route leaves this request alone until its answer and any refusal are kept.
-	defer intake.OwnWriteInFlight(own.Operation)()
+	defer r.pool.InFlight().Begin(own.Operation)()
 	var held record.OwnWriteAsker
 	var recorded bool
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {

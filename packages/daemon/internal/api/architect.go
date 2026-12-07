@@ -2045,7 +2045,7 @@ func (s *server) sendAcceptance(ctx context.Context, a acceptAct, shown dispatch
 		// write's asker.
 		own := record.OwnWriteAsker{Issue: a.issue, ReadingSeq: read.LastSeq, Status: a.status, Operation: write.Key}
 		// A refused route leaves this request alone while its writer still waits on Dispatch.
-		defer intake.OwnWriteInFlight(own.Operation)()
+		defer s.ownWrites().Begin(own.Operation)()
 		held, recorded, err := s.recordOwnWrite(ctx, own)
 		switch {
 		case err != nil:

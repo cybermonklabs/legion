@@ -13,7 +13,7 @@ import (
 )
 
 // OwnWritePending is the row of a status write a caller asked for whose event may lie below a fact
-// of its issue, unapplied (PendingOwnWrite): Row; whether its writer in this process still waits on
+// of its issue, unapplied (PendingOwnWrite): Row; whether its writer in this daemon still waits on
 // Dispatch's answer (InFlight); Applied, the sequence through which the daemon has applied the
 // issue, the record's or the newest issue fact's (record.Store.DispatchIssueApplied), past which
 // the write's event lies; and Through, the highest sequence a catch-up applies before the fact.
@@ -43,7 +43,8 @@ func (pending *OwnWritePending) Wait() *RetryLater {
 // PendingOwnWrite is the first row of a status write a caller asked for (one with a Requester)
 // that fact, an issue fact about to be applied, would pass over: a write whose event may lie below
 // the fact's event and past what the daemon has applied of the issue, nil for none. A fact that is
-// no event, a view (an Observed fact with no Delivered event), passes over nothing.
+// no event, a view (an Observed fact with no Delivered event), passes over nothing. writes is this
+// daemon's registry; nil means no locally active writes.
 //
 // A caller's write records its row before it goes, and Dispatch's fence and owner lock put the
 // write's events, where it landed, right after its reading, before any later reading of the issue.
@@ -60,12 +61,12 @@ func (pending *OwnWritePending) Wait() *RetryLater {
 // its own, or past a listing at its reading). Every other row with a landed sequence below the event
 // is pending, and so is every row of an unknown outcome (no landed sequence): it may have landed
 // before the event, until SettleOwnWrites reads the event log and drops it, or its event is applied.
-func PendingOwnWrite(ctx context.Context, tx pgx.Tx, fact DispatchIssue) (*OwnWritePending, error) {
+func PendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, fact DispatchIssue) (*OwnWritePending, error) {
 	event := takingEvent(fact)
 	if event == nil {
 		return nil, nil
 	}
-	pending, _, err := pendingOwnWrite(ctx, tx, event.Key, event.Seq, event)
+	pending, _, err := pendingOwnWrite(ctx, tx, writes, event.Key, event.Seq, event)
 	return pending, err
 }
 
@@ -74,11 +75,11 @@ func PendingOwnWrite(ctx context.Context, tx pgx.Tx, fact DispatchIssue) (*OwnWr
 // the listing's actorless view of the issue would otherwise take the place of that event. A write
 // read at through itself is not: where it lands, its events begin past the listing, so the listing
 // passes over none of them, while every earlier write it would pass over still holds it.
-func PendingOwnWriteThrough(ctx context.Context, tx pgx.Tx, key string, through int64) (*OwnWritePending, error) {
+func PendingOwnWriteThrough(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key string, through int64) (*OwnWritePending, error) {
 	if through <= 0 {
 		return nil, nil
 	}
-	pending, _, err := pendingOwnWrite(ctx, tx, key, through+1, nil)
+	pending, _, err := pendingOwnWrite(ctx, tx, writes, key, through+1, nil)
 	return pending, err
 }
 
@@ -100,7 +101,7 @@ func takingEvent(fact DispatchIssue) *DispatchIssue {
 // applied (record.Store.DispatchIssueApplied), which it reads only where a row names a caller who
 // asked, and -1 where none does: the daemon's own writes hold no caller's event, so a fact passes
 // over them with nothing read.
-func pendingOwnWrite(ctx context.Context, tx pgx.Tx, key string, seq int64, event *DispatchIssue) (*OwnWritePending, int64, error) {
+func pendingOwnWrite(ctx context.Context, tx pgx.Tx, writes *store.InFlight, key string, seq int64, event *DispatchIssue) (*OwnWritePending, int64, error) {
 	records := record.NewStore()
 	rows, err := records.OwnWriteAskersBelow(ctx, tx, key, seq)
 	if err != nil {
@@ -135,7 +136,7 @@ func pendingOwnWrite(ctx context.Context, tx pgx.Tx, key string, seq int64, even
 		case row.ReadingSeq < applied || seq == row.ReadingSeq+1:
 			continue
 		}
-		return &OwnWritePending{Row: row, InFlight: row.LandedSeq == 0 && OwnWriteIsInFlight(row.Operation), Applied: applied, Through: seq - 1}, issueFact, nil
+		return &OwnWritePending{Row: row, InFlight: row.LandedSeq == 0 && writes.Active(row.Operation), Applied: applied, Through: seq - 1}, issueFact, nil
 	}
 	return nil, issueFact, nil
 }
@@ -158,9 +159,9 @@ func ownEventOf(row record.OwnWriteAsker, event DispatchIssue) bool {
 // landed where it is that event, never landed otherwise, and never where the log holds an event
 // past the reading and no issue fact, since Dispatch refuses a write fenced on that reading from
 // then on. A row with no event past its reading is left: its write may still land. So is a row
-// that already holds the sequence its write landed at, and one whose writer in this process still
-// waits on Dispatch's answer.
-func SettleOwnWrites(ctx context.Context, pool store.TxPool, key string, from int64, log []DispatchIssue, last int64) error {
+// that already holds the sequence its write landed at, and one whose writer in this daemon's
+// registry still waits on Dispatch's answer.
+func SettleOwnWrites(ctx context.Context, pool *store.Pool, key string, from int64, log []DispatchIssue, last int64) error {
 	return store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
 		records := record.NewStore()
 		rows, err := records.OwnWriteAskersBelow(ctx, tx, key, math.MaxInt64)
@@ -168,7 +169,7 @@ func SettleOwnWrites(ctx context.Context, pool store.TxPool, key string, from in
 			return err
 		}
 		for i, row := range rows {
-			if row.Requester == "" || row.ReadingSeq < from || row.LandedSeq > 0 || OwnWriteIsInFlight(row.Operation) {
+			if row.Requester == "" || row.ReadingSeq < from || row.LandedSeq > 0 || pool.InFlight().Active(row.Operation) {
 				continue
 			}
 			next := int64(math.MaxInt64)

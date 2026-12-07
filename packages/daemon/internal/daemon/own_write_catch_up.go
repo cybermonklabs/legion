@@ -37,7 +37,7 @@ func ownWriteCatchUpID(key string, seq int64) string {
 // applied as its event. Each issue event below the fact is then prepared as the consumer prepares
 // an event (prepareIssueOn) and applied under its own id (ownWriteCatchUpID), which the issue's
 // rows of earlier writes no longer hold up; the consumer's own delivery of it later is below the
-// record's sequence and changes nothing. A write whose writer in this process still waits on
+// record's sequence and changes nothing. A write whose writer in this daemon's registry still waits on
 // Dispatch, an event the log cannot decode, and a write the log still leaves pending answer an
 // error, so the fact or the listing waits rather than passing over its event: a pending write's
 // is intake.OwnWritePending.Wait, a RetryLater that is Waiting.
@@ -125,7 +125,7 @@ func (w *workflowRuntime) catchUpListedOwnWrites(ctx context.Context, issues []d
 			continue
 		}
 		check := func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
-			return intake.PendingOwnWriteThrough(ctx, tx, summary.Key, summary.LastSeq)
+			return intake.PendingOwnWriteThrough(ctx, tx, w.pool.InFlight(), summary.Key, summary.LastSeq)
 		}
 		var pending *intake.OwnWritePending
 		if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
@@ -162,7 +162,7 @@ func (w *workflowRuntime) outsidePendingOwnWrites(ctx context.Context, tx pgx.Tx
 	decided := make([]intake.DispatchIssue, 0, len(listed))
 	for _, fact := range listed {
 		if _, found := slices.BinarySearch(held, fact.Key); found {
-			pending, err := intake.PendingOwnWriteThrough(ctx, tx, fact.Key, fact.Seq)
+			pending, err := intake.PendingOwnWriteThrough(ctx, tx, w.pool.InFlight(), fact.Key, fact.Seq)
 			if err != nil {
 				return nil, fmt.Errorf("read the status writes of %s under the listing: %w", fact.Key, err)
 			}

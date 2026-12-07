@@ -439,8 +439,8 @@ func TestAnAcceptanceRecordsItsRequestWithNoAsker(t *testing.T) {
 func TestARefusedRouteLeavesAnInFlightWriteUnfenced(t *testing.T) {
 	h, _, statuses := statusHarness(t)
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild + ":" + t.Name()}
-	done := intake.OwnWriteInFlight(standing.Operation)
+		Operation: "legion:rerun_child:" + statusChild}
+	done := h.store.Pool().InFlight().Begin(standing.Operation)
 	t.Cleanup(done)
 	standingAsker(t, h, standing)
 	before := askerRowsWhole(t, h, statusChild)
@@ -488,7 +488,7 @@ func TestARefusedRouteRetriesAFailedFenceWithoutLosingTheHeldAsker(t *testing.T)
 		return remote
 	})
 	standing := record.OwnWriteAsker{Issue: statusChild, ReadingSeq: 4, Status: "icebox", Requester: claim.RoleArchitect,
-		Operation: "legion:rerun_child:" + statusChild + ":" + t.Name()}
+		Operation: "legion:rerun_child:" + statusChild}
 	standingAsker(t, h, standing)
 	before := askerRowsWhole(t, h, statusChild)
 	grant := h.controllerSession()

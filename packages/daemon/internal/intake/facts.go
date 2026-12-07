@@ -8,7 +8,6 @@ import (
 	"math"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -3200,6 +3199,10 @@ func LookIDLine(id string) string {
 // and the transaction. A fact that joins a transaction already open on ctx is read by none.
 func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, fact Fact, handlers ...Handler) (Result, error) {
 	source, eventID, fact = storetext.Text(source), storetext.Text(eventID), storetext.Strings(fact)
+	var writes *store.InFlight
+	if local, ok := pool.(inFlightWrites); ok {
+		writes = local.InFlight()
+	}
 	joins := store.CommitScoped(ctx)
 	if !joins {
 		ctx = readFact(ctx, pool, fact, handlers)
@@ -3241,7 +3244,7 @@ func ApplyFact(ctx context.Context, pool store.TxPool, source, eventID string, f
 		}
 		if !apply {
 			handlers = nil
-		} else if settled, err = takeOwnWriteAsker(ctx, tx, fact, settled); err != nil {
+		} else if settled, err = takeOwnWriteAsker(ctx, tx, writes, fact, settled); err != nil {
 			return err
 		}
 		fact := settled
@@ -3318,6 +3321,12 @@ func factApplies(fact Fact, firstSeen bool) bool {
 // it, such as a test's own pgx pool, gives every fact its turn at once.
 type factTurns interface {
 	FactTurn(ctx context.Context) (release func(), err error)
+}
+
+// inFlightWrites exposes this daemon's own-write registry through its pool. A wrapper embedding
+// *store.Pool retains it. A pool exposing only store.TxPool has no locally active writes.
+type inFlightWrites interface {
+	InFlight() *store.InFlight
 }
 
 // Applied is which of eventIDs from source ApplyFact has already applied, read in one read-only
@@ -3450,7 +3459,7 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // event took, and the row's write is known to have made it. That is so where the row's landed
 // sequence, Dispatch's own answer to the write (record.OwnWriteAsker.LandedSeq), reaches the
 // event: every event of the write lies between its reading and that sequence. Where the row holds
-// no landed sequence and its writer in this process still waits on Dispatch (OwnWriteInFlight),
+// no landed sequence and its writer in this daemon's registry still waits on Dispatch,
 // the event is no fact to decide yet: it answers a RetryLater that is Waiting, which rolls the
 // fact back, every row with it, and has the consumer apply the event again once the writer has
 // its answer. Where the writer finished with no answer that settles the write — a lost answer, a
@@ -3463,7 +3472,7 @@ func settleObserved(ctx context.Context, tx pgx.Tx, fact Fact) (Fact, bool, erro
 // It runs inside the fact's transaction, under the fact lock and before every handler, so the
 // engine, admission and the Dispatch mirror all see the same asker; a fact that joins a
 // transaction already open on ctx runs it too, and a fact that rolls back puts the rows back.
-func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, arrived, settled Fact) (Fact, error) {
+func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, writes *store.InFlight, arrived, settled Fact) (Fact, error) {
 	issue, ok := settled.(DispatchIssue)
 	if !ok {
 		return settled, nil
@@ -3476,7 +3485,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, arrived, settled Fact) (F
 	// No row is taken past a caller's write whose event may lie below this one unapplied: the
 	// fact waits for that event to apply first (PendingOwnWrite, which the daemon's preparation
 	// settles from Dispatch's event log before the fact comes here).
-	pending, applied, err := pendingOwnWrite(ctx, tx, event.Key, event.Seq, event)
+	pending, applied, err := pendingOwnWrite(ctx, tx, writes, event.Key, event.Seq, event)
 	if err != nil {
 		return nil, err
 	}
@@ -3503,7 +3512,7 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, arrived, settled Fact) (F
 		return settled, nil
 	case asker.LandedSeq > 0 && event.Seq > asker.LandedSeq:
 		return settled, nil
-	case asker.LandedSeq == 0 && OwnWriteIsInFlight(asker.Operation):
+	case asker.LandedSeq == 0 && writes.Active(asker.Operation):
 		return nil, &RetryLater{After: ownWriteSettleWait, Waiting: true, Err: fmt.Errorf(
 			"the event of %s at sequence %d waits for the daemon's status write of it at sequence %d to %s to settle", event.Key, event.Seq, asker.ReadingSeq, asker.Status)}
 	}
@@ -3517,43 +3526,6 @@ func takeOwnWriteAsker(ctx context.Context, tx pgx.Tx, arrived, settled Fact) (F
 // ownWriteSettleWait is how long an event whose write is still in flight waits before it is applied
 // again (takeOwnWriteAsker): the writer answers within its Dispatch client's own bound on a request.
 const ownWriteSettleWait = time.Second
-
-// ownWritesInFlight counts, by operation, the daemon's fenced status writes this process is
-// making that have not settled (OwnWriteInFlight).
-var ownWritesInFlight = struct {
-	sync.Mutex
-	operations map[string]int
-}{operations: map[string]int{}}
-
-// OwnWriteInFlight marks the write of operation in flight in this process, from before its row is
-// recorded until done is called, once its writer has its answer and has kept what it settled
-// (record.Store.LandOwnWriteAsker, DropOwnWriteAsker): an event of that write's issue that would
-// take its asker waits until then (takeOwnWriteAsker), and a route refused at that write's reading
-// posts no fence of it (OwnWriteIsInFlight). Two requests of one operation in flight at once each
-// hold it.
-func OwnWriteInFlight(operation string) (done func()) {
-	ownWritesInFlight.Lock()
-	ownWritesInFlight.operations[operation]++
-	ownWritesInFlight.Unlock()
-	var once sync.Once
-	return func() {
-		once.Do(func() {
-			ownWritesInFlight.Lock()
-			defer ownWritesInFlight.Unlock()
-			if ownWritesInFlight.operations[operation]--; ownWritesInFlight.operations[operation] <= 0 {
-				delete(ownWritesInFlight.operations, operation)
-			}
-		})
-	}
-}
-
-// OwnWriteIsInFlight says whether this process is making the write of operation
-// (OwnWriteInFlight): its writer still waits on Dispatch's answer, or has not yet kept it.
-func OwnWriteIsInFlight(operation string) bool {
-	ownWritesInFlight.Lock()
-	defer ownWritesInFlight.Unlock()
-	return ownWritesInFlight.operations[operation] > 0
-}
 
 // SerializeFacts takes, for tx's life, the lock every fact applies under (ApplyFact): until tx
 // commits or rolls back, no fact resolves a repository and commits an issue recorded on it. The

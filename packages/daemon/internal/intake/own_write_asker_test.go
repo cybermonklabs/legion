@@ -8,7 +8,6 @@ import (
 	"testing"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -25,14 +24,14 @@ const ownWriteIssue = "LEGION-208"
 // writes (own_write_askers) the store holds of the issue.
 type ownWriteRig struct {
 	t     *testing.T
-	pool  *pgxpool.Pool
+	pool  *store.Pool
 	seen  []DispatchIssue
 	facts int
 }
 
 func newOwnWriteRig(t *testing.T) *ownWriteRig {
 	t.Helper()
-	return &ownWriteRig{t: t, pool: migratedPool(t)}
+	return &ownWriteRig{t: t, pool: store.NewPool(migratedPool(t))}
 }
 
 // record records write before its Dispatch write goes, as its writer does
@@ -238,23 +237,21 @@ func TestAnEchoThatTakesItsAskerIsTheRoutesOwnFact(t *testing.T) {
 	}
 }
 
-// An event that would take the asker of a write whose writer, in this process, still waits on
-// Dispatch's answer (OwnWriteInFlight) is no fact to decide yet: ApplyFact answers a RetryLater that
+// An event that would take the asker of a write whose writer, in this daemon's registry, still
+// waits on Dispatch's answer is no fact to decide yet: ApplyFact answers a RetryLater that
 // is Waiting, the handlers see nothing and every row stands, for the consumer to apply the event
 // again. Once the writer has kept Dispatch's answer — the write landed at sequence 5
 // (record.Store.LandOwnWriteAsker) — the same event takes the route's asker. A landed sequence
 // bounds the write's events: the daemon's own event past it is no event of that write. Until the
 // write's own event at its landed sequence applies, that later event waits, since it would pass
 // over the event that says who asked (PendingOwnWrite); after it, the later event takes no asker.
-// The registry of writes in flight is the process's, so the write's operation is this test's own,
-// and its registration ends with the test however the test ends.
+// The registration belongs to the rig's pool and ends with the test however the test ends.
 func TestAnEventOfAWriteInFlightWaitsForItsAnswer(t *testing.T) {
 	t.Parallel()
 	rig := newOwnWriteRig(t)
 	write := routeWrite(4, "todo", claim.RoleController, "")
-	write.Operation += ":" + t.Name()
 	rig.record(write)
-	done := OwnWriteInFlight(write.Operation)
+	done := rig.pool.InFlight().Begin(write.Operation)
 	t.Cleanup(done)
 	_, err := ApplyFact(context.Background(), rig.pool, "dispatch", "in-flight-echo", echoOf(5, "todo"), handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
 		t.Fatalf("the handlers were given %+v while its write was in flight, want nothing", fact)
@@ -302,6 +299,57 @@ func TestAnEventOfAWriteInFlightWaitsForItsAnswer(t *testing.T) {
 	}
 }
 
+// The same operation id in two daemons cannot hold up the other daemon's event or replace its
+// requester. The held daemon still waits, with its row intact, until its own writer releases it.
+// An embedded *store.Pool retains the registry capability used by ApplyFact.
+func TestAnInFlightWriteBelongsOnlyToItsDaemonPool(t *testing.T) {
+	t.Parallel()
+	a, b := newOwnWriteRig(t), newOwnWriteRig(t)
+	first := routeWrite(4, "todo", claim.RoleController, "")
+	second := routeWrite(4, "todo", record.RequesterPerson, "operator")
+	first.Operation, second.Operation = "legion:set_status:"+ownWriteIssue, "legion:set_status:"+ownWriteIssue
+	a.record(first)
+	b.record(second)
+	before := a.rows()
+	done := a.pool.InFlight().Begin(first.Operation)
+	t.Cleanup(done)
+
+	var got *DispatchIssue
+	pool := struct{ *store.Pool }{b.pool}
+	_, err := ApplyFact(t.Context(), pool, "dispatch", "pool-isolation", echoOf(5, "todo"), handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		issue := fact.(DispatchIssue)
+		got = &issue
+		return Result{}, nil
+	}))
+	if err != nil {
+		t.Fatalf("pool B's event was blocked by pool A's in-flight write: %v", err)
+	}
+	if got == nil || got.Requester != second.Requester || got.PersonActor != second.Person || !got.StatusMove || !got.DaemonActor {
+		t.Fatalf("pool B's event = %+v, want its operator requester and status move, not pool A's controller", got)
+	}
+	if rows := b.rows(); len(rows) != 0 {
+		t.Fatalf("pool B's event left rows %q, want its write's row taken", rows)
+	}
+	if !a.pool.InFlight().Active(first.Operation) || b.pool.InFlight().Active(second.Operation) {
+		t.Fatal("pool B's event changed pool A's hold or made pool B's operation active")
+	}
+	_, err = ApplyFact(t.Context(), a.pool, "dispatch", "pool-isolation", echoOf(5, "todo"), handlerFunc(func(_ context.Context, _ pgx.Tx, fact Fact) (Result, error) {
+		t.Fatalf("pool A's handlers received %+v while its own writer was held", fact)
+		return Result{}, nil
+	}))
+	var later *RetryLater
+	if !errors.As(err, &later) || !later.Waiting {
+		t.Fatalf("pool A's held event = %v, want a RetryLater that is Waiting", err)
+	}
+	if rows := a.rows(); !slices.Equal(rows, before) {
+		t.Fatalf("pool A's held row = %q, want unchanged %q", rows, before)
+	}
+	done()
+	if got := a.apply(echoOf(5, "todo")); got.Requester != first.Requester || got.PersonActor != "" || !got.StatusMove {
+		t.Fatalf("pool A's released event = %+v, want its own controller requester and status move", got)
+	}
+}
+
 // The event log settles each row of a status write a caller asked for whose writer never learned
 // how it ended (SettleOwnWrites), by the first issue fact past the row's reading: the write landed
 // where that fact is the daemon's own write of the row's status before the next row's reading, its
@@ -344,7 +392,6 @@ func TestTheEventLogSettlesAWriteWhoseOutcomeItsWriterNeverLearned(t *testing.T)
 			t.Parallel()
 			rig := newOwnWriteRig(t)
 			for _, row := range tc.rows {
-				row.Operation += ":" + tc.name
 				rig.record(row)
 				if tc.landed > 0 {
 					if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -354,7 +401,7 @@ func TestTheEventLogSettlesAWriteWhoseOutcomeItsWriterNeverLearned(t *testing.T)
 					}
 				}
 				if tc.inFlight {
-					t.Cleanup(OwnWriteInFlight(row.Operation))
+					t.Cleanup(rig.pool.InFlight().Begin(row.Operation))
 				}
 			}
 			if err := SettleOwnWrites(t.Context(), rig.pool, ownWriteIssue, tc.from, tc.log, tc.last); err != nil {
@@ -394,8 +441,8 @@ func TestAViewTakesNoAskerAndLeavesItToTheEcho(t *testing.T) {
 	t.Run("the consumer's view of a recorded issue in place of the echo", func(t *testing.T) {
 		t.Parallel()
 		rig := newOwnWriteRig(t)
-		if err := pgx.BeginFunc(t.Context(), rig.pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutIssue(t.Context(), tx, record.Issue{Key: ownWriteIssue, Tree: ownWriteIssue, Project: "LEGION", Title: "root", Phase: phase.Admitted,
+		if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
+			return record.NewStore().PutIssue(ctx, tx, record.Issue{Key: ownWriteIssue, Tree: ownWriteIssue, Project: "LEGION", Title: "root", Phase: phase.Admitted,
 				Generation: 1, Status: "in_progress", Rank: "U", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets"})
 		}); err != nil {
 			t.Fatalf("record %s: %v", ownWriteIssue, err)
@@ -442,9 +489,9 @@ func TestAListingAtAWritesOwnReadingIsNotHeldByThatWrite(t *testing.T) {
 				rig.record(row)
 			}
 			var pending *OwnWritePending
-			if err := pgx.BeginFunc(t.Context(), rig.pool, func(tx pgx.Tx) error {
+			if err := store.Transact(t.Context(), rig.pool, func(ctx context.Context, tx pgx.Tx) error {
 				var err error
-				pending, err = PendingOwnWriteThrough(t.Context(), tx, ownWriteIssue, tc.through)
+				pending, err = PendingOwnWriteThrough(ctx, tx, rig.pool.InFlight(), ownWriteIssue, tc.through)
 				return err
 			}); err != nil {
 				t.Fatalf("read the writes a listing at %d would pass over: %v", tc.through, err)

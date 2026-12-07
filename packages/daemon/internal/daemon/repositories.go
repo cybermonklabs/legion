@@ -2662,14 +2662,14 @@ func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.Dispatc
 		if recorded, err = w.records.Issue(ctx, tx, issue.Key); err != nil {
 			return err
 		}
-		pending, err = intake.PendingOwnWrite(ctx, tx, issue)
+		pending, err = intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
 		return err
 	}); err != nil {
 		return issue, fmt.Errorf("read the record of %s: %w", issue.Key, err)
 	}
 	if pending != nil {
 		if err := w.catchUpOwnWrites(ctx, issue.Key, pending, func(ctx context.Context, tx pgx.Tx) (*intake.OwnWritePending, error) {
-			return intake.PendingOwnWrite(ctx, tx, issue)
+			return intake.PendingOwnWrite(ctx, tx, w.pool.InFlight(), issue)
 		}); err != nil {
 			return issue, err
 		}

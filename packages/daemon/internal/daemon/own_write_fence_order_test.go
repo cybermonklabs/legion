@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"hash/fnv"
 	"maps"
 	"net/http"
 	"net/http/httptest"
@@ -24,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -249,18 +247,10 @@ func startFenceOrderAcceptance(t *testing.T, r *causalRig, client dispatch.Clien
 }
 
 // enqueueFenceOrderStatus uses a person's handover, whose executor can write a closed issue.
-// Its sequence starts in a deterministic range owned by this subtest: ownWrite's outbox operation
-// is process-global, whereas the isolated databases of parallel tests otherwise all start at 1.
 func enqueueFenceOrderStatus(t *testing.T, r *causalRig, observed string) int64 {
 	t.Helper()
-	hash := fnv.New64a()
-	_, _ = hash.Write([]byte(t.Name()))
-	first := int64(uint64(1)<<60 | hash.Sum64()&(uint64(1)<<60-1))
 	var id int64
 	r.transact(func(ctx context.Context, tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `select setval(pg_get_serial_sequence('outbox', 'id'), $1, false)`, first); err != nil {
-			return err
-		}
 		var err error
 		id, err = r.records.EnqueueID(ctx, tx, mustOutboxRow(t, mnwChild, record.PersonHandoverStatusWrite("todo", observed), r.clock()))
 		return err
@@ -454,7 +444,7 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	defer original.after.open()
 	call := startFenceOrderStatus(t, r, original, reading.LastSeq)
 	operation := receiveBeforeAnswer[string](t, "the original route to reserve its reading before sending", original.entered, call)
-	if !intake.OwnWriteIsInFlight(operation) {
+	if !r.pool.InFlight().Active(operation) {
 		t.Fatal("the original route is not locally in flight at its reserved reading")
 	}
 	standing := ownWriteRowsIn(t, r.pool, mnwChild)
@@ -513,7 +503,7 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	if body != wantFence || writer.statusWrites.Load() != 0 {
 		t.Fatalf("the conflicting writer posted %q and sent %d status writes, want only %q", body, writer.statusWrites.Load(), wantFence)
 	}
-	if !intake.OwnWriteIsInFlight(operation) {
+	if !r.pool.InFlight().Active(operation) {
 		t.Fatal("the fence was not committed while the original caller remained locally in flight")
 	}
 	if got := ownWriteRowsIn(t, r.pool, mnwChild); !slices.Equal(got, standing) {
@@ -544,8 +534,8 @@ func runFenceOrder(t *testing.T, accepting, statusFirst bool) {
 	if statusFirst {
 		wantCode = http.StatusBadGateway
 	}
-	if answer.Code != wantCode || intake.OwnWriteIsInFlight(operation) {
-		t.Fatalf("the original route = %d %s, in flight %v; want %d and its registration released", answer.Code, answer.Body, intake.OwnWriteIsInFlight(operation), wantCode)
+	if answer.Code != wantCode || r.pool.InFlight().Active(operation) {
+		t.Fatalf("the original route = %d %s, in flight %v; want %d and its registration released", answer.Code, answer.Body, r.pool.InFlight().Active(operation), wantCode)
 	}
 	if accepting {
 		change.holds(t, r, "after the original route answered")
@@ -685,7 +675,7 @@ func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t 
 			if got := fenceOrderRequests(t, r); !slices.Equal(got, requestsBefore) {
 				t.Fatalf("the refused route changed requests from %q to %q", requestsBefore, got)
 			}
-			if operation == "" || !intake.OwnWriteIsInFlight(operation) {
+			if operation == "" || !r.pool.InFlight().Active(operation) {
 				t.Fatalf("the %s writer's operation %q is not locally in flight", name, operation)
 			}
 			active.before.open()
@@ -699,7 +689,7 @@ func TestARefusedRouteLeavesActiveDaemonWritersUnfencedAgainstScratchDispatch(t 
 				}
 				outboxDone = nil
 			}
-			if intake.OwnWriteIsInFlight(operation) {
+			if r.pool.InFlight().Active(operation) {
 				t.Fatalf("the finished %s operation %q is still registered in flight", name, operation)
 			}
 			events := loggedEventsAfter(t, r.client, mnwChild, reading.LastSeq)
