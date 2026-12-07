@@ -1,11 +1,13 @@
-# acquire-without-guard: acquiring a held lock violates mutex.
+# acquire-without-guard, made a no-op for a negative control: its guard gives way only once the
+# count of releases reaches 9, which the cap of 8 never lets it, so mutex still holds.
 --- a/tests/models/fixture/fixture.qnt
 +++ b/tests/models/fixture/fixture.qnt
-@@ -10,7 +10,6 @@ module fixture {
+@@ -14,7 +14,7 @@ module fixture {
    }
  
    action acquire(c: str): bool = all {
 -    holders == Set(),
++    holders == Set() or releases >= 9,
      holders' = holders.union(Set(c)),
      entered' = entered.union(Set(c)),
-   }
+     releases' = releases,

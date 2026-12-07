@@ -132,6 +132,8 @@ jobs:
         working-directory: tests/models/fixture
         run: ../../../.github/scripts/quint-check.sh violate fixture.qnt --seed 0x51a7 --samples 10000 --steps 12 --tlc-fallback --heap 2G --workers 1 'not(bothEntered)'
       - id: check-fixture-mutex-catches-acquire-without-guard
+        # For this control alone: the step runs after the witness step failed, so the job names both.
+        if: ${{ !cancelled() }}
         name: Catch the planted fault acquire-without-guard
         working-directory: tests/models/fixture
         run: |
