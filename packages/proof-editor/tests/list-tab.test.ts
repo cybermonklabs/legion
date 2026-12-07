@@ -153,11 +153,20 @@ function placeAfter(view: EditorView, word: string): void {
   placeCaret(view, caret);
 }
 
-/** One shared Undo by the writer; the reader then shows the same items. */
-function undoTo({ alice, bob, sync }: Room, expected: Item[]): void {
+/**
+ * One shared Undo by the writer; the reader then shows the same items, and the writer's caret sits
+ * at `caret`: the words of the paragraph that holds its anchor, and its offset in them.
+ */
+function undoTo(
+  { alice, bob, sync }: Room,
+  expected: Item[],
+  caret: [words: string, offset: number]
+): void {
   expect(pressKey(alice, "Mod-z").defaultPrevented).toBe(true);
   sync();
   for (const view of [alice, bob]) expect(itemsOf(view.state.doc)).toEqual(expected);
+  const { $anchor } = alice.state.selection;
+  expect([$anchor.parent.textContent, $anchor.parentOffset]).toEqual(caret);
 }
 
 for (const spaced of [false, true]) {
@@ -186,8 +195,8 @@ for (const spaced of [false, true]) {
         try {
           expect(pressKey(alice, "Shift-Tab").defaultPrevented).toBe(true);
           expect(itemsOf(alice.state.doc)).toEqual(flat);
-          undoTo(room, nested);
-          undoTo(room, flat);
+          undoTo(room, nested, ["D", 1]);
+          undoTo(room, flat, ["D", 1]);
         } finally {
           setSystemTime();
         }
@@ -209,14 +218,22 @@ test("shared Undo reverses Tab pressed right after typing and keeps the typing",
         ["A", null],
         ["Bx", "A"],
       ]);
-      undoTo(room, [
-        ["A", null],
-        ["Bx", null],
-      ]);
-      undoTo(room, [
-        ["A", null],
-        ["B", null],
-      ]);
+      undoTo(
+        room,
+        [
+          ["A", null],
+          ["Bx", null],
+        ],
+        ["Bx", 2]
+      );
+      undoTo(
+        room,
+        [
+          ["A", null],
+          ["B", null],
+        ],
+        ["B", 1]
+      );
     },
     SHARED_UNDO
   );
@@ -234,14 +251,22 @@ test("shared Undo reverses typing right after Tab before the Tab", async () => {
         ["A", null],
         ["Bx", "A"],
       ]);
-      undoTo(room, [
-        ["A", null],
-        ["B", "A"],
-      ]);
-      undoTo(room, [
-        ["A", null],
-        ["B", null],
-      ]);
+      undoTo(
+        room,
+        [
+          ["A", null],
+          ["B", "A"],
+        ],
+        ["B", 1]
+      );
+      undoTo(
+        room,
+        [
+          ["A", null],
+          ["B", null],
+        ],
+        ["B", 1]
+      );
     },
     SHARED_UNDO
   );
