@@ -28,6 +28,7 @@ import { MIN_REFETCH_INTERVAL_MS, refreshQueries, trackQueryFetches } from "./qu
 import {
   INTERACTIVE_READ,
   openPageLoadScope,
+  promoteFetchOut,
   READ_SCOPE_QUIET_MS,
   readContextOf,
   readerOf,
@@ -1906,6 +1907,67 @@ test("a person's ask of the sign-in check whose check a background ask replaced 
   }
 });
 
+// The same replacement while the browser is offline, as a live socket refused then makes it: the
+// background ask cancels the person's check and starts its own, which the network pauses before
+// its function runs. The person's ask still promotes that check, so once the network returns it
+// goes at once as the person's read, past a budget that admits nothing, and the person's ask
+// answers.
+test("a person's ask of the sign-in check whose check a background ask replaced offline answers once the network returns, past a budget that admits nothing, the paused check named interactive", async () => {
+  jest.useFakeTimers();
+  const server = admittedServer(200);
+  const queryClient = new DispatchQueryClient({
+    api: server.api,
+    defaultOptions: { queries: { retry: false } },
+  });
+  // Mounted, as the page's provider mounts it, so its queries hear the network come back.
+  queryClient.mount();
+  queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: "alice" });
+  const unsubscribe = new QueryObserver(queryClient, {
+    queryFn: readsWhoAmI,
+    queryKey: ["whoami"],
+    staleTime: Number.POSITIVE_INFINITY,
+  }).subscribe(() => {});
+  const answered: string[] = [];
+  try {
+    await settle();
+    const person = askSignInAgain(queryClient, INTERACTIVE_READ).then(() => {
+      answered.push("person");
+    });
+    await settle();
+    expect(server.sent.map(({ read }) => read)).toEqual(["interactive"]);
+    onlineManager.setOnline(false);
+    void askSignInAgain(queryClient).then(() => {
+      answered.push("background");
+    });
+    await advance(1_000);
+    expect({
+      answered,
+      check: queryClient.getQueryState(["whoami"])?.fetchStatus,
+      sent: server.sent.map(({ read }) => read),
+    }).toEqual({ answered: [], check: "paused", sent: ["interactive"] });
+    onlineManager.setOnline(true);
+    await advance(1_000);
+    expect({
+      answered: [...answered].sort(),
+      sent: server.sent.map(({ read }) => read),
+      starts: server.held.starts(),
+      waiting: server.held.waiting(),
+    }).toEqual({
+      answered: ["background", "person"],
+      sent: ["interactive", "interactive"],
+      starts: 0,
+      waiting: 0,
+    });
+    await person;
+  } finally {
+    onlineManager.setOnline(true);
+    jest.useRealTimers();
+    unsubscribe();
+    queryClient.unmount();
+    queryClient.clear();
+  }
+});
+
 // A read a write's hold gave up - cancelled while it waited, by a press that cancels it bare (a
 // board move) - is read again once the hold ends (`holdBackReads`): as the person's read when
 // their write's answer ends it, and as the page's own when its deadline or the write's live event
@@ -2171,6 +2233,58 @@ test("a person's read that meets a background read waiting for its start ends th
   } finally {
     unsubscribe();
     queryClient.clear();
+  }
+});
+
+// A background refresh the network paused as it started has no read yet, since its function has
+// not run. A person's read that meets it - a press that joins it (`promoteFetchOut`), or a
+// prefetch that joins it rather than starting another - marks it, and its read is decided as one
+// already promoted. So once the network returns it goes at once, past a budget that admits
+// nothing, and names `interactive`.
+test("a person's read that meets a background refresh the network paused as it started sends it at once as interactive once the network returns, past a budget that admits nothing", async () => {
+  for (const meeting of ["press", "prefetch"] as const) {
+    const server = admittedServer();
+    const queryClient = new DispatchQueryClient({
+      api: server.api,
+      defaultOptions: { queries: { retry: false } },
+    });
+    // Mounted, as the page's provider mounts it, so its queries hear the network come back.
+    queryClient.mount();
+    const queryKey = ["issue", "CORE-1"];
+    queryClient.setQueryData(queryKey, { event_head: "0", kind: "user", login: "alice" });
+    const unsubscribe = new QueryObserver(queryClient, {
+      queryFn: readsWhoAmI,
+      queryKey,
+      staleTime: Number.POSITIVE_INFINITY,
+    }).subscribe(() => {});
+    try {
+      await settle();
+      onlineManager.setOnline(false);
+      refreshQueries(queryClient, [{ exact: true, queryKey }]);
+      await settle();
+      const query = queryClient.getQueryCache().find({ exact: true, queryKey });
+      expect({ check: query?.state.fetchStatus, sent: server.sent }).toEqual({
+        check: "paused",
+        sent: [],
+      });
+      if (query !== undefined && meeting === "press") promoteFetchOut(queryClient, query);
+      if (meeting === "prefetch") {
+        void queryClient.prefetchQuery({ queryFn: readsWhoAmI, queryKey });
+      }
+      onlineManager.setOnline(true);
+      await settle();
+      expect({
+        meeting,
+        sent: server.sent.map(({ read }) => read),
+        starts: server.held.starts(),
+        waiting: server.held.waiting(),
+      }).toEqual({ meeting, sent: ["interactive"], starts: 0, waiting: 0 });
+    } finally {
+      onlineManager.setOnline(true);
+      unsubscribe();
+      queryClient.unmount();
+      queryClient.clear();
+    }
   }
 });
 

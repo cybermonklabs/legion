@@ -4,7 +4,7 @@ import { QueryObserver } from "@tanstack/react-query";
 import { IDBFactory } from "fake-indexeddb";
 import { http } from "msw";
 
-import { jump, onFakeClock, onRealTurns, settle } from "../../__tests__/fake-clock";
+import { jump, onFakeClock, onRealTurns, settle, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import {
   ADMISSION_DATABASE,
@@ -17,6 +17,7 @@ import {
 } from "../../api/background-admission";
 import { createApiClient, type ReadAdmission } from "../../api/client";
 import { DispatchQueryClient } from "../../api/query-client";
+import { MIN_REFETCH_INTERVAL_MS, refreshQueries } from "../../api/query-refresh";
 import { openInteractiveScope, readInBackground, readingAs } from "../../api/read-purpose";
 import { knownSessionQuery } from "./known-sessions";
 
@@ -166,6 +167,16 @@ function readInTheBackground(client: DispatchQueryClient, ...sessions: string[])
   }
 }
 
+/** Starts a recovery read of each of `sessions`, as the whole-cache refresh after an incomplete
+ *  replay does. */
+function readInRecovery(client: DispatchQueryClient, ...sessions: string[]): void {
+  for (const session of sessions) {
+    void readingAs(client, { origin: "recovery", purpose: "background" }, () =>
+      client.prefetchQuery(knownSessionQuery(session))
+    );
+  }
+}
+
 /** Removes the query of `session` from the cache. */
 function remove(client: DispatchQueryClient, session: string): void {
   client.removeQueries({ exact: true, queryKey: knownSessionQuery(session).queryKey });
@@ -257,6 +268,38 @@ for (const when of WHENS) {
       });
     });
   }
+}
+
+// A background batch whose every read's fetch TanStack gives up with a cancel - as
+// `replaceQueryData` and `askSignInAgain` make one before they read again - is called off, whether
+// it has yet to ask for its start or waits for it (`ReadOwner.ended`): it sends nothing, even once
+// a start comes.
+for (const when of WHENS) {
+  test(`a background batch whose every read's fetch TanStack cancels sends nothing, even once a start comes (${when})`, async () => {
+    await onFakeClock(async () => {
+      const server = knownSessionServer();
+      const client = server.client();
+      try {
+        readInTheBackground(client, "s-listed", "s-never");
+        if (when === "while it waits for its start") {
+          await jump(0);
+          expect(server.held.waiting()).toBe(1);
+        }
+        // Every read of the batch, as one cancel of the key their queries share.
+        void client.cancelQueries({ queryKey: ["known-session"] });
+        await jump(0);
+        expect(server.held.waiting()).toBe(0);
+        server.held.grant();
+        await jump(0);
+        expect({ sent: server.sent, starts: server.held.starts() }).toEqual({
+          sent: [],
+          starts: 0,
+        });
+      } finally {
+        client.clear();
+      }
+    });
+  });
 }
 
 // One read leaving the cache leaves the batch's request for the reads still held: removed before
@@ -435,6 +478,47 @@ async function emptyBudget(shared: IDBFactory): Promise<void> {
   }
 }
 
+/**
+ * A Dispatch behind the page's own coordinator of background starts (`BackgroundAdmission`),
+ * which starts a targeted request before any recovery one, over a budget left empty
+ * (`emptyBudget`): `knownSessionServer`'s, with `asked`, the origin each request asked the
+ * coordinator for, in order. `waits` counts the coordinator's waits for a token still out.
+ * `nextStart` moves the clock to the end of the first such wait, once the coordinator waits for
+ * one, and lets the start it brings reach transport.
+ */
+async function coordinatedServer() {
+  const shared = new IDBFactory();
+  await emptyBudget(shared);
+  // When each of the coordinator's waits for a token still out ends.
+  const waits = new Set<{ readonly at: number }>();
+  const coordinator = new BackgroundAdmission({
+    indexedDB: shared,
+    locks: undefined,
+    now: () => Date.now(),
+    visibility: { isFocused: () => true, subscribe: () => () => {} },
+    wait: (ms, signal) => {
+      const end = { at: Date.now() + ms };
+      waits.add(end);
+      return sleep(ms, signal).finally(() => waits.delete(end));
+    },
+  });
+  const asked: AdmissionOrigin[] = [];
+  const server = knownSessionServer({
+    admit: (request) => {
+      asked.push(request.origin);
+      return coordinator.admit(request);
+    },
+  });
+  const nextStart = async (what: string) => {
+    await onRealTurns(() => waits.size === 1, `the coordinator waiting for a token for ${what}`);
+    const next = Math.min(...[...waits].map(({ at }) => at));
+    jest.advanceTimersByTime(Math.max(1, next - Date.now()));
+    const sent = server.sent.length;
+    await onRealTurns(() => server.sent.length === sent + 1, `${what} sent`);
+  };
+  return { asked, nextStart, server, waits: () => waits.size };
+}
+
 // A batch's request waits for its start as urgent as the most urgent read still held on it: once
 // its only targeted read leaves the cache while a recovery read stays, it withdraws its request
 // for a start and asks again as a recovery read. So, through the page's own coordinator
@@ -442,45 +526,13 @@ async function emptyBudget(shared: IDBFactory): Promise<void> {
 // read asked after it starts first, and the batch still goes once, for the read that stayed.
 test("a waiting batch whose only targeted read leaves the cache asks again as recovery, and a targeted read asked later starts first", async () => {
   await onFakeClock(async () => {
-    const shared = new IDBFactory();
-    await emptyBudget(shared);
-    // When each of the coordinator's waits for a token still out ends.
-    const waits = new Set<{ readonly at: number }>();
-    const coordinator = new BackgroundAdmission({
-      indexedDB: shared,
-      locks: undefined,
-      now: () => Date.now(),
-      visibility: { isFocused: () => true, subscribe: () => () => {} },
-      wait: (ms, signal) => {
-        const end = { at: Date.now() + ms };
-        waits.add(end);
-        return sleep(ms, signal).finally(() => waits.delete(end));
-      },
-    });
-    const asked: AdmissionOrigin[] = [];
-    const server = knownSessionServer({
-      admit: (request) => {
-        asked.push(request.origin);
-        return coordinator.admit(request);
-      },
-    });
+    const { asked, nextStart, server, waits } = await coordinatedServer();
     const client = server.client();
-    // Moves the clock to the end of the first wait for a token, once the coordinator waits for
-    // one, and lets the start it brings reach transport.
-    const nextStart = async (what: string) => {
-      await onRealTurns(() => waits.size === 1, `the coordinator waiting for a token for ${what}`);
-      const next = Math.min(...[...waits].map(({ at }) => at));
-      jest.advanceTimersByTime(Math.max(1, next - Date.now()));
-      const sent = server.sent.length;
-      await onRealTurns(() => server.sent.length === sent + 1, `${what} sent`);
-    };
     try {
       readInTheBackground(client, "s-listed");
-      void readingAs(client, { origin: "recovery", purpose: "background" }, () =>
-        client.prefetchQuery(knownSessionQuery("s-never"))
-      );
+      readInRecovery(client, "s-never");
       await jump(0);
-      await onRealTurns(() => waits.size === 1, "the batch waiting for a token");
+      await onRealTurns(() => waits() === 1, "the batch waiting for a token");
       remove(client, "s-listed");
       await settle();
       readInTheBackground(client, "s-other");
@@ -505,6 +557,102 @@ test("a waiting batch whose only targeted read leaves the cache asks again as re
     }
   });
 });
+
+// A targeted refresh that reaches a read of a recovery batch still waiting for its start makes
+// the batch's one request a targeted one (`ReadOwner.targeted`). So the page's own coordinator,
+// which starts a targeted request before any recovery one, admits that batch before a recovery
+// request asked before it, and the batch still goes once.
+test("a targeted refresh of a read of a recovery batch waiting for its start has the batch admitted before a recovery request asked before it", async () => {
+  await onFakeClock(async () => {
+    const { asked, nextStart, server, waits } = await coordinatedServer();
+    const client = server.client();
+    try {
+      readInRecovery(client, "s-other");
+      await jump(0);
+      await onRealTurns(() => waits() === 1, "the first batch waiting for a token");
+      readInRecovery(client, "s-listed", "s-never");
+      await jump(0);
+      await onRealTurns(() => asked.length === 2, "the second batch asking for a start");
+      refreshQueries(client, [{ exact: true, queryKey: knownSessionQuery("s-never").queryKey }]);
+      await settle();
+      await nextStart("the first start");
+      await nextStart("the second start");
+      // What each request asked the coordinator for, in order, and what reached transport.
+      expect({ asked, sent: server.sent }).toEqual({
+        asked: ["recovery", "recovery"],
+        sent: [
+          { ids: ["s-listed", "s-never"], read: "background" },
+          { ids: ["s-other"], read: "background" },
+        ],
+      });
+      await settle();
+      expect(answers(client, "s-listed", "s-never", "s-other")).toEqual([
+        { known: true, title: "Planner" },
+        { known: false, title: undefined },
+        { known: false, title: undefined },
+      ]);
+    } finally {
+      client.clear();
+    }
+  });
+});
+
+// A targeted refresh that reaches a read of a recovery batch already sent - after its start came,
+// or at once beside the page's first load - finds a fetch that has begun to compose its answer
+// (`ReadOwner.composing`). The answer on its way was composed before the refresh, so it does not
+// answer the refresh. A second request follows for the read the refresh named, once the first
+// has landed and the interval since that read began has passed.
+for (const sending of ["after its start came", "at once beside the page's first load"] as const) {
+  test(`a targeted refresh of a read of a recovery batch already sent is followed by a second request (${sending})`, async () => {
+    await onFakeClock(async () => {
+      const server = knownSessionServer();
+      server.hold();
+      const client = server.client();
+      // Drawn and answered before, so the whole-cache refresh reads them again.
+      const unsubscribes = ["s-listed", "s-never"].map((session) => {
+        client.setQueryData(knownSessionQuery(session).queryKey, {
+          known: session === "s-listed",
+          title: undefined,
+        });
+        return new QueryObserver(client, knownSessionQuery(session)).subscribe(() => {});
+      });
+      try {
+        // The whole-cache refresh after an incomplete replay.
+        refreshQueries(client);
+        if (sending === "at once beside the page's first load") {
+          void readingAs(client, { purpose: "initial" }, () =>
+            client.prefetchQuery(knownSessionQuery("s-other"))
+          );
+        }
+        await jump(0);
+        if (sending === "after its start came") {
+          expect(server.held.waiting()).toBe(1);
+          server.held.grant();
+          await jump(0);
+        }
+        const first =
+          sending === "after its start came"
+            ? { ids: ["s-listed", "s-never"], read: "background" }
+            : { ids: ["s-listed", "s-never", "s-other"], read: "initial" };
+        expect(server.sent).toEqual([first]);
+        refreshQueries(client, [{ exact: true, queryKey: knownSessionQuery("s-never").queryKey }]);
+        server.answer();
+        await jump(0);
+        await settle();
+        await tick(MIN_REFETCH_INTERVAL_MS);
+        server.held.grant();
+        await jump(0);
+        expect({ requests: server.sent, sending }).toEqual({
+          requests: [first, { ids: ["s-never"], read: "background" }],
+          sending,
+        });
+      } finally {
+        for (const unsubscribe of unsubscribes) unsubscribe();
+        client.clear();
+      }
+    });
+  });
+}
 
 // A read whose query left the cache promotes nothing: a person's read meeting its fetch after the
 // removal - an observer of the removed query mounting again in a person's scope, which TanStack

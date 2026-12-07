@@ -78,6 +78,10 @@
  * so the read the person waits on would otherwise wait behind the budget, which no read of a
  * person's does. A press that joins such a fetch with no call of the client and no mount - Show
  * more meeting the history's own read of the next page - says so itself (`promoteFetchOut`). A
+ * fetch the network paused as it started has no read yet, since its function has not run. Where
+ * its fetch metadata says a background read, a person's read that meets it marks that fetch, and
+ * the fetch's first call of its function decides its read as one already promoted. That mark
+ * goes once the query is idle with no read decided for it, or once the query leaves the cache. A
  * fetch whose query leaves the cache is released (`ReadOwner.released`), so a wait to send it
  * ends without sending.
  *
@@ -189,6 +193,15 @@ interface FetchRead {
   readonly retarget: () => boolean;
 }
 
+/** A fetch out with no read decided yet (its promise), and what its read is decided as once its
+ *  function first runs: promoted, where a person's read met it (`promote`), and moved to
+ *  `targeted`, where a targeted refresh reached it (`retarget`). */
+interface FetchMark {
+  readonly fetch: Promise<unknown>;
+  promoted: boolean;
+  retargeted: boolean;
+}
+
 /** Whether `read`'s fetch is `query`'s fetch out now: the query's promise, with the query
  *  fetching or paused by the network. */
 function isOut(query: Query, read: FetchRead): boolean {
@@ -197,17 +210,23 @@ function isOut(query: Query, read: FetchRead): boolean {
   );
 }
 
-/** Whether `query`'s fetch out has no read decided yet, `read` being the query's last decided
- *  one, and says in its fetch metadata that it is a background read of the whole-cache refresh
- *  after an incomplete replay (`readFetchMeta`). The network paused such a fetch as it started:
- *  it calls its function once the network returns. */
-function undecidedRecovery(query: Query, read: FetchRead | undefined): boolean {
+/** The fetch metadata of `query`'s fetch out where that fetch has no read decided yet, `read`
+ *  being the query's last decided one, and null where it has one or no fetch is out. The network
+ *  paused such a fetch as it started: it calls its function once the network returns. */
+function undecidedMeta(query: Query, read: FetchRead | undefined): ReadFetchMeta | null {
   const fetch = query.promise;
   if (fetch === undefined || query.state.fetchStatus === "idle" || read?.fetch === fetch) {
-    return false;
+    return null;
   }
   // Read as what `ReadFetchMeta` says, as `#decide` reads it.
-  const meta = query.state.fetchMeta as ReadFetchMeta | null;
+  return query.state.fetchMeta as ReadFetchMeta | null;
+}
+
+/** Whether `query`'s fetch out has no read decided yet, `read` being the query's last decided
+ *  one, and says in its fetch metadata that it is a background read of the whole-cache refresh
+ *  after an incomplete replay (`readFetchMeta`). */
+function undecidedRecovery(query: Query, read: FetchRead | undefined): boolean {
+  const meta = undecidedMeta(query, read);
   return meta?.read === "background" && meta.origin === "recovery";
 }
 
@@ -323,11 +342,11 @@ export class ReadPurposes {
   readonly #api: WriteOnlyApiClient;
   /** Each query's last fetch's read, by the query: the one current while its fetch is out. */
   readonly #reads = new WeakMap<Query, FetchRead>();
-  /** The fetch of each query that a targeted refresh reached before its read was decided - the
-   *  network paused it as it started - which decides its read as one already moved to `targeted`
-   *  (`retarget`). A mark goes once its query is idle or leaves the cache, so no settled fetch's
-   *  promise is held by it. */
-  readonly #retargets = new WeakMap<Query, Promise<unknown>>();
+  /** What befell each query's fetch out before its read was decided - the network paused it as
+   *  it started - which its read is decided with (`#decide`): a person's read met it (`promote`),
+   *  or a targeted refresh reached it (`retarget`). A mark goes once its query is idle or leaves
+   *  the cache, so no settled fetch's promise is held by it. */
+  readonly #marks = new WeakMap<Query, FetchMark>();
   /** The read the synchronous call in progress declares for the fetches it starts (`declaring`),
    *  and the queries whose fetch began during it. */
   #declared: ReadRequestContext | undefined;
@@ -339,15 +358,15 @@ export class ReadPurposes {
     this.#api = api;
     readPurposes.set(client, this);
     // One subscription for the client: a fetch that begins inside a declaring call is noted for
-    // it, a query that leaves the cache releases its fetch's read and drops its mark
-    // (`#retargets`), a query left idle drops its mark, a change after which a fetch is no longer
-    // its query's fetch out ends that fetch's read, and a mount while a scope is open - TanStack
-    // adds the observer to its query before it fetches, and joins a fetch already out - promotes
-    // that fetch, as a person's imperative read does (the module's comment says why).
+    // it, a query that leaves the cache releases its fetch's read and drops its mark (`#marks`),
+    // a query left idle drops its mark, a change after which a fetch is no longer its query's
+    // fetch out ends that fetch's read, and a mount while a scope is open - TanStack adds the
+    // observer to its query before it fetches, and joins a fetch already out - promotes that
+    // fetch, as a person's imperative read does (the module's comment says why).
     client.getQueryCache().subscribe((event) => {
       if (event.type === "removed") {
         this.#reads.get(event.query)?.release();
-        this.#retargets.delete(event.query);
+        this.#marks.delete(event.query);
         return;
       }
       if (event.type === "observerAdded") {
@@ -365,7 +384,7 @@ export class ReadPurposes {
       // A fetch given up before its function ran - a cancel or a reset while the network paused
       // it - leaves its query idle with no read decided for it, and its mark goes. A fetch whose
       // read was decided took its mark then (`#decide`).
-      if (event.query.state.fetchStatus === "idle") this.#retargets.delete(event.query);
+      if (event.query.state.fetchStatus === "idle") this.#marks.delete(event.query);
       if (event.action.type === "fetch") this.#started?.add(event.query);
     });
   }
@@ -409,10 +428,16 @@ export class ReadPurposes {
   }
 
   /** Promotes the fetch of `query` out now, where it is a background read: a person's read met
-   *  it. A fetch that has settled is no longer out, and is left as it was. */
+   *  it. A fetch out with no read decided yet whose fetch metadata says a background read is
+   *  marked, so its read is decided as one already promoted. A fetch that has settled is no
+   *  longer out, and is left as it was. */
   promote(query: Query): void {
     const read = this.#reads.get(query);
+    const fetch = query.promise;
     if (read !== undefined && isOut(query, read)) read.promote();
+    else if (fetch !== undefined && undecidedMeta(query, read)?.read === "background") {
+      this.#markOf(query, fetch).promoted = true;
+    }
   }
 
   /** Moves the fetch of `query` out now to `targeted` for a targeted refresh, where it is a
@@ -423,7 +448,9 @@ export class ReadPurposes {
     const read = this.#reads.get(query);
     if (read !== undefined && isOut(query, read)) return read.retarget();
     const fetch = query.promise;
-    if (fetch !== undefined && undecidedRecovery(query, read)) this.#retargets.set(query, fetch);
+    if (fetch !== undefined && undecidedRecovery(query, read)) {
+      this.#markOf(query, fetch).retargeted = true;
+    }
     return false;
   }
 
@@ -475,15 +502,25 @@ export class ReadPurposes {
     return read;
   }
 
+  /** The mark of `fetch`, `query`'s fetch out with no read decided yet, made where it has none. A
+   *  new mark takes the place of one a fetch before it left. */
+  #markOf(query: Query, fetch: Promise<unknown>): FetchMark {
+    const known = this.#marks.get(query);
+    if (known?.fetch === fetch) return known;
+    const mark: FetchMark = { fetch, promoted: false, retargeted: false };
+    this.#marks.set(query, mark);
+    return mark;
+  }
+
   #decide(query: Query | undefined, fetch: Promise<unknown> | undefined): FetchRead {
     // Read as what `ReadFetchMeta` says, since TanStack names no type to merge it into; only
     // Dispatch writes its `read` and `origin` (`readFetchMeta`).
     const meta = (query?.state.fetchMeta ?? null) as ReadFetchMeta | null;
-    // A targeted refresh reached this very fetch before its read was decided (`retarget`). A mark
-    // left by a fetch that this one replaced goes too.
-    const retargeted =
-      query !== undefined && fetch !== undefined && this.#retargets.get(query) === fetch;
-    if (query !== undefined) this.#retargets.delete(query);
+    // A person's read met this very fetch, or a targeted refresh reached it, before its read was
+    // decided (`promote`, `retarget`). A mark left by a fetch that this one replaced goes too.
+    const mark = query === undefined ? undefined : this.#marks.get(query);
+    const marked = fetch !== undefined && mark?.fetch === fetch ? mark : undefined;
+    if (query !== undefined) this.#marks.delete(query);
     const declared = this.#declared;
     let purpose: ReadPurpose;
     let origin: ReadOrigin = "targeted";
@@ -548,10 +585,12 @@ export class ReadPurposes {
       },
     };
     if (fetch !== undefined) scope?.join(fetch);
-    // A background fetch a person's call started in passing is theirs from its first attempt.
-    if (declared?.purpose === "interactive") read.promote();
-    // Moved before its first attempt asks for a start, so that attempt waits as a targeted one.
-    if (retargeted) read.retarget();
+    // A background fetch a person's call started in passing, or one a person's read met before
+    // its read was decided, is theirs from its first attempt.
+    if (declared?.purpose === "interactive" || marked?.promoted === true) read.promote();
+    // Moved before its first attempt asks for a start, so that attempt waits as a targeted one. A
+    // fetch promoted above stays as it is, since nothing moves a read a person's read has met.
+    if (marked?.retargeted === true) read.retarget();
     return read;
   }
 }
@@ -586,8 +625,10 @@ export function readInBackground<T>(client: QueryClient, call: () => T): T {
  * (`ReadOwner.promoted`): its wait for the budget ends at once, and its attempts name
  * `interactive` from then on. It is for a person's press that joins that fetch rather than
  * starting one, and so runs no call of the client and mounts nothing, either of which would
- * promote it. A fetch that has settled is left as it was, and a client that keeps no purposes
- * promotes nothing.
+ * promote it. A fetch the network paused as it started has no read yet: where its fetch metadata
+ * says a background read, it is marked, and its read is decided as one already promoted once its
+ * function first runs. A fetch that has settled is left as it was, and a client that keeps no
+ * purposes promotes nothing.
  */
 export function promoteFetchOut(client: QueryClient, query: Query): void {
   readPurposes.get(client)?.promote(query);
