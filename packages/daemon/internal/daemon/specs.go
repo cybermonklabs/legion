@@ -172,6 +172,14 @@ type specs struct {
 	// start is refused (workspace.ProvisionReviewClone), on the daemon's host (ensureReviewClone)
 	// and in a pod's role-init alike. nil for a daemon with no workflow.
 	reviewHead func(ctx context.Context, issue string) (string, error)
+	// mergedHeads is the merged heads an issue's record names at the launch, read from the
+	// daemon's own store (launchMergedHeads, over store.Store.MergedHeads): what a worker's launch
+	// carries (runtime.SpawnSpec.MergedHeads) for the read the Sandbox runtime makes before a
+	// launch's own replacement of the issue's pod (its launchTaken), which leaves each head and its
+	// ancestors out. Boot sets it only under a runtime that makes that read
+	// (runtime.PodWorkspaceReader); under any other, tmux's among them, and in a test whose specs
+	// literal leaves it out, it is nil, and a launch reads and carries no head.
+	mergedHeads func(ctx context.Context, issue string) ([]string, error)
 }
 
 // rolePromptPath is where a claim's role prompt is kept for every launch of it.
@@ -283,6 +291,15 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 			return runtime.SpawnSpec{}, fmt.Errorf("the repository of %s: %w", c.Token, err)
 		}
 		spec.Repository, spec.DefaultBranch, corrected = read.Repo, read.DefaultBranch, read.Corrected
+	}
+	// The merged heads are read right before the launch, as every other read of the issue's
+	// workspace reads them: a launch that cannot read them fails, as one whose repository cannot be
+	// read does, rather than have its pod's read count a merged pull request's final head as work
+	// the replacement took.
+	if s.mergedHeads != nil {
+		if spec.MergedHeads, err = s.mergedHeads(ctx, c.Issue); err != nil {
+			return runtime.SpawnSpec{}, fmt.Errorf("the merged heads of %s: %w", c.Token, err)
+		}
 	}
 	spec.IssueTrailer = s.issueTrailer(spec.Repository, c.Issue)
 	if c.Role == claim.RoleReviewer && s.reviewHead != nil && !spec.Repository.IsZero() {

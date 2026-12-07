@@ -115,7 +115,7 @@ describe("Dispatch pictures", () => {
     }
   });
 
-  test("a pending picture shows its caption without an img beside web and Dispatch pictures", async () => {
+  test("a pending picture shows the words Uploading <caption>… without an img beside web and Dispatch pictures", async () => {
     const view = render(
       withQueries(
         <MarkdownBody
@@ -135,7 +135,7 @@ describe("Dispatch pictures", () => {
       const pending = body.getByRole("img", { name: "Uploading sending.png" });
       expect(pending.tagName).toBe("SPAN");
       expect(pending).toHaveAttribute("data-dispatch-pending-picture", "");
-      expect(pending.textContent).toBe("sending.png");
+      expect(pending.textContent).toBe("Uploading sending.png…");
       expect(view.container.querySelectorAll("img")).toHaveLength(2);
     } finally {
       view.unmount();
