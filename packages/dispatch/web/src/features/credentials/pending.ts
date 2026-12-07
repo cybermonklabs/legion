@@ -1,4 +1,4 @@
-import { hashKey, type QueryClient, useQuery } from "@tanstack/react-query";
+import { hashKey, type QueryClient, type UseQueryResult, useQuery } from "@tanstack/react-query";
 
 import { ApiError, api } from "../../api/client";
 import { type LiveList, projectedReadQuery, useListView } from "../../api/live-list-projection";
@@ -93,7 +93,17 @@ export interface CredentialRequests {
  *  them, which draw no number until it is `listed`. A `listed` list that is not current is shown,
  *  marked so, and counted as it is shown. */
 export function useCredentialRequests(): CredentialRequests {
-  const pending = useQuery(credentialPendingQuery());
+  return credentialRequestsOf(useQuery(credentialPendingQuery()));
+}
+
+/** `useCredentialRequests`'s reading of a read of `credentialPendingQuery` a caller already holds,
+ *  so a caller that reads more of that read than the list opens no second observer of it. */
+export function credentialRequestsOf(
+  pending: Pick<
+    UseQueryResult<CredentialPendingResponse | null>,
+    "data" | "isError" | "isLoadingError" | "isPending"
+  >
+): CredentialRequests {
   if (pending.isPending) return { current: true, requests: [], status: "loading" };
   if (pending.isLoadingError) return { current: true, requests: [], status: "failed" };
   return { current: !pending.isError, requests: pending.data?.pending ?? [], status: "listed" };

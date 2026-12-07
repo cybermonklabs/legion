@@ -77,14 +77,15 @@ type blockRefsDropWait struct {
 //
 // Migrate runs on context.Background(), as the boot runs it on a context with no deadline. That
 // nothing on the wall clock ends the wait between 30 s and the drop's own 120 s is read from the
-// code. The boot's context is the one main (cmd/dispatch/main.go) makes with signal.NotifyContext,
-// which carries no deadline, and main hands it to database.Migrate(ctx) with none added. Migrate
-// and migrate (store.go) add none. The one context.WithTimeout in store.go, closeBounded's, bounds
-// only the close of a connection, and so does pgmigrate's one bound on the wall clock, on the close
-// of the lock watch's own connection. Its other bounds run on the store's clock: a diagnosis of the
-// holders after a lock timeout (diagnoseHolders) and the rollback and close after it, and the
-// restore of a non-transactional migration's session settings, which the drop, a transactional
-// migration, does not run.
+// code. The boot's context is the one prepareStartup (cmd/dispatch/startup_preflight.go) makes with
+// signal.NotifyContext, which carries no deadline, and openDatabase (cmd/dispatch/startup_database.go)
+// hands it to database.Migrate(ctx) with none added. Migrate and migrate (store.go) add none. The
+// one context.WithTimeout in store.go, closeBounded's, bounds only the close of a connection, and
+// so does pgmigrate's one bound on the wall clock, on the close of the lock watch's own
+// connection. Its other bounds run on the store's clock: a diagnosis of the holders after a lock
+// timeout (diagnoseHolders) and the rollback and close after it, and the restore of a
+// non-transactional migration's session settings, which the drop, a transactional migration, does
+// not run.
 func TestTheBlockRefsTargetIndexDropWaitsOutAReaderPastTheRunnersAttempts(t *testing.T) {
 	t.Parallel()
 	if shortLockTimeout >= blockRefsDropBound {

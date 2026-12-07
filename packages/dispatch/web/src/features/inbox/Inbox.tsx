@@ -197,7 +197,6 @@ import { answerFailure, clarificationFailure } from "./useAskAnswerForm";
 import { AskHandOnWritesContext, useAskHandOnWrites } from "./useAskHandOn";
 import { AskSnoozeContext, AskSnoozeWritesProvider, useAskSnooze } from "./useAskSnooze";
 import { useControlName } from "./useControlName";
-import { useInboxCount } from "./useInboxCount";
 import { dismissRow, type InboxDismissRow } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
@@ -1232,7 +1231,6 @@ function InboxBody({
   }
   // The phone reading view's More, which a key that reaches one of the head's controls shows.
   const phoneMore = useRef<PhoneMore | null>(null);
-  const inboxCount = useInboxCount();
   // The Inbox's view, held while this list is drawn - the page, or the drawer while it is open,
   // the only readers of the Inbox's rows - and its rows, which each of its frames lands in; the
   // list below is a client-side partition of them, so an answered row leaves every part of it at
@@ -3480,9 +3478,6 @@ function InboxBody({
           ? {
               bar: ({ main, options, search }) => (
                 <PhoneInboxBar
-                  // No number while a read it adds up has not answered (`useInboxCount`), as
-                  // the navigation's badge draws none then.
-                  count={inboxCount ?? 0}
                   main={main}
                   narrowingCount={chips.length}
                   onCloseSearch={() => {
