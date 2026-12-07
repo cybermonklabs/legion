@@ -1,9 +1,12 @@
 import {
   type InfiniteData,
+  type QueryClient,
+  type QueryKey,
   type UseInfiniteQueryResult,
   useInfiniteQuery,
   useQueries,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query";
 import {
   type ReactNode,
@@ -16,6 +19,7 @@ import {
 } from "react";
 
 import { userStateQuery, whoAmIQuery } from "../../../api/queries";
+import { promoteFetchOut } from "../../../api/read-purpose";
 import type { IssueDetails, MyRepliesResponse, MyReplyRow } from "../../../api/types";
 import { focusVisibleRing, pageLineBorder, pageMutedText } from "../../../theme/shell-classes";
 import { threadQuery } from "../../dashboard/ThreadItem";
@@ -134,26 +138,44 @@ interface RouteRead {
   /** Whether a read of the pages again failed, a refresh's after a write (R14): the pages it
    *  would have replaced stay drawn. */
   readonly refetchFailed: boolean;
-  /** Reads the next page, or joins the read of it that is out. */
+  /** Reads the next page, or joins the read of the route that is out, which it promotes
+   *  (`promote`): a press of the next page's Retry asks for it, and so does the refill of a
+   *  choice that a press of its control asked rows of. */
   readonly next: () => void;
+  /** Promotes the read of the route that is out, where it is a background read
+   *  (`promoteFetchOut`): its wait for the browser's budget of background starts ends, and it
+   *  goes at once as the person's read. */
+  readonly promote: () => void;
   /** Reads the route again from its first page. */
   readonly refetch: () => void;
 }
 
 function routeRead<P extends ThreadPage>(
   id: string,
-  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>
+  query: UseInfiniteQueryResult<InfiniteData<P, unknown>, unknown>,
+  client: QueryClient,
+  queryKey: QueryKey
 ): RouteRead {
+  const promote = () => {
+    const out = client.getQueryCache().find({ exact: true, queryKey });
+    if (out !== undefined) promoteFetchOut(client, out);
+  };
   return {
     error: query.error,
     failure: query.errorUpdateCount,
     fetching: query.isFetching,
     hasNext: query.hasNextPage,
     id,
-    // A press that finds the next page out joins that read rather than sending a second one.
-    next: () => void query.fetchNextPage({ cancelRefetch: false }),
+    // A press that finds a read of the route out joins that read rather than sending a second
+    // one. Joining calls no method of the client and adds no observer, either of which would
+    // promote that read, so the press promotes it itself.
+    next: () => {
+      promote();
+      void query.fetchNextPage({ cancelRefetch: false });
+    },
     nextFailed: query.isFetchNextPageError,
     pages: query.data?.pages,
+    promote,
     refetch: () => void query.refetch(),
     refetchFailed: query.isRefetchError,
   };
@@ -178,8 +200,12 @@ function failedRoute(route: RouteRead): FailedRead[] {
  * A choice that merges routes - All and Mine over the three routes, Agents over its one
  * (R3 to R5) - by `mergeThreads`, `shown` rows of it asked for. Once a press asks for rows past
  * the pages drawn, the view reads the next page of each route the merge names (`refill`), and
- * the rows wait for those reads, so the next 20 are drawn whole (R3). A read that is out, or whose
- * next page failed, is not sent again here: its line's Retry sends it.
+ * the rows wait for those reads, so the next 20 are drawn whole (R3). A route with a read out
+ * reads its next page once that read has landed. That read can be a refresh an event sent, a
+ * background read that waits for the browser's budget of background starts, so the rows the
+ * press asked for would wait for that budget. So the view promotes it (`RouteRead.promote`), and
+ * it goes at once as the person's read. A next page that failed is not sent again here: its
+ * line's Retry sends it.
  */
 function useMergedChoice({
   mine,
@@ -199,7 +225,9 @@ function useMergedChoice({
     if (!on) return;
     for (const at of merged.refill) {
       const route = routes[at];
-      if (route?.hasNext === true && !route.fetching && !route.nextFailed) route.next();
+      if (route?.hasNext !== true || route.nextFailed) continue;
+      if (route.fetching) route.promote();
+      else route.next();
     }
   });
   const drawn = on && routes.every((route) => route.pages !== undefined);
@@ -382,30 +410,50 @@ export function useThreadLists(issue: IssueDetails): ThreadLists {
   const state = useQuery({ ...userStateQuery(), ...EVENT_FRESH });
   const events = useInfiniteQuery({ ...threadEventsQuery(key), ...EVENT_FRESH });
 
+  // Each route's read with its key, which the route promotes its read out by (`RouteRead.promote`).
+  const client = useQueryClient();
+  const allComments = commentThreadsQuery(key);
+  const allMessages = messageThreadsQuery(key, "in");
+  const allAsks = askThreadsQuery(key);
   const all = [
-    routeRead("comments", useInfiniteQuery(commentThreadsQuery(key))),
-    routeRead("messages", useInfiniteQuery(messageThreadsQuery(key, "in"))),
-    routeRead("asks", useInfiniteQuery(askThreadsQuery(key))),
+    routeRead("comments", useInfiniteQuery(allComments), client, allComments.queryKey),
+    routeRead("messages", useInfiniteQuery(allMessages), client, allMessages.queryKey),
+    routeRead("asks", useInfiniteQuery(allAsks), client, allAsks.queryKey),
   ];
   // Mine's keys name the reader's login, and with none they would be All's own, so its reads
   // stand off until the login has answered.
   const mineOn = opened.has("mine") && login !== undefined;
+  const mineComments = commentThreadsQuery(key, login);
+  const mineMessages = messageThreadsQuery(key, "in", login);
+  const mineAsks = askThreadsQuery(key, login);
   const mine = [
     routeRead(
       "mine-comments",
-      useInfiniteQuery({ ...commentThreadsQuery(key, login), enabled: mineOn })
+      useInfiniteQuery({ ...mineComments, enabled: mineOn }),
+      client,
+      mineComments.queryKey
     ),
     routeRead(
       "mine-messages",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "in", login), enabled: mineOn })
+      useInfiniteQuery({ ...mineMessages, enabled: mineOn }),
+      client,
+      mineMessages.queryKey
     ),
-    routeRead("mine-asks", useInfiniteQuery({ ...askThreadsQuery(key, login), enabled: mineOn })),
+    routeRead(
+      "mine-asks",
+      useInfiniteQuery({ ...mineAsks, enabled: mineOn }),
+      client,
+      mineAsks.queryKey
+    ),
   ];
   const agentsOn = opened.has("agents");
+  const agentThreads = messageThreadsQuery(key, "none");
   const agents = [
     routeRead(
       "agents",
-      useInfiniteQuery({ ...messageThreadsQuery(key, "none"), enabled: agentsOn })
+      useInfiniteQuery({ ...agentThreads, enabled: agentsOn }),
+      client,
+      agentThreads.queryKey
     ),
   ];
 
