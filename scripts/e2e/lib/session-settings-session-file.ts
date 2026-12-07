@@ -10,6 +10,9 @@ export interface Entry {
   readonly role?: string;
   readonly data?: {
     readonly message_id?: string;
+    readonly turnId?: string;
+    readonly messageIds?: readonly string[];
+    readonly at?: number;
     readonly route?: string;
     readonly patches?: readonly {
       readonly entryId?: string;
