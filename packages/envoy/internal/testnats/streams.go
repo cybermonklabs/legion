@@ -20,11 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// jetStreamWait bounds each JetStream request of a context Cluster.JetStream opens, main's bound:
-// internal/bus's TestRaisingTheStreamWhileAPublisherSendsKeepsEveryAcknowledgedMessage counts a
-// publish that draws no answer across the stream's raise as failed once this wait ends, and with
-// the test binary's deadline in its place that publish waits out the whole run.
-// A2's callers still use this bound; A2 deletes it with its last caller. A create of a stream of
+// jetStreamWait bounds each JetStream request of a context Cluster.JetStream or
+// Cluster.MemberJetStream opens, and caps UpdateStream's per-read wait (updateReadLimit). A2's
+// callers still use this bound; A2 deletes it with its last caller. A create of a stream of
 // more than one copy on a cluster is answered from the stream's first leader, once its members
 // have elected one (processStreamLeaderChange), and on a loaded machine that election can come
 // after jetStreamWait, or the answer never come (sendCreate). Such a create goes through
@@ -246,10 +244,8 @@ func (a leaderlessAttempt) String() string {
 // stream's group when it applies the update (processClusterUpdateStream, nats-server v2.15.1). So
 // an update applied while the group elects a leader, as happens on a loaded machine, gets no
 // answer, although every member applies it. UpdateStream therefore reads the stream from the
-// moment it sends, and does not wait out js's own wait first. Reading at once also finds the
-// change before a keeper of the code under test puts back what the change took away (keepStream,
-// whose period these tests set to 250 ms). Each read waits as long as the reads before it showed
-// the server needs (updateReadLimit).
+// moment it sends, and does not wait out js's own wait first. Each read waits as long as the reads
+// before it showed the server needs (updateReadLimit).
 //
 // It reads through the shared wait (testwait.Until), one read of the stream each try, and has no
 // bound and no pace of its own: when no read holds config by the wait's give-up, the give-up names
@@ -267,8 +263,8 @@ func (a leaderlessAttempt) String() string {
 // first send landed. A 503 can come from a member that has not yet heard of a leader another member
 // just became, which may apply that send; the second send carries the same configuration, so it
 // writes over nothing but a change the code under test made between the two, and a caller whose
-// code under test restores what the update takes away holds it until the update is read back
-// (holdKeeperUpdates, internal/bus/keeper_test.go).
+// code under test restores what the update takes away keeps that code from running until the update
+// is read back (as internal/bus's keeper rows do by leaving the keeper's fake clock still).
 //
 // The server's own metadata, the keys under "_nats.", is not compared: the server sets those keys
 // itself.
