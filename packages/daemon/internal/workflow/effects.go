@@ -1784,7 +1784,7 @@ func startReport(issue record.Issue, handoff record.PhaseRow, pr *record.PullReq
 	if issue.Phase == phase.Retro && record.IssueMerged(pr) {
 		text += openMergedFindingsClause
 	}
-	if issue.Phase == phase.Retro && pr != nil && pr.State == record.PullRequestMerged && pr.MergedIntoIssueBase {
+	if issue.Phase == phase.Retro && record.MergedIntoIssueBranch(pr) {
 		topic, err := rootArchitectTopic(issue)
 		if err != nil {
 			return "", err

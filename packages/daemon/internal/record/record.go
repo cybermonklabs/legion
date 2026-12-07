@@ -2624,6 +2624,16 @@ func IssueMerged(pr *PullRequest) bool {
 	return pr != nil && pr.State == PullRequestMerged && !pr.MergedIntoIssueBase
 }
 
+// MergedIntoIssueBranch reports whether pr records a merge into another Legion issue's branch
+// (MergedIntoIssueBase): merged, but no merge of the issue (IssueMerged). It is nil-safe: no pull
+// request recorded is no such merge. A retro of such an issue sends its findings to the tree's
+// root architect, since the issue never reaches a next change, and the two readers that say so
+// ask it: the task of the retro beside the merge (workflow's handRetroTask) and the report of a
+// start in retro (workflow's startReport).
+func MergedIntoIssueBranch(pr *PullRequest) bool {
+	return pr != nil && pr.State == PullRequestMerged && pr.MergedIntoIssueBase
+}
+
 // Mergeability is GitHub's lazily computed verdict for whether a pull request's head can be merged
 // into its base without a conflict, decoded from GitHub's nullable `mergeable` field
 // (daemon.readIssuePullRequest). "" (the zero value) means the record holds no verdict for its

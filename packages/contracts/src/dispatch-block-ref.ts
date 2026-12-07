@@ -556,7 +556,10 @@ const TYPED_OPENER = /^(:{3,})([A-Za-z0-9_-]+)\{.*\}$/s;
  * (dispatch-block-reader.ts), which records only the typed blocks its `typedOpener` names `ask`.
  * That name decides nothing else: with `bodies: false` every typed block opens the same way
  * whatever its name. So this reading names each typed block `ask` and keeps the block's own type
- * beside that name.
+ * beside that name, and askOpenerLines reads that type, never the name: the `ask` name this
+ * reading gives every block changes none of its answers while `bodies` is false. A reading with
+ * `bodies: true` collects the lines of each block it names `ask` (AskBlockLines.body), so it must
+ * not reuse that name.
  */
 export function typedBlockOpeners(markdown: string): { type: string; opener: string }[] {
   const lines = markdown.split("\n").map((line) => line.replace(/\r$/, ""));
@@ -580,6 +583,10 @@ export function typedBlockOpeners(markdown: string): { type: string; opener: str
  * document's typed blocks with typedBlockOpeners, which reads them with readAskBlocks
  * (dispatch-block-reader.ts), the one reader of a document's blocks, which follows goldmark and
  * pmdoc. packages/envoy-client's askgate-new-asks.ts reads its ask blocks with the same reader.
+ * It keeps a block by the type typedBlockOpeners keeps beside the name, never by that name, which
+ * typedBlockOpeners gives every block as `ask`: the name changes none of its answers while
+ * typedBlockOpeners reads with `bodies: false`, and a reading with `bodies: true` must not reuse
+ * that name.
  *
  * The web's reader of a live text of the release before, and the CLI's reader of a live text and
  * its check of a version for open ask blocks before an approval request, all read openers here.

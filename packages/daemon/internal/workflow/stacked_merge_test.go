@@ -640,7 +640,7 @@ func TestAStackedCloseOnlyChecksItsLaterCarrier(t *testing.T) {
 			case "done_before_child_merge":
 				closeChild()
 				notice := mergeChild()
-				for _, want := range []string{"#43 merged into `" + base + "`", "The change reaches the default branch `main` only with the merge of `" + base + "`", "The issue was already done before this merge. Do not write its status."} {
+				for _, want := range []string{"#43 merged into `" + base + "`", strings.TrimSpace(stackedBaseMergeClause("main", base)), "The issue was already done before this merge. Do not write its status."} {
 					if !strings.Contains(notice.Reason, want) {
 						t.Fatalf("merge notice = %q, want it to contain %q", notice.Reason, want)
 					}

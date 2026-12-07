@@ -829,6 +829,10 @@ func otherIssueBaseReason(issue record.Issue, pr *record.PullRequest, path stack
 	return reason + " " + endChildWords
 }
 
+// stackedBaseMergeClause is the sentence that the change reaches defaultBranch only with the merge
+// of base, directly or through later base merges. otherIssueBaseReason appends it to the reason of
+// every merge notice of a pull request merged into another issue's branch
+// (record.PRMergedIntoBaseNotice), whatever the phase of its issue.
 func stackedBaseMergeClause(defaultBranch, base string) string {
 	return fmt.Sprintf(" The change reaches the default branch `%s` only with the merge of `%s`, directly or through later base merges.", defaultBranch, base)
 }

@@ -309,18 +309,21 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if err != nil {
 		return err
 	}
-	topic, err := rootArchitectTopic(issue)
-	if err != nil {
-		return err
-	}
 	var text string
 	switch {
 	case !plan.besideMerge:
+		topic, err := rootArchitectTopic(issue)
+		if err != nil {
+			return err
+		}
 		text = retroAfterCloseTask(stood, at, pr, topic)
 	case mergeClosesAtMove(pr, phase.Merging):
 		text = retroMergedTask(stood, at, pr)
-	// Past the case above, a merge made before merging is one mergeClosesAtMove does not take.
-	case record.MergedInMerging(pr, phase.Merging):
+	case record.MergedIntoIssueBranch(pr):
+		topic, err := rootArchitectTopic(issue)
+		if err != nil {
+			return err
+		}
 		text = retroStackedMergeTask(stood, at, pr, topic)
 	default:
 		text = retroBesideMergeTask(stood, at, pr)
