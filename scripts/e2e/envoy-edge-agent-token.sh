@@ -8,18 +8,24 @@
 # The stack is packages/envoy/scripts/dev-stack.sh --callout --edge: the brokers running the NATS
 # auth service, the shared listener, Dispatch, nats-server behind the auth service, and the edge
 # listener forwarding to the shared listener, each the process production runs, built from this
-# checkout (lib/callout-stack.sh's header says what --edge sets). In Dispatch the script makes, as
-# the stack's administrator: a private project P (PEDGE) whose access list names a limited member
-# L, a second private project P2 (SEDGE) whose list names L too, a private project R (REDGE) whose
-# list names another limited member M, and a public project Q (QEDGE) whose list names neither; an
-# issue in P and one in P2; and, as L and M through their own browser sessions, these agent
-# tokens: T listing P, T2 listing P, T-revoke listing P, T-remove listing P and P2, and M's T-R
-# listing R. Dispatch's whoami must answer each token its id and those projects before any row runs.
-# Making a project private is an SQL write of the project's row and access list, the stand-in
-# scripts/project-secrets-check.sh uses until the private switch ships (PATCH .../access answers
-# 409 PRIVATE_PROJECTS_OFF); Dispatch's trigger hears it, and its reconcile writes
-# envoy_private_projects within 15 s (privatebucket.ReconcileEvery), which the run waits out before
-# any session starts. The limited members are made by the administrator's PUT /api/v2/members.
+# checkout (lib/callout-stack.sh's header says what --edge sets). Every project of the run is
+# public: on this branch the auth service's grants of Dispatch and the listeners hold neither the
+# bucket envoy_private_projects nor a private.<P>. subject (cybermonklabs/legion#6234 adds them),
+# so Dispatch can neither write a limited member there nor publish a private project's events. A
+# limited member sees only the projects whose access list names them, and the edge holds each
+# session to the projects Dispatch's whoami answers its token, so limited members show what a
+# token sees and what it does not. In Dispatch the script makes, as the stack's administrator:
+# the public projects P (PEDGE), P2 (SEDGE), R (REDGE) and Q (QEDGE), an issue in P and one in P2,
+# and three limited members: L, whom P's access list names; N, whom P's and P2's lists name; and
+# M, whom R's list names. Q's list names nobody. As L, N and M through their own browser sessions
+# it mints these agent tokens: L's T, T2 and T-revoke and N's T-remove, each listing the projects
+# whose lists name its person, and M's T-R listing R. Dispatch's whoami must answer each token its
+# id and those projects before any row runs. A person is made limited, and named on an access
+# list or taken off one, by an SQL write of people and project_access with the notice the
+# server's own write sends (dispatch_access_changed): the administrator's PUT /api/v2/members and
+# the owner's PUT and DELETE /api/v1/projects/<key>/access/people/<email> each write a limited
+# member's projects to envoy_private_projects in the same write, which the hub refuses Dispatch
+# here (503 PRIVATE_BUCKET_UNAVAILABLE, nothing written).
 #
 # An in-house session S of P answers what it receives: this checkout's Oh My Pi extension under the
 # stand-in host its suite drives (packages/pi-envoy/scripts/role-takeover/omp-client.ts), on the
@@ -68,23 +74,28 @@
 #                                      measured from the revoke to the first time the host showed
 #                                      it, read about every second, and comments went on being
 #                                      stored past T+60 s
-#   project-removed-stops-delivery     the same for a client with T-remove, following P's and P2's
-#                                      issues, when P is taken off T-remove's list at T; P2's
+#   access-lost-stops-delivery         the same for a client with N's T-remove, following P's and
+#                                      P2's issues, when N is taken off P's access list at T, after
+#                                      which Dispatch's whoami answers T-remove P2 alone; P2's
 #                                      comments still reach the host in the ten seconds before T+60 s
 #   refused-other-project              M's token T-R, which sees only R, is refused P's issue topic
 #                                      (403 topic_not_in_project) and a publish to P's role (403),
 #                                      and its session list names no session of P; the docs block's
 #                                      client with T-R, which tried both through its own tools, has
-#                                      shown nothing by the end of the run, P's comments having
-#                                      flowed meanwhile, and S never received its message
+#                                      shown nothing by the end of the run but its plugin's own
+#                                      notice that the listener refused P's topic, P's comments
+#                                      having flowed meanwhile, and S never received its message
 #   hub-admits-edge-sessions           the hub's connection list (/connz?auth=true&state=all) names,
 #                                      for every edge session that held a relay socket, a
 #                                      connection the auth service admitted as
 #                                      edge-session/<the edge's machine id>/<session>; every
-#                                      connection named edge-session/ is the edge's for a session
-#                                      of this run; and no connection opened since the edge's
-#                                      clients started is a static user's (its name holds no "/"),
-#                                      nor one naming the edge's machine as any other user
+#                                      admitted connection named edge-session/ is the edge's for a
+#                                      session of this run; and no connection opened since the
+#                                      edge's clients started is a static user's (its name holds no
+#                                      "/"), nor one naming the edge's machine as any other user. A
+#                                      connection the auth service refused (closed "Authentication
+#                                      Failure", listed under the user its CONNECT named) is
+#                                      admitted as nobody, and is counted apart
 #
 # Negative control, ENVOY_EDGE_CONTROL=no-token: every client at the edge starts from the docs block
 # with `envoy.token` taken out, so its inbound is off and it registers nothing: both receives FAIL,
@@ -121,9 +132,10 @@
 # pod exports its deployment's, and none may reach this stack.
 #
 # ENVOY_EDGE_EVIDENCE_DIR (default a fresh directory under TMPDIR, kept and printed) keeps the
-# stack's logs, each client's output, the docs block as read and each client's envoy.json with its
-# token named by the token's id alone, and every answer the checks read; no file of it holds a
-# token. Exit status: 0 every check passed; 1 a check failed; 2 refused (an input or tool is
+# stack's logs (dev-stack.log with its banner's ENVOY_TOKEN and DISPATCH_TOKEN lines taken out),
+# each client's output, the docs block as read and each client's envoy.json with its token named by
+# the token's id alone, and every answer the checks read; no file of it holds a token or a bearer.
+# Exit status: 0 every check passed; 1 a check failed; 2 refused (an input or tool is
 # missing, the docs block cannot be read, a pin does not match, or the stack, Dispatch's people and
 # projects, S or a client did not start).
 set -Eeuo pipefail
@@ -203,6 +215,8 @@ if [ "$hosts" = real ]; then
   claude_pin=${LEGION_E2E_CLAUDE_CODE_PIN:-/opt/legion/claude-code}
   # shellcheck source=scripts/e2e/lib/model-endpoint.sh
   . "$root/scripts/e2e/lib/model-endpoint.sh"
+  # shellcheck source=scripts/e2e/lib/omp-pin.sh
+  . "$root/scripts/e2e/lib/omp-pin.sh"
   [ -n "$model_base_url" ] || refuse "LEGION_E2E_MODEL_BASE_URL is required with --real-hosts: the endpoint both hosts call"
   if why=$(model_base_url_refusal "$model_base_url") && [ -n "$why" ]; then
     refuse "LEGION_E2E_MODEL_BASE_URL $why"
@@ -218,15 +232,8 @@ if [ "$hosts" = real ]; then
   [ "$omp_reported" = "omp/$omp_release" ] ||
     refuse "$omp_bin prints --version '$omp_reported'; .omp-pin names $omp_pin (omp/$omp_release)"
   omp_real=$(realpath -e -- "$omp_bin")
-  omp_tool=${omp_pin%@*}
-  case $omp_real in
-    */"${omp_tool//[:\/]/-}"/*/bin/omp)
-      omp_installed=${omp_real%/bin/omp}
-      omp_installed=${omp_installed##*/}
-      [ "$omp_installed" = "$omp_build" ] ||
-        refuse "$omp_real is the mise install of $omp_tool at $omp_installed; .omp-pin names $omp_build"
-      ;;
-  esac
+  omp_refusal=$(omp_install_refusal "$omp_pin" "$omp_real")
+  [ -z "$omp_refusal" ] || refuse "$omp_refusal"
   { [ -r "$claude_pin/package.json" ] && [ -r "$claude_pin/package-lock.json" ]; } ||
     refuse "LEGION_E2E_CLAUDE_CODE_PIN names $claude_pin, which holds no package.json and package-lock.json pinning @anthropic-ai/claude-code"
   claude_version=$(jq -er '.dependencies["@anthropic-ai/claude-code"]' "$claude_pin/package.json") ||
@@ -290,6 +297,7 @@ teardown() {
     done
   fi
   [ -z "${DEV_STACK_DIR:-}" ] || cp -R "$DEV_STACK_DIR/logs" "$evidence/stack-logs" 2>/dev/null
+  [ ! -f "${stack_log:-}" ] || grep -Ev '^  export (DISPATCH|ENVOY)_TOKEN=' "$stack_log" >"$evidence/dev-stack.log"
   # The scratch directory holds every token the run minted; it goes, and the evidence keeps none.
   case $scratch in
     "${TMPDIR:-/tmp}"/envoy-edge-agent-token.*) rm -rf -- "$scratch" ;;
@@ -359,8 +367,11 @@ if [ "$hosts" = real ]; then
 fi
 
 # ---- the stack ----------------------------------------------------------------------------------
-stack_log=$evidence/dev-stack.log
-echo "envoy-edge-agent-token: starting dev-stack.sh --callout --edge (log $stack_log)"
+# The stack's log is the scratch directory's: its banner exports the shared listener's and
+# Dispatch's bearers (ENVOY_TOKEN, DISPATCH_TOKEN), which this run reads from it, and teardown
+# copies it to the evidence without those two lines.
+stack_log=$work/dev-stack.log
+echo "envoy-edge-agent-token: starting dev-stack.sh --callout --edge (log $evidence/dev-stack.log once the run ends)"
 # The stack's TMPDIR is short and of its own: dev-stack.sh binds unix sockets in its work directory,
 # and a socket path past 107 bytes is refused, which a caller's deep TMPDIR can pass. The server
 # reaches it as LEGION_TEST_PG_DSN for that one command, never in its arguments.
@@ -376,7 +387,7 @@ stack_ready() {
   }
   return 1
 }
-wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $stack_log"
+wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minutes; see $evidence/dev-stack.log"
 while IFS= read -r line; do
   name=${line#  export }
   value=${name#*=}
@@ -393,7 +404,7 @@ for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DISPATCH_URL D
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
 edge=$DEV_STACK_EDGE_URL
-# Dispatch's own database, for the private switch's stand-in: the server the run's databases are
+# Dispatch's own database, for the access writes' stand-in: the server the run's databases are
 # on, named as the banner names it, with the database this stack created.
 # shellcheck source=packages/envoy/scripts/lib/pg-url.sh
 . "$root/packages/envoy/scripts/lib/pg-url.sh"
@@ -413,6 +424,7 @@ role="$P.edge-answerer"
 role_topic="notifications.role.$role"
 admin=$DEV_STACK_DISPATCH_ADMIN
 limited="lim-$run@outside.example"
+leaver="leave-$run@outside.example"
 other="other-$run@outside.example"
 
 # sign_in WHO LOGIN: LOGIN's browser session at Dispatch's dev sign-in route, kept as WHO's.
@@ -445,6 +457,7 @@ setup() {
 }
 sign_in admin "$admin"
 sign_in limited "$limited"
+sign_in leaver "$leaver"
 sign_in other "$other"
 # The project the stack's pod trades under: with --edge the brokers ask Dispatch about it at each
 # trade, so S's trade needs it held and seen by the pod's person, the administrator.
@@ -455,17 +468,23 @@ for project in "$DEV_STACK_EXCHANGE_PROJECT" "$P" "$P2" "$R" "$Q"; do
   [ "$code" = 201 ] || { [ "$code" = 409 ] && [ "$project" = "$DEV_STACK_EXCHANGE_PROJECT" ]; } ||
     refuse "creating project $project as $admin answered $code: $(head -c 300 "$evidence/answers/setup-project-$project.json")"
 done
-# The private switch's stand-in: P and P2 list L, R lists M, each owned by the administrator.
+# access_notice: the notice each access write of the server sends in its own transaction
+# (store.AccessChangedChannel), so every Dispatch process reads what it keeps of a viewer afresh.
+access_notice="select pg_notify('dispatch_access_changed', '');"
+# The stand-in for the administrator's PUT /api/v2/members and the owner's PUT
+# /api/v1/projects/<key>/access/people/<email> (the header says why): L, N and M limited, P's list
+# naming L and N, P2's naming N, R's naming M, every project public and owned by the administrator.
 dispatch_psql \
-  -c "update projects set visibility = 'private' where key in ('$P', '$P2', '$R');" \
-  -c "insert into project_access (project_key, principal_kind, principal, added_by) values ('$P', 'person', '$limited', jsonb_build_object('kind', 'user', 'id', '$admin')), ('$P2', 'person', '$limited', jsonb_build_object('kind', 'user', 'id', '$admin')), ('$R', 'person', '$other', jsonb_build_object('kind', 'user', 'id', '$admin'));" \
-  >"$work/logs/private-switch.log" 2>&1 ||
-  refuse "could not make $P, $P2 and $R private (the stand-in for PATCH /api/v1/projects/<key>/access): $(tr '\n' ' ' <"$work/logs/private-switch.log")"
-private_at=$(now_ms)
+  -c "update people set member_kind = 'restricted' where email in ('$limited', '$leaver', '$other') returning email;" \
+  -c "insert into project_access (project_key, principal_kind, principal, added_by) values ('$P', 'person', '$limited', jsonb_build_object('kind', 'user', 'id', '$admin')), ('$P', 'person', '$leaver', jsonb_build_object('kind', 'user', 'id', '$admin')), ('$P2', 'person', '$leaver', jsonb_build_object('kind', 'user', 'id', '$admin')), ('$R', 'person', '$other', jsonb_build_object('kind', 'user', 'id', '$admin'));" \
+  -c "$access_notice" \
+  >"$work/logs/limited-members.log" 2>&1 ||
+  refuse "could not make $limited, $leaver and $other limited members on the lists of $P, $P2 and $R: $(tr '\n' ' ' <"$work/logs/limited-members.log")"
+[ "$(grep -c '@outside\.example$' "$work/logs/limited-members.log")" = 3 ] ||
+  refuse "the stand-in made $(grep -c '@outside\.example$' "$work/logs/limited-members.log") of the three people limited: Dispatch's sign-in wrote no row of the others"
 dispatch_psql -c "select key, visibility, owner, coalesce((select string_agg(principal, ' ' order by principal) from project_access a where a.project_key = p.key), '') from projects p where key in ('$P', '$P2', '$R', '$Q') order by key;" \
+  -c "select email, member_kind from people where email in ('$limited', '$leaver', '$other') order by email;" \
   >"$evidence/answers/setup-projects.txt" 2>&1 || true
-setup member-limited admin PUT "/api/v2/members/$limited" '{"member_kind": "limited"}'
-setup member-other admin PUT "/api/v2/members/$other" '{"member_kind": "limited"}'
 # issue_key PROJECT: the key Dispatch gave the issue the run made in PROJECT.
 setup issue-p admin POST /api/v1/issues "$(jq -cn --arg p "$P" '{project: $p, title: "edge e2e flow"}')"
 p_issue=$(jq -r '.key // .issue.key // empty' "$evidence/answers/setup-issue-p.json")
@@ -476,7 +495,8 @@ issue_topic() { printf 'notifications.dispatch.issue.%s.%s.>' "$1" "$2"; }
 
 # mint NAME WHO PROJECT...: WHO's agent token NAME listing the projects; the token goes to a file of
 # its own, 0600, read by each use and never printed, and its id to token_id[NAME]. Dispatch's whoami
-# must answer the token that id and exactly those projects, sorted.
+# must answer the token that id and exactly those projects, sorted: the projects whose lists name
+# WHO, a limited member, which the run lists on each token too.
 declare -A token_id token_file
 mint() {
   local name=$1 who=$2 out code expected answer
@@ -503,9 +523,9 @@ mint() {
 mint main limited "$P"
 mint second limited "$P"
 mint revoke limited "$P"
-mint remove limited "$P" "$P2"
+mint remove leaver "$P" "$P2"
 mint other other "$R"
-note "Dispatch: $P and $P2 private listing $limited, $R private listing $other, $Q public; issues $p_issue and $p2_issue; tokens main, second, revoke ($P), remove ($P, $P2) and other ($R)"
+note "Dispatch: every project public; limited members $limited on $P's list, $leaver on $P's and $P2's, $other on $R's, $Q's naming nobody; issues $p_issue and $p2_issue; tokens main, second, revoke ($P), remove ($P, $P2) and other ($R)"
 
 # edge_envoy_json NAME FILE LABEL: the docs block with its two values filled from this run, the
 # edge's address and token NAME's token (taken out under the no-token control), written to FILE
@@ -563,11 +583,12 @@ close_held_fifos() {
 }
 # ask LABEL JSON: one command to a client, as clients.sh's send, with the answer in `reply`; a
 # command the client answers ok:false (a tool that threw) is an answer the rows read, not a refusal
-# of the run. Non-zero when the client answers nothing within client_reply_timeout.
+# of the run. Non-zero when the client answers nothing within client_reply_timeout. Its id is
+# random rather than counted: shown and shown_count ask in a subshell, whose count the next ask
+# would never see, and a repeated id would read an earlier answer.
 ask() {
   local label=$1 id
-  next_command_id=$((next_command_id + 1))
-  id="c${next_command_id}"
+  id="ask-${SRANDOM}-${SRANDOM}"
   printf '%s\n' "$(jq -c --arg id "$id" '. + {id: $id}' <<<"$2")" >&"${client_fd[$label]}"
   asked_answered() { grep -q "\"id\":\"${id}\"" "${client_out[$label]}"; }
   reply=""
@@ -618,12 +639,6 @@ connz() { curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/connz?auth=true&st
 admitted_as() { connz open | jq -e --arg u "$1" '[.connections[]? | select(.authorized_user == $u)] | length > 0' >/dev/null; }
 wait_for 60 admitted_as "session/$answerer" || refuse "the hub admitted no connection as session/$answerer, S's"
 note "S: session $answerer, holding $role, admitted as session/$answerer"
-
-# The private switch reaches the listeners through Dispatch's reconcile of envoy_private_projects,
-# every 15 s, which has no event of its own this run can watch: every session starts once 20 s
-# have passed since the switch.
-left=$((private_at + 20000 - $(now_ms)))
-[ "$left" -le 0 ] || sleep "$((left / 1000)).$(printf '%03d' $((left % 1000)))"
 
 # Every connection the hub lists before the first client of the edge starts, so the hub row can
 # tell the edge's connections from the stack's own.
@@ -1089,15 +1104,26 @@ publish_from other "$other_marker"
 ask other "$(jq -cn --arg a "$(issue_topic "$P" "$p_issue")" '{op: "tool", name: "envoy_subscribe", args: {topics: [$a]}}')" || true
 printf '%s\n' "$reply" >"$evidence/answers/other-tool-subscribe.json"
 
-# --- revoke-stops-delivery, project-removed-stops-delivery: one flow, two clients ---
-# comment ISSUE N: the administrator's comment N on ISSUE, as Dispatch stores and publishes one.
-declare -A stored_after_bound=()
+# --- revoke-stops-delivery, access-lost-stops-delivery: one flow, two clients ---
+# comment ISSUE N: the administrator's comment N on ISSUE, as Dispatch stores and publishes one;
+# non-zero, and counted in comment_refusals, unless Dispatch answers 201. comment_sent_at is when
+# the request was sent, so a comment answered 201 was stored after it.
+declare -A stored_past_bound=()
 comment_refusals=0
 comment() {
   local code
+  comment_sent_at=$(now_ms)
   code=$(as_person admin POST "/api/v1/issues/$1/comments" "$work/logs/comment.json" \
     "$(jq -cn --arg b "edge-e2e flow $1 $2 $run" '{body: $b}')")
-  [ "$code" = 201 ] || comment_refusals=$((comment_refusals + 1))
+  [ "$code" = 201 ] && return 0
+  comment_refusals=$((comment_refusals + 1))
+  return 1
+}
+# past_bound ROW CHANGED_AT: counts, for ROW, a comment of P stored past CHANGED_AT+60 s, the bound
+# that row's stop is watched to, once its change is made.
+past_bound() {
+  [ -n "$2" ] && [ "$comment_sent_at" -gt $(($2 + 60000)) ] || return 0
+  stored_past_bound[$1]=$((${stored_past_bound[$1]:-0} + 1))
 }
 # frames LABEL ISSUE: how many messages naming ISSUE the stand-in host LABEL shows.
 declare -A frames_of last_of first_of
@@ -1114,11 +1140,11 @@ flow_step=0
 flow_round() {
   flow_step=$((flow_step + 1))
   if [ $((flow_step % 2)) = 1 ]; then
-    comment "$p_issue" "$flow_step"
-    comment "$p2_issue" "$flow_step"
-    if [ -n "${changed_at:-}" ] && [ "$(now_ms)" -gt $((changed_at + 60000)) ]; then
-      stored_after_bound[$P]=$((${stored_after_bound[$P]:-0} + 1))
+    if comment "$p_issue" "$flow_step"; then
+      past_bound revoke "${revoked_at:-}"
+      past_bound remove "${removed_at:-}"
     fi
+    comment "$p2_issue" "$flow_step" || true
   fi
   [ $((flow_step % 10)) != 0 ] || tick "${stand_ins[@]}"
   read_frames revoke "$p_issue"
@@ -1133,14 +1159,20 @@ until flowing || ((SECONDS - flow_started > 60)); do
 done
 before_change=$(jq -cn --arg a "${frames_of[revoke/$p_issue]:-0}" --arg b "${frames_of[remove/$p_issue]:-0}" --arg c "${frames_of[remove/$p2_issue]:-0}" \
   '{revoke_p: $a, remove_p: $b, remove_p2: $c}')
-# The change in Dispatch, at T: T-revoke revoked, P taken off T-remove's list. T is when each
-# request was sent: the change lands between that and its answer.
+# The change in Dispatch, at T: T-revoke revoked, and N taken off P's access list by the access
+# writes' stand-in (the header says why). T is when each write was sent: the change lands between
+# that and its answer.
 revoked_at=$(now_ms)
 revoke_code=$(as_person limited DELETE "/api/v1/me/agent-tokens/${token_id[revoke]}" "$evidence/answers/revoke-token.json")
 removed_at=$(now_ms)
-remove_code=$(as_person limited PATCH "/api/v1/me/agent-tokens/${token_id[remove]}" "$evidence/answers/remove-project.json" \
-  "$(jq -cn --arg p "$P2" '{projects: [$p]}')")
-changed_at=$revoked_at
+dispatch_psql \
+  -c "delete from project_access where project_key = '$P' and principal_kind = 'person' and principal = '$leaver' returning principal;" \
+  -c "$access_notice" >"$evidence/answers/access-lost.txt" 2>&1 || true
+access_lost=$(grep -c '@outside\.example$' "$evidence/answers/access-lost.txt" || true)
+# Dispatch's answer for T-remove once N left P's list: P2 alone.
+code=$(curl -sS --max-time 20 -o "$evidence/answers/whoami-remove-after.json" -w '%{http_code}' \
+  -H "@${token_file[remove]}.header" "$DISPATCH_URL/api/v1/whoami") || code=unreachable
+remove_after="$code $(jq -c '.projects' "$evidence/answers/whoami-remove-after.json" 2>/dev/null || echo unread)"
 # The flow goes on to 65 s past the change, so a frame shown after the bound is seen.
 while [ "$(now_ms)" -lt $((removed_at + 65000)) ]; do
   flow_round
@@ -1162,8 +1194,8 @@ elif [ "$revoke_code" != 204 ]; then
   why="Dispatch answered the revoke $revoke_code"
 elif [ "${last_of[revoke/$p_issue]}" -ge $((revoked_at + 60000)) ]; then
   why="the host showed a comment of $P $(seconds_since "${last_of[revoke/$p_issue]}" "$revoked_at") s after the revoke"
-elif [ "${stored_after_bound[$P]:-0}" -lt 1 ]; then
-  why="the flow stored no comment of $P past T+60 s, so the stop was not watched to the bound"
+elif [ "${stored_past_bound[revoke]:-0}" -lt 1 ]; then
+  why="Dispatch stored no comment of $P past T+60 s of the revoke (it refused $comment_refusals of the flow's comments), so the stop was not watched to the bound"
 fi
 if [ -z "$why" ]; then
   if [ "${last_of[revoke/$p_issue]}" -ge "$revoked_at" ]; then
@@ -1171,44 +1203,50 @@ if [ -z "$why" ]; then
   else
     stop="no comment of $P shown after the revoke"
   fi
-  pass "revoke-stops-delivery: $stop (bound 60 s, the host read about every second; ${stored_after_bound[$P]} comments stored past T+60 s, none shown)"
+  pass "revoke-stops-delivery: $stop (bound 60 s, the host read about every second; ${stored_past_bound[revoke]} comments stored past T+60 s, none shown)"
 else
   failed revoke-stops-delivery "$why"
 fi
 
 why=""
 if [ -z "${first_of[remove/$p_issue]:-}" ] || [ -z "${first_of[remove/$p2_issue]:-}" ]; then
-  why="comments of $P and $P2 had not both reached the host before $P was taken off the token ($before_change; Dispatch refused $comment_refusals of the flow's comments)"
-elif [ "$remove_code" != 200 ]; then
-  why="Dispatch answered the change of the token's list $remove_code"
+  why="comments of $P and $P2 had not both reached the host before $leaver left $P's list ($before_change; Dispatch refused $comment_refusals of the flow's comments)"
+elif [ "$access_lost" != 1 ]; then
+  why="the stand-in's delete of $leaver from $P's list removed ${access_lost:-no} rows: $(tr '\n' ' ' <"$evidence/answers/access-lost.txt")"
+elif [ "$remove_after" != "200 [\"$P2\"]" ]; then
+  why="Dispatch's whoami answered T-remove $remove_after once $leaver left $P's list, not 200 [\"$P2\"]"
 elif [ "${last_of[remove/$p_issue]}" -ge $((removed_at + 60000)) ]; then
-  why="the host showed a comment of $P $(seconds_since "${last_of[remove/$p_issue]}" "$removed_at") s after $P was taken off the token"
+  why="the host showed a comment of $P $(seconds_since "${last_of[remove/$p_issue]}" "$removed_at") s after $leaver left $P's list"
 elif [ "${last_of[remove/$p2_issue]}" -lt $((removed_at + 50000)) ]; then
-  why="no comment of $P2, which the token still lists, reached the host in the ten seconds before T+60 s (last $(seconds_since "${last_of[remove/$p2_issue]}" "$removed_at") s after T), so the stop is not $P's alone"
-elif [ "${stored_after_bound[$P]:-0}" -lt 1 ]; then
-  why="the flow stored no comment of $P past T+60 s, so the stop was not watched to the bound"
+  why="no comment of $P2, which $leaver still sees, reached the host in the ten seconds before T+60 s (last $(seconds_since "${last_of[remove/$p2_issue]}" "$removed_at") s after T), so the stop is not $P's alone"
+elif [ "${stored_past_bound[remove]:-0}" -lt 1 ]; then
+  why="Dispatch stored no comment of $P past T+60 s of the change (it refused $comment_refusals of the flow's comments), so the stop was not watched to the bound"
 fi
 if [ -z "$why" ]; then
   if [ "${last_of[remove/$p_issue]}" -ge "$removed_at" ]; then
-    stop="the last comment of $P the host showed $(seconds_since "${last_of[remove/$p_issue]}" "$removed_at") s after $P was taken off the token"
+    stop="the last comment of $P the host showed $(seconds_since "${last_of[remove/$p_issue]}" "$removed_at") s after $leaver left $P's list"
   else
-    stop="no comment of $P shown after $P was taken off the token"
+    stop="no comment of $P shown after $leaver left $P's list"
   fi
-  pass "project-removed-stops-delivery: $stop (bound 60 s, read about every second); $P2's comments still shown $(seconds_since "${last_of[remove/$p2_issue]}" "$removed_at") s after T"
+  pass "access-lost-stops-delivery: $stop, Dispatch then answering T-remove [\"$P2\"] (bound 60 s, read about every second; ${stored_past_bound[remove]} comments of $P stored past T+60 s, none shown); $P2's comments still shown $(seconds_since "${last_of[remove/$p2_issue]}" "$removed_at") s after T"
 else
-  failed project-removed-stops-delivery "$why"
+  failed access-lost-stops-delivery "$why"
 fi
 
 # --- refused-other-project's verdict: P's comments flowed meanwhile ---
+# The one message T-R's host may show is its plugin's own notice that the listener refused P's
+# topic (envoy-client's refusedTopicsNoticeText, reason topic_not_in_project), which carries no
+# message of the bus; every message of this run holds "edge-e2e".
 if deliveries other >"$evidence/answers/other-deliveries.jsonl" 2>/dev/null; then
-  other_shown=$(jq -s 'length' "$evidence/answers/other-deliveries.jsonl")
+  other_shown=$(jq -s '[.[] | select((contains("notice: Envoy topics refused") and contains("reason: topic_not_in_project") and (contains("edge-e2e") | not)) | not)] | length' \
+    "$evidence/answers/other-deliveries.jsonl")
 else
   other_shown="an unread number of"
 fi
-[ "$other_shown" = 0 ] || other_why="${other_why:+$other_why; }T-R's client shows $other_shown messages"
+[ "$other_shown" = 0 ] || other_why="${other_why:+$other_why; }T-R's client shows $other_shown messages besides its plugin's notice that $P's topic was refused"
 ! shown answerer "$other_marker" || other_why="${other_why:+$other_why; }S shows the message T-R's client published to $role_topic"
 if [ -z "$other_why" ]; then
-  pass "refused-other-project: T-R is refused $P's issue (403 topic_not_in_project) and $role_topic (403), its session list names no session of $P, and its client, which tried both through its own tools, shows nothing while $P's comments flowed"
+  pass "refused-other-project: T-R is refused $P's issue (403 topic_not_in_project) and $role_topic (403), its session list names no session of $P, and its client, which tried both through its own tools, shows nothing but its plugin's notice of the refused topic while $P's comments flowed"
 else
   failed refused-other-project "$other_why"
 fi
@@ -1216,11 +1254,18 @@ fi
 # --- hub-admits-edge-sessions ---
 connz all >"$evidence/answers/connz-after.json" || echo '{}' >"$evidence/answers/connz-after.json"
 edge_sessions=("$omp_session" "$claude_session" "$other_session" "$revoke_session" "$remove_session")
+# A connection the auth service refused is listed too, closed "Authentication Failure" (or
+# "Authentication Timeout" when it did not answer), under the user its CONNECT named
+# (edge-session/<session>): it was admitted as nobody, so the checks read only the others, and the
+# pass line counts the refused ones.
+refused_connections=$(jq '[.connections[]? | select(.reason == "Authentication Failure" or .reason == "Authentication Timeout")] | length' \
+  "$evidence/answers/connz-after.json" 2>/dev/null || echo unread)
 why=$(jq -rn --slurpfile before "$evidence/answers/connz-before.json" --slurpfile after "$evidence/answers/connz-after.json" \
   --arg machine "$DEV_STACK_EDGE_MACHINE_ID" '
   ($ARGS.positional | map("edge-session/" + $machine + "/" + .)) as $allowed
   | ([$before[0].connections[]?.cid]) as $old
-  | [$after[0].connections[]? | {cid, user: (.authorized_user // "")}] as $all
+  | [$after[0].connections[]? | select(.reason != "Authentication Failure" and .reason != "Authentication Timeout")
+      | {cid, user: (.authorized_user // "")}] as $all
   | [ ($ARGS.positional[] as $s | ("edge-session/" + $machine + "/" + $s) as $u
        | select(any($all[]; .user == $u) | not) | "no connection admitted as \($u)"),
       ($all[] | select(.user | startswith("edge-session/")) | select(.user as $u | $allowed | index($u) | not)
@@ -1231,7 +1276,7 @@ why=$(jq -rn --slurpfile before "$evidence/answers/connz-before.json" --slurpfil
        | "connection \(.cid) names the edge machine as \(.user)")
     ] | join("; ")' --args "${edge_sessions[@]}" 2>&1)
 if [ -z "$why" ]; then
-  pass "hub-admits-edge-sessions: each edge session's connection admitted as edge-session/$DEV_STACK_EDGE_MACHINE_ID/<session> (${#edge_sessions[@]} sessions), no other user names the edge, no static user since the clients started"
+  pass "hub-admits-edge-sessions: each edge session's connection admitted as edge-session/$DEV_STACK_EDGE_MACHINE_ID/<session> (${#edge_sessions[@]} sessions), no other user names the edge, no static user since the clients started ($refused_connections connections refused by the auth service, admitted as nobody)"
 else
   failed hub-admits-edge-sessions "$why"
 fi

@@ -32,16 +32,16 @@
 # agent token an edge connection presents (BROKER_PROJECT_ACCESS_URL, with the token file of the
 # broker's own account for Dispatch's audience, which every run's issuer writes), so Dispatch
 # admits that account to its access routes (DISPATCH_OIDC_ISSUER, DISPATCH_OIDC_AUDIENCE,
-# DISPATCH_ACCESS_ACCOUNTS) as --project-access has it, with no airlock. The listener above admits
-# an agent token only on a forward the edge's account proves (ENVOY_EDGE_ACCOUNTS), verified at
-# this run's issuer for the hop's audience (ENVOY_EDGE_HOP_OIDC_ISSUER,
-# ENVOY_EDGE_HOP_OIDC_AUDIENCE), apart from its own ENVOY_OIDC_* callers, and asks the same Dispatch
-# (ENVOY_AGENT_TOKEN_DISPATCH_URL). Dispatch names the person the issuer signs in its
-# administrator (DISPATCH_ADMINS), who may make a person a limited member. The banner then also
-# exports DEV_STACK_EDGE=1, DEV_STACK_EDGE_URL, DEV_STACK_EDGE_PID, DEV_STACK_EDGE_MACHINE_ID,
-# DEV_STACK_LISTENER_MACHINE_ID, DEV_STACK_EXCHANGE_PROJECT (the project the pod's trade names,
-# which Dispatch must hold for a broker that asks it) and DEV_STACK_DISPATCH_ADMIN. Without --edge
-# none of this is set and nothing more is started.
+# DISPATCH_ACCESS_ACCOUNTS), each set by lib/project-access-stack.sh as for --project-access, with
+# no airlock. The listener above admits an agent token only on a forward the edge's account
+# proves (ENVOY_EDGE_ACCOUNTS), verified at this run's issuer for the hop's audience
+# (ENVOY_EDGE_HOP_OIDC_ISSUER, ENVOY_EDGE_HOP_OIDC_AUDIENCE), apart from its own ENVOY_OIDC_*
+# callers, and asks the same Dispatch (ENVOY_AGENT_TOKEN_DISPATCH_URL). Dispatch names the person
+# the issuer signs its administrator (DISPATCH_ADMINS), who may make a person a limited member.
+# The banner then also exports DEV_STACK_EDGE=1, DEV_STACK_EDGE_URL, DEV_STACK_EDGE_PID,
+# DEV_STACK_EDGE_MACHINE_ID, DEV_STACK_LISTENER_MACHINE_ID, DEV_STACK_EXCHANGE_PROJECT (the project
+# the pod's trade names, which Dispatch must hold for a broker that asks it) and
+# DEV_STACK_DISPATCH_ADMIN. Without --edge none of this is set and nothing more is started.
 #
 # It is sourced, never run, and dev-stack.sh is its one caller: it sources this file on every run,
 # once its work directory, its accounts and its databases' URLs are named, and calls each step
@@ -113,9 +113,10 @@ fi
 # callout_broker_env, which has every broker also run the NATS auth service on that natsd: the
 # seeds natsd made, the listener and Dispatch listed by account under their machine ids, and the
 # NATS audience their tokens carry. With --edge it also lists the edge's edge-session entry, which
-# names no project, and names this run's Dispatch as the one the brokers ask about each agent token
-# (BROKER_PROJECT_ACCESS_URL); and it sets the listener's and Dispatch's edge settings, which name
-# the issuer, up by now. Each is set whole, never added to, so the call a restart of natsd makes
+# names no project, and sets the listener's edge settings and Dispatch's administrator, which name
+# the issuer and the person it signs, up by now; the brokers' client of this run's Dispatch and
+# the settings that admit their account there are lib/project-access-stack.sh's, as for
+# --project-access. Each is set whole, never added to, so the call a restart of natsd makes
 # (restart_natsd) leaves them as the first one did.
 callout_monitor_url=""
 nats_monitor_in() { sed -n 's/.*Starting http monitor on 127\.0\.0\.1:\([0-9][0-9]*\)$/\1/p' "$1" | head -n1; }
@@ -126,19 +127,14 @@ callout_after_natsd() {
   callout_monitor_url="http://127.0.0.1:$awaited"
   echo "dev-stack: natsd monitor $callout_monitor_url" >&2
   local services="listener/$LISTENER_MACHINE_ID/*=$LISTENER_ACCOUNT dispatch/dev-stack-dispatch/*=$API_ACCOUNT"
-  local -a project_access=()
   if [ "$EDGE" = true ]; then
     services+=" edge-session/$EDGE_MACHINE_ID/*=$EDGE_ACCOUNT"
-    project_access=(BROKER_PROJECT_ACCESS_URL="$DISPATCH_URL" BROKER_PROJECT_ACCESS_TOKEN_FILE="$BROKER_ACCESS_TOKEN_FILE")
     callout_listener_env=(NATS_SERVICE_TOKEN_FILE="$callout_listener_token"
       ENVOY_EDGE_ACCOUNTS="$EDGE_ACCOUNT"
       ENVOY_AGENT_TOKEN_DISPATCH_URL="$DISPATCH_URL"
       ENVOY_EDGE_HOP_OIDC_ISSUER="$ISSUER_URL"
       ENVOY_EDGE_HOP_OIDC_AUDIENCE="$callout_edge_hop_audience")
     callout_dispatch_env=(NATS_SERVICE_TOKEN_FILE="$callout_dispatch_token"
-      DISPATCH_OIDC_ISSUER="$ISSUER_URL"
-      DISPATCH_OIDC_AUDIENCE="$DISPATCH_AUDIENCE"
-      DISPATCH_ACCESS_ACCOUNTS="$BROKER_ACCESS_ACCOUNT"
       DISPATCH_ADMINS="$APPROVER_LOGIN")
   fi
   callout_broker_env=(
@@ -148,7 +144,6 @@ callout_after_natsd() {
     BROKER_NATS_XKEY_SEED_FILE="$callout_dir/xkey.seed"
     BROKER_NATS_SERVICES="$services"
     BROKER_NATS_K8S_AUDIENCE="$callout_audience"
-    "${project_access[@]}"
   )
 }
 

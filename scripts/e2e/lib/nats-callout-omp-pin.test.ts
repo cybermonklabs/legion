@@ -3,15 +3,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { scriptFunctions } from "./script-functions";
 
-// nats-callout-sessions.sh --real-hosts holds the omp it runs to the build .omp-pin names: omp
-// --version prints the release alone, so a mise install of the pinned tool is held to the build by
-// its directory (omp_install_refusal). mise names that directory for the tool, `:` and `/` turned
-// into `-` (measured: github:cybermonklabs/oh-my-pi installs under
+// nats-callout-sessions.sh --real-hosts and envoy-edge-agent-token.sh --real-hosts hold the omp
+// they run to the build .omp-pin names: omp --version prints the release alone, so a mise install
+// of the pinned tool is held to the build by its directory (omp_install_refusal, lib/omp-pin.sh,
+// which both source). mise names that directory for the tool, `:` and `/` turned into `-`
+// (measured: github:cybermonklabs/oh-my-pi installs under
 // ~/.mise/installs/github-cybermonklabs-oh-my-pi/<build>), so the check reads it from the pin. The
 // check it replaces matched */github-sjawhar-oh-my-pi/*/bin/omp, and once .omp-pin named
 // github:cybermonklabs/oh-my-pi it held no mise install to any build.
 const e2e = join(import.meta.dir, "..");
-const fn = scriptFunctions(join(e2e, "nats-callout-sessions.sh"));
+const fn = scriptFunctions(join(e2e, "lib", "omp-pin.sh"));
 const pin = readFileSync(join(e2e, "..", "..", ".omp-pin"), "utf8").trim();
 
 function refusal(pinned: string, omp: string): string {

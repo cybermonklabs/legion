@@ -76,6 +76,7 @@
  */
 import { randomUUID } from "node:crypto";
 import { type Envelope, EnvelopeSchema } from "@legion/contracts";
+import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
 import { brokerTokenFor, type TradedToken } from "@legion/envoy-client/broker-credential";
 
 // Bun's WebSocket client accepts request headers and a subprotocol; the repository's DOM
@@ -151,7 +152,7 @@ async function headersFor(
   url: string,
   traded?: TradedToken
 ): Promise<Record<string, string>> {
-  const edge = (env.OUTSIDE_LISTENER_URL ?? "").trim().replace(/\/+$/, "");
+  const edge = withoutTrailingSlashes((env.OUTSIDE_LISTENER_URL ?? "").trim());
   if (traded === undefined && edge !== "" && url.startsWith(`${edge}/`)) {
     const bearer = await agentTokenOf();
     if (bearer !== undefined) return { Authorization: `Bearer ${bearer}` };

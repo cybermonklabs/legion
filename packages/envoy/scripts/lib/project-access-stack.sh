@@ -7,14 +7,17 @@
 # beside it (its stands are lib/airlock-stack.sh's), the front the broker's proxy is named by and
 # its pointing at the port the proxy bound, the settings that admit the broker's account to
 # Dispatch's access routes, and the DEV_STACK_PRIV_*, DEV_STACK_PROJECT_ACCESS and
-# DEV_STACK_AIRLOCK_* lines of the banner.
+# DEV_STACK_AIRLOCK_* lines of the banner. --edge adds the broker's client of Dispatch and the
+# settings that admit the broker's account, with no airlock (lib/callout-stack.sh's header says
+# why).
 # It is sourced, never run, and dev-stack.sh is its one caller: it sources this file once its
 # work directory is made, since the names below are paths in it, and calls each function below
 # at the point of the run the function names. dev-stack.sh keeps the order its processes start
 # in and the cleanup that stops them, the stands' container among them (airlock_stands_stop).
 #
-# What it reads of dev-stack.sh's: WORK_DIR, BIN_DIR and SCRIPT_DIR; PROJECT_ACCESS, the option;
-# DISPATCH_URL and ISSUER_URL; BROKER_PID and BROKER_LOG; and await, with the awaited it sets.
+# What it reads of dev-stack.sh's: WORK_DIR, BIN_DIR and SCRIPT_DIR; PROJECT_ACCESS and EDGE, the
+# options; DISPATCH_URL and ISSUER_URL; BROKER_PID and BROKER_LOG; and await, with the awaited it
+# sets.
 
 # PRIV's pod, the production path of a private project's agent (scripts/project-secrets-check.sh):
 # a Kubernetes service account BROKER_EXCHANGE_ACCOUNTS maps to the project PRIV for its owner,
@@ -31,7 +34,7 @@ PRIV_ACCOUNT="system:serviceaccount:legion-priv:legion-priv-worker"
 PRIV_SESSION="legion-priv-worker-session"
 PRIV_EXCHANGE_TOKEN_FILE="$WORK_DIR/priv-exchange-token"
 PRIV_POD_TOKEN_FILE="$WORK_DIR/priv-pod-token"
-# These settings apply only with --project-access.
+# These settings apply only with --project-access or --edge.
 # Dispatch verifies the broker's bearer against DISPATCH_OIDC_ISSUER and DISPATCH_OIDC_AUDIENCE.
 # DISPATCH_ACCESS_ACCOUNTS names the broker's account for the access routes.
 DISPATCH_AUDIENCE="dispatch"
@@ -58,24 +61,27 @@ AIRLOCK_PROXY_BACKENDS="$WORK_DIR/airlock-proxy-backends"
 AIRLOCK_FRONT_PID=""
 
 # project_access_broker_setup sets, for the broker dev-stack.sh starts next, the settings
-# --project-access gives it, and starts the airlock they name; without the option it leaves each
-# empty and starts nothing:
+# --project-access gives it, and starts the airlock they name; --edge gives it the first of them
+# alone, and without either option it leaves each empty and starts nothing:
 #   PROJECT_ACCESS_ENV   BROKER_PROJECT_ACCESS_URL and BROKER_PROJECT_ACCESS_TOKEN_FILE
 #   AIRLOCK_ENV          BROKER_PROFILES_FILE and the BROKER_AIRLOCK_* settings (airlock_broker_env)
 #   AIRLOCK_PROXY_URL    the URL of the front the broker's proxy is named by
 #   AIRLOCK_FRONT_PID    that front's process, which dev-stack.sh's cleanup stops
 # The first two are arrays of NAME=value the broker's start line passes on.
 #
-# With --project-access the broker asks this run's Dispatch about projects, at the port the keeper
-# already holds for it, presenting its own account's token; without it the broker holds no such
-# client and serves no project-tagged secret, as before.
+# With --project-access or --edge the broker asks this run's Dispatch about projects, and with
+# --edge about each agent token an edge connection presents, at the port the keeper already holds
+# for Dispatch, presenting its own account's token; without either it holds no such client and
+# serves no project-tagged secret, as before.
 # shellcheck disable=SC2034,SC2154 # PROJECT_ACCESS_ENV and AIRLOCK_ENV are the caller's: dev-stack.sh starts the broker with them; awaited is dev-stack.sh's, set by its await
 project_access_broker_setup() {
   PROJECT_ACCESS_ENV=()
   AIRLOCK_ENV=()
   AIRLOCK_PROXY_URL=""
-  if [ "$PROJECT_ACCESS" = true ]; then
+  if [ "$PROJECT_ACCESS" = true ] || [ "$EDGE" = true ]; then
     PROJECT_ACCESS_ENV=(BROKER_PROJECT_ACCESS_URL="$DISPATCH_URL" BROKER_PROJECT_ACCESS_TOKEN_FILE="$BROKER_ACCESS_TOKEN_FILE")
+  fi
+  if [ "$PROJECT_ACCESS" = true ]; then
     # The airlock, so a proxied request of a private project's secret can be driven on this stack
     # (scripts/project-secrets-check.sh). The stands run in a container of their own: a bound host
     # must listen on port 443 (the proxy refuses any other port as a host header mismatch), which no
@@ -131,13 +137,13 @@ project_access_proxy_check() {
 # project_access_dispatch_env sets DISPATCH_ACCESS_ENV, an array of NAME=value Dispatch's start
 # line passes on; dev-stack.sh calls it once the issuer is up and before Dispatch starts.
 #
-# With --project-access, Dispatch verifies the broker's bearer against this run's issuer and
-# Dispatch's audience, and DISPATCH_ACCESS_ACCOUNTS names the broker's account.
-# Without the option, the dev stack does not set these service-account settings for Dispatch.
+# With --project-access or --edge, Dispatch verifies the broker's bearer against this run's issuer
+# and Dispatch's audience, and DISPATCH_ACCESS_ACCOUNTS names the broker's account.
+# Without either option, the dev stack does not set these service-account settings for Dispatch.
 # shellcheck disable=SC2034 # DISPATCH_ACCESS_ENV is the caller's: dev-stack.sh starts Dispatch with it
 project_access_dispatch_env() {
   DISPATCH_ACCESS_ENV=()
-  if [ "$PROJECT_ACCESS" = true ]; then
+  if [ "$PROJECT_ACCESS" = true ] || [ "$EDGE" = true ]; then
     DISPATCH_ACCESS_ENV=(DISPATCH_OIDC_ISSUER="$ISSUER_URL" DISPATCH_OIDC_AUDIENCE="$DISPATCH_AUDIENCE"
       DISPATCH_ACCESS_ACCOUNTS="$BROKER_ACCESS_ACCOUNT")
   fi

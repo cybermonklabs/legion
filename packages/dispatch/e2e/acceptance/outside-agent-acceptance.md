@@ -509,7 +509,10 @@ broker, Dispatch, the shared listener and an edge listener on one machine, with
 `OUTSIDE_ALLOW_HTTP=1` and `OUTSIDE_PUBLIC_COMMAND`:
 
 - With the edge listener off (`OUTSIDE_LISTENER_URL` at the shared listener), rows P5, P6 and P10
-  do not pass: that listener admits every interest and publish and lists every session.
+  do not pass: that listener admits an agent token only on a request an edge forwards, so it
+  answers the probe's plain bearer 401 on every call and refuses its relay socket. P5 and P6 read
+  FAIL, since neither reads a 401 as the edge's refusal, and P10 reads UNKNOWN, since P4 then
+  finds no Oh My Pi session at the edge.
 - With an edge that serves a GitHub topic, P5 reads FAIL.
 - With Dispatch built to admit the harness's broker token on the approve route, P7 reads FAIL.
   The approve the agent's token then reaches answers 404 for the record it names, not 403. P7's positive control
