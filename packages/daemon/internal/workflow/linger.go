@@ -246,8 +246,8 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 		return err
 	}
 	// Every claim spared so far is a retro's agent; the checking role's, added below, is one only
-	// where it is that agent too.
-	retro := slices.Clone(spared)
+	// where it is that agent too. spared is only appended to below, so retro keeps that prefix.
+	retro := spared
 	podFree := len(spared) == 0
 	if (path.carrier != nil || path.waitFor != "") && e.checkRole() != "" {
 		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)

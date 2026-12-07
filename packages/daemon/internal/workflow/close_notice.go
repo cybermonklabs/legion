@@ -15,16 +15,16 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ClosedTurnStops is the fixed sentence of every notice a close publishes to a claim it keeps in
-// a turn of the issue's phase work (closedTurnNotice): the same words in every notice.
-const ClosedTurnStops = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
+// closedTurnStops is the fixed sentence of every notice a close publishes to a claim it keeps in
+// a turn of the issue's phase work (closedTurnNotice).
+const closedTurnStops = "The phase work of this turn stops: do no more work for its phase, complete no phase, and end this turn."
 
 // closedTurnNotice is the body of the notice tellKeptTurns publishes to a kept claim's role topic:
 // that key left the workflow, who moved it (by) to status and when (at, in RFC 3339 UTC), then
-// ClosedTurnStops. retro adds that the issue's retro follows, for a claim the close keeps as the
+// closedTurnStops. retro adds that the issue's retro follows, for a claim the close keeps as the
 // agent of a retro.
 func closedTurnNotice(key, status, by string, at time.Time, retro bool) string {
-	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), ClosedTurnStops)
+	body := fmt.Sprintf("%s left the workflow: %s moved it to %s at %s. %s", key, by, status, at.UTC().Format(time.RFC3339), closedTurnStops)
 	if retro {
 		body += fmt.Sprintf(" The retro of %s follows as a task of its own: Legion keeps your agent and session for it.", key)
 	}
@@ -67,10 +67,11 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 // record.OutboxKey of its row, so a replay is one message), which names who moved the issue (by)
 // and adds that the retro follows where the claim is the agent of one (retro). The agent of a
 // retro running at the close (retroCloseRunning) is told nothing: its turn is the retro. It reads
-// nothing where nothing is kept, and the issue's open looks only where a kept claim is working.
+// nothing where nothing is kept or that agent alone is, and the issue's open looks only where a
+// kept claim is working.
 func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issue, status, by string,
 	plan retroClosePlan, kept, retro []claim.Token) error {
-	if len(kept) == 0 {
+	if len(kept) == 0 || (len(kept) == 1 && plan.kind == retroCloseRunning && kept[0] == plan.agent) {
 		return nil
 	}
 	held, err := e.store.RoleClaims(ctx, tx, kept)
@@ -81,12 +82,12 @@ func (e *Engine) tellKeptTurns(ctx context.Context, tx pgx.Tx, issue record.Issu
 	if slices.ContainsFunc(kept, func(token claim.Token) bool {
 		return held[token] != nil && held[token].State == supervise.StateWorking
 	}) {
-		checks, err := e.store.ProductionChecksOfIssue(ctx, tx, issue.Key)
+		checks, err := e.store.OpenProductionChecksOfIssue(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
 		for _, check := range checks {
-			if check.Open() && check.LookOpen {
+			if check.LookOpen {
 				openLooks = append(openLooks, supervise.CheckLook{Look: check.Looks, OpenedAt: check.OpenedAt})
 			}
 		}
@@ -118,7 +119,7 @@ func movedBy(fact intake.DispatchIssue) string {
 	case fact.PersonActor != "":
 		return "the person " + fact.PersonActor
 	case fact.Requester != "":
-		return "the " + string(fact.Requester) + ", through Legion"
+		return "the " + string(fact.Requester) + " (through Legion)"
 	case fact.ActorSession != "":
 		return "session " + fact.ActorSession
 	case fact.DaemonActor:

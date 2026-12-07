@@ -238,8 +238,8 @@ func wantTurnStops(t *testing.T, body, key, status string, moved movedAt, retro 
 
 // toldTurnStops fails the test unless the close after mark wrote one role message to token's role
 // topic, which the outbox's run of the role messages publishes once, under its row's key
-// (record.OutboxKey), as the notice of key's move to status (wantTurnStops). It answers the row.
-func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, status string, moved movedAt, retro bool) pathRow {
+// (record.OutboxKey), as the notice of key's move to status (wantTurnStops).
+func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, status string, moved movedAt, retro bool) {
 	r.t.Helper()
 	rows := r.seenSince(mark.row, roleMessagesTo(token))
 	if len(rows) != 1 {
@@ -256,7 +256,6 @@ func (r *newsPathRig) toldTurnStops(mark closeMark, token claim.Token, key, stat
 			token, key, status, published, rows[0].id, record.OutboxKey(rows[0].id))
 	}
 	wantTurnStops(r.t, published[0].message, key, status, moved, retro)
-	return rows[0]
 }
 
 // toldNothing fails the test unless the close after mark wrote no role message to token's role
