@@ -195,7 +195,8 @@ func heldInListOrder(listed []string, through uint64, watched map[string]jetstre
 // StoredKeys lists every key under the KV key pattern keys (">" for the whole bucket, or a pattern
 // naming part of it, such as "verify.*.*.*.*") that the bucket's stream holds a message on, from a
 // copy of the stream that has stored at least sequence through: the stream's STREAM.INFO, asked
-// for its subjects under `$KV.<bucket>.<keys>` (subjects_filter), page by page.
+// for its subjects under `$KV.<bucket>.<keys>` (subjects_filter), page by page. The read barrier's
+// key (BarrierKey) is left out, since no record of the bucket is stored under it.
 //
 // The server counts the messages it stores on each subject from its per-subject index
 // (nats-server v2.15.1 jetstream_api.go:2206-2245, filestore.go:5093-5106, memstore.go:1002-1024),
@@ -361,7 +362,7 @@ func storedKeys(prefix string, through uint64, read func(offset int) (subjectsPa
 			if !ok {
 				return nil, fmt.Errorf("the stream listed subject %s, outside %s>", subject, prefix)
 			}
-			if _, again := listed[key]; again {
+			if _, again := listed[key]; again || key == BarrierKey {
 				continue
 			}
 			listed[key] = struct{}{}

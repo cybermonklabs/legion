@@ -391,6 +391,40 @@ func (kv KeyValue) NewestFromLeader(ctx context.Context, key string) (nats.KeyVa
 	if reads, ok := kv.legacy.(LeaderReads); ok {
 		return reads.NewestFromLeader(ctx, key)
 	}
+	return kv.latestFromLeader(ctx, key)
+}
+
+// HeldFromLeader is GetFromLeader for a key a copy of the bucket already holds, which this package
+// may never have written: one stored by a listener built before the KV key check, up to the
+// server's 4 KiB control line (testnats.LegacyKeys), which RefusesRead refuses because a direct
+// get would put it in the request's subject. The stream message get puts it in the request's body
+// instead (`{"last_by_subj":"$KV.<bucket>.<key>"}`, nats.go@v1.53.1 jsm.go:1242-1294), so the
+// leader reads every key the stream holds. It refuses only what no record of the bucket can be
+// stored under: the read barrier's key (ErrReservedKey) and a key that is no valid subject token
+// (ErrInvalidSubject). kvwatch reads with it each key a read did not deliver, a row of its copy or
+// a key the stream lists (StoredKeys), before it removes any (Watcher.verifyUnmarked): a refusal
+// there would keep the row and fail every read.
+func (kv KeyValue) HeldFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
+	if key == BarrierKey {
+		return nil, fmt.Errorf("%w: key %q", ErrReservedKey, key)
+	}
+	if !validSubject(key) {
+		return nil, fmt.Errorf("%w: key %q", ErrInvalidSubject, key)
+	}
+	entry, err := kv.latestFromLeader(ctx, key)
+	if err != nil {
+		return nil, err
+	}
+	if entry.Operation() != nats.KeyValuePut {
+		return nil, nats.ErrKeyNotFound
+	}
+	return entry, nil
+}
+
+// latestFromLeader is the stream message get of key's newest message that NewestFromLeader and
+// HeldFromLeader send, answered as NewestFromLeader documents: GetFromLeader and HeldFromLeader
+// answer a delete or purge marker as nats.ErrKeyNotFound.
+func (kv KeyValue) latestFromLeader(ctx context.Context, key string) (nats.KeyValueEntry, error) {
 	message, err := kv.leaderMessage(ctx, key, 0, func(js nats.JetStreamContext, stream string, opt nats.JSOpt) (*nats.RawStreamMsg, error) {
 		return js.GetLastMsg(stream, "$KV."+kv.Bucket()+"."+key, opt)
 	})

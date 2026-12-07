@@ -765,6 +765,23 @@ func (s *KnownSessions) Opened() bool {
 	return watcher != nil && watcher.Servable() == nil
 }
 
+// ReadErr is the store's watcher's kvwatch.Watcher.ReadErr: its reads have failed, or are still
+// waiting, to settle past their barrier for the stale bound with none completing, counted from
+// when the first of them began waiting past its barrier, and the error names the store's watcher
+// and bucket (TestKnownSessionsReadErrReportsReadsThatCannotReadPastABarrier). It is nil before
+// the store opens its bucket, before the bound, and once the run or the wait ends (a completed
+// read ends a run). A read whose scan timed out, or whose stream check at completion failed after
+// its barrier and leader reads succeeded, is read again uncounted; kvwatch.Watcher.ReadErr names
+// every path that counts and the test that pins it. The store is none of the listener's
+// caches, so the self-health monitor never restarts a listener over it, and /healthz answers this
+// degraded, with the fields of a healthy answer, rather than unhealthy.
+func (s *KnownSessions) ReadErr() error {
+	if watcher := s.watch(); watcher != nil {
+		return watcher.ReadErr()
+	}
+	return nil
+}
+
 // logger is the logger WithKnownSessionLogger set, or the default one.
 func (s *KnownSessions) logger() *slog.Logger {
 	if s.log == nil {

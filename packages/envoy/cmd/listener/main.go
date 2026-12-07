@@ -166,6 +166,10 @@ type kvCache interface {
 	// (kvwatch.Watcher.Disconnected).
 	Disconnected()
 	Ping() error
+	// ReadErr reports a copy whose reads have failed, or are still waiting, to settle past their
+	// barrier for longer than its stale bound with none completing (kvwatch.Watcher.ReadErr):
+	// /healthz answers it unhealthy.
+	ReadErr() error
 	StopWatch()
 	EndWatch(context.Context)
 }
@@ -702,14 +706,47 @@ type healthAnswer struct {
 // task being replaced
 // while /v1 already serves; 200 "healthy" with the durable consumer's lag once every dependency
 // answers; 503 "unhealthy" when NATS is unavailable, the durable subscription is inactive, a
-// cache's watcher has stopped, the durable consumer is gone, a bus check did not answer within
-// healthzBudget, or the durable consumer is
-// "not bound to this listener's subscription" because it was recreated server-side and now
-// delivers elsewhere; and 200 "degraded" for a transient KV failure the self-health monitor and
-// the NATS reconnect retry, and for a KV watch rebuild stalled past bus.RepairGrace (below). A
+// cache's watcher has stopped, a cache's reads have failed, or are still waiting, to settle past
+// their barrier for longer than its stale bound with none completing (the error "<cache> KV read
+// unavailable: …", kvwatch.Watcher.ReadErr, below;
+// TestHealthzIsUnhealthyOnceACachesReadsCannotReadPastABarrierForTheBound), the durable consumer
+// is gone, a bus check did not answer within healthzBudget, or the durable consumer is "not bound
+// to this listener's subscription" because it was recreated server-side and now delivers
+// elsewhere; and 200 "degraded" for a transient KV failure the self-health monitor and the NATS
+// reconnect retry, for a KV watch rebuild stalled past bus.RepairGrace (below), and for the
+// known-session store's reads past their own stale bound (below), which are never unhealthy. A
 // role lane client that is not connected or holds no valid subscription is 503 "role lane
-// subscription inactive", since no role message is forwarded then. A listener that mounts no GitHub webhook route keeps no CI cache, and its answer carries
-// "ci_cache": "not_applicable".
+// subscription inactive", since no role message is forwarded then. A listener that mounts no
+// GitHub webhook route keeps no CI cache, and its answer carries "ci_cache": "not_applicable".
+//
+// ReadErr's count starts when a read that got past its scan begins waiting past its barrier, and
+// is held to the stale bound: 2 minutes, or half the stream's MaxAge when that is shorter. Each
+// path names the internal/kvwatch test that pins it:
+//
+//   - A wait still under way counts (TestAReadsWaitPastItsBarrierIsBoundedAndReported).
+//   - A read that may still complete adds to the run when its barrier write fails
+//     (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound), when its consumer does not reach
+//     the barrier in time, whatever the stream check after the timeout answers unless it finds
+//     the bucket replaced (TestAReadsWaitPastItsBarrierIsBoundedAndReported,
+//     TestReadErrCountsATimedOutWaitWhoseStreamCheckFails), and when the key list or a leader read
+//     after the barrier fails (TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier,
+//     TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier).
+//   - Only a completed read ends a run of failed reads
+//     (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound). A wait that no failed read
+//     precedes ends with its read (TestReadErrEndsAWaitWhoseReadCompletes), or with its
+//     generation, at a new watch, the watcher's own end or Stop
+//     (TestAWaitItsGenerationEndedIsNoWaitToReadErr).
+//   - Uncounted: a read whose scan timed out (TestReadErrCountsNoReadWhoseScanTimedOut), a read
+//     whose stream check at completion failed after its barrier and leader reads succeeded
+//     (TestReadErrCountsNoReadWhoseStreamCheckAtCompletionFails), a wait that found its
+//     bucket deleted, or deleted and created again, at a timed-out wait's check
+//     (TestReadErrCountsNoWaitThatFoundItsBucketReplaced), or deleted and created again at the
+//     barrier's acknowledgement
+//     (TestReadErrCountsNoWaitThatFoundItsBucketReplacedAtItsAcknowledgement), and the failure of
+//     a read that may no longer complete, such as one the connection dropped under
+//     (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder). All four, the third at a
+//     timed-out wait's check, leave a run there is as it was
+//     (TestAnUncountedReadLeavesARunAsItWas, a row each, two for the third).
 //
 // A rewatch of the KV caches that keeps failing after a reconnect ends no watcher and clears no
 // cache, so every other check still passes while the caches follow buckets they no longer watch
