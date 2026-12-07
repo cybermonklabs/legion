@@ -1130,6 +1130,42 @@ filegroup(
     visibility = ["//packages/dispatch:__pkg__"],
 )
 
+# natsd and the listener, under the names packages/envoy-client/test/envoy-stack.ts and
+# packages/pi-envoy/scripts/smoke-role-takeover.sh start them by, in one directory: the
+# envoy_stack tool of bazel/tools/defs.bzl, whose LEGION_ENVOY_STACK_BIN names it, so each suite
+# that holds it starts the two and builds neither beside rows that read real clocks
+# (.github/ci-notes/ci.md#the-session-stall-suites-the-session-state-rig-and-the-live-dispatch-stack).
+# keep
+genrule(
+    name = "envoy_stack_binaries",
+    testonly = True,
+    srcs = [
+        "//packages/envoy/cmd/listener",
+        "//packages/envoy/internal/testnats/cmd/natsd",
+    ],
+    outs = [
+        "envoy-stack-bin/listener",
+        "envoy-stack-bin/natsd",
+    ],
+    cmd = "cp $(execpath //packages/envoy/cmd/listener) $(RULEDIR)/envoy-stack-bin/listener && " +
+          "cp $(execpath //packages/envoy/internal/testnats/cmd/natsd) $(RULEDIR)/envoy-stack-bin/natsd",
+)
+
+# The directory of the two: natsd, whose directory LEGION_ENVOY_STACK_BIN names, with the listener
+# beside it in its runfiles.
+# keep
+filegroup(
+    name = "envoy_stack_bin",
+    testonly = True,
+    srcs = ["envoy-stack-bin/natsd"],
+    data = ["envoy-stack-bin/listener"],
+    visibility = [
+        "//packages/claude-envoy:__pkg__",
+        "//packages/envoy-client:__pkg__",
+        "//packages/pi-envoy:__pkg__",
+    ],
+)
+
 # The files of this package the Bun targets of other packages read, one filegroup for each
 # package whose targets read them, named in those targets' data. Those of packages/envoy/scripts
 # are in that package's own filegroups.
@@ -1167,19 +1203,12 @@ filegroup(
 # or in its runfiles (a Go test). Some of the commands' targets, natsd's among them, are visible
 # inside this module alone, so the go_srcs live here.
 
-# natsd and the listener: the Envoy stack of packages/envoy-client/test/envoy-stack.ts, which the
-# session-stall suites and the role takeover smoke start, and the two commands
-# packages/daemon/internal/daemon's daemon_test builds through testbuild.EnvoyBinary besides
-# cmd/dispatch.
+# natsd and the listener, the two commands packages/daemon/internal/daemon's daemon_test builds
+# through testbuild.EnvoyBinary besides cmd/dispatch.
 # keep
 go_srcs(
     name = "envoy_stack_go_srcs",
-    visibility = [
-        "//packages/claude-envoy:__pkg__",
-        "//packages/daemon/internal/daemon:__pkg__",
-        "//packages/envoy-client:__pkg__",
-        "//packages/pi-envoy:__pkg__",
-    ],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
     deps = [
         "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/natsd",

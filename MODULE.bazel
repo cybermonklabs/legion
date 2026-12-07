@@ -87,7 +87,9 @@ tool_row_fixture(
 # .github/ci-tools.yaml for the host's machine (`rows`), held to the row's digest, and named by
 # bazel/tools/defs.bzl, whose macros put it in a target's data and its directory first on the
 # target's PATH (//bazel/tools:with_tools). .github/scripts/tool-fallback-row-call-sites.sh reads
-# each `rows` line as a reader of its rows.
+# each `rows` line as a reader of its rows. A machine a tool names no row for (omp on arm64, whose
+# publisher builds no Linux arm64 asset) gets a repository whose programs refuse when run, so its
+# targets run in configurations of the other machine (.github/ci/configurations.json).
 ci_tool = use_repo_rule("//bazel/tools:repositories.bzl", "ci_tool")
 
 # The Temurin Java runtime and Apalache that the formal models' exhaustive stage runs TLC with
@@ -144,15 +146,15 @@ ci_tool(
 ci_tool(
     name = "gh",
     executables = {"gh": "bin/gh"},
-    rows = {"amd64": "gh"},
+    rows = {"amd64": "gh", "arm64": "gh-aarch64"},
     strip_prefix = "{asset}",
 )
 
 ci_tool(
     name = "helm",
     executables = {"helm": "helm"},
-    rows = {"amd64": "helm"},
-    strip_prefix = "linux-amd64",
+    rows = {"amd64": "helm", "arm64": "helm-aarch64"},
+    strip_prefix = "linux-{machine}",
 )
 
 ci_tool(
@@ -182,7 +184,7 @@ ci_tool(
 ci_tool(
     name = "node",
     executables = {"node": "bin/node"},
-    rows = {"amd64": "node"},
+    rows = {"amd64": "node", "arm64": "node-aarch64"},
     strip_prefix = "{asset}",
 )
 
@@ -196,7 +198,7 @@ ci_tool(
 ci_tool(
     name = "pulumi",
     executables = {"pulumi": "pulumi/pulumi"},
-    rows = {"amd64": "pulumi-cli"},
+    rows = {"amd64": "pulumi-cli", "arm64": "pulumi-cli-aarch64"},
 )
 
 # The docker provider plugin's tarball itself, which the envoy-infra live tests install into a
@@ -205,7 +207,7 @@ ci_tool(
     name = "pulumi_docker",
     archive_type = "file",
     executables = {"tarball": "{asset}.tar.gz"},
-    rows = {"amd64": "pulumi-docker"},
+    rows = {"amd64": "pulumi-docker", "arm64": "pulumi-docker-aarch64"},
 )
 
 ci_tool(
@@ -254,7 +256,7 @@ ci_tool(
 ci_tool(
     name = "uv",
     executables = {"uv": "uv"},
-    rows = {"amd64": "uv"},
+    rows = {"amd64": "uv", "arm64": "uv-aarch64"},
 )
 
 # The Go fuzz corpus of the airlock model's FuzzAirlock (bazel/go/fuzz_corpus.bzl), which ci.yaml's

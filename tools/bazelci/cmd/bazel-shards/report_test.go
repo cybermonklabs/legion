@@ -95,10 +95,15 @@ type skipsTarget struct {
 
 func newSkipsFixture(t *testing.T) *skipsFixture {
 	t.Helper()
-	// A test environment with no home, as a Bazel test outside the ci configuration has, gives go
-	// no default build cache or module cache.
-	if _, err := os.UserCacheDir(); err != nil && os.Getenv("GOCACHE") == "" {
-		t.Setenv("GOCACHE", filepath.Join(os.TempDir(), "report-skips-gocache"))
+	// The fixture's go test -c and the report's go tool test2json build into the go command's
+	// build cache: the Go SDK of go.work's go line holds no built test2json in its pkg/tool, so go
+	// tool builds it from the SDK's sources, which the go tool's runfiles hold, and a go that
+	// cannot write its cache finds no such tool. The ci configuration passes the job's GOCACHE
+	// (.bazelrc), which the sandbox mounts read-only, and a Bazel test outside it has none: under
+	// Bazel such a test's go builds into a cache of its own under TEST_TMPDIR, empty at the
+	// start. A test environment with no home gives go no default module cache either.
+	if tmp := os.Getenv("TEST_TMPDIR"); tmp != "" && !writableDir(os.Getenv("GOCACHE")) {
+		t.Setenv("GOCACHE", filepath.Join(tmp, "report-skips-gocache"))
 	}
 	if _, err := os.UserHomeDir(); err != nil && os.Getenv("GOPATH") == "" && os.Getenv("GOMODCACHE") == "" {
 		t.Setenv("GOMODCACHE", filepath.Join(os.TempDir(), "report-skips-gomodcache"))
@@ -136,6 +141,19 @@ func newSkipsFixture(t *testing.T) *skipsFixture {
 	f.uuid = stream.Started.UUID
 	f.execLog = filepath.Join(cold, "execution-log.binpb.zst")
 	return f
+}
+
+// writableDir answers whether dir names a directory a file can be made in.
+func writableDir(dir string) bool {
+	if dir == "" {
+		return false
+	}
+	probe, err := os.CreateTemp(dir, ".writable-")
+	if err != nil {
+		return false
+	}
+	probe.Close()
+	return os.Remove(probe.Name()) == nil
 }
 
 func writeSkipsFile(t *testing.T, path string, data []byte, mode os.FileMode) {

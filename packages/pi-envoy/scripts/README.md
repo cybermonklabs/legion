@@ -122,7 +122,7 @@ runs it as a step of the `envoy-session-stall` job.
 
 It builds natsd (`packages/envoy/internal/testnats/cmd/natsd`) and the listener
 (`packages/envoy/cmd/listener`) from the checkout, or starts them from the directory
-`LEGION_ENVOY_STACK_BIN` names, which the envoy-session-stall job sets, and runs both on loopback
+`LEGION_ENVOY_STACK_BIN` names, which its Bazel target's `envoy_stack` tool sets, and runs both on loopback
 ports of its own, as [`packages/envoy-client/test/envoy-stack.ts`](../../envoy-client/test/envoy-stack.ts)
 does, and drives them with real client processes:
 

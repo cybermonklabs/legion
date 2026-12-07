@@ -115,10 +115,12 @@ func (m Model) linkTargets(p string) []string {
 	return targets
 }
 
-// SkippedInCopy reports a directory entry that the scratch copy leaves out: version control and build
-// state, which no check reads.
+// SkippedInCopy reports a directory entry that the scratch copy leaves out: version control, build
+// state and an install's node_modules, which no check reads. The install //bazel/tools:with_tools
+// places in a shared checkout links its package store from outside the repository, which the
+// copy's walk would refuse.
 func SkippedInCopy(name string) bool {
-	return name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake"
+	return name == ".git" || name == ".jj" || name == "__pycache__" || name == ".lake" || name == "node_modules"
 }
 
 type Quint struct {

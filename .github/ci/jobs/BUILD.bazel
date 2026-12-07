@@ -556,13 +556,18 @@ job_steps_test(
 # `openapi --check` of the dispatch binary, which reads the two committed documents from the
 # checkout; and its spec-check guard reads every regular file under .github/workflows,
 # .github/actions, .github/scripts and scripts (spec-check/guard.go, ciDirs). The conversion walk
-# did not reach those directories or OpenAPI documents, so they are named here.
+# did not reach those directories or OpenAPI documents, so they are named here. The
+# architecture-check and spec-check actions of that tree name packages/envoy's go.mod and go.sum
+# by their own path, and their check.sh runs .github/scripts/build-envoy-command.sh: their action
+# filegroups hold those.
 job_steps_test(
     name = "envoy-go-build_steps",
     data = [
+        ":action_architecture_check",
         ":action_bazel_test",
         ":action_ci_ok_report",
         ":action_setup_bazel",
+        ":action_spec_check",
         "//:.github/go-release-targets.json",
         "//.github/actions:tree",
         "//.github/scripts:all_files",
@@ -906,10 +911,14 @@ job_steps_test(
 # token. The shard jobs of .github/workflows/ci.yaml write the token there before Bazel runs the
 # entry's tests. It is under /var/tmp because a linux-sandbox gives each test an empty /tmp of its
 # own. Off CI the file is absent and mise reads GitHub's API with no token; under GITHUB_ACTIONS an
-# absent token fails the install.
+# absent token fails the install. GITHUB_REPOSITORY is github.repository, which ci-composite reads
+# from it as the runner's own job context, and which setup-bazel's decide step needs: a constant,
+# this repository, so the key is the same in every run, where Bazel would pass no runner's value
+# into the test.
 _TOOL_FALLBACK_ENV = {
     "CI_COMPOSITE": "$(rootpath //tools/cmd/ci-composite)",
     "CI_COMPOSITE_GITHUB_TOKEN_FILE": "/var/tmp/legion-ci/github-token",
+    "GITHUB_REPOSITORY": "cybermonklabs/legion",
 }
 
 # The tool fallback proof on x86_64: each install action of .github/actions run whole, as the

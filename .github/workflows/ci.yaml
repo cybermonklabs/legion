@@ -357,7 +357,6 @@ jobs:
           # architecture; the runner context is a step's, not a job's env.
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
-          LEGION_ENVOY_STACK_BIN: ${{ runner.temp }}/envoy-stack-bin
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&

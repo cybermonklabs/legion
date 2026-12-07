@@ -246,11 +246,7 @@
       "flags": [
         "--test_timeout=1200",
         "--test_env=TESTCONTAINERS_RYUK_DISABLED=true",
-        "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1",
-        "--test_env=QUINT",
-        "--test_env=QUINT_HOME",
-        "--test_env=QUINT_VERSION",
-        "--test_env=QUINT_EVALUATOR_VERSION"
+        "--test_env=DISPATCH_XID_REQUIRE_GAP_JUDGMENT=1"
       ],
       "pattern_sets": [
         {
@@ -331,8 +327,7 @@
       "flags": [
         "--test_timeout=900",
         "--test_env=LEGION_E2E_ENVOY_STACK=1",
-        "--test_env=LEGION_E2E_DISPATCH_STACK=1",
-        "--test_env=LEGION_ENVOY_STACK_BIN"
+        "--test_env=LEGION_E2E_DISPATCH_STACK=1"
       ],
       "pattern_sets": [
         {
