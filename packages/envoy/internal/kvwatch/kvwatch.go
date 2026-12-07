@@ -80,7 +80,10 @@ type Cache interface {
 	// every key Unmarked names (finishSettle, verifyUnmarked). A read that times out or ends
 	// before its end marker never completes, and neither does one whose barrier is not written,
 	// whose consumer does not reach the barrier within the idle timeout, or whose key list or
-	// leader reads fail (settleFailed): none removes anything.
+	// leader reads fail (settleFailed): none removes anything. A watcher whose holder writes no
+	// key of its bucket (WithoutWrites) writes no barrier: it calls this once the scan has ended
+	// and the stream's leader has answered for every key the stream lists and every key Unmarked
+	// names (settleWithoutBarrier, verifyStored).
 	CompleteRead(read Read)
 	// Unmarked names the keys the read has no evidence of among the entries the cache holds,
 	// which CompleteRead would remove now, and among stored, the keys the bucket's stream holds a
@@ -91,7 +94,9 @@ type Cache interface {
 	// stream's leader (bus.KeyValue.HeldFromLeader) before the read completes and applies each
 	// record found through Apply, so the completed read holds every key the bucket held at the
 	// read's barrier, and CompleteRead removes only a row whose key the leader answered it holds
-	// no record of (verifyUnmarked). A cache that keeps no copy names none.
+	// no record of (verifyUnmarked). A watcher whose holder writes no key of its bucket asks once
+	// its scan has ended, with stored listed from the leader then, and reads every key of stored
+	// as well as each one this names (verifyStored). A cache that keeps no copy names none.
 	Unmarked(stored []string) []string
 }
 
@@ -131,6 +136,9 @@ type Watcher struct {
 	// keys is the pattern of the keys the watcher watches (WithKeys): jetstream.AllKeys unless
 	// WithKeys replaced it.
 	keys string
+	// withoutWrites says the watcher's holder writes no key of the bucket (WithoutWrites): its reads
+	// write no barrier and read every stored key from the stream's leader instead (verifyStored).
+	withoutWrites bool
 	// now is the clock the stale episode, the age of a stream confirmation and the time since a
 	// scan's last entry (idleExpired) are measured on, time.Now unless WithNow replaced it.
 	now func() time.Time
@@ -247,14 +255,15 @@ type Watcher struct {
 	bound time.Duration
 	// applied is the highest stream sequence the current read has applied since its watch
 	// installed: the highest Entry.Revision the current watcher handed to Cache.Apply
-	// (applyCurrent), and the read's own LastSeq once it completed (completeRead). Every install
-	// starts it again at 0, so only the current read's own progress counts: a record the replaced
-	// watcher delivered past this read's stream read is one the read can sweep until the current
-	// watcher delivers it again, and a recreated bucket's stream numbers from 1. A replaced
-	// generation's deliveries and completion are dropped after the install (applyCurrent,
-	// completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and closed and
-	// cleared whenever applied moves or a read installs, so steady-state Apply calls allocate
-	// nothing.
+	// (applyCurrent) or delivered as a read barrier (passBarrier), and the read's own LastSeq once
+	// it completed (completeRead). Every install starts it again at 0, so only the current read's
+	// own progress counts: a record the replaced watcher delivered past this read's stream read is
+	// one this read has no evidence of until its own watcher delivers it or the stream's leader is
+	// read for it (verifyUnmarked, verifyStored), and a recreated bucket's stream numbers from 1. A
+	// replaced generation's deliveries and completion are dropped after the install (applyCurrent,
+	// passBarrier, completes). appliedChanged is created when a WaitCaughtUp waiter blocks, and
+	// closed and cleared whenever applied moves or a read installs, so steady-state Apply calls
+	// allocate nothing.
 	applied        uint64
 	appliedChanged chan struct{}
 	// streamReads counts the reads of the bucket's stream that this watcher's watches began, each
@@ -566,7 +575,7 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	stream := state.Created
 	ctx, cancel := context.WithCancel(context.Background())
 	abandon := context.AfterFunc(run, cancel)
-	watcher, err := kv.WatchKeys(ctx, w.keys)
+	watcher, err := w.watchKeys(ctx, kv)
 	if !abandon() {
 		// run ended while the create was in flight, and cancelled the watcher's context.
 		if err == nil {
@@ -686,21 +695,38 @@ func (w *Watcher) watch(run context.Context, kv bus.KeyValue, expect uint64) err
 	return nil
 }
 
+// watchKeys creates, on kv, the watcher of a read of the keys the watcher watches (WithKeys), in
+// ctx, the context its subscription lives in. A watcher of part of the bucket whose reads write
+// barriers watches the barrier's key too (bus.KeyValue.WatchKeysAndBarrier): its read waits until
+// its own consumer delivers that barrier, which a consumer filtered to its keys alone never does,
+// so every read would wait out its bound and fail. Neither a watcher of every key, whose consumer
+// delivers the barrier already, nor one whose holder writes no key of the bucket (WithoutWrites),
+// which writes none, needs it.
+func (w *Watcher) watchKeys(ctx context.Context, kv bus.KeyValue) (jetstream.KeyWatcher, error) {
+	if w.withoutWrites || w.keys == jetstream.AllKeys {
+		return kv.WatchKeys(ctx, w.keys)
+	}
+	return kv.WatchKeysAndBarrier(ctx, w.keys)
+}
+
 // consume feeds the cache what the watcher of generation delivers, as the read read, and reads it
 // until nats.go closes its updates, whether or not it is still current. The first nil ends the
 // read's scan, and a complete scan does not complete the read on its own: the read then waits past
 // a barrier (settle) until its own consumer has delivered a record at or past the barrier's
 // sequence, and completes once the stream's leader was asked about every key it has no evidence
-// of, whether the copy holds it or only the stream does (finishSettle, completeRead). Every record
-// delivered until then is applied as the read's. A scan that delivers nothing for the idle
-// timeout, counted from since (when its idle wait was armed) and then from its last entry, ends as
-// timed out instead (idleExpired, signalled on idle by the scan's idle wait): the read completes
-// nothing and is read again (readAgainLater). Until the re-read replaces it, the watcher goes on
-// applying what it delivers, its scan's nil included as nothing more than a late marker; a watcher
-// with a re-read backoff retires it at once instead (retire). A watcher that ends before its read
-// completes completes nothing either: the cache removes nothing for a read it cannot vouch for. A
-// record delivered after the read completed waits for a read of the bucket's stream when the
-// latest confirmation of it is too old to vouch for the record (applyCurrent).
+// of, whether the copy holds it or only the stream does (finishSettle, completeRead). A watcher
+// whose holder writes no key of its bucket (WithoutWrites) writes no barrier: its read reads every
+// key the stream lists from the leader once its scan has ended, and completes then
+// (settleWithoutBarrier). Every record delivered until then is applied as the read's, and every
+// barrier delivered moves the read's applied sequence (passBarrier). A scan that delivers nothing
+// for the idle timeout, counted from since (when its idle wait was armed) and then from its last
+// entry, ends as timed out instead (idleExpired, signalled on idle by the scan's idle wait): the
+// read completes nothing and is read again (readAgainLater). Until the re-read replaces it, the
+// watcher goes on applying what it delivers, its scan's nil included as nothing more than a late
+// marker; a watcher with a re-read backoff retires it at once instead (retire). A watcher that
+// ends before its read completes completes nothing either: the cache removes nothing for a read it
+// cannot vouch for. A record delivered after the read completed waits for a read of the bucket's
+// stream when the latest confirmation of it is too old to vouch for the record (applyCurrent).
 func (w *Watcher) consume(sub *subscription, generation uint64, read Read, started time.Time, idle chan struct{}, since time.Time) {
 	var scan KeyScan
 	scanning := true
@@ -741,7 +767,7 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			case settle.caughtUp(ack.sequence):
 				since := settle.since
 				settle = nil
-				w.finishSettle(generation, read, since, ack.sequence)
+				w.finishSettle(generation, read, since, w.verifyUnmarked(generation, read, ack.sequence))
 			case w.confirmStream(generation) == streamReplaced:
 				// The barrier went to a bucket other than the one the read was installed on, which
 				// was deleted and created again during the scan: the check has stopped the copy
@@ -765,7 +791,11 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			if scanning {
 				scanning = false
 				w.endScan(generation, scan, started, false)
-				settle = w.beginSettle(generation, read)
+				if w.withoutWrites {
+					w.settleWithoutBarrier(generation, read)
+				} else {
+					settle = w.beginSettle(generation, read)
+				}
 			}
 			continue
 		}
@@ -774,17 +804,20 @@ func (w *Watcher) consume(sub *subscription, generation uint64, read Read, start
 			last = w.now()
 		}
 		// A read barrier (bus.BarrierKey) is no record of the bucket's: no cache sees it, and no
-		// scan counts it. It still counts toward the settle below, as every delivery does.
+		// scan counts it. Its delivery moves the read's applied sequence all the same
+		// (passBarrier), and counts toward the settle below, as every delivery does.
 		if entry.Key != bus.BarrierKey {
 			if scanning {
 				scan.count(entry)
 			}
 			w.applyCurrent(entry, generation, read)
+		} else {
+			w.passBarrier(entry.Revision, generation, read)
 		}
 		if settle != nil && settle.delivered(delivered) {
 			since, barrier := settle.since, settle.barrier
 			settle = nil
-			w.finishSettle(generation, read, since, barrier)
+			w.finishSettle(generation, read, since, w.verifyUnmarked(generation, read, barrier))
 		}
 	}
 }
@@ -1036,6 +1069,32 @@ func (w *Watcher) applyCurrent(entry Entry, generation uint64, read Read) {
 	w.mu.Lock()
 	w.advanceApplied(read.Epoch, entry.Revision)
 	w.mu.Unlock()
+}
+
+// passBarrier records that the watcher of generation delivered a read barrier (bus.BarrierKey) at
+// stream sequence seq: no record reaches the cache, and, while generation is still the current
+// one, the read's applied sequence moves to seq (advanceApplied), as a record's delivery moves it.
+// A watcher delivers in stream order, and consume applies each record before it takes the next
+// delivery, so by then the read has applied every record its watcher delivered before seq, which
+// is what applied stands for (WaitCaughtUp). On a bucket that takes no write after a read, the
+// read's barrier is the stream's last message, so without this the copy would read one message
+// behind its bucket until the next write, and the chunk collection that asks first
+// (kvchunk.CollectionReady) would skip every pass meanwhile.
+//
+// Every barrier the current watcher delivers counts, whichever read wrote it: the current read's
+// own, an earlier read's marker its scan delivered, or a read of another listener's copy of the
+// same bucket, since what a delivery proves is the watcher's place in the stream, not whose read
+// wrote it. Counting the current read's alone would leave every listener but the last to read a
+// shared bucket behind it until the bucket's next write. A barrier holds no row either way. A
+// replaced watcher's delivery moves nothing, as applyCurrent drops its records; a barrier of a
+// bucket recreated under the watcher moves applied in an epoch whose stream WaitCaughtUp finds
+// replaced, and it answers behind.
+func (w *Watcher) passBarrier(seq uint64, generation uint64, read Read) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if generation == w.generation {
+		w.advanceApplied(read.Epoch, seq)
+	}
 }
 
 // current reports whether generation is still the current watcher's.

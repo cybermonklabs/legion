@@ -82,7 +82,7 @@ func (w *Watcher) beginSettle(generation uint64, read Read) *settling {
 	w.mu.Lock()
 	if !w.completes(generation) {
 		w.mu.Unlock()
-		w.finishSettle(generation, read, time.Time{}, 0)
+		w.finishSettle(generation, read, time.Time{}, nil)
 		return nil
 	}
 	kv := w.kv
@@ -131,14 +131,15 @@ func (w *Watcher) settleExpired(generation uint64, idle chan<- struct{}) bool {
 	return true
 }
 
-// finishSettle ends generation's wait past its barrier, begun at since and acknowledged at stream
-// sequence barrier. It first reads from the stream's leader every key the read has no evidence of
-// (verifyUnmarked); a read of them that fails ends the wait as settleFailed does, so the read
-// removes nothing and is read again. Otherwise it disarms the wait's bound, completes the read
-// (completeRead) and releases readiness.
-func (w *Watcher) finishSettle(generation uint64, read Read, since time.Time, barrier uint64) {
-	if err := w.verifyUnmarked(generation, read, barrier); err != nil {
-		w.settleFailed(generation, read, since, err)
+// finishSettle ends generation's read, which began waiting at since, once its reads from the
+// stream's leader of what it has no evidence of have answered verified: verifyUnmarked's, once its
+// consumer has delivered a record at or past its barrier, or verifyStored's, once the scan of a
+// watcher whose holder writes no key of its bucket has ended (settleWithoutBarrier). A failure
+// among them ends the read as settleFailed does, so the read removes nothing and is read again.
+// Otherwise it disarms the wait's bound, completes the read (completeRead) and releases readiness.
+func (w *Watcher) finishSettle(generation uint64, read Read, since time.Time, verified error) {
+	if verified != nil {
+		w.settleFailed(generation, read, since, verified)
 		return
 	}
 	w.endSettle(generation)
@@ -148,7 +149,25 @@ func (w *Watcher) finishSettle(generation uint64, read Read, since time.Time, ba
 	}
 }
 
-// unmarkedReads is how many keys verifyUnmarked reads from the stream's leader at once.
+// settleWithoutBarrier ends generation's read once its scan has ended, for a watcher whose holder
+// writes no key of its bucket (WithoutWrites): it writes no barrier and waits for nothing, reads
+// from the stream's leader every key the stream holds a message on and every row the read has no
+// evidence of (verifyStored), and then completes the read or fails it (finishSettle). Those reads
+// count as a wait past a barrier does while they run (settleSince), so ReadErr measures a run of
+// such reads that fail from the first one's start. A read that may no longer complete reads
+// nothing and completes nothing (completeRead).
+func (w *Watcher) settleWithoutBarrier(generation uint64, read Read) {
+	w.mu.Lock()
+	since := w.now()
+	if w.completes(generation) {
+		w.settleSince = since
+	}
+	w.mu.Unlock()
+	w.finishSettle(generation, read, since, w.verifyStored(generation, read))
+}
+
+// unmarkedReads is how many keys verifyUnmarked, or verifyStored, reads from the stream's leader at
+// once.
 const unmarkedReads = 16
 
 // verifyUnmarked reads from the stream's leader each key generation's read has no evidence of
@@ -189,6 +208,53 @@ const unmarkedReads = 16
 // read that may no longer complete, or a generation replaced or stopped meanwhile, reads and
 // applies nothing.
 func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) error {
+	return w.verifyFromLeader(generation, read, barrier, false)
+}
+
+// verifyStored is verifyUnmarked for a read of a watcher whose holder writes no key of its bucket
+// (WithoutWrites), which writes no barrier and uses no stream sequence as a cut: after a purge, a
+// sequence can name a record the stream no longer holds. Once the read's scan has ended it lists
+// the watcher's keys the bucket's stream holds a message on, from the stream's leader alone
+// (bus.KeyValue.StoredKeys, asked through no sequence), and reads from the leader the newest
+// message of every key listed, whatever the read delivered for it, and of every row of the copy
+// the read has no evidence of (Cache.Unmarked), by the key's subject
+// (bus.KeyValue.NewestHeldFromLeader: a stream message get, never a direct get, which a copy
+// behind the leader may answer, as verifyUnmarked says). It applies each message the leader
+// answers, a delete or purge marker included, through Cache.Apply, whose fence takes only a record
+// newer by revision than the copy's record of its key and marks the key either way; a key the
+// leader holds no message of is left for CompleteRead to remove, or is never added.
+//
+// That is complete with no barrier. The list is taken from the leader once the scan has ended, and
+// the leader stores a write before it acknowledges it (stream.go:7505-7526), so the list names
+// every key that held a message before the read began, a write stored in the read's window (after
+// its consumer was made, before the read began) included, which its scan may not have delivered.
+// Each listed key is read from the leader whatever the scan delivered for it, so a put stored in
+// the window over an older delete the scan delivered is applied, as a delete stored over a put the
+// scan delivered is. A key whose newest record was purged is not listed and the leader holds no
+// message of it, so a row the copy holds of it is swept; a row the list does not name is read too,
+// so one written again after the list is kept. A record stored after the list is the consumer's to
+// deliver, as one stored after a barrier is.
+//
+// It costs one key listing, as verifyUnmarked's does, and one leader read for every key the bucket
+// holds a message on, and for every row of the copy the read has no evidence of, at every read,
+// where verifyUnmarked reads only what the read did not deliver: fit for a bucket of a few keys, as
+// the task bucket is. Every request it sends is one natsgrant.KVRead grants: the bucket's
+// STREAM.INFO and STREAM.MSG.GET. Its bounds and failures are verifyUnmarked's.
+func (w *Watcher) verifyStored(generation uint64, read Read) error {
+	return w.verifyFromLeader(generation, read, 0, true)
+}
+
+// verifyFromLeader is verifyUnmarked's and verifyStored's work: it lists the watcher's keys the
+// bucket's stream holds a message on, from a leader that has stored through sequence through
+// (bus.KeyValue.StoredKeys), asks the cache which keys the read has no evidence of
+// (Cache.Unmarked), and reads those from the stream's leader, and every listed key too when every
+// is set, at most unmarkedReads at once, then applies each record the leader answers through
+// Cache.Apply. With every set a key's newest message is read and applied whatever it is
+// (bus.KeyValue.NewestHeldFromLeader); without it a key whose newest message is a marker reads as
+// one holding no record (bus.KeyValue.HeldFromLeader) and is left for CompleteRead. The first
+// failure ends the rest and is returned, and nothing is applied then. A read that may no longer
+// complete, or a generation replaced or stopped meanwhile, reads and applies nothing.
+func (w *Watcher) verifyFromLeader(generation uint64, read Read, through uint64, every bool) error {
 	w.mu.RLock()
 	completes := w.completes(generation)
 	kv := w.kv
@@ -196,7 +262,7 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 	if !completes {
 		return nil
 	}
-	stored, err := kv.StoredKeys(context.Background(), w.keys, barrier)
+	stored, err := kv.StoredKeys(context.Background(), w.keys, through)
 	if err != nil {
 		return fmt.Errorf("list the keys of KV bucket %s before the read completes: %w", w.bucket, err)
 	}
@@ -207,10 +273,17 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 	var keys []string
 	if completes {
 		keys = w.cache.Unmarked(stored)
+		if every {
+			keys = listedAndUnmarked(stored, keys)
+		}
 	}
 	w.applyMu.Unlock()
 	if len(keys) == 0 {
 		return nil
+	}
+	newest := kv.HeldFromLeader
+	if every {
+		newest = kv.NewestHeldFromLeader
 	}
 	held := make([]nats.KeyValueEntry, len(keys))
 	reads, ctx := errgroup.WithContext(context.Background())
@@ -220,7 +293,7 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 			if !w.current(generation) {
 				return nil
 			}
-			entry, err := kv.HeldFromLeader(ctx, key)
+			entry, err := newest(ctx, key)
 			switch {
 			case err == nil:
 				held[i] = entry
@@ -232,7 +305,7 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 		})
 	}
 	if err := reads.Wait(); err != nil {
-		return fmt.Errorf("read from the stream's leader a key of KV bucket %s the read did not deliver: %w", w.bucket, err)
+		return fmt.Errorf("read from the stream's leader a key of KV bucket %s before the read completes: %w", w.bucket, err)
 	}
 	w.applyMu.Lock()
 	defer w.applyMu.Unlock()
@@ -247,6 +320,22 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 	return nil
 }
 
+// listedAndUnmarked is listed, the keys the stream lists, followed by every key of unmarked, the
+// keys the read has no evidence of, that listed does not name: each key once.
+func listedAndUnmarked(listed, unmarked []string) []string {
+	named := make(map[string]struct{}, len(listed))
+	for _, key := range listed {
+		named[key] = struct{}{}
+	}
+	keys := listed
+	for _, key := range unmarked {
+		if _, ok := named[key]; !ok {
+			keys = append(keys, key)
+		}
+	}
+	return keys
+}
+
 // settleFailed ends generation's wait past its barrier, begun at since, without completing the
 // read. The barrier was not written (TestReadErrReportsAReadFailureThatOutlastsTheStaleBound); the
 // consumer did not read past it in time, whatever the stream check after the timeout answered
@@ -254,11 +343,13 @@ func (w *Watcher) verifyUnmarked(generation uint64, read Read, barrier uint64) e
 // TestReadErrCountsATimedOutWaitWhoseStreamCheckFails); or, once the consumer was past it, the key
 // list or a leader read of what the read did not deliver failed (finishSettle, verifyUnmarked;
 // TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier,
-// TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier). A read that may still complete
-// removes nothing, is read again after the run's next wait and adds to the run ReadErr reports
-// (readAgainUnverified), logged at WARN; one that may not (completeRead) ends as any such read
-// does, and adds nothing (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder). Readiness
-// is released either way.
+// TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier). A read of a watcher whose holder
+// writes no key of its bucket writes no barrier, and fails here only when its key list or a leader
+// read after its scan failed (settleWithoutBarrier, verifyStored), with the same line and the same
+// count. A read that may still complete removes nothing, is read again after the run's next wait
+// and adds to the run ReadErr reports (readAgainUnverified), logged at WARN; one that may not
+// (completeRead) ends as any such read does, and adds nothing
+// (TestReadErrCountsNoFailureOfAReadTheConnectionDroppedUnder). Readiness is released either way.
 func (w *Watcher) settleFailed(generation uint64, read Read, since time.Time, err error) {
 	w.endSettle(generation)
 	w.mu.RLock()

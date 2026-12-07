@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go/jetstream"
 
@@ -34,7 +35,7 @@ func heldTask(relay *taskRelay, key string) (taskRecord, taskRelayed, bool) {
 }
 
 // watchRelayThrough puts in place of relay's watcher one made as the relay's open makes its own
-// (taskRelay.open), logging through log, on a handle of the same bucket whose watches hold the
+// (taskRelay.newWatcher), logging through log, on a handle of the same bucket whose watches hold the
 // read in its window (kvwatchtest.WindowWatch), and returns the watcher and that handle. Its read
 // is a whole read of the bucket over the records the relay already holds, as a rewatch's is: the
 // relay's records, and what it relayed of them, are the relay's own and stay (taskCache.BeginRead).
@@ -46,9 +47,7 @@ func watchRelayThrough(t *testing.T, relay *taskRelay, log *slog.Logger) (*kvwat
 	old := relayWatcher(relay)
 	kv := old.KV()
 	window := kvwatchtest.NewWindowWatch(kv.WatchHandle())
-	t.Cleanup(window.LetThrough)
-	watcher := kvwatch.New(taskRelayName, bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), taskCache{relay},
-		kvwatch.WithLogger(log), kvwatch.WithScheduledRead(relay.readInterval))
+	watcher := relay.newWatcher(bus.NewKeyValue(kv.Legacy(), window, kv.Streams()), log)
 	watcher.Start()
 	relay.mu.Lock()
 	relay.watcher = watcher
@@ -84,11 +83,13 @@ func requireSettling(t *testing.T, records *logtest.Recorder) {
 // older record alone, so its scan delivers that record or the newer one that replaced it, and every
 // delivery after the scan's end is held. A read that completes at its scan's end leaves the relay
 // without the record its scan did not deliver: the new task, and, where the scan delivered the
-// older record, the newer one too, until each is delivered. A read that waits for its own consumer
-// to pass a barrier completes only once the consumer has delivered both, so the relay holds each,
-// and the session holding the first task's role is relayed its newer value once, not again: a
-// marker written after the read completed, a task of another role the session holds, is the next
-// frame the session receives, and the relay logged relaying the first task's two records alone.
+// older record, the newer one too, until each is delivered. The relay's read writes no barrier
+// (its holder writes no key of the bucket, taskRelay.newWatcher): it reads every key the bucket
+// holds from the stream's leader before it completes, so the relay holds each, and the session
+// holding the first task's role is relayed its newer value once, not again: once the held
+// deliveries go on, a marker written after the read completed, a task of another role the session
+// holds, is the next frame the session receives, and the relay logged relaying the first task's
+// two records alone.
 // Every wait ends on its fact, bounded by the test binary's deadline alone (testwait).
 func TestATaskWrittenAsTheRelaysReadStartsIsStillRelayedOnceTheReadCompletes(t *testing.T) {
 	t.Parallel()
@@ -141,6 +142,9 @@ func TestATaskWrittenAsTheRelaysReadStartsIsStillRelayedOnceTheReadCompletes(t *
 			stored, record.op, record.revision, held, first)
 	}
 	testwait.Receive(t, "the relay to relay the task stored again in the read's window", session.tasks).require(t, rewritten, legiontasks.OpPut, epoch, again, encodedTask(t, 2))
+	// The read's own result is read above; every delivery held after its scan goes on from here, as
+	// a live watch's does, whether or not the read waited for them.
+	window.LetThrough()
 
 	written := putTask(t, kv, marker, 1)
 	frame := testwait.Receive(t, "the relay to relay the marker written once the read completed", session.tasks)
@@ -163,10 +167,12 @@ func TestATaskWrittenAsTheRelaysReadStartsIsStillRelayedOnceTheReadCompletes(t *
 // The read under test is a new watch's whole read over the records the relay holds
 // (watchRelayThrough), held in its window, where the writer puts the first key again. The read
 // completes (a read that instead logs that it could not read its bucket past its barrier, as one
-// whose barrier the grant refuses does, fails the row there, naming that line), the session
-// holding the key's role is relayed the put, and the relay no longer holds the purged key, which
-// the read found no evidence of. Every wait ends on its fact, bounded by the test binary's
-// deadline alone (testwait).
+// whose barrier the grant refuses does, fails the row there, naming that line) holding the put,
+// read as it completes and before any delivery held after its scan goes on, so only the read
+// itself can have brought the put in; the relay reads the bucket again on a schedule only an hour
+// after a read, so no scheduled read stands in for it. The session holding the key's role is then
+// relayed the put, and the relay no longer holds the purged key, which the read found no evidence
+// of. Every wait ends on its fact, bounded by the test binary's deadline alone (testwait).
 func TestATaskRelayUnderTheListenersGrantCompletesItsReadAndKeepsTheWindowWrite(t *testing.T) {
 	t.Parallel()
 	const machineID, sessionID = "test-machine", "ses_task_granted_window"
@@ -185,7 +191,7 @@ func TestATaskRelayUnderTheListenersGrantCompletesItsReadAndKeepsTheWindowWrite(
 	deleted := lastTaskRevision(t, js)
 	held := putTask(t, kv, purged, 2)
 
-	rig := newTaskRigAs(t, granted.URL(), machineID, taskRelayReadInterval, nil, bus.WithEnvironment(testnats.SeedOnly(seed)))
+	rig := newTaskRigAs(t, granted.URL(), machineID, time.Hour, nil, bus.WithEnvironment(testnats.SeedOnly(seed)))
 	rig.relays.setOwned(true)
 	session := startTaskStandInOn(t, admin, sessionID)
 	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
@@ -234,6 +240,12 @@ func TestATaskRelayUnderTheListenersGrantCompletesItsReadAndKeepsTheWindowWrite(
 			return watcher.Following()
 		})
 	}
+	if record, _, holds := heldTask(relay, rewritten); !holds || record.op != legiontasks.OpPut || record.revision != again {
+		t.Fatalf("the relay holds %s as op %q at revision %d (held %v) once its read completed, want the put stored in the read's window at revision %d",
+			rewritten, record.op, record.revision, holds, again)
+	}
+	// The read's own result is read above; every delivery held after its scan goes on from here.
+	window.LetThrough()
 	testwait.Receive(t, "the relay to relay the put stored in the read's window", session.tasks).require(t, rewritten, legiontasks.OpPut, epoch, again, encodedTask(t, 3))
 	if record, _, holds := heldTask(relay, purged); holds {
 		t.Fatalf("the relay still holds %s as op %q at revision %d once its read completed, which the bucket holds no message of", purged, record.op, record.revision)

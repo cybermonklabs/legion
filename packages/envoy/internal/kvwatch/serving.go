@@ -75,7 +75,10 @@ var ErrUnverified = errors.New("kvwatch: no read could read its bucket past a ba
 //   - the key list after the barrier fails
 //     (TestReadErrCountsAReadWhoseKeyListFailsAfterTheBarrier);
 //   - a leader read after the barrier fails
-//     (TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier).
+//     (TestReadErrCountsAReadWhoseLeaderReadFailsAfterTheBarrier);
+//   - for a watcher whose holder writes no key of its bucket (WithoutWrites), whose read writes
+//     no barrier, the key list or a leader read after its scan fails (verifyStored), counted from
+//     that scan's end and reported under the same ErrUnverified.
 //
 // The count ends:
 //
@@ -219,17 +222,25 @@ type Progress struct {
 // and either that stream held no messages (Msgs == 0, so no manifest can name a chunk) or the
 // current read reached LastSeq: it completed at a Read.LastSeq at or past it (which covers a tail
 // message since purged or expired whose revision no scan delivers), or the current watcher, since
-// its watch installed, handed Cache.Apply a record at or past it. Only that read's own progress
-// counts, since every install starts applied again at 0. A watcher delivers in stream order, so
-// once that read has completed too (Following, which the caller checks), every record the bucket
-// stored up through LastSeq is in the copy, or a later record of its key.
+// its watch installed, handed Cache.Apply a record at or past it, or delivered a read barrier at
+// or past it (passBarrier), which on a bucket that took no write since a read is the stream's last
+// message. Only that read's own progress counts, since every install starts applied again at 0. A
+// watcher delivers in stream order, so once that read has completed too (Following, which the
+// caller checks), every record the bucket stored up through LastSeq is in the copy, or a later
+// record of its key.
 //
-// The one window left is a record stored after the current read's own stream read, past its
-// Read.LastSeq, that reached the copy before the current watcher delivered it: one a write site
-// applied, which the read's marks keep (Copy.BeginRead names the gaps they miss), or one the
-// replaced watcher delivered before the install, which the read can sweep until the current
-// watcher delivers it. Neither counts toward applied, so a barrier whose LastSeq reaches such a
-// record waits for the current watcher's own delivery of it.
+// A record stored after the current read's own stream read, past its Read.LastSeq, can reach the
+// copy before the current watcher delivers it: one a write site applied, which the read's marks
+// keep (Copy.BeginRead names the gaps they miss), or one the replaced watcher delivered before the
+// install, which the read has no evidence of. Neither counts toward applied. The read's barrier,
+// and its reads from the stream's leader, close the window the second once left open, in which a
+// read completed and swept such a record while the current watcher's delivery of it was still to
+// come: a read that writes barriers completes only once its own consumer has delivered a record at
+// or past its barrier, which it wrote after such a record, so it has delivered that record first
+// (TestWaitCaughtUpAnswersBehindUntilARewatchsReadKeptTheRecordTheReplacedWatcherDelivered), and a
+// read that writes none reads every key the stream holds from the leader before it completes
+// (verifyStored). Until the read completes the copy does not follow its bucket, and a barrier
+// whose LastSeq reaches such a record waits for the current watcher's own delivery of it.
 //
 // What it does not prove: it does not prove the copy still follows its bucket (the caller checks
 // Following before and after), nor that no record landed after the stream read, nor that the copy

@@ -311,6 +311,8 @@ func watchOverhead(bucket string) int {
 // check refuses key when the subject a call puts overhead bytes around it would be refused, and
 // refuses BarrierKey, which only WriteBarrier writes (ErrReservedKey): every get, write, delete,
 // purge and watch through a KeyValue runs it, so no store reads or writes a record under that key.
+// WatchKeysAndBarrier alone adds BarrierKey to its filters past it, for a kvwatch watcher whose
+// reads wait for their own barriers.
 func (kv KeyValue) check(key string, overhead int) error {
 	if key == BarrierKey {
 		return fmt.Errorf("%w: key %q", ErrReservedKey, key)

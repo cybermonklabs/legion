@@ -270,9 +270,9 @@ func (r *taskRelay) repair(reconnected bool) {
 	r.waitLogged, r.failLogged = false, false
 }
 
-// open opens the bucket on conn, never creating it, makes its watcher, registers the role change
-// hook and starts the watch, whose first read delivers every key the bucket holds, and which
-// reads the bucket whole again readInterval after each read that completed.
+// open opens the bucket on conn, never creating it, makes its watcher (newWatcher), registers the
+// role change hook and starts the watch, whose first read delivers every key the bucket holds, and
+// which reads the bucket whole again readInterval after each read that completed.
 func (r *taskRelay) open(conn *nats.Conn) error {
 	js, err := conn.JetStream(nats.MaxWait(r.openWait))
 	if err != nil {
@@ -282,7 +282,7 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	if err != nil {
 		return err
 	}
-	w := kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(r.logger.Slog()), kvwatch.WithScheduledRead(r.readInterval))
+	w := r.newWatcher(kv, r.logger.Slog())
 	r.mu.Lock()
 	if r.stopped {
 		r.mu.Unlock()
@@ -295,6 +295,19 @@ func (r *taskRelay) open(conn *nats.Conn) error {
 	r.logger.Info(taskRelayOpenedLine,
 		slog.String("bucket", legiontasks.Bucket))
 	return nil
+}
+
+// newWatcher is the watcher of the task bucket through kv, feeding the relay (taskCache) and
+// logging through log, which reads the bucket whole again readInterval after each read that
+// completed. Its holder writes no key of the bucket (kvwatch.WithoutWrites): the listener's grant
+// reads the task bucket and refuses every write to it (natsgrant.Listener's
+// natsgrant.KVRead(legiontasks.Bucket)), so a read that wrote a barrier there would be refused it
+// and complete nothing. Each read instead reads from the stream's leader, once its scan has ended,
+// the newest record of every key the bucket holds, one read per claim with a task at every read,
+// and completes then (kvwatch.WithoutWrites says why that read is complete).
+func (r *taskRelay) newWatcher(kv bus.KeyValue, log *slog.Logger) *kvwatch.Watcher {
+	return kvwatch.New(taskRelayName, kv, taskCache{r}, kvwatch.WithLogger(log), kvwatch.WithScheduledRead(r.readInterval),
+		kvwatch.WithoutWrites())
 }
 
 // failed logs err, a failed open or watch of the bucket, as its kind is logged: a bucket that does
