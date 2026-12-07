@@ -6575,8 +6575,10 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   }
 
   // A typed user turn begins one nudge period. The shared arming path also handles a
-  // person-authored Dispatch card before its agent-initiated run starts; cards do not fire
-  // `before_agent_start` on the host.
+  // person-authored Dispatch card before its agent-initiated run starts. The host runs
+  // `before_agent_start` for a card's run too, with `reason: "wake"` and an empty prompt
+  // (`#prepareTriggeredTurn` in `agent-session.ts`), so the guard below returns at once for it
+  // and only the shared path arms that card.
   pi.on("before_agent_start", async (event, context) => {
     if (event.prompt.trim() === "") return undefined;
     await armAskAwarenessForPersonInput(context);

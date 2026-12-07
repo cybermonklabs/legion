@@ -11,7 +11,7 @@ import { keyEvent, type MarksEditor, typeText, withMarksEditor } from "./marks-e
 import { control, emptyLine, HOST, INSERT_ITEMS, key, LINE, labels, menu } from "./menu-dom";
 import { placeCaret } from "./paste";
 import { placeInCell } from "./table-actions";
-import { endOfParagraph, withTwoEditors } from "./two-editors";
+import { endOfParagraph, SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 const CELL = "Before\n\n| H |\n| --- |\n| Blank |\n| Other |";
 
@@ -146,7 +146,7 @@ test("a host set at comment access shows Insert when edit access arrives", async
       handle.setAccess("edit");
       expect(control(view, "Insert")).not.toBeNull();
     },
-    { awareness: true, undo: "shared" }
+    SHARED_UNDO
   );
 });
 
@@ -176,7 +176,7 @@ test("a host kept when access changes to comment shows no Insert and takes no fi
       view.dispatchEvent(new window.ClipboardEvent("paste", { clipboardData, cancelable: true }));
       expect(calls).toBe(1);
     },
-    { awareness: true, undo: "shared" }
+    SHARED_UNDO
   );
 });
 
@@ -390,7 +390,7 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
         click.mockRestore();
       }
     },
-    { awareness: true, undo: "shared" }
+    SHARED_UNDO
   );
 });
 
