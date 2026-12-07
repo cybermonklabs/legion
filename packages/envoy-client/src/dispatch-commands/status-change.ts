@@ -10,7 +10,13 @@ import {
   DispatchWriteLandedError,
 } from "../dispatch-http";
 import { issueTopic } from "../dispatch-owner";
-import { type CommandContext, type DispatchToolResult, stringArg } from "./context";
+import {
+  type CommandContext,
+  type DispatchToolResult,
+  defined,
+  optionalNumber,
+  stringArg,
+} from "./context";
 import { type ClosingNote, closeAccount, refusalWithCode, withAccount } from "./failures";
 import { notSubscribed } from "./results";
 
@@ -95,6 +101,8 @@ export async function statusChangeCommand(
       ...(options.includes("include_children") ? { include_children: true } : {}),
       ...(options.includes("unlink_children") ? { unlink_children: true } : {}),
       ...(options.includes("include_parent") ? { include_parent: true } : {}),
+      // The caller's own read of the issue, as on the PATCH (`issueUpdateCommand`).
+      ...defined("expected_sequence", optionalNumber(args, "expected_sequence")),
       actor,
     });
   } catch (error) {

@@ -9,6 +9,7 @@
 import type { SpecCheckResult, SpecCheckRunRead } from "@legion/contracts";
 import type { DispatchClient } from "../dispatch-http";
 import { printable, printableJson } from "../runner-log";
+import { printsJson } from "./as-of";
 import { type DispatchToolResult, optionalBoolean, optionalString, stringArg } from "./context";
 import { observedAsKept } from "./observed-text";
 
@@ -116,7 +117,7 @@ export async function specCheckResultsCommand(
   const project = stringArg(args, "project");
   const commit = stringArg(args, "commit");
   const check = optionalString(args, "check");
-  const json = optionalBoolean(args, "json") === true;
+  const json = printsJson(args);
   const answer = await client.specCheckResults(project, commit, check);
   if (optionalBoolean(args, "reads") === true) {
     const reads: SpecCheckRunRead[] | undefined = answer.run_reads;
