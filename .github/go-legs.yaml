@@ -276,6 +276,7 @@ packages/envoy:
       - internal/cipher/proxyrules
       - cipheraddr
       - internal/cipher/githubname
+      - internal/cipher/githubname/githubnametest
       - internal/cipher/oauthwire
       - internal/cipher/netaddr
       - cipherclient
