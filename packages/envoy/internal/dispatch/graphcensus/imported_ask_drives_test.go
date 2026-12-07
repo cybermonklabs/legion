@@ -586,7 +586,7 @@ func (r *writersRig) emptyAskQuestion(t *testing.T, document, block string) {
 			return
 		}
 		for _, child := range tree.Children {
-			if id, _ := child.Attrs[pmdoc.BlockIDAttr].(string); child.Type == "ask" && id == block && len(child.Children) > 0 {
+			if child.Type == "ask" && child.ID() == block && len(child.Children) > 0 {
 				child.Children[0].Children = nil
 				emptied = pmdoc.Update(txn, fragment, tree)
 				return

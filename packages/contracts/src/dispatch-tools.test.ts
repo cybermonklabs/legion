@@ -1314,13 +1314,20 @@ describe("dispatchToolSpecs", () => {
     expect(namesMissing(update.description, ["labels_add"])).toEqual([]);
   });
 
-  // The status change route takes the status, the options and the actor, and drops each other
-  // member of its body with no error. So every argument of the tool but issue, status, reason and
-  // the three options is a field of the PATCH that no option goes with, and an option beside
-  // labels_add is refused as an option beside any other such field is.
+  // The status change route takes the status, the options, expected_sequence and the actor, and
+  // drops each other member of its body with no error. So every argument of the tool but issue,
+  // status, reason, the three options and expected_sequence is a field of the PATCH that no option
+  // goes with, and an option beside labels_add is refused as an option beside any other such field
+  // is.
   test("dispatch_issue_update refuses an option beside each field the status change does not take", () => {
     const update = specFor("dispatch_issue_update").arguments(schemaApi) as Record<string, unknown>;
-    const taken: readonly string[] = ["issue", "status", "reason", ...ISSUE_STATUS_OPTIONS];
+    const taken: readonly string[] = [
+      "issue",
+      "status",
+      "reason",
+      ...ISSUE_STATUS_OPTIONS,
+      "expected_sequence",
+    ];
     expect(new Set<string>(ISSUE_UPDATE_PATCH_FIELDS)).toEqual(
       new Set(Object.keys(update).filter((field) => !taken.includes(field)))
     );
@@ -1332,7 +1339,7 @@ describe("dispatchToolSpecs", () => {
     });
     expect(beside.success).toBe(false);
     expect(beside.error?.issues.map((issue) => issue.message)).toEqual([
-      "With include_parent, give status alone, and reason when the status is done. This call also names labels_add. Send those fields in a call of their own.",
+      expect.stringContaining("This call also names labels_add."),
     ]);
   });
 

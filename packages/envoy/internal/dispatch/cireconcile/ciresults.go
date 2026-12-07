@@ -227,7 +227,7 @@ func (r *Reconciler) readRunsOf(ctx context.Context, c *counts, project, owner, 
 	// none. capped is how many runs the cap had left before this listing.
 	var open time.Time
 	capped := c.runsCapped
-	err := delivery.ListWorkflowRuns(ctx, r.GitHub, owner, name, path, since, until, ciResultsRunsPerWindow, func() error {
+	err := delivery.ListWorkflowRuns(ctx, r.deadlineClock(), r.GitHub, owner, name, path, since, until, ciResultsRunsPerWindow, func() error {
 		if r.cutShort(ctx, c) {
 			ended = true
 			return errRunsEnded

@@ -11,7 +11,14 @@
 
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 
-import type { Ask, AskUrgency, InboxRow, MyReplyRow, OpenAskOwner } from "../../api/types";
+import type {
+  ApprovalGateLine,
+  Ask,
+  AskUrgency,
+  InboxRow,
+  MyReplyRow,
+  OpenAskOwner,
+} from "../../api/types";
 import { issueProject } from "../../lib/issue-key";
 import { issuePriority, type PriorityView } from "../issue/issue-priority";
 import type { DispatchReferenceRoute } from "../refs/routes";
@@ -54,6 +61,15 @@ export function rowPriority(row: InboxListRow): PriorityView {
  *  Urgency filter and grouping put every thread row under `none`. */
 export function rowUrgency(row: InboxListRow): AskUrgency | null {
   return row.kind === "ask" ? askUrgency(row.ask.urgency) : null;
+}
+
+/** The server-computed approval gate, present only on rows that belong to an issue. */
+export function rowApprovalGate(row: InboxListRow): readonly ApprovalGateLine[] | undefined {
+  if (row.kind === "ask") {
+    return row.ask.issue_key === null ? undefined : row.ask.approval_gate;
+  }
+  const thread = row.thread;
+  return thread.kind === "agent" || thread.issue === undefined ? undefined : thread.approval_gate;
 }
 
 /** Which project the row belongs to, or null for a row that belongs to none: the thread's own

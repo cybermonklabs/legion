@@ -576,6 +576,11 @@ harness_test(
     ],
 )
 
+# nats-server 2.10.29 writes a consumer's o.dat in place, with no temporary file and no rename, so
+# a test that reads the file while the server writes it can read it empty
+# (testnats.AwaitConsumerStored). The `exclusive` tag runs this target alone, after the other
+# forced-order targets, as main's forced-order step for 2.10.29 ran it: beside three -race builds
+# and runs on four CPUs, a read of a consumer's state file came back empty.
 # keep
 harness_test(
     name = "forced_order_v2_10_29_test",
@@ -597,6 +602,7 @@ harness_test(
         "//packages/envoy/internal/testnats/hooktest:all_files",
     ],
     tags = [
+        "exclusive",
         "no-sandbox",
         "requires-network",
     ],
