@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -251,6 +252,11 @@ type Engine struct {
 	// fact's transaction commits, and facts commit on each consumer's goroutine and the API's, so
 	// the set takes its own lock (intake.RecentKeys).
 	droppedSettlements *intake.RecentKeys[intake.SettlementIdentity]
+	// bootSource and bootEvent name the fact of this process's boot that every move of a merge
+	// waits for (AwaitBoot), "" for none; bootTaken is set once a transaction that found that fact
+	// applied has committed, after which it is read no more (awaitsBoot).
+	bootSource, bootEvent string
+	bootTaken             atomic.Bool
 }
 
 var _ intake.Handler = (*Engine)(nil)
@@ -3920,7 +3926,8 @@ type moveStart struct {
 //     issue reaches merging (record.MergedInMerging) leaves no merger to start: the merge step is
 //     one of two a move starts that no phase worker's start begins, so it starts here under the
 //     agent its step names (startStandingStep), and its close ends it. A merge GitHub has made
-//     while a link of the issue's set holds its close starts the merger instead, as any move into
+//     while a link of the issue's set holds its close, or before this process's boot has taken the
+//     links of the running issues (AwaitBoot), starts the merger instead, as any move into
 //     merging does: its close waits for those pull requests (closeMerged), and the merger keeps
 //     working them (setHolds). Every other move starts what a move into its phase starts (start):
 //     the phase's worker, and for accepting, whose role is the architect, a child's failed
@@ -3961,6 +3968,14 @@ func (e *Engine) startMove(ctx context.Context, tx pgx.Tx, s TaskScope, pr *reco
 			return err
 		}
 		linkHolds = len(holds) > 0
+		// Until this process's boot has taken the links of the running issues, a link that holds
+		// the merge may be one the record does not hold yet, so the merger starts to work it; where
+		// none holds, the boot's sweep takes the merge and moves the issue on.
+		if !linkHolds {
+			if linkHolds, err = e.awaitsBoot(ctx, tx); err != nil {
+				return err
+			}
+		}
 		standing = !linkHolds
 	}
 	if standing {

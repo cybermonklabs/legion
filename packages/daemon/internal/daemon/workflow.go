@@ -1025,7 +1025,9 @@ func (w *workflowRuntime) useRankWake() {
 // together, so a boot that fails after this leaves its marked row, which it stamps as it returns
 // (stampRecordedBoot), and the next boot resets nothing over rows this release wrote since; and
 // run takes over the id written here (takeBoot) rather than recording a second row. A boot that
-// cannot write it fails, as the publications after it do.
+// cannot write it fails, as the publications after it do. From here the engine holds every merge
+// in merging until this boot's fact is applied (workflow.Engine.AwaitBoot), since that fact is
+// applied beside the consumers and every fact of the boot comes after this.
 func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error {
 	var reset record.GateReset
 	startedAt := time.Now().UTC()
@@ -1038,6 +1040,7 @@ func (w *workflowRuntime) recordBoot(ctx context.Context, st *store.Store) error
 		return err
 	}
 	w.bootRecord, w.bootStore = id, st
+	w.engine.AwaitBoot(w.bootFact(id))
 	if reset.EarlierBoot != 0 {
 		w.log.Info("legion workflow boot found that an earlier release, or this release without the workflow, booted since this release's last boot with it, and put the project's design gates in version mode",
 			"earlierBoot", reset.EarlierBoot, "boot", id, "rowsReset", reset.Rows, "gateSeeds", reset.Seeds)
@@ -3051,7 +3054,8 @@ func retryUntilApplied(ctx context.Context, log *slog.Logger, first, most time.D
 // again.
 func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 	fact := intake.DaemonBooted{Boot: bootID, Links: w.readLinksAtBoot(ctx)}
-	if _, err := intake.ApplyFact(ctx, w.pool, "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID), fact, w.handlers...); err != nil {
+	source, eventID := w.bootFact(bootID)
+	if _, err := intake.ApplyFact(ctx, w.pool, source, eventID, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply the boot of %s: %w", w.dispatchProject, err)
 	}
 	if fact.Links != nil {
@@ -3064,6 +3068,12 @@ func (w *workflowRuntime) booted(ctx context.Context, bootID int64) error {
 		}
 	}
 	return nil
+}
+
+// bootFact is the source and the event id the fact of boot bootID is applied under (booted), the
+// fact the engine's merges wait for from recordBoot on.
+func (w *workflowRuntime) bootFact(bootID int64) (source, eventID string) {
+	return "daemon", fmt.Sprintf("boot:%s:%d", w.dispatchProject, bootID)
 }
 
 // repairOwnersAcceptances applies the repair of the acceptances a release before this one left

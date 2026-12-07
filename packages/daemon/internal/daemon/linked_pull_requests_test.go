@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/githubrest"
@@ -581,4 +582,273 @@ func TestTheDaemonReadsEachPullRequestInItsOwnRepository(t *testing.T) {
 			t.Errorf("the repositories heard are %v, want the lowercase spelling of Acme-Ops/Tools, which no event's subject carries, left out", names)
 		}
 	})
+}
+
+// lateIssueRow is Dispatch answering the read of the issue key's row only once the test closes
+// answer, after it has sent on asked that the read came: with the fake's own answer, or with fails
+// where it is set. The read of every other issue is answered at once.
+type lateIssueRow struct {
+	dispatch.Client
+	key    string
+	fails  error
+	asked  chan struct{}
+	answer chan struct{}
+}
+
+func (d *lateIssueRow) IssueRow(ctx context.Context, key string) (dispatch.Issue, error) {
+	if key != d.key {
+		return d.Client.IssueRow(ctx, key)
+	}
+	select {
+	case d.asked <- struct{}{}:
+	default:
+	}
+	select {
+	case <-d.answer:
+	case <-ctx.Done():
+		return dispatch.Issue{}, ctx.Err()
+	}
+	if d.fails != nil {
+		return dispatch.Issue{}, d.fails
+	}
+	return d.Client.IssueRow(ctx, key)
+}
+
+// A child whose own pull request merges while the boot still reads the links of the running issues
+// waits in merging for that read, and the boot's fact then judges the merge with what it read. The
+// store holds CAPTURE-2, a child of CAPTURE-1, with its own pull request acme/widgets#87 open, as a
+// store an earlier release wrote holds it. The boot is recorded (recordBoot) and its fact begun
+// (booted), and Dispatch answers the boot's read of CAPTURE-2's links only once GitHub's merge of
+// #87, and what each row does after it, has been applied: the merge is recorded and the child
+// stands in merging. Once the read lands and the boot's fact is applied:
+//   - CAPTURE-2 in merging with no link recorded, where Dispatch links acme/deploy#86, open on
+//     GitHub: the child is still in merging with its merge in hand and its phase unfinished
+//     (workflow.PhaseFinished), held by that link;
+//   - the same, where Dispatch's answer fails: the boot's sweep takes the merge by the links the
+//     record holds, none, and the child waits in verifying, not in merging for ever;
+//   - CAPTURE-2 in merging with its link of acme/deploy#86 recorded open, which GitHub closes
+//     unmerged after the merge, where the read of CAPTURE-2's branches then ends
+//     (pullRequestBranchRead) and Dispatch's answer fails: the architect is sent no
+//     pr-closed-unmerged, since a merge is in hand and only waits for the boot, and the boot's sweep
+//     moves the child into verifying;
+//   - CAPTURE-2 in its retro, whose completion moves it into merging after the merge, where Dispatch
+//     links acme/deploy#86, open: the move starts the merger, as a move does where a link holds a
+//     merge in hand, and after the boot the child is in merging held by that link.
+//
+// The faults it catches: a merge applied beside the boot's read moves the child out of merging over
+// a pull request it links that the record does not hold yet, where a read of its checks can close
+// it, and the boot reads no link of a closed issue; a hold on that merge that the boot's fact never
+// lifts; a close of the last open pull request of the set told as a close with no merge in hand;
+// and a move into merging that starts no merger, under which no worker merges the linked pull
+// request the boot then finds holding the close.
+func TestAChildMergedWhileTheBootReadsItsLinksWaitsInMergingForTheRead(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	const deployURL = "https://github.com/acme/deploy/pull/86"
+	unavailable := &dispatch.Error{Status: http.StatusServiceUnavailable, Message: "Dispatch is unavailable"}
+	// heldByTheLink fails unless CAPTURE-2 stands in merging with its merge in hand unfinished
+	// (workflow.PhaseFinished) and the record holds acme/deploy#86 open and CAPTURE-2's.
+	heldByTheLink := func(t *testing.T, pool *store.Pool) {
+		t.Helper()
+		child := linkedIssue(t, pool, "CAPTURE-2")
+		if child.Phase != phase.Merging {
+			t.Fatalf("CAPTURE-2 stands in %s after the boot read its link of acme/deploy#86, open, want merging", child.Phase)
+		}
+		if linked := linkedRow(t, pool, linkedDeploy, 86); linked == nil || linked.Issue != "CAPTURE-2" || linked.State != record.PullRequestOpen {
+			t.Fatalf("the record holds acme/deploy#86 as %+v after the boot, want it open and CAPTURE-2's", linked)
+		}
+		var finished bool
+		if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+			var err error
+			finished, err = workflow.PhaseFinished(ctx, record.NewStore(), ghrepo.Renames{}, tx, child)
+			return err
+		}); err != nil {
+			t.Fatalf("read whether CAPTURE-2's merging is finished: %v", err)
+		}
+		if finished {
+			t.Fatal("CAPTURE-2's merging is finished by its own merge after the boot, want it unfinished: the open acme/deploy#86 it links holds its close")
+		}
+	}
+	// mergerStarts is how many starts of CAPTURE-2's merger the outbox holds.
+	mergerStarts := func(t *testing.T, pool *store.Pool) int {
+		t.Helper()
+		var starts int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = 'CAPTURE-2' and kind = $1 and payload->>'op' = 'start' and payload->>'role' = $2`,
+			string(record.OutboxKindSupervise), string(claim.RoleMerger)).Scan(&starts); err != nil {
+			t.Fatalf("count the starts of CAPTURE-2's merger: %v", err)
+		}
+		return starts
+	}
+	for _, tc := range []struct {
+		name string
+		// at is the phase CAPTURE-2 stands in at the seed, and linked whether the record then holds
+		// its link of acme/deploy#86, open.
+		at     phase.Phase
+		linked bool
+		links  []string
+		fails  error
+		// during is what happens after GitHub's merge of #87, while the boot's read waits.
+		during func(t *testing.T, rig *linkedRig)
+		after  func(t *testing.T, pool *store.Pool)
+	}{
+		{
+			name:  "an open pull request Dispatch links holds the close",
+			at:    phase.Merging,
+			links: []string{deployURL},
+			after: heldByTheLink,
+		},
+		{
+			name:  "a read that fails leaves the merge to the boot's sweep",
+			at:    phase.Merging,
+			fails: unavailable,
+			after: func(t *testing.T, pool *store.Pool) {
+				if got := linkedIssue(t, pool, "CAPTURE-2").Phase; got != phase.Verifying {
+					t.Fatalf("CAPTURE-2 stands in %s after a boot whose read of its links failed, want verifying: the record holds no link, so its merge moves it on", got)
+				}
+			},
+		},
+		{
+			name:   "the close of the last open pull request of the set tells no close unmerged",
+			at:     phase.Merging,
+			linked: true,
+			fails:  unavailable,
+			during: func(t *testing.T, rig *linkedRig) {
+				deploy := rig.github.find(linkedDeploy, 86)
+				rig.github.mu.Lock()
+				deploy.state = "closed"
+				rig.github.mu.Unlock()
+				closed := intake.PullRequestClosed{Repo: linkedDeploy, Number: 86, HeadSHA: "linked-head"}
+				if _, err := intake.ApplyFact(ctx, rig.pool, "github", "deploy-closed", closed, rig.w.handlers...); err != nil {
+					t.Fatalf("apply GitHub's close of acme/deploy#86: %v", err)
+				}
+				var row record.OutboxRow
+				if err := rig.pool.QueryRow(ctx, `select id, payload from outbox where issue = 'CAPTURE-2' and kind = $1`,
+					string(record.OutboxKindPullRequestBranchRead)).Scan(&row.ID, &row.Payload); err != nil {
+					t.Fatalf("the close of acme/deploy#86 queued no read of CAPTURE-2's branches: %v", err)
+				}
+				row.Kind, row.Issue = record.OutboxKindPullRequestBranchRead, "CAPTURE-2"
+				read, err := record.DecodeOutboxPayload(row)
+				if err != nil {
+					t.Fatalf("decode the read of CAPTURE-2's branches: %v", err)
+				}
+				o := rig.outbox()
+				o.openPullRequestsOn, o.heardSpelling = rig.w.openPullRequestsOn, rig.w.heardSpelling
+				if err := o.pullRequestBranchRead(ctx, row, read.(record.PullRequestBranchRead)); err != nil {
+					t.Fatalf("read CAPTURE-2's branches after the close of acme/deploy#86: %v", err)
+				}
+				if told := noticeReasons(t, rig.pool, "pr-closed-unmerged"); len(told) != 0 {
+					t.Fatalf("the architect was sent %q at the close of acme/deploy#86, want nothing: CAPTURE-2's merge is in hand and waits for the boot", told)
+				}
+			},
+			after: func(t *testing.T, pool *store.Pool) {
+				if got := linkedIssue(t, pool, "CAPTURE-2").Phase; got != phase.Verifying {
+					t.Fatalf("CAPTURE-2 stands in %s after the boot, want verifying: the one pull request of its set left open closed, so its merge moves it on", got)
+				}
+				if told := noticeReasons(t, pool, "pr-closed-unmerged"); len(told) != 0 {
+					t.Fatalf("the architect was sent %q, want no close unmerged told: CAPTURE-2's merge moved it on", told)
+				}
+			},
+		},
+		{
+			name:  "a move into merging over the merge in hand starts the merger",
+			at:    phase.Retro,
+			links: []string{deployURL},
+			during: func(t *testing.T, rig *linkedRig) {
+				retro := intake.HandoffComplete{Generation: 1, Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim",
+					Summary: "retro done", Commit: "own-head"}
+				result, err := intake.ApplyFact(ctx, rig.pool, "api", "retro-completed", retro, rig.w.handlers...)
+				if err != nil || result.Refusal != nil {
+					t.Fatalf("apply the implementer's completion of CAPTURE-2's retro = %+v, %v; want it applied", result.Refusal, err)
+				}
+				if started := mergerStarts(t, rig.pool); started != 1 {
+					t.Fatalf("the move of CAPTURE-2 into merging queued %d starts of its merger, want one: until the boot has read its links, a link may hold its merge in hand, which the merger works", started)
+				}
+			},
+			after: heldByTheLink,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := isolatedOutboxPool(t)
+			st, err := store.Open(ctx, pool.Config().ConnString())
+			if err != nil {
+				t.Fatalf("open the store: %v", err)
+			}
+			t.Cleanup(st.Close)
+			root := "CAPTURE-1"
+			records := record.NewStore()
+			if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+				if err := records.PutIssue(ctx, tx, record.Issue{Key: root, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Project: "CAPTURE", Title: "root", Phase: phase.Implementing, Generation: 1, Status: "in_progress", Rank: "U"}); err != nil {
+					return err
+				}
+				if err := records.PutIssue(ctx, tx, record.Issue{Key: "CAPTURE-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: root,
+					Parent: &root, Project: "CAPTURE", Title: "child", Phase: tc.at, Generation: 1, Status: "in_progress", Rank: "V"}); err != nil {
+					return err
+				}
+				if err := records.PutPhase(ctx, tx, record.PhaseRow{Issue: "CAPTURE-2", Role: claim.RoleImplementer, Claim: "implement-claim"}); err != nil {
+					return err
+				}
+				return records.PutPullRequest(ctx, tx, record.PullRequest{State: record.PullRequestOpen, Issue: "CAPTURE-2", Repo: "acme/widgets", Number: 87,
+					Branch: "legion/CAPTURE-2", Base: "main", HeadSHA: "own-head", Failing: []string{}, Generation: 1})
+			}); err != nil {
+				t.Fatalf("seed CAPTURE-2 in %s under CAPTURE-1: %v", tc.at, err)
+			}
+			if tc.linked {
+				seedLinks(t, pool, "CAPTURE-2", []record.PullRequestLink{{Issue: "CAPTURE-2", Repo: linkedDeploy, Number: 86}},
+					linkedPullRow("CAPTURE-2", linkedDeploy, 86, "fix/deploy", "linked-head"))
+			}
+			github := newLinkedGitHub(t, linkedPull{repo: "acme/widgets", number: 87, branch: "legion/CAPTURE-2", base: "main", head: "own-head", state: "open"},
+				linkedPull{repo: linkedDeploy, number: 86, branch: "fix/deploy", base: "main", head: "linked-head", state: "open"})
+			rig := newLinkedRig(t, pool, github)
+			rig.dispatch.mu.Lock()
+			rig.dispatch.links["CAPTURE-2"] = tc.links
+			rig.dispatch.mu.Unlock()
+			late := &lateIssueRow{Client: rig.w.dispatch, key: "CAPTURE-2", fails: tc.fails, asked: make(chan struct{}, 1), answer: make(chan struct{})}
+			rig.w.dispatch = late
+			var answered sync.Once
+			answer := func() { answered.Do(func() { close(late.answer) }) }
+
+			if err := rig.w.recordBoot(ctx, st); err != nil {
+				t.Fatalf("record the boot: %v", err)
+			}
+			boot := rig.w.takeBoot()
+			var bootErr error
+			booted := make(chan struct{})
+			go func() {
+				defer close(booted)
+				bootErr = rig.w.booted(ctx, boot)
+			}()
+			t.Cleanup(func() {
+				answer()
+				testwait.Receive(t, "the boot's fact to end", booted)
+			})
+			testwait.Receive(t, "the boot's read of CAPTURE-2's links", late.asked)
+
+			own := github.find("acme/widgets", 87)
+			github.mu.Lock()
+			own.state, own.merged = "closed", true
+			github.mu.Unlock()
+			merge := intake.PullRequestMerged{Repo: "acme/widgets", Number: 87, MergeSHA: "merge-own", HeadSHA: "own-head", Base: "main"}
+			if _, err := intake.ApplyFact(ctx, pool, "github", "own-merged", merge, rig.w.handlers...); err != nil {
+				t.Fatalf("apply GitHub's merge of acme/widgets#87: %v", err)
+			}
+			if tc.during != nil {
+				tc.during(t, rig)
+			}
+			if own := linkedRow(t, pool, "acme/widgets", 87); own == nil || own.State != record.PullRequestMerged {
+				t.Fatalf("the record holds acme/widgets#87 as %+v after GitHub's merge, want it merged", own)
+			}
+			if got := linkedIssue(t, pool, "CAPTURE-2").Phase; got != phase.Merging {
+				t.Fatalf("CAPTURE-2 stands in %s once its own pull request merged while the boot still read its links, want merging until the boot has read them", got)
+			}
+
+			answer()
+			testwait.Receive(t, "the boot's fact", booted)
+			if bootErr != nil {
+				t.Fatalf("apply the boot: %v", bootErr)
+			}
+			tc.after(t, pool)
+		})
+	}
 }

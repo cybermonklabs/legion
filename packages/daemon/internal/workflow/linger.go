@@ -836,10 +836,13 @@ func (e *Engine) closeCheckOfARunThatLeft(ctx context.Context, tx pgx.Tx, issue 
 // merge in hand moved the issue on, out of merging (closeMerged), or out of verifying for an issue
 // that waited there (judgeVerifyingSet), and the links of its set that hold it (setHolds). Both
 // are empty where no merge in hand was judged: an issue that awaits no merge, or whose task's
-// merge is not met.
+// merge is not met. waits is a merge in hand that nothing of the set holds, left in merging until
+// this process's boot has taken the links of the running issues (closeMerged, AwaitBoot): the
+// boot's sweep moves it on as this judge would have.
 type judgedMerge struct {
 	moved bool
 	holds []heldLink
+	waits bool
 }
 
 // judgeMergeWait is the one judge again of the wait of the issue keyed key on the pull requests of
@@ -985,12 +988,13 @@ func (e *Engine) closeAwaitingMerge(ctx context.Context, tx pgx.Tx, merged recor
 	if err != nil {
 		return judgedMerge{}, err
 	}
-	moved := now == nil || !awaitsMerge(*now)
-	if moved {
+	if now == nil || !awaitsMerge(*now) {
 		e.logOnCommit(ctx, "workflow: a merge in hand moves its issue on where the wait of its merge is judged again",
 			"issue", merged.Key, "pullRequest", prName(pr.Repo, pr.Number), "why", why)
+		return judgedMerge{moved: true}, nil
 	}
-	return judgedMerge{moved: moved}, nil
+	waits, err := e.awaitsBoot(ctx, tx)
+	return judgedMerge{waits: waits}, err
 }
 
 // awaitsMerge says whether issue awaits its merge: it stands in merging (record.StandsIn), held

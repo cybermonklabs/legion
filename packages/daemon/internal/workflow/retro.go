@@ -346,7 +346,8 @@ func (e *Engine) handRetroTask(ctx context.Context, tx pgx.Tx, issue record.Issu
 // beside the merge (Walk.RetroBesideMerge), where that move is the pass of its task's last step,
 // after the merger's start, or the release of a parent held before its merge and its retro
 // (StartHeldRetro). linkHolds is that the move found its merge made while a link of the issue's
-// set holds its close, and so started the merger (startMove). It runs as the retro after a close
+// set holds its close, or before this process's boot has taken the links of the running issues
+// (AwaitBoot), and so started the merger (startMove). It runs as the retro after a close
 // runs (openRetroOn), on the run's record (record.RunRetro), with the issue still in the workflow,
 // and moves no work back and holds neither the merge nor the close: the close keeps an open
 // retro's agent and its session (retroAtClose, spareRetroAgent, beginLinger), and its report ends

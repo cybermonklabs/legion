@@ -1088,7 +1088,9 @@ func stackedCheckClause(defaultBranch string, path stackedCheckPath) string {
 // linger's own rows already did. Its next change, if one comes, waits until the tree runs again
 // (D10), and its close on its checks comes from the judge, as in a running tree (judgeClose). The
 // set holds the move in a lingering tree as in a running one (dispatch://INFRA-5910 decision 9).
-// The boot's sweep takes a migrated issue's merge the same way (sweepMerged). Its callers never
+// The boot's sweep takes a migrated issue's merge the same way (sweepMerged). Until this process's
+// boot has taken the links of the running issues (AwaitBoot), the merge moves the issue nowhere
+// either: it waits in merging, and the boot's sweep takes it. Its callers never
 // pass a merge recorded as one into another issue's branch (record.PullRequest.MergedIntoIssueBase):
 // that merge is no merge of the issue, which stays where it stands.
 func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, applied *record.PullRequest) ([]heldLink, error) {
@@ -1113,6 +1115,15 @@ func (e *Engine) closeMerged(ctx context.Context, tx pgx.Tx, s TaskScope, pr, ap
 		e.logOnCommit(ctx, "workflow: a merged issue's close waits for the pull requests of its set that hold it", "issue", s.issue.Key,
 			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "holds", len(holds), "lingers", lingers)
 		return holds, e.tellHolds(ctx, tx, s.issue, holds)
+	}
+	waits, err := e.awaitsBoot(ctx, tx)
+	if err != nil {
+		return nil, err
+	}
+	if waits {
+		e.logOnCommit(ctx, "workflow: a merged issue waits in merging until the boot has taken the links of the running issues", "issue", s.issue.Key,
+			"tree", s.issue.Tree, "pullRequest", prName(pr.Repo, pr.Number), "lingers", lingers)
+		return nil, nil
 	}
 	merge, err := e.checkMergeAtLeave(ctx, tx, s.issue, applied)
 	if err != nil {
@@ -1430,10 +1441,11 @@ func (e *Engine) pullRequestBranchRead(ctx context.Context, tx pgx.Tx, fact inta
 // (judgeMergeWait), since another pull request merged may move the issue's merge on at this close,
 // into verifying, where the close waits for the checks of its goal and the issues beneath it, which
 // the move tells the architect (close-waits). Where no merge of the issue's task is in hand, the
-// architect gets `pr-closed-unmerged`.
+// architect gets `pr-closed-unmerged`. A merge in hand that waits for this process's boot
+// (judgedMerge.waits) is told nothing either: the boot's sweep moves the issue as this close would.
 func (e *Engine) lastClosed(ctx context.Context, tx pgx.Tx, issue record.Issue, closed string) error {
 	judged, err := e.judgeMergeWait(ctx, tx, issue.Key, nil, fmt.Sprintf("its last open pull request %s closed without a merge", closed))
-	if err != nil || judged.moved || len(judged.holds) > 0 {
+	if err != nil || judged.moved || judged.waits || len(judged.holds) > 0 {
 		return err
 	}
 	return e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect,

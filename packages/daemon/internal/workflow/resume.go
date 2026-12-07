@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
@@ -110,6 +111,34 @@ func (e *Engine) booted(ctx context.Context, tx pgx.Tx, fact intake.DaemonBooted
 			"phase", issue.Phase, "suspendedBy", held.SuspendedBy)
 	}
 	return intake.Result{}, nil
+}
+
+// AwaitBoot holds every merge in merging (closeMerged) until the fact of this process's boot,
+// applied under source and eventID (intake.DaemonBooted), has been applied. Facts apply while the
+// boot still reads the running issues' links from Dispatch and GitHub, and until that read lands
+// the store lacks each link Dispatch gained while no daemon of this release ran, so a merge judged
+// then would judge the issue's set without a pull request of it that may still be open. The boot's
+// fact takes those links first (takeBootLinks), and its sweep then takes every merge held here
+// (sweepMerged). It is called once, before any fact applies; an engine never told it holds nothing.
+func (e *Engine) AwaitBoot(source, eventID string) {
+	e.bootSource, e.bootEvent = source, eventID
+}
+
+// awaitsBoot says whether the boot AwaitBoot names is still to be applied as tx reads the store:
+// its fact's mark commits with the fact (record.Store.Processed), so the answer holds under the
+// fact lock, and inside the boot's own transaction the fact is already applied.
+func (e *Engine) awaitsBoot(ctx context.Context, tx pgx.Tx) (bool, error) {
+	if e.bootEvent == "" || e.bootTaken.Load() {
+		return false, nil
+	}
+	applied, err := e.store.Processed(ctx, tx, e.bootSource, e.bootEvent)
+	if err != nil {
+		return false, err
+	}
+	if applied {
+		store.OnCommit(ctx, func() { e.bootTaken.Store(true) })
+	}
+	return !applied, nil
 }
 
 // takeBootLinks applies the boot's read of each running issue's links from Dispatch
@@ -373,7 +402,8 @@ func (e *Engine) startSuspendedOwner(ctx context.Context, tx pgx.Tx, owner suspe
 // issue awaited it (booted): the merge of the pull request of its task that merges
 // (record.Store.MergePullRequestRow), which that task takes (pullRequestScope), so a merged pull
 // request of another task of its plan takes nothing. A release before left such an issue in
-// merging, waiting for the issues beneath it, and the boot moves it into verifying, whose close
+// merging, waiting for the issues beneath it, and so does a merge this process applied before its
+// boot's fact (AwaitBoot); the boot moves it into verifying, whose close
 // waits for those issues as a term (closeMerged; D16, door 4). Each is re-read before its move: a
 // child's close may have moved the merged issues above it. An issue it moves is told close-waits
 // once, at that move. The sweep skips merges recorded as merges into the branches of other issues'
