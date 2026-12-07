@@ -16,6 +16,10 @@ if [ "$#" -ne 0 ]; then
 fi
 export GOMAXPROCS=2
 export GOFLAGS="${GOFLAGS:+$GOFLAGS }-p=1"
+# The driver's deadline: the whole proof ran its driver for 1129 s (19 min) on a Legion issue pod
+# with a warm Go build cache, of which the releases before INFRA-6648 and the pre-reader base built
+# for about 7 min; a cold cache builds all of them, Dispatch four times among them, and the
+# two-build test's binary. The README's "delivery-rank.sh" section holds the measurement.
 # shellcheck source-path=SCRIPTDIR source=lib/live-daemon-proof.sh
 . "$root/scripts/e2e/lib/live-daemon-proof.sh"
-live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}"
+live_daemon_proof 'delivery rank' delivery-rank TestDeliveryRankLive "${DELIVERY_RANK_EVIDENCE_DIR:-}" 45m

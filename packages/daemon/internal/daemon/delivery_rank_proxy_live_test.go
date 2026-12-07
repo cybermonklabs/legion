@@ -27,37 +27,47 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
+// rankExchange is one answer of the rank route that passed the proxy: its status and body, the
+// Dispatch process that answered it (upstream, the base URL the proxy forwarded to) and when the
+// proxy took it.
 type rankExchange struct {
-	status int
-	body   []byte
+	status   int
+	body     []byte
+	upstream string
+	at       time.Time
 }
 
 type rankGate struct {
 	arrived chan rankExchange
 	release chan struct{}
 	once    sync.Once
+	// kept says, once the gate is opened, whether the held request was still waiting for its
+	// answer: false where its caller gave up on it first, so the answer reached no one.
+	kept chan bool
 }
 
 func (g *rankGate) open() { g.once.Do(func() { close(g.release) }) }
 
-// rankProxy forwards Dispatch calls unchanged, except for a one-shot answer hold or an explicit
-// refusal of the rank route. A held answer already contains the server's snapshot.
+// rankProxy forwards Dispatch calls unchanged to its upstream, which route moves from one Dispatch
+// process to another, except for a one-shot answer hold or an explicit refusal of the rank route.
+// A held answer already contains the server's snapshot.
 type rankProxy struct {
-	url    string
-	mu     sync.Mutex
-	next   *rankGate
-	refuse bool
-	rank   []rankExchange
+	url      string
+	mu       sync.Mutex
+	upstream *url.URL
+	next     *rankGate
+	refuse   bool
+	rank     []rankExchange
 }
 
+// rankUpstream is the context key of the upstream the proxy chose for one request.
+type rankUpstream struct{}
+
 func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rankProxy {
-	upstream, err := url.Parse(base)
-	if err != nil {
-		t.Fatal(err)
-	}
 	p := &rankProxy{}
+	p.route(t, base)
 	proxy := &httputil.ReverseProxy{Rewrite: func(req *httputil.ProxyRequest) {
-		req.SetURL(upstream)
+		req.SetURL(req.In.Context().Value(rankUpstream{}).(*url.URL))
 		if decorate != nil {
 			decorate(req.Out)
 		}
@@ -71,7 +81,8 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		if err != nil {
 			return err
 		}
-		answer := rankExchange{resp.StatusCode, body}
+		upstream := resp.Request.Context().Value(rankUpstream{}).(*url.URL)
+		answer := rankExchange{status: resp.StatusCode, body: body, upstream: upstream.String(), at: time.Now()}
 		p.mu.Lock()
 		gate := p.next
 		p.next = nil
@@ -80,7 +91,9 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 			gate.arrived <- answer
 			select {
 			case <-gate.release:
+				gate.kept <- resp.Request.Context().Err() == nil
 			case <-resp.Request.Context().Done():
+				gate.kept <- false
 				return resp.Request.Context().Err()
 			}
 		}
@@ -94,8 +107,9 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 		p.mu.Lock()
 		refused := p.refuse && rankRequest(r)
 		if refused {
-			p.rank = append(p.rank, rankExchange{http.StatusServiceUnavailable, []byte(rankFixtureRefusal)})
+			p.rank = append(p.rank, rankExchange{status: http.StatusServiceUnavailable, body: []byte(rankFixtureRefusal), upstream: "the proof", at: time.Now()})
 		}
+		upstream := p.upstream
 		p.mu.Unlock()
 		if refused {
 			w.Header().Set("Content-Type", "application/json")
@@ -103,11 +117,23 @@ func newRankProxy(t *testing.T, base string, decorate func(*http.Request)) *rank
 			_, _ = io.WriteString(w, rankFixtureRefusal)
 			return
 		}
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), rankUpstream{}, upstream)))
 	}))
 	p.url = server.URL
 	t.Cleanup(server.Close)
 	return p
+}
+
+// route forwards every request the proxy takes from now on to the Dispatch process at base.
+func (p *rankProxy) route(t *testing.T, base string) {
+	t.Helper()
+	upstream, err := url.Parse(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.upstream = upstream
 }
 
 const rankFixtureRefusal = `{"code":"RANK_FIXTURE","error":"proof refuses this decision"}`
@@ -131,7 +157,7 @@ func (p *rankProxy) hold(t *testing.T) *rankGate {
 	if p.next != nil {
 		t.Fatal("a rank answer hold is already armed")
 	}
-	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{})}
+	g := &rankGate{arrived: make(chan rankExchange, 1), release: make(chan struct{}), kept: make(chan bool, 1)}
 	p.next = g
 	t.Cleanup(g.open)
 	return g

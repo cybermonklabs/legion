@@ -69,13 +69,19 @@ type rankWindow struct {
 // request yet, beside a git origin holding main's one commit and the conflict worker over it. The
 // merge window is off until the step has put its pull requests on the fake GitHub (on).
 func (p *deliveryRankProof) windowBoard() (*rankBoardRig, *rankWindow) {
+	return p.windowBoardOf("", nil)
+}
+
+// windowBoardOf is windowBoard with the step's first Dispatch process the executable binary (""
+// for the branch's own build) and env its settings of the caller's own.
+func (p *deliveryRankProof) windowBoardOf(binary string, env []string) (*rankBoardRig, *rankWindow) {
 	t := p.t
 	w := &rankWindow{t: t}
 	w.origin()
 	w.worker = w.startWorker()
 	w.github = newRankWindowGitHub(t, w.base)
 	w.ci = rankCIRecords(t, p.broker)
-	w.board = p.withBoard(startScratchDispatchOn(t, scratchDispatchOptions{root: p.root, natsURL: p.broker, log: p.dispatchLog, github: w.github.url}))
+	w.board = p.withBoard(startScratchDispatchOn(t, scratchDispatchOptions{root: p.root, binary: binary, natsURL: p.broker, log: p.dispatchLog, github: w.github.url, env: env}))
 	p.note("Dispatch's App reads GitHub at %s; conflict worker %s over origin %s", w.github.url, w.worker, w.server)
 	return w.board, w
 }
@@ -84,12 +90,19 @@ func (p *deliveryRankProof) windowBoard() (*rankBoardRig, *rankWindow) {
 // on over acme/widgets. The window's reconcile reads GitHub whole at its first start and once in
 // each five minutes after, a period it records, so the step turns the window on only once every
 // pull request is on the fake GitHub: that first read then reads them all.
-func (w *rankWindow) on() {
+func (w *rankWindow) on(env ...string) {
 	w.t.Helper()
-	w.board.server.stop()
-	w.board.server.env = append(w.board.server.env, "DISPATCH_MERGE_WINDOW_REPOS="+rankWindowRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker)
-	w.board.server.start()
-	w.board.note("started Dispatch again on its own database with its merge window on over %s", rankWindowRepo)
+	w.turnOn(w.board.server, env...)
+}
+
+// turnOn stops the Dispatch process server, one of the step's database, and starts it again on
+// its database and port with its merge window on over acme/widgets, and env besides.
+func (w *rankWindow) turnOn(server *scratchDispatch, env ...string) {
+	w.t.Helper()
+	server.stop()
+	server.env = append(append(server.env, "DISPATCH_MERGE_WINDOW_REPOS="+rankWindowRepo, "DISPATCH_MERGE_WINDOW_WORKER_URL="+w.worker), env...)
+	server.start()
+	w.board.note("started Dispatch at %s again on the step's database with its merge window on over %s", server.base, rankWindowRepo)
 }
 
 // origin makes the step's git origin, a bare repository with partial-clone support that answers
@@ -374,6 +387,21 @@ func (g *rankWindowGitHub) created(head string) []rankCheckRun {
 		}
 	}
 	return runs
+}
+
+// count is how many merge-window runs the fake GitHub took so far, of every head: a mark the runs
+// a later moment took are read from (since).
+func (g *rankWindowGitHub) count() int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return len(g.runs)
+}
+
+// since is every run the fake GitHub took after the first mark of them, oldest first.
+func (g *rankWindowGitHub) since(mark int) []rankCheckRun {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return slices.Clone(g.runs[mark:])
 }
 
 func (g *rankWindowGitHub) encode(w http.ResponseWriter, status int, v any) {

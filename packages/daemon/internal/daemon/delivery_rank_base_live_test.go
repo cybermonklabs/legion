@@ -97,22 +97,37 @@ func (p *deliveryRankProof) buildBase() {
 	p.baseDispatch = filepath.Join(work, "dispatch")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/daemon"), "go", "build", "-o", p.baseLegion, "./cmd/legion")
 	rankRun(t, filepath.Join(p.baseRoot, "packages/envoy"), "go", "build", "-o", p.baseDispatch, "./cmd/dispatch")
-	p.baseStandin = filepath.Join(work, "omp-standin")
-	rankRun(t, filepath.Join(p.root, "packages/daemon"), "go", "build", "-o", p.baseStandin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	p.baseStandin, p.seedRepo, p.seedSHA = rankStandinAndSeed(t, p.root, work)
 	p.baseContract = rankRun(t, p.baseRoot, "bash", "scripts/daemon-contract.sh")
+	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
+}
 
-	// Build the fixture seed without relying on objects in the proof checkout.
-	p.seedRepo = filepath.Join(work, "seed")
+// rankStandinAndSeed builds the repository's OMP stand-in from root, which an archived daemon's
+// panes run in place of a model, and the fixture seed each such daemon's repository fetches, a
+// commit made in work without relying on objects in the proof checkout.
+func rankStandinAndSeed(t *testing.T, root, work string) (standin, seedRepo, seedSHA string) {
+	t.Helper()
+	standin = filepath.Join(work, "omp-standin")
+	rankRun(t, filepath.Join(root, "packages/daemon"), "go", "build", "-o", standin, "./internal/runtime/tmux/testdata/omp-standin.go")
+	seedRepo = filepath.Join(work, "seed")
 	git := fixturegit.Isolated(t, work).With("GIT_ALLOW_PROTOCOL=file")
-	git.Run(work, fixturegit.InitWorkTree(p.seedRepo, "main")...)
-	if err := os.WriteFile(filepath.Join(p.seedRepo, "README"), []byte("Delivery rank fixture\n"), 0600); err != nil {
+	git.Run(work, fixturegit.InitWorkTree(seedRepo, "main")...)
+	if err := os.WriteFile(filepath.Join(seedRepo, "README"), []byte("Delivery rank fixture\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	git.Run(p.seedRepo, "git", "add", "README")
-	tree := git.Run(p.seedRepo, "git", "write-tree")
-	p.seedSHA = git.Run(p.seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
-	git.Run(p.seedRepo, "git", "update-ref", "refs/heads/main", p.seedSHA)
-	p.note("archived %s and built its legion and Dispatch serially in %s", rev, time.Since(started).Round(time.Millisecond))
+	git.Run(seedRepo, "git", "add", "README")
+	tree := git.Run(seedRepo, "git", "write-tree")
+	seedSHA = git.Run(seedRepo, "git", "commit-tree", tree, "-m", "Seed delivery rank fixture")
+	git.Run(seedRepo, "git", "update-ref", "refs/heads/main", seedSHA)
+	return standin, seedRepo, seedSHA
+}
+
+// rankDaemonBuild is an archived `legion` a step starts in place of the branch's daemon
+// (startLegion): the executable, the plugin contract its archive declares
+// (scripts/daemon-contract.sh), the OMP stand-in its panes run and the fixture seed its
+// repository fetches.
+type rankDaemonBuild struct {
+	legion, contract, standin, seedRepo, seedSHA string
 }
 
 func (p *deliveryRankProof) oldBoard() *rankBoardRig {
@@ -121,9 +136,15 @@ func (p *deliveryRankProof) oldBoard() *rankBoardRig {
 	}))
 }
 
-// startBase runs the archived executable with the same daemon database the new build can open
-// after it stops. An isolated tmux server runs the repository's OMP stand-in, not a model.
+// startBase runs the archived pre-reader executable (buildBase) with the same daemon database the
+// new build can open after it stops.
 func (p *deliveryRankProof) startBase(r *rankProject) func() {
+	return p.startLegion(r, rankDaemonBuild{legion: p.baseLegion, contract: p.baseContract, standin: p.baseStandin, seedRepo: p.seedRepo, seedSHA: p.seedSHA})
+}
+
+// startLegion runs the archived executable of build for r's project, with r's daemon database
+// and configuration. An isolated tmux server runs the repository's OMP stand-in, not a model.
+func (p *deliveryRankProof) startLegion(r *rankProject, build rankDaemonBuild) func() {
 	t := p.t
 	home := shortTempDir(t)
 	// The boot probe checks installed plugin package manifests and the loaded-extension markers.
@@ -134,7 +155,7 @@ func (p *deliveryRankProof) startBase(r *rankProject) func() {
 		if err := os.MkdirAll(filepath.Join(dir, "dist"), 0700); err != nil {
 			t.Fatal(err)
 		}
-		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, p.baseContract)
+		manifest := fmt.Sprintf(`{"name":%q,"version":"1.0.0","legion":{"daemonApiVersion":%s}}`, "@sjawhar/"+pkg, build.contract)
 		if err := os.WriteFile(filepath.Join(dir, "package.json"), []byte(manifest), 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -146,8 +167,8 @@ if [ "$1" = models ]; then
   printf '%s\n' LEGION_PLUGIN_LOADED=yes "LEGION_PLUGIN_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-legion/dist/legion.js" LEGION_PLUGIN_ENVOY_INTERFACE=1 LEGION_ENVOY_INTERFACE=1 "LEGION_ENVOY_LOADED_FROM=file://$HOME/.omp/plugins/node_modules/@sjawhar/pi-envoy/dist/envoy.js" LEGION_PROMPT_AGENTS=resolved LEGION_AGENT_MODELS=resolved LEGION_PROMPT_SKILLS=resolved >&2
   exit 0
 fi
-export LEGION_STANDIN_PLUGIN_CONTRACT=`+p.baseContract+`
-exec `+shellQuote(p.baseStandin)+` "$@" 2>>`+shellQuote(standinLog)+`
+export LEGION_STANDIN_PLUGIN_CONTRACT=`+build.contract+`
+exec `+shellQuote(build.standin)+` "$@" 2>>`+shellQuote(standinLog)+`
 `), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -160,8 +181,8 @@ exec `+shellQuote(p.baseStandin)+` "$@" 2>>`+shellQuote(standinLog)+`
 	}
 	git := fixturegit.Isolated(t, home).With("GIT_ALLOW_PROTOCOL=file")
 	git.Run(home, fixturegit.InitBare(local, "main")...)
-	git.Run(local, "git", "fetch", "--depth=1", p.seedRepo, "refs/heads/main:refs/heads/main")
-	proxy, ca := p.baseGitHub(gitRoot, p.seedSHA)
+	git.Run(local, "git", "fetch", "--depth=1", build.seedRepo, "refs/heads/main:refs/heads/main")
+	proxy, ca := p.baseGitHub(gitRoot, build.seedSHA)
 	ln, err := testnats.ListenLoopback()
 	if err != nil {
 		t.Fatal(err)
@@ -198,13 +219,13 @@ github_apps:
   implement: {app_id: "1", token_command: %q}
   review: {app_id: "2", token_command: %q}
 `, r.cfg.Project, host, port, base, r.cfg.PostgresDSN, r.cfg.StateDir, r.cfg.OperatorTokenFile, r.cfg.DispatchURL, r.cfg.DispatchTokenFile, r.cfg.EnvoyURL, p.broker, r.cfg.AdmissionCap, r.cfg.Project, wrapper, app("implement"), app("review")))
-	path := filepath.Dir(p.baseLegion) + string(os.PathListSeparator) + os.Getenv("PATH")
+	path := filepath.Dir(build.legion) + string(os.PathListSeparator) + os.Getenv("PATH")
 	gh := os.Getenv("LEGION_GH_PATH")
 	env := append(fixtureenv.Isolated(home), "PATH="+path, "LEGION_GH_PATH="+gh, "LEGION_OMP_PATH="+wrapper,
 		"LEGION_LISTEN_FD=3", "TMUX_TMPDIR="+home, "TMUX=", "OMP_PROFILE=", "PI_PROFILE=",
 		"HTTPS_PROXY="+proxy, "HTTP_PROXY="+proxy, "ALL_PROXY=", "https_proxy="+proxy, "http_proxy=", "all_proxy=", "NO_PROXY=127.0.0.0/8,localhost,::1", "no_proxy=",
 		"SSL_CERT_FILE="+ca, "GIT_SSL_CAINFO="+ca)
-	cmd := exec.Command(p.baseLegion, "start", "--config", cfg)
+	cmd := exec.Command(build.legion, "start", "--config", cfg)
 	cmd.Dir = home
 	cmd.Env = env
 	cmd.ExtraFiles = []*os.File{fd}
@@ -239,7 +260,7 @@ github_apps:
 	if !testwait.Holds(35*time.Second, 50*time.Millisecond, func() bool {
 		select {
 		case <-exited:
-			t.Fatalf("base daemon exited: %v\n%s", exit, logs.String())
+			t.Fatalf("archived daemon %s exited: %v\n%s", build.legion, exit, logs.String())
 		default:
 		}
 		resp, err := pollClient.Get(base + "/healthz")
@@ -249,13 +270,13 @@ github_apps:
 		resp.Body.Close()
 		return resp.StatusCode == http.StatusOK
 	}) {
-		t.Fatalf("base daemon did not serve /healthz:\n%s", logs.String())
+		t.Fatalf("archived daemon %s did not serve /healthz:\n%s", build.legion, logs.String())
 	}
 	r.d = &daemon{t: t, cfg: r.cfg, base: base, client: &http.Client{Timeout: 10 * time.Second}}
-	p.note("base legion start serves %s at %s on its own database", r.cfg.Project, base)
+	p.note("archived %s start serves %s at %s on its own database", build.legion, r.cfg.Project, base)
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("base daemon log:\n%s", logs.String())
+			t.Logf("archived daemon log:\n%s", logs.String())
 			if out, err := os.ReadFile(standinLog); err == nil {
 				t.Logf("base OMP stand-in stderr:\n%s", out)
 			}
