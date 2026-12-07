@@ -114,7 +114,9 @@ What it predicts for a run with no cache, with the plan's own placement over thi
 | 4 arm64 | 3,490.4 | 60.7 |
 | 5 arm64, as ci.yaml plans | 2,792.3 to 2,792.4 | 49.0 |
 | `alone`, `multiprocess`, `embedder`, `visual` | 125.2, 109.8, 427.7, 98.4 | 4.6, 4.3, 9.6, 4.1 |
-| `lint` (30-minute limit) | 1,253.8 | 23.4 |
+| `lint` (45-minute limit) | 1,253.8 | 23.4 |
+
+The `lint` row counts `//.github/scripts:go_release_notices` at 521.0 s, its share of a group in which it timed out at 900 s; with `-trimpath` and no build cache it can hit, it took 1,095.4 s in run 47846105895, whose lint job took 28 minutes 18 seconds (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 
 Four arm64 entries do not fit: the arm64 labels' cold seconds sum to 13,961.6, and four entries of 57.5 minutes of Bazel hold 13,800.
 So ci.yaml plans five, the architect's decision (dispatch://INFRA-7803/comment/46fe27c6-5662-4320-8c9d-6db773883851); a seventh x86-64 entry would make a merge-group run 24 jobs, R9's whole limit.
@@ -226,7 +228,10 @@ Each shard configuration states a `--test_timeout`, each of whose values is unde
 arm64-race-3000 gives the API's race tests 3000 seconds, about twice the 1,517.6 s that the longest of them, api_test, took in #6877's run 47738906071, and arm64-race-docs and arm64-memory give 1800, against 555.9 s for docs_test and 356.8 s for dispatch_test in that run (dispatch://INFRA-7803/comment/54d5d73e-10ca-4264-8d73-75b3c85300e5).
 The shard configurations that stated none take `--test_timeout=60,300,900,1800`: Bazel's own 60, 300 and 900 seconds for a short, moderate and long test, and 1800 for an eternal one, against 1,017 s for the longest test the cold-seconds file records of them, e2e_full_shard_5 of x86-64-browser-full (dispatch://INFRA-7803/comment/081ac675-0c1a-49e1-aea1-94faf39a33cc).
 The one exception is x86-64-worker-image, whose image build has no passing time on record in this layout: it takes `--test_timeout=60,300,900,1200`, 2.1 times the longest "Build and push" step of the 20 newest successful runs of worker-image.yaml on main, 566 s in run 41058486970 (then 491 s in run 41783484645 and 460 s in run 42082057976), and 2.0 times the longest of release.yaml's 20 newest successful calls of it, 589 s in run 47712476578.
-Lint keeps its 30-minute limit, including the quality report, which ends three minutes before that limit.
+Lint's limit is 45 minutes, including the quality report, which ends three minutes before that limit (dispatch://INFRA-7803/comment/52246ab8-b47b-4aa1-9283-4e2859d374c5).
+Its longest target, `//.github/scripts:go_release_notices`, is eternal, and the lint configuration's `--test_timeout=60,300,900,2200` gives it 2,200 s, about twice its 1,095.4 s in run 47846105895: that run restored `main`'s go-notices entry, whose build cache holds no `-trimpath` compile, so it built every release command cold, and its lint job took 28 minutes 18 seconds.
+A run from a fork restores no Actions cache, and a run that cannot read the bucket runs each target within the job's own limit (R20), so the lint job's limit holds a cold run at every time, as the shard jobs' 60 minutes hold theirs.
+A run that reads a `-trimpath` go-notices entry ends well inside both limits.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
 ## What the lint job runs
@@ -2650,8 +2655,10 @@ Anyone signed in to GitHub can download a public repository's artifacts as soon 
 - Each value comes from a repository secret, or from the sign-in's outputs, which `aws-actions/configure-aws-credentials` masks, so the job's log shows `***` in place of each with no `::add-mask::` step.
   That the log shows `***` for an echoed dummy is the runner's behavior: the control of the real run shows it, and no harness can.
 
-The jobs that run it: `.github/workflows/ci.yaml#changes` (the shard plan, the results and the cache), `.github/workflows/ci.yaml#shard` and `.github/workflows/ci.yaml#browser` (the results and the cache), `.github/workflows/ci.yaml#lint` (the quality report, the results and the cache), `.github/workflows/ci.yaml#browser-report` (the results, the cache and the merged report), and `.github/workflows/cache-upload.yaml#upload`, which holds the writer role, the bucket and the writer's session.
+Every job that uploads an artifact and holds a value of the cache's identity runs the check over the files of each upload before that upload.
+A job holds such a value when it passes a cache input to setup-bazel or signs in as a cache role.
+`.github/workflows/cache-upload.yaml#upload` is the one job that holds the writer role, with the bucket and the writer's session.
+A job that runs the check and holds no value passes it, so the rule names no list of jobs, and no list has to follow the workflows.
 In `changes`, the shard plan's upload follows the planner invocation's collection and the check, so the check reads the files of all three uploads, and the plan is still uploaded wherever the plan step passed.
-Each other workflow's job that uploads passes no cache input to setup-bazel and signs in as no cache role, so it holds none of these values.
 
 `.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).

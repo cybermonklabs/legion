@@ -568,10 +568,13 @@ jobs:
     needs: changes
     if: ${{ (github.event_name != 'merge_group' || github.run_attempt == '1') && !inputs.formal-models-deep }}
     runs-on: ${{ matrix.entry.runs_on }}
-    # The lint configuration's targets, which the lint job's Bazel steps ran in 10.3 minutes at
-    # most on green pull-request runs, the Runner.Worker case, the uploads, and the quality report,
-    # which ends 3 minutes before this limit (its --job-timeout).
-    timeout-minutes: 30
+    # The lint configurations' targets, which a run with no Go build cache it can hit takes about 28
+    # minutes over (its lint job in run 47846105895, go_release_notices 1,095.4 s of it), the
+    # Runner.Worker case, the uploads, and the quality report, which ends 3 minutes before this
+    # limit (its --job-timeout). A fork's run and a run that cannot read the bucket are cold at
+    # every time, so the limit holds a cold run.
+    # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+    timeout-minutes: 45
     permissions:
       contents: read
       actions: read # the ci-ok-report step reads this run's jobs
@@ -581,7 +584,7 @@ jobs:
       matrix:
         entry: ${{ fromJSON(needs.changes.outputs.lint) }}
     env:
-      JOB_TIMEOUT_MINUTES: 30 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

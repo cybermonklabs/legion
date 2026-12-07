@@ -1488,10 +1488,11 @@ go_srcs(
 # the build cache setup-bazel moves in from main's go-notices entry on every lint run
 # (.github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry),
 # and fetches from the proxy any module the job's module cache lacks. Its cross builds of every
-# release command, cold, take minutes: long.
+# release command, cold, took 1,095.4 s in run 47846105895: eternal, which the lint configuration's
+# --test_timeout gives 2,200 s (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 step_test(
     name = "go_release_notices",
-    timeout = "long",
+    timeout = "eternal",
     command = [
         "bash",
         "-c",
