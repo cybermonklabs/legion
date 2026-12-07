@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // Each child runs in isolation. Subtract the setup-only profile from the profile
@@ -79,10 +80,10 @@ func countedWalkBinary(t *testing.T) string {
 		}
 		build.dir = dir
 		binary := filepath.Join(dir, "api.test")
-		out, err := countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-o", binary, "-vet=off",
+		_, err = countedWalkOutput(testwait.Context(t), nil, "go", "test", "-c", "-o", binary, "-vet=off",
 			"-covermode=atomic", "-coverpkg="+strings.Join(countedWalkPackages, ","), ".")
 		if err != nil {
-			build.failed = fmt.Sprintf("the build of the counted test binary: %v; its output:\n%s", err, out)
+			build.failed = fmt.Sprintf("the build of the counted test binary: %v", err)
 			return
 		}
 		build.binary = binary
@@ -104,7 +105,10 @@ func removeCountedWalkBuild() {
 // countedWalkOutput runs name with args, and env added to the test's own, under ctx, in this
 // package's directory of the checkout (testcheckout.Find): under go test the test's own directory,
 // and under Bazel the checkout's, since the runfiles directory holds no module for `go test -c .`.
-// It returns what the run wrote and why it failed. A run that ctx ends fails with ctx's error.
+// It returns what the run wrote and why it failed: go runs through testgo.Output, so its standard
+// error reaches the test's output as go writes it, it returns go's standard output alone, and the
+// error of a go that failed carries both of go's streams; any other command returns both streams.
+// A run that ctx ends fails with ctx's error.
 func countedWalkOutput(ctx context.Context, env []string, name string, args ...string) (string, error) {
 	dir, err := testcheckout.Find()
 	if err != nil {
@@ -113,7 +117,11 @@ func countedWalkOutput(ctx context.Context, env []string, name string, args ...s
 	cmd := exec.CommandContext(ctx, name, args...)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), env...)
-	out, err := cmd.CombinedOutput()
+	run := (*exec.Cmd).CombinedOutput
+	if name == "go" {
+		run = testgo.Output
+	}
+	out, err := run(cmd)
 	if ctx.Err() != nil {
 		return string(out), fmt.Errorf("gave up at the shared wait's margin before the test binary's deadline (testwait.Context): %w", ctx.Err())
 	}

@@ -116,7 +116,7 @@ func TestDeliveryRankLive(t *testing.T) {
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.cli }) {
 		p.legion = filepath.Join(t.TempDir(), "legion")
-		rankRun(t, filepath.Join(root, "packages/daemon"), "env", "GOFLAGS=", "go", "build", "-p=1", "-o", p.legion, "./cmd/legion")
+		rankGo(t, filepath.Join(root, "packages/daemon"), []string{"GOFLAGS="}, "build", "-p=1", "-o", p.legion, "./cmd/legion")
 	}
 	if slices.ContainsFunc(steps, func(s rankStep) bool { return s.base }) {
 		p.buildBase()

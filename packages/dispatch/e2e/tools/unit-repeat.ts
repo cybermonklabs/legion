@@ -19,8 +19,10 @@
  *
  *  `<out>` then holds `junit.xml`, `bun.log`, `report.json` and `report.md`. Where
  *  `GITHUB_STEP_SUMMARY` is set, `report.md` is also appended to the file it names. Under GitHub
- *  Actions the tool prints one `::error` per failure that belongs to no row, then one per failing
- *  row, and then one `::notice` with the totals. GitHub keeps at most 10 errors a step, so when
+ *  Actions the tool prints one `::error` per failure that belongs to no row, then one per test file
+ *  whose runs are projected past the deadline, then one per test file that was running when the
+ *  leg was stopped, then one per test file a worker died in, then one per failing row, and then
+ *  one `::notice` with the totals (`annotations`). GitHub keeps at most 10 errors a step, so when
  *  there are more, the tenth error says how many more failures report.md lists.
  *
  *  While Bun runs, the tool reads MemTotal and MemAvailable from /proc/meminfo, once at the start
@@ -96,9 +98,10 @@
  *  failed, when Bun exited non-zero, when no testcase was read, when a failure belongs to no
  *  row, or when the run was stopped. It is 2 for a bad command line, and 0 otherwise. An `--out`
  *  that cannot be the output directory - a file, a path under a file, a place the tool may not
- *  write - is a bad command line too, refused before Bun starts, and so is a bound's variable
- *  that holds no whole number of milliseconds, and so is a `--deadline` that is no whole number
- *  of seconds of at least 1. e2e/__tests__/unit-repeat.test.ts runs real Bun
+ *  write - is a bad command line too, refused before Bun starts, and so is a bound's variable,
+ *  or the projection's DISPATCH_UNIT_REPEAT_PROJECTION_MS, that holds no whole number of
+ *  milliseconds, and so is a `--deadline` that is no whole number of seconds of at least 1.
+ *  e2e/__tests__/unit-repeat.test.ts runs real Bun
  *  and checks the reader and the report on the files Bun writes, a stop of a leg whose rows never
  *  end, a stop whose names run hangs in a hook, a stop that comes while the report is written, a
  *  worker and Bun's test process killed in a row, and the workflow's step cancelled as GitHub's
@@ -531,8 +534,8 @@ export interface LaneRun {
   readonly environment: Readonly<Record<string, string | undefined>>;
   /** The readings of /proc/meminfo taken while Bun ran. It is empty where none could be read. */
   readonly memory: readonly MemorySample[];
-  /** The stop the tool received, while Bun ran or while it wrote its report after, or null where
-   *  none came. */
+  /** The stop of the leg, or null where none came: a signal the tool received, while Bun ran or
+   *  while it wrote its report after, or the tool's own stop by its projection, while Bun ran. */
   readonly stop: Stop | null;
   /** Where Bun's workers were when Bun ended early with no stop while it ran, or null where it
    *  did not (`endedEarly`). */
@@ -609,11 +612,8 @@ interface StopReading {
 
 /** A stop of the leg, and what stopped it. One that came while Bun ran is a signal or the tool's
  *  own projection. One that came after Bun had ended by itself, while the tool wrote its report,
- *  is a signal alone. A read of the projection can still land then, since `runLane` closes its
- *  watch only in its `finally`, after Bun's process has exited, but `stopFor` drops a projection
- *  once Bun has ended, as there is nothing left to stop. Then no file was running, every result
- *  Bun wrote stands, and the progress file is not read, so `progress` is empty, and `alive`,
- *  `names` and `namesRuns` are too. */
+ *  is a signal alone. Then no file was running, every result Bun wrote stands, and the progress
+ *  file is not read, so `progress` is empty, and `alive`, `names` and `namesRuns` are too. */
 export type Stop =
   | (StopReading & { readonly afterBun: false; readonly cause: StopCause })
   | (StopReading & { readonly afterBun: true; readonly cause: SignalCause });
@@ -1022,18 +1022,22 @@ function liveWorkers(text: string): number[] {
   return alive;
 }
 
-/** Each load of `loads` whose runs cannot all end by the deadline, `deadlineSeconds` after
- *  `startedAt`, Bun's start in milliseconds since the epoch, as its ended runs project them: one
- *  with a run ended and runs still to come, whose latest ended run's end, and then each run still
- *  to come as fast as its fastest ended one, comes past the deadline. Only a later run faster than
- *  every one before it ends sooner. The latest projection first; each projection is rounded up to
- *  a tenth of a second, so the report never shows one at or under the deadline it passed. */
-function overrunsOf(
-  loads: Iterable<LoadState>,
-  startedAt: number,
-  reruns: number,
-  deadlineSeconds: number
-): Overrun[] {
+/** A leg as its projection reads it: Bun's start, `startedAt`, in milliseconds since the epoch,
+ *  the leg's `reruns`, and its deadline, `deadlineSeconds` after that start. */
+type ProjectedLeg = {
+  readonly startedAt: number;
+  readonly reruns: number;
+  readonly deadlineSeconds: number;
+};
+
+/** Each load of `loads` whose runs cannot all end by the deadline of `leg`, as its ended runs
+ *  project them: one with a run ended and runs still to come, whose latest ended run's end, and
+ *  then each run still to come as fast as its fastest ended one, comes past the deadline. Only a
+ *  later run faster than every one before it ends sooner. The latest projection first; each
+ *  projection is rounded up to a tenth of a second, so the report never shows one at or under the
+ *  deadline it passed. */
+function overrunsOf(loads: Iterable<LoadState>, leg: ProjectedLeg): Overrun[] {
+  const { startedAt, reruns, deadlineSeconds } = leg;
   const deadline = startedAt + deadlineSeconds * 1000;
   const found: Overrun[] = [];
   for (const { file, done, latestDoneAt, fastestRunMs } of loads) {
@@ -1050,42 +1054,36 @@ function overrunsOf(
   return found.sort((one, other) => other.projectedSeconds - one.projectedSeconds);
 }
 
-/** The projection of a leg that Bun started at `startedAt`, in milliseconds since the epoch, with
- *  `reruns` and `deadlineSeconds`: each call takes the progress file's lines read since the last
- *  one, with the one reader a stop uses (`takeProgressLine`), and answers each file whose runs
- *  they project past the deadline (`overrunsOf`). Exported for the rows of
+/** The projection of `leg`: each call takes the progress file's lines read since the last one,
+ *  with the one reader a stop uses (`takeProgressLine`), and answers each file whose runs they
+ *  project past the deadline (`overrunsOf`). Exported for the rows of
  *  e2e/__tests__/unit-repeat.test.ts that feed it a progress file through `progressTail`, as the
  *  tool does. */
-export function projection(
-  startedAt: number,
-  reruns: number,
-  deadlineSeconds: number
-): (lines: readonly ProgressLine[]) => Overrun[] {
+export function projection(leg: ProjectedLeg): (lines: readonly ProgressLine[]) => Overrun[] {
   const read = progressRead();
   return (lines) => {
     for (const line of lines) takeProgressLine(read, line);
-    return overrunsOf(read.loads.values(), startedAt, reruns, deadlineSeconds);
+    return overrunsOf(read.loads.values(), leg);
   };
 }
 
 /** Until it is closed, reads the lines the progress file at `path` gains every `intervalMs`,
  *  projects each file's runs (`projection`), and calls `stop` once, with the tool's own cause, at
  *  the first read that finds a file whose runs it projects past the deadline. Answers what ends the
- *  watch; `stop` decides whether a projection that lands after Bun has ended stops anything. */
+ *  watch. */
 function watchProjection(
   path: string,
-  leg: { readonly startedAt: number; readonly reruns: number; readonly deadlineSeconds: number },
+  leg: ProjectedLeg,
   intervalMs: number,
   stop: (cause: ProjectionCause) => void
 ): { close(): void } {
-  const { startedAt, reruns, deadlineSeconds } = leg;
   const tail = progressTail(path);
-  const project = projection(startedAt, reruns, deadlineSeconds);
+  const project = projection(leg);
   const timer = setInterval(() => {
     const overruns = project(tail.read());
     if (overruns.length === 0) return;
     clearInterval(timer);
-    stop({ by: "projection", deadlineSeconds, overruns });
+    stop({ by: "projection", deadlineSeconds: leg.deadlineSeconds, overruns });
   }, intervalMs);
   return {
     close: () => {
@@ -1207,9 +1205,7 @@ function filesAt(
       rowName: place === "rows-at-once" ? null : rowName,
       nameUnread: place === "rows-at-once" ? null : nameUnread,
       quietSeconds: Math.round((at - state.lastAt) / 100) / 10,
-      // As a failing row's command: the file alone with the seed and `--rerun-each=n` runs as it
-      // did up to run n.
-      reproduce: `bun run ${lane.script} ${state.file} --seed=${lane.seed}${number > 1 ? ` --rerun-each=${number}` : ""}`,
+      reproduce: reproduceCommand(lane.script, state.file, lane.seed, number),
     });
   }
   return running.sort((one, other) => other.quietSeconds - one.quietSeconds);
@@ -1330,10 +1326,6 @@ export function summarise(run: LaneRun): Report {
     const { file, describe, name } = runs[0];
     // The message of a failed `expect` ends with a newline. The report would show an empty line.
     const message = failed[0].message.trimEnd();
-    // Bun runs a file's rows in an order that depends only on the seed and the file, and it
-    // keeps that order on every rerun (measured on Bun 1.4.4). So the file alone with the seed
-    // and `--rerun-each=n` runs as it did up to run n, the run this row first failed on.
-    const rerun = first > 1 ? ` --rerun-each=${first}` : "";
     failingRows.push({
       file,
       name: [...describe, name].join(" > "),
@@ -1341,7 +1333,7 @@ export function summarise(run: LaneRun): Report {
       runs: runs.length,
       firstFailedRun: first,
       message: message.length <= MESSAGE_LIMIT ? message : `${message.slice(0, MESSAGE_LIMIT)}…`,
-      reproduce: `bun run ${script} ${file} --seed=${run.seed}${rerun}`,
+      reproduce: reproduceCommand(script, file, run.seed, first),
     });
   }
 
@@ -1413,7 +1405,7 @@ export function summarise(run: LaneRun): Report {
             ...during.cause,
             overruns: during.cause.overruns.map((overrun) => ({
               ...overrun,
-              reproduce: `bun run ${script} ${overrun.file} --seed=${run.seed} --rerun-each=${run.reruns}`,
+              reproduce: reproduceCommand(script, overrun.file, run.seed, run.reruns),
             })),
           };
     stop = {
@@ -1505,6 +1497,19 @@ function counted(count: number, one: string, many = `${one}s`): string {
   return `${count} ${count === 1 ? one : many}`;
 }
 
+/** The command, run from packages/dispatch, that runs `file` alone with the lane's `script` under
+ *  `seed`, `runs` times (`--rerun-each`, left out for one run). Bun runs a file's rows in an order
+ *  that depends only on the seed and the file, and it keeps that order on every rerun (measured on
+ *  Bun 1.4.4), so the command runs the file as the leg ran it up to its run `runs`. */
+function reproduceCommand(script: string, file: string, seed: number, runs: number): string {
+  return `bun run ${script} ${file} --seed=${seed}${runs > 1 ? ` --rerun-each=${runs}` : ""}`;
+}
+
+/** `ms` milliseconds as seconds to a tenth, as the report writes a time: `448.1`. */
+function tenthsSeconds(ms: number): string {
+  return (ms / 1000).toFixed(1);
+}
+
 function oneRunText(report: Report): string {
   const { files, rows, skippedRows } = report.oneRun;
   return `${counted(files, "file")}, ${counted(rows, "row")}, ${counted(skippedRows, "skipped row")}`;
@@ -1535,8 +1540,8 @@ function memoryText(memory: MachineMemory | null): string {
 /** How a process group ended against its bound, in words. */
 function endText(end: BoundedEnd): string {
   return end.killed
-    ? `was killed at its ${(end.boundMs / 1000).toFixed(1)} s bound`
-    : `ended after ${(end.ms / 1000).toFixed(1)} s of its ${(end.boundMs / 1000).toFixed(1)} s bound`;
+    ? `was killed at its ${tenthsSeconds(end.boundMs)} s bound`
+    : `ended after ${tenthsSeconds(end.ms)} s of its ${tenthsSeconds(end.boundMs)} s bound`;
 }
 
 /** The summary lines of a stop: when it came, how Bun ended after it, and how each run that read
@@ -1555,7 +1560,7 @@ function stopLines(stop: StopReport): string[] {
       ([file, end]) =>
         `- The run that read the names of ${code(file)}'s rows ${
           end.read
-            ? `was ended once it had printed the names needed, after ${(end.ms / 1000).toFixed(1)} s of its ${(end.boundMs / 1000).toFixed(1)} s bound`
+            ? `was ended once it had printed the names needed, after ${tenthsSeconds(end.ms)} s of its ${tenthsSeconds(end.boundMs)} s bound`
             : endText(end)
         }`
     ),
@@ -2119,12 +2124,11 @@ export async function runLane(
   // `bunEnded` check below drops such a projection, and keeps a signal, which the report names.
   const stopFor = (cause: StopCause) => {
     if (held.stop !== null) return;
+    if (bunEnded && cause.by !== "signal") return;
     stoppedAt = performance.now();
     const afterMs = stoppedAt - started;
-    const after = `${(afterMs / 1000).toFixed(1)} s`;
-    if (bunEnded) {
-      // Bun has ended: a projection has nothing left to stop, so only a signal is a stop now.
-      if (cause.by !== "signal") return;
+    const after = `${tenthsSeconds(afterMs)} s`;
+    if (bunEnded && cause.by === "signal") {
       held.stop = {
         cause,
         at: Date.now(),
@@ -2192,17 +2196,18 @@ export async function runLane(
     };
     sample();
     const sampler = setInterval(sample, MEMORY_SAMPLE_MS);
-    // With a deadline, each file's runs are projected from the lines the progress file gains,
-    // and the leg is stopped once one file's runs are projected past the deadline.
+    // With a deadline and more than one run of each file, each file's runs are projected from the
+    // lines the progress file gains, and the leg is stopped once one file's runs are projected
+    // past the deadline. With one run, no file has a run still to come once one has ended.
     const watch =
-      deadlineSeconds === null
-        ? null
-        : watchProjection(
+      deadlineSeconds !== null && reruns > 1
+        ? watchProjection(
             progressPath,
             { startedAt, reruns, deadlineSeconds },
             projectionMs,
             stopFor
-          );
+          )
+        : null;
     try {
       await Promise.race([relays, stopped.promise]);
       const stop = held.stop;

@@ -10,10 +10,12 @@ name: Dispatch unit suite repeated
 # seed. Three legs a lane make nine legs a run.
 #
 # What a leg publishes. Its report goes to the step summary. The leg prints one `::error`
-# annotation for each failure that belongs to no row, then one for each failing row. GitHub keeps
-# at most 10 error annotations a step: its REST "Check runs" page says "GitHub Actions are limited
-# to 10 warning annotations and 10 error annotations per step". So the leg prints at most 10
-# errors. When there are more failures, the tenth error says how many more report.md lists. The
+# annotation for each failure that belongs to no row, then one for each test file whose runs are
+# projected past the deadline, then one for each test file that was running when the leg was
+# stopped, then one for each test file a worker died in, then one for each failing row. GitHub
+# keeps at most 10 error annotations a step: its REST "Check runs" page says "GitHub Actions are
+# limited to 10 warning annotations and 10 error annotations per step". So the leg prints at most
+# 10 errors. When there are more failures, the tenth error says how many more report.md lists. The
 # artifact holds report.md, report.json, junit.xml and bun.log, which is Bun's whole output. The
 # leg fails when a row failed, when Bun exited non-zero, when it read no testcase, when a failure
 # belongs to no row, when it reached its deadline, or when a test file's runs could not end by it.
@@ -34,8 +36,8 @@ name: Dispatch unit suite repeated
 # gives the tool the same deadline as `timeout`, and the tool stops the leg as soon as one file's
 # ended runs project its runs past it (its latest ended run, then each run to come as fast as its
 # fastest), naming the file, its runs ended, its fastest run and the projection; a file whose
-# projection stays inside the deadline is never stopped. Before that stop, the Codex leg's file
-# (e2e/__tests__/outside-agent-codex.test.ts, then about 450 s a run) held every harness leg of
+# projection stays inside the deadline is never stopped. Before that stop,
+# e2e/__tests__/outside-agent-codex.test.ts, then about 450 s a run, held every harness leg of
 # five runs on 2026-11-23 to its 7,800 s deadline, naming only the row then running.
 # why: .github/ci-notes/dispatch-unit-repeat.md#a-file-whose-runs-cannot-end-by-the-deadline
 #

@@ -402,4 +402,6 @@ What the projection does not do:
 
 `DISPATCH_UNIT_REPEAT_PROJECTION_MS` sets how often it reads, nominally (5,000 ms by default), as
 `unit-repeat.test.ts`'s rows set it so that their verdicts rest on their own marks. Each read
-decides from the runs that had ended by then.
+decides from the runs that had ended by then. A value that is no whole number of milliseconds of
+at least 1 is a bad command line, as a stop bound's is: the tool refuses it before Bun starts and
+exits 2.

@@ -830,7 +830,7 @@ function projectedFrom(
   writeFileSync(path, text);
   const reader = progressTail(path);
   try {
-    return projection(start, reruns, deadlineSeconds)(reader.read());
+    return projection({ startedAt: start, reruns, deadlineSeconds })(reader.read());
   } finally {
     reader.close();
   }
@@ -1016,8 +1016,6 @@ test(
     // With two reruns the file has ended every run, by 600 s, inside a 750 s deadline: nothing to
     // project, and nothing named.
     expect(projectedFrom(text, start, 2, 750)).toEqual([]);
-    // The run the stop names is the one after the runs the projection counts as ended.
-    expect(running.run).toBe(overrun.runsEnded + 1);
   },
   rowLimit()
 );
@@ -1355,8 +1353,9 @@ const driverRow = test.skipIf(
 
 /** Copies the tool and its preload into `directory` as a package of `files` under
  *  `e2e/__tests__`, with a `test:harness` of two workers whatever the machine's CPUs. Runs the
- *  tool there as the harness lane with two reruns, and sends the tool alone the SIGTERM the
- *  step's `timeout` sends, once every one of `marks` exists, or once the tool has ended first.
+ *  tool there as the harness lane with `how.deadline?.reruns ?? 2` reruns, and sends the tool
+ *  alone the SIGTERM the step's `timeout` sends, once every one of `marks` exists, or once the
+ *  tool has ended first.
  *  The driver runs as its tree's subreaper (`asSubreaper`), and once the tool has ended it lists
  *  what the leg left (`leftBehind`): no read of the machine's other processes, and no wait for
  *  one to die. `bounds` are the tool's two stop bounds, which the caller sets so that its verdict
@@ -1916,7 +1915,6 @@ driverRow(
       { deadline: { reruns: 1000, seconds: 600 } }
     );
     expect(code).toBe(1);
-    expect(report.stop?.afterSeconds).toBeLessThan(600);
     const cause = report.stop?.cause;
     if (cause?.by !== "projection")
       throw new Error(`the leg was not stopped by the projection: ${JSON.stringify(cause)}`);

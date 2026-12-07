@@ -1053,8 +1053,8 @@ COPY --chmod=0755 packages/daemon/docker/azure-cli/az /opt/azure-cli/bin/az
 # build's key unchanged. Because this stage never binds tar-options.sh, a change to that script
 # leaves every key of this stage unchanged. A builder that keeps this stage's layers reuses them.
 # worker-image.yaml's build reads and writes no layer cache, so each of its builds runs this whole
-# stage, its test suite included, and every CI step that needs this stage's /out (the tar-control
-# RUN, the runtime stage's tar gate and its COPY of /out/tar).
+# stage, its test suite included; so does every CI step that needs this stage's /out (the
+# tar-control RUN, the runtime stage's tar gate and its COPY of /out/tar).
 # ghcr.io/cybermonklabs/legion/ci, the copy of alpine:3.24.4 (.github/ci-images.yaml)
 FROM ghcr.io/cybermonklabs/legion/ci@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS tar
 # hadolint ignore=DL3018
