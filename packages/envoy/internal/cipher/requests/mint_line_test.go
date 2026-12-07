@@ -75,6 +75,9 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		policytest.TypeSecret("FEDERATION_KEY", fixtureOperator, policy.TierHuman, policy.TypeAnthropicFederation, policytest.TypeValue(policy.TypeAnthropicFederation)),
 		policytest.Secret("SECOND_TOKEN", fixtureOperator, policy.TierAgent, "second-v1"),
 	)
+	// The fixture's metadata reader of the federation type stays: a session's release reads its
+	// metadata and mints nothing, and only the proxy's read mints it.
+	fixture := m.Minters
 	m.Minters = map[string]TypeMinter{
 		policy.TypeGitHubApp: {Mint: func(_ context.Context, req secrets.MintRequest) (secrets.Minted, error) {
 			if req.GitHub != nil && req.GitHub.Value == githubname.ValueToken {
@@ -89,7 +92,7 @@ func TestEachMintedTokenWritesOneMintLineWithItsHashAndNeverTheToken(t *testing.
 		}, Metadata: installationsMetadata(secrets.Installation{Account: "Acme", ID: 41}, secrets.Installation{Account: "Ada", ID: 42})},
 		policy.TypeAnthropicFederation: {Mint: func(context.Context, secrets.MintRequest) (secrets.Minted, error) {
 			return secrets.Minted{Value: anthropicToken}, nil
-		}},
+		}, Metadata: fixture[policy.TypeAnthropicFederation].Metadata},
 	}
 
 	// Stored values alone: no line.
