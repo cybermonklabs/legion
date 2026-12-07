@@ -133,8 +133,6 @@ export function ArtifactDetails({ artifact }: { artifact: Artifact }): ReactNode
   });
   const beforeBlob = versions.find((version) => version.number === beforeVersion);
   const afterBlob = versions.find((version) => version.number === afterVersion);
-  // Loading only while a read is out: a side that failed, or answered a stored file's bytes rather
-  // than text, leaves nothing to diff (`comparedTexts`).
   const compared = comparedTexts(beforeContent, afterContent);
 
   return (

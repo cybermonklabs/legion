@@ -2,10 +2,8 @@ import { expect, test } from "bun:test";
 
 import { type ComparedRead, comparedTexts } from "./artifact-version";
 
-/** A read still out: no answer yet. */
 const pending: ComparedRead = { data: undefined, isError: false, isSuccess: false };
 
-/** A read that failed. */
 const failed: ComparedRead = { data: undefined, isError: true, isSuccess: false };
 
 /** A read that answered a document version holding `markdown`. */

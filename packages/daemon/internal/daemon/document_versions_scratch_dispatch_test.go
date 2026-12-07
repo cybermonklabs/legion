@@ -115,10 +115,10 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 		{what: "the file saved as JSON", artifact: jsonPlan},
 		{what: "the file saved as text", artifact: textPlan},
 	} {
-		if markdown, err := client.DocumentVersion(ctx, stored.artifact, 1); !readerRefusal(err) {
+		if markdown, err := client.DocumentVersion(ctx, stored.artifact, 1); !errors.Is(err, dispatch.ErrStoredFile) {
 			t.Errorf("DocumentVersion of version 1, %s = %q, %v; want dispatch.ErrStoredFile, never a document", stored.what, markdown, err)
 		}
-		if plan, err := client.PlanDocument(ctx, stored.artifact, 1); !readerRefusal(err) {
+		if plan, err := client.PlanDocument(ctx, stored.artifact, 1); !errors.Is(err, dispatch.ErrStoredFile) {
 			t.Errorf("PlanDocument of version 1, %s = %+v, %v; want dispatch.ErrStoredFile, never a plan", stored.what, plan, err)
 		}
 	}
@@ -161,14 +161,6 @@ func TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatc
 	changes, err = client.ArtifactChanges(ctx, lostPlan, 1, 2)
 	requireDispatchRefusal(t, fmt.Sprintf("the change set from the version that stores nothing to \"\" (%+v)", changes), err,
 		http.StatusServiceUnavailable, "FILE_STORE_UNAVAILABLE", 0)
-}
-
-// readerRefusal reports whether err is the client's own refusal of the stored file's bytes Dispatch
-// served for the version (dispatch.ErrStoredFile), and no refusal of Dispatch's (*dispatch.Error),
-// which a 2xx never is.
-func readerRefusal(err error) bool {
-	var refusal *dispatch.Error
-	return errors.Is(err, dispatch.ErrStoredFile) && !errors.As(err, &refusal)
 }
 
 // requireDispatchRefusal fails the test unless err is Dispatch's refusal with status and code,

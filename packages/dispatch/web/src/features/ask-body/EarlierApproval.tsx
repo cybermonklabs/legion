@@ -57,8 +57,6 @@ function ApprovedChangeView({
     queryKey: ["artifact", artifactId, "version", version],
     queryFn: () => api.getArtifactVersion(artifactId, version),
   });
-  // Loading only while a read is out: a read that failed, or answered a stored file's bytes rather
-  // than text, leaves nothing to diff (`comparedTexts`).
   const compared = comparedTexts(before, after);
   // The cut runs once per fetched pair, not once per render: the card re-renders on every
   // keystroke in its reason field while the diff stays open. It is keyed by the two texts, never

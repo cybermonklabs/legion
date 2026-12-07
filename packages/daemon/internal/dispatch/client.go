@@ -962,11 +962,8 @@ func (c *HTTPClient) Reviews(ctx context.Context, artifactID string) ([]Review, 
 
 // DocumentVersion reads GET /api/v1/artifacts/{id}/versions/{number} and returns the markdown that
 // version of the document holds, as Dispatch stored it. A version the document does not have is
-// Dispatch's 404 (Missing). It reads a document's version alone (Artifact.Document). Dispatch
-// answers a version of an image or a file with its bytes, and so a version a document keeps from
-// the file it was before a Markdown upload made it one; those bytes are no answer this reads, so
-// such a read is ErrStoredFile and never an empty document, a file saved as JSON included:
-// requestKeyed reads the answer's Content-Disposition, never its fields.
+// Dispatch's 404 (Missing). It reads a document's version alone (Artifact.Document): a stored
+// file's version answers ErrStoredFile, never an empty document.
 func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, version int) (string, error) {
 	var response struct {
 		Markdown *string `json:"markdown"`
@@ -987,8 +984,7 @@ func (c *HTTPClient) DocumentVersion(ctx context.Context, artifactID string, ver
 // its opening line and its closing fence. A Dispatch that answers no blocks key predates that read
 // and gives ErrNoBlocks. An answer for another version, or a block whose range is not a fenced
 // block of its markdown, is an error naming it; a refusal of Dispatch's passes through (Missing).
-// A version Dispatch answers with a file's bytes is ErrStoredFile and never a plan with no blocks,
-// as DocumentVersion reads one.
+// A stored file's version answers ErrStoredFile, never a plan with no blocks.
 func (c *HTTPClient) PlanDocument(ctx context.Context, artifactID string, version int) (DocumentVersion, error) {
 	if version < 1 {
 		return DocumentVersion{}, fmt.Errorf("read Dispatch document %s at version %d: a version is 1 or more", artifactID, version)
@@ -1121,9 +1117,7 @@ func (c *HTTPClient) request(ctx context.Context, method, path string, body, int
 // requestKeyed is request under key (IdempotencyKeyHeader), "" for none. A keyed answer's *Error
 // says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), and a 2xx
 // that names no key back is no answer of Dispatch's keyed layer: it is answered as such an *Error,
-// not decoded. A 2xx it decodes (into is not nil) whose Content-Disposition names an attachment is
-// a stored file's bytes, never Dispatch's JSON, and is refused unread as ErrStoredFile (callKeyed):
-// a file saved as JSON can spell any answer, a document version that holds "" among them.
+// not decoded. Where into is not nil, a stored file's bytes answer ErrStoredFile (callKeyed).
 func (c *HTTPClient) requestKeyed(ctx context.Context, method, path, key string, body, into any) error {
 	payload, err := c.callKeyed(ctx, method, path, key, body, into != nil)
 	if err != nil {
@@ -1149,9 +1143,8 @@ func (c *HTTPClient) call(ctx context.Context, method, path string, body any) ([
 // callKeyed is call under key (IdempotencyKeyHeader), "" for none. A refusal of a keyed request
 // says whether it named the key back (Error.Echoed) and was replayed (Error.Replayed), beside its
 // body as call answers it, and a 2xx that names no key back is answered as an *Error with no body.
-// decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): such a 2xx whose
-// Content-Disposition names an attachment is refused as ErrStoredFile before its body is read. call
-// reads every 2xx as it came.
+// decoded says the caller decodes a 2xx's body as Dispatch's JSON (requestKeyed): a stored file's
+// bytes then answer ErrStoredFile. call reads every 2xx as it came.
 func (c *HTTPClient) callKeyed(ctx context.Context, method, path, key string, body any, decoded bool) ([]byte, error) {
 	bounded, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
@@ -1221,8 +1214,7 @@ var ErrStoredFile = errors.New("the answer is a stored file's bytes (Content-Dis
 
 // attachment reports whether header's Content-Disposition names the disposition type attachment,
 // with or without parameters and in any letter case (RFC 6266), as envoy-client's isAttachment
-// reads it: the stored file versions Dispatch serves (attachmentDisposition), and a document
-// version read with ?download=true, which this client never asks for.
+// reads it.
 func attachment(header http.Header) bool {
 	disposition, _, _ := strings.Cut(header.Get("Content-Disposition"), ";")
 	return strings.EqualFold(strings.TrimSpace(disposition), "attachment")
