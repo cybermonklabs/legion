@@ -16785,9 +16785,6 @@
             "type": "string"
           },
           "v": {
-            "enum": [
-              1
-            ],
             "type": "integer"
           }
         },
