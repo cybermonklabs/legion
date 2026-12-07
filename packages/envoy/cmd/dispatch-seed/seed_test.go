@@ -1537,14 +1537,16 @@ func assertStoreCensusAgrees(t *testing.T, database *store.Store) {
 // graphArmCount guards that the census reads every arm. It is the arm list of
 // 20261109215947_graph_edges_tuples: the 27 arms 20261105014808 restated it with, the comment
 // answers arm among them, and the one arm over the store's current tuples that migration adds.
-// 20261125163554_graph_edges_asks_and_tuple_arm_filter, the last migration to restate graph_edges,
-// keeps that list, with 20261120122700's filter of the tuple arm and 20261125163553's test of the
-// asks arms. Seven arms answer only the rows of their table that name no node, and the seed names
-// the node of every row it writes to those tables (writeAsks for the asks and their followers):
-// the four over comments, document blocks and block references (armEmptyHere) answer nothing
-// here, and the asks arms of anchored_to and owned_by and the ask_followers arm of followed_by
-// answer the rows leaveAsksUnmarked clears, as a process of the release before wrote them.
-const graphArmCount = 28
+// 20261126050007_graph_edges_store_class_last, the last migration to restate graph_edges, keeps
+// that list, with 20261125163553's tests on the asks and ask_followers arms, 20261120122700's
+// filter of the tuple arm and 20261126050002's class `store` in it, and adds 20261126050002's arm
+// over the relations out of a finding of a lens: 29 arms. Seven arms answer only the rows of their
+// table that name no node, and the seed names the node of every row it writes to those tables
+// (writeAsks for the asks and their followers): the four over comments, document blocks and block
+// references (armEmptyHere) answer nothing here, and the asks arms of anchored_to and owned_by and
+// the ask_followers arm of followed_by answer the rows leaveAsksUnmarked clears, as a process of
+// the release before wrote them.
+const graphArmCount = 29
 
 var (
 	armKindLiteral   = regexp.MustCompile(`'([a-z_]+)'::text AS kind`)
@@ -1558,6 +1560,11 @@ var (
 // rows too, but leaveAsksUnmarked clears it on a few of them before the arms are read, so each of
 // those arms must answer a row.
 var armEmptyHere = regexp.MustCompile(`(?s)\bFROM (comments|document_blocks|block_refs)\b.*\bnode_kind IS NULL\b`)
+
+// armOfAFinding matches the arm that answers the relations out of a finding of a lens, which it
+// names by the literal from_kind lens_block. The seed writes no lens and so no finding, the work
+// of a person or an agent reasoning about an issue, so that arm holds no row here.
+var armOfAFinding = regexp.MustCompile(`'lens_block'::text AS from_kind`)
 
 // assertEveryGraphArmHoldsRows runs each arm of graph_edges as its own query and holds it to at
 // least one row, and holds each (kind, to_kind) pair the view's literals define to a non-zero
@@ -1577,7 +1584,7 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 	ctx := context.Background()
 	arms := graphEdgeArms(t, database)
 	if len(arms) != graphArmCount {
-		t.Fatalf("graph_edges has %d arms, not the %d migration 20261109215947 restates it with; read the view and update the test",
+		t.Fatalf("graph_edges has %d arms, not the %d 20261126050007, the last migration to restate it, states; read the view and update the test",
 			len(arms), graphArmCount)
 	}
 	pairs := map[[2]string]bool{}
@@ -1587,6 +1594,9 @@ func assertEveryGraphArmHoldsRows(t *testing.T, database *store.Store) {
 		case rows > 0:
 		case armEmptyHere.MatchString(arm):
 			t.Logf("arm %d of graph_edges answers no row: it answers the rows of its table that name no node, and every row the seed writes to that table names one, so the store's own arm answers them:\n%s",
+				index+1, arm)
+		case armOfAFinding.MatchString(arm):
+			t.Logf("arm %d of graph_edges answers no row: it answers the relations out of a finding of a lens, and the seed writes no lens:\n%s",
 				index+1, arm)
 		default:
 			t.Errorf("arm %d of graph_edges holds no row:\n%s", index+1, arm)
