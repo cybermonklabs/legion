@@ -3,13 +3,14 @@
  * one owner (`actOnAttempt`, `@legion/pi-shared/accept-user-turn`): a recovery pass and a frame of
  * the same attempt never act on it at once.
  */
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, setSystemTime, test } from "bun:test";
 import { renderInbound } from "@legion/envoy-client/delivery";
-import type { DispatchClient } from "@legion/envoy-client/dispatch-http";
+import { type DispatchClient, DispatchServiceError } from "@legion/envoy-client/dispatch-http";
 import {
   acceptUserTurn,
   actOnAttempt,
   resetUserTurnAcceptsForTests,
+  STOP_ANSWER_WINDOW_MS,
 } from "@legion/pi-shared/accept-user-turn";
 import {
   HANDLED_ATTEMPT_ENTRY,
@@ -191,7 +192,6 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
   recorded.reserve(address);
   expect(recorded.withdraw(address)).toBe(true);
   expect(recorded.withdrawn(address)).toBe(true);
-  expect(recorded.withdrawalOwed(address)).toBe(false);
   expect(recorded.recoverable(address)).toBe(false);
   expect(records).toEqual([{ ...address, state: "withdrawn" }]);
   // A restarted process reads the private record alone and finds the Send withdrawn.
@@ -208,9 +208,161 @@ test("a withdrawal is on disk before it counts, and one whose record cannot be w
     []
   );
   expect(restarted.withdrawn(address)).toBe(true);
-  expect(restarted.withdrawalOwed(address)).toBe(true);
   expect(restarted.recoverable(address)).toBe(true);
   restarted.withdrawalAnswered(address);
   expect(restarted.withdrawn(address)).toBe(true);
   expect(restarted.recoverable(address)).toBe(false);
+});
+
+/** A custom entry of the session's transcript, as the receipts append one. */
+const customEntry = (customType: string, data: unknown) => ({ type: "custom", customType, data });
+
+// A frame of an attempt a process before this one reserved recovers it, Dispatch answers that the
+// session holds no acceptance, and the frame makes the ordinary accept: the attempt's unaccepted
+// path is settled in this process. The Send waits in Oh My Pi's queue, and a Stop withdraws it
+// there; its record is on disk, and its answer never reaches Dispatch. Once Dispatch can no longer
+// record that answer, a flush finishes the withdrawal from that path's accept, which Dispatch
+// answers accepted and unsettled: the Stop's error reply is posted once, and no answer is owed
+// after it.
+test("a flush answers once the owed withdrawal of an attempt whose unaccepted path this process took", async () => {
+  const key = handledAttemptKey(MESSAGE, 1);
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const requests: string[] = [];
+  const answered: string[] = [];
+  const warnings: unknown[] = [];
+  const client = {
+    recoverMessageDelivery: async () => {
+      requests.push("recover");
+      throw new DispatchServiceError("RECOVER_NO_ACCEPTANCE", 409, "no acceptance to recover");
+    },
+    acceptMessageDelivery: async () => {
+      requests.push("accept");
+      return {
+        message_id: MESSAGE,
+        body: "stored words",
+        delivery: "steer",
+        write_receipt: "pending",
+      };
+    },
+  } as unknown as DispatchClient;
+  const receipts = new NativeWriteReceipts({
+    env: { DISPATCH_STATE_DIR: stateRoots() },
+    dispatch: async () => client,
+    append: () => undefined,
+    outcomeSaved: () => true,
+    answerWithdrawal: async (_session, delivery) => {
+      answered.push(delivery.id);
+    },
+    warn: (error) => {
+      warnings.push(error);
+    },
+  });
+  receipts.restore(
+    SESSION,
+    [
+      customEntry(HANDLED_ATTEMPT_ENTRY, { message_id: MESSAGE, attempt: 1 }),
+      customEntry(WRITE_RESERVATION_ENTRY, { message_id: MESSAGE, attempt: 1, requested: true }),
+    ],
+    []
+  );
+  const accepted = await acceptUserTurn({
+    rendered: renderInbound(personSends("frame words"), SESSION, DIRECT),
+    actorId: SESSION,
+    checkRecipient: () => undefined,
+    dispatch: async () => client,
+    handle: () => undefined,
+    handled: () => true,
+    handoffEnds: Promise.resolve(),
+    canRecover: () => receipts.recoverable(address),
+    retireReservation: () => receipts.cancel(address),
+    withdrawals: receipts.withdrawals(address),
+    warn: (refusal) => {
+      warnings.push(refusal);
+    },
+  });
+  if (typeof accepted !== "object") throw new Error("the frame took no turn");
+  expect(accepted.receipt).toBe("unwritten");
+  await actOnAttempt(key, () => receipts.accepted(address, accepted));
+  expect(receipts.withdrawHanded(SESSION, MESSAGE)).toEqual({ address, recorded: true });
+  expect(requests).toEqual(["recover", "accept"]);
+  try {
+    setSystemTime(new Date(Date.now() + STOP_ANSWER_WINDOW_MS + 1));
+    for (let pass = 0; pass < 2; pass += 1) {
+      receipts.flush();
+      // The flush's step is one action on the attempt's owner: this one waits for it to end.
+      await actOnAttempt(key, () => undefined);
+      expect(answered).toEqual([MESSAGE]);
+      expect(requests).toEqual(["recover", "accept", "accept"]);
+    }
+  } finally {
+    setSystemTime();
+  }
+  expect(receipts.recoverable(address)).toBe(false);
+  expect(warnings).toEqual([]);
+});
+
+// A restart finds a Stop's withdrawal owed at once, and its flush finishes it: Dispatch answers the
+// attempt settled. The record says so from then on, in the transcript and in the private file, and
+// a process after that, which reads either one, finds nothing owed and asks Dispatch nothing.
+test("a withdrawal a restart finished is asked of Dispatch by no later restart", async () => {
+  const key = handledAttemptKey(MESSAGE, 1);
+  const address = { session_id: SESSION, message_id: MESSAGE, attempt: 1 };
+  const root = stateRoots();
+  const entries: unknown[] = [];
+  const requests: string[] = [];
+  const answered: string[] = [];
+  const warnings: unknown[] = [];
+  const client = {
+    recoverMessageDelivery: async () => {
+      requests.push("recover");
+      return {
+        message_id: MESSAGE,
+        body: "stored words",
+        delivery: "steer",
+        write_receipt: "pending",
+        answered: true,
+      };
+    },
+  } as unknown as DispatchClient;
+  const receipts = () =>
+    new NativeWriteReceipts({
+      env: { DISPATCH_STATE_DIR: root },
+      dispatch: async () => client,
+      append: (_session, type, data) => {
+        entries.push(customEntry(type, data));
+      },
+      outcomeSaved: () => true,
+      answerWithdrawal: async (_session, delivery) => {
+        answered.push(delivery.id);
+      },
+      warn: (error) => {
+        warnings.push(error);
+      },
+    });
+  const first = receipts();
+  first.reserve(address);
+  expect(first.withdraw(address)).toBe(true);
+  const reservation = entries.slice(0, 1);
+  // Each restart's flush runs its step as one action on the attempt's owner, which the next action
+  // there waits for.
+  const restart = async (transcript: readonly unknown[]): Promise<NativeWriteReceipts> => {
+    const restarted = receipts();
+    restarted.restore(SESSION, transcript, []);
+    restarted.flush();
+    await actOnAttempt(key, () => undefined);
+    return restarted;
+  };
+  await restart([...entries]);
+  expect(requests).toEqual(["recover"]);
+  expect(entries.at(-1)).toEqual(
+    customEntry(NATIVE_WRITE_RECEIPT_ENTRY, { ...address, state: "withdrawn", answered: true })
+  );
+  for (const transcript of [[...entries], reservation]) {
+    const restarted = await restart(transcript);
+    expect(restarted.withdrawn(address)).toBe(true);
+    expect(restarted.recoverable(address)).toBe(false);
+    expect(requests).toEqual(["recover"]);
+  }
+  expect(answered).toEqual([]);
+  expect(warnings).toEqual([]);
 });

@@ -291,9 +291,8 @@ function tmuxStop(host: ClaudeStopOptions, tmux: NonNullable<ClaudeStopHost["tmu
       outcome.outcome === "stopped" ? outcome.withdrawn : undefined,
     )
     if (outcome.outcome === "stopped") {
-      // The mod's commit names every waiting message the withdrawal was armed with. As on the
-      // bridge path, the answer names one of them only once its withdrawal's record is on disk:
-      // Dispatch marks Not run every message the answer names.
+      // As on the bridge path, the answer names one of them only once its withdrawal's record is
+      // on disk: Dispatch marks Not run every message the answer names.
       const named = outcome.withdrawn.filter((id) => !armedWaiting.includes(id))
       outcome = { outcome: "stopped", withdrawn: [...new Set([...named, ...recorded])] }
     }

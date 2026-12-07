@@ -1124,7 +1124,10 @@ export function createChannelDelivery(input: {
               }
               if (entry?.withdrawn) return undefined
               if (!isUserTurnCandidate(rendered)) {
-                return routing.router.prepare(rendered, checkRecipient, startHandoff, { frame })
+                return routing.router.prepare(rendered, checkRecipient, startHandoff, {
+                  frame,
+                  handoffEnds: frameDone.promise,
+                })
               }
               const target = rendered.delivery
               const { state } = routing

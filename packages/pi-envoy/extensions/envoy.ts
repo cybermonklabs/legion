@@ -59,6 +59,7 @@ import {
   type DeliveryClaim,
   type DispatchDelivery,
   inboundTimestamp,
+  messageDelivery,
   postDeliveryReply,
   type RenderInboundResult,
   renderInbound,
@@ -2126,7 +2127,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     );
 
   // The Stop's error reply of a Send whose Stop answer is owed, where Dispatch answers its attempt
-  // accepted and unsettled (`NativeWriteReceipts.withdrawalOwedFrom`), posted as the attempt's
+  // accepted and unsettled (`NativeWriteReceipts.withdrawals`), posted as the attempt's
   // action its caller holds.
   const answerOwedWithdrawal = (session: string, delivery: DispatchDelivery): Promise<void> =>
     underWay(session, () => postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session));
@@ -2602,13 +2603,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       handled: (key) => handledDispatchAttempts.has(key),
       canRecover: () => nativeWrites.recoverable(address),
       retireReservation: () => nativeWrites.cancel(address),
-      withdrawals: {
-        withdrawn: () => nativeWrites.withdrawn(address),
-        now: () => nativeWrites.now(),
-        owedFrom: () => nativeWrites.withdrawalOwedFrom(address),
-        answer: (delivery) => answerOwedWithdrawal(owner.sessionID, delivery),
-        answered: async () => nativeWrites.withdrawalAnswered(address),
-      },
+      withdrawals: nativeWrites.withdrawals(address),
       rendered,
       warn: (refusal) => {
         const fields = { attempt: refusal.delivery.attempt, messageID: refusal.delivery.id };
@@ -4823,25 +4818,32 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     return withdrawn;
   };
 
+  // Answers a Send the Stop of the session `session` withdrew that no `stopped` answer names with
+  // the Stop's error reply on its attempt, as one action on the attempt's owner
+  // (`postAttemptReply`), which shutdown waits for (`withdrawnSendReplies`).
+  const answerWithdrawnSend = (session: string, delivery: DispatchDelivery): void => {
+    const reply = underWay(session, () =>
+      postAttemptReply(delivery, { error: STOP_WITHDREW_SEND }, session)
+    )
+      .catch((error: unknown) => {
+        logger.warn("envoy: could not tell a person that a Stop withdrew their Send", {
+          attempt: delivery.attempt,
+          error: messageFor(error),
+          messageID: delivery.id,
+        });
+      })
+      .finally(() => withdrawnSendReplies.delete(reply));
+    withdrawnSendReplies.add(reply);
+  };
+
   // Dispatch marks a withdrawn Send Not run only from a `stopped` answer that names it. Each Send
   // the turn's Stop withdrew that no such answer names, because the abort failed, every held reply
   // expired before the turn ended, or the plugin shut down first, is answered with an error reply
-  // on its attempt instead, as one action on the attempt's owner (`postAttemptReply`): its record
-  // keeps it from Oh My Pi, so the person is told it did not run.
+  // on its attempt instead (`answerWithdrawnSend`): its record keeps it from Oh My Pi, so the
+  // person is told it did not run.
   const answerUnnamedWithdrawals = (turn: AgentStreamTurn): void => {
     for (const delivery of turn.stop?.heldSends.splice(0) ?? []) {
-      const reply = underWay(turn.session, () =>
-        postAttemptReply(delivery, { error: STOP_WITHDREW_SEND }, turn.session)
-      )
-        .catch((error: unknown) => {
-          logger.warn("envoy: could not tell a person that a Stop withdrew their Send", {
-            attempt: delivery.attempt,
-            error: messageFor(error),
-            messageID: delivery.id,
-          });
-        })
-        .finally(() => withdrawnSendReplies.delete(reply));
-      withdrawnSendReplies.add(reply);
+      answerWithdrawnSend(turn.session, delivery);
     }
   };
 
@@ -4941,7 +4943,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // committed one that is a person's Send is recorded withdrawn in its native receipt, on disk
   // before the Stop's answer names it, as a Send the plugin held is (`withdrawHeldSends`): every
   // later frame of its attempt reads that record as its action on the attempt, also after a
-  // restart, and hands Oh My Pi nothing.
+  // restart, and hands Oh My Pi nothing. Where that record cannot be written, the receipt reads
+  // as withdrawn in this process all the same (`NativeWriteReceipts.withdrawHanded`), so no frame
+  // of the attempt hands the Send to Oh My Pi again, and the Stop's answer leaves the Send out, so
+  // Dispatch does not mark it Not run: it is answered with the Stop's error reply on its attempt
+  // instead (`answerWithdrawnSend`).
   const finishStopWithdrawal = (
     turn: AgentStreamTurn,
     removed: ReadonlyMap<string, PendingDispatchInput | undefined>,
@@ -4961,10 +4967,23 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           else input.claim.release();
           continue;
         }
-        try {
-          nativeWrites.withdrawHanded(turn.session, messageID);
-        } catch (error) {
-          failed(messageID, error);
+        const handed = nativeWrites.withdrawHanded(turn.session, messageID);
+        if (handed?.recorded === false) {
+          failed(messageID, handed.error);
+          const named = turn.stop?.withdrawn ?? [];
+          const at = named.indexOf(messageID);
+          if (at !== -1) named.splice(at, 1);
+          // A reply names only the message and its attempt (`postDeliveryReply`).
+          answerWithdrawnSend(
+            turn.session,
+            messageDelivery({
+              id: messageID,
+              attempt: handed.address.attempt,
+              mode: "steer",
+              issueKey: null,
+              body: "",
+            })
+          );
         }
         if (input !== undefined) {
           const owner = relay?.sessionID === turn.session ? relay : undefined;

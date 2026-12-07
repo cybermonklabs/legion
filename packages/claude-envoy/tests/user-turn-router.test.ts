@@ -65,6 +65,7 @@ import {
   modelPicked,
   recoveryEndedLine,
   recoveryQueuedLine,
+  STOP_WITHDREW_SEND,
   thinkingPicked,
   type UserTurnRouter,
   type UserTurnRouterOptions,
@@ -2115,22 +2116,12 @@ for (const held of [
         bridgeQueue: true,
         stderr: (line) => session.warnings.push(line),
       })
-    const send = (channel: ChannelDelivery, messageId?: string) =>
-      channel.enqueue(
-        {
-          subject: DIRECT,
-          raw: personSends(`words of ${messageId ?? MESSAGE}`, {
-            ...(messageId === undefined ? {} : { messageId, eventId: `evt-${messageId}` }),
-          }),
-        },
-        openDelivery,
-      )
 
     const first = await harness(input)
     const channel = channelOf(first)
-    const earlier = queued ? send(channel, earlierId) : undefined
+    const earlier = queued ? sendOf(channel, earlierId) : undefined
     if (queued) await waitFor(async () => lines.length === 1, "the earlier Send at the bridge")
-    const withdrawnSend = send(channel)
+    const withdrawnSend = sendOf(channel)
     await waitFor(async () => accepts.includes(MESSAGE), "the Send's accept")
     if (queued) await settled()
     else await pictureRead.promise
@@ -2148,7 +2139,7 @@ for (const held of [
     await first.state.idle()
 
     const resumed = await harness(input)
-    const redelivered = await send(channelOf(resumed))
+    const redelivered = await sendOf(channelOf(resumed))
     expect(lines.map((line) => line.messageId)).toEqual(queued ? [earlierId] : [])
     expect(redelivered).toBe("withdrawn")
     expect(refusals).toEqual([])
@@ -2481,8 +2472,6 @@ function sendOf(channel: ChannelDelivery, messageId?: string) {
 // the attempt the error reply the Stop posts where it could not record its withdrawal (`finish`),
 // once: Dispatch then holds that reply. Where Dispatch held the answer before the process died, its
 // recovery answers the attempt withdrawn, and nothing is posted. Neither writes the Send.
-const STOP_WITHDREW_SEND =
-  "Claude Code did not run this message: a Stop withdrew it before it reached the session. Send it again to run it."
 for (const [stopAnswer, dispatchHolds] of [
   ["never reached Dispatch", false],
   ["reached Dispatch before the process died", true],

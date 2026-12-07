@@ -216,7 +216,10 @@ export function userTurnState(
     for (const key of withdrawn.keys()) {
       if (withdrawn.size <= HANDLED_ATTEMPTS_MAX) break
       const reservation = receipts.get(key)
-      if (reservation === undefined || reservation === "confirmed") withdrawn.delete(key)
+      if (reservation === undefined || reservation === "confirmed") {
+        withdrawn.delete(key)
+        withdrawnAt.delete(key)
+      }
     }
   }
 
@@ -313,8 +316,10 @@ export function userTurnState(
             // A withdrawal made again since this write started rides the next one, whose failure
             // puts back what came before both.
             if (unwrittenWithdrawals.has(key)) unwrittenWithdrawals.set(key, previous)
-            else if (previous === undefined) withdrawn.delete(key)
-            else withdrawn.set(key, previous)
+            else if (previous === undefined) {
+              withdrawn.delete(key)
+              withdrawnAt.delete(key)
+            } else withdrawn.set(key, previous)
           }
           throw error
         }

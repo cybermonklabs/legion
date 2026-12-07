@@ -2447,6 +2447,68 @@ describe("the live view's stop", () => {
     expect(written).toBe(false);
   });
 
+  // As in the row above, but the Stop cannot write the withdrawal's record: the Send's record on
+  // disk is a directory by then. The plugin holds the withdrawal in memory all the same, so the
+  // second frame, whose recovery answer Dispatch computed before the Stop, hands Oh My Pi nothing
+  // again. The Stop's answer leaves the Send out, so Dispatch does not mark it Not run, and the
+  // Send gets the Stop's error reply on its attempt instead, once.
+  test("a Stop that cannot record its withdrawal of a Send from Oh My Pi's queue leaves the Send out of its answer and answers it with its error reply once, and a recovery answer Dispatch computed before it hands Oh My Pi nothing again", async () => {
+    const recovering = Promise.withResolvers<void>();
+    const recovered = Promise.withResolvers<void>();
+    let written = false;
+    const slug = "handled-attempt-queued-unrecorded";
+    const host = createQueuedInputHost();
+    const { agent, delivered, emit, fixture, heartbeat, inputs, replies } = await bootStop(slug, {
+      ...host,
+      accept: () => ({ accepted: true, writeReceipt: "pending" }),
+      dispatch: async (url, init) => {
+        if (url.pathname.endsWith("/written")) written = true;
+        else if (url.pathname.endsWith("/recover")) {
+          recovering.resolve();
+          await recovered.promise;
+        } else return undefined;
+        return keyedLayer(() => acceptResponse(1, { accepted: true, writeReceipt: "pending" }), {
+          judged: () => true,
+        })(url, init);
+      },
+    });
+    const record = sendRecord();
+    const again = `_INBOX.${slug}.again`;
+    await watch();
+    await emit("agent_start");
+    const turn = running();
+    agent.push(directDispatchEnvelope("steer", slug));
+    await delivered(1);
+    await settle();
+    expect(host.queued.map((input) => input.tag)).toEqual([DIRECT_MESSAGE_ID]);
+    // A file cannot be renamed over a directory, so no record of the Send can be written there.
+    rmSync(record);
+    mkdirSync(join(record, "blocked"), { recursive: true });
+    agent.push(directDispatchEnvelope("steer", `${slug}-again`), again);
+    try {
+      await settled("the second frame's recovery to reach Dispatch", recovering.promise);
+      await interrupt(turn, "stop-reply");
+      await emit("agent_end");
+      expect(answers("stop-reply")).toEqual([stopped]);
+      expect(host.queued).toEqual([]);
+    } finally {
+      recovered.resolve();
+    }
+    await until(
+      "the second frame to settle, or to hand the Send to Oh My Pi again",
+      () => relayAnswers(again).some((answer) => answer !== "received") || inputs.length > 1
+    );
+    await until("the Stop's error reply", () => replies.length > 0);
+    await heartbeat();
+    expect(replies).toEqual([stopWithdrewReply]);
+    expect(relayAnswers(again)).toContain("done");
+    expect(inputs).toHaveLength(1);
+    expect(host.queued).toEqual([]);
+    expect(fixture.userMessages).toEqual([]);
+    expect(fixture.deliveries).toEqual([]);
+    expect(written).toBe(false);
+  });
+
   // With no Stop, a second frame of a Send that still waits in Oh My Pi's queue recovers its
   // attempt, and Dispatch answers the attempt accepted and unwritten. Oh My Pi has the Send
   // already, so the frame hands it nothing again, and the Send is written once.

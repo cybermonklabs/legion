@@ -339,8 +339,8 @@ interface PrepareOptions {
   /** Waits for a Stop after picture reads and before the host write. */
   readonly guardWrite?: GuardPersonWrite
   /** Settles once the channel is done with the frame: the frame's claim on the attempt's
-   *  handoff ends then (`preparedFrame`). */
-  readonly handoffEnds?: Promise<unknown>
+   *  handoff ends then (`UserTurnAcceptOptions.handoffEnds`). */
+  readonly handoffEnds: Promise<unknown>
 }
 
 export type PreparedUserTurn =
@@ -380,10 +380,10 @@ export interface UserTurnRouter {
 
 /**
  * Prepares a frame (`prepare`) with the end of that frame, which is when the frame's claim on its
- * attempt's handoff ends (`UserTurnAcceptOptions.handoffEnds`): `frameEnds` where the caller names
- * it, as the channel does for each frame it runs. A caller that names none runs the frame itself,
- * so the frame ends with the handoff `prepare` returns, or with `prepare` where that returns none
- * or fails.
+ * attempt's handoff ends (`UserTurnAcceptOptions.handoffEnds`): `frameEnds`, the `handoffEnds` of
+ * the options the caller passes, as the channel does for each frame it runs. Only a caller that
+ * passes no options, a test among them, runs the frame itself: its claim then ends when the
+ * handoff `prepare` returns ends, or with `prepare` where that returns none or fails.
  */
 export async function preparedFrame(
   frameEnds: Promise<unknown> | undefined,
@@ -612,12 +612,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         } catch (error) {
           forgetRow(started.expected)
           if (!(error instanceof ComposerSendRefused)) throw error
-          try {
-            await post(delivery, { error: error.message })
-          } catch (replyError) {
-            if (!(replyError instanceof DispatchWriteLandedError)) throw replyError
-            warn(replyWarning(delivery.id, replyError))
-          }
+          await posted(delivery, post(delivery, { error: error.message }))
           return "refused"
         }
         if (row !== undefined) record(row, turn.messageId)
@@ -677,6 +672,18 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     await reply(delivery, { ...result, followUp })
   }
 
+  /** Waits for `posting`, a reply to `delivery`: one Dispatch made and gave no copy of its answer
+   *  for (`DispatchWriteLandedError`) is posted, and stderr says so (`replyWarning`); any other
+   *  failure rejects. */
+  const posted = async (delivery: DispatchDelivery, posting: Promise<void>): Promise<void> => {
+    try {
+      await posting
+    } catch (error) {
+      if (!(error instanceof DispatchWriteLandedError)) throw error
+      warn(replyWarning(delivery.id, error))
+    }
+  }
+
   /** This session's record of its Stops' withdrawals, as the shared accept step and recovery read
    *  it. A withdrawal whose Stop answer Dispatch never recorded, from a process before this one or
    *  from this one once Dispatch can no longer record it, is answered, where Dispatch answers the
@@ -686,14 +693,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
     withdrawn: (key) => state.withdrawal(key) !== undefined,
     now: state.now,
     owedFrom: state.withdrawalOwedFrom,
-    answer: async (delivery) => {
-      try {
-        await postHeld(delivery, { error: STOP_WITHDREW_SEND })
-      } catch (error) {
-        if (!(error instanceof DispatchWriteLandedError)) throw error
-        warn(replyWarning(delivery.id, error))
-      }
-    },
+    answer: (delivery) => posted(delivery, postHeld(delivery, { error: STOP_WITHDREW_SEND })),
     answered: state.confirmReceipt,
   }
 
@@ -927,7 +927,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       // A Stop has nothing to withdraw of an attempt handled already, or withdrawn already.
       return state.handled(key) || state.withdrawal(key) !== undefined ? undefined : delivery
     },
-    async prepare(rendered, checkRecipient, startHandoff, { frame, guardWrite, handoffEnds } = {}) {
+    async prepare(rendered, checkRecipient, startHandoff, frameOptions) {
       const btw = rendered.delivery
       if (btw?.mode === "btw") {
         return {
@@ -939,8 +939,8 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       }
       if (!isUserTurnCandidate(rendered)) return undefined
       const key = handledAttemptKey(rendered.delivery.id, rendered.delivery.attempt)
-      return preparedFrame(handoffEnds, async (frameEnds) => {
-        const accept = await accepted(rendered, checkRecipient, frame, frameEnds)
+      return preparedFrame(frameOptions?.handoffEnds, async (frameEnds) => {
+        const accept = await accepted(rendered, checkRecipient, frameOptions?.frame, frameEnds)
         if (accept === "withdrawn") {
           // A Stop withdrew the attempt before this session held a reservation of it, or
           // Dispatch refused the attempt for good after its Stop: the frame answers the
@@ -954,7 +954,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
           }
         }
         if (accept === undefined) return undefined
-        return preparedTurn(accept, rendered, startHandoff, guardWrite)
+        return preparedTurn(accept, rendered, startHandoff, frameOptions?.guardWrite)
       })
     },
     observe(event) {
