@@ -289,6 +289,7 @@ docs/rollbacks/20261202160500_branch_refusals.md	no
 docs/rollbacks/20261203030000_merged_into_issue_base.md	no
 docs/rollbacks/20261203030347_outbox_kinds.md	no
 docs/rollbacks/20261203085337_phase_step_key.md	no
+docs/rollbacks/20261207001429_production_check_of_each_merge.md	no
 docs/rollbacks/README.md	no
 docs/site/.gitignore	no
 docs/site/README.md	no
@@ -2060,6 +2061,7 @@ docs/testing/a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md	no
 docs/testing/a-test-in-internaldispatchapi-internaldispatchdocs-or-the-daemons-internalintake-runs-beside-the-others.md	no
 docs/testing/a-test-in-packagesdaemoninternalruntimesandbox-runs-beside-the-others.md	no
 docs/testing/a-test-in-packagesdaemoninternalworkspace-keeps-its-runners-state-local.md	no
+docs/testing/a-test-in-the-brokers-oauth-package-runs-beside-the-others.md	no
 docs/testing/a-test-in-the-brokers-requests-api-or-cmdcipherd-package-runs-beside-the-others.md	no
 docs/testing/a-test-reads-a-lock-wait-from-pg_locks.md	no
 docs/testing/a-test-that-deletes-a-kv-watchers-consumer.md	no
