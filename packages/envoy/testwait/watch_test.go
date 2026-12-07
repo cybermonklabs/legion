@@ -187,3 +187,83 @@ func TestAPassingTestReadsNoSpan(t *testing.T) {
 		t.Errorf("a passing test's watch read the goroutine stacks (%t) or recorded a wait (%+v), want neither", read, longest)
 	}
 }
+
+// endedBoundChildEnv marks the child run of TestABoundOfAnEndedTestTouchesNoLaterTest.
+const endedBoundChildEnv = "TESTWAIT_ENDED_BOUND_CHILD"
+
+// A goroutine that outlives its test and takes bounds for it after the test ended touches no later
+// test: the next test, which fails at the end of a span of its own once those bounds have ended
+// too, prints the stacks under its own bound, and its output names neither the ended test nor
+// either of its bounds, a span and a deadline bound.
+func TestABoundOfAnEndedTestTouchesNoLaterTest(t *testing.T) {
+	deadline, ok := t.Deadline()
+	if !ok {
+		t.Fatal("this row needs the test binary's deadline: run it under a -timeout")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestEndedBoundChild$", "-test.timeout="+(time.Until(deadline)-time.Second).String(), "-test.v")
+	child.Env = append(os.Environ(), endedBoundChildEnv+"=1")
+	var stdout, stderr bytes.Buffer
+	child.Stdout, child.Stderr = &stdout, &stderr
+	err := child.Run()
+	t.Logf("the child's output (%v):\n%s\nits stderr:\n%s", err, &stdout, &stderr)
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+		t.Fatalf("the child = %v, want exit status 1 from its next test", err)
+	}
+	if strings.Contains(stdout.String()+stderr.String(), "WARNING: DATA RACE") {
+		t.Fatal("the child reported a data race")
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "forcing fired: the ended test's goroutine took its bounds after its test ended") {
+		t.Fatal("the child logged no line that its forcing fired")
+	}
+	if !strings.Contains(out, "--- PASS: TestEndedBoundChild/ended (") {
+		t.Error("the ended test did not pass")
+	}
+	lines := strings.Split(out, "\n")
+	next := lineFrom(lines, 0, "=== RUN   TestEndedBoundChild/next")
+	header := lineFrom(lines, next, "testwait: TestEndedBoundChild/next: the goroutine stacks read at ")
+	failed := lineFrom(lines, header, "--- FAIL: TestEndedBoundChild/next (")
+	if failed < 0 {
+		t.Fatalf("the next test printed no stacks before its --- FAIL line: at lines %d, %d, %d", next, header, failed)
+	}
+	if !strings.Contains(lines[header], "testwait.NextTestsSpan gave at ") {
+		t.Errorf("the next test's stacks name no bound of its own: %s", lines[header])
+	}
+	for _, line := range lines[next:failed] {
+		if strings.Contains(line, "EndedTests") || strings.Contains(line, "testwait: TestEndedBoundChild/ended") {
+			t.Errorf("the next test's output names the ended test or a bound its goroutine took: %s", line)
+		}
+	}
+}
+
+// TestEndedBoundChild is the child of TestABoundOfAnEndedTestTouchesNoLaterTest. Its "ended" test
+// starts a goroutine and passes; that goroutine, once the "next" test has begun, takes a span and a
+// deadline bound for the ended test, each ending in a millisecond. The "next" test then takes a
+// span of 5 ms and fails once it and the ended test's bounds have ended. It runs only when the
+// parent re-executes this binary.
+func TestEndedBoundChild(t *testing.T) {
+	if os.Getenv(endedBoundChildEnv) == "" {
+		t.Skip(endedBoundChildEnv + " is not set: this test is the child of TestABoundOfAnEndedTestTouchesNoLaterTest")
+	}
+	late, taken := make(chan struct{}), make(chan struct{})
+	t.Run("ended", func(t *testing.T) {
+		go func() {
+			defer close(taken)
+			<-late
+			end := time.Now().Add(time.Millisecond)
+			Watch(t, Bound{Function: "EndedTestsSpan", End: end, Span: true, EndDescription: "the ended test's span"})
+			Watch(t, Bound{Function: "EndedTestsDeadline", End: end, EndDescription: "the ended test's deadline"})
+		}()
+	})
+	t.Run("next", func(t *testing.T) {
+		close(late)
+		<-taken
+		t.Log("forcing fired: the ended test's goroutine took its bounds after its test ended")
+		end := time.Now().Add(5 * time.Millisecond)
+		Watch(t, Bound{Function: "NextTestsSpan", End: end, Span: true, EndDescription: "the next test's span"})
+		// A span of real time is this row's subject: the test fails once every bound has ended.
+		<-time.After(time.Until(end) + 5*time.Millisecond)
+		t.Error("the next test fails after every bound ended")
+	})
+}

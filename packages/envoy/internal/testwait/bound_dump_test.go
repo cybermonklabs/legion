@@ -5,7 +5,10 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -20,12 +23,13 @@ const boundRowEnv = "TESTWAIT_BOUND_ROW"
 // then the goroutine the test started that holds the fact back, under a line that names the bound
 // by the line that took it, and then a line with when the test ended. That holds for a
 // bound that is Bounded's clamp to the test binary's deadline less a spare, and for a span of the
-// wait's own, 10 s, that ends first. A test that passes prints none, though its bound's end came
-// while it still ran. Each child runs under the -timeout this test's deadline leaves
-// (childTimeout); a clamped wait asks for all but two seconds of it as spare, so its bound ends two
-// seconds after the child began its tests, whenever the machine runs it. This row's file uses only
-// what the package had before the bounds were watched, so the same row run at a commit without
-// them fails by name. It logs each child's whole output.
+// wait's own, 10 s, that ends first. Where two spans end one after the other in a test that had
+// not failed, the stacks name the later one's line. A test that passes prints none, though its
+// bound's end came while it still ran. Each child runs under the -timeout this test's deadline
+// leaves (childTimeout); a clamped wait asks for all but two seconds of it as spare, so its bound
+// ends two seconds after the child began its tests, whenever the machine runs it. This row's file
+// uses only what the package had before the bounds were watched, so the same row run at a commit
+// without them fails by name. It logs each child's whole output.
 func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 	timeout := childTimeout(t)
 	spare := timeout - 2*time.Second
@@ -45,14 +49,16 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 
 	for _, row := range []struct {
 		name, forcing, text, bound, function string
-		dump                                 bool
+		dump, secondSpan                     bool
 	}{
 		{"fails", "the wait's bound ends two seconds after the child began", ": the fact never came within the bound Bounded gave the wait",
-			"testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnText(", true},
+			"testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnText(", true, false},
 		{"span", "the wait's own span of 10s ends before the deadline", ": the fact never came within the wait's own 10s",
-			"the bound of 10s testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnSpan(", true},
+			"the bound of 10s testwait.Bounded gave at bound_dump_test.go:", ".awaitWithItsOwnSpan(", true, false},
 		{"two", "two spans of 200ms end in a test that has already failed", ": the fact never came within the second span",
-			"", "", false},
+			"", "", false, false},
+		{"latest", "two spans of 200ms end one after the other in a test that has not failed", ": the fact never came within the second span",
+			"", ".awaitTheSecondSpan(", true, true},
 	} {
 		out, err := run(row.name)
 		var exit *exec.ExitError
@@ -63,8 +69,12 @@ func TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks(t *testing.T) {
 		if !strings.Contains(out, "forcing fired: "+row.forcing+", and the fact never comes") {
 			t.Errorf("the %s child logged no line that its forcing fired", row.name)
 		}
+		bound := row.bound
+		if row.secondSpan {
+			bound = "testwait.Bounded gave at " + secondSpanSite(t, row.name, out) + " at "
+		}
 		if row.dump {
-			requireStacksAfter(t, row.name, out, row.text, row.bound, row.function)
+			requireStacksAfter(t, row.name, out, row.text, bound, row.function)
 		} else if strings.Contains(out, "the goroutine stacks") {
 			t.Errorf("the %s child printed stacks under spans that began after its earlier t.Error:\n%s", row.name, out)
 		}
@@ -121,11 +131,25 @@ func requireStacksAfter(t *testing.T, row, out, text, bound, function string) {
 	}
 }
 
+// secondSpanSite is the line the output out of TestABoundedWaitChild's row named row says its
+// second span was taken at (awaitTheSecondSpan).
+func secondSpanSite(t *testing.T, row, out string) string {
+	t.Helper()
+	_, after, found := strings.Cut(out, "the second span was taken at ")
+	site, _, _ := strings.Cut(after, "\n")
+	if !found || site == "" {
+		t.Errorf("the %s child logged no line its second span was taken at", row)
+		return "the line the child did not log"
+	}
+	return site
+}
+
 // TestABoundedWaitChild is the child of TestAWaitOfItsOwnBoundedByTestwaitPrintsTheStacks. Its
 // "fails" row starts a goroutine that holds the fact back and waits, from awaitWithItsOwnText, for
 // the bound Bounded gives to end, then fails with its own text; its "span" row does the same from
-// awaitWithItsOwnSpan, with a span of 10 s that ends before the deadline. Its "passes" row's fact is
-// there at once, and it runs on past its bound's end before it passes. It runs only when the parent
+// awaitWithItsOwnSpan, with a span of 10 s that ends before the deadline; its "latest" row lets one
+// span of 200 ms end and then fails at the end of a second. Its "passes" row's fact is there at
+// once, and it runs on past its bound's end before it passes. It runs only when the parent
 // re-executes this binary.
 func TestABoundedWaitChild(t *testing.T) {
 	if os.Getenv(childEnv) == "" {
@@ -153,6 +177,10 @@ func TestABoundedWaitChild(t *testing.T) {
 	case "two":
 		holdBack("two spans of 200ms end in a test that has already failed")
 		t.Error("an early failure, so each span's end is read")
+		awaitTheFirstSpan(t)
+		awaitTheSecondSpan(t)
+	case "latest":
+		holdBack("two spans of 200ms end one after the other in a test that has not failed")
 		awaitTheFirstSpan(t)
 		awaitTheSecondSpan(t)
 	case "passes":
@@ -197,11 +225,19 @@ func awaitTheFirstSpan(t *testing.T) {
 }
 
 // awaitTheSecondSpan waits for a fact that never comes until its span of 200 ms ends, and fails t
-// with its own text then.
+// with its own text then. It logs the line it takes its span at, the line the bound names.
 func awaitTheSecondSpan(t *testing.T) {
 	t.Helper()
-	<-time.After(Bounded(t, 200*time.Millisecond, time.Second))
+	span, site := Bounded(t, 200*time.Millisecond, time.Second), lineHere()
+	t.Logf("the second span was taken at %s", site)
+	<-time.After(span)
 	t.Fatal("the fact never came within the second span")
+}
+
+// lineHere is the source line that calls it.
+func lineHere() string {
+	_, file, line, _ := runtime.Caller(1)
+	return filepath.Base(file) + ":" + strconv.Itoa(line)
 }
 
 // holdsTheBoundedFactBack is the goroutine a failing row starts, which holds the fact back until
