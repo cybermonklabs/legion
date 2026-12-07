@@ -412,7 +412,7 @@ var (
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
 	// EarlierVersionIndexUnpaid is a version write whose document's latest version still owes its
 	// block index, where the payment the write makes first failed, or another write left an owed
-	// version again after each of its payments.
+	// version at each of its tries.
 	EarlierVersionIndexUnpaid = Condition{"earlier version index unpaid"}
 )
 

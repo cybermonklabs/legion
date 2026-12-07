@@ -113,15 +113,16 @@ func (o *owedRoutesOutcome) observe(t *testing.T, holds bool, format string, arg
 // that add a paragraph mentioning an issue, so n owes its block index. Version n+1 of the first is
 // written through the real edit route (POST /api/v1/artifacts/{id}/edits) and of the second
 // through the real upload route (POST /api/v1/issues/{key}/artifacts), with nothing of the test's
-// between: each route must pay n's debt through its own entry point
-// (docs.Service.WriteAfterPayingOwedBlockIndex), which logs the payment while the route's request
-// runs, before n+1 is written, so the block_refs rows of n's mention carry created_version n,
-// document_indexed_versions holds n, and n+1 stands. The edit indexes n+1 in its own request, and
-// the upload leaves n+1 to the reconciliation. On the third, the test hook failed-payment fails
-// the pass that pays, and the upload route must answer the retryable 409
-// EARLIER_VERSION_INDEX_OWED, with Retry-After: 1, leaving no version n+1, no row and no event of
-// the write. No request of the arm may meet the pool's refusal. The test logs the head, each
-// route's answer, its status, code and Retry-After, and each assertion, one line each.
+// between: each route must pay n's debt through the document service's one payment loop
+// (docs.Service.WriteAfterPayingOwedBlockIndex), which pays before the route's try of its
+// transaction opens and logs the payment while the route's request runs, before n+1 is written, so
+// the block_refs rows of n's mention carry created_version n, document_indexed_versions holds n,
+// and n+1 stands. The edit indexes n+1 in its own request, and the upload leaves n+1 to the
+// reconciliation. On the third, the test hook failed-payment fails the pass that pays, and the
+// upload route must answer the retryable 409 EARLIER_VERSION_INDEX_OWED, with Retry-After: 1,
+// leaving no version n+1, no row and no event of the write. No request of the arm may meet the
+// pool's refusal. The test logs the head, each route's answer, its status, code and Retry-After,
+// and each assertion, one line each.
 //
 // Two arms are the check's negative controls, each the same case with one more fault armed through
 // the test-hook route, which must fail it by name: an edit route that calls its write without its

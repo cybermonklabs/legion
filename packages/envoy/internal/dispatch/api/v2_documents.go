@@ -149,7 +149,7 @@ func artifactUploadRefusals(moreInput string) string {
 // could not pay it first (docs.ErrBlockIndexOwed, earlierVersionIndexOwedRefusal).
 const earlierVersionIndexOwedText = "A write of a document's next version first pays the block index the document's latest " +
 	"version still owes in its own committed transaction; where that payment fails, or another write leaves an owed version " +
-	"after each of three payments, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: " +
+	"at each of three tries, the write is 409 EARLIER_VERSION_INDEX_OWED with Retry-After: 1 and writes no new version: " +
 	"send the same write again."
 
 // uploadBodyRefusals are the refusals an upload answers for its body (storeUpload,

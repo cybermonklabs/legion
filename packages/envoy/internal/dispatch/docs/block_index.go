@@ -1076,9 +1076,9 @@ func (s *Service) reindexScope(ctx context.Context, doc string) error {
 // of a higher marking rule (refs.OwedMarkListed); otherwise another writer has indexed it or will,
 // and it does nothing.
 //
-// It is also the one pass that pays a version's owed index ahead of the next version: an edit and
-// an upload of the document run their transaction through WriteAfterPayingOwedBlockIndex, which
-// calls it before that transaction opens, so the version they write is indexed, or left owed,
+// It is also the one pass that pays a version's owed index ahead of the next version: a version
+// write run through WriteAfterPayingOwedBlockIndex has it called for the document each try pays,
+// before that try's transaction opens, so the version the write makes is indexed, or left owed,
 // against the rows this pass writes for the version before it. A test hook reads how long each
 // pass that commits held the owner's lock (AfterOwedIndexPassForTest).
 //

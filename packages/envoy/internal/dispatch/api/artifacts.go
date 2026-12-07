@@ -847,16 +847,16 @@ func (s *server) uploadedDocumentID(ctx context.Context, kind string, target art
 	return artifact.ID, nil
 }
 
-// storeAfterPayingOwedIndex stores an upload (storeArtifact) once the block index that the
-// document it writes over still owes is paid (docs.Service.WriteAfterPayingOwedBlockIndex). The
-// payment commits in a transaction of its own before the upload's opens: the upload's transaction
+// storeAfterPayingOwedIndex stores an upload (storeArtifact) through
+// docs.Service.WriteAfterPayingOwedBlockIndex, which pays the block index a document still owes
+// before a try of the upload's transaction, in a transaction of its own: the upload's transaction
 // holds the owner's lock, and the pool refuses a payment inside it (store.ErrNestedAcquire). The
-// document paid is the one the lookup before the transaction finds (uploadedDocumentID), and where
-// that lookup finds none, the upload runs one try with no payment. Each try reads the debt of the
-// document it finds under the owner's lock, except for the document whose payment skipped on
-// purpose. A try that finds a debt rolls back without answering and returns that document's id.
-// The upload pays that document before the next try, even where it differs from the lookup's,
-// with at most docs.OwedIndexAttempts payments and paid tries before a retryable refusal.
+// first try pays the document the lookup before the transaction finds (uploadedDocumentID), and
+// nothing where that lookup finds none. Each try reads, under the owner's lock, the debt of the
+// document it finds there, unless the payment before it kept that document's debt on purpose; a
+// try that finds a debt rolls back without answering and returns that document's id, which the
+// next try pays, even where it differs from the lookup's. The count of tries, the refusal past it
+// and the lines each logs are the document service's.
 func (s *server) storeAfterPayingOwedIndex(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -871,41 +871,21 @@ func (s *server) storeAfterPayingOwedIndex(
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if document == "" {
-		if document = s.storeArtifact(w, r, input, writer, kind, target, answer, ""); document == "" {
-			return
-		}
+	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), document, func(kept string) string {
+		return s.storeArtifact(w, r, input, writer, kind, target, answer, kept)
+	}); err != nil {
+		s.writeHandlerError(w, r, err)
 	}
-	for range docs.OwedIndexAttempts {
-		var owed string
-		if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), document, func(check bool) bool {
-			kept := ""
-			if !check {
-				kept = document
-			}
-			owed = s.storeArtifact(w, r, input, writer, kind, target, answer, kept)
-			// This loop owns retries so the next payment follows the document this try found.
-			return false
-		}); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if owed == "" {
-			return
-		}
-		document = owed
-	}
-	s.writeHandlerError(w, r, &docs.BlockIndexOwedError{ArtifactID: document})
 }
 
 // storeArtifact is one try of an upload's transaction, from its begin to its answer. Where it
 // finds, under the owner's lock, a document that exists, is not retired and is not converted here
 // from a file, it reads before it writes anything whether that document's latest version still
 // owes its block index (docs.Service.OwesBlockIndex), unless that document is kept: the one whose
-// payment before this try left the debt on purpose (docs.Service.WriteAfterPayingOwedBlockIndex
-// hands such a try check false). A document that owes its index rolls the try back with no answer
-// written, and owed is its id, which the caller pays before it tries again
-// (storeAfterPayingOwedIndex). Every other try answers the request, and owed is empty.
+// payment before this try left the debt on purpose, which
+// docs.Service.WriteAfterPayingOwedBlockIndex hands the try. A document that owes its index rolls
+// the try back with no answer written, and owed is its id, which that loop pays before the next
+// try. Every other try answers the request, and owed is empty.
 func (s *server) storeArtifact(
 	w http.ResponseWriter,
 	r *http.Request,
@@ -2179,22 +2159,26 @@ func (s *server) applyEdits(w http.ResponseWriter, r *http.Request, input editAr
 	if _, held := specWriterDocumentName(artifact); held {
 		writer = s.specWriterOf(r, actor)
 	}
-	// Pay any owed block index before opening the edit's transaction
+	// Pay any owed block index before each try of the edit's transaction
 	// (docs.Service.WriteAfterPayingOwedBlockIndex; the edit's transaction holds the owner's lock
 	// from requireOpenOwnerStatus on, where a nested payment hits store.ErrNestedAcquire).
-	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), artifact.ID, func(check bool) bool {
-		return s.applyEditsInTransaction(w, r, input, actor, personScoped, artifact, writer, release, check)
+	if err := s.deps.Docs.WriteAfterPayingOwedBlockIndex(r.Context(), artifact.ID, func(kept string) string {
+		return s.applyEditsInTransaction(w, r, input, actor, personScoped, artifact, writer, release, kept)
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 	}
 }
 
 // applyEditsInTransaction is one try of applyEdits' transaction, from its begin to its answer.
-// With check, it rechecks docs.Service.OwesBlockIndex under the owner's lock and reports raced
-// true to roll back and retry if another write left a debt since the payment.
+// Unless the document is kept, the one whose payment before this try left the debt on purpose, it
+// reads under the owner's lock whether the document still owes its block index
+// (docs.Service.OwesBlockIndex): another write may have left one since the payment. A document that
+// owes its index rolls the try back with no answer written, and owed is its id, which
+// docs.Service.WriteAfterPayingOwedBlockIndex pays before the next try. Every other try answers the
+// request, and owed is empty.
 func (s *server) applyEditsInTransaction(w http.ResponseWriter, r *http.Request, input editArtifactInput, actor model.Actor,
-	personScoped bool, artifact model.Artifact, writer specWriter, release func(), check bool,
-) (raced bool) {
+	personScoped bool, artifact model.Artifact, writer specWriter, release func(), kept string,
+) (owed string) {
 	tx, err := s.begin(r.Context())
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -2214,14 +2198,14 @@ func (s *server) applyEditsInTransaction(w http.ResponseWriter, r *http.Request,
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if check {
+	if artifact.ID != kept {
 		owes, err := s.deps.Docs.OwesBlockIndex(r.Context(), tx, artifact.ID)
 		if err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 		if owes {
-			return true
+			return artifact.ID
 		}
 	}
 	// The check of who writes an issue's spec or Verification document, under the owner's lock and
@@ -2351,7 +2335,7 @@ func (s *server) applyEditsInTransaction(w http.ResponseWriter, r *http.Request,
 	advice.SupersededApproval = superseded
 	advice.MovedApprovalRequest = moved
 	WriteJSON(w, http.StatusOK, withAdvice(responsePayload, advice))
-	return false
+	return ""
 }
 
 // artifactIssueKey is the issue a document belongs to, or the empty string for a project

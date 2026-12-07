@@ -12,16 +12,16 @@ body: |-
   through the reconciliation's own pass, in a transaction of its own under the document owner's
   lock, before the next version's write. The upload checks the document its transaction finds
   under that lock even when its earlier lookup found none or another document. If that document
-  owes its index, the try rolls back without answering, pays that document and tries again.
+  owes its index, the try rolls back without answering, and the next try pays that document first.
   A payment that fails, including its first read of whether the document owes an index, or a debt
-  another write leaves after three paid tries, refuses the write with
-  `409 EARLIER_VERSION_INDEX_OWED` and `Retry-After: 1`, writing no new version. The answer holds
-  no internal cause text, including when the payment failed with a document-service error that
-  would otherwise answer 503. A document whose live text is ahead of its latest version is
-  written as before, and one holding an element this build cannot read meets its
-  `DOC_NEWER_CONTENT` refusal; each logs the debt it leaves. Other writers of a version, including
-  a named version alone, an accepted suggestion, a comment's anchor, a rebuild with supplied
-  markdown and a settlement, still index their version over an owed one. With
+  another write leaves at each of three tries, an upload's unpaid first try among them, refuses the
+  write with `409 EARLIER_VERSION_INDEX_OWED` and `Retry-After: 1`, writing no new version, and
+  the server logs the refusal. The answer holds no internal cause text, including when the payment
+  failed with a document-service error that would otherwise answer 503. A document whose live text
+  is ahead of its latest version is written as before, and one holding an element this build
+  cannot read meets its `DOC_NEWER_CONTENT` refusal; each logs the debt it leaves. Other writers
+  of a version, including a named version alone, an accepted suggestion, a comment's anchor, a
+  rebuild with supplied markdown and a settlement, still index their version over an owed one. With
   `DISPATCH_TEST_HOOKS=1`, `PUT /api/v1/artifacts/{id}/_test/owed-version-faults/{fault}` arms
   `failed-payment`, `paid-inside` or `gone-on` on one document's next-version writes and answers
   `400 FAULT_INPUT` for another fault; a server without the test hooks has neither.

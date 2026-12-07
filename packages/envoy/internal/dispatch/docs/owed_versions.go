@@ -12,24 +12,26 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// OwedIndexAttempts is how many times a version write pays the block index its document's
-// latest version owes and tries its own transaction (WriteAfterPayingOwedBlockIndex) before it
-// refuses with ErrBlockIndexOwed: each try after the first means another write committed a
-// version that owes its index between this one's payment and its owner lock.
+// OwedIndexAttempts is how many tries of its transaction a version write makes
+// (WriteAfterPayingOwedBlockIndex) before it refuses with ErrBlockIndexOwed, the first try
+// included, whether or not a payment came before it: each try after the first pays the document
+// the try before found owing its block index under its owner lock, a version another write left
+// owed since that try's payment, or before a first try that had no document to pay.
 const OwedIndexAttempts = 3
 
 // ErrBlockIndexOwed refuses a version write whose document's latest version still owes its block
 // index and which could not pay it first (BlockIndexOwedError): the payment failed, its read of
-// whether the document owes an index or its pass, or another write committed an owed version after
-// each of OwedIndexAttempts payments. The requested next version was not written, and the same
-// write is worth sending again; api answers it 409 EARLIER_VERSION_INDEX_OWED with Retry-After.
+// whether the document owes an index or its pass, or each of OwedIndexAttempts tries found under
+// its owner lock a version another write left owed. The requested next version was not written,
+// and the same write is worth sending again; api answers it 409 EARLIER_VERSION_INDEX_OWED with
+// Retry-After.
 var ErrBlockIndexOwed = errors.New("an earlier version of the document still owes its block index")
 
 // BlockIndexOwedError is ErrBlockIndexOwed for one document. A failed pass carries ArtifactID,
 // Version and Cause, and a failed read of whether the document owes an index carries ArtifactID
 // and Cause, with Version 0, since no version is known then; Cause is kept for Unwrap and operator
-// logs and never rendered in Error. Raced tries that ran out carry ArtifactID alone, after
-// OwedIndexAttempts payments.
+// logs and never rendered in Error. Raced tries that ran out carry ArtifactID alone: the document
+// the last of OwedIndexAttempts tries found owing.
 type BlockIndexOwedError struct {
 	ArtifactID string
 	Version    int
@@ -45,7 +47,7 @@ func (e *BlockIndexOwedError) Error() string {
 		return fmt.Sprintf("this write could not read whether an earlier version of document %s still owes its block index, which it pays before it writes the next version, so the next version was not written: send the write again",
 			e.ArtifactID)
 	}
-	return fmt.Sprintf("another write left document %s's latest version owing its block index after each of this write's %d payments of it, so the next version was not written: send the write again",
+	return fmt.Sprintf("another write left document %s's latest version owing its block index at each of this write's %d tries, so the next version was not written: send the write again",
 		e.ArtifactID, OwedIndexAttempts)
 }
 
@@ -54,76 +56,86 @@ func (e *BlockIndexOwedError) Is(target error) bool { return target == ErrBlockI
 func (e *BlockIndexOwedError) Unwrap() error { return e.Cause }
 
 // WriteAfterPayingOwedBlockIndex runs write, one try of a version write's transaction from its
-// begin to its commit, once the block index that document artifactID's latest version still owes
-// is paid: api's edit routes (applyEdits, ApplyOps then SnapshotVersion or NamedVersion) and its
-// uploads of a document that exists (storeAfterPayingOwedIndex, storeArtifact then
-// WriteDocumentText) run their transaction through it, an upload for the document its lookup
-// before the transaction finds, or else for the one its transaction finds under the owner's lock
-// owing its index. A version of more than the bound's blocks (deferBlockIndexBlocks) leaves its
-// blocks to the block-index reconciliation, and until a pass writes them the document owes that
-// version's index. A write of the next version that wrote on over the debt would index its own
-// version against the rows the index holds, the version's before, and its revision fence would
-// clear the debt; or, past the bound itself, it would leave its own version owed, and the
-// reconciliation indexes a document's latest version alone. Either way the owed version's blocks
-// would never be recorded at their own number, its block mentions would date from a later version,
-// and a block it added that the next version drops would have no text at all. So the version
-// before the one the write makes is paid first, and only then is the write's version indexed or
-// left owed.
+// begin to its answer, once the block index the document it writes still owes at its latest
+// version is paid, and tries again while a try finds that debt, up to OwedIndexAttempts tries in
+// all. A version of more than the bound's blocks (deferBlockIndexBlocks) leaves its blocks to the
+// block-index reconciliation, and until a pass writes them the document owes that version's index.
+// A write of the next version that wrote on over the debt would index its own version against the
+// rows the index holds, the version's before, and its revision fence would clear the debt; or,
+// past the bound itself, it would leave its own version owed, and the reconciliation indexes a
+// document's latest version alone. Either way the owed version's blocks would never be recorded at
+// their own number, its block mentions would date from a later version, and a block it added that
+// the next version drops would have no text at all. So the version before the one the write makes
+// is paid first, and only then is the write's version indexed or left owed.
 //
-// Each try pays first (payOwedBlockIndex), through the reconciliation's own pass over an owed
-// document (indexOwedDocument), in that pass's own transaction under the document owner's lock,
-// which commits before write begins. The payment's transaction is its own because write's holds
-// the owner's lock while it runs, and a payment inside it would wait for that lock on a second
-// connection, which the pool refuses inside a request (store.ErrNestedAcquire). write is then
-// handed check: once its own transaction holds the owner's lock, and before it writes anything, it
-// asks whether the document still owes its index (OwesBlockIndex). Another write may have committed
-// an owed version since the payment. A raced try rolls back and answers true, and the next try pays
-// again. A caller that must choose the document for its next payment handles retries itself and
-// answers false after each try, as api's storeAfterPayingOwedIndex does. Either caller permits at
-// most OwedIndexAttempts paid tries. Exhausted tries or a failed payment, including its first
-// read, refuse the next version with BlockIndexOwedError (ErrBlockIndexOwed).
+// artifactID is the document the first try pays, or empty for a write that knows no document
+// before its transaction opens, whose first try pays nothing. Each payment (payOwedBlockIndex)
+// runs the reconciliation's own pass over an owed document (indexOwedDocument), in that pass's own
+// transaction under the document owner's lock, which commits before write begins. The payment's
+// transaction is its own because write's holds the owner's lock while it runs, and a payment inside
+// it would wait for that lock on a second connection, which the pool refuses inside a request
+// (store.ErrNestedAcquire).
+//
+// write is handed kept, the document whose payment before this try left its debt on purpose
+// (below), and empty otherwise. Once its own transaction holds the owner's lock of the document it
+// writes, and before it writes anything, write reads whether that document still owes its index
+// (OwesBlockIndex), unless it is kept: another write may have committed an owed version since the
+// payment, and a try that paid nothing, or paid another document, may find there one that owes. A
+// try that finds the debt rolls back without answering and returns that document as owed, which the
+// next try pays first; this is logged at Info. A try that answers, with its write or with a
+// refusal or an error of its own, returns owed empty, and the loop ends. Where each of
+// OwedIndexAttempts tries found a debt, the write is refused with a BlockIndexOwedError naming the
+// document the last try found, logged at Warn. A payment that fails, including its first read,
+// refuses the write with a BlockIndexOwedError before the try it comes before.
 //
 // Each payment commits outside any keyed request's commit mark (store.WithoutBeforeCommit).
 // An already-committed payment stands even if write is later refused or fails before its commit.
 //
-// The pass leaves owed what the reconciliation leaves owed, and the write is left to its own rules
-// with check false. A document whose live text is ahead of its latest version and differs from it
-// is paid once a version holds that text, which this write may be, so the write goes on; one
-// holding an element this build cannot read can never be paid by this build, and the write meets
-// the refusal every write of such a document meets (applyLiveOperation's ErrDocNewerContent), so
-// the document and its versions stay as they were. payOwedVersion logs either. A document that owes
-// nothing costs one read and no lock before write, and one indexed read under write's lock. ctx's
-// end is answered as its error. The faults a test arms on one document's writes are in
-// testhooks_owed_versions.go.
-func (s *Service) WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID string, write func(check bool) (raced bool)) error {
-	if s.hooks.owedVersionFaulted(artifactID, FaultPaidInside) {
-		write(true)
-		return nil
-	}
-	goneOn := s.hooks.owedVersionFaulted(artifactID, FaultGoneOn)
+// The pass leaves owed what the reconciliation leaves owed, and write is handed that document as
+// kept. A document whose live text is ahead of its latest version and differs from it is paid once
+// a version holds that text, which this write may be, so the write goes on; one holding an element
+// this build cannot read can never be paid by this build, and the write meets the refusal every
+// write of such a document meets (applyLiveOperation's ErrDocNewerContent), so the document and its
+// versions stay as they were. payOwedVersion logs either. A document that owes nothing costs one
+// read and no lock before write, and one indexed read under write's lock. ctx's end is answered as
+// its error. The faults a test arms on one document's writes are in testhooks_owed_versions.go.
+func (s *Service) WriteAfterPayingOwedBlockIndex(ctx context.Context, artifactID string, write func(kept string) (owed string)) error {
+	document := artifactID
 	for attempt := 1; attempt <= OwedIndexAttempts; attempt++ {
-		kept, err := s.payOwedBlockIndex(ctx, artifactID)
-		if err != nil {
-			if !goneOn || ctx.Err() != nil {
-				return err
-			}
-			kept = true
-		}
-		if !write(!kept) {
+		if s.hooks.owedVersionFaulted(document, FaultPaidInside) {
+			write("")
 			return nil
 		}
-		s.log().Info("dispatch: a version write found an earlier version owing its block index under its owner lock after its payment and rolled back",
-			"artifact", artifactID, "attempt", attempt, "attempts", OwedIndexAttempts)
+		kept := ""
+		if document != "" {
+			left, err := s.payOwedBlockIndex(ctx, document)
+			if err != nil {
+				if ctx.Err() != nil || !s.hooks.owedVersionFaulted(document, FaultGoneOn) {
+					return err
+				}
+				left = true
+			}
+			if left {
+				kept = document
+			}
+		}
+		owed := write(kept)
+		if owed == "" {
+			return nil
+		}
+		s.log().Info("dispatch: a version write found an earlier version owing its block index under its owner lock and rolled back",
+			"artifact", owed, "attempt", attempt, "attempts", OwedIndexAttempts)
+		document = owed
 	}
-	s.log().Warn("dispatch: a version write was refused: another write left an earlier version owing its block index after each of its payments",
-		"artifact", artifactID, "attempts", OwedIndexAttempts)
-	return &BlockIndexOwedError{ArtifactID: artifactID}
+	s.log().Warn("dispatch: a version write was refused: another write left an earlier version owing its block index at each of its tries",
+		"artifact", document, "attempts", OwedIndexAttempts)
+	return &BlockIndexOwedError{ArtifactID: document}
 }
 
 // OwesBlockIndex reports, in tx, the transaction of a version write that holds the document
 // owner's lock and has written nothing yet, whether document artifactID's latest version still
-// owes its block index (owedVersionStatement). A write checks the document its transaction finds,
-// even where an upload's earlier lookup found none or another document (api's storeArtifact).
+// owes its block index (owedVersionStatement). A write reads it for the document it writes under
+// that lock, which may be another than the one its payment paid (WriteAfterPayingOwedBlockIndex).
 // Every writer of a version takes that lock before it inserts the version, so what this reads
 // stands until the write commits.
 // Under FaultPaidInside it makes the write's payment first, here, inside the write's transaction
@@ -136,11 +148,12 @@ func (s *Service) OwesBlockIndex(ctx context.Context, tx pgx.Tx, artifactID stri
 	return owed, err
 }
 
-// payOwedBlockIndex is the payment WriteAfterPayingOwedBlockIndex makes before each try: the read
-// of whether the document owes an index (owedVersion) and, where it does, the pass that pays it
-// (payOwedVersion). kept says the pass left the debt on purpose, as the reconciliation leaves it,
-// and the write goes on over it. A read that fails is a payment that fails: it is logged and
-// answers a BlockIndexOwedError with its cause and no version, and ctx's end answers its error.
+// payOwedBlockIndex is the payment WriteAfterPayingOwedBlockIndex makes before each try that has
+// a document to pay: the read of whether the document owes an index (owedVersion) and, where it
+// does, the pass that pays it (payOwedVersion). kept says the pass left the debt on purpose, as the
+// reconciliation leaves it, and the write goes on over it. A read that fails is a payment that
+// fails: it is logged and answers a BlockIndexOwedError with its cause and no version, and ctx's
+// end answers its error.
 func (s *Service) payOwedBlockIndex(ctx context.Context, artifactID string) (kept bool, err error) {
 	document, owed, err := s.owedVersion(ctx, artifactID)
 	if err != nil {
