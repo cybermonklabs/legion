@@ -2049,8 +2049,8 @@ func yElementDepthError(frag *crdt.YXmlFragment, depth int) error {
 // transaction: the inserts of its texts' deltas, joined in order, as Read's tree of the element
 // gives it (MathSource), and the first of those texts that holds anything. A child that is no text
 // adds nothing to the source, as it adds no text to Read's tree. plain is whether every child is a
-// text and no insert carries a mark, the only source Read puts in canonical form
-// (canonicalFormula). An embed in a text is refused.
+// text and no insert carries a mark, the only source Read puts in canonical form (plainFormula).
+// An embed in a text is refused.
 func yFormulaSource(element *crdt.YXmlElement) (source string, first *crdt.YXmlText, plain bool, err error) {
 	var joined strings.Builder
 	plain = true

@@ -156,12 +156,12 @@ func runNeedsOf(nodes []*Node, context inlineContext, fused bool) runNeeds {
 	return runNeeds{
 		held:     held,
 		lastHeld: lastHeld,
-		bareURL:  writesBareURL(nodes, context.tableCell),
+		bareURL:  writesBareURL(nodes, context.boundaries.cell),
 		colons:   colons,
 		dots:     dots,
 		ats:      ats,
 		fused:    fused && nestsMarks(nodes),
-		flanking: delimiterBesidePunctuation(nodes, context.tableCell) && letterBesideDelimiter(nodes),
+		flanking: delimiterBesidePunctuation(nodes, context.boundaries.cell) && letterBesideDelimiter(nodes),
 		emails:   writesBareEmail(nodes),
 	}
 }
@@ -189,9 +189,6 @@ type runSpelling struct {
 	flanking                              bool
 	bareEmails                            bool
 	pairBackslash, tildeBackslash         bool
-	// explicitWWW is each brace-bearing www link written as an explicit link, so that the Go and
-	// browser boundary scans see the same bytes (boundaryWWWNodes).
-	explicitWWW map[*Node]bool
 }
 
 // markOrder is the order writeInlineNodes opens a text's marks in, after those written open before
@@ -242,7 +239,7 @@ func runSpellings(needs runNeeds) []runSpelling {
 				if dotted && !needs.dots {
 					break
 				}
-				for at, url := range []runSpelling{{}, {angleURLs: true}, {schemeColons: true}, {ats: true},
+				for _, url := range []runSpelling{{}, {angleURLs: true}, {schemeColons: true}, {ats: true},
 					{schemeColons: true, ats: true}, {angleURLs: true, schemeColons: true}, {angleURLs: true, ats: true},
 					{angleURLs: true, schemeColons: true, ats: true}} {
 					if url.angleURLs && !needs.bareURL || url.schemeColons && !needs.colons || url.ats && !ats {
@@ -250,14 +247,11 @@ func runSpellings(needs runNeeds) []runSpelling {
 					}
 					url.wwwDots, url.order, url.bareEmails = dotted, order, bareEmails
 					for _, delimiters := range escapes {
-						// The first of these spellings, undotted, its marks in the written order and its
-						// delimiters as ruled, is lead, which is written before them.
-						if at == 0 && !dotted && order == marksAsWritten && delimiters == delimitersAsRuled {
-							continue
-						}
 						spelling := url
 						spelling.escapes = delimiters
-						spellings = append(spellings, spelling)
+						if spelling != lead {
+							spellings = append(spellings, spelling)
+						}
 					}
 				}
 			}
@@ -338,10 +332,10 @@ func lastResorts(needs runNeeds, spellings []runSpelling) []runSpelling {
 // is ordered with next as the marks written open before it, so next is ordered first, and each
 // order moves a code span's mark innermost itself (codeInnermost), since the ordering after it
 // reads its result that way.
-func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
+func (r *renderer) orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) ([]Mark, []Mark) {
 	var following []Mark
 	if index+1 < len(nodes) {
-		following = spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
+		following = r.spelledMarks(nodes[index+1], escapePipes, wwwBare, spelling)
 	}
 	switch spelling.order {
 	case marksKeptOpen:
@@ -349,14 +343,14 @@ func orderMarks(active, next []Mark, nodes []*Node, index int, escapePipes, wwwB
 		if index+1 < len(nodes) {
 			var after []Mark
 			if index+2 < len(nodes) {
-				after = spelledMarks(nodes[index+2], escapePipes, wwwBare, spelling)
+				after = r.spelledMarks(nodes[index+2], escapePipes, wwwBare, spelling)
 			}
 			following = keepingOpen(next, following, after)
 		}
 	case marksByReach:
-		next = byReach(active, next, nodes, index, escapePipes, wwwBare, spelling)
+		next = r.byReach(active, next, nodes, index, escapePipes, wwwBare, spelling)
 		if index+1 < len(nodes) {
-			following = byReach(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
+			following = r.byReach(next, following, nodes, index+1, escapePipes, wwwBare, spelling)
 		}
 	case marksReopened:
 		next = reopening(active, next)
@@ -398,7 +392,7 @@ func sharedOpenMarks(active, marks []Mark) int {
 // active, the marks written open before it, from the outermost, whose every mark it carries comes
 // first, as active holds them; then its other marks, the one carried over the most texts in a row
 // outermost, ties in their written order; and a code span's mark innermost (codeInnermost).
-func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
+func (r *renderer) byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
 	kept := sharedOpenMarks(active, marks)
 	ordered := append(make([]Mark, 0, len(marks)), active[:kept]...)
 	type reach struct {
@@ -412,7 +406,7 @@ func byReach(active, marks []Mark, nodes []*Node, index int, escapePipes, wwwBar
 		}
 	}
 	for texts, reaching := 1, len(rest); reaching > 0 && index+texts < len(nodes); texts++ {
-		later := spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling)
+		later := r.spelledMarks(nodes[index+texts], escapePipes, wwwBare, spelling)
 		reaching = 0
 		for at := range rest {
 			if rest[at].texts == texts && containsSameMark(later, rest[at].mark) {
@@ -501,8 +495,11 @@ func writesBareEmail(nodes []*Node) bool {
 	return false
 }
 
-func spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
-	marks := writtenMarks(node, escapePipes, wwwBare && !spelling.explicitWWW[node])
+// spelledMarks is the marks node is written under in spelling (writtenMarks): a www link is
+// written bare only where wwwBare holds and the run writes no explicit link for it (explicitWWW),
+// and an email link the spelling writes as its address (bareEmails) is under no link.
+func (r *renderer) spelledMarks(node *Node, escapePipes, wwwBare bool, spelling runSpelling) []Mark {
+	marks := writtenMarks(node, escapePipes, wwwBare && !r.explicitWWW[node])
 	if spelling.bareEmails && isBareEmailLink(node, marks) {
 		marks = withoutMark(marks, "link")
 	}

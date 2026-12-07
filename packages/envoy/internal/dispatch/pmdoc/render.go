@@ -55,6 +55,10 @@ type renderer struct {
 	// `\text{` group a formula on its line leaves open closes around the formula's closing dollar
 	// (formulaBoundaries), in writing order.
 	escapedBraces []textBrace
+	// explicitWWW is each brace-bearing www link of the inline run being written that is written as
+	// an explicit link, so that the Go and browser boundary scans see the same bytes
+	// (boundaryWWWNodes).
+	explicitWWW map[*Node]bool
 	// footnoteLineAt is where the last footnote definition's first line begins in the markdown,
 	// and footnoteLabel is its label as written, so that the line is read after a reference to it.
 	footnoteLineAt int
@@ -556,30 +560,22 @@ func typedFence(n *Node, column int) int {
 	return max(3, closingColons(n, column)+1)
 }
 
-// heading writes heading n. An ATX heading is one line, so a heading holding a line break is
-// written setext, its lines as a paragraph's and an underline after them, as the browser editor
-// writes it. Only levels one and two have that form; past them the break is written as a space, as
-// the browser editor also writes it.
+// heading writes heading n in the form textblockBoundaries gives it: setext, its lines as a
+// paragraph's and an underline after them, or ATX, each hard break written as a space.
 func (r *renderer) heading(n *Node, prefix string) {
 	level := HeadingLevel(n)
 	boundaries := textblockBoundaries(n, n.Children, false)
-	if !holdsHardBreak(n.Children) {
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(n.Children, prefix, boundaries)
-		return
-	}
-	switch level {
-	case 1, 2:
+	if !boundaries.heading {
 		underline := "---"
 		if level == 1 {
 			underline = "==="
 		}
 		r.inline(n.Children, prefix, boundaries)
 		r.writeSyntax("\n" + prefix + underline)
-	default:
-		r.writeSyntax(strings.Repeat("#", level) + " ")
-		r.headingInline(hardBreaksAsSpaces(n.Children), prefix, boundaries)
+		return
 	}
+	r.writeSyntax(strings.Repeat("#", level) + " ")
+	r.inlineAfterSyntax(hardBreaksAsSpaces(n.Children), prefix, boundaries)
 }
 
 func (r *renderer) list(n *Node, prefix string) {
@@ -1051,13 +1047,21 @@ func holdsHardBreak(nodes []*Node) bool {
 	return false
 }
 
+// hardBreaksAsSpaces is nodes with each hard break written as a space, and nodes itself where they
+// hold none.
 func hardBreaksAsSpaces(nodes []*Node) []*Node {
-	out := make([]*Node, len(nodes))
+	var out []*Node
 	for index, n := range nodes {
-		if n.Type == "hardbreak" {
-			n = &Node{Type: "text", Text: " "}
+		if n.Type != "hardbreak" {
+			continue
 		}
-		out[index] = n
+		if out == nil {
+			out = slices.Clone(nodes)
+		}
+		out[index] = &Node{Type: "text", Text: " "}
+	}
+	if out == nil {
+		return nodes
 	}
 	return out
 }

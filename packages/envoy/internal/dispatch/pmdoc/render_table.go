@@ -63,7 +63,7 @@ func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string
 		}
 		paragraph := cell.Children[0]
 		written, _ := codePipesOutOfCode(hardBreaksAsSpaces(paragraph.Children))
-		r.tableCellInline(written, prefix, textblockBoundaries(paragraph, paragraph.Children, true))
+		r.inlineAfterSyntax(written, prefix, textblockBoundaries(paragraph, paragraph.Children, true))
 	}
 	r.writeSyntax(" |")
 }

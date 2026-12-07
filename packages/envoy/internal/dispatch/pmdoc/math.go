@@ -1090,13 +1090,11 @@ func oddBackslashesBefore[T string | []byte](text T, at int) bool {
 
 // canonicalFormula is an inline formula's children holding its canonical source
 // (CanonicalInlineSource; cell is whether it stands in a table cell), and whether that differs
-// from its own children. A source a child of which is no unmarked text is left as it is, for
+// from its own children. A formula that is not plain (plainFormula) is left as it is, for
 // validateNode to refuse.
 func canonicalFormula(node *Node, cell bool) ([]*Node, bool) {
-	for _, child := range node.Children {
-		if child.Type != "text" || len(child.Marks) != 0 {
-			return node.Children, false
-		}
+	if !plainFormula(node) {
+		return node.Children, false
 	}
 	source := MathSource(node)
 	canonical := CanonicalInlineSource(source, cell)
@@ -1104,4 +1102,15 @@ func canonicalFormula(node *Node, cell bool) ([]*Node, bool) {
 		return node.Children, false
 	}
 	return mathText(canonical), true
+}
+
+// plainFormula reports whether each child of formula is a text under no mark, the only source Read
+// puts in canonical form (canonicalFormula).
+func plainFormula(formula *Node) bool {
+	for _, child := range formula.Children {
+		if child.Type != "text" || len(child.Marks) != 0 {
+			return false
+		}
+	}
+	return true
 }

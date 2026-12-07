@@ -14,34 +14,30 @@ import (
 )
 
 type inlineContext struct {
-	// tableCell reports whether the run is a table cell, whose pipes are syntax.
-	tableCell bool
 	// startsLine reports whether the run begins a markdown line of its own, so that a marker at
 	// the start of its text would open a block.
 	startsLine bool
-	// heading reports whether the run is a heading's text, whose trailing run of `#` would read
-	// as the heading's closing sequence.
-	heading bool
 	// math reports whether the rendering's read-back reads math (renderer.math), so an image
 	// label's dollar cannot pair with a later formula's (imageAlt).
 	math bool
 	// boundaries is how the run's textblock writes its lines (textblockBoundaries): the one model
 	// of them by which the writer, Read and asWritten each write its formulas (formulaBoundaries).
+	// Its cell says whether the run is a table cell's, whose pipes are syntax, and its heading
+	// whether the run is an ATX heading's, whose trailing run of `#` would read as the heading's
+	// closing sequence.
 	boundaries boundaryBlock
 }
 
+// inline writes a textblock's inline nodes on a markdown line of their own: a paragraph's, or a
+// setext heading's.
 func (r *renderer) inline(nodes []*Node, prefix string, boundaries boundaryBlock) {
 	r.inlineWithEscapes(nodes, prefix, inlineContext{startsLine: true, math: r.math, boundaries: boundaries})
 }
 
-// headingInline writes a heading's children. The `## ` is already on the line, so nothing in the
-// text can open a block of its own.
-func (r *renderer) headingInline(nodes []*Node, prefix string, boundaries boundaryBlock) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{heading: true, math: r.math, boundaries: boundaries})
-}
-
-func (r *renderer) tableCellInline(nodes []*Node, prefix string, boundaries boundaryBlock) {
-	r.inlineWithEscapes(nodes, prefix, inlineContext{tableCell: true, math: r.math, boundaries: boundaries})
+// inlineAfterSyntax writes an ATX heading's or a table cell's inline nodes. The heading's `## ` or
+// the row's `| ` is already on the line, so nothing in the text can open a block of its own.
+func (r *renderer) inlineAfterSyntax(nodes []*Node, prefix string, boundaries boundaryBlock) {
+	r.inlineWithEscapes(nodes, prefix, inlineContext{math: r.math, boundaries: boundaries})
 }
 
 type inlinePosition struct {
@@ -374,9 +370,9 @@ func (r *renderer) imageAltWithBoundaries(node *Node, alt string, context inline
 // writeInlineNodes writes nodes in spelling for writeInlineRun, recording each text `<` it writes
 // as it is (angleOpener).
 func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inlineContext, spelling runSpelling) (fused bool) {
-	escapePipes := context.tableCell
+	escapePipes := context.boundaries.cell
 	writing := formulaBoundaries(nodes, context.boundaries)
-	r.escapedBraces, spelling.explicitWWW = writing.escaped, writing.explicitWWW
+	r.escapedBraces, r.explicitWWW = writing.escaped, writing.explicitWWW
 	var active []Mark
 	position := inlinePosition{atLineStart: context.startsLine, atTextStart: true}
 	for index, n := range nodes {
@@ -391,12 +387,12 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 			// Every delimiter a mark closes or opens with ends in punctuation, a symbol or a space,
 			// which a www URL may follow, so the link is written again only where no mark closed or
 			// opened before it: the first writing wrote nothing and changed no state to take back.
-			bareHere := wwwBare && !spelling.explicitWWW[n]
+			bareHere := wwwBare && !r.explicitWWW[n]
 			var next, following []Mark
 			var common int
 			var flankFirst bool
 			for {
-				next, following = orderMarks(active, spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
+				next, following = r.orderMarks(active, r.spelledMarks(n, escapePipes, bareHere, spelling), nodes, index, escapePipes, wwwBare, spelling)
 				common = sharedMarks(active, next)
 				for i := len(active) - 1; i >= common; i-- {
 					r.closeInlineMark(active[i], escapePipes)
@@ -469,7 +465,7 @@ func (r *renderer) writeInlineNodes(nodes []*Node, prefix string, context inline
 				beforeLabel:    index+1 < len(nodes) && opensLabel(next, following, nodes[index+1]),
 				afterFormula:   r.math && index > 0 && nodes[index-1].Type == "math_inline",
 				delimiters:     spelling.escapes,
-				heading:        context.heading,
+				heading:        context.boundaries.heading,
 				marked:         len(next) > 0,
 				opener:         adjacentDelimiter(next[common:]),
 				closer:         adjacentDelimiter(next[sharedMarks(next, following):]),

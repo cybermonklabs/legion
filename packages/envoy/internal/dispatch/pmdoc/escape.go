@@ -828,7 +828,7 @@ func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return alt
 	}
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
+	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.boundaries.cell)
 	writtenDepth := 0
 	if !context.math || !strings.Contains(alt, "$") {
 		if writtenDepth = altReadsBackFn(written, alt, context); writtenDepth == 2 {
@@ -840,13 +840,13 @@ func imageAlt(alt string, context inlineContext) string {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
-		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
+		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.boundaries.cell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
 			out.WriteByte(alt[index])
 		}
 	}
-	fallback := escapeTablePipes(out.String(), context.tableCell)
+	fallback := escapeTablePipes(out.String(), context.boundaries.cell)
 	if altReadsBackFn(fallback, alt, context) > writtenDepth {
 		return fallback
 	}
@@ -879,9 +879,9 @@ func altReadsBack(written, alt string, context inlineContext) int {
 	image := "![" + written + "](u)"
 	var markdown string
 	switch {
-	case context.tableCell:
+	case context.boundaries.cell:
 		markdown = "| h |\n| - |\n| " + image + " |\n"
-	case context.heading:
+	case context.boundaries.heading:
 		markdown = "# " + image + "\n"
 	default:
 		markdown = image + "\n"
@@ -891,7 +891,7 @@ func altReadsBack(written, alt string, context inlineContext) int {
 		return 0
 	}
 	block := doc.Children[0]
-	if context.tableCell {
+	if context.boundaries.cell {
 		if block.Type != "table" || len(block.Children) != 2 {
 			return 0
 		}

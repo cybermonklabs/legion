@@ -26,14 +26,19 @@ import (
 // brace is read once and each list of kept braces is joined in constant time, so the scan is
 // linear in the line.
 
-// boundaryBlock is how a textblock's inline nodes are written (formulaBoundaries): cell is whether
-// they stand in a table cell, heading whether they are an ATX heading's, and lineBreaks whether a
-// hard break or a line feed among them ends the written line, which it does but in a cell and in a
-// heading of a level that writes its breaks as spaces.
+// boundaryBlock is how a textblock's inline nodes are written, as the writer (inlineContext) and
+// the line scan (formulaBoundaries) both take it: cell is whether they stand in a table cell,
+// heading whether they are an ATX heading's, and lineBreaks whether a hard break or a line feed
+// among them ends the written line, which it does but in a cell and in a heading of a level that
+// writes its breaks as spaces.
 type boundaryBlock struct{ cell, heading, lineBreaks bool }
 
 // textblockBoundaries is the boundaryBlock of textblock, a paragraph or heading whose inline nodes
-// are children; cell is whether it stands in a table cell.
+// are children; cell is whether it stands in a table cell. It decides a heading's form, as the
+// writer writes it (heading): an ATX heading is one line, so a heading holding a hard break is
+// written setext, its lines as a paragraph's, as the browser editor writes it. Only levels one and
+// two have that form; past them each break is written as a space, as the browser editor also
+// writes it.
 func textblockBoundaries(textblock *Node, children []*Node, cell bool) boundaryBlock {
 	if textblock.Type != "heading" {
 		return boundaryBlock{cell: cell, lineBreaks: !cell}
@@ -178,7 +183,7 @@ func scanFormulaBoundaries(nodes []*Node, block boundaryBlock, explicitWWW map[*
 				src, _ := node.Attrs["src"].(string)
 				alt, _ := node.Attrs["alt"].(string)
 				title, _ := node.Attrs["title"].(string)
-				context := inlineContext{tableCell: block.cell, heading: block.heading, math: true}
+				context := inlineContext{math: true, boundaries: block}
 				s.text(node, imageAlt(alt, context), false)
 				s.verbatim("](" + escapeImageSource(src, block.cell) + titleSuffix(title, block.cell) + ")")
 			}
@@ -339,8 +344,8 @@ func (s *boundaryScan) verbatim(value string) {
 }
 
 // formula reads the source of formula, nodes[index]: its own braces pair among themselves first,
-// and each `\text{` group it leaves open (unclosedTextGroups) is held where Read keeps the source
-// in canonical form (canonicalFormula): where each of its children is a text under no mark.
+// and each `\text{` group it leaves open (unclosedTextGroups) is held where Read puts the source
+// in canonical form (plainFormula).
 func (s *boundaryScan) formula(index int, formula *Node) {
 	source := MathSource(formula)
 	if source == "" {
@@ -368,17 +373,6 @@ func (s *boundaryScan) formula(index int, formula *Node) {
 			s.close(textBrace{})
 		}
 	})
-}
-
-// plainFormula reports whether each child of formula is a text under no mark, the only source Read
-// puts in canonical form (canonicalFormula).
-func plainFormula(formula *Node) bool {
-	for _, child := range formula.Children {
-		if child.Type != "text" || len(child.Marks) != 0 {
-			return false
-		}
-	}
-	return true
 }
 
 // open reads a `{` of no formula's source.

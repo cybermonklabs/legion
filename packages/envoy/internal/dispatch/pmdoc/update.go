@@ -485,13 +485,8 @@ func sameFormulaSource(element *crdt.YXmlElement, node *Node, cell bool) bool {
 		}
 	}
 	held, _, plain, err := yFormulaSource(element)
-	if err != nil || !plain {
+	if err != nil || !plain || !plainFormula(node) {
 		return false
-	}
-	for _, child := range node.Children {
-		if child.Type != "text" || len(child.Marks) != 0 {
-			return false
-		}
 	}
 	held = CanonicalInlineSource(held, cell)
 	wanted := CanonicalInlineSource(MathSource(node), cell)
