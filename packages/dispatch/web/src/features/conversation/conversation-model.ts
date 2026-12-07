@@ -116,7 +116,9 @@ function newest(at: string, candidate: string | null | undefined): string {
   return compareTimestamps(candidate, at) > 0 ? candidate : at;
 }
 
-function isUnread(at: string, unreadFrom: string | undefined): boolean {
+/** Whether a conversation whose newest activity is `at` is unread: that activity is at or after
+ *  `unreadFrom`, the moment of the first event the reader has not read. */
+export function isUnread(at: string, unreadFrom: string | undefined): boolean {
   return unreadFrom !== undefined && compareTimestamps(at, unreadFrom) >= 0;
 }
 
@@ -326,6 +328,58 @@ export function buildConversations({
   );
 }
 
+/** Whether two lists hold the same objects in the same places. */
+function sameObjects<T>(left: readonly T[], right: readonly T[]): boolean {
+  return left.length === right.length && left.every((item, index) => item === right[index]);
+}
+
+/**
+ * Whether a card drawn from `left` draws the same as one drawn from `right`: the same object, or
+ * the same kind, id, activity and bucket, over the same records - each the object its read holds,
+ * which the reads keep while a record stays as it was (TanStack's structural sharing, and the
+ * Conversation's comment pages' by id, `shareCommentsById`). `buildConversations` builds a new
+ * conversation for every card each time any read or the unread boundary moves; this is what lets a
+ * card that did not change skip drawing again. Whether the conversation is unread is not
+ * compared: a card reads that from the tab's unread boundary itself (`UnreadFromContext`), so a
+ * moved read mark draws the marks again and no card.
+ */
+export function sameConversation(left: Conversation, right: Conversation): boolean {
+  if (left === right) return true;
+  if (
+    left.kind !== right.kind ||
+    left.id !== right.id ||
+    left.at !== right.at ||
+    left.closed !== right.closed
+  ) {
+    return false;
+  }
+  switch (left.kind) {
+    case "ask":
+      return right.kind === "ask" && left.ask === right.ask;
+    case "handoff":
+      return right.kind === "handoff" && left.handoff === right.handoff;
+    case "comment":
+      return (
+        right.kind === "comment" &&
+        left.root === right.root &&
+        sameObjects(left.replies, right.replies)
+      );
+    case "message":
+      return (
+        right.kind === "message" &&
+        left.root === right.root &&
+        sameObjects(left.replies, right.replies)
+      );
+    case "targeted-message":
+      return (
+        right.kind === "targeted-message" &&
+        left.root === right.root &&
+        left.answer === right.answer &&
+        sameObjects(left.replies, right.replies)
+      );
+  }
+}
+
 /** Every message `messages` holds, replies with their roots, and every comment of `comments`, by
  *  id, each as it stands - deleted by its author, or standing: the replies a composer's host lists
  *  (`ListedReplies`), whatever a filter, a fold or a Clear shows of them, since the host's own
@@ -362,9 +416,11 @@ export interface ConversationFocus {
 }
 
 /**
- * The conversation an item id belongs to. A reply under an ask resolves to that ask, a reply in
- * a thread to its root, and a handoff id to that version's card, read off the issue's own lists -
- * each is its whole set, so no per-item fetch can tell the tab anything these do not.
+ * The conversation an item id belongs to. A reply under an ask resolves to that ask - found among
+ * the ask's own replies, which the asks read carries and the Conversation's paged comments read
+ * does not, or among `comments` where a flat list holds it - a reply in a thread to its root, and
+ * a handoff id to that version's card, read off the issue's own lists, so no per-item fetch can
+ * tell the tab anything these do not.
  */
 export function focusConversation(
   itemId: string | undefined,
@@ -375,6 +431,12 @@ export function focusConversation(
   }
   if (asks.some((ask) => ask.id === itemId)) {
     return { id: conversationItemId("ask", itemId) };
+  }
+  const askOfReply = asks.find((ask) =>
+    (ask.thread.replies ?? []).some((reply) => reply.id === itemId)
+  );
+  if (askOfReply !== undefined) {
+    return { id: conversationItemId("ask", askOfReply.id), replyId: itemId };
   }
   const comment = comments.find((row) => row.id === itemId);
   if (comment !== undefined) {

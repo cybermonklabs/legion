@@ -94,6 +94,7 @@ import userEvent, { type UserEvent } from "@testing-library/user-event";
 
 import {
   commentA,
+  commentThreadPage,
   endAsAReload,
   HELD,
   type Held,
@@ -121,6 +122,7 @@ import { api } from "../../api/client";
 import type { Comment } from "../../api/types";
 import { DESKTOP_WIDTH, issue, PHONE_WIDTH, stubViewport } from "../margin/margin-fixture";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { conversationCommentsQuery } from "./conversation-comments";
 import { saveCommentEdit } from "./send-request";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -207,7 +209,10 @@ async function openConversation(
       const changed = [{ ...conversationComment, body, edited_at: "2026-09-21T00:00:00Z" }];
       reads.lists.comments = changed;
       act(() => {
-        queryClient.setQueryData(["comments", "CORE-1"], changed);
+        queryClient.setQueryData(conversationCommentsQuery("CORE-1").queryKey, {
+          pageParams: [null],
+          pages: [commentThreadPage(changed)],
+        });
       });
     },
     editComment,

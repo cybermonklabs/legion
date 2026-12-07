@@ -11,6 +11,7 @@
  * stopped send is seeded with `stop-late-write.ts`.
  */
 import { expect, spyOn } from "bun:test";
+import type { CommentThreadPage } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -31,6 +32,7 @@ import type {
   UserState,
 } from "../api/types";
 import { ConversationTab } from "../features/conversation/ConversationTab";
+import { rootOf } from "../features/conversation/conversation-model";
 import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { ReadingPane } from "../features/inbox/ReadingPane";
@@ -47,6 +49,7 @@ import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
 import { writesOf } from "../features/writes/write-store";
+import { compareTimestamps } from "../lib/timestamps";
 import { commentDeliveryFields } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
 import { graphNode } from "./graph-fixture";
@@ -219,15 +222,57 @@ export interface Lists {
   unread?: DispatchEvent[];
 }
 
+/**
+ * `comments` as one page of the paged comments route answers them, every thread on it (`before`
+ * null, nothing remaining): each comment that answers no comment and no ask, with every comment
+ * whose chain of `reply_to` leads to it, oldest first, the newest activity - its newest
+ * `created_at` - first, as the route orders them. A comment on an ask is in no thread: the
+ * route leaves it to the asks read.
+ */
+export function commentThreadPage(comments: readonly Comment[]): CommentThreadPage {
+  const byId = new Map(comments.map((row) => [row.id, row]));
+  const threads = new Map<string, { comment: Comment; replies: Comment[] }>();
+  for (const row of comments) {
+    if (row.ask_id !== null) continue;
+    const root = rootOf(byId, row);
+    if (root.reply_to !== null || root.ask_id !== null) continue;
+    const thread = threads.get(root.id) ?? { comment: root, replies: [] };
+    if (row.id !== root.id) thread.replies.push(row);
+    threads.set(root.id, thread);
+  }
+  const rows = [...threads.values()].map(({ comment, replies }) => {
+    replies.sort(
+      (left, right) =>
+        compareTimestamps(left.created_at, right.created_at) || left.id.localeCompare(right.id)
+    );
+    const lastActivity = replies.reduce(
+      (at, reply) => (compareTimestamps(reply.created_at, at) > 0 ? reply.created_at : at),
+      comment.created_at
+    );
+    return { comment, last_activity_at: lastActivity, replies };
+  });
+  rows.sort(
+    (left, right) =>
+      compareTimestamps(right.last_activity_at, left.last_activity_at) ||
+      right.comment.id.localeCompare(left.comment.id)
+  );
+  return { before: null, remaining: 0, threads: rows };
+}
+
 /** The four reads the Conversation builds its list from, plus the two one-row event reads that
  *  carry the unread boundary and the issue's head, the read of one handoff's body, and the blocks
- *  read an opened comment editor makes, answered with no block ids. The returned `lists` is live:
- *  a test that changes it changes what the next refetch answers. */
+ *  read an opened comment editor makes, answered with no block ids. The comments are answered both
+ *  as the issue's flat list and as the paged route's one page of them (`commentThreadPage`), which
+ *  the Conversation reads. The returned `lists` is live: a test that changes it changes what the
+ *  next refetch answers. */
 export function stubLists(initial: Lists = {}): { lists: Lists; restore: () => void } {
   const lists: Lists = { ...initial };
   const spies = [
     spyOn(api, "listIssueAskThreads").mockImplementation(async () => lists.asks ?? []),
     spyOn(api, "listComments").mockImplementation(async () => lists.comments ?? []),
+    spyOn(api, "listCommentThreads").mockImplementation(async () =>
+      commentThreadPage(lists.comments ?? [])
+    ),
     spyOn(api, "listIssueMessages").mockImplementation(async () => lists.messages ?? []),
     spyOn(api, "listHandoffs").mockImplementation(async () => lists.handoffs ?? []),
     spyOn(api, "getHandoff").mockImplementation(async (id) => {

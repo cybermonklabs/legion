@@ -221,6 +221,11 @@ async function onTimedShell(
       spyOn(api, "getIssueEvents").mockResolvedValue([]),
       spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
       spyOn(api, "listComments").mockResolvedValue([]),
+      spyOn(api, "listCommentThreads").mockResolvedValue({
+        before: null,
+        remaining: 0,
+        threads: [],
+      }),
       spyOn(api, "listHandoffs").mockResolvedValue([]),
       spyOn(api, "listIssueAsks").mockResolvedValue([]),
       spyOn(api, "listIssueAskThreads").mockResolvedValue([]),

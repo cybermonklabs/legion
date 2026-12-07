@@ -64,6 +64,7 @@ import { appQueryClient } from "./__tests__/app-query-client";
 import {
   commentA,
   commentB,
+  commentThreadPage,
   endAsAReload,
   listTurn,
   planner,
@@ -290,6 +291,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueAsks").mockResolvedValue([]),
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockResolvedValue([commentA, commentB]),
+    spyOn(api, "listCommentThreads").mockResolvedValue(commentThreadPage([commentA, commentB])),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),

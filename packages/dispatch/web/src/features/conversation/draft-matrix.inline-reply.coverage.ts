@@ -13,8 +13,8 @@ const REASONS = {
   1: "1. The card's reply always answers its own thread's root on its own issue, so no move of the host's changes its address, and it is never elsewhere.",
   2: "2. An inline reply is compact, so it draws no Close (asserted absent below).",
   3: "3. The issue picker is an Agents row's (`AgentMessageComposer`), and a thread card draws no Agents row's composer.",
-  4: "4. A card is drawn per item of the Conversation's list, keyed by it (`CommentTurn`): the list's All, Open and Closed filter, and a thread the list no longer holds, unmount the card and its reply as Collapse thread does, and the card drawn when it is listed again opens on the same thread's send name.",
-  5: "5. The Conversation draws a loading line or an error in place of the list while its reads are out or failed (`loading`, `failed`), which unmounts the reply as Collapse thread does.",
+  4: "4. A card is drawn per item of the Conversation's list, keyed by it (`ConversationTurn`): the list's All, Open and Closed filter, and a thread the list no longer holds, unmount the card and its reply as Collapse thread does, and the card drawn when it is listed again opens on the same thread's send name. The list draws its cards a few at a time (`useDrawnCount`), from the first again once its filter changes, so a card further down mounts some steps after it is listed, as one listed again does.",
+  5: "5. The Conversation draws a loading line in place of the list until each of its reads has answered its first time (`loading`), which unmounts the reply as Collapse thread does; a read that fails takes no card down.",
   6: "6. Another issue's address draws the issue page afresh (`IssueDetail` keyed by `route.key`), unmounting the card and its reply as Collapse thread does, and another tab hides the Conversation's panel with the reply mounted (`draft-matrix.issue-page.test.tsx` makes both moves for the docked and phone thread composers).",
   7: "7. Which end of the thread the reply sits at (`composerFirst`, from `useThreadOrder`) is the reader's thread order, which a pick in the Inbox's display menu changes for every reader on the page at once, and another tab's pick for this tab's readers (`useUserPreference`). A pick moves the reply to the other end of an open card: the card draws the two ends in two places, so the reply's mount ends at one and starts at the other, at the same thread under the same send name, and the reply drawn there holds what the reply held, as the reply drawn when the card opens again after Collapse thread does.",
   8: "8. On a phone the comment's Expand thread opens the full-screen thread view in place of opening the card in the list (`toggleThread`'s `isPhone`), and its Reply answers in the view's own composer (`onReply`, and Reply's `!isPhone`), so the first row and the phone Reply row are the phone's forms of the Collapse thread and Reply rows. A comment link opens the view as Expand thread does (`ConversationTab`'s focus effect), and a decision landing on the comment closes it as Back does (`phone.hide`).",
@@ -79,45 +79,70 @@ export const coverage: readonly CoverageEntry[] = [
     cells(`${HOST} · thread collapsed by the host, then opened`),
     { reason: REASONS[4] }
   ),
-  ...answers("ConversationTab | CommentTurn | key | <CommentTurn key={item.id}>", {
+  ...answers("ConversationTab | ConversationTurn | key | <ConversationTurn key={item.id}>", {
     reason: REASONS[4],
   }),
   ...answers(
-    'ConversationTab | CommentTurn | early return | if (item.kind === "targeted-message") return …',
+    'ConversationTurn | CommentTurn | early return | if (item.kind === "targeted-message") return …',
     { reason: REASONS[4] }
   ),
   ...answers(
-    'ConversationTab | CommentTurn | early return | if (item.kind === "message") return …',
+    'ConversationTurn | CommentTurn | early return | if (item.kind === "message") return …',
     { reason: REASONS[4] }
   ),
   ...answers(
-    'ConversationTab | CommentTurn | early return | if (item.kind === "handoff") return …',
+    'ConversationTurn | CommentTurn | early return | if (item.kind === "handoff") return …',
     { reason: REASONS[4] }
   ),
-  ...answers('ConversationTab | CommentTurn | conditional | if (item.kind === "comment")', {
+  ...answers('ConversationTurn | CommentTurn | conditional | if (item.kind === "comment")', {
     reason: REASONS[4],
   }),
-  ...answers("ConversationTab | CommentTurn | conditional | drawn by shown.map(…)", {
+  ...answers("ConversationTab | ConversationTurn | conditional | drawn by drawn.map(…)", {
     reason: REASONS[4],
   }),
   ...answers("ConversationTab | CommentTurn | early return | if (loading) return …", {
     reason: REASONS[5],
   }),
-  ...answers("ConversationTab | CommentTurn | early return | if (failed) return …", {
+  ...answers("ConversationTab | ConversationTurn | early return | if (loading) return …", {
     reason: REASONS[5],
   }),
   ...answers(
-    "ConversationTab | CommentTurn | address prop | expanded={openThreads.has(item.root.id)}",
+    "ConversationTurn | CommentTurn | address prop | expanded={expanded}",
     cells(`${HOST} · thread collapsed by the host, then opened`)
   ),
+  ...answers(
+    "ConversationTab | ConversationTurn | address prop | expanded={comment !== undefined && openThreads.has(comment.root.id)}",
+    cells(`${HOST} · thread collapsed by the host, then opened`)
+  ),
+  ...answers("ConversationTurn | CommentTurn | address prop | issueKey={issueKey}", {
+    reason: REASONS[6],
+  }),
+  ...answers("ConversationTab | ConversationTurn | address prop | issueKey={issueKey}", {
+    reason: REASONS[6],
+  }),
+  ...answers("ConversationTurn | CommentTurn | address prop | item={item}", {
+    reason: REASONS[4],
+  }),
+  ...answers("ConversationTab | ConversationTurn | address prop | item={item}", {
+    reason: REASONS[4],
+  }),
+  ...answers(
+    "ConversationTurn | CommentTurn | address prop | hideReplyComposer={hideReplyComposer}",
+    cells(`${HOST} · Reply on its comment, then back`)
+  ),
+  ...answers(
+    'ConversationTab | ConversationTurn | address prop | hideReplyComposer={ comment !== undefined && replyTo?.parentKind === "comment" && replyTo.id === comment.root.id }',
+    cells(`${HOST} · Reply on its comment, then back`)
+  ),
+  ...answers("ConversationTurn | CommentTurn | address prop | sendKey={sendKey}", {
+    reason: REASONS[6],
+  }),
+  ...answers("ConversationTab | ConversationTurn | address prop | sendKey={sendKey}", {
+    reason: REASONS[6],
+  }),
   ...answers("ConversationTab | CommentTurn | address prop | issueKey={issueKey}", {
     reason: REASONS[6],
   }),
-  ...answers("ConversationTab | CommentTurn | address prop | item={item}", { reason: REASONS[4] }),
-  ...answers(
-    'ConversationTab | CommentTurn | address prop | hideReplyComposer={replyTo?.parentKind === "comment" && replyTo.id === item.root.id}',
-    cells(`${HOST} · Reply on its comment, then back`)
-  ),
   ...answers("ConversationTab | CommentTurn | address prop | sendKey={sendKey}", {
     reason: REASONS[6],
   }),
@@ -148,14 +173,20 @@ export const coverage: readonly CoverageEntry[] = [
     "ConversationTab | CommentTurn | address prop | hideReplyComposer={phoneReplyTargetsThread}",
     cells(`${HOST} · phone · Reply on its comment, then back (phone thread view)`)
   ),
-  ...answers("ConversationTab | CommentTurn | form | isPhone={isPhoneViewport}", {
+  ...answers("ConversationTurn | CommentTurn | form | isPhone={isPhoneViewport}", {
+    reason: REASONS[8],
+  }),
+  ...answers("ConversationTab | ConversationTurn | form | isPhoneViewport={isPhoneViewport}", {
     reason: REASONS[8],
   }),
   ...answers(
-    "ConversationTab | CommentTurn | form | onReply={isPhoneViewport ? phone.beginReply : beginReply}",
+    "ConversationTurn | CommentTurn | form | onReply={isPhoneViewport ? actions.phoneReply : actions.reply}",
     { reason: REASONS[8] }
   ),
-  ...answers("ConversationTab | CommentTurn | form | register={register}", { reason: REASONS[10] }),
+  ...answers(
+    "ConversationTab | ConversationTurn | form | register={ item.id === newestId && phoneThread === undefined ? registerNewest : undefined }",
+    { reason: REASONS[10] }
+  ),
   ...answers("ConversationTab | CommentTurn | form | !(phoneThread === undefined) ? …", {
     reason: REASONS[9],
   }),

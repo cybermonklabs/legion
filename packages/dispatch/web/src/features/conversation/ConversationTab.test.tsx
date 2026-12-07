@@ -1437,7 +1437,8 @@ function ownResolveOverAReply() {
   const stub = stubLists({ comments: [root] });
   const resolution = Promise.withResolvers<void>();
   const reply = Promise.withResolvers<Comment>();
-  const listComments = api.listComments as Mock<typeof api.listComments>;
+  // The Conversation's comments read: the paged route's (`conversationCommentsQuery`).
+  const commentsRead = api.listCommentThreads as Mock<typeof api.listCommentThreads>;
   const spies = [
     spyOn(api, "createComment").mockImplementation(() => reply.promise),
     spyOn(api, "resolveComment").mockImplementation(async () => {
@@ -1450,13 +1451,13 @@ function ownResolveOverAReply() {
   const view = render(tab({ "CORE-1": issueState() }, true, queryClient));
   return {
     land: async () => {
-      const reads = listComments.mock.calls.length;
+      const reads = commentsRead.mock.calls.length;
       await act(async () => {
         resolution.resolve();
         await resolution.promise;
       });
       // The read after the Resolve lists the comment resolved, so only a hold keeps its thread.
-      await waitFor(() => expect(listComments.mock.calls.length).toBeGreaterThan(reads));
+      await waitFor(() => expect(commentsRead.mock.calls.length).toBeGreaterThan(reads));
     },
     refuse: async () => {
       await act(async () => {

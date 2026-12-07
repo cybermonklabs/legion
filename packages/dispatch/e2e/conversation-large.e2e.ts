@@ -4,7 +4,6 @@
 import type { CommentThreadPage } from "@legion/contracts";
 
 import { type LargeConversation, seedLargeConversation } from "./conversation-large-seed";
-import { pause } from "./issue-layout-seed-support";
 import { type Browser, devices, expect, type Page, type Response, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -48,12 +47,32 @@ import { asUser } from "./users";
  * page either side of itself, which here is a snapshot of a thousand cards in the window measured,
  * and from the timer the press and whatever the page does in that task are one task of the page's
  * own, which the browser reports as a long one when it is.
+ *
+ * The draw is read in the page for the same reason. Every Playwright action takes a trace snapshot
+ * of the page, which walks the whole document in the page's own main thread: a read of the list
+ * every 100 ms from the test took 4.8 s of the measured window in a CPU profile of row A, the
+ * test's work and not the tab's. So the timer that presses also installs an observer of the
+ * document, which records the page's clock the first time the list holds every card of the seed
+ * and no other, and what the list holds at the bound; the row waits for that record with one
+ * action and reads it once.
  */
 
 declare global {
   interface Window {
     /** Every long task the page has run since its first script, as the browser reported it. */
     __conversationLongTasks?: { duration: number; startTime: number }[];
+    /** The draw as the page read it from the press on (`pressConversation`). */
+    __conversationDraw?: {
+      /** Milliseconds from the press to the first time the list held every card and no other. */
+      every?: number;
+      /** The list at the bound, or where it held every card before it, that many ms after the
+       *  press. */
+      inBound?: { at: number; ids: string[] };
+      /** The list where the record ended. */
+      last?: string[];
+      /** Whether `DRAW_WATCH_MS` have passed with no read that held every card. */
+      done?: boolean;
+    };
   }
 }
 
@@ -66,9 +85,6 @@ const DRAW_BOUND_MS = 10_000;
 /** How long a row goes on reading the list past that bound, so a failure says when the tab did
  *  draw every card: today's drew LINUX-1301's in 13 s. */
 const DRAW_WATCH_MS = 60_000;
-
-/** How often a row reads which cards the list draws. */
-const DRAW_POLL_MS = 100;
 
 /** The longest a task of the page may run from the press on (the check `c-large`). */
 const LONG_TASK_MS = 200;
@@ -181,16 +197,55 @@ async function openIssue(page: Page, seed: LargeConversation): Promise<void> {
 }
 
 /** Presses the Conversation tab from a timer of the page's own (the file's head says why), and
- *  answers the page's clock (`performance.now()`) at the press. */
-function pressConversation(page: Page): Promise<number> {
-  return page.getByRole("tab", { name: "Conversation" }).evaluate((tab: HTMLElement) => {
-    const pressed = Promise.withResolvers<number>();
-    setTimeout(() => {
-      pressed.resolve(performance.now());
-      tab.click();
-    });
-    return pressed.promise;
-  });
+ *  answers the page's clock (`performance.now()`) at the press. Given the card ids a row expects,
+ *  that same task installs the page's reading of the draw (`window.__conversationDraw`): an
+ *  observer of the document that records when the list `Conversation turns` first holds exactly
+ *  those cards, a timer at `DRAW_BOUND_MS` that records what it holds then, and one at
+ *  `DRAW_WATCH_MS` that ends the record. */
+function pressConversation(page: Page, expected: readonly string[] = []): Promise<number> {
+  return page.getByRole("tab", { name: "Conversation" }).evaluate(
+    (tab: HTMLElement, { bound, expected, watch }) => {
+      const pressed = Promise.withResolvers<number>();
+      setTimeout(() => {
+        const at = performance.now();
+        if (expected.length > 0) {
+          const want = new Set(expected);
+          const record: NonNullable<Window["__conversationDraw"]> = {};
+          window.__conversationDraw = record;
+          const list = () => document.querySelector('ol[aria-label="Conversation turns"]');
+          const turns = () =>
+            Array.from(
+              list()?.querySelectorAll<HTMLElement>(":scope > li") ?? [],
+              (card) => card.dataset.turn ?? ""
+            );
+          const observer = new MutationObserver(() => {
+            if (list()?.childElementCount !== want.size) return;
+            const ids = turns();
+            if (ids.length !== want.size || new Set(ids).size !== want.size) return;
+            if (!ids.every((id) => want.has(id))) return;
+            const every = performance.now() - at;
+            record.every = every;
+            record.inBound ??= { at: every, ids };
+            record.last = ids;
+            observer.disconnect();
+          });
+          observer.observe(document, { childList: true, subtree: true });
+          setTimeout(() => {
+            record.inBound ??= { at: performance.now() - at, ids: turns() };
+          }, bound);
+          setTimeout(() => {
+            observer.disconnect();
+            record.last ??= turns();
+            record.done = true;
+          }, watch);
+        }
+        pressed.resolve(at);
+        tab.click();
+      });
+      return pressed.promise;
+    },
+    { bound: DRAW_BOUND_MS, expected, watch: DRAW_WATCH_MS }
+  );
 }
 
 /** The `data-turn` of each top-level card of the list `Conversation turns`, and the page's clock
@@ -238,38 +293,38 @@ function byKind(ids: readonly string[]): string {
     .join(", ");
 }
 
-/** The reading of one draw: when, after the press, a read of the list first held exactly
- *  `expected`, the last read within `DRAW_BOUND_MS` of it, and the last read of all. */
+/** The reading of one draw: when, after the press, the list first held exactly `expected`, what
+ *  it held at `DRAW_BOUND_MS` (or when it held every card, where that was sooner), and what it
+ *  held when the reading ended. */
 interface Drawn {
-  /** Milliseconds from the press to the first read that held every card and no other, or
-   *  undefined where no read within `DRAW_WATCH_MS` did. */
+  /** Milliseconds from the press to the first time the list held every card and no other, or
+   *  undefined where it did not within `DRAW_WATCH_MS`. */
   readonly every: number | undefined;
-  /** The last read taken within `DRAW_BOUND_MS` of the press, and its milliseconds after it. */
+  /** The list within `DRAW_BOUND_MS` of the press, and its milliseconds after it. */
   readonly inBound: { readonly at: number; readonly ids: readonly string[] };
   /** The cards of the read the watch ended on. */
   readonly last: readonly string[];
 }
 
-/** Reads the list every `DRAW_POLL_MS` from the press on, until a read holds every card of
- *  `expected` and no other or `DRAW_WATCH_MS` have passed. A read the page's own work holds back
- *  is taken when the page answers it, and timed by the page's clock then. */
-async function drawEveryCard(
-  page: Page,
-  expected: ReadonlySet<string>,
-  pressedAt: number
-): Promise<Drawn> {
-  let inBound: Drawn["inBound"] = { at: 0, ids: [] };
-  for (;;) {
-    // One instant's cards are the reading itself: the loop reads again until a read holds them.
-    const drawn = await drawnTurns(page);
-    const at = drawn.at - pressedAt;
-    if (at <= DRAW_BOUND_MS) inBound = { at, ids: drawn.ids };
-    const { extra, missing } = differ(drawn.ids, expected);
-    if (extra === 0 && missing === 0) return { every: at, inBound, last: drawn.ids };
-    if (at > DRAW_WATCH_MS) return { every: undefined, inBound, last: drawn.ids };
-    // The interval between two reads of the list, which is what rounds the reading up.
-    await pause(DRAW_POLL_MS);
-  }
+/** Waits, with one action that asks the page once a second, until the page's reading of the
+ *  draw (`pressConversation`) holds every card or `DRAW_WATCH_MS` have passed, then reads it
+ *  once. */
+async function drawnInPage(page: Page): Promise<Drawn> {
+  await page.waitForFunction(
+    () => {
+      const record = window.__conversationDraw;
+      return record !== undefined && (record.every !== undefined || record.done === true);
+    },
+    undefined,
+    { polling: 1_000, timeout: DRAW_WATCH_MS + 5_000 }
+  );
+  const record = await page.evaluate(() => window.__conversationDraw);
+  if (record === undefined) throw new Error("the page's reading of the draw never started");
+  return {
+    every: record.every,
+    inBound: record.inBound ?? { at: 0, ids: [] },
+    last: record.last ?? [],
+  };
 }
 
 /** Every long task the page ran from `pressedAt` on, read once `AFTER_DRAW_MS` more have passed in
@@ -305,8 +360,8 @@ async function drawsEveryCardInBounds(browser: Browser, options: ContextOptions)
     await openIssue(page, seed);
     const pressedWall = Date.now();
     // The page's clock at the press, which every reading after it is timed from.
-    const pressedAt = await pressConversation(page);
-    const drawn = await drawEveryCard(page, expected, pressedAt);
+    const pressedAt = await pressConversation(page, [...expected]);
+    const drawn = await drawnInPage(page);
     const tasks = await longTasksFrom(page, pressedAt);
     const pages = await watch.pages();
 

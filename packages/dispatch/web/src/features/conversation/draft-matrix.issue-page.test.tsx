@@ -60,6 +60,7 @@ import {
   BODY,
   commentA,
   commentB,
+  commentThreadPage,
   expectedBack,
   HELD,
   type Held,
@@ -173,6 +174,9 @@ async function openIssuePage(
     spyOn(api, "listIssueAskThreads").mockResolvedValue([]),
     spyOn(api, "listComments").mockImplementation(async (key) =>
       key === issue.key ? [commentA, commentB] : []
+    ),
+    spyOn(api, "listCommentThreads").mockImplementation(async (key) =>
+      commentThreadPage(key === issue.key ? [commentA, commentB] : [])
     ),
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),

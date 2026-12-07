@@ -15,10 +15,12 @@ import type { AgentPart } from "../refs/AgentName";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import {
   buildConversations,
+  type Conversation,
   focusConversation,
   handoffFields,
   listedReplies,
   matchesFilter,
+  sameConversation,
 } from "./conversation-model";
 
 // The rows draw through the shared renderer, whose Markdown engine loads lazily, and they run in
@@ -344,6 +346,8 @@ test("a conversation is unread from the boundary on, and read below it", () => {
   ).toBe(false);
 });
 
+// The Conversation's comments read is the paged route's, which answers no comment on an ask: an
+// ask's reply is in the asks read alone, in the ask's own thread, and a link to it still lands.
 test("an item id resolves to the conversation that holds it", () => {
   const askReply = comment({ ask_id: "ask-1", created_at: "2026-09-10T09:05:00Z", id: "reply-1" });
   const root = comment({ created_at: "2026-09-10T09:00:00Z", id: "comment-1" });
@@ -360,7 +364,7 @@ test("an item id resolves to the conversation that holds it", () => {
   });
   const lists = {
     asks: [askRow({}, [askReply])],
-    comments: [askReply, root, threadReply],
+    comments: [root, threadReply],
     messages: [thread(messageRoot, [messageReply])],
     handoffs: [handoff({ created_at: "2026-09-10T09:03:00Z", id: "handoff-1" })],
   };
@@ -378,6 +382,45 @@ test("an item id resolves to the conversation that holds it", () => {
   });
   expect(focusConversation("handoff-1", lists)).toEqual({ id: "handoff:handoff-1" });
   expect(focusConversation("nothing", lists)).toBeUndefined();
+});
+
+// The Conversation draws a card again only where `sameConversation` says it changed, and
+// `buildConversations` builds every conversation anew whenever any read or the unread boundary
+// moves: the cards over the records the reads kept are the same, one over a record a read
+// replaced is not, and the unread boundary alone changes none.
+test("a conversation rebuilt over the same records is the same card, and one over a new reply or root is not", () => {
+  const root = comment({ created_at: "2026-09-10T09:00:00Z", id: "comment-1" });
+  const reply = comment({
+    created_at: "2026-09-10T09:01:00Z",
+    id: "comment-2",
+    reply_to: "comment-1",
+  });
+  const messageRoot = message({ created_at: "2026-09-10T09:02:00Z", id: "message-1" });
+  const ask = askRow({ created_at: "2026-09-10T09:03:00Z" });
+  const lists = { asks: [ask], comments: [root, reply], messages: [thread(messageRoot)] };
+  const before = build({ ...lists, unreadFrom: "2026-09-10T09:00:00Z" });
+  const same = build({ ...lists, unreadFrom: "2026-09-10T10:00:00Z" });
+  const pairs = before.map((card, index) => [card, same[index]] as const);
+  expect(pairs.map(([left, right]) => left !== right && left.unread !== right?.unread)).toEqual([
+    true,
+    true,
+    true,
+  ]);
+  expect(
+    pairs.map(([left, right]) => right !== undefined && sameConversation(left, right))
+  ).toEqual([true, true, true]);
+
+  const cardOf = (cards: readonly Conversation[]) =>
+    cards.find((card) => card.id === "comment:comment-1");
+  const commentCard = cardOf(before);
+  if (commentCard === undefined) throw new Error("expected comment-1's card");
+  const newReply = cardOf(build({ ...lists, comments: [root, { ...reply }] }));
+  const newRoot = cardOf(build({ ...lists, comments: [{ ...root }, reply] }));
+  if (newReply === undefined || newRoot === undefined) throw new Error("expected comment-1's card");
+  expect({
+    newReply: sameConversation(commentCard, newReply),
+    newRoot: sameConversation(commentCard, newRoot),
+  }).toEqual({ newReply: false, newRoot: false });
 });
 
 // A composer's host lists every comment and message its reads hold, each as it stands: a post its
