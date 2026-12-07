@@ -1062,13 +1062,15 @@ func (items goingSchemaItemsOf) repair(tool string, arguments map[string]any) {
 	case "dispatch_issue_update":
 		// An option goes with a status and no other field (the tool's rule), and writes no field
 		// of its own, so a call that names one gets a status. One set to true is never sent, by
-		// design: a plan writes it out as the rows of the issues it changes.
+		// design: a plan writes it out as the rows of the issues it changes. A fence
+		// (expected_sequence, advances_revision) changes no field either, so a call that names
+		// only a fence gets a field to write.
 		options, named := false, false
 		for name := range arguments {
 			switch name {
 			case optionIncludeChildren, optionUnlinkChildren, optionIncludeParent:
 				options = true
-			case "issue", "reason", "advances_revision":
+			case "issue", "reason", "advances_revision", "expected_sequence":
 			default:
 				named = true
 			}

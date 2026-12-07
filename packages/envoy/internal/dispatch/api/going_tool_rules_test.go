@@ -187,19 +187,22 @@ func TestEachPortedRuleRefusesThePartACallBreaks(t *testing.T) {
 			"status is required with include_parent. Add status, or drop include_parent."},
 		{"an option beside fields of its own", "dispatch_issue_update",
 			map[string]any{"issue": "DSP-1", "status": "todo", "unlink_children": true, "title": "A title", "priority": nil},
-			"With unlink_children, give status alone, and reason when the status is done. This call also names title, priority. Send those fields in a call of their own."},
+			"With unlink_children, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names title, priority. Send those fields in a call of their own."},
 		{"two options named together", "dispatch_issue_update",
 			map[string]any{"issue": "DSP-1", "status": "todo", "include_children": true, "include_parent": true, "title": "A title"},
-			"With include_children and include_parent, give status alone, and reason when the status is done. This call also names title. Send those fields in a call of their own."},
+			"With include_children and include_parent, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names title. Send those fields in a call of their own."},
 		{"three options named together", "dispatch_issue_update",
 			map[string]any{"issue": "DSP-1", "status": "todo", "include_children": true, "unlink_children": true, "include_parent": true, "title": "A title"},
 			"include_children does not go with unlink_children. The open children move with the issue or leave it, so name one of the two. " +
-				"With include_children, unlink_children and include_parent, give status alone, and reason when the status is done. This call also names title. Send those fields in a call of their own."},
+				"With include_children, unlink_children and include_parent, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names title. Send those fields in a call of their own."},
 		{"every part a call breaks, in the rule's order", "dispatch_issue_update",
-			map[string]any{"issue": "DSP-1", "status": "todo", "reason": "Why.", "labels": []any{"board"}, "labels_add": []any{"api"}, "include_parent": true, "title": "A title"},
+			map[string]any{"issue": "DSP-1", "status": "todo", "reason": "Why.", "expected_sequence": 7, "labels": []any{"board"}, "labels_add": []any{"api"}, "include_parent": true, "title": "A title"},
 			"reason goes only with status done: it is the note posted on the issue as it closes, and status todo closes nothing. Drop reason, or set status done to close the issue. " +
-				goingIssueUpdateLabelsRule + " " +
-				"With include_parent, give status alone, and reason when the status is done. This call also names title, labels, labels_add. Send those fields in a call of their own."},
+				goingIssueUpdateFenceRule + " " + goingIssueUpdateLabelsRule + " " +
+				"With include_parent, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names title, labels, labels_add. Send those fields in a call of their own."},
+		{"a fenced close", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "status": "done", "reason": "Shipped.", "expected_sequence": 7},
+			goingIssueUpdateFenceRule},
+		{"a fenced status beside an option", "dispatch_issue_update", map[string]any{"issue": "DSP-1", "status": "todo", "include_parent": true, "expected_sequence": 7}, ""},
 		{"mentions past their count", "dispatch_comment", map[string]any{"issue": "DSP-1", "body": "Hi.", "mentions": []any{
 			"role:a", "role:b", "role:c", "role:d", "role:e", "role:f", "role:g", "role:h", "role:i", "role:j", "role:k"}}, goingCommentMentionLimitRule},
 		{"a mention named twice", "dispatch_comment", map[string]any{"issue": "DSP-1", "body": "Hi.", "mentions": []any{"session:s-1", "session:s-1"}},

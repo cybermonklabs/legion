@@ -513,7 +513,10 @@ func TestAnExpandedChangeRenumbersTheChangesAfterIt(t *testing.T) {
 // TestAChangeWithAnOptionIsHeldToItsToolsRuleBeforeItIsWrittenOut: a change whose call the tool's
 // words refuse - an option with a field of its own, with no status, or an issue that is not there -
 // is refused as the call is refused anywhere, naming the change by its number in the plan as the
-// model wrote it and the fields and values it is refused for, and no plan is kept.
+// model wrote it and the fields and values it is refused for, and no plan is kept. So is an option
+// beside expected_sequence, which the tool takes and the bar cannot keep: the rows the option is
+// written out as are writes of their own, and one sequence would fence none of them as the status
+// change route fences its steps.
 func TestAChangeWithAnOptionIsHeldToItsToolsRuleBeforeItIsWrittenOut(t *testing.T) {
 	t.Parallel()
 	rig := newStatusOptionsRig(t, true)
@@ -541,6 +544,9 @@ func TestAChangeWithAnOptionIsHeldToItsToolsRuleBeforeItIsWrittenOut(t *testing.
 			goingChange("dispatch_issue", map[string]any{"project": "DEMO", "title": "Made by the plan", "force": true, "spec": "An issue the plan makes.\n"}),
 			goingChange("dispatch_issue_update", map[string]any{"issue": "$0", "status": "todo", "include_children": true}, 0)},
 			[]string{"1", "issue", "$0"}},
+		{"an option beside expected_sequence", []map[string]any{goingChange("dispatch_issue_update",
+			map[string]any{"issue": issue, "status": "todo", "include_children": true, "expected_sequence": 1})},
+			[]string{"0", "include_children", "expected_sequence", issue}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			run, refused := rig.proposedPlan(t, tc.changes...)
@@ -578,6 +584,20 @@ func TestACallThatReachesARowWithAnOptionIsStillRefusedBeforeAnyRequest(t *testi
 		if _, err := (GoingCaller{Catalogue: catalogue, Session: goingPlanner, Doer: doer}).Do(context.Background(), "dispatch_issue_update",
 			map[string]any{"issue": "DSP-1", "status": "todo", "include_children": false}); err != nil || len(doer.requests) != 1 {
 			t.Fatalf("the call answered %v after %d request(s), want it sent once", err, len(doer.requests))
+		}
+	})
+	t.Run("an update's expected_sequence goes to the route as the call sent it", func(t *testing.T) {
+		doer := &countingDoer{}
+		if _, err := (GoingCaller{Catalogue: catalogue, Session: goingPlanner, Doer: doer}).Do(context.Background(), "dispatch_issue_update",
+			map[string]any{"issue": "DSP-1", "status": "todo", "expected_sequence": 42}); err != nil || len(doer.requests) != 1 {
+			t.Fatalf("the call answered %v after %d request(s), want it sent once", err, len(doer.requests))
+		}
+		var body map[string]any
+		if err := json.NewDecoder(doer.requests[0].Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["expected_sequence"] != float64(42) || body["status"] != "todo" {
+			t.Fatalf("the PATCH sent %v, want status todo fenced on expected_sequence 42", body)
 		}
 	})
 }

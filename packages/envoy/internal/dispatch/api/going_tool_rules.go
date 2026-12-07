@@ -109,6 +109,7 @@ const (
 	goingIssueUpdateDoneRule   = "status done requires reason, a non-empty note saying why the issue is closing, posted on the issue before it closes so the close carries its note"
 	goingIssueUpdateReasonRule = "reason goes only with status done"
 	goingIssueUpdateLabelsRule = "labels_add goes without labels: labels replaces every label the issue holds and labels_add adds to them, so name the labels to add in labels_add alone, or the whole set in labels alone."
+	goingIssueUpdateFenceRule  = "expected_sequence goes without reason and without status done: a close posts its reason on the issue as a message before the close is sent, and that message moves the issue's last event sequence, so a fenced close would always be refused 409 ISSUE_CHANGED and leave its reason on the issue. Drop expected_sequence to close the issue."
 
 	goingCommentTurnRule          = "turn requires reply_to_ask: turn says who holds an open ask's thread after the reply. Pass reply_to_ask with the open ask's id, or drop turn."
 	goingCommentMentionMax        = 10
@@ -302,8 +303,8 @@ func goingStatusOptionsOf(call goingRuleCall) []string {
 // goingStatusOptionsProblem is the refusal of the parts of the options' rule call breaks, "" where
 // it keeps it or sets no option to true (`issueStatusOptionsProblem`): include_children never goes
 // with unlink_children, nor with status done, which only a person signed in at a browser may do;
-// every option needs a status; and an option goes with status alone, and with reason when the
-// status is done.
+// every option needs a status; and an option goes with status, with reason when the status is
+// done and with expected_sequence when it is not, and with no other field.
 func goingStatusOptionsProblem(call goingRuleCall) string {
 	options := goingStatusOptionsOf(call)
 	if len(options) == 0 {
@@ -323,7 +324,7 @@ func goingStatusOptionsProblem(call goingRuleCall) string {
 		goingIfBroken(!(call[optionIncludeChildren] == true && call[optionUnlinkChildren] == true), goingOptionsExclusiveRule),
 		goingIfBroken(!(call[optionIncludeChildren] == true && call["status"] == "done"), goingOptionsDoneRule),
 		goingIfBroken(call.isText("status"), fmt.Sprintf("status is required with %s. Add status, or drop %s.", named, named)),
-		goingIfBroken(len(others) == 0, fmt.Sprintf("With %s, give status alone, and reason when the status is done. This call also names %s. "+
+		goingIfBroken(len(others) == 0, fmt.Sprintf("With %s, give status alone, with reason when the status is done or expected_sequence when it is not. This call also names %s. "+
 			"Send those fields in a call of their own.", named, strings.Join(others, ", "))),
 	)
 }
@@ -352,15 +353,18 @@ func goingIssueReasonProblem(call goingRuleCall) string {
 }
 
 // goingIssueUpdateProblem is dispatch_issue_update's rule (`issueUpdateProblem`): a reason goes
-// with status done and with nothing else, labels and labels_add never go together, as the route
-// refuses both (400 LABELS_INPUT), an option of the status change goes with status alone
-// (goingStatusOptionsProblem), and the update names at least one field to change. It names every
-// part of the reason's, the labels' and the options' rules the call broke, joined by one space, so
-// its caller fixes them all and calls once. The field part is read only when the call keeps those
-// three: a call refused for its reason is never told it names no field.
+// with status done and with nothing else; expected_sequence goes without reason and without status
+// done, since a close posts its reason as a message, which moves the sequence, before the close is
+// sent; labels and labels_add never go together, as the route refuses both (400 LABELS_INPUT); an
+// option of the status change goes with status alone (goingStatusOptionsProblem); and the update
+// names at least one field to change. It names every part of the reason's, the fence's, the
+// labels' and the options' rules the call broke, joined by one space, so its caller fixes them all
+// and calls once. The field part is read only when the call keeps those four: a call refused for
+// its reason is never told it names no field.
 func goingIssueUpdateProblem(call goingRuleCall, _ string) string {
 	broken := goingBrokenParts(
 		goingIssueReasonProblem(call),
+		goingIfBroken(!call.has("expected_sequence") || (!call.has("reason") && call["status"] != "done"), goingIssueUpdateFenceRule),
 		goingIfBroken(!(call.has("labels") && call.has("labels_add")), goingIssueUpdateLabelsRule),
 		goingStatusOptionsProblem(call),
 	)

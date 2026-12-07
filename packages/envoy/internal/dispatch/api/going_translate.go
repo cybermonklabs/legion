@@ -1401,7 +1401,9 @@ func goingTranslateClaim(_ context.Context, _ goingReader, call goingCallInput) 
 // empty are cleared, `before` and `after` are the rank's neighbours, `labels_add` is sent as the
 // route takes it, adding to the labels the issue holds when the write commits, `advances` is the
 // priority ids the issue states and `advances_revision` the revision the read it answers returned
-// (the route's own compare-and-set), `external_links` adds the links named to the set the issue
+// (the route's own compare-and-set), `expected_sequence` the issue's last_seq as the caller's own
+// read gave it, which the route fences the write on (409 ISSUE_CHANGED), `external_links` adds the
+// links named to the set the issue
 // holds (the route replaces the set; an empty list clears it), and a `reason`, which
 // goingUnsendable takes only beside a close, is posted on the issue as a message
 // before the close, as `dispatch issue-update --reason` posts it (updateIssueInput has no reason
@@ -1412,7 +1414,7 @@ func goingTranslateClaim(_ context.Context, _ goingReader, call goingCallInput) 
 func goingTranslateIssueUpdate(ctx context.Context, read goingReader, call goingCallInput) (goingCall, error) {
 	arguments, key := call.arguments, call.path["key"]
 	body := goingPick(arguments, "status", "title", "labels", "labels_add", "priority", "assignee", "route",
-		"blocked_by", "components", "advances", "advances_revision", "due_date")
+		"blocked_by", "components", "advances", "advances_revision", "due_date", "expected_sequence")
 	for _, name := range []string{"parent", "repo"} {
 		if value, named := arguments[name]; named {
 			if value == "" {

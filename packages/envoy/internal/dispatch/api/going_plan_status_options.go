@@ -221,6 +221,17 @@ func (a *AgentListener) statusOptionRows(ctx context.Context, doer GoingDoer, e 
 	if reason := goingToolRules[change.Tool](arguments, entry.rule); reason != "" {
 		return nil, refused(GoingArgumentError{Action: change.Tool, Reason: reason})
 	}
+	// The route fences each step of a status change on one expected_sequence, and counts the
+	// events its own earlier steps appended on the named issue as its own (issueWriteFence). Each
+	// row written out here is a write of its own, so no row can carry that fence as the route
+	// does: a row before the named issue's own would move its sequence.
+	if _, fenced := arguments["expected_sequence"]; fenced {
+		return nil, goingAgentRefusal(agentwire.CodeCallRefused,
+			"change %d (%s with %s): expected_sequence fences one write on your read of %s, and this plan writes %s out as one update "+
+				"for each issue it changes, each a write of its own, so the sequence would fence none of them as the route does. "+
+				"Drop expected_sequence, or propose the status without %s",
+			index, change.Tool, strings.Join(options, ", "), goingText(arguments, "issue"), strings.Join(options, ", "), strings.Join(options, ", "))
+	}
 
 	// The named issue is read as the person, so an issue they may not read, or that is not there,
 	// is refused in the route's words and the key the rows name is the issue's own.
