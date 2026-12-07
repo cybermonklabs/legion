@@ -6,18 +6,23 @@
 // the parts of its services' start from its
 // test.outputs/services-start.jsonl, its median with that start against half its size's limit, and
 // its suite's work path from the run's jobs API, and it decides whether the target moves or waits,
-// with the bar that keeps it. Then it checks bazel/go/services-kept.txt against the targets the
-// record names as waiting.
+// with the bar that keeps it. A target that a line of bazel/go/services-r10-exceptions.txt names is
+// excepted before any measurement: an image-subject test that keeps Docker in a no-sandbox target
+// of its own and takes no service URL from the job, by the approved test-isolation spec version the
+// line's hash names, so it owns no server and keeps none of the job's (R10's exceptions). Then it
+// checks bazel/go/services-kept.txt against the targets the record names as waiting.
 //
 // Usage:
 //
 //	bash bazel/services-inventory.sh --members > members.tsv
 //	go -C tools run ./servicespilot --runs <run id>... --members <file> --out <file>
-//	    [--kept <file>] [--workflows <dir>] [--dir <dir>]
+//	    [--kept <file>] [--exceptions <file>] [--workflows <dir>] [--dir <dir>]
 //
 // --members is the inventory's member list: a label, a tab and comma-separated classes per line.
 // --kept defaults to bazel/go/services-kept.txt. A missing kept file reads as empty.
-// --workflows defaults to .github/workflows. Both defaults are relative to the checkout root.
+// --exceptions defaults to bazel/go/services-r10-exceptions.txt: each line that does not start
+// with # is <label> docker-subject sha256:<64 hex digits>. A missing exceptions file is empty.
+// --workflows defaults to .github/workflows. The three defaults are relative to the checkout root.
 // --dir saves downloads in <dir>/<run id>/. An existing jobs.json uses that saved snapshot without
 // another download. Without --dir, the command removes its temporary downloads when it exits.
 // `go -C tools` resolves relative argument paths from tools/.
@@ -34,8 +39,8 @@
 // cancelled or had not ended reads no work path.
 //
 // Exit codes: 0 the record written and the kept file agrees with it; 1 a measurement the reader
-// refuses (no record is written) or a kept file that disagrees with the record (the record is
-// written); 2 a usage error.
+// refuses or a malformed exceptions line (no record is written), or a kept file that disagrees
+// with the record (the record is written); 2 a usage error.
 package main
 
 import (
@@ -52,15 +57,16 @@ func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-const usage = "usage: go -C tools run ./servicespilot --runs <run id>[@<attempt>]... --members <file> --out <file> [--kept <file>] [--workflows <dir>] [--dir <dir>]"
+const usage = "usage: go -C tools run ./servicespilot --runs <run id>[@<attempt>]... --members <file> --out <file> [--kept <file>] [--exceptions <file>] [--workflows <dir>] [--dir <dir>]"
 
 type options struct {
-	runs      []runRef
-	members   string
-	out       string
-	kept      string
-	workflows string
-	dir       string
+	runs       []runRef
+	members    string
+	out        string
+	kept       string
+	exceptions string
+	workflows  string
+	dir        string
 }
 
 // parseArgs reads the command line. --runs takes every argument after it up to the next flag, so
@@ -91,7 +97,7 @@ func parseArgs(args []string) (options, error) {
 				seen[ref] = true
 				o.runs = append(o.runs, ref)
 			}
-		case "--members", "--out", "--kept", "--workflows", "--dir":
+		case "--members", "--out", "--kept", "--exceptions", "--workflows", "--dir":
 			if !inline {
 				if i+1 >= len(args) {
 					return o, fmt.Errorf("%s needs a value", name)
@@ -106,6 +112,8 @@ func parseArgs(args []string) (options, error) {
 				o.out = value
 			case "--kept":
 				o.kept = value
+			case "--exceptions":
+				o.exceptions = value
 			case "--workflows":
 				o.workflows = value
 			case "--dir":
@@ -156,14 +164,17 @@ func (r refused) Error() string {
 
 // pilot reads the runs, writes the record and answers the kept file's disagreements with it.
 func pilot(o options, args []string, stdout, stderr io.Writer) ([]string, error) {
-	// The root holds the defaults and names the reader's commit; a run with both paths given needs
+	// The root holds the defaults and names the reader's commit; a run with each path given needs
 	// no root, and its commit reads as unknown outside a checkout.
 	root, rootErr := repositoryRoot()
-	if rootErr != nil && (o.kept == "" || o.workflows == "") {
+	if rootErr != nil && (o.kept == "" || o.exceptions == "" || o.workflows == "") {
 		return nil, rootErr
 	}
 	if o.kept == "" {
 		o.kept = filepath.Join(root, "bazel", "go", "services-kept.txt")
+	}
+	if o.exceptions == "" {
+		o.exceptions = filepath.Join(root, "bazel", "go", "services-r10-exceptions.txt")
 	}
 	if o.workflows == "" {
 		o.workflows = filepath.Join(root, ".github", "workflows")
@@ -173,6 +184,10 @@ func pilot(o options, args []string, stdout, stderr io.Writer) ([]string, error)
 		return nil, err
 	}
 	kept, err := readKept(o.kept)
+	if err != nil {
+		return nil, err
+	}
+	excepted, err := readExceptions(o.exceptions)
 	if err != nil {
 		return nil, err
 	}
@@ -202,7 +217,7 @@ func pilot(o options, args []string, stdout, stderr io.Writer) ([]string, error)
 		}
 		runs = append(runs, r)
 	}
-	rec, err := analyze(runs, members, wf)
+	rec, err := analyze(runs, members, wf, excepted)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +243,7 @@ func repositoryRoot() (string, error) {
 		}
 		parent := filepath.Dir(dir)
 		if parent == dir {
-			return "", errors.New("no directory at or above the working directory holds .github/workflows/ci.yaml; give --kept and --workflows")
+			return "", errors.New("no directory at or above the working directory holds .github/workflows/ci.yaml; give --kept, --exceptions and --workflows")
 		}
 		dir = parent
 	}

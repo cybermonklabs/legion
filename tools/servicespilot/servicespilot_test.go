@@ -366,7 +366,8 @@ type reading struct {
 }
 
 // read runs the command over runs, after writing them under a new --dir, with members (a label and
-// its classes, tab-separated, each) and, when kept is not nil, a kept file of those lines.
+// its classes, tab-separated, each), when kept is not nil, a kept file of those lines, and no
+// exceptions file.
 func read(t *testing.T, runs []fakeRun, members []string, kept []string) reading {
 	t.Helper()
 	return readWith(t, "testdata/workflows", runs, members, kept)
@@ -374,6 +375,12 @@ func read(t *testing.T, runs []fakeRun, members []string, kept []string) reading
 
 // readWith is read with the workflow files of workflows.
 func readWith(t *testing.T, workflows string, runs []fakeRun, members []string, kept []string) reading {
+	t.Helper()
+	return readExcepting(t, workflows, runs, members, kept, nil)
+}
+
+// readExcepting is readWith with, when exceptions is not nil, an exceptions file of those lines.
+func readExcepting(t *testing.T, workflows string, runs []fakeRun, members, kept, exceptions []string) reading {
 	t.Helper()
 	dir := t.TempDir()
 	var ids []string
@@ -387,8 +394,12 @@ func readWith(t *testing.T, workflows string, runs []fakeRun, members []string, 
 	if kept != nil {
 		writeFile(t, keptFile, []byte(strings.Join(kept, "\n")+"\n"))
 	}
+	exceptionsFile := filepath.Join(dir, "services-r10-exceptions.txt")
+	if exceptions != nil {
+		writeFile(t, exceptionsFile, []byte(strings.Join(exceptions, "\n")+"\n"))
+	}
 	return readArgs(t, dir, append(append([]string{"--runs"}, ids...),
-		"--members", membersFile, "--kept", keptFile, "--workflows", workflows,
+		"--members", membersFile, "--kept", keptFile, "--exceptions", exceptionsFile, "--workflows", workflows,
 		"--dir", filepath.Join(dir, "runs"), "--out", filepath.Join(dir, "services-pilot.md")))
 }
 
@@ -827,6 +838,94 @@ func TestTheKeptFileHoldsExactlyTheWaitingTargets(t *testing.T) {
 			r.wantStderr(t, row.want...)
 			if r.record == "" {
 				t.Error("a kept file that disagrees left no record; the record stands and the check fails")
+			}
+		})
+	}
+}
+
+// approvedSpec is the content hash of the approved test-isolation spec version that excepts an
+// image-subject test from R10 (bazel/services-inventory.sh's APPROVED).
+const approvedSpec = "sha256:30d59e9abf6a6fcc1e666946597f360e6a9df2138dff4ee9d2202986a8ba3a6d"
+
+// A target that a line of the exceptions file names keeps Docker in a no-sandbox target of its own
+// and takes no service URL from the job: it owns no server and keeps none of the job's, so it is
+// excepted before any measurement, naming its line's spec version, whether or not it ran and
+// whatever bar its results break, and it is neither in the waiting set nor a line the kept file
+// needs. Its results stay in the targets table. A malformed line writes no record and names its
+// file and line; a missing file changes no line of the record.
+func TestAnExceptionsLineExceptsItsTargetBeforeAnyMeasurement(t *testing.T) {
+	const core = "//packages/envoy/infra/core:core_image_health_test"
+	const bar = "half-limit race@x86-64 165.0s/300s"
+	kinds := moved(pgTarget)
+	runs := []fakeRun{
+		daemonRun(2, 600, 600, kinds, []fakeResult{pg(20)}, []fakeResult{pg(160)}),
+		daemonRun(3, 600, 600, kinds, []fakeResult{pg(30)}, []fakeResult{pg(170)}),
+	}
+	members := []string{pgTarget + "\tpostgres", core + "\tpostgres,nats"}
+	comment := "# The image-subject tests that keep Docker in a no-sandbox target of their own."
+	pgLine := pgTarget + " docker-subject " + approvedSpec
+	coreLine := core + " docker-subject " + approvedSpec
+	// The lines the reader wrote for these runs before it read an exceptions file.
+	targets := []string{
+		"| `" + pgTarget + "` | — | postgres | medium | 300 | plain@x86-64 | daemon-go | 2, 3 | 2 | 2 | — | 25.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — |",
+		"| `" + pgTarget + "` | — | postgres | medium | 300 | race@x86-64 | daemon-go | 2, 3 | 2 | 2 | — | 165.000 | 4.828 | 1.402 | 0.732 | 0.912 | 2.513 | — | — | — | — | — | linux-sandbox | — | — | — | — |",
+		"| `" + core + "` | — | postgres, nats | — | — | — | — | — | 0 | 0 | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — | — |",
+	}
+	pgWaits := "| `" + pgTarget + "` | postgres | waits | " + bar + " | its median with its start in race@x86-64, 165.000 s, is over half its limit of 300 s: it keeps the job's server until a cut brings it within its bars |"
+	coreNotMeasured := "| `" + core + "` | postgres, nats | not measured | — | no executed result in the runs read |"
+	excepted := func(label, classes string) string {
+		return "| `" + label + "` | " + classes + " | excepted | — | a line of services-r10-exceptions.txt excepts it from R10 by the approved test-isolation spec version " + approvedSpec +
+			": it keeps Docker in a no-sandbox target of its own and takes no service URL from the job, so it owns no server and keeps none of the job's |"
+	}
+	with := func(lines ...string) []string { return append(slices.Clone(targets), lines...) }
+	for _, row := range []struct {
+		name       string
+		exceptions []string // the exceptions file's lines; nil leaves it missing
+		kept       []string
+		lines      []string // whole lines of the record
+		waiting    string   // in the record's kept-file lines
+		summary    string   // the end of stdout
+		stderr     []string // when the reader refuses the exceptions file, and writes no record
+	}{
+		{name: "a missing file changes nothing", kept: []string{pgTarget + "\tpostgres\t" + bar},
+			lines: with(pgWaits, coreNotMeasured), waiting: pgTarget + "\tpostgres\t" + bar, summary: ": 2 targets, 1 waiting\n"},
+		{name: "a listed target with no executed result is excepted", exceptions: []string{comment, coreLine}, kept: []string{pgTarget + "\tpostgres\t" + bar},
+			lines: with(pgWaits, excepted(core, "postgres, nats")), waiting: pgTarget + "\tpostgres\t" + bar, summary: ": 2 targets, 1 waiting\n"},
+		{name: "a listed target whose results break a bar is excepted and does not wait", exceptions: []string{comment, coreLine, pgLine},
+			lines: with(excepted(pgTarget, "postgres"), excepted(core, "postgres, nats")), waiting: "None.", summary: ": 2 targets, 0 waiting\n"},
+		{name: "two fields", exceptions: []string{comment, core + " docker-subject"},
+			stderr: []string{`services-r10-exceptions.txt:2 "` + core + ` docker-subject"`, "2 fields separated by spaces, not 3"}},
+		{name: "fields separated by tabs", exceptions: []string{comment, core + "\tdocker-subject\t" + approvedSpec},
+			stderr: []string{"services-r10-exceptions.txt:2 ", "1 field separated by spaces, not 3"}},
+		{name: "another route", exceptions: []string{comment, core + " docker-socket " + approvedSpec},
+			stderr: []string{"services-r10-exceptions.txt:2 ", `its route is "docker-socket", not docker-subject`}},
+		{name: "a short hash", exceptions: []string{comment, coreLine[:len(coreLine)-1]},
+			stderr: []string{"services-r10-exceptions.txt:2 ", `its spec version "` + approvedSpec[:len(approvedSpec)-1] + `" is not sha256: and 64 hex digits`}},
+		{name: "a hash of another algorithm after a good line", exceptions: []string{comment, coreLine, pgTarget + " docker-subject sha512:" + approvedSpec[len("sha256:"):]},
+			stderr: []string{"services-r10-exceptions.txt:3 ", "is not sha256: and 64 hex digits"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r := readExcepting(t, "testdata/workflows", runs, members, row.kept, row.exceptions)
+			if row.stderr != nil {
+				r.wantCode(t, 1)
+				r.wantStderr(t, append(row.stderr, "no record is written")...)
+				if r.record != "" || r.stdout != "" {
+					t.Errorf("a malformed exceptions file wrote a record; stdout %q, record:\n%s", r.stdout, r.record)
+				}
+				return
+			}
+			r.wantCode(t, 0)
+			r.wantRecord(t, "names is excepted, one of R10's exceptions: an image-subject test that keeps Docker in a no-sandbox target of its own and takes no service URL from the job")
+			for _, line := range row.lines {
+				if !strings.Contains(r.record, "\n"+line+"\n") {
+					t.Errorf("the record holds no line %q; record:\n%s", line, r.record)
+				}
+			}
+			if got := r.section(t, "## Waiting Postgres targets, as bazel/go/services-kept.txt lines"); !strings.Contains(got, row.waiting) {
+				t.Errorf("the kept-file lines hold no %q:\n%s", row.waiting, got)
+			}
+			if !strings.HasSuffix(r.stdout, row.summary) {
+				t.Errorf("stdout %q does not end %q", r.stdout, row.summary)
 			}
 		})
 	}

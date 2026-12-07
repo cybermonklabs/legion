@@ -110,11 +110,11 @@ type action struct {
 	Configs []*configLine
 }
 
-// decision is a member's outcome: it moves, it waits for a cut on the job's server, or the pilot
-// has not measured it.
+// decision is a member's outcome: it moves, it waits for a cut on the job's server, it needs no
+// service, R10 excepts it, or the pilot has not measured it.
 type decision struct {
 	Member  member
-	Status  string // "moves", "waits" or "not measured"
+	Status  string // "moves", "waits", "needs no service", "excepted" or "not measured"
 	Bar     string // the bar it breaks, in the kept file's form; "" for none
 	Reason  string
 	Service string // the job's service a waiting Postgres target keeps: postgres or postgres-5433
@@ -320,8 +320,9 @@ func median(values []float64) float64 {
 	return (s[len(s)/2-1] + s[len(s)/2]) / 2
 }
 
-// analyze reads each member's results from the runs and decides each target.
-func analyze(runs []*runData, members []member, wf *workflows) (*record, error) {
+// analyze reads each member's results from the runs and decides each target, the targets excepted
+// names among them.
+func analyze(runs []*runData, members []member, wf *workflows, excepted exceptions) (*record, error) {
 	index := memberIndex(members)
 	rec := &record{Runs: runs}
 	var all []*measurement
@@ -407,7 +408,7 @@ func analyze(runs []*runData, members []member, wf *workflows) (*record, error) 
 	}
 	status := map[string]string{}
 	for _, m := range members {
-		d := decide(m, rec.Actions, ruleOf)
+		d := decide(m, rec.Actions, ruleOf, excepted)
 		rec.Decisions = append(rec.Decisions, d)
 		status[m.Label] = d.Status
 	}
@@ -779,9 +780,16 @@ func suites(runs []*runData, all []*measurement, wf *workflows) ([]*suiteRun, []
 // decide applies the bars to one member: each configuration needs two results with the start; a
 // median over half the limit in any configuration, or a suite the move takes over 480 s, is a
 // bar; a Postgres target with a bar waits, and a NATS target, or a target that starts its servers
-// itself, moves with it named (D2).
-func decide(m member, actions []*action, ruleOf map[string]*suiteRule) decision {
+// itself, moves with it named (D2). A target that a line of the exceptions file names is excepted
+// before any of that: it keeps Docker in a no-sandbox target of its own and takes no service URL
+// from the job, so it has no start to measure and no job's server to keep.
+func decide(m member, actions []*action, ruleOf map[string]*suiteRule, excepted exceptions) decision {
 	d := decision{Member: m}
+	if version, ok := excepted.Version[m.Label]; ok {
+		d.Status = "excepted"
+		d.Reason = fmt.Sprintf("a line of %s excepts it from R10 by the approved test-isolation spec version %s: it keeps Docker in a no-sandbox target of its own and takes no service URL from the job, so it owns no server and keeps none of the job's", excepted.File, version)
+		return d
+	}
 	if m.noService() {
 		return decideNoService(d, actions)
 	}

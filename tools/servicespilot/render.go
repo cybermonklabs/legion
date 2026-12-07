@@ -224,6 +224,8 @@ func render(rec *record) string {
 	line("A NATS target always moves (D2), and its line names any bar it breaks.")
 	line("A target that starts its servers itself and takes no Postgres or NATS server has no job's server to keep: it moves, and its line names any bar it breaks.")
 	line("A no-service target needs no service, a result apart from not measured: it neither moves nor waits.")
+	line("A target that a line of bazel/go/services-r10-exceptions.txt names is excepted, one of R10's exceptions: an image-subject test that keeps Docker in a no-sandbox target of its own and takes no service URL from the job, by the approved test-isolation spec version the line's hash names.")
+	line("It owns no server and keeps none of the job's, so it has no start to measure and is decided before any measurement: it neither moves nor waits, its line names that version, and the kept file has no line for it.")
 	line("")
 	line("| target | services | decision | bar | why |")
 	line("| --- | --- | --- | --- | --- |")

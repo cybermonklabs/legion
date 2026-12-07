@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -511,6 +512,56 @@ func readKept(path string) ([]keptLine, error) {
 		lines = append(lines, keptLine{Number: n + 1, Text: line, Fields: strings.Split(line, "\t")})
 	}
 	return lines, nil
+}
+
+// exceptions are the lines of bazel/go/services-r10-exceptions.txt, R10's exceptions: each names an
+// image-subject test that keeps Docker in a no-sandbox target of its own, starts no service and
+// takes no service URL from the job, by the approved test-isolation spec version its hash names.
+type exceptions struct {
+	File    string            // the file's name, as the record gives it
+	Version map[string]string // each label's spec version, sha256:<64 hex digits>
+}
+
+// specVersion is the content hash of a spec version, as an exceptions line gives it.
+var specVersion = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
+
+// readExceptions reads the exceptions file; a missing file is empty. Each line that does not start
+// with # is <label> docker-subject <spec version>, three fields separated by spaces; a file with any
+// other line is refused, each such line named, and no record is written over it.
+func readExceptions(path string) (exceptions, error) {
+	e := exceptions{File: filepath.Base(path), Version: map[string]string{}}
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return e, nil
+	} else if err != nil {
+		return e, err
+	}
+	if len(data) == 0 {
+		return e, nil
+	}
+	var bad []string
+	for n, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
+		if strings.HasPrefix(line, "#") {
+			continue
+		}
+		var why string
+		switch fields := strings.Split(line, " "); {
+		case len(fields) != 3:
+			why = plural(len(fields), "field") + " separated by spaces, not 3"
+		case fields[1] != "docker-subject":
+			why = fmt.Sprintf("its route is %q, not docker-subject", fields[1])
+		case !specVersion.MatchString(fields[2]):
+			why = fmt.Sprintf("its spec version %q is not sha256: and 64 hex digits", fields[2])
+		default:
+			e.Version[fields[0]] = fields[2]
+			continue
+		}
+		bad = append(bad, fmt.Sprintf("%s:%d %q is not <label> docker-subject sha256:<64 hex digits>: %s", e.File, n+1, line, why))
+	}
+	if len(bad) > 0 {
+		return e, fmt.Errorf("%s holds %d line(s) that name no exception, so no record is written:\n  %s", e.File, len(bad), strings.Join(bad, "\n  "))
+	}
+	return e, nil
 }
 
 // waitingTarget is a Postgres target the record names as waiting, with the service it keeps on the
