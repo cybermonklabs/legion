@@ -53,7 +53,7 @@ func seedPath(path string, v reflect.Value) (string, bool) {
 	switch v.Kind() {
 	case reflect.String:
 		return path, bus.HoldsSeed(v.String())
-	case reflect.Bool, reflect.Int:
+	case reflect.Bool, reflect.Int, reflect.Float64:
 		return "", false
 	case reflect.Pointer:
 		if v.IsNil() {

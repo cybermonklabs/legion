@@ -1,0 +1,244 @@
+package aws
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
+	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/secretsmanager"
+	"github.com/pulumi/pulumi-command/sdk/go/command/local"
+	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
+	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+
+	"github.com/sjawhar/envoy/infra/core"
+)
+
+// postgresImage is the client every Dispatch database task but the backup's dump runs; it matches
+// the server's major version, 16, so a dump the backup writes restores as built.
+const postgresImage = "postgres:16.11-alpine"
+
+// databaseServer is the PostgreSQL server Dispatch's database lives on: its endpoint, the
+// valueFrom of the master password, the secret the bootstrap's execution role reads it from, the
+// master's name, the server's security group, and the roles granted CONNECT.
+type databaseServer struct {
+	endpoint        pulumi.StringOutput
+	masterValueFrom pulumi.StringOutput
+	masterSecretArn pulumi.StringOutput
+	masterUsername  string
+	securityGroup   pulumi.StringOutput
+	connectRoles    pulumi.StringArrayOutput
+}
+
+// resolveDatabaseServer returns the server existingDatabaseServer names, whose master secret's
+// whole value is the password, or makes one (newAurora).
+func (b *dispatchBuild) resolveDatabaseServer() (databaseServer, error) {
+	if e := b.args.ExistingDatabaseServer; e != nil {
+		roles := pulumi.StringArray{}.ToStringArrayOutput()
+		if e.ConnectRoles != nil {
+			roles = e.ConnectRoles.ToStringArrayOutput()
+		}
+		return databaseServer{
+			endpoint:        e.Endpoint.ToStringOutput(),
+			masterValueFrom: e.MasterSecretArn.ToStringOutput(),
+			masterSecretArn: e.MasterSecretArn.ToStringOutput(),
+			masterUsername:  e.MasterUsername,
+			securityGroup:   e.SecurityGroupId.ToStringOutput(),
+			connectRoles:    roles,
+		}, nil
+	}
+	return b.newAurora()
+}
+
+// percentEncode is Python's urllib.parse.quote(s, safe=""): every byte but A-Za-z0-9-._~ as %XX.
+func percentEncode(s string) string {
+	var out strings.Builder
+	for _, c := range []byte(s) {
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.IndexByte("-._~", c) >= 0 {
+			out.WriteByte(c)
+		} else {
+			fmt.Fprintf(&out, "%%%02X", c)
+		}
+	}
+	return out.String()
+}
+
+// bootstrapScript is the bootstrap task's shell: psql as the master, creating Dispatch's login role
+// and database, refusing the database to PUBLIC, granting CONNECT to each of connectRoles (each its
+// own psql variable of its own name), and enabling pgvector in it.
+func bootstrapScript(connectRoles []string) string {
+	sets, vars, places := "", make([]string, len(connectRoles)), make([]string, len(connectRoles))
+	for i, r := range connectRoles {
+		sets += "  --set=" + r + "=" + r + " \\\n"
+		vars[i], places[i] = ":'"+r+"'", "%I"
+	}
+	grant := ""
+	if len(connectRoles) > 0 {
+		grant = "SELECT format('GRANT CONNECT ON DATABASE %I TO " + strings.Join(places, ", ") + "', :'dispatch_database', " +
+			strings.Join(vars, ", ") + ") \\gexec\n"
+	}
+	return `set -eu
+export PGPASSWORD="$DISPATCH_MASTER_PASSWORD"
+psql --set=ON_ERROR_STOP=1 \
+  --host="$DISPATCH_DB_HOST" --username="$DISPATCH_MASTER_USERNAME" --dbname=postgres \
+  --set=dispatch_database="$DISPATCH_DATABASE" \
+  --set=dispatch_username="$DISPATCH_DB_USERNAME" \
+` + sets + `  --set=dispatch_password="$DISPATCH_DB_PASSWORD" <<'SQL'
+SELECT format('CREATE ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS PASSWORD %L', :'dispatch_username', :'dispatch_password')
+WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'dispatch_username') \gexec
+SELECT format('ALTER ROLE %I LOGIN PASSWORD %L', :'dispatch_username', :'dispatch_password') \gexec
+SELECT format('GRANT %I TO CURRENT_USER', :'dispatch_username') \gexec
+SELECT format('CREATE DATABASE %I OWNER %I', :'dispatch_database', :'dispatch_username')
+WHERE NOT EXISTS (SELECT 1 FROM pg_database WHERE datname = :'dispatch_database') \gexec
+SELECT format('REVOKE CONNECT, TEMPORARY ON DATABASE %I FROM PUBLIC', :'dispatch_database') \gexec
+` + grant + `\connect :dispatch_database
+CREATE EXTENSION IF NOT EXISTS vector;
+SQL
+`
+}
+
+// newCredentials registers <name>-database-credentials, the secret holding Dispatch's login and
+// DATABASE_URL, protected under deletionProtection.
+func (b *dispatchBuild) newCredentials() error {
+	args := &secretsmanager.SecretArgs{
+		Name:        pulumi.String(b.s.secretPrefix + "database-credentials"),
+		Description: pulumi.String("Database credentials for native Dispatch; contains the service DATABASE_URL."),
+		Tags:        b.tags("-db"),
+	}
+	if b.s.disposable {
+		args.RecoveryWindowInDays = pulumi.Int(0)
+	}
+	var err error
+	b.credentials, err = secretsmanager.NewSecret(b.ctx, b.s.logical("database-credentials"), args, withOpts(b.child, pulumi.Protect(b.s.protect))...)
+	return err
+}
+
+// newBootstrap registers the login's password and its credentials version, then the bootstrap task
+// and the Command that runs it once per change of its task, server or secrets.
+func (b *dispatchBuild) newBootstrap() error {
+	s := b.s
+	password, err := random.NewRandomPassword(b.ctx, s.logical("database-password"), &random.RandomPasswordArgs{
+		Length: pulumi.Int(40), Special: pulumi.Bool(true), OverrideSpecial: pulumi.String("_-%"),
+	}, b.child...)
+	if err != nil {
+		return err
+	}
+	value := pulumi.All(b.db.endpoint, password.Result).ApplyT(func(v []any) string {
+		host, pw := v[0].(string), v[1].(string)
+		return core.PyJSON(core.Object{
+			{Key: "username", Value: s.databaseUser},
+			{Key: "password", Value: pw},
+			{Key: "database_url", Value: "postgres://" + s.databaseUser + ":" + percentEncode(pw) + "@" + host + ":5432/" + s.databaseName + "?sslmode=require"},
+		}, core.PyJSONOptions{EnsureASCII: true})
+	}).(pulumi.StringOutput)
+	version, err := secretsmanager.NewSecretVersion(b.ctx, s.logical("database-credentials-value"), &secretsmanager.SecretVersionArgs{
+		SecretId: b.credentials.ID(), SecretString: pulumi.ToSecret(value).(pulumi.StringOutput),
+	}, b.child...)
+	if err != nil {
+		return err
+	}
+	attachment, err := b.attachExecutionPolicy("bootstrap-execution-policy", b.roles.bootstrap)
+	if err != nil {
+		return err
+	}
+	read, err := b.inlinePolicy("bootstrap-secrets-read", b.roles.bootstrap,
+		pulumi.All(b.db.masterSecretArn, b.credentials.Arn).ApplyT(func(v []any) string {
+			return secretReadPolicy(v[0].(string), v[1].(string))
+		}).(pulumi.StringOutput))
+	if err != nil {
+		return err
+	}
+	logs, err := b.logGroup("bootstrap-log-group", s.physical("bootstrap"), 14, "-db")
+	if err != nil {
+		return err
+	}
+	container := s.logical("database-bootstrap")
+	definitions := pulumi.All(b.db.endpoint, b.db.masterValueFrom, b.credentials.Arn, logs.Name, b.db.connectRoles, b.region).
+		ApplyT(func(v []any) (string, error) {
+			roles := v[4].([]string)
+			for _, r := range roles {
+				if !identifierRe.MatchString(r) {
+					return "", fmt.Errorf("%s %s: existingDatabaseServer.connectRoles holds %q, which is not a PostgreSQL role name", dispatchType, s.name, r)
+				}
+			}
+			return core.PyJSON([]core.Object{{
+				{Key: "name", Value: container},
+				{Key: "image", Value: postgresImage},
+				{Key: "essential", Value: true},
+				{Key: "entryPoint", Value: []string{"/bin/sh", "-ec"}},
+				{Key: "command", Value: []string{bootstrapScript(roles)}},
+				{Key: "environment", Value: []core.Object{
+					environment("DISPATCH_DB_HOST", v[0].(string)),
+					environment("DISPATCH_DATABASE", s.databaseName),
+					environment("DISPATCH_MASTER_USERNAME", b.db.masterUsername),
+				}},
+				{Key: "secrets", Value: []core.Object{
+					secretFrom("DISPATCH_MASTER_PASSWORD", v[1].(string)),
+					secretFrom("DISPATCH_DB_USERNAME", v[2].(string)+":username::"),
+					secretFrom("DISPATCH_DB_PASSWORD", v[2].(string)+":password::"),
+				}},
+				{Key: "logConfiguration", Value: awslogs(v[3].(string), v[5].(string), container)},
+			}}, core.PyJSONOptions{EnsureASCII: true}), nil
+		}).(pulumi.StringOutput)
+	task, err := ecs.NewTaskDefinition(b.ctx, s.logical("bootstrap-task"), &ecs.TaskDefinitionArgs{
+		Family: pulumi.String(s.physical("bootstrap")), Cpu: pulumi.String("256"), Memory: pulumi.String("512"),
+		NetworkMode: pulumi.String("awsvpc"), RequiresCompatibilities: pulumi.StringArray{pulumi.String("FARGATE")},
+		ExecutionRoleArn: b.roles.bootstrap.Arn, ContainerDefinitions: definitions, Tags: b.tags("-db"),
+	}, withOpts(b.child, pulumi.DependsOn([]pulumi.Resource{attachment, read}))...)
+	if err != nil {
+		return err
+	}
+	b.bootstrap, err = b.runOnce("database-bootstrap", task, logs, onceTask{containerName: container}, "15m",
+		pulumi.Array{task.Arn, b.db.endpoint, b.db.masterSecretArn, b.credentials.Arn},
+		pulumi.DependsOn(append([]pulumi.Resource{task, version}, b.secretPolicies...)), b.keptPolicies())
+	return err
+}
+
+// runOnce registers <name>-<part>, the Command that runs task once (runOnceScript, t's cluster,
+// task, network, log group and region filled in) whenever triggers change, within timeout.
+func (b *dispatchBuild) runOnce(part string, task *ecs.TaskDefinition, logs *cloudwatch.LogGroup, t onceTask,
+	timeout string, triggers pulumi.Array, opts ...pulumi.ResourceOption,
+) (*local.Command, error) {
+	script := pulumi.All(b.cluster, task.Arn, b.taskGroup, logs.Name, b.subnets(), b.region).ApplyT(func(v []any) string {
+		t.cluster, t.taskDefinitionArn, t.securityGroup, t.logGroup, t.subnets, t.region =
+			v[0].(string), v[1].(string), v[2].(string), v[3].(string), v[4].([]string), v[5].(string)
+		if t.passing != nil {
+			t.passing = whileNoTaskRuns(t.cluster, b.s.physical(""), t.region)
+		}
+		return runOnceScript(t)
+	}).(pulumi.StringOutput)
+	all := withOpts(b.child, opts...)
+	if timeout != "" {
+		all = append(all, pulumi.Timeouts(&pulumi.CustomTimeouts{Create: timeout, Update: timeout}))
+	}
+	return local.NewCommand(b.ctx, b.s.logical(part), &local.CommandArgs{
+		Create: script, Update: script, Interpreter: pulumi.ToStringArray([]string{"/bin/bash", "-c"}), Triggers: triggers,
+	}, all...)
+}
+
+// logGroup registers <name>-<part>, the log group /ecs/<group> kept days days.
+func (b *dispatchBuild) logGroup(part, group string, days int, service string) (*cloudwatch.LogGroup, error) {
+	return cloudwatch.NewLogGroup(b.ctx, b.s.logical(part), &cloudwatch.LogGroupArgs{
+		Name: pulumi.String("/ecs/" + group), RetentionInDays: pulumi.Int(days), Tags: b.tags(service),
+	}, b.child...)
+}
+
+// environment, secretFrom, awslogs and mountAt are a container definition's parts, as json.dumps
+// writes them.
+func secretFrom(name, valueFrom string) core.Object {
+	return core.Object{{Key: "name", Value: name}, {Key: "valueFrom", Value: valueFrom}}
+}
+
+func awslogs(group, region, prefix string) core.Object {
+	return core.Object{{Key: "logDriver", Value: "awslogs"}, {Key: "options", Value: core.Object{
+		{Key: "awslogs-group", Value: group}, {Key: "awslogs-region", Value: region}, {Key: "awslogs-stream-prefix", Value: prefix},
+	}}}
+}
+
+func mountAt(volume, path string, readOnly bool) core.Object {
+	return core.Object{{Key: "sourceVolume", Value: volume}, {Key: "containerPath", Value: path}, {Key: "readOnly", Value: readOnly}}
+}
+
+func environment(name, value string) core.Object {
+	return core.Object{{Key: "name", Value: name}, {Key: "value", Value: value}}
+}

@@ -4004,6 +4004,105 @@ the explicit provider, the token's secret and version, the two components and th
 children. Its outputs are `natsUrl: "nats://example-bus.example-namespace.internal.example:4222"`
 and `listenerUrl: "http://example-hooks.example-namespace.internal.example:9020"`.
 
+## aws:Dispatch
+
+`envoy-infra:aws:Dispatch` runs native Dispatch on ECS Fargate: the server, its PostgreSQL
+database, four buckets (uploaded files, retained web assets, restore dumps, nightly backups), a
+pre-deploy census that must pass before the service moves to a new image, the nightly backup with
+its schedule and absence alarm, the operator-run restore and files backfill, and alarms on its log
+lines and targets. It needs an `aws`, a `command` and a `random` provider in its `providers` option.
+
+Given only `image`, `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` and `tailnet`, it makes what it
+runs on: a VPC with private subnets and a NAT gateway (as the Envoy components do), an ECS cluster,
+an Aurora PostgreSQL Serverless v2 database `<prefix><N>-db` (storage encrypted, private subnets
+only, an RDS-managed master secret, 7 days of backups, a final snapshot on delete), its IAM roles,
+an agent token and a cookie signing key in secrets of its own, and an SNS alarm topic. The bootstrap
+task then makes Dispatch's database and login inside the server, whichever server it is.
+
+### Inputs
+
+| Input | Default | What it is |
+| --- | --- | --- |
+| `image` | required | Dispatch's image, by digest (`<repo>@sha256:<64 hex>`) |
+| `natsUrl`, `envoyUrl`, `envoyApiTokenSecretArn` | required | the Envoy Dispatch talks to |
+| `webDist` | the image's default | the web app folder served (`DISPATCH_WEB_DIST`) and copied to the assets bucket |
+| `namePrefix` | `""` | prefix of every physical name: `<namePrefix><N>-<part>` |
+| `secretNamePrefix` | `<namePrefix><N>/` | prefix of the secrets the component makes |
+| `iamPath` | `/<N>/` | the path of every role and of the schedule boundary |
+| `baseTags` | `{}` | tags on every child; the component adds `service` |
+| `backupLogicalNamePrefix` | `<N>-backup` | logical name prefix of the backup bucket, its key and alias |
+| `backupBucketName` | `<namePrefix><N>-pg-backups` | the backup bucket; its key's alias is `alias/<this>` |
+| `metricNamespace`, `backupMetricNamespace` | `Dispatch/<N>`, `Dispatch/<N>-backup` | CloudWatch namespaces |
+| `environment` | `<namePrefix><N>` | the backup metric's `Environment` dimension |
+| `deletionProtection` | `true` | protects the database credentials, the files and backup buckets, the backup key and alias, and the database it makes |
+| `disposable` | `false` | zero secret recovery windows, buckets a destroy empties, no final snapshot |
+| `permissionsBoundaryArn` | none | the boundary of every role but the backup schedule's |
+| `scheduleRoleBoundary` | `true` | the backup schedule role takes a boundary the component makes, allowing only RunTask of the backup task and PassRole of its two roles; `false`: `permissionsBoundaryArn` |
+| `secretDeployers`, `secretAdministrators` | none | `aws:PrincipalArn` patterns; with either set, each secret the component holds carries a resource policy naming only its readers and these |
+| `secretPolicies` | none | the resource policies you keep on secrets you pass by ARN; every task that reads them starts after them |
+| `vpcId` + `subnetIds` | the component's own network | where every task runs; both or neither |
+| `peers` | none | `{key, securityGroupId, port, ingressLogicalName?}`: a group Dispatch's task reaches; makes `<N>-<key>-ingress-task` (or `ingressLogicalName`) on the peer and `<N>-task-egress-<key>` on Dispatch's group (none on 443, which the task's HTTPS egress allows) |
+| `clusterArn` | `<N>-cluster` | the ECS cluster |
+| `existingDatabaseServer` | the component's Aurora | `{endpoint, masterSecretArn, masterUsername, securityGroupId, connectRoles?}`; the master secret's whole value is the password |
+| `databaseName`, `databaseUser` | `dispatch` | Dispatch's database and login inside the server |
+| `databaseMinCapacity`, `databaseMaxCapacity` | `0.5`, `4` | the Aurora cluster's ACUs |
+| `listener` | one of the two | `{listenerArn, loadBalancerArnSuffix, loadBalancerDnsName, loadBalancerSecurityGroupId, rulePriority, hostname}`: an internal load balancer listener Dispatch answers on |
+| `tailnet` | one of the two | `{image, clientSecretArn, tags, hostname, dnsName}`: a Tailscale sidecar serving HTTPS at `dnsName` |
+| `privateDns` | none | `{namespaceId, serviceLogicalName?}`: registers the listener's hostname in your Cloud Map namespace |
+| `agentTokenSecretArn`, `signingKeySecretArn` | random values in secrets it makes | secrets you hold |
+| `githubAppPemSecretArn` + `githubAppClientId` | the GitHub App off | both or neither |
+| `signIn` | none | `{userPoolId, identityProviderName, issuer, group, clientName?, managedLoginBranding?}`: people's sign-in through a Cognito app client the component makes; without it Dispatch signs nobody in |
+| `signInClientSecretArn` | a secret holding the client's secret | with `signIn` only |
+| `broker` | none | `{url, namespace, serviceAccount, audience, eksClusterName, eksClusterEndpoint, eksClusterCaData}`: adds the broker-caller container and its staleness alarm |
+| `alarmTopicArn` | `<N>-alarms` | the topic every alarm pages and clears on |
+| `backupSchedule` | `cron(0 0 * * ? *)` | the nightly dump's schedule |
+| `censusReportOnly` | `false` | a census refusal passes while no Dispatch task runs (a planned stop) |
+| `adopt` | `false` | as for the Envoy components |
+
+### Outputs
+
+`url`, `image`, `serviceName`, `censusReport` (the last census's output), `clusterArn`, `vpcId`,
+`subnetIds`, `taskSecurityGroupId`, `region`, `executionRoleArn`, `databaseName`,
+`databaseCredentialsSecretArn`, `alarmTopicArn`, `filesBucket`, `backfillTaskDefinitionArn`,
+`backfillLogGroupName`, `backfillContainerName`, `restoreBucket`, `restoreTaskDefinitionArn`,
+`restoreLogGroupName`, `restoreContainerName`, `backupBucket`, `backupTaskDefinitionArn`,
+`backupLogGroupName`, `backupAlarmName`.
+
+### Role names
+
+Each role is `<namePrefix><N>-<role>` under `iamPath`, and these names are a contract: a resource
+policy of yours that names one builds its ARN as `arn:aws:iam::<account>:role<iamPath><namePrefix><N>-<role>`
+before the component exists, passes the policy in `secretPolicies`, and checks it against the
+`executionRoleArn` output. The roles: `execution-role`, `task-role`, `bootstrap-execution-role`,
+`backup-execution-role`, `backup-task-role`, `backup-schedule-role`, `restore-execution-role`,
+`restore-task-role`, `backfill-files-execution-role`, `backfill-files-task-role`,
+`asset-copy-execution-role`, `asset-copy-task-role`.
+
+### What it refuses
+
+Before it registers anything, each naming its input: `listener` and `tailnet` together, or neither;
+`existingDatabaseServer` beside `databaseMinCapacity` or `databaseMaxCapacity`; an `image` not by
+digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or `subnetIds` alone;
+`githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub shape;
+`privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty `signIn.group`;
+a `broker.url` not on https; a peer key repeated, `database`, or with no group or port; a
+database name, user or master user that is not a PostgreSQL identifier; a capacity range Aurora
+does not take; a name too long for a target group or a role; and every input the Envoy components
+refuse for roles and tags, and any value holding an nkey seed.
+
+### Moving an existing deployment onto it
+
+With `adopt: true` each child takes over the root-level resource of its own name and type. Name the
+component as your program named its resources' stem (`dispatch`), set `backupLogicalNamePrefix` to
+the backup bucket's existing stem, and set every input to what the stack holds today: its network,
+cluster, load balancer listener, database server, the secrets it holds outside Pulumi by ARN, each
+role's boundary and path, the alarm topic and the metric namespaces. Build the resource policies
+you keep on those secrets first, from the role ARNs above, and pass them in `secretPolicies`. The
+test `TestDispatchReproducesTheOracle` holds the component to one such deployment's registrations,
+child by child; in its fixture the alarms' `TargetGroup` dimension and the start command's service
+name are stand-ins for what AWS computes (an auto-named ECS service gets a generated suffix), so a
+live preview, as below, is the proof for a real stack.
+
 ## Proving a move with a preview
 
 A preview proves a move onto a component. Apply it only when the preview:
