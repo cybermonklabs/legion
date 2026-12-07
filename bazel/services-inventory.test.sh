@@ -22,7 +22,7 @@
 #   bazel query --output=streamed_jsonproto --proto:output_rule_attrs=tags,env,services,test,so_reuseport_aware --noproto:rule_inputs_and_outputs --noproto:locations '<the four above> + kind("service_test rule", //...) + kind("itest_service rule", //bazel/...)'
 # The pinned server binaries are not in that tree, so the program asks no runfiles-binary query
 # there. Once plan task pg-binary lands, that class's answer is captured with
-#   bazel query --output=label 'kind(test, rdeps(//..., set(//bazel/postgres:postgres //bazel/postgres:postgres16 //bazel/postgres:pgbouncer //bazel/seaweedfs:weed)))'
+#   bazel query --output=label 'let bin = rdeps(//..., set(//bazel/postgres:postgres //bazel/postgres:postgres16 //bazel/postgres:pgbouncer //bazel/seaweedfs:weed)) in kind("go_test rule", $bin) + kind("service_test rule", $bin)'
 # (the labels of PINNED in bazel/services-inventory.sh, those that the tree holds).
 #
 # moved/ is the shape after plan tasks pg-binary, pg-macro, servers, nats-versions and move, which
@@ -211,15 +211,15 @@ checkout moved moved
 run
 check "exits 0" "$(is "$status" 0)"
 check "says so, with each class" \
-  "$(is "$(grep -v '^::notice' <<<"$out")" "the services class holds its rules: 6 Postgres members (3 wrapped), 5 NATS members, 2 version-harness members, 7 runfiles-binary members; 2 kept, 2 excepted")"
+  "$(is "$(grep -v '^::notice' <<<"$out")" "the services class holds its rules: 6 Postgres members (3 wrapped), 5 NATS members, 2 version-harness members, 6 runfiles-binary members; 2 kept, 2 excepted")"
 check "asks the runfiles-binary query over the two pinned targets the tree holds" \
-  "$(has "$asked" "# bazel query --output=label 'kind(test, rdeps(//..., set(//bazel/postgres:postgres //bazel/seaweedfs:weed)))'")"
+  "$(has "$asked" "# bazel query --output=label 'let bin = rdeps(//..., set(//bazel/postgres:postgres //bazel/seaweedfs:weed)) in kind(\"go_test rule\", \$bin) + kind(\"service_test rule\", \$bin)'")"
 check "and names the two it lacks" \
   "$(has "$out" "::notice:://bazel/postgres:postgres16, a pinned server binary" "::notice:://bazel/postgres:pgbouncer, a pinned server binary")"
 check "a NATS member on the exceptions file (smoke_test) keeps no-sandbox, and a kept one (api_pg_stat_test) too" \
   "$(is "$(has "$out" "smoke_test carries")/$(has "$out" "api_pg_stat_test carries")" false/false)"
 
-echo "case: --members lists a wrapped target by its go_test, its run and its service_test"
+echo "case: --members lists a wrapped target by its go_test and its service_test"
 run --members
 check "the go_test is in the Postgres and runfiles-binary classes" \
   "$(has "$out" "//packages/daemon/internal/launcher:launcher_test_inner${tab}postgres,runfiles-binary")"
@@ -237,7 +237,7 @@ echo "case: rule 8, a no-service member is neither wrapped nor kept nor an owner
 run
 check "exits 0" "$(is "$status" 0)"
 check "rules 1 and 4 leave it out, and the count names it" \
-  "$(is "$(grep -v '^::notice' <<<"$out")" "the services class holds its rules: 7 Postgres members (3 wrapped), 6 NATS members, 2 version-harness members, 7 runfiles-binary members; 2 kept, 2 excepted; 1 no-service")"
+  "$(is "$(grep -v '^::notice' <<<"$out")" "the services class holds its rules: 7 Postgres members (3 wrapped), 6 NATS members, 2 version-harness members, 6 runfiles-binary members; 2 kept, 2 excepted; 1 no-service")"
 
 echo "case: rule 8, a no-service member that a service_test wraps"
 checkout moved r8-wrapped
@@ -398,12 +398,36 @@ check "exits 1" "$(is "$status" 1)"
 check "names it" \
   "$(has "$out" "::error:://packages/envoy/internal/tests3:tests3_test carries no block-network tag, but it owns its servers (itself, in the runfiles-binary class)")"
 
-echo "case: rule 3, a wrapped target's sh_test in the runfiles-binary class is held through its service_test"
+echo "case: rule 3, a wrapped target's go_test in the runfiles-binary class is held through its service_test"
 checkout moved r3-run
 tags //packages/daemon/internal/launcher:launcher_test '[]'
 run
 check "names the service_test once" "$(is "$(grep -c 'launcher:launcher_test carries no block-network' <<<"$out")" 1)"
 check "and not its manual _run or _inner" "$(is "$(has "$out" "launcher_test_run carries")/$(has "$out" "launcher_test_inner carries")" false/false)"
+
+echo "case: rule 4, an itest_service, a Bun suite and a wrapped target's sh_test that reach a pinned binary are in no class"
+checkout moved r4-not-go
+# //bazel/postgres:server runs the pinned tree, pi-envoy's Bun suite inherits its job's NATS URL,
+# and launcher_test_run holds launcher_test_inner, whose data holds the tree: none is a Go test.
+tags //bazel/postgres:server '["no-sandbox", "requires-network"]'
+run --members
+check "the runfiles-binary query takes the go_test and service_test kinds alone" \
+  "$(is "$(has "$asked" "in kind(\"go_test rule\", \$bin) + kind(\"service_test rule\", \$bin)'")/$(has "$asked" "kind(test, rdeps(")" true/false)"
+check "and --members lists none of the three" \
+  "$(is "$(grep -cE "^//(bazel/postgres:server|packages/pi-envoy:bun_test|packages/daemon/internal/launcher:launcher_test_run)$tab" <<<"$out" || true)" 0)"
+run
+check "exits 0: rule 4 names none of them, the itest_service's no-sandbox included" "$(is "$status" 0)"
+
+echo "case: rule 4, //bazel/postgres:server_test, which only the runfiles-binary class holds, without no-sandbox"
+checkout moved r4-server-test
+run --members
+check "it is a member of the runfiles-binary class" "$(has "$out" "//bazel/postgres:server_test${tab}runfiles-binary")"
+tags //bazel/postgres:server_test '["block-network", "no-sandbox"]'
+run
+check "exits 1" "$(is "$status" 1)"
+check "names it" \
+  "$(has "$out" "::error:://bazel/postgres:server_test carries no-sandbox, but it owns its servers (itself, in the runfiles-binary class): a server it owns runs in the sandbox's own network namespace, so drop no-sandbox (rule 4)")"
+check "and only it" "$(is "$(errors)" 2)"
 
 echo "case: rule 5, an itest_service with so_reuseport_aware True"
 checkout moved r5

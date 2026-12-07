@@ -18,10 +18,15 @@
 # - Version harness: the sh_tests that harness_test makes in packages/envoy/scripts whose args name
 #   forced-order (forced-order.sh, its version harnesses and its refusal harness). Each runs an
 #   embedded nats-server of another version.
-# - Runfiles binary: the test targets that reach a pinned server binary of PINNED below, such as a
-#   test that starts its servers itself from its runfiles. A label of PINNED that the tree does not
-#   hold yet is left out of the query (bazel query fails on a label that does not exist) and is
-#   named in a notice.
+# - Runfiles binary: the go_test and service_test targets that reach a pinned server binary of
+#   PINNED below: a Go test that starts its servers itself from its runfiles, and a service_test
+#   whose services run one, such as the wrapper of a Go test (bazel/go/defs.bzl's, or one written
+#   by hand), which may be in no other class (//bazel/postgres:server_test is in none). The query
+#   names those two rule kinds, since kind() matches its pattern anywhere in a kind: `test` alone
+#   would also take each itest_service, which is no test, and each sh_test, a Bun suite or a shell
+#   harness, while the approved check leaves a test that is no Go test its tags and its job's
+#   service. A label of PINNED that the tree does not hold yet is left out of the query (bazel
+#   query fails on a label that does not exist) and is named in a notice.
 # A wrapped target is three targets (bazel/go/defs.bzl, go_test with services): the go_test
 # <name>_inner, which the classes hold; the sh_test <name>_run, which runs it; and the service_test
 # <name>, whose test is <name>_run, which Bazel runs. A service_test whose test is a go_test wraps
@@ -178,7 +183,8 @@ for label in $PINNED; do
     echo "::notice::$label, a pinned server binary of PINNED in bazel/services-inventory.sh, is no target of this tree yet, so the runfiles-binary class leaves it out" >&2
   fi
 done
-[ "${#present[@]}" -eq 0 ] || Q_BIN="kind(test, rdeps(//..., set(${present[*]})))"
+[ "${#present[@]}" -eq 0 ] ||
+  Q_BIN="let bin = rdeps(//..., set(${present[*]})) in kind(\"go_test rule\", \$bin) + kind(\"service_test rule\", \$bin)"
 
 query label "$Q_PG" > "$scratch/postgres.out"
 query label "$Q_NATS" > "$scratch/nats.out"
