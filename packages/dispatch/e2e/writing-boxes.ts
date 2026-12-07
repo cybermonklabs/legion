@@ -73,6 +73,9 @@ export const OFF_ISSUE_PERSON = "bob";
 /** The paragraph the margin's boxes are anchored to, and the line a document pick is typed on. */
 export const ANCHOR = "The anchor paragraph sits here.";
 
+/** The title of the host, the issue every box that writes on an issue writes on. */
+const HOST_TITLE = "Where a person writes";
+
 /** The session the picker lists, which also writes on the host so its Agents row is in the open
  *  list rather than behind the quiet fold. It holds no role, so the picker draws no Roles row
  *  and the three rows below are the whole list. */
@@ -139,7 +142,7 @@ export async function seedWritingBoxes(options: BoxWorldOptions = {}): Promise<B
   const host = await createIssue({
     project: "CORE",
     spec: `${ANCHOR}\n`,
-    title: "Where a person writes",
+    title: HOST_TITLE,
   });
   const target = await createIssue({ project: "CORE", title: "Zephyr rollout" });
   const document = await createIssueArtifact(
@@ -227,6 +230,11 @@ export const DOOR_ROWS: Record<"[[" | "@" | "#", readonly string[]> = {
   "@": [`Agents: ${SESSION.title}`],
   "#": ["Issues: Zephyr rollout"],
 };
+
+/** The rows the document body's `[[` door may add after `DOOR_ROWS["[["]`, in this order: the body
+ *  saves the trigger as it is typed, so the slower search made once the typing pauses also finds
+ *  the host's own issue and its spec, which rank after the rows the query names. */
+export const HOST_ROWS: readonly string[] = [`Issues: ${HOST_TITLE}`, "Documents: spec.md"];
 
 /** The covered rows of one box, in the list's own order. */
 export function rowsOfBox(box: DispatchWritingBox): DispatchWritingBoxRow[] {
