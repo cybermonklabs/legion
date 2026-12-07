@@ -1144,7 +1144,7 @@ test("in one tab, a recovery fetch the network paused as it started, which a tar
       onlineManager.setOnline(true);
       await turnsUntil(() => tab.waiting() === keys.length, "every read waiting for its start");
       // Their functions ran in the cache's order, so CORE-5's request was asked last.
-      expect(Object.keys(fetches)).toEqual(keys);
+      expect(Object.keys(fetches)).toEqual([...keys]);
       await runUntil([tab], [tab.waits], () => sent.length === 1, "the first read sent");
       expect(sent).toEqual(["/api/v1/issues/CORE-5"]);
       expect(await afterSends(page, keys.length + 1)).toEqual({
