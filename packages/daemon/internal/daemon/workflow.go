@@ -2423,6 +2423,25 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			fact.Ancestry, fact.RepositoryRead = prepared.Ancestry, prepared.RepositoryRead
 			fact.RepositoryRefusal, fact.RepositoryRefusalKind = prepared.RepositoryRefusal, prepared.RepositoryRefusalKind
 			fact.PreparedAgainst = prepared.PreparedAgainst
+			// The listing carries no write id, so a recorded issue's fact is given the one of the
+			// status it shows where that status is a next change's own todo write the daemon keeps
+			// an open identity of (listedWrite), read from the issue's event log up to the
+			// listing's sequence, so the engine records it with no move as it does the write's
+			// event (workflow's ownNextChangeWrite). A log the daemon cannot read leaves the issue
+			// out of admission's decision, its record and its identity as they stand, as the
+			// label setter's read below does, and every other failed read fails the listing.
+			if recorded := records[summary.Key]; recorded != nil {
+				fact.WriteID, err = w.listedWrite(ctx, *recorded, fact)
+				var unreadable *dispatch.EventLogError
+				if errors.As(err, &unreadable) {
+					w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
+						"issue", summary.Key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
+					continue
+				}
+				if err != nil {
+					return nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
+				}
+			}
 		case labelledTriageRoot:
 			// A labelled triage root the workflow records nothing of, which the arm above takes
 			// every recorded one out of. The listing carries no actor, so the setter is read from
@@ -2547,6 +2566,83 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		return nil, fmt.Errorf("reconcile admission: %w", err)
 	}
 	return refused, nil
+}
+
+// listedWrite is the write id the fact of recorded's listing, listed, carries to admission: the
+// UUID of the status write whose event is the newest status change of the issue's Dispatch event
+// log after the record's sequence and at or below the listing's (intake.ListedIssue sets the
+// fact's sequence to the summary's LastSeq), "" where that change carries none. A next change's
+// own todo write carries one (workflow's ownNextChangeWrite), so the engine then takes the listed
+// todo as it takes that write's event: with no move, and the identity matched. A route's todo, a
+// person's status, and a write that never landed carry none, so the listing applies them as it
+// always did. A change committed after the listing is never taken: the listing does not show it,
+// and its own event comes to the consumer in its turn.
+//
+// It reads the log only for a listing the engine acts on (admit's applyListed): one newer than the
+// record that shows another status than the record's, and only where the issue holds an identity
+// the record has not passed or matched (record.Store.OpenStatusWrites), so a boot reads no log for
+// an issue whose next change wrote nothing since its record. Its error is the read's: a page of the
+// log the client cannot read, or a log the daemon read and cannot decode, is a
+// *dispatch.EventLogError that names the event, and every other is the client's.
+func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (string, error) {
+	if !recorded.Behind(listed.Seq) || listed.Status == recorded.Status {
+		return "", nil
+	}
+	var open bool
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
+		return err
+	}); err != nil {
+		return "", fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
+	}
+	if !open {
+		return "", nil
+	}
+	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
+	if err != nil {
+		return "", fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
+			recorded.Key, recorded.LastDispatchSeq, err)
+	}
+	shown := len(events)
+	for i, raw := range events {
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		if err := json.Unmarshal(raw, &event); err != nil {
+			return "", &dispatch.EventLogError{Event: i + 1, Err: fmt.Errorf("decode Dispatch event %d of %d of %s: %w", i+1, len(events), recorded.Key, err)}
+		}
+		if event.Seq > listed.Seq {
+			shown = i
+			break
+		}
+	}
+	newest, err := intake.NewestStatusChange(events[:shown])
+	if err != nil {
+		return "", unreadableEvent(recorded.Key, events[:shown], err)
+	}
+	if newest == nil {
+		return "", nil
+	}
+	return newest.WriteID, nil
+}
+
+// unreadableEvent is err, intake.NewestStatusChange's failure over events, an issue's Dispatch
+// event log, as the *dispatch.EventLogError that names the first event of the log it cannot read
+// (intake.StatusChangeOf), by its place in the log and its sequence: that is where the read
+// stopped.
+func unreadableEvent(key string, events []json.RawMessage, err error) error {
+	for i, raw := range events {
+		if _, bad := intake.StatusChangeOf(raw); bad == nil {
+			continue
+		}
+		var event struct {
+			Seq int64 `json:"seq"`
+		}
+		_ = json.Unmarshal(raw, &event)
+		return &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d of %s: %w", i+1, len(events), key, err)}
+	}
+	return &dispatch.EventLogError{Err: fmt.Errorf("read the event log of %s: %w", key, err)}
 }
 
 // deploymentApps is each role the deployment defines with the App its github_app names: the

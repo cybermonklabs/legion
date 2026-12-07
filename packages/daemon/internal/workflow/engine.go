@@ -517,6 +517,13 @@ func (e *Engine) dispatchIssue(ctx context.Context, tx pgx.Tx, fact intake.Dispa
 			return intake.Result{}, err
 		}
 	}
+	// The event of a next change's own todo write, which the outbox marked with the write's UUID,
+	// moves nothing, however far the record has moved on since the change started
+	// (ownNextChangeWrite). It is taken before the hand-over's fence and the sequence fence, so a
+	// delivery of it the record has already applied deletes no fence and queues no re-assert.
+	if consumed, err := e.ownNextChangeWrite(ctx, tx, *issue, fact); err != nil || consumed {
+		return intake.Result{}, err
+	}
 	if consumed, err := e.rejectStaleHandover(ctx, tx, *issue, fact); err != nil || consumed {
 		return intake.Result{}, err
 	}
