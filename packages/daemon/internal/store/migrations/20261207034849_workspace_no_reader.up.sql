@@ -17,7 +17,10 @@
 -- read began (observed_at), and the two outbox rows that tell of it, queued in the same transaction:
 -- the architect's notice and the controller's notice, both of kind workspace-no-reader
 -- (architect_outbox_id, controller_outbox_id). A second read of the same pod queues no notice, after a
--- turn, a start, a daemon restart or the decline's delete, and a new pod is a new row. When a notice
+-- turn, a start, a daemon restart or the decline's delete, and a new pod is a new row. Such a later
+-- read is the row's last read: when the newest one began (last_read_at) and its reader evidence
+-- (last_evidence), both null until a second read of the pod finds no reader, so a reader of the
+-- records can tell that a read after a start or a confirmation found no reader again. When a notice
 -- row ends, the daemon writes its delivery record for its recipient: architect_outcome or
 -- controller_outcome is delivered, with the moment in architect_delivered_at or
 -- controller_delivered_at, or the reason the row ended undelivered, with no moment (store's
@@ -73,6 +76,8 @@ create table workspace_no_reader_observations (
   operation text not null check (operation in ('idle_release', 'left_pod_close', 'update_round')),
   evidence text[] not null default '{}',
   observed_at timestamptz not null,
+  last_read_at timestamptz,
+  last_evidence text[],
   architect_outbox_id bigint not null unique,
   controller_outbox_id bigint not null unique,
   architect_delivered_at timestamptz,
@@ -82,7 +87,8 @@ create table workspace_no_reader_observations (
   primary key (project, issue, pod_uid),
   check (architect_outbox_id <> controller_outbox_id),
   check (coalesce(architect_outcome = 'delivered', false) = (architect_delivered_at is not null)),
-  check (coalesce(controller_outcome = 'delivered', false) = (controller_delivered_at is not null)));
+  check (coalesce(controller_outcome = 'delivered', false) = (controller_delivered_at is not null)),
+  check ((last_read_at is null) = (last_evidence is null)));
 
 create table workspace_release_confirmations (
   id bigserial primary key,

@@ -884,10 +884,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 				declined_at = case when `+again+` then idle_release_declines.declined_at else excluded.declined_at end,
 				checked_at = case when `+again+` then greatest(idle_release_declines.declined_at, excluded.checked_at)
 					else excluded.checked_at end,
-				role = excluded.role, reason = excluded.reason,
-				head = case when `+otherPod+` then '' else idle_release_declines.head end,
-				commits = case when `+otherPod+` then 0 else idle_release_declines.commits end,
-				changed = case when `+otherPod+` then false else idle_release_declines.changed end,
+				role = excluded.role, reason = excluded.reason, `+keptWork+`,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
@@ -897,10 +894,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			(project, issue, declined_at, checked_at, role, reason, started_row, pod_uid)
 			values ($1, $2, $3, $3, $4, $5, `+startedRow+`, $6)
 			on conflict (project, issue) do update set reason = excluded.reason,
-				checked_at = greatest(idle_release_declines.declined_at, excluded.checked_at),
-				head = case when `+otherPod+` then '' else idle_release_declines.head end,
-				commits = case when `+otherPod+` then 0 else idle_release_declines.commits end,
-				changed = case when `+otherPod+` then false else idle_release_declines.changed end,
+				checked_at = greatest(idle_release_declines.declined_at, excluded.checked_at), `+keptWork+`,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
@@ -952,9 +946,16 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 // otherPod is, in an upsert of idle_release_declines, that the row's pod and the read's are both
 // named and differ: the pod was made again, so the work the row names was found on a disk that pod
 // replaced. A failed read and a read that found no reader keep the row's work unless otherPod holds
-// (recordDecline), and DeclinedWorkOf reads the work of a named pod by the same rule.
+// (keptWork), and declinedWorkTx reads the work of a named pod by the same rule.
 const otherPod = `idle_release_declines.pod_uid <> '' and excluded.pod_uid <> ''
 	and idle_release_declines.pod_uid <> excluded.pod_uid`
+
+// keptWork is, in an upsert of idle_release_declines by a read that says nothing of the work (a
+// failed read, or one that found no reader: recordDecline), the assignments of the row's work: the
+// row keeps the work it names, unless otherPod holds, where it keeps none.
+const keptWork = `head = case when ` + otherPod + ` then '' else idle_release_declines.head end,
+	commits = case when ` + otherPod + ` then 0 else idle_release_declines.commits end,
+	changed = case when ` + otherPod + ` then false else idle_release_declines.changed end`
 
 // DeclinedWork is the work the decline on record of an issue names (idle_release_declines): the
 // working-copy commit of the last read that could read the workspace (Head), how many commits on a
@@ -970,24 +971,39 @@ type DeclinedWork struct {
 func (w DeclinedWork) Holds() bool { return w.Commits > 0 || w.Changed }
 
 // DeclinedWorkOf is the work the decline on record of issue names for pod, the pod a read that
-// found no reader names: the work that a later decline of pod that no path can read keeps
-// (recordDecline), so that read's notices can name it. A row that names another pod, where both
-// are named (otherPod), holds no work of pod, and neither does no row. It joins the caller's
-// transaction where one is open, so a check that holds the lifecycle serializer reads the row that
-// its decline then writes.
+// found no reader names (declinedWorkTx): the work that a later decline of pod that no path can
+// read keeps (recordDecline), so that read's notices can name it. It reads in a transaction of its
+// own: its callers read it before the decline's own transaction, so a decline written or deleted
+// between the two can make a notice name other work than the row then keeps. The store's refusal
+// of a confirmation reads the row itself (ConfirmPodRelease, confirmationHolds).
 func (s *Store) DeclinedWorkOf(ctx context.Context, project, issue, pod string) (DeclinedWork, error) {
 	var work DeclinedWork
-	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select head, commits, changed from idle_release_declines
-			where project = $1 and issue = $2 and (pod_uid = '' or $3 = '' or pod_uid = $3)`, project, issue, pod).
-			Scan(&work.Head, &work.Commits, &work.Changed)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
+	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
+		work, err = declinedWorkTx(ctx, tx, project, issue, pod)
 		return err
 	})
 	if err != nil {
 		return DeclinedWork{}, fmt.Errorf("read the work the decline of %s's pod %s names: %w", issue, pod, err)
+	}
+	return work, nil
+}
+
+// declinedWorkTx is the work the decline on record of issue names for pod, as tx reads it
+// (idle_release_declines): a row that names another pod, where both are named (otherPod), holds
+// none of pod's, and neither does no row. It is the one form of the rule that keeps a person's word
+// from deleting work a read found: ConfirmPodRelease refuses a confirmation while it names work,
+// confirmationHolds holds no confirmation while it does, and DeclinedWorkOf reads it for the
+// notices' words.
+func declinedWorkTx(ctx context.Context, tx pgx.Tx, project, issue, pod string) (DeclinedWork, error) {
+	var work DeclinedWork
+	err := tx.QueryRow(ctx, `select head, commits, changed from idle_release_declines
+		where project = $1 and issue = $2 and (pod_uid = '' or $3 = '' or pod_uid = $3)`, project, issue, pod).
+		Scan(&work.Head, &work.Commits, &work.Changed)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		return DeclinedWork{}, nil
+	case err != nil:
+		return DeclinedWork{}, err
 	}
 	return work, nil
 }

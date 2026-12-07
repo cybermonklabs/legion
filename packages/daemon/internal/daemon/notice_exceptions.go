@@ -319,7 +319,7 @@ func (r *outbox) noReaderNoticeDelivered(ctx context.Context, row record.OutboxR
 		if err = treelifecycle.Serialize(ctx, tx); err != nil {
 			return err
 		}
-		if reported, err = r.records.Processed(ctx, tx, "envoy-exception", mark); err != nil || reported {
+		if reported, err = r.records.Processed(ctx, tx, reholdMarks, mark); err != nil || reported {
 			return err
 		}
 		recorded, err = store.EndNoReaderNoticeTx(ctx, tx, store.NoReaderArchitect, observed, store.NoReaderDelivered, r.now().UTC())
@@ -344,6 +344,11 @@ func reholdMark(key string, resends int) string {
 	return fmt.Sprintf("%s#%d", key, resends)
 }
 
+// reholdMarks is the namespace of the processed marks of reported failed forwards (reholdMark).
+// reholdNotice and noReaderRecordEnded mark under it, and noReaderNoticeDelivered reads under it:
+// that read finds a re-hold's mark only in the namespace the re-hold wrote it in.
+const reholdMarks = "envoy-exception"
+
 // noReaderRecordEnded writes outcome on the record of issue's notice row observed, the row the
 // store queued with the record of a read of a pod no path can read (noReaderNoticeEnded), for
 // notice, a notice of observed or of a copy of it. A notice of any other kind writes nothing. A
@@ -357,7 +362,7 @@ func (r *outbox) noReaderRecordEnded(ctx context.Context, issue string, observed
 	recorded, fresh := false, true
 	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) (err error) {
 		if mark != "" {
-			if fresh, err = r.records.MarkProcessed(ctx, tx, "envoy-exception", mark); err != nil || !fresh {
+			if fresh, err = r.records.MarkProcessed(ctx, tx, reholdMarks, mark); err != nil || !fresh {
 				return err
 			}
 		}
@@ -505,7 +510,7 @@ func (r *outbox) reholdNotice(ctx context.Context, reported reportedNotice, reas
 				return nil
 			}
 		}
-		fresh, err := r.records.MarkProcessed(ctx, tx, "envoy-exception", mark)
+		fresh, err := r.records.MarkProcessed(ctx, tx, reholdMarks, mark)
 		if err != nil || !fresh {
 			return err
 		}

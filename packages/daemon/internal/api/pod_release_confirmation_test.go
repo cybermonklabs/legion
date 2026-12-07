@@ -237,15 +237,17 @@ func TestPodReleaseConfirmationRequiresAnAuthorizedCallerAndCurrentUnreadPod(t *
 }
 
 // The controller's confirmation answers the body the TypeScript client parses: it is written from
-// what the real route answers for a pod no path can read, so the contract's schema and the plugin's
-// tool read the daemon's own bytes. The ids and the moments the store chooses are pinned, so the
-// golden changes only with the body's shape.
+// what the real route answers for a pod no path can read, read twice, so the observation carries
+// the later read too, and the contract's schema and the plugin's tool read the daemon's own bytes.
+// The ids and the moments the store chooses are pinned, so the golden changes only with the body's
+// shape.
 func TestPodReleaseConfirmationRouteGolden(t *testing.T) {
 	h := newPodReleaseHarness(t)
 	const issue = "LEGION-208"
 	observed := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	h.runtime.ScriptIssuePod(issue, "pod-a")
 	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed)
+	declinePod(t, h, issue, "pod-a", pods.DeclineWorkspaceNoReader, observed.Add(30*time.Minute))
 	view := confirmed(t, h.request(http.MethodPost, podReleaseConfirmationRoute, PodReleaseConfirmationRequest{
 		GrantID: h.controllerSession(), Issue: issue, PodUID: "pod-a",
 		Reason: "The person answered the ask and lets the workspace go.", ConfirmedBy: "a person", Source: "dispatch://ACME-1115/ask/7",

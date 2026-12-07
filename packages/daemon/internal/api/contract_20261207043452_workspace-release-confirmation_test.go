@@ -27,10 +27,11 @@ func init() {
 			"POST /legion/v1/issues/pod-release-confirmation": reflect.TypeFor[PodReleaseConfirmationRequest](),
 		},
 		answers: func(*testing.T) map[AnswerID]answerFixture {
-			// The maximal records: an observation whose architect's notice was delivered and whose
-			// controller's notice is queued again after a failed attempt, and a confirmation of the
-			// controller's, used by an act. The golden `pod-release-confirmation.json` pins a real
-			// answer of the route, which carries fewer keys.
+			// The maximal records: an observation whose architect's notice was delivered, whose
+			// controller's notice is queued again after a failed attempt, and whose pod a later read
+			// found no reader in again, and a confirmation of the controller's, used by an act. The
+			// golden `pod-release-confirmation.json` pins a real answer of the route, which carries
+			// fewer keys.
 			return map[AnswerID]answerFixture{
 				AnswerPodReleaseRecords: {roots: typesOf(PodReleaseRecordsView{}), bodies: []any{podReleaseRecordsFixture()}},
 			}
@@ -54,7 +55,8 @@ func init() {
 
 // podReleaseRecordsFixture is the records of one issue with every key the view can carry: an
 // observation whose architect's notice was delivered and whose controller's notice waits after a
-// failed attempt, and an older one of a pod made before, whose two notices stand the other way.
+// failed attempt, with a later read of its pod that found no reader again, and an older one of a
+// pod made before, whose two notices stand the other way and whose pod was read once.
 func podReleaseRecordsFixture() PodReleaseRecordsView {
 	at := time.Date(2026, 12, 7, 4, 0, 0, 0, time.UTC)
 	delivered := NoReaderNoticeView{OutboxID: 41, Attempts: 1, Outcome: "delivered", DeliveredAt: new(at.Add(time.Minute))}
@@ -63,7 +65,8 @@ func podReleaseRecordsFixture() PodReleaseRecordsView {
 	evidence := []string{"architect: the shim refused workspace-work in a response frame", "launcher: it states no readsWorkspace"}
 	return PodReleaseRecordsView{
 		Observations: []NoReaderObservationView{
-			{PodUID: "pod-a", Operation: "idle_release", Evidence: evidence, ObservedAt: at, ArchitectNotice: delivered, ControllerNotice: waiting},
+			{PodUID: "pod-a", Operation: "idle_release", Evidence: evidence, ObservedAt: at, LastReadAt: new(at.Add(30 * time.Minute)),
+				LastEvidence: evidence[:1], ArchitectNotice: delivered, ControllerNotice: waiting},
 			{PodUID: "pod-0", Operation: "update_round", Evidence: evidence, ObservedAt: at.Add(-time.Hour), ArchitectNotice: waiting, ControllerNotice: delivered},
 		},
 		Confirmations: []PodReleaseConfirmationView{{ID: 3, PodUID: "pod-a",

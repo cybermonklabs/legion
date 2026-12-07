@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // A listener's failed-forward event can reach the exception subscriber before its HTTP success
@@ -31,6 +32,7 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 			if final {
 				target = len(noticeReholdDelays)
 			}
+			architect := architectTopic(t, "LEGION-1")
 			listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				if r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/v1/roles/") {
@@ -54,7 +56,7 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 					http.Error(w, err.Error(), 400)
 					return
 				}
-				if strings.HasSuffix(body.Topic, "-architect") && notice.Kind == record.WorkspaceNoReaderNotice && notice.Resends == target && reported.CompareAndSwap(false, true) {
+				if body.Topic == architect && notice.Kind == record.WorkspaceNoReaderNotice && notice.Resends == target && reported.CompareAndSwap(false, true) {
 					// The listener has answered 200, but its body has not reached the executor.
 					w.WriteHeader(http.StatusOK)
 					w.(http.Flusher).Flush()
@@ -98,8 +100,7 @@ func TestAFailedForwardBeforeThePublishAnswerCannotBecomeADelivery(t *testing.T)
 				t.Fatalf("records contain %d observations, want one", len(view.Observations))
 			}
 			got := view.Observations[0].ArchitectNotice
-			t.Logf("after failure-before-HTTP-success: final=%t queued=%t outcome=%q deliveredAt=%v", final, got.Queued, got.Outcome, got.DeliveredAt)
-			if got.DeliveredAt != nil || got.Outcome == "delivered" {
+			if got.DeliveredAt != nil || got.Outcome == store.NoReaderDelivered {
 				t.Fatalf("failed forward became a delivery after its HTTP answer: %+v", got)
 			}
 			if final {

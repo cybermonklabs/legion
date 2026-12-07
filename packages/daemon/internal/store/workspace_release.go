@@ -102,15 +102,30 @@ func noReaderNoticeRow(row IdleReleaseRow, kind string) error {
 // restart or delete of the decline came between two such reads. Every writer of the table holds
 // the serializer, so two declines of one pod cannot both find none; the primary key refuses a
 // second row of one pod all the same, which rolls the writer back rather than tell twice.
+//
+// A later read of a pod an observation names queues nothing and answers false, and it records
+// itself on that observation as the pod's last read: its moment (last_read_at, decline.At) and its
+// evidence (last_evidence), as the first read's are stored. A reader of the records can so tell
+// that a read after a start of a role or a confirmation found no reader again, which neither the
+// pod's hold nor the notices say. A read that began before the last read on record leaves it.
 func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decline IdleReleaseDecline) (bool, error) {
+	read := decline.NoReader
+	evidence := read.Evidence
+	if evidence == nil {
+		evidence = []string{}
+	}
 	observed, err := podObserved(ctx, tx, project, issue, decline.PodUID)
 	if err != nil {
 		return false, fmt.Errorf("read whether the pod %s of %s was observed before: %w", decline.PodUID, issue, err)
 	}
 	if observed {
+		if _, err := tx.Exec(ctx, `update workspace_no_reader_observations set last_read_at = $4, last_evidence = $5
+			where project = $1 and issue = $2 and pod_uid = $3 and (last_read_at is null or last_read_at < $4)`,
+			project, issue, decline.PodUID, decline.At, evidence); err != nil {
+			return false, fmt.Errorf("record the later read of the pod %s of %s that no path can read: %w", decline.PodUID, issue, err)
+		}
 		return false, nil
 	}
-	read := decline.NoReader
 	architect, err := insertOutboxRow(ctx, tx, project, issue, read.Architect)
 	if err != nil {
 		return false, err
@@ -118,10 +133,6 @@ func recordNoReader(ctx context.Context, tx pgx.Tx, project, issue string, decli
 	controller, err := insertOutboxRow(ctx, tx, project, issue, read.Controller)
 	if err != nil {
 		return false, err
-	}
-	evidence := read.Evidence
-	if evidence == nil {
-		evidence = []string{}
 	}
 	if _, err := tx.Exec(ctx, `insert into workspace_no_reader_observations
 		(project, issue, pod_uid, operation, evidence, observed_at, architect_outbox_id, controller_outbox_id)
@@ -315,18 +326,22 @@ func scanConfirmation(row pgx.Row) (PodReleaseConfirmation, error) {
 // and a pod other than the one that decline names (ErrPodReleasePodMismatch). A read that found
 // work, or an ordinary failed read, is never overridden by a person's word: its decline refuses
 // the confirmation, and so does a decline of a pod no path can read that keeps the work an earlier
-// read of the same pod found (recordDecline), until a later read finds that work gone. It also
-// refuses a request while a claim of the issue that records a process is in a turn
+// read of the same pod found (recordDecline, declinedWorkTx), until a later read finds that work
+// gone. It also refuses a request while a claim of the issue that records a process is in a turn
 // (ErrPodReleaseInTurn, claimInTurn), since that turn can write to the disk after the person's
 // word, so a person confirms once the pod is idle.
 //
 // The record carries the fence it is taken at: the newest start row of the issue's claims and
-// their newest turn start. A claim that starts, or starts a turn, after it ends its authority
-// (pods.ReleaseConfirmation.Holds) and keeps the record. The same request for the same pod and
-// fence answers the record on file, unchanged: the first person, reference, reason and moment stay.
-// recorded is whether this call wrote the record, false where it answers the one on file, so the
-// caller can tell a new confirmation from a repeat. It joins the caller's transaction where one is
-// open.
+// their newest turn start. The claims in a turn and the fence come from one read of the issue's
+// claims (confirmationClaims), so both are of one snapshot: a turn that read finds running refuses
+// the request, and a turn that starts after it is a turn after the fence. No claim's turn start
+// takes the serializer, so with two reads a turn that started between them would be the fence
+// itself, and the confirmation would hold over that turn's work. A claim that starts, or starts a
+// turn, after the fence ends its authority (pods.ReleaseConfirmation.Holds) and keeps the record.
+// The same request for the same pod and fence answers the record on file, unchanged: the first
+// person, reference, reason and moment stay. recorded is whether this call wrote the record, false
+// where it answers the one on file, so the caller can tell a new confirmation from a repeat. It
+// joins the caller's transaction where one is open.
 func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request PodReleaseRequest) (confirmed PodReleaseConfirmation, recorded bool, err error) {
 	if project == "" || request.Issue == "" {
 		return PodReleaseConfirmation{}, false, errors.New("the confirmation of a pod's release needs its project and its issue")
@@ -350,9 +365,8 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			return fmt.Errorf("%w: no read of %s's pod %s found that no path can read its workspace", ErrPodReleaseNotNoReader, request.Issue, request.PodUID)
 		}
 		var reason, pod string
-		var work DeclinedWork
-		err = tx.QueryRow(ctx, `select reason, pod_uid, head, commits, changed from idle_release_declines where project = $1 and issue = $2`,
-			project, request.Issue).Scan(&reason, &pod, &work.Head, &work.Commits, &work.Changed)
+		err = tx.QueryRow(ctx, `select reason, pod_uid from idle_release_declines where project = $1 and issue = $2`,
+			project, request.Issue).Scan(&reason, &pod)
 		switch {
 		case errors.Is(err, pgx.ErrNoRows):
 			return fmt.Errorf("%w: no decline of %s's pod stands", ErrPodReleaseNotNoReader, request.Issue)
@@ -362,28 +376,26 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 			return fmt.Errorf("%w: the decline of %s's pod on record is %s, not %s", ErrPodReleaseNotNoReader, request.Issue, reason, pods.DeclineWorkspaceNoReader)
 		case pod != request.PodUID:
 			return fmt.Errorf("%w: the decline of %s names the pod %q, and the confirmation the pod %s", ErrPodReleasePodMismatch, request.Issue, pod, request.PodUID)
-		case work.Holds():
+		}
+		work, err := declinedWorkTx(ctx, tx, project, request.Issue, pod)
+		if err != nil {
+			return err
+		}
+		if work.Holds() {
 			return fmt.Errorf("%w: the decline of %s's pod %s keeps the work an earlier read of that pod found: %d commit(s) not on origin, working-copy change %t, head %s",
 				ErrPodReleaseNotNoReader, request.Issue, pod, work.Commits, work.Changed, work.Head)
 		}
-		// A claim in a turn counts only where its row records a process (locator): a claim with
-		// none, such as a launch that waits for the update round over this pod, cannot write to the
-		// disk now, and a launch that starts a process moves the claim's last_start_row past the
-		// confirmation's fence, which ends its authority (pods.ReleaseConfirmation.Holds), read
-		// again at the act's decision (PodReleaseConfirmationNow, UsePodReleaseConfirmation).
 		var inTurn string
-		if err := tx.QueryRow(ctx, `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token), '') from claims
-			where project = $1 and issue = $2 and locator is not null and `+claimInTurn, project, request.Issue).Scan(&inTurn); err != nil {
+		var started int64
+		var turn *time.Time
+		if err := tx.QueryRow(ctx, confirmationClaims, project, request.Issue).Scan(&inTurn, &started, &turn); err != nil {
 			return err
+		}
+		if s.afterConfirmationClaims != nil {
+			s.afterConfirmationClaims(ctx)
 		}
 		if inTurn != "" {
 			return fmt.Errorf("%w: %s of %s", ErrPodReleaseInTurn, inTurn, request.Issue)
-		}
-		var started int64
-		var turn *time.Time
-		if err := tx.QueryRow(ctx, `select coalesce(max(last_start_row), 0), max(last_turn_start) from claims
-			where project = $1 and issue = $2`, project, request.Issue).Scan(&started, &turn); err != nil {
-			return err
 		}
 		inserted, err := tx.Exec(ctx, `insert into workspace_release_confirmations
 			(project, issue, pod_uid, caller_kind, caller_session, confirmed_by, source, reason, confirmed_at, started_row, turn_start)
@@ -405,6 +417,20 @@ func (s *Store) ConfirmPodRelease(ctx context.Context, project string, request P
 	}
 	return confirmed, recorded, nil
 }
+
+// confirmationClaims is ConfirmPodRelease's one read of the claims of issue $2 of project $1: each
+// claim in a turn (claimInTurn) that records a process (locator), as `<token> (<state>)`, "" for
+// none, and the fence, the newest start row (0 for none) and turn start (null for none) of every
+// claim of the issue, whatever its state. A claim in a turn counts only where its row records a
+// process: a claim with none, such as a launch that waits for the update round over this pod,
+// cannot write to the disk now, and a launch that starts a process moves the claim's
+// last_start_row past the fence, which ends the confirmation's authority
+// (pods.ReleaseConfirmation.Holds), read again at the act's decision (PodReleaseConfirmationNow,
+// UsePodReleaseConfirmation).
+const confirmationClaims = `select coalesce(string_agg(token || ' (' || state || ')', ', ' order by token)
+		filter (where locator is not null and ` + claimInTurn + `), ''),
+	coalesce(max(last_start_row), 0), max(last_turn_start)
+	from claims where project = $1 and issue = $2`
 
 // PodReleaseConfirmationNow is the confirmation an act over issue's pod pod may go on under now,
 // and whether one does: the newest confirmation of that pod, where it holds against the issue's
@@ -480,9 +506,9 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 // confirmationHolds is whether confirmed holds over pod against the claims and the decline of
 // issue as tx reads them: the fence (pods.ReleaseConfirmation.Holds) against the newest start rows
 // and turn starts of every claim of the issue's, whatever its state, since a start or a turn of
-// any of them can change the workspace; and no decline on record that keeps work of pod
-// (DeclinedWorkOf's rule), which a person's word never deletes, as pods.IdleDecline.Confirmed
-// reads it too.
+// any of them can change the workspace; and no work of pod that the decline on record names
+// (declinedWorkTx), which a person's word never deletes, as pods.IdleDecline.Confirmed reads it
+// too.
 func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod string, confirmed PodReleaseConfirmation) (bool, error) {
 	rows, err := tx.Query(ctx, `select last_start_row, last_turn_start from claims where project = $1 and issue = $2`, project, issue)
 	if err != nil {
@@ -501,10 +527,11 @@ func confirmationHolds(ctx context.Context, tx pgx.Tx, project, issue, pod strin
 	if !confirmed.Fence().Holds(pod, claims) {
 		return false, nil
 	}
-	var work bool
-	err = tx.QueryRow(ctx, `select exists (select 1 from idle_release_declines where project = $1 and issue = $2
-		and (pod_uid = '' or pod_uid = $3) and (commits > 0 or changed))`, project, issue, pod).Scan(&work)
-	return !work, err
+	work, err := declinedWorkTx(ctx, tx, project, issue, pod)
+	if err != nil {
+		return false, err
+	}
+	return !work.Holds(), nil
 }
 
 // WorkspaceReleaseRecords is what the store holds of an issue's pods that no path could read: each
@@ -517,14 +544,18 @@ type WorkspaceReleaseRecords struct {
 
 // NoReaderObservation is one read of a pod that no path could read
 // (workspace_no_reader_observations): the pod, the act that read it, the reader evidence, when the
-// read began, and the record of each of its two notices.
+// read began, the newest later read of the same pod that found no reader again (LastReadAt, when it
+// began, zero for none, and LastEvidence, its reader evidence, nil for none: recordNoReader), and
+// the record of each of its two notices.
 type NoReaderObservation struct {
-	PodUID     string
-	Operation  PodReleaseAct
-	Evidence   []string
-	ObservedAt time.Time
-	Architect  NoReaderDelivery
-	Controller NoReaderDelivery
+	PodUID       string
+	Operation    PodReleaseAct
+	Evidence     []string
+	ObservedAt   time.Time
+	LastReadAt   time.Time
+	LastEvidence []string
+	Architect    NoReaderDelivery
+	Controller   NoReaderDelivery
 }
 
 // NoReaderDelivery is the record of one notice of an observation: its outbox row's id (OutboxID);
@@ -582,7 +613,7 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 		of, observed, confirmed, args = issue, ` and w.issue = $2`, ` and issue = $2`, append(args, issue)
 	}
 	byIssue := map[string]WorkspaceReleaseRecords{}
-	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at,
+	rows, err := tx.Query(ctx, `select w.issue, w.pod_uid, w.operation, w.evidence, w.observed_at, w.last_read_at, w.last_evidence,
 		w.architect_outbox_id, a.id is not null, coalesce(a.attempts, 0), coalesce(a.last_error, ''), a.next_at,
 		w.architect_delivered_at, coalesce(w.architect_outcome, ''),
 		w.controller_outbox_id, c.id is not null, coalesce(c.attempts, 0), coalesce(c.last_error, ''), c.next_at,
@@ -607,13 +638,13 @@ func readWorkspaceReleaseRecords(ctx context.Context, tx pgx.Tx, project, issue 
 		var read observationOf
 		o := &read.observation
 		var operation string
-		var architectNext, architectAt, controllerNext, controllerAt *time.Time
-		err := row.Scan(&read.issue, &o.PodUID, &operation, &o.Evidence, &o.ObservedAt,
+		var lastRead, architectNext, architectAt, controllerNext, controllerAt *time.Time
+		err := row.Scan(&read.issue, &o.PodUID, &operation, &o.Evidence, &o.ObservedAt, &lastRead, &o.LastEvidence,
 			&o.Architect.OutboxID, &o.Architect.Queued, &o.Architect.Attempts, &o.Architect.LastError, &architectNext,
 			&architectAt, &o.Architect.Outcome,
 			&o.Controller.OutboxID, &o.Controller.Queued, &o.Controller.Attempts, &o.Controller.LastError, &controllerNext,
 			&controllerAt, &o.Controller.Outcome)
-		o.Operation = PodReleaseAct(operation)
+		o.Operation, o.LastReadAt = PodReleaseAct(operation), orZero(lastRead)
 		o.Architect.NextAt, o.Architect.DeliveredAt = orZero(architectNext), orZero(architectAt)
 		o.Controller.NextAt, o.Controller.DeliveredAt = orZero(controllerNext), orZero(controllerAt)
 		return read, err

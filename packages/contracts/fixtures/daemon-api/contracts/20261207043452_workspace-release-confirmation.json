@@ -39,6 +39,9 @@
         "podReleaseRecords.observations.*.controllerNotice.queued",
         "podReleaseRecords.observations.*.evidence",
         "podReleaseRecords.observations.*.evidence.*",
+        "podReleaseRecords.observations.*.lastEvidence",
+        "podReleaseRecords.observations.*.lastEvidence.*",
+        "podReleaseRecords.observations.*.lastReadAt",
         "podReleaseRecords.observations.*.observedAt",
         "podReleaseRecords.observations.*.operation",
         "podReleaseRecords.observations.*.podUid"
@@ -84,6 +87,9 @@
         "observations.*.controllerNotice.queued",
         "observations.*.evidence",
         "observations.*.evidence.*",
+        "observations.*.lastEvidence",
+        "observations.*.lastEvidence.*",
+        "observations.*.lastReadAt",
         "observations.*.observedAt",
         "observations.*.operation",
         "observations.*.podUid"
@@ -128,6 +134,9 @@
         "issues.*.podReleaseRecords.observations.*.controllerNotice.queued",
         "issues.*.podReleaseRecords.observations.*.evidence",
         "issues.*.podReleaseRecords.observations.*.evidence.*",
+        "issues.*.podReleaseRecords.observations.*.lastEvidence",
+        "issues.*.podReleaseRecords.observations.*.lastEvidence.*",
+        "issues.*.podReleaseRecords.observations.*.lastReadAt",
         "issues.*.podReleaseRecords.observations.*.observedAt",
         "issues.*.podReleaseRecords.observations.*.operation",
         "issues.*.podReleaseRecords.observations.*.podUid"

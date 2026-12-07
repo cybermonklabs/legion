@@ -184,6 +184,74 @@ func TestNoReaderObservationQueuesEachRecipientAtomically(t *testing.T) {
 	}
 }
 
+// A later read of a pod an observation names, one that again finds no path that can read it,
+// records itself on that observation as the pod's last read: its moment and its evidence, as the
+// first read's are stored, beside the first read's moment, act and evidence, which stay. It queues
+// no second pair of notices. A read that began before the last read on record, and commits after
+// it, leaves that last read. The first read of a pod records no last read, and the first read of
+// another pod is an observation of its own with none, which leaves the first pod's last read as it
+// was. Each step fails where the last read is missing, moved by the wrong read, or told again.
+func TestALaterNoReaderReadOfAnObservedPodIsItsLastRead(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	pair := []string{"notice architect", "controller_notice -"}
+	observation := func(pod string) NoReaderObservation {
+		t.Helper()
+		records := releaseRecordsOf(t, st)
+		for _, o := range records.Observations {
+			if o.PodUID == pod {
+				return o
+			}
+		}
+		t.Fatalf("the observations = %+v, want one of %s", records.Observations, pod)
+		return NoReaderObservation{}
+	}
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseLeftPodClose)); err != nil || !told {
+		t.Fatalf("the first read of pod-a = %t, %v; want its notices queued", told, err)
+	}
+	if first := observation("pod-a"); !first.LastReadAt.IsZero() || first.LastEvidence != nil {
+		t.Fatalf("the observation after the first read of pod-a = %+v, want no last read", first)
+	}
+
+	lastAt := at.Add(time.Hour)
+	later := noReaderDecline(t, "pod-a", lastAt, PodReleaseUpdateRound)
+	later.NoReader.Evidence = []string{"implementer: the shim refused workspace-work in a response frame"}
+	if told, err := st.DeclinePodReplacement(ctx, "legion", rootIssue, later); err != nil || told {
+		t.Fatalf("the later read of pod-a = %t, %v; want nothing queued", told, err)
+	}
+	if got := noReaderNotices(t, st); !slices.Equal(got, pair) {
+		t.Fatalf("the notices after the later read of pod-a = %v, want the first pair alone", got)
+	}
+	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) ||
+		!got.ObservedAt.Equal(at) || got.Operation != PodReleaseLeftPodClose || len(got.Evidence) != 2 {
+		t.Fatalf("the observation after the later read of pod-a = %+v; want its last read at %s with that read's evidence %q, and the first read's moment, act and evidence kept",
+			got, lastAt, later.NoReader.Evidence)
+	}
+
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at.Add(30*time.Minute), PodReleaseIdleRelease)); err != nil || told {
+		t.Fatalf("a read of pod-a that began before its last read = %t, %v; want nothing queued", told, err)
+	}
+	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) {
+		t.Fatalf("the observation after a read of pod-a that began before its last read = %+v; want the last read at %s kept", got, lastAt)
+	}
+
+	if told, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-b", at.Add(2*time.Hour), PodReleaseIdleRelease)); err != nil || !told {
+		t.Fatalf("the first read of pod-b = %t, %v; want its notices queued", told, err)
+	}
+	if got := observation("pod-b"); !got.LastReadAt.IsZero() || got.LastEvidence != nil {
+		t.Fatalf("the observation of pod-b = %+v, want no last read: it is a first read", got)
+	}
+	if got := observation("pod-a"); !got.LastReadAt.Equal(lastAt) || !slices.Equal(got.LastEvidence, later.NoReader.Evidence) {
+		t.Fatalf("the observation of pod-a after the read of pod-b = %+v; want its last read at %s kept", got, lastAt)
+	}
+	if got := noReaderNotices(t, st); !slices.Equal(got, append(slices.Clone(pair), pair...)) {
+		t.Fatalf("the notices after the read of pod-b = %v, want a pair for each pod", got)
+	}
+}
+
 // A person's confirmation that the workspace of a pod no path can read may go is recorded only for
 // such a pod, and holds only while nothing of the issue has moved since. It is refused for a pod no
 // read found unreadable, for a pod whose decline on record is an ordinary failed read or a read
@@ -590,4 +658,66 @@ func TestAConfirmationIsRefusedWhileARoleOfTheIssueIsInATurn(t *testing.T) {
 	if _, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || holds {
 		t.Fatalf("the confirmation %d after the implementer's start holds = %t, %v; want it ended by the start", confirmed.ID, holds, err)
 	}
+}
+
+// A turn that starts while a confirmation is taken, committed between the confirmation's read of
+// the issue's claims and its record (afterConfirmationClaims), on a connection of its own as a
+// claim's turn start is written, with no serializer, is a turn after the confirmation's fence. The
+// claims in a turn and the fence come from that one read, so the record takes the turn start the
+// read found, T0, and the turn's start at T1 ends its authority for an act's read and its use, in
+// the turn and after it ends. Two reads, the claims in a turn and then the fence, would record T1
+// as the fence, and the confirmation would hold over the turn's work.
+func TestATurnThatStartsAsAConfirmationIsTakenEndsIt(t *testing.T) {
+	t.Parallel()
+	st := migratedStore(t)
+	ctx := context.Background()
+	openRunningTree(t, st)
+	at := time.Now().UTC().Truncate(time.Microsecond)
+	architect := claim.Token("legion-legion-legion-208-architect")
+	inPod := &runtime.Locator{Runtime: runtime.RuntimeSandbox, Claim: architect, Incarnation: "pod-a/1",
+		Sandbox: &runtime.SandboxLocator{Namespace: "legion", Name: "legion-legion-208", PodUID: "pod-a", Container: "roles", Generation: 1}}
+	if err := st.PutClaim(ctx, supervise.Claim{Token: architect, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+		Role: claim.RoleArchitect, TreeEpoch: 1, Generation: 1, State: supervise.StateIdle, Locator: inPod}); err != nil {
+		t.Fatal(err)
+	}
+	t0, t1 := at.Add(-time.Hour), at.Add(time.Minute)
+	if _, err := st.Pool().Exec(ctx, `update claims set last_turn_start = $2, last_turn_end = $3 where token = $1`,
+		string(architect), t0, t0.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.DeclineLeftPodClose(ctx, "legion", rootIssue, noReaderDecline(t, "pod-a", at, PodReleaseIdleRelease)); err != nil {
+		t.Fatal(err)
+	}
+	turnStarted := false
+	st.afterConfirmationClaims = func(context.Context) {
+		turnStarted = true
+		if _, err := st.Pool().Exec(context.Background(), `update claims set state = 'working', last_turn_start = $2 where token = $1`,
+			string(architect), t1); err != nil {
+			t.Errorf("start the architect's turn as the confirmation is taken: %v", err)
+		}
+	}
+	confirmed, recorded, err := st.ConfirmPodRelease(ctx, "legion", PodReleaseRequest{Issue: rootIssue, PodUID: "pod-a",
+		By: PauseActor{Kind: PauseByOperator}, Reason: "The person read the reader evidence and lets the workspace go."})
+	if err != nil || !recorded || !turnStarted {
+		t.Fatalf("the confirmation recorded %t, %v, with the turn started between its read of the claims and its record %t; want it recorded after that read found the architect idle",
+			recorded, err, turnStarted)
+	}
+	if !confirmed.TurnStart.Equal(t0) {
+		t.Errorf("the confirmation's fence is the turn start %s, want %s, the one its read of the claims found: the turn that started at %s after that read is past the fence",
+			confirmed.TurnStart, t0, t1)
+	}
+	holdsNone := func(when string) {
+		t.Helper()
+		if now, holds, err := st.PodReleaseConfirmationNow(ctx, "legion", rootIssue, "pod-a"); err != nil || holds {
+			t.Errorf("%s: the confirmation an act over pod-a reads = %+v, holds %t, %v; want none to hold: the turn that started as it was taken ends it", when, now, holds, err)
+		}
+		if used, err := st.UsePodReleaseConfirmation(ctx, "legion", rootIssue, "pod-a", confirmed.ID, PodReleaseIdleRelease, at.Add(time.Hour)); err != nil || used {
+			t.Errorf("%s: the use of confirmation %d = %t, %v; want none", when, confirmed.ID, used, err)
+		}
+	}
+	holdsNone("in the turn")
+	if _, err := st.Pool().Exec(ctx, `update claims set state = 'idle', last_turn_end = $2 where token = $1`, string(architect), t1.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	holdsNone("after the turn")
 }

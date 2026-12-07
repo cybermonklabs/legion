@@ -30,10 +30,12 @@ package api
 // confirmation records consent: it stops no role and ends no turn. Both answer the issue's
 // records, `{observations, confirmations}` (`api.PodReleaseRecordsView`, AnswerPodReleaseRecords on
 // the controller's route, which arrives with the answer, so no contract below this entry records
-// either): each observation with `podUid`, `operation`, `evidence`, `observedAt` and the record of
-// each notice, `architectNotice` and `controllerNotice` (`outboxId`, `queued`, `attempts`,
-// `lastError`, `nextAt`, `outcome`, `deliveredAt`), and each confirmation with `id`, `podUid`,
-// `caller` (a pause's actor view), `confirmedBy`, `source`, `reason`, `confirmedAt`, `startedRow`,
+// either): each observation with `podUid`, `operation`, `evidence`, `observedAt`, the newest later
+// read of the same pod that found no reader again, `lastReadAt` and `lastEvidence` (each absent
+// until a second read of the pod found no reader), and the record of each notice,
+// `architectNotice` and `controllerNotice` (`outboxId`, `queued`, `attempts`, `lastError`,
+// `nextAt`, `outcome`, `deliveredAt`), and each confirmation with `id`, `podUid`, `caller` (a
+// pause's actor view), `confirmedBy`, `source`, `reason`, `confirmedAt`, `startedRow`,
 // `turnStart`, `usedAt` and `usedAct`, newest first. `usedAt` and `usedAct` are the last act the
 // confirmation let through, recorded at that act's decision: they do not say that the act took the
 // pod. No word of them is an enumerated field: no plugin code reads them (`LEGION_ANSWER_READS`),

@@ -96,9 +96,10 @@ func podReleaseRun(c *operatorCall, request func(issue string) (method, path str
 }
 
 // podReleaseRecordsPrinter prints the records issue's answer carries (api.PodReleaseRecordsView):
-// one line that counts them, then a line for each observation with a line for its evidence and one
-// for each notice, then a line for each confirmation. Every word a person or another program wrote
-// reaches the terminal as terminalText: the evidence, a notice's error and outcome, and a
+// one line that counts them, then a line for each observation with a line for its evidence, a line
+// for its newest read that found no reader again where one was made, with that read's evidence, and
+// one for each notice, then a line for each confirmation. Every word a person or another program
+// wrote reaches the terminal as terminalText: the evidence, a notice's error and outcome, and a
 // confirmation's person, reference, reason and session.
 func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 	return func(w io.Writer, answer []byte) error {
@@ -114,6 +115,12 @@ func podReleaseRecordsPrinter(issue string) func(io.Writer, []byte) error {
 				terminalText(o.PodUID), o.ObservedAt.Format(time.RFC3339), terminalText(o.Operation))
 			for _, line := range o.Evidence {
 				fmt.Fprintf(&lines, "  evidence: %s\n", terminalText(line))
+			}
+			if o.LastReadAt != nil {
+				fmt.Fprintf(&lines, "  read again at %s, and no path could read it\n", o.LastReadAt.Format(time.RFC3339))
+				for _, line := range o.LastEvidence {
+					fmt.Fprintf(&lines, "  evidence of that read: %s\n", terminalText(line))
+				}
 			}
 			fmt.Fprintf(&lines, "  architect's notice %s\n", noticeWords(o.ArchitectNotice))
 			fmt.Fprintf(&lines, "  controller's notice %s\n", noticeWords(o.ControllerNotice))

@@ -76,13 +76,18 @@ type PodReleaseRecordsView struct {
 
 // NoReaderObservationView is one read of a pod that no path could read (store.NoReaderObservation):
 // the pod, the act that read it (`idle_release`, `left_pod_close` or `update_round`), the reader
-// evidence, one line for each path the read tried (never null), when the read began, and the record
-// of the architect's notice and of the controller's.
+// evidence, one line for each path the read tried (never null), when the read began, the newest
+// later read of the same pod that found no reader again (lastReadAt, when it began, and
+// lastEvidence, its reader evidence, each absent until a second read of the pod found no reader,
+// and lastEvidence absent too where that read named no reader), and the record of the architect's
+// notice and of the controller's.
 type NoReaderObservationView struct {
 	PodUID           string             `json:"podUid"`
 	Operation        string             `json:"operation"`
 	Evidence         []string           `json:"evidence"`
 	ObservedAt       time.Time          `json:"observedAt"`
+	LastReadAt       *time.Time         `json:"lastReadAt,omitempty"`
+	LastEvidence     []string           `json:"lastEvidence,omitempty"`
 	ArchitectNotice  NoReaderNoticeView `json:"architectNotice"`
 	ControllerNotice NoReaderNoticeView `json:"controllerNotice"`
 }
@@ -137,7 +142,7 @@ func PodReleaseRecordsViewOf(records store.WorkspaceReleaseRecords) PodReleaseRe
 			evidence = []string{}
 		}
 		view.Observations = append(view.Observations, NoReaderObservationView{PodUID: o.PodUID, Operation: string(o.Operation),
-			Evidence: evidence, ObservedAt: o.ObservedAt.UTC(),
+			Evidence: evidence, ObservedAt: o.ObservedAt.UTC(), LastReadAt: record.KnownTime(o.LastReadAt), LastEvidence: o.LastEvidence,
 			ArchitectNotice: noReaderNoticeViewOf(o.Architect), ControllerNotice: noReaderNoticeViewOf(o.Controller)})
 	}
 	for _, c := range records.Confirmations {

@@ -1025,7 +1025,9 @@ const legionNoReaderNotice = z.object({
 /** `api.PodReleaseRecordsView` — what the daemon holds of an issue's pods that no path could read
  * (the workspace-release-confirmation entry): each observation, newest first, with the pod, the act
  * that read it (`idle_release`, `left_pod_close` or `update_round`), the reader evidence, when the
- * read began and the record of the architect's notice and of the controller's; and each person's
+ * read began, the newest later read of the same pod that found no reader again (`lastReadAt` and
+ * `lastEvidence`, absent until a second read of the pod found no reader) and the record of the
+ * architect's notice and of the controller's; and each person's
  * confirmation that the pod's workspace may go, newest first, with who recorded it (`caller`, the
  * controller with its session or the operator), the person, the reference to that person's word,
  * why, when the daemon took it, the fence it was taken at (the newest start row and turn start of
@@ -1042,6 +1044,8 @@ const legionPodReleaseRecords = z.object({
         operation: z.string().optional(),
         evidence: z.array(z.string()).optional(),
         observedAt: timestamp.optional(),
+        lastReadAt: timestamp.optional(),
+        lastEvidence: z.array(z.string()).optional(),
         architectNotice: legionNoReaderNotice.optional(),
         controllerNotice: legionNoReaderNotice.optional(),
       })

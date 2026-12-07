@@ -8,6 +8,11 @@
         "launcher: it states no readsWorkspace"
       ],
       "observedAt": "2026-12-07T04:00:00Z",
+      "lastReadAt": "2026-12-07T04:30:00Z",
+      "lastEvidence": [
+        "architect: the shim refused workspace-work in a response frame",
+        "launcher: it states no readsWorkspace"
+      ],
       "architectNotice": {
         "outboxId": 41,
         "queued": true,

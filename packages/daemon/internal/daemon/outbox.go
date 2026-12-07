@@ -6414,9 +6414,10 @@ func podWaitWithNoReleaseWords(issue, pod string, role claim.Role, made string) 
 // opens, and the idle release, which reads the same decline by the same rule, holds the pod. A pod
 // no path can read waits for a start or a turn of a role of the issue, or for a person's
 // confirmation, which the notice of that pod (record.WorkspaceNoReaderNotice) says how to give: a
-// role started in the pod reads the workspace through its own shim, where that shim knows the
-// read. The controller agent reads it in its session and people read it in its history, so it
-// follows ASD-STE100.
+// role other than the reviewer started in the pod reads the workspace through its own shim, where
+// that shim knows the read, and a reviewer reads through the other roles' shims, so where no other
+// role runs no shim is asked. The controller agent reads it in its session and people read it in
+// its history, so it follows ASD-STE100.
 func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold workflow.IdleHold) string {
 	found := "The last read of its workspace that did not fail found work that no branch or tag on origin holds."
 	ends := fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, or when the pod goes. Have a role push that work first.", issue)
@@ -6430,8 +6431,8 @@ func podWaitDeclinedWords(issue, pod string, role claim.Role, made string, hold 
 		found = "No path in the pod can read its workspace, so the daemon cannot show that the workspace holds nothing that no branch or tag on origin holds. " +
 			"The daemon does not read the pod again on a timer."
 		ends = fmt.Sprintf("The wait ends when a role of %s starts or runs a turn, when a person confirms that the workspace of pod %s can go, or when the pod goes.", issue, pod)
-		then = "A role that starts in this pod reads the workspace through its own shim, where that shim knows the read. " +
-			fmt.Sprintf("If no role of %s runs, start one in this pod, for example with `legion claims resume`. ", issue) +
+		then = "A role other than the reviewer that starts in this pod reads the workspace through its own shim, where that shim knows the read. " +
+			fmt.Sprintf("If no role of %s runs, start one other than the reviewer in this pod, for example with `legion claims resume`. ", issue) +
 			"Where that read also finds no reader, the notice of this pod that no path can read (workspace-no-reader) says how a person confirms, and how to keep the work first. " +
 			"After a confirmation, the idle release of the pod goes on, and the start runs in a new pod."
 	}

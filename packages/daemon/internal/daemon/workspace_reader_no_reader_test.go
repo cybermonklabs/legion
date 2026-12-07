@@ -523,9 +523,10 @@ func TestAWorkFoundBeforeANoReaderReadHoldsItsPodForThatWork(t *testing.T) {
 // notices say that the shims cannot read it and how a person confirms. Where no shim was asked,
 // here the release of a pod no claim owns that its launcher alone read, the detail begins "no role
 // shim of pod <uid> was asked to read the workspace: ", and the notices say so, that a start of one
-// role of the issue reads the workspace through that role's shim where it knows the read, how the
-// controller or an operator starts one, and that a person is asked only where that read also finds
-// no reader. Each case fails where its hold or its notices say the other case's words.
+// role of the issue other than the reviewer reads the workspace through that role's shim where it
+// knows the read, how the controller or an operator starts one other than the reviewer, and that a
+// person is asked only where that read also finds no reader. Each case fails where its hold or its
+// notices say the other case's words.
 func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -551,7 +552,8 @@ func TestANoReaderHoldAndItsNoticesSayWhetherAShimRefused(t *testing.T) {
 			release: func(rig *idleRig) { rig.w.releaseUnownedPods(context.Background()) }, hold: workflow.IdleHoldUnownedWorkspaceNoReader,
 			detail: "no role shim of pod " + readerPod + " was asked to read the workspace: ",
 			says: []string{"No role shim of this pod was asked to read the workspace",
-				"reads the workspace through the shim of that role, where that shim knows the read", "resume_agent",
+				"other than the reviewer in this pod reads the workspace through the shim of that role, where that shim knows the read",
+				"other than the reviewer in this pod with resume_agent",
 				"legion claims resume --claim", "Ask a person to confirm only where that read also finds no reader", "confirm_pod_release"},
 			never: []string{"The role shims of this pod cannot read", "older than the read"},
 		},

@@ -2,10 +2,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"reflect"
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 // workspaceNoReaderVersion is the version of the migration this file tests, so the test can name
@@ -20,15 +23,16 @@ const workspaceNoReaderRelease = "the release that keeps a pod no path can read 
 // the migration's header and its rollback file, docs/rollbacks/20261207034849_workspace_no_reader.md,
 // carry it: one transaction, on a connection of its own. The store holds a decline of a pod no path
 // can read and a decline for unpushed work beside it, a notice and a controller notice of kind
-// workspace-no-reader, a notice and a controller notice of other kinds, an observation and a
-// confirmation. The way back deletes the two workspace-no-reader notices, which the release before
-// does not decode, and keeps every other row of the outbox; it writes the no-reader decline as
-// workspace_unread, which the release before reads again after an hour, and leaves the other
-// decline as it was; and the store is then the one the release before migrated, the reason check,
-// the two tables and the version row among it, whose check refuses the new reason again. It runs a
-// second time and leaves the store as the first run left it, as the rollback file says each
-// statement runs again with no error. The roll forward then applies this migration alone: the
-// schema is the one this release migrated, and both tables come back empty.
+// workspace-no-reader, a notice and a controller notice of other kinds, an observation with a later
+// read of its pod, and a confirmation. The way back deletes the two workspace-no-reader notices,
+// which the release before does not decode, and keeps every other row of the outbox; it writes the
+// no-reader decline as workspace_unread, which the release before reads again after an hour, and
+// leaves the other decline as it was; and the store is then the one the release before migrated,
+// the reason check, the two tables and the version row among it, whose check refuses the new reason
+// again. It runs a second time and leaves the store as the first run left it, as the rollback file
+// says each statement runs again with no error. The roll forward then applies this migration alone:
+// the schema is the one this release migrated, both tables come back empty, and an observation's
+// last read is its moment and its evidence together or neither.
 //
 // The negative control is the way back without its update, which the restored check refuses on the
 // no-reader decline, so the transaction ends and changes nothing: the two notices the release
@@ -49,8 +53,9 @@ func TestWorkspaceReleaseMigrationWayBack(t *testing.T) {
 			('notice', 'LEGION-209', '{"kind": "workspace-kept", "role": "architect", "reason": "The daemon keeps pod-b."}', 0, now(), ''),
 			('controller_notice', 'LEGION-209', '{"kind": "held"}', 0, now(), '')`,
 		`insert into workspace_no_reader_observations (project, issue, pod_uid, operation, evidence, observed_at,
-			architect_outbox_id, controller_outbox_id)
-			values ('legion', 'LEGION-208', 'pod-a', 'idle_release', '{"architect: refused in a response frame"}', now(), 1, 2)`,
+			last_read_at, last_evidence, architect_outbox_id, controller_outbox_id)
+			values ('legion', 'LEGION-208', 'pod-a', 'idle_release', '{"architect: refused in a response frame"}', now() - interval '1 hour',
+				now(), '{"launcher: it states no readsWorkspace"}', 1, 2)`,
 		`insert into workspace_release_confirmations (project, issue, pod_uid, caller_kind, confirmed_by, reason, confirmed_at, started_row)
 			values ('legion', 'LEGION-208', 'pod-a', 'operator', 'operator', 'The person lets the workspace go.', now(), 3)`,
 	)
@@ -110,5 +115,20 @@ func TestWorkspaceReleaseMigrationWayBack(t *testing.T) {
 	if got := rowsAsText(t, store, `select (select count(*) from workspace_no_reader_observations)::text || ' ' ||
 		(select count(*) from workspace_release_confirmations)::text`); !slices.Equal(got, []string{"0 0"}) {
 		t.Fatalf("the observations and the confirmations after the roll forward = %v, want none of either: the way back dropped them", got)
+	}
+	observation := func(lastRead string) error {
+		_, err := store.Pool().Exec(ctx, `insert into workspace_no_reader_observations (project, issue, pod_uid, operation, observed_at,
+			last_read_at, last_evidence, architect_outbox_id, controller_outbox_id)
+			values ('legion', 'LEGION-208', 'pod-a', 'idle_release', now(), `+lastRead+`, 1, 2)`)
+		return err
+	}
+	for _, half := range []string{`now(), null`, `null, '{}'`} {
+		var pgErr *pgconn.PgError
+		if err := observation(half); !errors.As(err, &pgErr) || pgErr.Code != "23514" {
+			t.Fatalf("an observation whose last read is (%s) after the roll forward = %v, want its check to refuse a last read's moment or evidence alone (23514)", half, err)
+		}
+	}
+	if err := observation(`now(), '{}'`); err != nil {
+		t.Fatalf("control: an observation whose last read is its moment and its evidence after the roll forward = %v, want it taken", err)
 	}
 }

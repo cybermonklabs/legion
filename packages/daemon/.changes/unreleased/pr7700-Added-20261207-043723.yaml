@@ -10,6 +10,7 @@ body: |-
   So an update round over live roles, whose ask starts a turn of each role, never replaces a pod under an earlier confirmation: such a pod goes at its idle release, once a confirmation given after its last turn stands.
   A confirmation's record names the act that it let through (`usedAct`, `usedAt`), written at that act's decision: the act can still end before it takes the pod, so the record does not show that the pod went.
   `GET /legion/v1/issues/pod-release-records?issue=`, its operator twin, `legion issue pod-release-records ISSUE` and `podReleaseRecords` on each issue of `GET /legion/v1/state` read each such read, how each of its notices ended, and each confirmation.
+  The routes and the state also name the newest later read of the same pod that found no reader again (`lastReadAt`, `lastEvidence`).
   These are the daemon API contract entry `20261207043452_workspace-release-confirmation`.
   Migration `20261207034849_workspace_no_reader` adds the decline reason `workspace_no_reader` and the tables `workspace_no_reader_observations` and `workspace_release_confirmations`.
   Its way back, in `docs/rollbacks/20261207034849_workspace_no_reader.md`, drops both tables, so copy them out first, deletes each unsent `workspace-no-reader` notice, and writes each `workspace_no_reader` decline as `workspace_unread`.

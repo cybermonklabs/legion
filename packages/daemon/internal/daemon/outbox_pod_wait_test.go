@@ -746,11 +746,12 @@ func TestAStartsFenceTellsADeclineOnlyWhereItHoldsThePodAgainstTheRelease(t *tes
 		{name: "a read that failed inside the hour, a kept volume", declines: []store.IdleReleaseDecline{failed(now.Add(-10 * time.Minute))},
 			keptVolume: true},
 		// A pod no path can read is held whatever time passed, and the wait is told in words of
-		// its own: a person's confirmation ends it, and so does a start of a role, whose own shim
-		// reads the workspace where it knows the read.
+		// its own: a person's confirmation ends it, and so does a start of a role other than the
+		// reviewer, whose own shim reads the workspace where it knows the read.
 		{name: "a read that found no path of the pod over an hour ago", declines: []store.IdleReleaseDecline{noReader(now.Add(-2 * time.Hour))},
 			says: []string{"No path in the pod can read its workspace", "confirms that the workspace of pod pod-1 can go", "workspace-no-reader",
-				"starts or runs a turn", "legion claims resume"},
+				"starts or runs a turn", "A role other than the reviewer that starts in this pod reads the workspace through its own shim",
+				"start one other than the reviewer in this pod, for example with `legion claims resume`"},
 			never: "found work that no branch or tag on origin holds"},
 		// The work a read found survives a later read of the same pod that found no reader: the
 		// pod is held for that work, and no confirmation ends the wait.

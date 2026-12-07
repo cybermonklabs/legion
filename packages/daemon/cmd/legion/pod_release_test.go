@@ -77,7 +77,8 @@ func declineUnreadablePod(t *testing.T, st *store.Store, pod string, at time.Tim
 // as the operator's, with the person, the reference and the reason, and printed; the same request
 // again prints the first record unchanged. The records print the observation, its evidence, the
 // delivery record of the architect's notice and of the controller's, and the confirmation with who
-// recorded it and when. A call with no --pod-uid is a usage error that reaches nothing.
+// recorded it and when, and, once a later read of the same pod finds no reader again, that newest
+// read with its evidence. A call with no --pod-uid is a usage error that reaches nothing.
 func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 	t.Parallel()
 	d := newPodReleaseCommandDaemon(t)
@@ -153,5 +154,16 @@ func TestConfirmPodReleaseCommandDrivesTheDaemonOperation(t *testing.T) {
 
 	if out := d.succeed(append([]string{"issue", "pod-release-records", podReleaseIssue}, reach...)...); out != want {
 		t.Fatalf("pod-release-records printed\n%s\nwant\n%s", out, want)
+	}
+
+	// A later read of the same pod that finds no reader again is the observation's newest read:
+	// the records print it with its evidence, and the observation keeps its first moment.
+	declineUnreadablePod(t, d.store, "pod-a", observed.Add(2*time.Hour))
+	again := podReleaseIssue + ": pods that no path could read: 1; confirmations: 1\n" +
+		strings.Replace(observationLines, "  architect's notice", "  read again at 2026-12-07T06:00:00Z, and no path could read it\n"+
+			"  evidence of that read: architect: the shim refused workspace-work in a response frame\n"+
+			"  evidence of that read: launcher: it states no readsWorkspace\n  architect's notice", 1) + confirmation
+	if out := d.succeed(append([]string{"issue", "pod-release-records", podReleaseIssue}, reach...)...); out != again {
+		t.Fatalf("pod-release-records after a later read printed\n%s\nwant\n%s", out, again)
 	}
 }
