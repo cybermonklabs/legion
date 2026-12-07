@@ -204,9 +204,9 @@ func accessChanged(mark listMark) bool {
 // relayReadAhead is one generation's read ahead of the safe horizon, for its mark subscriptions
 // (subscribeMarks): a list view needs a mark, not an event in id order, so the marks do not wait
 // for the horizon. After each read a commit notification wakes (run), the relay reads, without
-// moving its cursor, one page above mark and the rows whose ids are in gaps, and marks each at
-// once (readAhead). A full page above mark wakes another bounded read, so one notification drains
-// every page of its commit; the ordered feed marks only the events the read ahead did not
+// moving its cursor, at most a page above mark and the rows whose ids are in gaps, and marks each
+// at once (readAhead). A full page above mark wakes another bounded read, so one notification
+// drains every page of its commit; the ordered feed marks only the events the read ahead did not
 // (publish), so each event marks each mark subscriber once.
 //
 // on is set while a mark subscription stands; mark is M, the highest id it read ahead, which
@@ -214,11 +214,11 @@ func accessChanged(mark listMark) bool {
 // that no read ahead found, oldest first, at most the open gap limit (server.listOpenGapLimit,
 // 1,000), past which the oldest is dropped and its event is marked by the ordered feed when the
 // horizon passes it; marked is the ids above the cursor that it marked, in id order, each kept
-// until the ordered feed passes it, at most the marked limit (eventStreamRelay.markedLimit,
-// listMarkedLimit), past which the lowest is dropped and its event is marked a second time by
-// the ordered feed, which a view reads as one more read. The generation's read goroutine alone
-// touches it (run, and publish under it), and it ends with the generation, so a reset of the log
-// (resetCursor) starts it again from the next generation's cursor.
+// until the ordered feed passes it. A read ahead takes no more rows above M than keep marked and
+// gaps together at the marked limit (room), so it drops no marked id: an event no read ahead read
+// is marked by the ordered feed, once, when the horizon passes it. The generation's read
+// goroutine alone touches it (run, and publish under it), and it ends with the generation, so a
+// reset of the log (resetCursor) starts it again from the next generation's cursor.
 type relayReadAhead struct {
 	on     bool
 	mark   int64
@@ -226,10 +226,12 @@ type relayReadAhead struct {
 	marked []int64
 }
 
-// listMarkedLimit is how many marked ids the read ahead keeps (relayReadAhead.marked): ten
-// read-ahead pages, 80 KB of ids. Each id it keeps is an event the read ahead marked above the
-// horizon, so they mount only while an event write holds the horizon back, one for each event
-// committed meanwhile; a burst that a moment's hold catches fits whole.
+// listMarkedLimit bounds the read ahead's marked ids and open gaps together (relayReadAhead.room):
+// ten read-ahead pages, 80 KB of ids. A gap counts because the read that finds its event marks it
+// and keeps its id. The ids mount only while an event write holds the horizon back, one for each
+// event committed meanwhile; a burst that a moment's hold catches fits whole. The rows of one read
+// can leave up to the open gap limit of new gaps below them, so the two stay within this limit
+// plus that one.
 const listMarkedLimit = 10 * maxEventReplay
 
 // passed drops every gap and every marked id at or below through, an id the ordered feed has
@@ -251,12 +253,18 @@ func (ahead *relayReadAhead) skip(id int64) bool {
 	return marked
 }
 
+// room is how many rows above mark the next read ahead may take: at most a page, and no more than
+// keep marked and gaps together at limit, so none once they reach it. The gaps are read whatever
+// the room, and a gap a read finds moves to marked, which leaves the sum as it was.
+func (ahead *relayReadAhead) room(limit int64) int64 {
+	return min(maxEventReplay, max(0, limit-int64(len(ahead.marked)+len(ahead.gaps))))
+}
+
 // take records found, the rows one read ahead read in id order, as marked: each gap it found
 // leaves gaps, every id above mark below the highest it found that it did not find joins them,
-// and mark moves to that highest id. Past gapLimit the oldest gaps are dropped, and past
-// markedLimit the lowest marked ids; take answers how many of each. A run of missing ids longer
-// than gapLimit adds only its newest gapLimit.
-func (ahead *relayReadAhead) take(found []listMark, gapLimit, markedLimit int64) (gapsDropped, markedDropped int64) {
+// and mark moves to that highest id. Past gapLimit the oldest gaps are dropped; take answers how
+// many. A run of missing ids longer than gapLimit adds only its newest gapLimit.
+func (ahead *relayReadAhead) take(found []listMark, gapLimit int64) (gapsDropped int64) {
 	filled := map[int64]bool{}
 	next := ahead.mark + 1
 	for _, row := range found {
@@ -286,11 +294,7 @@ func (ahead *relayReadAhead) take(found []listMark, gapLimit, markedLimit int64)
 		gapsDropped += over
 		ahead.gaps = slices.Delete(ahead.gaps, 0, int(over))
 	}
-	if over := int64(len(ahead.marked)) - markedLimit; over > 0 {
-		markedDropped = over
-		ahead.marked = slices.Delete(ahead.marked, 0, int(over))
-	}
-	return gapsDropped, markedDropped
+	return gapsDropped
 }
 
 // eventStreamRelay is the live source of every events subscription on this process (the event
@@ -323,8 +327,8 @@ type eventStreamRelay struct {
 	// gapFallback is the first delay of a held gap's fallback re-read (eventGapReread.first);
 	// zero is eventRelayGapMin.
 	coalesce, gapFallback time.Duration
-	// markedLimit is how many marked ids the read ahead keeps (relayReadAhead.marked); zero is
-	// listMarkedLimit. A test lowers it before the relay's first subscription.
+	// markedLimit bounds the read ahead's marked ids and open gaps together (relayReadAhead.room);
+	// zero is listMarkedLimit. A test lowers it before the relay's first subscription.
 	markedLimit int64
 	// clock is what the coalescing window, the retry's wait, the gap's fallback re-read and every
 	// wait of the relay's listener (pglisten.Listener.Clock: its LISTEN, its idle period, its ping,
@@ -808,15 +812,19 @@ func (r *eventStreamRelay) publish(g *relayGeneration, page []relayedEvent) {
 
 // readAhead is the read ahead of the safe horizon that follows a notification's read (run), while
 // a mark subscription stands (relayReadAhead): one statement reads, without moving the cursor,
-// the rows above M, at most maxEventReplay of them in id order, and the rows whose ids are in H,
-// and each is handed to the mark subscribers at once. safe is the horizon the read read through:
+// the rows above M in id order, as many as the bound leaves room for (relayReadAhead.room) and at
+// most maxEventReplay, and the rows whose ids are in H, and each is handed to the mark subscribers
+// at once; with no room and no gap it sends none. safe is the horizon the read read through:
 // every event at or below it, or at or below the cursor, was published by then, so M starts at
 // the higher of the two, and H keeps no gap at or below it. A generation with no mark
 // subscription reads nothing ahead and forgets M, H and what it marked, so the next mark
 // subscription starts again from the cursor. A page with maxEventReplay rows above its previous
 // M wakes another bounded read, since one transaction's notifications fold into one; filled gaps
-// do not count toward that page size. A read that failed is logged and changes nothing: the next
-// notification reads again, and the ordered feed marks what no read ahead found.
+// do not count toward that page size. A page the bound cut short or left empty wakes none and
+// counts on /metrics: the rows it left are read ahead after a later notification, once the
+// ordered feed has passed enough ids, or are marked by the ordered feed. A read that failed is
+// logged and changes nothing: the next notification reads again, and the ordered feed marks what
+// no read ahead found.
 func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, safe int64) {
 	if ctx.Err() != nil {
 		return
@@ -838,42 +846,48 @@ func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 	ahead.mark = max(ahead.mark, floor)
 	ahead.passed(floor)
 	oldMark := ahead.mark
-	found, err := r.server.readMarksAhead(store.WithTransactionTracking(ctx), ahead.mark, ahead.gaps, cursor, cursorAt)
-	if err != nil {
-		if ctx.Err() == nil {
-			slog.Warn("dispatch: the event stream relay could not read ahead of the safe horizon for the list views' marks; the next notification reads again", "error", err)
+	room := ahead.room(cmp.Or(r.markedLimit, listMarkedLimit))
+	var found []listMark
+	if room > 0 || len(ahead.gaps) > 0 {
+		var err error
+		found, err = r.server.readMarksAhead(store.WithTransactionTracking(ctx), ahead.mark, room, ahead.gaps, cursor, cursorAt)
+		if err != nil {
+			if ctx.Err() == nil {
+				slog.Warn("dispatch: the event stream relay could not read ahead of the safe horizon for the list views' marks; the next notification reads again", "error", err)
+			}
+			return
 		}
-		return
 	}
 	counters := r.server.listMarks
 	counters.rowsReadAhead.Add(int64(len(found)))
-	gapsDropped, markedDropped := ahead.take(found, r.server.listOpenGapLimit(), cmp.Or(r.markedLimit, listMarkedLimit))
-	counters.gapsDropped.Add(gapsDropped)
-	counters.markedDropped.Add(markedDropped)
-	if len(found) == 0 {
-		return
-	}
-	above := 0
-	r.mu.Lock()
-	for _, mark := range found {
-		g.marks.Publish(mark)
-		if mark.ID > oldMark {
-			above++
+	counters.gapsDropped.Add(ahead.take(found, r.server.listOpenGapLimit()))
+	var above int64
+	if len(found) > 0 {
+		r.mu.Lock()
+		for _, mark := range found {
+			g.marks.Publish(mark)
+			if mark.ID > oldMark {
+				above++
+			}
 		}
+		r.mu.Unlock()
+		counters.marksAhead.Add(int64(len(found)))
 	}
-	r.mu.Unlock()
-	counters.marksAhead.Add(int64(len(found)))
-	if above == maxEventReplay {
+	switch {
+	case above == maxEventReplay:
 		signal(g.wake)
+	case above == room:
+		// It took all the room the bound left, less than a page: the bound ended it, not the log.
+		counters.readAheadHeld.Add(1)
 	}
 }
 
 // readMarksAhead is the read ahead's one statement (readAhead): the marks of the rows with an id
-// above mark, at most maxEventReplay of them, and of the rows whose ids are in gaps, in id order,
-// with only the columns a mark needs, and none while the row at the cursor no longer carries
-// cursorAt, the log reset under the relay (readEventsAfterIDOnLog's guard), which the relay's
-// next reset check answers.
-func (s *server) readMarksAhead(ctx context.Context, mark int64, gaps []int64, cursor int64, cursorAt time.Time) ([]listMark, error) {
+// above mark, at most limit of them, and of the rows whose ids are in gaps, in id order, with
+// only the columns a mark needs, and none while the row at the cursor no longer carries cursorAt,
+// the log reset under the relay (readEventsAfterIDOnLog's guard), which the relay's next reset
+// check answers.
+func (s *server) readMarksAhead(ctx context.Context, mark, limit int64, gaps []int64, cursor int64, cursorAt time.Time) ([]listMark, error) {
 	if gaps == nil {
 		gaps = []int64{}
 	}
@@ -901,7 +915,7 @@ func (s *server) readMarksAhead(ctx context.Context, mark int64, gaps []int64, c
 		left join artifacts ar on ar.id = e.artifact_id
 		where $4::bigint = 0 or exists (select 1 from events c where c.id = $4::bigint and c.created_at = $5)
 		order by e.id
-	`, mark, maxEventReplay, gaps, cursor, cursorAt)
+	`, mark, limit, gaps, cursor, cursorAt)
 	if err != nil {
 		return nil, err
 	}
@@ -1003,8 +1017,8 @@ func jsonText(raw json.RawMessage) string {
 
 // The list marks' counters on /metrics: read-ahead turns and their bounded statements, the marks
 // handed on ahead or by the ordered feed, the rows read ahead, the gaps dropped past the limit,
-// whose events the ordered feed marks once the horizon passes them, and the marked ids dropped
-// past theirs, whose events the ordered feed marks a second time.
+// whose events the ordered feed marks once the horizon passes them, and the turns whose page of
+// new rows the bound on marked ids and open gaps cut short or left empty.
 const (
 	listReadAheadTurnsMetric      = "envoy_dispatch_list_read_ahead_turns_total"
 	listReadAheadStatementsMetric = "envoy_dispatch_list_read_ahead_statements_total"
@@ -1012,14 +1026,14 @@ const (
 	listMarksAheadMetric          = "envoy_dispatch_list_marks_ahead_total"
 	listRowsReadAheadMetric       = "envoy_dispatch_list_rows_read_ahead_total"
 	listGapsDroppedMetric         = "envoy_dispatch_list_gaps_dropped_total"
-	listMarkedDroppedMetric       = "envoy_dispatch_list_marked_dropped_total"
+	listReadAheadHeldMetric       = "envoy_dispatch_list_read_ahead_held_total"
 )
 
 // listMarkCounters are the relay's list mark counters; nil counters count nothing (metrics.Counter.Add).
 type listMarkCounters struct {
 	readAheadTurns, readAheadStatements, marksOrdered *metrics.Counter
 	marksAhead, rowsReadAhead, gapsDropped            *metrics.Counter
-	markedDropped                                     *metrics.Counter
+	readAheadHeld                                     *metrics.Counter
 }
 
 // registerListMarkCounters adds the read ahead's counters to registry and answers them. A nil
@@ -1041,8 +1055,8 @@ func registerListMarkCounters(registry *metrics.Registry) listMarkCounters {
 			"Rows of the event log the event stream relay read ahead of the safe horizon for the list views' marks."),
 		gapsDropped: registry.NewCounter(listGapsDroppedMetric,
 			"Open gaps the event stream relay's read ahead dropped past its limit; each such event is marked once the horizon passes it."),
-		markedDropped: registry.NewCounter(listMarkedDroppedMetric,
-			"Ids the event stream relay's read ahead marked and dropped past its limit; the ordered feed marks each such event a second time once the horizon passes it."),
+		readAheadHeld: registry.NewCounter(listReadAheadHeldMetric,
+			"Relay turns in which the bound on the read ahead's marked ids and open gaps cut its page of new rows short or left it empty; each event it left is marked once, by a later read ahead or by the ordered feed once the horizon passes it."),
 	}
 }
 

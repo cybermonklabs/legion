@@ -17,7 +17,7 @@ body: |-
   (`envoy_dispatch_list_view_frames_total{kind,frame}`,
   `envoy_dispatch_list_view_frame_bytes_total{kind,frame}`) and the relay's read ahead
   (`envoy_dispatch_list_marks_ahead_total`, `envoy_dispatch_list_rows_read_ahead_total`,
-  `envoy_dispatch_list_gaps_dropped_total`, `envoy_dispatch_list_marked_dropped_total`). Under
+  `envoy_dispatch_list_gaps_dropped_total`, `envoy_dispatch_list_read_ahead_held_total`). Under
   `DISPATCH_TEST_HOOKS=1` it also counts the reads by reader and the roster refresher's reads by
   the age of the answer they found, and `/api/v1/live/_test/list-settings`,
   `GET /api/v1/live/_test/list-marks`, `/api/v1/live/_test/event-holds/{name}` and

@@ -466,12 +466,23 @@ func TestAGapPastTheLimitIsMarkedWhenTheHorizonPassesIt(t *testing.T) {
 	}
 }
 
-// Past the limit of the ids it marked, the read ahead drops the lowest and counts each on
-// /metrics, and the ordered feed marks each dropped id a second time once the horizon passes it:
-// with a limit of 3, five events committed while the horizon is held are each marked once as they
-// commit, the lowest two ids are dropped, and once the hold ends the ordered feed marks those two
-// again and the other three no more.
-func TestTheReadAheadDropsTheLowestMarkedIdsPastItsLimitAndCountsThem(t *testing.T) {
+// awaitMarkingTurnEnd waits for the end of the relay turn whose read ahead handed out the mark the
+// test took last, so that every mark of that turn is in the feed: it drops the reads reported
+// before that mark came, and the next report is that turn's or a later one's, since run reports a
+// read once its read ahead has returned (eventStreamRelay.afterRead). While the horizon is held
+// below an id the relay observed, its re-reads keep reporting.
+func awaitMarkingTurnEnd(t *testing.T, reads <-chan relayRead, turn string) {
+	t.Helper()
+	drainRelayReads(reads)
+	testwait.Receive(t, "a relay read reported after "+turn, reads)
+}
+
+// Past its limit, the read ahead reads no new rows, and each event it did not read is marked once,
+// by the ordered feed, when the horizon passes it: with a limit of 3, of five events committed in
+// one transaction while the horizon is held, the lowest three are marked as they commit and the
+// other two not until the hold ends, the turn that read the three counts as held on /metrics, and
+// at the end each of the five has been marked once.
+func TestTheReadAheadMarksNoMorePastItsLimit(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
 	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{metrics: registry})
@@ -481,23 +492,31 @@ func TestTheReadAheadDropsTheLowestMarkedIdsPastItsLimitAndCountsThem(t *testing
 	reads := reportRelayReads(served.eventRelay)
 	log := newMarkLog(subscribeMarksOn(t, served.eventRelay))
 	testwait.Receive(t, "the relay's initial LISTEN catch-up read, before the held commit", reads)
-	dropped := counterValue(t, registry, listMarkedDroppedMetric)
+	held := counterValue(t, registry, listReadAheadHeldMetric)
 
 	// An event writer that holds no id holds the horizon back from here until it ends, and opens
-	// no gap: the read ahead marks the five events, and the ordered feed publishes none of them.
+	// no gap: the limit counts the marked ids alone, and the ordered feed publishes none of the
+	// five while it stands.
 	release := holdEventLockWithoutAnID(t, database)
 	last := seedEvents(t, database, issue, count, 0)
 	first := last - count + 1
-	log.awaitAhead(t, last, "the last of five events committed while the horizon is held")
+	log.awaitAhead(t, first+limit-1, "the last of the five the limit leaves room for, while the horizon is held")
+	awaitMarkingTurnEnd(t, reads, "the turn that read the five events' commit ahead")
 	log.drain(t)
-	for id := first; id <= last; id++ {
-		log.requireOnce(t, "the mark subscriber while the horizon is held", id)
-	}
-	if got := counterValue(t, registry, listMarkedDroppedMetric) - dropped; got != count-limit {
-		t.Fatalf("the marked ids dropped = %d after %d marks past a limit of %d, want %d", got, count, limit, count-limit)
-	}
 	if published := relayPublished(served.eventRelay); published >= first {
 		t.Fatalf("the ordered feed published through %d while the hold stood, at or above the first event %d: the hold held nothing", published, first)
+	}
+	for id := first; id <= last; id++ {
+		want := 1
+		if id >= first+limit {
+			want = 0
+		}
+		if got := log.counts[id]; got != want {
+			t.Errorf("while the horizon is held, event %d was marked %d times, want %d: a limit of %d leaves room for the lowest %d of the %d", id, got, want, limit, limit, count)
+		}
+	}
+	if got := counterValue(t, registry, listReadAheadHeldMetric) - held; got < 1 {
+		t.Errorf("the relay turns the limit held rose by %d while the horizon is held, want at least 1", got)
 	}
 
 	release()
@@ -506,14 +525,59 @@ func TestTheReadAheadDropsTheLowestMarkedIdsPastItsLimitAndCountsThem(t *testing
 	})
 	log.drain(t)
 	for id := first; id <= last; id++ {
-		want := 1
-		if id < first+count-limit {
-			want = 2
-		}
-		if got := log.counts[id]; got != want {
-			t.Errorf("event %d was marked %d times, want %d: the lowest %d of the ids marked ahead were dropped past the limit", id, got, want, count-limit)
-		}
+		log.requireOnce(t, "the mark subscriber once the ordered feed passed the five events", id)
 	}
+}
+
+// An open gap counts against the limit as a marked id does, since the read that finds its event
+// marks it and keeps its id: with a limit of 3 and the horizon held, an event write W that stays
+// open below E1 leaves room for one more new row, so of E2 and E3, committed together, only E2 is
+// marked as they commit. W's event is marked as it commits, through its gap, which leaves no room
+// for E3, and E3's mark comes from the ordered feed once the hold ends: each of the four events
+// is marked once.
+func TestTheReadAheadCountsOpenGapsAgainstItsLimit(t *testing.T) {
+	t.Parallel()
+	handler, database, _, served := newRegisteredTestServer(t, testServerOptions{})
+	served.eventRelay.markedLimit = 3
+	open := createPlainIssue(t, handler, "TEST")
+	written := createPlainIssue(t, handler, "OTHER")
+	reads := reportRelayReads(served.eventRelay)
+	log := newMarkLog(subscribeMarksOn(t, served.eventRelay))
+	testwait.Receive(t, "the relay's initial LISTEN catch-up read, before the held writes", reads)
+
+	// An event writer that holds no id holds the horizon back from here until it ends, and opens
+	// no gap, so W's id is the one gap the read ahead holds open.
+	release := holdEventLockWithoutAnID(t, database)
+	w, commitW := openEventWrite(t, database, open)
+	e1 := seedEvents(t, database, written, 1, 0)
+	log.awaitAhead(t, e1, "E1's, committed above the open write W")
+	e3 := seedEvents(t, database, written, 2, 0)
+	e2 := e3 - 1
+	log.awaitAhead(t, e2, "E2's, the one new row the limit leaves room for beside E1 and W's gap")
+	awaitMarkingTurnEnd(t, reads, "the turn that read E2 ahead")
+	log.drain(t)
+	if got := log.counts[e3]; got != 0 {
+		t.Errorf("E3, event %d, was marked %d times as it committed, want none: E1, E2 and W's open gap fill the limit of 3", e3, got)
+	}
+
+	commitW()
+	log.awaitAhead(t, w, "W's, as it commits")
+	awaitMarkingTurnEnd(t, reads, "the turn that read W's gap")
+	log.drain(t)
+	if published := relayPublished(served.eventRelay); published >= w {
+		t.Fatalf("the ordered feed published through %d while the hold stood, at or above W's event %d: the hold held nothing", published, w)
+	}
+	if got := log.counts[e3]; got != 0 {
+		t.Errorf("E3, event %d, was marked %d times once W committed, want none: W's event moved from the open gaps to the marked ids, which leaves no room", e3, got)
+	}
+	log.requireOnce(t, "the mark subscriber while the horizon is held", w, e1, e2)
+
+	release()
+	horizontest.PollInProcess(t, "the ordered feed to pass E3", database, func() bool {
+		return relayPublished(served.eventRelay) >= e3
+	})
+	log.drain(t)
+	log.requireOnce(t, "the mark subscriber once the ordered feed passed E3", w, e1, e2, e3)
 }
 
 // marksBothWays is the marks of every committed event above after, read both ways: as the ordered
@@ -536,7 +600,7 @@ func marksBothWays(t *testing.T, served *server, database *store.Store, after in
 	for index, event := range page {
 		ordered[index] = markOf(event)
 	}
-	read, err := served.readMarksAhead(t.Context(), after, nil, 0, time.Time{})
+	read, err := served.readMarksAhead(t.Context(), after, maxEventReplay, nil, 0, time.Time{})
 	if err != nil {
 		t.Fatalf("read the marks ahead above event %d: %v", after, err)
 	}
