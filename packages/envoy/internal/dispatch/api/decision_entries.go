@@ -252,7 +252,8 @@ func decisionEntriesRead() string {
 		        ) author on true
 		        where part.asserted)
 		from members m
-		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end
+		left join lateral (select case when m.kind = '` + graphstore.KindAsk + `' then m.id::uuid end as id offset 0) ask_address on true
+		left join asks q on m.kind = '` + graphstore.KindAsk + `' and q.id = ask_address.id
 		left join lateral (
 			select a.* from artifacts a
 			where m.kind = '` + graphstore.KindAsk + `' and a.id = q.block_artifact_id

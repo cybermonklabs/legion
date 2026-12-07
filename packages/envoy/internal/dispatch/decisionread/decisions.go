@@ -214,8 +214,8 @@ func markStale(ctx context.Context, q graphstore.Queryer, versions *walker, deci
 		return nil
 	}
 	rows, err := q.Query(ctx, `
-		select w.n, (select max(v.number) from artifact_versions v
-		             where v.artifact_id = w.artifact_id::uuid and v.created_at <= w.at)
+		select w.n, (select max(v.number) from (select w.artifact_id::uuid as artifact_id offset 0) document
+		             join artifact_versions v on v.artifact_id = document.artifact_id where v.created_at <= w.at)
 		from unnest($1::text[], $2::timestamptz[]) with ordinality as w (artifact_id, at, n)
 	`, documents, times)
 	if err != nil {

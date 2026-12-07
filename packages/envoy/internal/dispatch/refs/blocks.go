@@ -1695,7 +1695,8 @@ func BlockLinks(ctx context.Context, q Queryer, who model.Actor, fromArtifact, t
 		cross join lateral (`+movedTarget(`r.to_id`)+`
 		) target
 		left join document_blocks t on t.node_id = target.node_id and t.artifact_id = $2::uuid
-		left join asks k on k.id = case when target.ask_id is not null then target.ask_id::uuid end and k.block_artifact_id = $2::uuid
+		left join lateral (select case when target.ask_id is not null then target.ask_id::uuid end as id offset 0) ask_address on true
+		left join asks k on k.id = ask_address.id and k.block_artifact_id = $2::uuid
 		where r.artifact_id = $1::uuid and r.to_kind = 'block'
 		  and (t.node_id is not null and `+blockRefListed("r", "t.node_id")+` or k.id is not null and r.kind = 'mentions')
 		order by r.created_at desc, r.from_node, coalesce(t.node_id, k.id::text)`, fromArtifact, toArtifact)

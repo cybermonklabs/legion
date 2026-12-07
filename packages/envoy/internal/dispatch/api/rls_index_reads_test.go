@@ -1585,7 +1585,12 @@ var groupISearchAtACutFixture = append(slices.Clone(groupCFixture[:6]),
 // function stands behind `offset 0` instead, in a sub-select of its own that the read joins by
 // two columns - `(select split_part(x.id, '#', 1) as ref_key offset 0) addressed join artifacts a
 // on a.ref_key = addressed.ref_key`, correlated or as a join's left side - which plans as an Index
-// Cond on the key; so does a function of parameters alone, which reads no row's column.
+// Cond on the key; so does a function of parameters alone, which reads no row's column. A cast of
+// another relation's column (`a.id = x.id::uuid`, `t.from_id = (x.id)::text`), and a `case ...
+// then x.id::uuid end` of one, are held leaky the same way and keep the key only behind `offset 0`
+// too: `left join lateral (select case ... end as id offset 0) addressed on true left join
+// artifacts a on a.id = addressed.id` plans an Index Cond on artifacts_pkey, where the case in the
+// join's own condition plans no index path at all (castOfAnotherRelationsColumn).
 var plainIndexConditions = map[string]plainIndexCondition{
 	"api/write_advice.go var yourOpenAsksStatement #1": {form: indexFormKept, explain: groupIYourOpenAsks,
 		why: "id::text = any($5) filters the issue's asks, which asks_issue_key reads by issue_key = $1, a leakproof texteq"},
@@ -1595,6 +1600,9 @@ var plainIndexConditions = map[string]plainIndexCondition{
 	"refs/documents.go DocumentIsCited #2":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/documents.go DocumentIsCited #3":                            {form: indexFormOwnerRead, why: "the removal's refusal over citations reads through store.AsOwner (plan D5)"},
 	"refs/excerpts.go const staleExcerptDocumentsQuery #1":            {form: indexFormSystem, why: "the stale-excerpt walk's list of the documents it owes (refs.MarkStaleExcerpts), which only the excerpt reconciliation's first pass of each process runs, in batches on the system store (docs/reference_excerpts.go markStaleExcerpts); no request reads through it"},
+	"refs/excerpts.go var driftedExcerptsAtQuery #1":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
+	"refs/excerpts.go var driftedExcerptsAtQuery #2":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
+	"refs/excerpts.go var driftedExcerptsAtQuery #3":                  {form: indexFormSystem, why: "the reference-excerpt reconciliation's list of the documents that owe excerpts (refs.DriftedExcerptsAt), which docs/reference_excerpts.go reads on the docs service's system store (s.store.Pool), as it reads staleExcerptDocumentsQuery; no request reads through it"},
 	"refs/rebuild.go sweepOrphans #1":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #2":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
 	"refs/rebuild.go sweepOrphans #3":                                 {form: indexFormSystem, why: "the reference rebuild's orphan sweep, a background drain on the system store"},
@@ -2426,7 +2434,11 @@ func plainIndexColumns(t *testing.T, database *store.Store) map[string]bool {
 // leakproof, so it leaves the compared column's index in use. And a column compared with a
 // function PostgreSQL holds leaky over another relation's column (functionOfAnotherColumn, the
 // column on the left of the comparison): one of parameters alone names no column of any row, and
-// one behind `offset 0` is compared with a column of its own sub-select, so neither matches.
+// one behind `offset 0` is compared with a column of its own sub-select, so neither matches. And a
+// column compared with a cast of another relation's column (castOfAnotherColumn: to a type other
+// than text, which castOnTheRightSide reads, or a parenthesised one to text) or with a case whose
+// branch casts one (caseOfAnotherColumn), on the right of the comparison: a cast of a parameter
+// alone names no column, and one behind `offset 0` is compared with its sub-select's column.
 var (
 	sqlStatementShape       = regexp.MustCompile(`(?is)\b(select|update|delete|insert|where|join)\b`)
 	appliedToColumn         = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(not\s+like\b|like\b|ilike\b|~\*|!~\*?|~|@>|\?\|\s|\?&\s|\?\s*'|->>\s*'[^']*'\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|\bis\b)|::\s*text\b\s*(?:=|<>|!=|<|>|\bin\b|\blike\b|\bilike\b|~))`)
@@ -2434,6 +2446,8 @@ var (
 	concatenatedOnTheLeft   = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*\|\|(?:\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*\|\|)*\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*)\s*(?:=|<>|!=|\bin\b)`)
 	concatenatedOnTheRight  = regexp.MustCompile(`(?i)\b([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*([^,;\n=<>!()]*?\|\|\s*(?:'[^']*'|\$\d+|(?:[a-z_][a-z0-9_]*\.)?[a-z_][a-z0-9_]*))`)
 	functionOfAnotherColumn = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:any\s*\(\s*)?\b(?:split_part|lower|upper|substr|substring|left|right|btrim|ltrim|rtrim|replace|regexp_replace|concat|concat_ws|format|md5)\s*\(([^()]*(?:\([^()]*\)[^()]*)*)\)`)
+	castOfAnotherColumn     = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*(?:\(\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*\)\s*::\s*(?:text|uuid|int|integer|bigint|smallint|numeric|jsonb|json|timestamptz|timestamp|date|boolean)|[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*::\s*(?:uuid|int|integer|bigint|smallint|numeric|jsonb|json|timestamptz|timestamp|date|boolean))\b`)
+	caseOfAnotherColumn     = regexp.MustCompile(`(?i)(?:\b([a-z_][a-z0-9_]*)\.)?\b([a-z_][a-z0-9_]*)\s*(?:=|<>|!=)\s*case\b[^;]*?\bthen\s+\(?\s*[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\s*\)?\s*::\s*[a-z_][a-z0-9_]*`)
 	// qualifiedColumn is a column named with its relation, as an argument of a function of
 	// another relation's column names it.
 	qualifiedColumn = regexp.MustCompile(`(?i)\b[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*\b`)
@@ -2502,6 +2516,48 @@ func TestTheGroupISearchFindsAKeyComparedWithAFunctionOfAnotherRelationsColumn(t
 	}
 }
 
+// castOfAnotherRelationsColumn is each match of castOfAnotherColumn and caseOfAnotherColumn in
+// text, the compared column at index 2 as every other shape's match holds it.
+func castOfAnotherRelationsColumn(text string) [][]string {
+	return append(castOfAnotherColumn.FindAllStringSubmatch(text, -1), caseOfAnotherColumn.FindAllStringSubmatch(text, -1)...)
+}
+
+// TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn holds the cast and case
+// shapes castOfAnotherRelationsColumn finds to the forms measured as dispatch_app (INFRA-6168): a
+// key compared with a cast (F) or a case (G, a join; H, a correlated sub-select) of another
+// relation's column reads artifacts with no Index Cond and is found; the case behind `offset 0`
+// (K), a cast of a parameter alone and a case of parameters alone plan an Index Cond on
+// artifacts_pkey and are not.
+func TestTheGroupISearchFindsAKeyComparedWithACastOfAnotherRelationsColumn(t *testing.T) {
+	t.Parallel()
+	const uuidForm = `'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'`
+	for _, planted := range []struct {
+		name, sql string
+		// column is the compared column the search names, empty where it must find nothing.
+		column string
+	}{
+		{"F, a cast in a join", `select a.id from unnest($1::text[]) x(id) left join artifacts a on a.id = x.id::uuid`, "id"},
+		{"G, a case in a join", `select a.id from unnest($1::text[]) x(id) left join artifacts a on a.id = case when x.id ~ ` + uuidForm + ` then x.id::uuid end`, "id"},
+		{"H, a case in a correlated sub-select", `select (select a.ref_key from artifacts a where a.id = case when x.id ~ ` + uuidForm + ` then x.id::uuid end) from unnest($1::text[]) x(id)`, "id"},
+		{"a parenthesised cast to text", `select 1 from unnest($1::uuid[]) x(id) join graph_tuples t on t.from_id = (x.id)::text`, "from_id"},
+		{"K, the case behind offset 0", `select a.id from unnest($1::text[]) x(id)
+			left join lateral (select case when x.id ~ ` + uuidForm + ` then x.id::uuid end as id offset 0) addressed on true
+			left join artifacts a on a.id = addressed.id`, ""},
+		{"a cast of a parameter alone", `select a.ref_key from artifacts a where a.id = $1::uuid`, ""},
+		{"a case of parameters alone", `select a.ref_key from artifacts a where a.id = case when $1 ~ ` + uuidForm + ` then $1::uuid end`, ""},
+	} {
+		matches := castOfAnotherRelationsColumn(planted.sql)
+		if found := len(matches) > 0; found != (planted.column != "") {
+			t.Errorf("%s: the search found %q, want found=%t", planted.name, matches, planted.column != "")
+		}
+		for _, match := range matches {
+			if match[2] != planted.column {
+				t.Errorf("%s: the search names the compared column %q, want %s", planted.name, match[2], planted.column)
+			}
+		}
+	}
+}
+
 // plainIndexCondition site is one statement of group I the search found.
 type plainIndexConditionSite struct {
 	key, text string
@@ -2546,6 +2602,7 @@ func plainIndexConditionSites(t *testing.T, columns map[string]bool) []plainInde
 							}
 						}
 						matches = append(matches, functionOfAnotherRelationsColumn(text)...)
+						matches = append(matches, castOfAnotherRelationsColumn(text)...)
 						for _, match := range matches {
 							if !columns[strings.ToLower(match[2])] {
 								continue
