@@ -107,7 +107,7 @@ jobs:
       # Quint uses the Apalache server that answers on localhost:8822 and starts one of its own only
       # where none does, so every transpile of this job shares this one.
       - name: Start the pinned Apalache server
-        run: |
+        run: &apalache-server |
           missing=()
           for setting in QUINT_HOME APALACHE_VERSION; do [[ -n ${!setting-} ]] || missing+=("$setting"); done
           [[ ${#missing[@]} -gt 0 || -x $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc ]] ||
@@ -337,7 +337,7 @@ jobs:
       matrix:
         leg: [checks, approved, variant, variant2, variant3, variant4, witnesses, gen]
     # Limits and measured pod times: tests/models/plan-workflow/README.md, "Run it".
-    # variant3 and variant4 are provisional until the dispatch on the branch measures them.
+    # variant3's and variant4's limits are provisional until a dispatch measures them.
     timeout-minutes: ${{ fromJSON('{"checks":6,"approved":5,"variant":9,"variant2":3,"variant3":3,"variant4":3,"witnesses":10,"gen":5}')[matrix.leg] }}
     defaults:
       run:
@@ -361,15 +361,7 @@ jobs:
           java: ${{ matrix.leg == 'variant' }}
       - if: matrix.leg == 'variant'
         name: Start the pinned Apalache server
-        run: &apalache-server |
-          (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
-          for _ in $(seq 120); do
-            if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/apalache-server.log"
-          echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
-          exit 1
+        run: *apalache-server
 
       - id: check-plan-workflow-checks-typecheck-plan-workflow
         name: Typecheck plan_workflow.qnt
@@ -427,16 +419,16 @@ jobs:
 
       - id: check-plan-workflow-variant-hold
         name: Hold the hold properties in the variant
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
+        if: &fast-variant ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
         run: ../../../.github/scripts/quint-check.sh hold fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 attestedDone noOwnPass oneStepPerAgent startOrder mergeOrder doneStays noLostWork oneFixPerHead fixAlone closeOnlyWhenDone restartable completionOnFixtures onlyAllowedStartsOnFixtures oneRetroPerMergeOnFixtures attestedMergeOnFixtures measureDecreases attestedMerge onlyAllowedStarts noSilentStuck
       - id: check-plan-workflow-variant-violate-one-retro-per-merge
         name: Break oneRetroPerMerge in the variant
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
+        if: *fast-variant
         run: ../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 oneRetroPerMerge
       # The simulator gives ok where TLC breaks completion (README.md, "Run it"): --tlc-fallback lets TLC decide.
       - id: check-plan-workflow-variant-violate-completion
         name: Break completion in the variant, in TLC where the simulator does not
-        if: ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'variant' }}
+        if: *fast-variant
         run: ../../../.github/scripts/quint-check.sh violate fast_variant.qnt --seed 0x6542 --samples 2000 --steps 30 --tlc-fallback completion
 
       - id: check-plan-workflow-variant2-hold
@@ -456,117 +448,117 @@ jobs:
       - id: check-plan-workflow-witnesses-did-merge
         name: Reach didMerge
         if: &fast-witnesses ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        env: {W: didMerge}
-        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 "not($W)"
+        env: {WITNESS: didMerge}
+        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 "not($WITNESS)"
       - id: check-plan-workflow-witnesses-did-return-after-attestation
         name: Reach didReturnAfterAttestation
         if: *fast-witnesses
-        env: {W: didReturnAfterAttestation}
+        env: {WITNESS: didReturnAfterAttestation}
         run: *witness
       - id: check-plan-workflow-witnesses-did-fix
         name: Reach didFix
         if: *fast-witnesses
-        env: {W: didFix}
+        env: {WITNESS: didFix}
         run: *witness
       - id: check-plan-workflow-witnesses-did-fix-no-commit
         name: Reach didFixNoCommit
         if: *fast-witnesses
-        env: {W: didFixNoCommit}
+        env: {WITNESS: didFixNoCommit}
         run: *witness
       - id: check-plan-workflow-witnesses-did-stale-pass
         name: Reach didStalePass
         if: *fast-witnesses
-        env: {W: didStalePass}
+        env: {WITNESS: didStalePass}
         run: *witness
       - id: check-plan-workflow-witnesses-did-sub-report
         name: Reach didSubReport
         if: *fast-witnesses
-        env: {W: didSubReport}
+        env: {WITNESS: didSubReport}
         run: *witness
       - id: check-plan-workflow-witnesses-did-add-part
         name: Reach didAddPart
         if: *fast-witnesses
-        env: {W: didAddPart}
+        env: {WITNESS: didAddPart}
         run: *witness
       - id: check-plan-workflow-witnesses-did-stop-and-restart
         name: Reach didStopAndRestart
         if: *fast-witnesses
-        env: {W: didStopAndRestart}
+        env: {WITNESS: didStopAndRestart}
         run: *witness
       - id: check-plan-workflow-witnesses-did-restarted-done
         name: Reach didRestartedDone
         if: *fast-witnesses
-        env: {W: didRestartedDone}
+        env: {WITNESS: didRestartedDone}
         run: *witness
       - id: check-plan-workflow-witnesses-did-close
         name: Reach didClose
         if: *fast-witnesses
-        env: {W: didClose}
+        env: {WITNESS: didClose}
         run: *witness
       - id: check-plan-workflow-witnesses-did-notice-failed
         name: Reach didNoticeFailed
         if: *fast-witnesses
-        env: {W: didNoticeFailed}
+        env: {WITNESS: didNoticeFailed}
         run: *witness
       - id: check-plan-workflow-witnesses-did-take-head
         name: Reach didTakeHead
         if: *fast-witnesses
-        env: {W: didTakeHead}
+        env: {WITNESS: didTakeHead}
         run: *witness
       - id: check-plan-workflow-witnesses-did-agent-wait
         name: Reach didAgentWait
         if: *fast-witnesses
-        env: {W: didAgentWait}
+        env: {WITNESS: didAgentWait}
         run: *witness
       - id: check-plan-workflow-witnesses-did-retro
         name: Reach didRetro
         if: *fast-witnesses
-        env: {W: didRetro}
+        env: {WITNESS: didRetro}
         run: *witness
       - id: check-plan-workflow-witnesses-did-merge-refused
         name: Reach didMergeRefused
         if: *fast-witnesses
-        env: {W: didMergeRefused}
+        env: {WITNESS: didMergeRefused}
         run: *witness
       - id: check-plan-workflow-witnesses-did-defect
         name: Reach didDefect
         if: *fast-witnesses
-        env: {W: didDefect}
+        env: {WITNESS: didDefect}
         run: *witness
       - id: check-plan-workflow-witnesses-did-next-change
         name: Reach didNextChange
         if: *fast-witnesses
-        env: {W: didNextChange}
+        env: {WITNESS: didNextChange}
         run: *witness
       - id: check-plan-workflow-witnesses-did-stop-no-return
         name: Reach didStopNoReturn
         if: *fast-witnesses
-        env: {W: didStopNoReturn}
+        env: {WITNESS: didStopNoReturn}
         run: *witness
       - id: check-plan-workflow-witnesses-did-early-start
         name: Reach didEarlyStart
         if: *fast-witnesses
-        env: {W: didEarlyStart}
+        env: {WITNESS: didEarlyStart}
         run: *witness
       - id: check-plan-workflow-witnesses-did-joined-return
         name: Reach didJoinedReturn
         if: *fast-witnesses
-        env: {W: didJoinedReturn}
+        env: {WITNESS: didJoinedReturn}
         run: *witness
       - id: check-plan-workflow-witnesses-did-substitute
         name: Reach didSubstitute
         if: *fast-witnesses
-        env: {W: didSubstitute}
+        env: {WITNESS: didSubstitute}
         run: *witness
       - id: check-plan-workflow-witnesses-did-confirm
         name: Reach didConfirm
         if: *fast-witnesses
-        env: {W: didConfirm}
+        env: {WITNESS: didConfirm}
         run: *witness
       - id: check-plan-workflow-witnesses-did-late-defect
         name: Reach didLateDefect
         if: *fast-witnesses
-        env: {W: didLateDefect}
+        env: {WITNESS: didLateDefect}
         run: *witness
 
       - if: matrix.leg == 'gen'
@@ -661,7 +653,7 @@ jobs:
     # Each part's own limit, read off its leg: the simulator's 200000 samples took 40 s in a pod; TLC's
     # search of the fixture is seconds after the JRE's and Apalache's installs and the server's
     # start; the fuzz part fuzzes for 30 minutes after the build of the model and of the comparison.
-    # plan-workflow's limits are provisional until the dispatch on the branch measures them.
+    # plan-workflow's limits are provisional until a dispatch measures them.
     # Bounds and the named INFRA-3585 limit: tests/models/plan-workflow/README.md, "The deep run's parts".
     timeout-minutes: ${{ fromJSON('{"fixture-simulate":15,"fixture-tlc":30,"airlock-fuzz":60,"plan-workflow-simulator-approved":60,"plan-workflow-simulator-variant":60,"plan-workflow-simulator-variant2":60,"plan-workflow-simulator-variant3":60,"plan-workflow-simulator-variant4":60,"plan-workflow-corpus-INFRA-3585-normal-variant":360}')[matrix.part] || startsWith(matrix.part, 'plan-workflow-') && 360 }}
     env:
@@ -703,23 +695,7 @@ jobs:
       # where none does, so every transpile of the leg shares this one.
       - if: matrix.part == 'fixture-tlc'
         name: Start the pinned Apalache server
-        run: |
-          missing=()
-          for setting in QUINT_HOME APALACHE_VERSION; do [[ -n ${!setting-} ]] || missing+=("$setting"); done
-          [[ ${#missing[@]} -gt 0 || -x $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc ]] ||
-            missing=("an executable $QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc")
-          if [[ ${#missing[@]} -gt 0 ]]; then
-            echo "::error::the Apalache server cannot start: the environment lacks ${missing[*]}; export what '.github/actions/install-model-tools/install.sh --java <tools dir>' prints (tests/models/README.md, \"Run a model\")"
-            exit 1
-          fi
-          (cd "$RUNNER_TEMP" && nohup "$QUINT_HOME/apalache-dist-$APALACHE_VERSION/apalache/bin/apalache-mc" server --port=8822 > "$RUNNER_TEMP/apalache-server.log" 2>&1 &)
-          for _ in $(seq 120); do
-            if (: < /dev/tcp/localhost/8822) 2> /dev/null; then echo "the Apalache server answers on localhost:8822"; exit 0; fi
-            sleep 1
-          done
-          cat "$RUNNER_TEMP/apalache-server.log"
-          echo "::error::the Apalache server did not answer on localhost:8822 within 120 s"
-          exit 1
+        run: *apalache-server
       # The tlc kind, TLC's own command on the module Quint transpiles, since Quint's TLC path keeps
       # no trace: -dumpTrace writes TLC's trace of a violation at the path the call gives.
       - id: check-fixture-tlc

@@ -78,7 +78,6 @@ module deep_fault {
   action stop(t) = act("stop", wf::arg(t))
   action restart(t) = act("restart", wf::arg(t))
   action reportDefect(t) = act("reportDefect", wf::arg(t))
-  action nextChange = act("nextChange", wf::arg(-1))
   action close = act("close", wf::arg(-1))
   // Under reduction R1 (`ciPassOnly`), settling a task to `Last` may set its CI pass at once or leave it `"none"`.
   action ciPassed(t) = if (wf::state.ci.get(t) == "pass") all { wf::state' = wf::state, wf::viol' = wf::viol }
@@ -94,6 +93,7 @@ module deep_fault {
   val oneFixPerHead = wf::oneFixPerHead
   val fixAlone = wf::fixAlone
   val closeOnlyWhenDone = wf::closeOnlyWhenDone
+  val restartable = wf::restartable
   val completionOnFixtures = wf::completionOnFixtures
   val onlyAllowedStartsOnFixtures = wf::onlyAllowedStartsOnFixtures
   val oneRetroPerMergeOnFixtures = wf::oneRetroPerMergeOnFixtures
@@ -152,7 +152,7 @@ module faults_deep_test {
   // Variant4 candidate rule.
   import deep_fault(FAULT = "v4-return-ends-replay", FIXTURE = "returns-together-variant4") as vre
 
-  // Refusals and action fault.
+  // Refusals and action faults.
   import deep_fault(FAULT = "refuse-cycle", FIXTURE = "plain-cycle") as rc
   import deep_fault(FAULT = "refuse-needs-part", FIXTURE = "needs-part") as rp
   import deep_fault(FAULT = "refuse-steps-and-owner", FIXTURE = "owner-and-implementation") as ro
@@ -161,6 +161,7 @@ module faults_deep_test {
   import deep_fault(FAULT = "refuse-merge-wait", FIXTURE = "refused-merge") as rm
   import deep_fault(FAULT = "refuse-wait-cycle", FIXTURE = "merge-cycle-variant") as rw
   import deep_fault(FAULT = "action-subReport", FIXTURE = "nested") as asr
+  import deep_fault(FAULT = "action-restart", FIXTURE = "done-target-restart") as ar
 
   // Approved-text rules.
   run startNeedsDeepTest = sn::init.then(sn::startTask(1)).expect(not(sn::startOrder))
@@ -378,7 +379,7 @@ module faults_deep_test {
     .then(vre::pass(0, false)).then(vre::settle(0)).then(vre::ciPassed(0))
     .expect(not(vre::completionOnFixtures))
 
-  // Refusals and action fault.
+  // Refusals and action faults.
   run refuseCycleDeepTest = rc::init.expect(not(rc::completionOnFixtures))
 
   run refuseNeedsPartDeepTest = rp::init.expect(not(rp::completionOnFixtures))
@@ -412,4 +413,7 @@ module faults_deep_test {
     .then(asr::acquire(3)).then(asr::pass(3, false)).then(asr::settle(2)).then(asr::ciPassed(2))
     .then(asr::lastDone(2)).then(asr::ciReport(0, "pass"))
     .expect(not(asr::completionOnFixtures) and not(asr::didSubReport))
+
+  run actionRestartDeepTest = ar::init.then(ar::startTask(0)).then(ar::startTask(1)).then(ar::stop(0))
+    .expect(not(ar::restartable))
 }

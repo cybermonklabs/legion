@@ -4739,10 +4739,12 @@ Each fixture or airlock part's one check step is `check-<part>`. A plan-workflow
 each `check-plan-workflow-<leg>-<rest>`, and each check id adds the part's text, shard or plan as
 its suffix (tests/models/plan-workflow/README.md). A fixture or airlock part's check in
 .dispatch/spec/models.yaml has the part's name as its id and, as its test.job, the job's check run with no leg,
-`formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step, which takes that
-leg's check step alone (`--leg <part>`), and the results step
-(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks); every leg installs the Go
-that packages/envoy/go.mod names, since both steps build commands of it.
+`formal-models-deep / formal-models-deep`. Each leg ends with the outcomes step and the results step
+(#why-each-go-test-job-ends-by-reporting-the-results-of-its-spec-checks). The outcomes step takes a
+fixture or airlock part's one check step alone (`--leg <part>`), and a plan-workflow part's several
+check steps through the leg and the suffix that the part's read step writes (OUTCOMES_LEG and
+OUTCOMES_SUFFIX, as `--leg` and `--suffix`). Every leg installs the Go that packages/envoy/go.mod
+names, since both steps build commands of it.
 
 Each leg's timeout-minutes is its own, read off the part by name, since a matrix value beside the
 part would join the part in the check run's name: 15 for `fixture-simulate`, whose 200000 samples

@@ -141,6 +141,11 @@ test("TLC holds when it says that it completed and found a state", () => {
   const completed = "Model checking completed. No error has been found.\n";
   const count = "2814 states generated, 619 distinct states found, 0 states left on queue.\n";
   expect(tlcVerdict(completed + count, 0)).toEqual({ verdict: "holds", states: "619" });
+  // TLC groups the digits of a count of a thousand or more.
+  expect(tlcVerdict(`${completed}1,000 distinct states found\n`, 0)).toEqual({
+    verdict: "holds",
+    states: "1,000",
+  });
   expect(tlcVerdict(completed, 0)).toEqual({ verdict: "no result (exit 0)", states: "" });
   expect(tlcVerdict(`${completed}0 distinct states found\n`, 0).verdict).toBe("no result (exit 0)");
 });

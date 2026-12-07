@@ -32,7 +32,7 @@ import { closeSync, openSync } from "node:fs";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { constants, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { TEXTS } from "./families";
+import { type ModelText, TEXTS } from "./families";
 import { MODEL_DIR } from "./faults";
 import { at, get } from "./plans";
 
@@ -65,7 +65,7 @@ function moduleName(name: string): string {
 /** The name of the module of one set of plans, one text and one mode, with the move or without. */
 export function deadendsModuleName(
   config: string,
-  text: string,
+  text: ModelText,
   mode: string,
   marked: boolean
 ): string {
@@ -79,7 +79,7 @@ export function deadendsModuleName(
 export function deadendsModule(
   name: string,
   config: string,
-  text: string,
+  text: ModelText,
   mode: string,
   marked: boolean
 ): string {
@@ -150,6 +150,9 @@ function requireTools(): Tools | undefined {
  * did not end in time), and the count of distinct states that the output gives last.
  */
 export function tlcVerdict(out: string, code: number | null | "timeout") {
+  let counts = [...out.matchAll(/^([\d,]+) distinct states found/gm)];
+  if (counts.length === 0) counts = [...out.matchAll(/([\d,]+) distinct states found/g)];
+  const states = counts.at(-1)?.[1] ?? "";
   let verdict: string;
   if (
     /^Error: (?:Invariant \S+ is violated|Temporal propert(?:y \S+ was|ies were) violated)/m.test(
@@ -159,15 +162,13 @@ export function tlcVerdict(out: string, code: number | null | "timeout") {
     verdict = "counterexample";
   } else if (
     /^Model checking completed\. No error has been found\./m.test(out) &&
-    /\b[1-9][0-9]* distinct states found\b/.test(out)
+    Number(states.replaceAll(",", "")) > 0
   ) {
     verdict = "holds";
   } else {
     verdict = code === "timeout" ? "does not fit the budget" : `no result (exit ${code})`;
   }
-  let states = [...out.matchAll(/^([\d,]+) distinct states found/gm)];
-  if (states.length === 0) states = [...out.matchAll(/([\d,]+) distinct states found/g)];
-  return { verdict, states: states.at(-1)?.[1] ?? "" };
+  return { verdict, states };
 }
 
 /** The result of one TLC run: its verdict, its time in seconds, its count of states and output. */

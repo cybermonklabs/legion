@@ -1951,7 +1951,7 @@ test:
   runner: models
   selector: plan-workflow plan-workflow-witnesses-did-fix-no-commit
   job: model-plan-workflow / model-plan-workflow
-claim: A simulator run of the main module of the plan workflow reaches a state in which a fix ended with no commit and CI ran again at the same head, at seed 0x6542 within 2,000 samples of 30 steps.
+claim: A simulator run of the main module of the plan workflow reaches a state in which a fix ended with no commit, at seed 0x6542 within 2,000 samples of 30 steps.
 procedure_text:
   - Install the pinned Quint as the install action for model tools does.
   - From the repository root, run the shared Quint script with the kind violate on the main module of the plan workflow.
@@ -2306,7 +2306,7 @@ type: requirement
 id: plan-workflow-corpus-plans-are-checked
 kind: property
 text:
-  - The model checks each corpus plan exhaustively at one failure for each step, for the approved text and for each variant.
+  - The deep run's exhaustive parts check each corpus plan whose exhaustive check fits a part's bound, at one failure for each step, for the approved text and for each variant; each other corpus plan runs in the deep run's simulator, with a fixed seed and sample count, as a finding of the run.
   - For each plan and each text, the job or the part that checks it gives each property's result and the trace of each counterexample in its log.
 ---
 type: check

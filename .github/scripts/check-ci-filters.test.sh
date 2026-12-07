@@ -126,6 +126,14 @@ MODEL_PATHS = {
         ("packages/envoy/cmd/listener/main.go", False),
         ("packages/daemon/internal/workflow/engine.go", False),
     ),
+    "model_plan_workflow": (
+        ("tests/models/plan-workflow/workflow.qnt", True),
+        ("tests/models/plan-workflow/gen/texts.ts", True),
+        (".github/scripts/quint-check.sh", True),
+        (".github/workflows/ci-job-models.yaml", True),
+        ("packages/envoy/cmd/listener/main.go", False),
+        ("packages/daemon/internal/workflow/engine.go", False),
+    ),
 }
 
 
@@ -6332,7 +6340,7 @@ if [ -z "${CI_FILTERS_FILE:-}" ]; then
 fi
 check "the repository's filters are computed" \
   "$(is "$([ -s "$real_filters" ] && ! grep -q '^# FAIL-OPEN:' "$real_filters" && echo yes || echo no)" yes)"
-echo "case: model_fixture and model_airlock select each model's directory, the code it models and its job's files, and no other code"
+echo "case: model_fixture, model_airlock and model_plan_workflow select each model's directory, the code it models and its job's files, and no other code"
 status=0
 ask model_filters "$(realpath "$real_filters")" || status=$?
 check "the computed model filters pass and the negative control fails" "$(is "$status" 0)"

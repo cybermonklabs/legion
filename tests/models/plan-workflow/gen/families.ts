@@ -2212,11 +2212,9 @@ function shuffle<T>(xs: T[], rng: SplitMix64): T[] {
 interface SampleBucket {
   weight: bigint;
   p: number;
-  n: number;
   tree: TreeShape;
   lens: number[];
   gTuple: number[];
-  usedTasks: number[];
 }
 
 interface ExactSampleTable {
@@ -2262,7 +2260,7 @@ function buildExactSampleTable(spec: FamilySpec): ExactSampleTable {
               }
               const weight = taskProd * mergesFactor * keyFactor;
               if (weight > 0n) {
-                buckets.push({ weight, p, n, tree, lens, gTuple, usedTasks });
+                buckets.push({ weight, p, tree, lens, gTuple });
                 total += weight;
               }
             }
@@ -2289,8 +2287,9 @@ function sampleFromExactTable(spec: FamilySpec, table: ExactSampleTable, rng: Sp
     pick -= b.weight;
   }
 
-  const { p, n, tree, lens, gTuple, usedTasks } = bucket;
-  const { needsByTask } = graphNeeds(tree, gTuple);
+  const { p, tree, lens, gTuple } = bucket;
+  const n = lens.length;
+  const { needsByTask, usedTasks } = graphNeeds(tree, gTuple);
 
   // Uniformly sample merge bits
   const mergeSet = new Set<number>();
@@ -2348,13 +2347,19 @@ function sampleFromExactTable(spec: FamilySpec, table: ExactSampleTable, rng: Sp
  * sub-owners, in up to three levels), where enumerating all trees and sibling graphs is intractable.
  *
  * Guarantees every drawn plan lies inside the bound AND exercises the full depth (for `sim12`,
- * draws 3-level sub-owner hierarchies, DAGs, tr-groups, merges, and key patterns).
+ * draws 3-level sub-owner hierarchies, DAGs, tr-groups, merges, and key patterns). It draws exactly
+ * `tasks` step tasks of at least one step each and `steps` steps, so it refuses fewer steps than tasks.
  */
 function sampleLargePlan(spec: FamilySpec, rng: SplitMix64): Plan {
   const alphabet = parseAlphabet(spec.roles);
   const n = spec.tasks;
   const m = spec.steps;
   const maxLevels = spec.levels;
+  if (m < n) {
+    throw new Error(
+      `the sampler of large plans gives each of the --tasks ${n} step tasks a step, so --steps must be at least ${n}, got ${m}`
+    );
+  }
 
   // Build a valid sub-owner hierarchy of depth up to maxLevels (reaching maxLevels when subowners >= maxLevels)
   const minSubs = Math.min(spec.subowners, maxLevels);
@@ -2827,8 +2832,8 @@ const SHARD_TEXTS = ["approved", "variant4"] as const satisfies readonly ModelTe
 type ShardText = (typeof SHARD_TEXTS)[number];
 
 /**
- * The `hold` properties that every shard's main module declares, each by its name: the `hold`
- * properties of README.md's table of properties, which the deeper run's TLC checks on a shard. The
+ * The `hold` properties that every shard's main module and every per-text module (gen/texts.ts) declare, each by its
+ * name: the `hold` properties of README.md's table of properties, which the deeper run's TLC checks on a shard. The
  * generator reads no README, so the list is here; `families.test.ts` checks it against the README's table.
  */
 export const SHARD_HOLDS = [
@@ -2851,31 +2856,9 @@ export const SHARD_HOLDS = [
 ];
 
 /**
- * For each text of SHARD_TEXTS, the `violate` properties that a shard's main module of that text declares beside
- * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
- * list is measured: its 16 shards held it with the `hold` properties in TLC (build Jobs from commit 55d12270), and
- * `onlyAllowedStarts` breaks on the family's plan p662, `noSilentStuck` on p6406 (README.md, "The deep run's parts").
- * `variant4`'s is not measured yet: it is all five `violate` properties, until the shards' build Jobs measure which
- * of them every shard of `variant4` keeps and the implementer's measurement sets the list here. The deeper run's TLC
- * checks each of them on every shard of the text in its one run with the `hold` properties, whose step passes every
- * property the module declares, so this is the one place that says which. A change here changes the shard modules'
- * text, which families.test.ts pins by its hash.
- */
-export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
-  approved: ["attestedMerge", "oneRetroPerMerge"],
-  variant4: [
-    "attestedMerge",
-    "onlyAllowedStarts",
-    "oneRetroPerMerge",
-    "completion",
-    "noSilentStuck",
-  ],
-};
-
-/**
  * The `violate` properties of README.md's table of properties, each by its name, which the main module of one plan
- * of a family (`plan`) declares beside SHARD_HOLDS, so that a check of a break over the family can name any of them.
- * `families.test.ts` checks the list against the README's table.
+ * of a family (`plan`) and every per-text module (gen/texts.ts) declare beside SHARD_HOLDS, so that a check of a
+ * break over the family can name any of them. `families.test.ts` checks the list against the README's table.
  */
 export const VIOLATES = [
   "attestedMerge",
@@ -2885,28 +2868,44 @@ export const VIOLATES = [
   "noSilentStuck",
 ];
 
+/**
+ * For each text of SHARD_TEXTS, the `violate` properties that a shard's main module of that text declares beside
+ * SHARD_HOLDS, each by its name: those that no plan of the family breaks at the family's bounds. The approved text's
+ * list is measured: its 16 shards held it with the `hold` properties in TLC, and `onlyAllowedStarts` breaks on the
+ * family's plan p662, `noSilentStuck` on p6406 (README.md, "The deep run's parts", which names the runs).
+ * `variant4`'s is not measured: it is every `violate` property, provisional until a dispatch's shard runs measure
+ * which of them every shard of `variant4` keeps. The deeper run's TLC checks each of them on every shard of the text
+ * in its one run with the `hold` properties, whose step passes every property the module declares, so this is the
+ * one place that says which. A change here changes the shard modules' text, which families.test.ts pins by its hash.
+ */
+export const SHARD_KEEPS: Readonly<Record<ShardText, readonly string[]>> = {
+  approved: ["attestedMerge", "oneRetroPerMerge"],
+  variant4: VIOLATES,
+};
+
 /** Shard `shard` of `count` of `plans`: the plans i of `plans` with i mod count == shard, in order. */
 export function shardPlans(plans: Plan[], count: number, shard: number): Plan[] {
   return plans.filter((_, i) => i % count === shard);
 }
 
 /**
- * The imports of a main module of shards/ on `plans` of the shard `place` of a family under one text: `workflow`
- * bound as the deeper run checks a plan family, with one failed report for each step, every other count 0, the
- * scope `chains+uncoded`, no setup and no witness flag.
+ * The imports of a main module bound as the deeper run checks a plan family: `plansImport`, the import of the plans
+ * that `plans` names, and `workflow` on `plans` under one text, with one failed report for each step, every other
+ * count 0, the scope `chains+uncoded`, no setup and no witness flag. `modelDir` is the model's directory from the
+ * module's own: `..` for a module of shards/, `.` for a per-text module (gen/texts.ts).
  */
-function shardMainImports(
-  familyName: string,
-  place: ShardPlace,
+export function shardMainImports(
+  modelDir: string,
+  plansImport: string,
   plans: string,
   text: ModelText
 ): string[] {
   return [
-    '  import plan_form.REDUCE_CHAINS_UNCODED from "../plan_form"',
-    `  import ${shardModuleName(familyName, place)} as shard from "./plans_${place.shard}"`,
+    `  import plan_form.REDUCE_CHAINS_UNCODED from "${modelDir}/plan_form"`,
+    `  ${plansImport}`,
     `  import workflow(PLANS = ${plans}, TEXTS = Set("${text}"), SETUPS = List(), DROP = "", FOCUS = "",`,
     "    REDUCE = true, REDUCE_OUTSIDE = REDUCE_CHAINS_UNCODED, K = 1, CI_FAILS = 0, CLEANUPS = 0, MERGE_REFUSALS = 0,",
-    '    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "../workflow"',
+    `    STOPS = 0, VERSIONS = 0, DEFECTS = 0, WITNESS_FLAGS = false) as wf from "${modelDir}/workflow"`,
   ];
 }
 
@@ -2933,7 +2932,12 @@ function renderShardMain(
     "// false). The deeper run writes it at run time, by the command above: it is not committed",
     "// (tests/models/plan-workflow/.gitignore).",
     `module ${text}_${shard} {`,
-    ...shardMainImports(familyName, place, "shard::PLANS", text),
+    ...shardMainImports(
+      "..",
+      `import ${shardModuleName(familyName, place)} as shard from "./plans_${shard}"`,
+      "shard::PLANS",
+      text
+    ),
     "",
     "  action init = wf::init",
     "  action step = wf::step",
@@ -3129,7 +3133,7 @@ function firstShapeDifference(
  * `plan` as the generator writes it, differs from its committed shape. A plan's id is its place in the generator's
  * output, so a change to the generator can give the id of a measured plan to another plan.
  */
-export function checkPlanShape(
+function checkPlanShape(
   familyName: string,
   planId: string,
   plan: Plan,
@@ -3185,7 +3189,12 @@ function renderPlanMain(
     "// module. The deeper run writes it at run time, by the command above: it is not committed",
     "// (tests/models/plan-workflow/.gitignore).",
     `module ${planId}_${text} {`,
-    ...shardMainImports(familyName, place, `[shard::p${local}]`, text),
+    ...shardMainImports(
+      "..",
+      `import ${shardModuleName(familyName, place)} as shard from "./plans_${shard}"`,
+      `[shard::p${local}]`,
+      text
+    ),
     "",
     "  action init = wf::init",
     "  action step = wf::step",
@@ -3300,6 +3309,24 @@ function parseShardCount(countArg: string): number {
 }
 
 /**
+ * The value of each option `--<name> <value>` of `flags` that `defaults` names, the last where one is given twice,
+ * and the value of `defaults` for each one not given. It refuses any other word and an option with no value after it.
+ */
+function parseOptions<T extends Record<string, string>>(flags: string[], defaults: T): T {
+  const values: Record<string, string> = { ...defaults };
+  for (let i = 0; i < flags.length; i++) {
+    const flag = at(flags, i);
+    const name = flag.slice("--".length);
+    if (!flag.startsWith("--") || !Object.hasOwn(defaults, name)) {
+      throw new Error(`unknown option "${flag}"`);
+    }
+    if (i + 1 >= flags.length) throw new Error(`missing value for ${flag}`);
+    values[name] = at(flags, ++i);
+  }
+  return values as T;
+}
+
+/**
  * The arguments of `shards <family> <count> <shard> [--out <dir>]`. It refuses an unknown family, a
  * count of shards that is not an integer of at least 1, and a shard that is not an integer in
  * 0..count-1.
@@ -3315,12 +3342,7 @@ function parseShardArgs(args: string[]): ParsedArgs {
   if (!/^\d+$/.test(shardArg) || shard >= count) {
     throw new Error(`the shard must be an integer in 0..${count - 1}, got "${shardArg}"`);
   }
-  let outDir = SHARDS_DIR;
-  for (let i = 0; i < flags.length; i++) {
-    if (flags[i] !== "--out") throw new Error(`unknown option "${flags[i]}"`);
-    if (i + 1 >= flags.length) throw new Error("missing value for --out");
-    outDir = at(flags, ++i);
-  }
+  const { out: outDir } = parseOptions(flags, { out: SHARDS_DIR });
   return { command: "shards", familyName, spec, count, shard, outDir };
 }
 
@@ -3347,16 +3369,10 @@ function parsePlanArgs(args: string[]): ParsedArgs {
   if (!isModelText(text)) {
     throw new Error(`unknown text "${text}" (known: ${TEXTS.join(", ")})`);
   }
-  let outDir = SHARDS_DIR;
-  let shapesFile = SHAPES_FILE;
-  for (let i = 0; i < flags.length; i++) {
-    const flag = flags[i];
-    if (flag !== "--out" && flag !== "--shapes") throw new Error(`unknown option "${flag}"`);
-    if (i + 1 >= flags.length) throw new Error(`missing value for ${flag}`);
-    const value = at(flags, ++i);
-    if (flag === "--out") outDir = value;
-    else shapesFile = value;
-  }
+  const { out: outDir, shapes: shapesFile } = parseOptions(flags, {
+    out: SHARDS_DIR,
+    shapes: SHAPES_FILE,
+  });
   return { command: "plan", familyName, spec, count, planId, text, outDir, shapesFile };
 }
 

@@ -296,8 +296,9 @@ test("extract --check names each plan file that differs from the document, and w
   ].join("\n");
   const corpus = await scratch();
   const match = ':::plan_task{#a steps="implementer reviewer"}\n:::\n';
+  const differs = ':::plan_task{#b steps="implementer"}\n:::\n';
   await writeFile(join(corpus, "INFRA-1-normal.md"), match);
-  await writeFile(join(corpus, "INFRA-2-speed.md"), ':::plan_task{#b steps="implementer"}\n:::\n');
+  await writeFile(join(corpus, "INFRA-2-speed.md"), differs);
   expect(await checkPlans(doc, corpus)).toEqual({
     compared: 2,
     differences: [
@@ -306,6 +307,7 @@ test("extract --check names each plan file that differs from the document, and w
     ],
   });
   expect(await readFile(join(corpus, "INFRA-1-normal.md"), "utf8")).toBe(match);
+  expect(await readFile(join(corpus, "INFRA-2-speed.md"), "utf8")).toBe(differs);
   expect((await readdir(corpus)).sort()).toEqual(["INFRA-1-normal.md", "INFRA-2-speed.md"]);
   const other = await scratch();
   await writeFile(join(other, "INFRA-3-normal.md"), match);

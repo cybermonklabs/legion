@@ -8,8 +8,8 @@ module workflow {
   const TEXTS: Set[str]
   const SETUPS: List[Setup]
   // The planted fault of every run: one rule of RULES, one refusal of `refusalFaults`, the sub-owner's
-  // report ("action-subReport") or the reduction R1 ("reduction-r1"); "" for none. `facts` records it
-  // in the run's Info, where `rule` and `actionOn` read it.
+  // report ("action-subReport"), the owner's restart ("action-restart") or the reduction R1
+  // ("reduction-r1"); "" for none. `facts` records it in the run's Info, where `rule` and `actionOn` read it.
   const DROP: str
   // "" runs every setup; the name of one setup of SETUPS runs that setup alone. A fault's test in
   // faults_deep_test.qnt names the fixture it starts from.
@@ -951,8 +951,9 @@ module workflow {
   }
   action stop(t) = all { othersMayAct(state), doStop(t) }
 
-  // R16: a later plan version restarts a stopped task at its first group.
-  pure def canRestart(w, t) = w.left.versions > 0 and
+  // R16: a later plan version restarts a stopped task at its first group. DROP = "action-restart" turns the
+  // restart off, the control of `restartable`.
+  pure def canRestart(w, t) = actionOn(w, "action-restart") and w.left.versions > 0 and
     rule(w, "restart-stopped", w.phase.get(t) == Stopped)
   action doRestart(t) = all {
     canRestart(state, t),
@@ -1371,8 +1372,11 @@ module workflow {
   // INFRA-6542 R2: Completion. State predicates, evaluated in every state including init.
   invariant completion = state.closed or stoppedAndTold(state) or workEnabled(state)
   invariant noSilentStuck = state.closed or state.notices != Set() or workEnabled(state)
+  // The owner's restart of each stopped task is among the moves offered, before the reduction picks the ones
+  // `step` may take now (`enabledWork`), so that a reduced run that defers it keeps the property.
   invariant restartable = not(state.closed) and state.left.versions > 0 implies
-    state.present.filter(t => state.phase.get(t) == Stopped).forall(t => canRestart(state, t))
+    state.present.filter(t => state.phase.get(t) == Stopped)
+      .forall(t => otherMoves(state).contains(("restart", arg(t))))
   // The twins: a property that the approved text breaks on some plan, checked only on the setups
   // that name it (examples.qnt, FIXTURES), where it holds. A fault that breaks the property breaks
   // its twin on its fixture.

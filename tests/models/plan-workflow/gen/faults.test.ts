@@ -181,7 +181,7 @@ test("each test of faults_deep_test.qnt starts a fault that breaks a property fr
   }
 });
 
-test("each test of faults_test.qnt runs a fault that breaks a property, and checks that property or none", async () => {
+test("each test of faults_test.qnt runs a fault that breaks a property, and checks that property", async () => {
   const { twinOf } = await properties();
   const { tests, aliases } = await faultTests("faults_test.qnt");
   for (const alias of aliases) {
@@ -190,12 +190,9 @@ test("each test of faults_test.qnt runs a fault that breaks a property, and chec
   }
   for (const { run, fault, breaks } of tests) {
     // An instance of faults_test.qnt starts from a plan, which no fixture's twin reads: a test of a
-    // fault that breaks a twin reads broken the property that the twin reads on its fixtures. A test
-    // that reads no property (fixStepOrderChainsTest) checks what `step` offers.
+    // fault that breaks a twin reads broken the property that the twin reads on its fixtures.
     const property = breaking.get(fault)?.breaks;
-    const checks =
-      property !== undefined &&
-      (breaks.length === 0 || breaks.includes(twinOf.get(property) ?? property));
+    const checks = property !== undefined && breaks.includes(twinOf.get(property) ?? property);
     expect({ run, fault, checks }).toEqual({ run, fault, checks: true });
   }
 });

@@ -1,9 +1,10 @@
 // The deeper run's simulation (R4 of the issue's spec): the five texts, every interleaving of its
 // plans, every bound 1 on each example plan of examples.qnt, each corpus plan and each plan of the
 // sim12 family (plans/sim12.qnt: twelve tasks of steps and 24 steps, under sub-owners in up to three
-// levels), and the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds, each fixture
-// with every move of Legion to quiescence (REDUCE_OUTSIDE `all`: REDUCE_ALL). It drops no fault (DROP
-// and FOCUS "").
+// levels), and the setups of examples.qnt (FIXTURES and WITNESSES) with their own bounds: each setup
+// that sets `reduce` (every fixture but `stopped`, `stopped-defect` and `shared-part`, and the last
+// three of WITNESSES) with every move of Legion to quiescence (REDUCE_OUTSIDE `all`: REDUCE_ALL), and
+// every other setup with every interleaving. It drops no fault (DROP and FOCUS "").
 module sim_deep {
   import plan_form.REDUCE_ALL from "./plan_form"
   import examples.examplePlans from "./examples"

@@ -157,8 +157,8 @@ module examples {
   // way out of a dead end. `twins` names the property whose twin (workflow.qnt, `onFixtures`) the
   // fault breaks on this setup; without a fault the setup keeps that property. The comment names
   // the faults of each setup; where random runs seldom break it with the test's bounds, the comment
-  // says what the setup adds, and where the test runs another plan, which. The setups at the end are
-  // no fault's: they hold finding 7.
+  // says what the setup adds, and where the test runs another plan, which. The setups at the end
+  // hold finding 7, and the first of them is the fixture of action-restart too.
   pure val FIXTURES: List[Setup] = [
     // start-needs, merge-needs
     fixture("early", earlyPlan, "approved", noBounds, Set()),
@@ -261,7 +261,8 @@ module examples {
     // the tester fails both, task 0 stays done and loses the tester's pass, task 1 returns and its
     // implementer pushes, the tester passes task 1, task 2 merges and puts task 0's commit on main.
     // The approved text breaks attestedMerge there. The variant keeps a done task's verdicts (F-C),
-    // and its setup names attestedMerge, whose twin checks that it holds.
+    // and its setup names attestedMerge, whose twin checks that it holds. action-restart: the owner
+    // stops a task with a later version left, and no restart is offered.
     fixture("done-target-restart", doneTargetRestart, "approved", restartOnce, Set()),
     fixture("done-target-restart-variant", doneTargetRestart, "variant", restartOnce, Set("attestedMerge"))
   ]
@@ -282,10 +283,12 @@ module examples {
         2 -> td(Set(0, 3)).with("sub", true).with("subAgent", 4),
         3 -> td(Set(0)).with("sub", true).with("subAgent", 3)),
     Map(0 -> sd(0, 0, Impl, 1), 1 -> sd(1, 0, Test, 2)))
-  // Setups that reach a witness that random runs of the plans above, with every bound 1, seldom
-  // reach, and that the ci exhaustive check (plan_workflow.qnt) reaches no other way. They run every
-  // interleaving. A setup that appears more than once, under other names, is drawn that much more
-  // often (workflow.qnt, `init`). The comment names the witnesses of each setup.
+  // Setups that reach a witness or a finding that random runs of the plans above, with every bound
+  // 1, seldom reach, and that the simulator's runs on plan_workflow.qnt (its witnesses) and on
+  // fast_<text>.qnt (each text's properties) reach no other way. Each `witness` setup runs every
+  // interleaving; the last three, written with `fixture`, run reduced. A setup that appears more
+  // than once, under other names, is drawn that much more often (workflow.qnt, `init`). The comment
+  // names the witnesses of each setup.
   pure def witness(name: str, p: Plan, text: str, bounds: Bounds): Setup =
     fixture(name, p, text, bounds, Set()).with("reduce", false)
   pure val WITNESSES: List[Setup] = [

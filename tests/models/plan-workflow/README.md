@@ -111,11 +111,16 @@ Which `violate` properties each text's leg breaks and which it keeps is this run
 
 Each of the 23 witnesses is reached in the simulator.
 
-The generated files are written into the model's directory, and gen/'s tests fail when a committed file differs:
+The generated files are written into the model's directory, and gen/'s tests fail when a committed file differs: the
+corpus plans' modules, the plan families of `plans/`, and the per-text modules (`fast_<text>.qnt`, `deep_<text>.qnt`,
+`sim_deep_<text>.qnt`, `family_1232_<text>.qnt` and `corpus_INFRA_<n>_normal_<text>.qnt`), which `gen/texts.ts` writes
+from one place, each property of them by its name from `SHARD_HOLDS` and `VIOLATES` of `gen/families.ts`, and the
+fast modules' weights from `plan_workflow.qnt`'s `WEIGHTS`:
 
 ```text
 bun tests/models/plan-workflow/gen/plans.ts write
 bun tests/models/plan-workflow/gen/families.ts write <family>
+bun tests/models/plan-workflow/gen/texts.ts write
 ```
 
 `gen/deadends.ts` (the witness of R1 and R2, "Reductions") runs TLC, which needs Java, so it runs only in CI or in a
@@ -147,9 +152,9 @@ dispatch://INFRA-6542/comment/33678eaa-e7a5-40f2-ac86-2c18e98e35ee), and the sha
 parts:
 
 - **setups**, one leg for each text: TLC on `deep_<text>.qnt`, which is `deep.qnt` with `TEXTS` and `SETUPS` cut to
-  the text, then on `family_1232_<text>.qnt`, INFRA-1232 normal alone at the family's bounds (bound as `renderShardMain`
-  of `gen/families.ts` binds a shard: one failed report for each step, every other count 0, the scope
-  `chains+uncoded`, no setup and no witness). A `violate` property counts as broken over the family only by a
+  the text, then on `family_1232_<text>.qnt`, INFRA-1232 normal alone at the family's bounds (bound as a shard's main
+  module is, through `shardMainImports` of `gen/families.ts`: one failed report for each step, every other count 0,
+  the scope `chains+uncoded`, no setup and no witness). A `violate` property counts as broken over the family only by a
   counterexample on a plan of the family at those bounds, and INFRA-1232 normal is one, so each break of this run is a
   break of the family; a trace at the wider bounds of `deep_<text>.qnt` is a result of its own, at its own bounds.
   Then each break over the family in the text gets a run of its own: TLC on `shards/<plan>_<text>.qnt`, the plan that
@@ -177,7 +182,7 @@ parts:
 - **corpus**, fifteen legs: INFRA-4681 normal, INFRA-3193 normal and INFRA-3585 normal, the corpus plans other than
   INFRA-1232 normal whose TLC run of the `hold` properties alone ended in each text measured (corpus README, "The modules
   that check each plan", and the table below), in each text: TLC on `corpus_INFRA_<n>_normal_<text>.qnt`, the plan
-  alone at the family's bounds, as the implementer's measurement modules bound it.
+  alone at the family's bounds, bound as a shard's main module is (`gen/texts.ts`).
 - **simulator**, one leg for each text: Quint's simulator on `sim_deep_<text>.qnt`, which is `sim_deep.qnt` with
   `TEXTS` and `SETUPS` cut to the text, at seed `0x6542`, 2,000 samples and 60 steps, the bounds of the deep
   simulator's run of `sim_deep.qnt` at `16be535f` (the manifest entry's `depths.deep.simulate`).
@@ -227,13 +232,13 @@ development pod, which holds no JDK, it refuses with exit 2. These are the parts
   <the 16 hold properties> <each violate property kept in the text>
 ../../../.github/scripts/quint-check.sh tlc violation family_1232_<text>.qnt \
   "$RUNNER_TEMP/traces/family-violate-<text>-<property>.json" <property>
-# and each break over the family in the text, on its plan alone: write the plan's module (from the repository's root),
-# which fails where the plan differs from its committed shape, then the property alone, which must break
-bun tests/models/plan-workflow/gen/families.ts plan ci_shape_1232 16 <plan> <text>
+# and each break over the family in the text, on its plan alone: write the plan's module, which fails where the plan
+# differs from its committed shape, then the property alone, which must break
+bun gen/families.ts plan ci_shape_1232 16 <plan> <text>
 ../../../.github/scripts/quint-check.sh tlc violation shards/<plan>_<text>.qnt \
   "$RUNNER_TEMP/traces/plan-violate-<text>-<plan>-<property>.json" <property>
-# part shard: write the shard (from the repository's root), then one run of every property its main module declares
-bun tests/models/plan-workflow/gen/families.ts shards ci_shape_1232 16 <shard>
+# part shard: write the shard, then one run of every property its main module declares
+bun gen/families.ts shards ci_shape_1232 16 <shard>
 module=shards/<text>_<shard>.qnt
 mapfile -t properties < <(sed -n 's/^  val \([A-Za-z]*\) = wf::.*/\1/p' "$module")
 ../../../.github/scripts/quint-check.sh tlc hold "$module" "$RUNNER_TEMP/traces/shard-<text>-<shard>.json" \
@@ -326,7 +331,7 @@ the word before them (`infra4681-normal`):
 | `workflow.qnt` | The state machine: constants, state, actions, rules (`RULES`), monitors, properties and witnesses. No instance. |
 | `examples.qnt` | Hand-written plans: the root spec's two examples, the default steps, nested plans, the first model's small cases, plan `p6031` of the family `ci_shape_1232` (`returnsTogether`, findings 8 and 9, apart from `examplePlans`, which `sim_deep.qnt` runs under each text), and the setups `FIXTURES` (the fixture each planted fault runs from, and the two of finding 7) and `WITNESSES`. |
 | `plan_workflow.qnt`, `deep.qnt`, `sim_deep.qnt` | The three main modules, each alone in its file (`quint verify` writes every module of its file into one string). |
-| `fast_approved.qnt`, `fast_variant.qnt`, `fast_variant2.qnt`, `fast_variant3.qnt`, `fast_variant4.qnt` | The fast check's module of each text alone: `plan_workflow.qnt` with `TEXTS` and `SETUPS` cut to that text, on which its hold run and its violate runs check that text's plans and setups only (see "Run it"). |
+| `fast_approved.qnt`, `fast_variant.qnt`, `fast_variant2.qnt`, `fast_variant3.qnt`, `fast_variant4.qnt` | The fast check's module of each text alone: `plan_workflow.qnt` with `TEXTS` and `SETUPS` cut to that text, on which its hold run and its violate runs check that text's plans and setups only (see "Run it"). `gen/texts.ts` writes it, as each per-text module below. |
 | `deep_approved.qnt`, `deep_variant.qnt`, `deep_variant2.qnt`, `deep_variant3.qnt`, `deep_variant4.qnt` | The deep run's setups part, one module for each text: `deep.qnt` with `TEXTS` and `SETUPS` cut to that text, every other binding as `deep.qnt` has it (see "The deep run's parts"). |
 | `family_1232_approved.qnt`, `family_1232_variant.qnt`, `family_1232_variant2.qnt`, `family_1232_variant3.qnt`, `family_1232_variant4.qnt` | The setups part's run at the family's bounds, one module for each text: INFRA-1232 normal alone, bound as a shard's main module of `ci_shape_1232` is, so that each break of it is a break of the family. |
 | `corpus_INFRA_4681_normal_<text>.qnt`, `corpus_INFRA_3193_normal_<text>.qnt`, `corpus_INFRA_3585_normal_<text>.qnt` | The deep run's corpus parts, one module for each plan and text (fifteen): the corpus plan alone, with one failed report for each step, every other count 0 and the scope `chains+uncoded`, no setup and no witness. |
@@ -339,6 +344,7 @@ the word before them (`infra4681-normal`):
 | `gen/` | The scripts that write every generated file, and their tests (`bun test`). |
 | `gen/plan-shapes.json` | The committed shape of each plan of a family that `gen/families.ts plan` writes (`p662`, `p6406` and `p6031` of `ci_shape_1232`), by family and plan id: the plan's value in Quint but its name, written once from the generator's output at `7fbb5e3a`. The command fails where the plan that an id names differs from it (see "The deep run's parts"). |
 | `gen/faults.ts` | The catalog of the planted faults, which `gen/faults.test.ts` holds to `workflow.qnt` and to the fixed-action tests (see "Rules and planted faults"). |
+| `gen/texts.ts` | The writer of the 35 per-text modules above, from one place, which `gen/texts.test.ts` holds to the committed files. |
 | `gen/deadends.ts` | The witness of the reductions R1 and R2: the states where no work can happen, counted with and without them (TLC, with `MODELS_JAVA=1`, in CI or in a build Job). |
 | `gen/testdata/` | Recorded output of TLC that the tests of `gen/deadends.ts` read. |
 
@@ -481,10 +487,10 @@ from R2's words, not from the guards, so that a planted fault that removes a gua
 | Retro and close | `closeOnlyWhenDone` | The issue closes only when every task is done, CI passed at each task's head and no defect waits. | hold |
 | Completion | `completion` | In every state some action can happen, or the issue closed, or a task stopped with its owner told and nothing else can happen. | violate (finding) |
 | Completion | `completionOnFixtures` | `completion` on the fixture setups that name it. | hold |
-| Completion | `noSilentStuck` | In every state some action can happen, or someone was told. | violate (finding) |
-| Completion | `restartable` | While the owner has a later version left, every stopped task can start again. | hold |
+| Completion | `noSilentStuck` | In every state the issue is closed, or some action can happen, or someone was told. | violate (finding) |
+| Completion | `restartable` | While the issue is open and the owner has a later version left, the owner's restart of each stopped task is among the moves the model offers (`otherMoves`), before the reduction picks the moves that `step` may take now. | hold |
 | Completion | `measureDecreases` | Every step makes the completion measure smaller, so every run is finite: no cycle, and no step that changes nothing. | hold |
-| Refusals | the refusal faults | Each refusal removed lets in a plan that breaks a property (see the faults); every plan the model admits keeps every hold property. | — |
+| Refusals | the refusal faults | Each refusal removed but `refuse-joined-key` lets in a plan that breaks a property (see the faults; `refuse-joined-key` breaks none, "Faults that break no property"); every plan the model admits keeps every hold property. | — |
 
 `completionOnFixtures`, `onlyAllowedStartsOnFixtures`, `oneRetroPerMergeOnFixtures` and `attestedMergeOnFixtures` are
 the four violate properties read only on the fixture setups marked for them, where the setup's text keeps them: each is
@@ -537,7 +543,7 @@ happens.
 | `didSubstitute` | (variant) a fresh agent took an attesting step whose agent wrote part of the change | `noOwnPass` |
 | `didAgentWait` | a ready step waited while its agent did another step | `oneStepPerAgent` |
 | `didFix` | a fix pushed a commit | `fixAlone`, `oneFixPerHead`, `noLostWork` |
-| `didFixNoCommit` | a fix ended with no commit and CI ran once more at the same head | `oneFixPerHead` |
+| `didFixNoCommit` | a fix ended with no commit | `oneFixPerHead` |
 | `didSubReport` | a sub-owner reported its task passed | `attestedDone`, `startOrder` |
 | `didAddPart` | a sub-owner added a part after a return | `startOrder`, `completion` |
 | `didStopNoReturn` | a failed step had nowhere to return and its owner was told | `completion`, `noSilentStuck` |
@@ -551,11 +557,12 @@ happens.
 
 Each rule the model states is one guard, named in `RULES` of `workflow.qnt` and written `rule(w, "<name>", ...)`, so
 that dropping it removes exactly that guard. Each refusal of `refusals` in `plan_form.qnt` can be dropped the same way,
-and so can the sub-owner's report (`action-subReport`), the control of the witness check. The dropped rule is a fact of
-the run: it is the module's `DROP` (`""` in the three main modules); the refusals of init read it (`admits`), and
-`facts` records it in the run's `info.drop`, which `rule` and `actionOn` read. A planted fault is an instance of
-`workflow.qnt` that binds `DROP` to the fault's name, in a `quint test` that takes fixed actions and fails unless the
-property of the table below breaks (R3). `gen/faults.ts` holds the catalog of the faults, the rows of that table, and
+and so can two actions (`actionOn`): the sub-owner's report (`action-subReport`), the control of the witness check, and
+the owner's restart (`action-restart`), the control of `restartable`. The dropped rule is a fact of the run: it is the
+module's `DROP` (`""` in the three main modules); the refusals of init read it (`admits`), and `facts` records it in
+the run's `info.drop`, which `rule` and `actionOn` read. A planted fault is an instance of `workflow.qnt` that binds
+`DROP` to the fault's name, in a `quint test` that takes fixed actions and fails unless the property of the table
+below breaks (R3). `gen/faults.ts` holds the catalog of the faults, the rows of that table, and
 `gen/faults.test.ts` holds the catalog to the model: it fails when the catalog and `workflow.qnt` name different faults,
 when a fault names neither a property that `workflow.qnt` declares nor a reason, when a fixture is no fixture of
 `examples.qnt`, or when a test of the two files below tests a fault that breaks no property, checks another property
@@ -628,6 +635,7 @@ fixture: their tests run plan `early`.
 | `refuse-joined-key` | R14, R25 | Two steps with one key among steps that run together are refused (approved text only). | none |
 | `refuse-wait-cycle` | F-D | Variant: any cycle of waits among starts, reports, finishes and merges is refused. | `completionOnFixtures` |
 | `action-subReport` | R10 | (the witness check's control) The sub-owner's report happens. | `completionOnFixtures`; `didSubReport` unreachable |
+| `action-restart` | R16 | (the control of `restartable`) A later version restarts a stopped task. | `restartable` |
 
 ### Faults that break no property
 
@@ -774,8 +782,8 @@ step and its run, below ten runs. Every action is bounded by them, so every run 
   and 2,306 s to 4,225 s for `variant2` (1,860,108 to 2,874,050), in build Jobs of 4 CPUs with TLC on 4 workers
   (shards 0, 3 and 11); with the kept lists, every shard held, the approved text's in 1,107.8 s to 3,154.4 s and
   `variant2`'s in 1,991.5 s to 5,983.5 s (dispatch://INFRA-6542/comment/0a48321f-57d2-456c-8d21-048488487f66).
-- **`faults_deep_test.qnt`.** It runs 21 of its 47 tests once for each sample, because reduction R1's early CI pass
-  (`recordStep`) is a nondeterministic choice on reduced fixtures with `ciFails: 0` (the other 26 run once;
+- **`faults_deep_test.qnt`.** It runs 21 of its 48 tests once for each sample, because reduction R1's early CI pass
+  (`recordStep`) is a nondeterministic choice on reduced fixtures with `ciFails: 0` (the other 27 run once;
   `v3ReturnTogetherDeepTest` and `v4ReturnEndsReplayDeepTest` are two of the 21). At `--seed=0x6542
   --max-samples=2000`, the 45 tests before `v3ReturnTogetherDeepTest` took 451 s (494 s wall). With `--max-samples 1`,
   Quint reported the 47 tests passing in 17.2 s, 33 s of wall time, in the issue pod of 2 CPUs on 2026-12-07.

@@ -127,6 +127,8 @@ module faults_test {
   import fault_basis(POLICY = "variant", FAULT = "refuse-wait-cycle", REDUCED = true, CI_FAILURES = 1) as rwr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-subReport", REDUCED = false, CI_FAILURES = 1) as asr from "./faults"
   import fault_basis(POLICY = "approved", FAULT = "action-subReport", REDUCED = true, CI_FAILURES = 1) as asrr from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "action-restart", REDUCED = false, CI_FAILURES = 1) as ar from "./faults"
+  import fault_basis(POLICY = "approved", FAULT = "action-restart", REDUCED = true, CI_FAILURES = 1) as arr from "./faults"
 
   run startNeedsTest = sn::initPlan(earlyPlan).then(sn::startTask(1)).expect(sn::viol.contains("startOrder"))
   run startNeedsReducedTest = snr::initPlan(earlyPlan).then(snr::startTask(1)).expect(snr::viol.contains("startOrder"))
@@ -588,4 +590,11 @@ module faults_test {
     .then(asrr::pass(2, true)).then(asrr::settle(2)).then(asrr::acquire(3)).then(asrr::pass(3, false)).then(asrr::settle(2))
     .then(asrr::ciReport(2, "pass")).then(asrr::lastDone(2)).then(asrr::reportDefect(2)).then(asrr::ciReport(0, "pass"))
     .expect(not(asrr::completion) and not(asrr::didSubReport))
+
+  // On multitarget, the plan of the fixture done-target-restart, the owner stops task 0 with a later version
+  // left, and no restart is offered.
+  run disableRestartTest = ar::initPlan(multitarget).then(ar::startTask(0)).then(ar::startTask(1))
+    .then(ar::acquire(0)).then(ar::acquire(1)).then(ar::stop(0)).expect(not(ar::restartable))
+  run disableRestartReducedTest = arr::initPlan(multitarget).then(arr::startTask(0)).then(arr::startTask(1))
+    .then(arr::acquire(0)).then(arr::acquire(1)).then(arr::stop(0)).expect(not(arr::restartable))
 }

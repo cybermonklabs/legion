@@ -267,6 +267,10 @@ test("sampled families are deterministic for the same seed and differ for anothe
   const s2 = samplePlans({ ...FAMILIES.ci_sample, sample: 40, seed: 9999 });
   expect(s1a).toEqual(s1b);
   expect(s1a).not.toEqual(s2);
+  // The exact sampler's plans at that seed, pinned, so that a change to the sampler that moves a draw fails here.
+  expect(createHash("sha256").update(JSON.stringify(s1a)).digest("hex")).toBe(
+    "c0c87bc726d8dea60120d199b2e2b6e5f2776b6562a1b325b9831be0fb97ec3c"
+  );
 
   const sh1a = samplePlans(FAMILIES.ci_shape_1232_sample);
   const sh1b = samplePlans(FAMILIES.ci_shape_1232_sample);
@@ -417,6 +421,10 @@ test("shards splits ci_shape_1232 into 16 shards of every 16th plan, each with t
     outDir: SHARDS_DIR,
   });
   expect(parseArgs([...args, "--out", "elsewhere"]).outDir).toBe("elsewhere");
+  expect(() => parseArgs([...args, "--out"])).toThrow("missing value for --out");
+  expect(() => parseArgs([...args, "--shapes", "shapes.json"])).toThrow(
+    'unknown option "--shapes"'
+  );
   const out = await scratch();
   await writeFiles(
     out,
@@ -644,6 +652,9 @@ test("plan refuses a plan id that is not p<n> or has no committed shape, a text 
   expect(() =>
     parseArgs(["plan", "ci_shape_1232", "16", "p6031", "variant2", "--shard", "15"])
   ).toThrow('unknown option "--shard"');
+  expect(() => parseArgs(["plan", "ci_shape_1232", "16", "p6031", "variant2", "--shapes"])).toThrow(
+    "missing value for --shapes"
+  );
 
   const out = await scratch();
   await expect(
@@ -687,6 +698,10 @@ test("sim12 generates plans with at least 12 tasks, 24 steps, and 3 levels of pa
     expect(s.depth).toBe(4);
     expect(s.parts).toBeGreaterThanOrEqual(3);
   }
+  // Each step task has a step, so fewer steps than step tasks would pass the family's bound.
+  expect(() => samplePlans({ ...FAMILIES.sim12, steps: 11 })).toThrow(
+    "the sampler of large plans gives each of the --tasks 12 step tasks a step, so --steps must be at least 12, got 11"
+  );
 });
 
 test("CLI parseArgs accepts named families and every flag", () => {

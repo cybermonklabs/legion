@@ -413,4 +413,11 @@ export const FAULTS: Fault[] = [
     breaks: "completionOnFixtures",
     fixture: "nested",
   },
+  {
+    name: "action-restart",
+    cites: "R16",
+    rule: "a later version restarts a stopped task (the control of the property restartable)",
+    breaks: "restartable",
+    fixture: "done-target-restart",
+  },
 ];

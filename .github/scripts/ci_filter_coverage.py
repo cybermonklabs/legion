@@ -2134,6 +2134,11 @@ ENV_ALLOWED = frozenset({
     # Run of each model gate names that script, and around_job reads the env of every step of the
     # job. go reads it nowhere.
     "STEPS",
+    # The witness that each witness step of ci-job-models.yaml's model-plan-workflow sets in its own env: for the
+    # steps' one shared run line, which hands it to .github/scripts/quint-check.sh as the property `not($WITNESS)`;
+    # a Run of each model gate names .github/scripts/model-outcomes.sh, and around_job reads the env of every step
+    # of the job. go reads it nowhere.
+    "WITNESS",
     "TESTCONTAINERS_RYUK_DISABLED",
     # .github/scripts/check-private-names.sh's public-only switch. ci-job-lint.yaml's private-names
     # job and docs-site.yaml's build job set it, since a pull request's own workflow files run them

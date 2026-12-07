@@ -12,6 +12,7 @@ module fault_basis {
     REDUCE = REDUCED, REDUCE_OUTSIDE = REDUCE_ALL, K = 1, CI_FAILS = CI_FAILURES, CLEANUPS = 1,
     MERGE_REFUSALS = 1, STOPS = 1, VERSIONS = 1, DEFECTS = 1, WITNESS_FLAGS = true) as wf from "./workflow"
   invariant completion = wf::completion
+  invariant restartable = wf::restartable
 
   // Forward the instantiated definitions: re-exports can resolve the unbound module.
   val viol = wf::viol
