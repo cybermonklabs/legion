@@ -61,6 +61,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"maps"
 	"net/url"
 	"os"
@@ -119,11 +120,12 @@ func Open(t testing.TB) *store.Store {
 	return openTemplate(t, openKey, makeOpen, resolveOpen)
 }
 
-// migrateWithThisTree migrates the database databaseURL names with this tree's runner, and then
-// runs each of templateSteps on it, in order (migrateTemplate): a build of Open's template. The
-// runner runs on a clock whose bounds end at the test binary's give-up (testwait.MainGiveUpAt,
-// templateClock; its lock_timeout ends there too, testdb.LockTimeoutUntil). It closes its pool
-// before it returns, so the build is left with no connection.
+// migrateWithThisTree migrates the database databaseURL names with this tree's runner over the
+// embedded set, and then runs each of templateSteps on it, in order (migrateTemplate): a build of
+// Open's template. The runner runs on a clock whose bounds end at the test binary's give-up
+// (testwait.MainGiveUpAt, templateClock; its lock_timeout ends there too,
+// testdb.LockTimeoutUntil). It closes its pool before it returns, so the build is left with no
+// connection.
 //
 // With production's 5 s lock_timeout, the runner gives up after three waits, with pauses of 2 s
 // and then 4 s between them, about 21 s. A holder slowed by load can outlast that, and a failed
@@ -144,11 +146,32 @@ func migrateWithThisTree(databaseURL string) error {
 	})
 }
 
-// migrateTemplate runs this tree's migrations on c, and then each of templateSteps, in order.
+// migrateWith migrates the database databaseURL names with this tree's runner over set, a
+// directory laid out as the embedded one (store.Store.MigrateSet), on production's lock
+// discipline, and then runs each of templateSteps on it, in order (runTemplateSteps): a build of
+// OpenAtSendRequestKeyColumn's template and of the question revision templates, over the sets of
+// their database histories. It closes its pool before it returns, so the database is left with no
+// connection.
+func migrateWith(databaseURL string, set fs.FS) error {
+	return throughStore(databaseURL, func(ctx context.Context, database *store.Store) error {
+		if err := database.MigrateSet(ctx, set); err != nil {
+			return err
+		}
+		return runTemplateSteps(ctx, database)
+	})
+}
+
+// migrateTemplate runs this tree's migrations on c, and then each of templateSteps, in order
+// (runTemplateSteps).
 func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, lockTimeout time.Duration) error {
 	if err := database.MigrateOn(ctx, c, lockTimeout); err != nil {
 		return err
 	}
+	return runTemplateSteps(ctx, database)
+}
+
+// runTemplateSteps runs each of templateSteps on database, in order.
+func runTemplateSteps(ctx context.Context, database *store.Store) error {
 	for _, step := range templateSteps {
 		if _, err := database.Pool.Exec(ctx, step); err != nil {
 			return fmt.Errorf("run the template step %q: %w", step, err)
@@ -159,8 +182,8 @@ func migrateTemplate(ctx context.Context, database *store.Store, c clock.Clock, 
 
 // throughStore runs write on a store opened on the database databaseURL names, and closes the
 // store's pool before it returns, so write leaves the database with no connection of the store's:
-// a template's migrate (migrateWithThisTree), and a Filled's Fill, which runs on a second store
-// opened beside this one (fillThroughStore).
+// a template's migrate (migrateWithThisTree, migrateWith), and a Filled's Fill, which runs on a
+// second store opened beside this one (fillThroughStore).
 func throughStore(databaseURL string, write func(ctx context.Context, database *store.Store) error) error {
 	ctx := context.Background()
 	database, err := store.Open(ctx, databaseURL)
@@ -360,9 +383,11 @@ func (h *heldConnections) split() (open int, closed []*pgx.Conn) {
 // (search_index_test.go, docs' block_index_test.go).
 const embeddingsStatistics = `alter table embeddings set (autovacuum_enabled = false, toast.autovacuum_enabled = false)`
 
-// templateSteps are the statements storetest runs on Open's template after the migrations, each
-// in turn, in this order (migrateTemplate). The list also names the template (templateForm),
-// so a step added here changes the template's name.
+// templateSteps are the statements storetest runs, each in turn and in this order, on each
+// template it builds, after the migrations: Open's template (migrateTemplate), and
+// OpenAtSendRequestKeyColumn's template and the two question revision templates (migrateWith).
+// The list also names Open's template alone (templateForm, server_template.go), so a step added
+// here changes that template's name.
 var templateSteps = []string{embeddingsStatistics}
 
 // ready makes sure the package's TestMain runs Run, skips t when DISPATCH_TEST_DATABASE_URL is
@@ -769,11 +794,11 @@ const leftOpenQueryShown = 200
 // Postgres has ended them; any session listed then is one the Fill left open, and it fails at
 // once.
 //
-// Only a Fill is checked. A migrate, this tree's runner (migrateWithThisTree) or an OpenFrom
-// caller's, closes connections no pool records: the runner closes the ones it takes out of its
-// pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate opens its
-// own from the URL. The check could not tell their backends, still ending, from a session left
-// open, so it would fail migrates that left none.
+// Only a Fill is checked. A migrate, this tree's runner (migrateWithThisTree, migrateWith) or an
+// OpenFrom caller's, closes connections no pool records: the runner closes the ones it takes out
+// of its pool for a migration that runs outside a transaction, and an OpenFrom caller's migrate
+// opens its own from the URL. The check could not tell their backends, still ending, from a
+// session left open, so it would fail migrates that left none.
 func noSessionLeftOpen(key, template string, closed []int32, end time.Time, bounded bool) error {
 	connection, err := acquireAdminUntil(end, bounded, nil)
 	if err != nil {
