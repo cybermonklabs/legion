@@ -579,9 +579,8 @@ filter names scripts/sessions for.
 
 pi-legion-build runs src/skills-guard.test.ts too, so its gate (.github/ci-gates/pi-legion-build.py)
 declares what pi_legion's declares for it beside the skills: the daemon's prompts, whose skill://
-links the guard resolves, and the Legion guides under docs/site's docs, which it reads. A change to
-any of them selects the job, so a skill or prompt change that breaks the guard fails on the pull
-request, not first in the merge queue.
+links the guard resolves. A change to any of them selects the job, so a skill or prompt change that
+breaks the guard fails on the pull request, not first in the merge queue.
 
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
@@ -842,7 +841,7 @@ workspace's module files are not on it.
 
 The text checks of the three Go modules, the Dispatch API's static source
 checks, and the two pure pins of packages/daemon's supervise table: the tests whose
-subject is a file's words. Their job runs packages/envoy/internal/textcheck,
+subject is a file's words, and two pins that open no database. Their job runs packages/envoy/internal/textcheck,
 packages/envoy/infra/internal/textcheck and packages/daemon/internal/textcheck,
 which the three Go lanes leave out of their own runs, those checks' tests
 by name, and those two pins by name, which the daemon-go plain step skips.
@@ -851,9 +850,8 @@ root: file_copy_test.go walks every .go file under it (infra included), the API'
 guards and one_expression_guard_test.go walk every non-test .go file of the
 module, and the guard step compiles that package's whole test closure, which
 reaches testdata and goldens across the module.
-Of packages/daemon the job reads the .go files its own file_copy_test.go walks,
-the .go files the supervise pins type-check from source - internal/supervise and
-every package of this module it imports - the committed copies
+Of packages/daemon the job reads the .go files its reader checks walk
+(role_for_readers_test.go and pull_request_readers_test.go each walk every one), the committed copies
 its text checks hold to the texts they copy, and the store's migrations; and its
 credential-argument check reads every text file of the repository, so the `text_checks` filter's `'**'`
 selects the job for every change but one under docs/plans or docs/superpowers. The
@@ -864,10 +862,10 @@ credential_argument_test.go's credentialTextFiles lists every file git tracks or
 track, but docs/plans and docs/superpowers, which are dated history, and its
 TestNoTextGivesACredentialAsACommandArgument reads each of them.
 
-## text_checks: The twelve copies of shipped texts that readExtract reads
+## text_checks: The copies of shipped texts that readExtract reads
 
-The twelve copies of shipped texts that readExtract (waiting_line_texts_test.go)
-reads to hold them to the texts themselves: the waiting line's four; the two upgrade
+The copies of shipped texts that readExtract (waiting_line_texts_test.go)
+reads to hold them to the texts themselves, among them: the two upgrade
 way backs' (`packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheWayBackExtractIsTheGuidesWayBackBlock` and
 `packages/daemon/internal/textcheck/way_back_doc_test.go#TestTheArchitectEntryWayBackExtractIsTheGuidesWayBackBlock`, through
 `packages/daemon/internal/textcheck/way_back_doc_test.go#assertTheExtractIsTheGuidesBlock`); the three way backs of the store,
@@ -875,8 +873,7 @@ the plan-needs way back's (`packages/daemon/internal/textcheck/plan_needs_way_ba
 through the same assertTheExtractIsTheGuidesBlock), the step-variant way back's
 (`packages/daemon/internal/textcheck/step_variant_way_back_doc_test.go#TestTheStepVariantWayBackExtractIsTheGuidesBlock`) and the owner-step delete's
 (`packages/daemon/internal/textcheck/owner_told_way_back_doc_test.go#TestTheOwnerStepDeleteExtractIsTheGuidesBlock`), both through
-`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`; the troubleshooting page's refusal table's
-(`packages/daemon/internal/textcheck/troubleshooting_refusals_doc_test.go#TestTheTroubleshootingRefusalsExtractIsTheGuidesRefusalTable`); and the two of docs/kubernetes.md's regions
+`packages/daemon/internal/textcheck/waiting_line_texts_test.go#quotedBody`; and the one of docs/kubernetes.md's regions
 (`packages/daemon/internal/textcheck/kubernetes_doc_extracts_test.go#TestTheKubernetesDocExtractsAreTheGuidesOwnLines`), each committed beside
 the package whose own check reads it. They are .txt files, which the module's `'packages/daemon/**/*.go'` in the `text_checks` filter does
 not match.
@@ -3601,8 +3598,8 @@ claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
 suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
 `pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
-(src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
-guides' sentences on what counts a review round) and packs the plugin as the release does,
+(src/skills-guard.test.ts: every skill's name its directory's, every link resolving, and every
+legion-worker reference linked) and packs the plugin as the release does,
 uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
@@ -4215,8 +4212,8 @@ packages, those tests and those two pins out of their own runs
 (.github/scripts/ci_job_reads.py builds both sides). Its filter names the trees those tests
 walk, so it is selected often, which is why the job is kept this cheap: five `go test` calls —
 the four that preceded the supervise pins take 4 minutes 4 seconds with an empty build cache,
-and the pins' call adds about a quarter more cold time
-(.github/workflows/ci-job-text-checks.yaml's header).
+and the pins' call added about a quarter more cold time while they type-checked internal/supervise
+from source, which they no longer do (.github/workflows/ci-job-text-checks.yaml's header).
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

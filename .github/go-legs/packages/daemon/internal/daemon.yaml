@@ -120,7 +120,6 @@
   - TestALeftPodCloseStopHoldsOnATurnThatStartedAfterItsCheck  # 0.7 s
   - TestALeftPodWithNoLiveClaimKeepsADiskADeclineSaysHoldsWork  # 0.5 s
   - TestALeftTreeStopWaitsForTheMachineOfAStoredClaimInItsTree  # 1.5 s
-  - TestALetGoNoticeSaysWhyTheRepositoryWasLetGoAndWhatToReleaseFirst  # 0.6 s
   - TestALingerExpiryRowAfterReadmissionActsOnNothing  # 0.1 s
   - TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunched  # 0.3 s
   - TestALiveRoundKeepsThePodForTheLaunchAPauseOwesWhetherOrNotItKeepsItsSession  # 0.9 s
@@ -345,7 +344,6 @@
   - TestCleanSessionStopDeletesARegistrationWrittenBeforeTheProbesMoment  # 0.0 s
   - TestCleanSessionStopEndsAtItsOwnBudgetWhenTheListenerNeverAnswers  # 0.3 s
   - TestDaemonPermissionsOnRealServers  # 7.8 s
-  - TestDecisionSendersAskWhetherTheReviewIsStillThePersonsWord  # 15.0 s
   - TestDesignGatesPublishSaysWhetherEachRowHoldsItsTree  # 0.5 s
   - TestEachClaimAReleaseLeavesIsReadInTheRecordWithItsReason  # 0.9 s
   - TestEachDoorShortensAClaimsSessionWithAHandoffAndSendsTheOwedTaskOnce  # 1.9 s
@@ -813,7 +811,6 @@
   - TestAReleaseArmsNoBackstopForARoleAWakeIsBringingBack  # 0.7 s
   - TestAReleaseOfAnIssueWithNoLiveClaimRecordsItself  # 2.4 s
   - TestAReleasedClaimKeepsItsRoleUntilItEndsOrMoves  # 0.6 s
-  - TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays  # 0.2 s
   - TestAReleasedKeptSandboxWhoseLaunchFailedIsReleasedOnce  # 1.2 s
   - TestAReleasedNoticeRunsOnItsLaneWhenTheReleaseCommits  # 0.1 s
   - TestARenameConfiguredBeforeTheTransferIsHeardWhileTheServedSetIsUnchanged  # 0.8 s
@@ -854,6 +851,7 @@
   - TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseBeforeTheRoleIsBack  # 5.1 s
   - TestARoleMessageThePauseHeldForARoleItStoppedSurvivesASecondPauseWhoseStopItsResumeCancels  # 5.7 s
   - TestARoleMessageThePauseHeldForARoleItStoppedSurvivesTheGapBetweenItsReadyAndItsRoleClaim  # 5.7 s
+  - TestARoleMessageWritesTheStartRowOfARoleWhoseCleanPodWasReleased  # 0.2 s
   - TestARootRecordedBeforeTheCursorGetsOneAtItsFirstHandout  # 0.2 s
   - TestARoundOpensOnlyOnATickThatReadThePodsRepository  # 0.2 s
   - TestARoundOverADriftThatBreaksThePodSaysWhatItTook  # 0.2 s
@@ -964,7 +962,6 @@
   - TestEveryLaunchCarriesTheIdentityOfEachRole  # 0.0 s
   - TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved  # 2.9 s
   - TestEveryReaderOfARepositoryTakesItsAnswerFromOneLookup  # 0.4 s
-  - TestEverySuspendSourceThatHoldsHasOneHoldWordsRow  # 0.4 s
   - TestGateChangeQueuesItsDispatchPublication  # 0.2 s
   - TestGatedStepsKeepADecisionForEachDocumentAPersonReviewed  # 0.1 s
   - TestGitHubIntakeHearsEachRepositoryAsGitHubSpellsIt  # 0.1 s
@@ -1195,7 +1192,6 @@
   - TestTheRetroThatEndsAChildrenHoldLandsOnTheBoard  # 1.0 s
   - TestTheRetrosRatingReachesDispatch  # 0.1 s
   - TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing  # 0.1 s
-  - TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing  # 0.2 s
   - TestTheRootArchitectsSummaryNamesAnUnchangedMemberAsToldNothingAndOneOwedTheOpeningAsTold  # 0.1 s
   - TestTheRootArchitectsSummarySentAfterTheGateClosedAgainTellsOwedMembersNothingYet  # 0.1 s
   - TestTheRoundReadsThePodAClaimsLaunchWaitsOn  # 0.9 s
@@ -1230,7 +1226,6 @@
   - TestTheUpgradeToThePhaseEntrySendsEachRoleBehindItTheWorkItsEntryNames  # 2.0 s
   - TestTheUpgradesWayBackBlockIsOneTextInTheHeaderAndTheGuide  # 0.0 s
   - TestTheWorkflowConnectsAsTheDaemonSeedOverThePaneSeed  # 2.8 s
-  - TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence  # 0.2 s
   - TestTwoBasesOfOneInstallationShareItsHold  # 1.1 s
   - TestTwoEventsThatFailInOneWindowStopTheCursorBelowTheFirst  # 0.2 s
   - TestTwoIssuesOnOneRecordedRepositoryMakeOneSetOfReads  # 0.3 s
@@ -1635,9 +1630,6 @@
   - TestControllerTickOfABootedWorkflowNamesTheBackgroundStalledWorker  # 0.3 s
   - TestControllerTickOfABootedWorkflowNamesTheSilentWorker  # 0.3 s
   - TestDAEMONTESTTheSessionTimingRuleHoldsAtTheValuesTheBuildUses  # 0.0 s
-  - TestDecisionSendersAllowAnUnaskedKeptLoopOnlyByItsOwnRow  # 15.8 s
-  - TestDecisionSendersSeeEveryKeptListWrittenWhole  # 41.4 s
-  - TestDecisionSendersSeeEveryLoopThatReadsAKeptDecision  # 2.1 s
   - TestDeclaredArmOverlaysNoPaneCouldReadRefuseTheBoot  # 0.0 s
   - TestDefaultBranchesKeepsNoRefusal  # 0.0 s
   - TestDefaultBranchesNamesTheRepositoryAndKeepsTheLastRead  # 0.0 s

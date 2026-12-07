@@ -4,7 +4,7 @@ A Go test that creates a Postgres database writes `create database … strategy 
 Without it, PostgreSQL 15 and later copy the source database through the write-ahead log, every page of it:
 4.4 MB of log for an empty database made from `template1`, and 6.4 MB for a clone of Dispatch's migrated template, which made one run of the `api` and `docs` packages write 16 GiB of log.
 A file copy writes a few hundred bytes.
-`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and each module's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
+`storetest`'s own test fails when a clone writes more than a hundredth of its template's size, and Envoy's `internal/textcheck` test `TestEveryCreatedDatabaseIsAFileCopy` fails on any line of the module's Go files that opens a database's creation in a string without `strategy file_copy` on the same line.
 
 The same test then runs `testdb.WithoutJIT(name)` on the database it made (`alter database … set
 jit = off`; `internal/testpg/testdb` in each module), so every session on it starts with JIT off, as production's database does:
@@ -12,7 +12,7 @@ Dispatch runs on Cloud SQL, which does not support PostgreSQL's LLVM JIT (https:
 Under it a statement whose estimate passes `jit_above_cost` compiles before it runs:
 in `internal/dispatch/refs` one oracle statement spent 445-475 ms of each 453-564 ms run compiling, 200 times a run.
 The setting is the database's, and a clone does not copy its template's, so each database takes it when it is made, a template included.
-Each module's `internal/textcheck` test `TestEveryCreatedDatabaseRunsWithoutJIT` fails on any function that opens a database's creation in a string and calls no `WithoutJIT`, and `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
+Envoy's `internal/textcheck` test `TestEveryCreatedDatabaseRunsWithoutJIT` fails on any function that opens a database's creation in a string and calls no `WithoutJIT`, and `TestEveryDatabaseRunsWithoutJIT` (Dispatch's `storetest`, the daemon's `testpg`) reads `jit = off` from the source `database` on each kind of database those harnesses hand out.
 
 In Envoy, a test that already holds a server's URL makes its database with `internal/testpg/testdb`'s `DatabaseOn`, never `internal/testpg`'s:
 `testpg` links testcontainers, whose package init walks every process on the machine before any test runs, and on a box running some 26,000 processes that cost a test binary about 9.8 seconds of start (`GODEBUG=inittrace=1`).

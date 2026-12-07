@@ -11,8 +11,7 @@ name: CI job text-checks
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch
 # API's static source checks - its source guards and one_expression_guard_test.go -
 # which read the module's own source, and the two pure pins of the daemon's supervise table,
-# which read that package's own source and, with it, the source of every package it imports,
-# since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
+# which read no file: they walk the table in memory. None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
@@ -47,16 +46,17 @@ name: CI job text-checks
 # five packages: measured here, the four calls this job ran before the supervise pins joined it
 # take 4 minutes 4 seconds with an empty build cache and 34 seconds with a warm one, which is
 # less than the download and extraction of any of those families would cost it. The fifth call
-# is the slowest of them: on the pod where those four take 6 minutes 23 seconds cold the five
-# take 8 minutes 3 seconds, a quarter more, and 86 s of that is the run itself, where
-# TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState type-checks internal/supervise from
+# was the slowest of them when measured: on the pod where those four take 6 minutes 23 seconds
+# cold the five took 8 minutes 3 seconds, a quarter more, and 86 s of that was the run itself, where
+# TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState type-checked internal/supervise from
 # source and, with it, its whole import closure - the module's internal/claim, phase, runtime,
 # wait, treelifecycle and backoff, what those import, the module cache's pgx/v5 (supervise's own
 # owed.go imports pgconn, and treelifecycle imports the driver), pgpassfile and pgservicefile,
 # which pgconn imports for the password and service files it reads, golang.org/x/text, which
 # pgconn imports for its secure/precis, gopkg.in/yaml.v3, which internal/ghconfig imports, and
-# the standard library - because its checker's importer reads source rather than export data
-# (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`). The timeout below still leaves the job about three times its cold run.
+# the standard library - because its checker's importer read source rather than export data. The
+# pins read no source now (dispatch://INFRA-4333), and the call has not been measured since. The
+# timeout below still leaves the job about three times its cold run.
 # setup-go caches nothing either
 # (`cache: false`), as in every job of ci.yaml.
 #
@@ -145,10 +145,9 @@ jobs:
       - name: Test the Dispatch API's source guards (no database)
         run: ../../.github/scripts/harness-pool.sh start dispatch-api-source-guards gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-api-source-guards.jsonl" --format standard-quiet --raw-command -- go test -json -count=1 -run '^(TestCopyLockComesBeforeEveryPendingRowAndEvent|TestCopyLockOrderGuardFollowsTheLockTakers|TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks|TestEveryReviewReadOrdersByReviewOrder|TestEveryRouteThatTakesABodyRefusesADecisionBlock|TestEveryRouteThatWritesADocumentChecksItsWriter|TestNoForUpdateOnOwnerTables|TestNoServerPackageImportsTheFixtureWriters|TestNoV2HandlerReadsTheRawQuery|TestOneExpressionDecidesWhoWaitsInOneSpelling|TestOnlyQueueReviewWritesReviews|TestOnlyTheBrokerInsertsEvents|TestOnlyTheFormGateOpensOrAnswersAPersonsApproval|TestOnlyTheIssuePatchWritesTheRoute|TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent|TestTheDecisionBlockGuardSeesWhatItGuards|TestTheGuardReadsABodyStringOffARequestType|TestTheJudgedWriterGuardSeesAPlantedWriter|TestTheKeyedWriteGuardSeesWhatItGuards|TestTheReviewOrderGuardReadsBothOrders|TestTheReviewWriterPatternsReadEveryNameOfTheTable|TestTheReviewWriterScanFindsAnIdentifierNamingTheTable|TestTheRouteWriterGuardSeesAPlantedWriter|TestTheSpecWriterExemptionsStillHold|TestTheSpecWriterGuardSeesAPlantedWriter)$' ./internal/dispatch/api
         working-directory: packages/envoy
-      # The two pure pins of packages/daemon's supervise table: they hold the table to the
-      # package's own source — a row or a named ignore for every event in every state, and one
-      # event type per kind — which sealed() reads by parsing every non-test .go file of the
-      # package (`packages/daemon/internal/supervise/table_test.go#sealedSource`). They open no database and start no
+      # The two pure pins of packages/daemon's supervise table: they hold the table to an event of
+      # every kind it distinguishes (samples) — a row or a named ignore for every event in every
+      # state, and one event type per kind — in memory, reading no file. They open no database and start no
       # process, so they belong here rather than in the daemon's Postgres-backed Go suite; they
       # sit in a package of machine-driving tests, so this step selects them by name, and the
       # daemon-go plain step skips exactly these two by name. The list is generated in

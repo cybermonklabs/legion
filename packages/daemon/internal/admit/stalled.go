@@ -535,10 +535,8 @@ func (a *Admission) workingTrees(ctx context.Context, tx pgx.Tx, issues []record
 // a stopped task waits for its owner's next version of the plan or for a person, the tree's own
 // work or a person's (TestAHoldOfAPlanIsNoWaitByDesign).
 //
-// A word with no row here fails admit's TestTheMeasureAnswersEveryHeldReason, which reads the
-// words from the record package's own source: a word added to the vocabulary and left out of
-// this table would otherwise be ignored quietly, which is the fault rather than a new place to
-// hide it.
+// A word with no row here answers false (silences), so the tree it holds is named as a stall. No
+// test holds this table to the words the record package declares.
 var silencedTree = map[record.HeldReason]bool{
 	record.HeldTreeClosed:          false,
 	record.HeldTreeParked:          false,

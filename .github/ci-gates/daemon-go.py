@@ -12,10 +12,8 @@
 # that the lockfile and the workspace manifests, and with them skills/ and the prepack script
 # that stages each plugin's partition of it, which no other test of this module reads.
 # The plain step leaves three tests out as well. Two are internal/supervise's table pins
-# (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
-# source and the source of everything it imports, which their type-checker reads from source
-# too (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`) and which of this repository
-# is packages/daemon's own packages, so no read leaves this job with them. The third is
+# (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read no file, so no read
+# leaves this job with them. The third is
 # internal/ompsessions' left-setting test (SESSION_CLIENT_LEFT_TESTS), which a step of its own in
 # plain leg 2 runs by name with -v, so that its summary line reaches the log: the step runs the
 # package the plain step runs there, and starts its servers from PgBouncer, which the plain legs'

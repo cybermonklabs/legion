@@ -2768,7 +2768,7 @@ func TestPlainStateNamesTheRootsWaitingOnAPerson(t *testing.T) {
 // it, so what the count leaves out is a root of another Dispatch project, whose line this
 // daemon does not build, and every root at all against a daemon below contract 58, which
 // serves no place. 0 is the true answer for a caller that cannot see the line.
-func TestTheShippedWordsNameTheWaitingLineCount(t *testing.T) {
+func TestTheAnsweredCountIsOfTheRootsTheWaitingLineStillNames(t *testing.T) {
 	t.Parallel()
 	answered := time.Date(2026, 10, 25, 12, 0, 0, 0, time.UTC)
 	const (

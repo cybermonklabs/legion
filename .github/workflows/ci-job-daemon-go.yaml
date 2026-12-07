@@ -234,9 +234,9 @@ jobs:
       # `set -o pipefail` is what fails the step then rather than test what xargs got.
       #
       # The -skip is the text-check job's two tests of internal/supervise, the pure table pins
-      # ci_job_reads.py's SUPERVISE_TABLE_TESTS names: they read that package's own source and
-      # no database, so they run in .github/workflows/ci-job-text-checks.yaml beside the other
-      # tests whose subject is text, where they wait behind no fixture, and a test run twice is
+      # ci_job_reads.py's SUPERVISE_TABLE_TESTS names: they read no file and open no database, so
+      # they run in .github/workflows/ci-job-text-checks.yaml beside the tests whose subject is
+      # text, where they wait behind no fixture, and a test run twice is
       # a test whose second run tells nobody anything. The three other tests of
       # internal/supervise/table_test.go drive a machine and run here. The names are written in
       # .github/scripts/ci_job_reads.py (SUPERVISE_TABLE_TESTS), which builds this step's text

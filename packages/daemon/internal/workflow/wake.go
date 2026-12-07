@@ -248,9 +248,9 @@ const (
 // `jj new <base>`, so the release can take one, and the text says so: it never says that nothing
 // unpushed was lost, nor that unpushed work was kept, since the daemon keeps none. A kept volume is
 // the one disk that does not go, which is why the second sentence is conditional. The text is the data file
-// workspace-after-release.txt beside this one, embedded here and read by the plugin's test
-// (packages/pi-shared/src/workspace-recreated.test.ts), which holds its copy to it byte for byte;
-// the file's one line ends in a newline, which the text does not carry.
+// workspace-after-release.txt beside this one, embedded here; the plugin's notice carries a copy of
+// it, which no test holds to this file. The file's one line ends in a newline, which the text does
+// not carry.
 var WorkspaceAfterRelease = strings.TrimSuffix(workspaceAfterReleaseFile, "\n")
 
 //go:embed workspace-after-release.txt

@@ -1562,19 +1562,15 @@ hold_session_client_left_tests()
 
 # ---------------------------------------------------------------- the supervise table's pure pins
 # The tests of internal/supervise/table_test.go whose subject is the table itself rather than a
-# claim in motion: TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState, which holds every
-# event of the sealed set to a row or a named ignore in every state, and TestNoTwoEventTypesShareAKind.
-# Each reads source and nothing else - sealed() reads the sealed set through
-# `packages/daemon/internal/supervise/table_test.go#sealedSource`, which parses every non-test .go file of the
-# directory, and the type-check of those files reads the source of every package they import too,
-# since `packages/daemon/internal/supervise/table_test.go#readSealedSet` builds the checker with
-# importer.ForCompiler(..., "source", ...), so the whole import closure is
-# read from source: of this repository internal/claim, phase, runtime, wait, treelifecycle and
-# backoff and what those import, which packages/daemon/**/*.go carries, and outside it the
-# standard library and the module cache - and neither starts a database, a container, tmux or jj,
-# so they are text-check work: they run in the text-checks job, where they wait behind no fixture,
-# and the daemon-go plain step, which runs their package, skips them by name, so each runs once
-# per run of the router (dispatch://INFRA-1413, R3).
+# claim in motion: TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState, which holds an event
+# of every kind the table distinguishes (samples) to a row or a named ignore in every state, and
+# TestNoTwoEventTypesShareAKind. Neither reads a file: both walk the package's own samples() and
+# States() in memory. They were moved out of the daemon's suite when each also parsed the
+# package's source and type-checked its whole import closure from source, which they no longer do
+# (dispatch://INFRA-4333). Neither starts a database, a container, tmux or jj, so they run in the
+# text-checks job, where they wait behind no fixture, and the daemon-go plain step, which runs
+# their package, skips them by name, so each runs once per run of the router
+# (dispatch://INFRA-1413, R3).
 # The file's other tests drive a machine and stay in the plain step. Nothing of the file
 # moves package - every one of them reads unexported identifiers of internal/supervise - which is
 # why these are run by name rather than moved into a package of text checks.
@@ -1621,11 +1617,8 @@ def hold_supervise_table_tests():
     them. That rule holds a gate whose reads are keyed on test names: the plugin-pack gate declares
     the lockfile, skills/ and the prepack because those three tests read them, so a test of that file
     left out of the list would run in the daemon-go race step, whose filter names none of them. These
-    two pins read source alone - the package's own, and the source of everything it imports, which
-    their type-checker reads from source too (`packages/daemon/internal/supervise/table_test.go#readSealedSet`)
-    and which of this repository is packages/daemon's own packages - and both jobs' filters
-    already carry it: text_checks through packages/daemon/**/*.go and daemon_go_tests through the
-    module's own closure - so no read moves with a name here, and a test of table_test.go this
+    two pins read no file - they walk the package's samples() and States() in memory - so no read
+    moves with a name here, and a test of table_test.go this
     list does not name runs in the plain step, which is where every test of this module runs
     unless something takes it out. Demanding the whole file would refuse exactly the arrangement
     this list exists to make.

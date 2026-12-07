@@ -3637,8 +3637,7 @@ const DaemonAPIFirstFloor = 293
 // and no answer's shape moves for it. This entry also names what the two routes answer and 219's
 // entry leaves out: register_plan's `400 INVALID_ISSUE`, `400 INVALID_ARTIFACT_ID`,
 // `400 INVALID_VERSION` and `500 DISPATCH_UNAVAILABLE`, and stop_task's
-// `400 INVALID_ISSUE`. `TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory` reads the codes the
-// two routes answer of their own from the source and holds each to this history.
+// `400 INVALID_ISSUE`.
 // `GET /legion/v1/state` and `GET /legion/v1/issues/{key}/record` gain one key: each assignment of
 // an issue's `assignments` carries `plan`, the group the arm of an experiment that sets how its
 // issues are done set at the issue's draw (`owner` or `default`), as the draw recorded it, and

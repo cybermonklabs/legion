@@ -498,7 +498,7 @@ func TestADeclineInAReplacedPodEndsWithThePod(t *testing.T) {
 // R5 of the release that keeps no saved workspace, its second test: a role whose clean pod was
 // released is woken. The release's check reads no work, its role stop and its teardown take the
 // pod, and a message published to the role's topic wakes it: the wake writes its start row.
-func TestAReleasedCleanPodsWakeTaskSaysWhatThePluginNoticeSays(t *testing.T) {
+func TestARoleMessageWritesTheStartRowOfARoleWhoseCleanPodWasReleased(t *testing.T) {
 	t.Parallel()
 	rig := newIdleRig(t)
 	ctx := context.Background()
