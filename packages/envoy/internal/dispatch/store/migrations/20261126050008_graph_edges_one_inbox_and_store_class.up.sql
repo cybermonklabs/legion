@@ -22,8 +22,9 @@
 --   relations of that class out of a finding of a lens as `lens_block`. 20261126050002 gives the
 --   reason for each.
 --
--- From empty a database runs 20261126045005, then 20261126050002 and 20261126050007, which state
--- the view from 20261125163554's arm list and so drop every arm and test 20261126045001 to
+-- From empty a database runs 20261126045005, then 20261126050002, which states the view from
+-- 20261125163553's arm list, and 20261126050007, which states it from 20261125163554's, and so
+-- drop every arm and test 20261126045001 to
 -- 20261126045005 added. A database that ran the second line first meets 20261126045001 to
 -- 20261126045005 as pending migrations, which the runner applies whatever their number, in
 -- version order, and ends on 20261126045005's view, which holds neither the class `store` nor the
@@ -44,8 +45,12 @@
 -- so that a read of a person's list binds its search into graph_tuples to those kinds and never
 -- reads every delivered_to of their mail; the class `store` answers such an `authored_by`
 -- (20261126050002), which the ranges alone would drop. The test names the four node kinds as well
--- as the kind, so a search into a person reads their authored_by out of those four kinds alone,
--- and never out of every comment they wrote, whose `authored_by` the view never answers. The
+-- as the kind, so the view answers a person's authored_by out of those four kinds alone, and
+-- never out of a comment, a message or an ask they wrote. graph_tuples_as_of_in leads with
+-- (to_kind, to_id, kind) and holds no from_kind, so a search into a person under this test reads
+-- every authored_by into them, one for each item they wrote, and keeps those out of the four
+-- kinds: the read of a person's list costs their authored_by count, where the ranges bind every
+-- other kind of tuple into a person to the kinds the view answers. The
 -- `lens_block` arm needs no such test: its own kind list holds no delivery.
 --
 -- It changes no row either restatement answered but where the other answered it. Beside

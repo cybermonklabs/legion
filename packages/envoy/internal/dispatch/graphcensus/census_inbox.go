@@ -117,14 +117,14 @@ func routeEnd(route string) (kind, id string) {
 	return kind, `case when ` + graphstore.AddressFitsSQL(named) + ` then ` + named + ` end`
 }
 
-// liveHeld is the store side of a kind held triple by triple whose holders are the held nodes of
+// notGoneHeld is the store side of a kind held triple by triple whose holders are the held nodes of
 // one kind that holders selects (over n), every node of it the store has not stated gone, a
 // proposed, settled or overtaken one among them, since a state write moves no projection row:
 // every relation such a node states now under the tuple
 // kinds kinds selects (over t), read as a current relation is (graphstore.CurrentTupleRead), as
 // (from_kind, from_id, kind, to_kind, to_id), to_id rendered by render (over held). extra narrows
 // the relations (over n and held).
-func liveHeld(holders, kinds, render, extra string) string {
+func notGoneHeld(holders, kinds, render, extra string) string {
 	if extra == "" {
 		extra = "true"
 	}
@@ -164,7 +164,7 @@ var messageProjection = func() projection {
 			" replies_to the message in_reply_to and the block replies_to_block name, part_of what it answers or the" +
 			" issue it was posted on or the page of the agent it was sent to (held by its kind, since no row records" +
 			" which page), addressed_to the session or role its target routes to, authored_by who wrote it and" +
-			" broadcast_id its broadcast, against those relations and that value every live message node states now",
+			" broadcast_id its broadcast, against those relations and that value every message node not gone states now",
 		rows: `
 		select 'message ' || m.id::text, mn.node_kind, mn.node_address, stated.kind, stated.to_kind, stated.to_id
 		from messages m
@@ -178,7 +178,7 @@ var messageProjection = func() projection {
 			('` + graphstore.TupleBroadcastID + `', '` + graphstore.KindValue + `', m.broadcast_id::text)
 		) stated (kind, to_kind, to_id)
 		where mn.node_kind is not null and stated.to_id is not null`,
-		tuples: liveHeld(`n.kind = '`+graphstore.KindMessage+`'`,
+		tuples: notGoneHeld(`n.kind = '`+graphstore.KindMessage+`'`,
 			`t.kind in ('`+graphstore.TupleRepliesTo+`', '`+graphstore.TuplePartOf+`', '`+graphstore.TupleAddressedTo+`', '`+graphstore.TupleAuthoredBy+`')`,
 			`case when held.kind = '`+graphstore.TuplePartOf+`' and held.to_kind = '`+graphstore.KindPage+`' then `+agentPage+` else held.to_id end`, "") + `
 		union all
@@ -222,7 +222,7 @@ var commentPointerProjection = projection{
 			         coalesce(c.answers, c.reply_to, c.ask_id)::text)
 		) stated (kind, to_kind, to_id)
 		where cts.tuples_stored and stated.to_id is not null`,
-	tuples: liveHeld(`n.kind = '`+graphstore.KindComment+`'`,
+	tuples: notGoneHeld(`n.kind = '`+graphstore.KindComment+`'`,
 		`t.kind in ('`+graphstore.TupleRepliesTo+`', '`+graphstore.TupleAnswers+`', '`+graphstore.TuplePartOf+`')`, `held.to_id`, ""),
 	// A comment left out of the store - an anchor or an owner past the bound - and one whose
 	// replies_to_block is past it states no pointer by design (graphstore.CommentPointerFacts).
@@ -267,7 +267,7 @@ var commentMentionProjection = func() projection {
 			('` + graphstore.TupleDelivery + `', '` + graphstore.KindValue + `', m.delivery)
 		) stated (kind, to_kind, to_id)
 		where m.tuples_stored and stated.to_id is not null`,
-		tuples: liveHeld(`n.kind = '`+graphstore.KindComment+`'`,
+		tuples: notGoneHeld(`n.kind = '`+graphstore.KindComment+`'`,
 			`t.kind = '`+graphstore.TupleMentions+`' and t.to_kind in ('`+graphstore.KindSession+`', '`+graphstore.KindRole+`')`,
 			`held.to_id`, `held.source_event = n.source_event`) + `
 		union all
@@ -311,7 +311,7 @@ func itemProjections() []projection {
 			name: item.kind + "_block", nodeKind: graphstore.KindBlock, table: blocks,
 			note: "the body blocks of each " + item.kind + ": the row side is every " + blocks + " row naming its node in " + blockNodes + " at a" +
 				" position the item still holds, as the triple of that node, part_of and the " + item.kind + ", against the" +
-				" part_of every live block node of each " + item.kind + " states now; a block the item no longer holds is a" +
+				" part_of every block node not gone of each " + item.kind + " states now; a block the item no longer holds is a" +
 				" node the store holds gone, counted apart",
 			rows: `
 		select '` + item.kind + `_block ' || b.node_id, bn.node_kind, bn.node_address,
@@ -319,7 +319,7 @@ func itemProjections() []projection {
 		from ` + blocks + ` b
 		join ` + blockJoin + `
 		where b.position is not null`,
-			tuples:    liveHeld(ofItem, `t.kind = '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
+			tuples:    notGoneHeld(ofItem, `t.kind = '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
 			pastBound: `select count(*) from ` + blocks + ` b where not ` + graphstore.AddressFitsSQL(`b.node_id`),
 			unmarked: `
 		select count(*) from ` + blocks + ` b
@@ -328,7 +328,7 @@ func itemProjections() []projection {
 			populations: createdPopulations(blocks+` b join `+blockJoin, `b.created_at`, `true`),
 			narrowings: []narrowing{{
 				name:  "removed_blocks",
-				note:  "blocks the item no longer holds, whose rows name nodes the store holds gone and state no part_of a live node holds",
+				note:  "blocks the item no longer holds, whose rows name nodes the store holds gone and state no part_of a node not gone holds",
 				count: `select count(*) from ` + blocks + ` b join ` + blockJoin + ` where b.position is null`,
 			}},
 			emptyAgrees: true,
@@ -336,12 +336,12 @@ func itemProjections() []projection {
 			name: item.kind + "_block_ref", nodeKind: graphstore.KindBlock, table: links,
 			note: "the links out of the blocks of each " + item.kind + ": the row side is every " + links + " row naming its" +
 				" block's node in " + linkNodes + ", as the triple of that node, the row's kind and its far end, against every relation but" +
-				" part_of a live block node of each " + item.kind + " states now",
+				" part_of a block node not gone of each " + item.kind + " states now",
 			rows: `
 		select '` + item.kind + `_block_ref ' || r.from_node, rn.node_kind, rn.node_address, r.kind, r.to_kind, r.to_id
 		from ` + links + ` r
 		join ` + linkJoin,
-			tuples: liveHeld(ofItem, `t.kind <> '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
+			tuples: notGoneHeld(ofItem, `t.kind <> '`+graphstore.TuplePartOf+`'`, `held.to_id`, ""),
 			pastBound: `
 		select count(*) from ` + links + ` r where not ` + graphstore.AddressFitsSQL(`r.from_node`) + ` or not ` + graphstore.AddressFitsSQL(`r.to_id`),
 			unmarked: `
@@ -593,8 +593,8 @@ var publishedDestinationsProjection = projection{
 		count: `select count(*) from (` + publishedPairs + `) p where p.reached_kind is null`,
 	}, {
 		name: "subjects_without_a_node",
-		note: "session and role topics of an event about no comment or message, or about one the store holds no live" +
-			" node of, which the outbox records no delivered_to of",
+		note: "session and role topics of an event about no comment or message, or about one the store holds no node" +
+			" not gone of, which the outbox records no delivered_to of",
 		count: `
 		select count(*) from (` + publishedPairs + `) p
 		where p.reached_kind is not null and coalesce(p.reached_id, '') <> ''
@@ -663,14 +663,14 @@ var agentThreadRoot = `exists (select 1 from messages m
 	where m.id = ` + store.CastableUUID(`held.to_id`) + ` and m.issue_key is null)`
 
 // userThreadsHeld is the store side of user_threads before its narrowings: every participates_in,
-// read_through and dismissed a live person node states now into a thread's root, read as a current
+// read_through and dismissed a person node not gone states now into a thread's root, read as a current
 // relation is, a mark written with its moment; less each relation of a row a writer of the release
 // before wrote, which the unmarked class counts, and each dismissed of an Agent thread's root - a
 // message on no issue - which user_agent_thread_dismissed projects.
 func userThreadsHeld(extra string) string {
 	render := `case when held.kind = '` + graphstore.TupleParticipatesIn + `' then held.to_id
 	               else held.to_id || ' at ' || ` + moment(`held.at`) + ` end`
-	return liveHeld(`n.kind = '`+graphstore.KindPerson+`'`,
+	return notGoneHeld(`n.kind = '`+graphstore.KindPerson+`'`,
 		`t.kind in ('`+graphstore.TupleParticipatesIn+`', '`+graphstore.TupleReadThrough+`', '`+graphstore.TupleDismissed+`')
 		  and t.to_kind in `+threadRootKinds, render, `
 		  not `+userThreadsRowOf(` and u.marked_seq is null`)+`
@@ -751,7 +751,7 @@ var userThreadsProjection = func() projection {
 		note: "the threads a person takes part in and their marks: the row side is every marked user_threads row as the" +
 			" triples of the person's node and participates_in the thread's root, read_through it at the row's read mark" +
 			" and dismissed it at dismissed_at where it holds one, against every participates_in, read_through and" +
-			" dismissed a live person node states now into a thread's root, each mark at its tuple's own moment; a row of" +
+			" dismissed a person node not gone states now into a thread's root, each mark at its tuple's own moment; a row of" +
 			" a comment thread whose root the store leaves out past its address bound is counted past the bound",
 		rows: `
 		select 'user_threads ' || u.login || ' ' || u.thread_id::text, '` + graphstore.KindPerson + `', user_threads_login(u.login),
@@ -781,7 +781,7 @@ var userThreadsProjection = func() projection {
 	kind.narrowings = append(kind.narrowings, narrowing{
 		name: "session_authors",
 		note: "participation of a session in a thread, which a session keeps no row of: user_threads holds people",
-		count: `select count(*) from (` + liveHeld(`n.kind = '`+graphstore.KindSession+`'`,
+		count: `select count(*) from (` + notGoneHeld(`n.kind = '`+graphstore.KindSession+`'`,
 			`t.kind = '`+graphstore.TupleParticipatesIn+`' and t.to_kind in `+threadRootKinds, `held.to_id`, "") + `) narrowed`,
 	})
 	return kind
@@ -1024,8 +1024,8 @@ func (table readStateKind) leftByAnOlderDelete() string {
 		                    and written.to_kind <> '` + graphstore.KindValue + `' and written.source_event = e.id)) end)`
 }
 
-// held is the table's store side before its narrowing: every mark of the table's kind a live person
-// node states now into a far end of the table's kind, read as a current relation is, at its own
+// held is the table's store side before its narrowing: every mark of the table's kind a person
+// node not gone states now into a far end of the table's kind, read as a current relation is, at its own
 // moment; less the mark of a row a writer of the release before wrote, which the unmarked class
 // counts.
 func (table readStateKind) held(extra string) string {
@@ -1033,7 +1033,7 @@ func (table readStateKind) held(extra string) string {
 	if filter == "" {
 		filter = "true"
 	}
-	return liveHeld(`n.kind = '`+graphstore.KindPerson+`'`,
+	return notGoneHeld(`n.kind = '`+graphstore.KindPerson+`'`,
 		`t.kind = '`+table.kind+`' and t.to_kind = '`+table.toKind+`'`,
 		`held.to_id || ' at ' || `+moment(`held.at`), filter+`
 		  and not `+table.rowOf(` and r.tuples_stored_at is null`)+`
@@ -1045,7 +1045,7 @@ func (table readStateKind) projection() projection {
 		name: table.table, nodeKind: graphstore.KindPerson, table: table.table,
 		note: table.note + ": the row side is every " + table.table + " row whose tuples_stored_at is set, as the triple of" +
 			" the person's node, " + table.kind + " and the " + table.toKind + " at the mark's moment, against every " +
-			table.kind + " a live person node states now into a " + table.toKind + ", at its tuple's own moment",
+			table.kind + " a person node not gone states now into a " + table.toKind + ", at its tuple's own moment",
 		rows: `
 		select '` + table.table + ` ' || r.login || ' ' || ` + table.toID + `, '` + graphstore.KindPerson + `', user_threads_login(r.login),
 		       '` + table.kind + `', '` + table.toKind + `', ` + table.toID + ` || ' at ' || ` + moment(table.moment) + `

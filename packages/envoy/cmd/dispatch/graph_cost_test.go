@@ -466,7 +466,7 @@ const costLeaseWait = 5 * time.Minute
 func costHoldBlockIndex(t *testing.T, arm *costArm) func() {
 	t.Helper()
 	forms := costHoldLease(t, arm, docs.RefsFormsLease)
-	index := holdBlockIndexLease(t, arm.pool, arm.name, costLeaseWait, arm.server.Output.String)
+	index := costHoldLease(t, arm, docs.BlockIndexLease)
 	return func() {
 		index()
 		forms()

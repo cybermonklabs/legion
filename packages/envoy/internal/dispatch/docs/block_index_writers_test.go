@@ -603,11 +603,10 @@ var indexPasses = map[string]string{
 	// An edit of a comment's words writes its row from the request's body, and, made for a run,
 	// restates the comment's node from that row it locked and caused by its own event, so the
 	// run's change of the comment is named (changed_by_run), as an edit of an ask's words names
-	// the ask's. The ask's edit also appends what the index of its new words stated under the
-	// ask.edited it appended (graphstore.QueueCaused). Neither reads a row of either side to decide
-	// what the other says.
+	// the ask's. Each edit also appends what the index of its new words stated under its own event
+	// (graphstore.QueueCaused). Neither reads a row of either side to decide what the other says.
 	"api/comment_actions.go#editCommentAs":          "the edit request's own body, the comment's row it locked and the comment's own event",
-	"api/asks.go#rewordAsk":                         "the edit request's own body, the ask's row it locked and the ask's own event, the ask.edited it appended",
+	"api/asks.go#rewordAsk":                         "the edit request's own body, the ask's row it locked and the ask's own event",
 	"api/comment_delivery.go#answerCommentDelivery": "the reply a delivery recorded",
 	// The comment's row and its node, and what it states under its comment.created, which the
 	// comment route and the comment an issue write leaves both queue: each reads the comment its

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"maps"
-	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -23,11 +22,19 @@ import (
 // wrote with no node, in the order the census reads them.
 var unmarkedAskKinds = []string{graphstore.TupleFollowedBy, "ask_parent", "ask_anchor", "ask_answer"}
 
-// tupleArmProbe is graph_edges' tuple arm's probe of graph_tuples_as_of_out for one node, keyed by
-// its id and its kind: the node's column, n.kind, or the kind the read's holders name, which the
-// planner carries into the probe in its place, with the kinds the arm admits beside it where the
-// planner states them there too.
-var tupleArmProbe = regexp.MustCompile(`^graph_tuples_as_of_out \((\(from_kind = ANY \('\{[a-z_,]+\}'::text\[\]\)\) AND )?\(from_kind = (n\.kind|'[a-z_]+'::text)\) AND \(from_id = n\.id\)\)$`)
+// tupleArmProbes are the forms graph_edges' tuple arm's probe of graph_tuples_as_of_out takes for
+// one node of a tie whose holders are the kinds holders lists (the projection's nodeKind), each
+// keyed by the node's id and its kind: the node's column, n.kind, or the holders' kind as the
+// planner carries it into the probe in its place - the one kind as a literal, or two or more as the
+// list beside the node's column.
+func tupleArmProbes(holders string) []string {
+	kinds := strings.Split(holders, ", ")
+	byKind := "graph_tuples_as_of_out ((from_kind = '" + kinds[0] + "'::text) AND (from_id = n.id))"
+	if len(kinds) > 1 {
+		byKind = "graph_tuples_as_of_out ((from_kind = ANY ('{" + strings.Join(kinds, ",") + "}'::text[])) AND (from_kind = n.kind) AND (from_id = n.id))"
+	}
+	return []string{"graph_tuples_as_of_out ((from_kind = n.kind) AND (from_id = n.id))", byKind}
+}
 
 // The rule that a tie kind holding no row and no node is no refusal is for a
 // store nothing of that kind was written to. An asks table and an ask_followers table whose rows
@@ -358,7 +365,7 @@ func requireKeyedTupleReads(t *testing.T, keys *explaintest.IndexKeys, what stri
 // census holds it to (graphEdgesOut) is read node by node, through exactly two probes of
 // graph_tuples, each keyed by the node's id: the view's tuple arm on graph_tuples_as_of_out, keyed
 // by the node's kind and its id - the kind as the node's column, or as the kinds the tie's holders
-// name where the planner carries them into the probe (tupleArmProbe) - and the arm over an item's
+// name where the planner carries them into the probe (tupleArmProbes) - and the arm over an item's
 // blocks on graph_tuples_current, keyed by (block, the node's id, the tie's kind). That second arm
 // is migration 20261126045003's: it answers a block at an item's address under a from_kind it reads
 // off the address (comment_block, message_block, ask_block), and PostgreSQL drops an arm from a
@@ -433,10 +440,10 @@ func TestTheCensusReadsTheStoresLogThroughItsIndexes(t *testing.T) {
 			}
 		}
 		slices.Sort(probes)
-		if len(probes) != 2 || !tupleArmProbe.MatchString(probes[0]) ||
+		if len(probes) != 2 || !slices.Contains(tupleArmProbes(held.nodeKind), probes[0]) ||
 			probes[1] != "graph_tuples_current ((from_kind = 'block'::text) AND (from_id = n.id) AND (kind = '"+kind+"'::text))" {
-			t.Errorf("graph_edges' %s reads graph_tuples through %q, want exactly the tuple arm's probe of graph_tuples_as_of_out keyed by the node's kind and id (%s) and the item block arm's keyed by (block, the node's id, %s): %s",
-				held.name, probes, tupleArmProbe, kind, plan)
+			t.Errorf("graph_edges' %s reads graph_tuples through %q, want exactly the tuple arm's probe of graph_tuples_as_of_out keyed by the node's kind and id (one of %q) and the item block arm's keyed by (block, the node's id, %s): %s",
+				held.name, probes, tupleArmProbes(held.nodeKind), kind, plan)
 		}
 	}
 	slices.Sort(edges)
