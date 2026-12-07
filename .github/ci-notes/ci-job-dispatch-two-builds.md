@@ -10,9 +10,13 @@ on. A value's own arithmetic stays beside the value.
 dispatch-two-builds builds the previous build and the first-rollout build, compiles the Go step's
 test binary and installs Chromium in one step, all four at once, rather than in steps one after the
 other, and that step first starts the build of its browser steps' dashboard, which it does not wait
-for. None of them reads another: each earlier build uses a directory of its own
-(build-dispatch-build.sh's archive mode), the compile writes Go's build cache and a binary the step
-removes, Chromium goes to Playwright's own directory, and the dashboard is the checkout's
+for. None of them reads another. The step passes --archive to build-dispatch-build.sh, so each
+earlier build uses a directory of its own (the script's archive mode) even when its commit is HEAD,
+as it is when a dispatch names HEAD as the previous build or a scheduled run at a tagged tip of main
+resolves the previous release to HEAD. Without --archive the script builds HEAD in the checkout (its
+checkout mode), where its `build:web` empties and rewrites the web/dist the dashboard writes and its
+codegen rewrites Go files the test compile reads. The compile writes Go's build cache and a binary
+the step removes, Chromium goes to Playwright's own directory, and the dashboard is the checkout's
 `build:web`, which only the browser steps after the Go step read. A restored earlier build is
 complete, so the script leaves it as it is and prints its ORIGIN. The keys of the two earlier
 builds' cache entries hash build-dispatch-build.sh, and only ci-caches.yaml's dispatch-builds job
@@ -36,10 +40,9 @@ bounded; the script's header states those bounds. The archive still makes the in
 contracts, the `dispatch` command and the copies of the test data. Docker and `timeout` are
 optional: without either, on a non-Linux host, or when the image cannot be pulled or copied, the
 script builds from the archive in full and prints the reason. An image whose server's
-`-X main.buildCommit` names another commit is refused the same way, with the refusal in the log;
-a server built from source that names another commit fails the script. Checkout mode stays
-source-only. Source web builds set `DISPATCH_BUILD=<sha>`; image copies retain the image build's
-stamp. Each build writes `ORIGIN` before `COMMIT`, `source <sha>` or the image's
+`-X main.buildCommit` names another commit is refused the same way, with the refusal in the log.
+Checkout mode stays source-only. Source web builds set `DISPATCH_BUILD=<sha>`; image copies retain
+the image build's stamp. Each build writes `ORIGIN` before `COMMIT`, `source <sha>` or the image's
 `<image>@sha256:<digest>` and platform, and prints it as `ORIGIN <dir>: <origin>` when it builds
 the directory and when it reuses a restored one, so a timing reading names which source each
 earlier build of the run came from.

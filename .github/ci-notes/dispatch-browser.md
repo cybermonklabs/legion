@@ -1400,11 +1400,10 @@ tries the release's published image through optional Docker, copying the server 
 of a container it never starts, then removing that container. Missing Docker or `timeout`, an
 unavailable image, a failed or timed-out Docker operation, or an image whose server names
 another commit in `-X main.buildCommit` makes it build both from source, with the reason in the
-log; a server built from source that names another commit fails the script. The build's
-`ORIGIN`, which the script prints when it builds the directory and when it reuses a restored one,
-names which source its server and web app came from. The job runs neither the release's
-server nor its `dispatch` command, but the complete build still includes both. Source web builds
-set `DISPATCH_BUILD=<sha>`; copied web bytes retain the published image build's stamp.
+log. The build's `ORIGIN`, which the script prints when it builds the directory and when it reuses
+a restored one, names which source its server and web app came from. The job runs neither the
+release's server nor its `dispatch` command, but the complete build still includes both. Source
+web builds set `DISPATCH_BUILD=<sha>`; copied web bytes retain the published image build's stamp.
 
 ## Why the two-process job builds contracts
 

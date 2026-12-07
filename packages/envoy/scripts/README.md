@@ -1824,30 +1824,28 @@ so the stamp stays the same across source builds of that commit. Published web b
 image build's stamp instead. The script adds `-buildvcs=false` to its server build, so a build in
 the checkout carries no VCS stamp either, as the archive copy's and the image's carry none.
 From either source it builds the contracts bundle and runs the commit's own
-`packages/envoy-client/scripts/build-dispatch-cli.sh`. From either source, too, the server's
-`-X main.buildCommit`, which `go version -m` reads, must name the commit before the script writes
-`ORIGIN` and `COMMIT`: a server built from source that names another commit fails the script, and
-an image whose server does is refused (archive mode, below).
+`packages/envoy-client/scripts/build-dispatch-cli.sh`.
 
 The script chooses between two modes after its refusals and prints one note on stderr naming the
-mode taken (and, in archive mode at `HEAD`, each condition that failed):
+mode taken (and, in archive mode at `HEAD`, `--archive` or each condition that failed):
 
-- **Checkout mode** builds in the repository checkout itself. The script takes it only when all
-  three hold: the resolved commit equals `HEAD`, `git status --porcelain` prints nothing (no
-  staged, unstaged, or untracked non-ignored file), and `node_modules` is a directory at the
-  repository root. It makes no copy and no second `bun install`, and a later
-  `go test -tags twobuild ./cmd/dispatch` in the checkout reuses the server's compile from Go's
-  build cache. The build must leave the checkout as `HEAD` has it: after the build,
-  `git status --porcelain` must still print nothing, or the script fails, names each path with its
-  status code, restores nothing itself, and writes no `COMMIT`. Restore a tracked path with
-  `git checkout HEAD -- <path>`, and remove an untracked one (`??`). The script's header gives the
-  reasons.
-- **Archive mode** runs in every other case (a commit other than `HEAD`, a dirty working tree, or
-  absent `node_modules`). It first takes the server and the web app from the image the release
-  published of the commit, `ghcr.io/cybermonklabs/legion/envoy:<full sha>` (the name
-  `.github/scripts/repo-paths.sh envoy_image` prints), where `packages/envoy/docker/Dockerfile`
-  put them at `/usr/local/bin/envoy-dispatch` and `/srv/dispatch-web`. On Linux with `docker` and
-  `timeout` on PATH, it pulls the image for `linux` and `go env GOARCH`, reads the digest its
+- **Checkout mode** builds in the repository checkout itself. The script takes it only without
+  `--archive` and when all three hold: the resolved commit equals `HEAD`,
+  `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file),
+  and `node_modules` is a directory at the repository root. It makes no copy and no second
+  `bun install`, and a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuses the
+  server's compile from Go's build cache. The build must leave the checkout as `HEAD` has it:
+  after the build, `git status --porcelain` must still print nothing, or the script fails, names
+  each path with its status code, restores nothing itself, and writes no `COMMIT`. Restore a
+  tracked path with `git checkout HEAD -- <path>`, and remove an untracked one (`??`). The
+  script's header gives the reasons.
+- **Archive mode** runs in every other case (`--archive`, a commit other than `HEAD`, a dirty
+  working tree, or absent `node_modules`). It first takes the server and the web app from the
+  image the release published of the commit, `ghcr.io/cybermonklabs/legion/envoy:<full sha>` (the
+  name `.github/scripts/repo-paths.sh envoy_image` prints), where
+  `packages/envoy/docker/Dockerfile` put them at `/usr/local/bin/envoy-dispatch` and
+  `/srv/dispatch-web`. On Linux with `docker` and `timeout` on PATH, it pulls the image for
+  `linux` and `go env GOARCH`, reads the digest its
   registry gave it (the image's RepoDigest in `ghcr.io/cybermonklabs/legion/envoy`, which
   `docker image inspect` lists), creates a container that it never starts, copies the two paths
   into `<dir>/image` with `docker cp`, and removes that container by its ID even when a copy
@@ -1869,6 +1867,12 @@ mode taken (and, in archive mode at `HEAD`, each condition that failed):
   the image did not give, copies the parts out, and removes `<dir>/src` and `<dir>/image` before
   writing `ORIGIN` and `COMMIT`. A source build needs only `git`, `tar`, `go` and `bun`.
 
+`--archive` takes archive mode whatever the commit, so a build of `HEAD` runs in a directory of
+its own and not in the checkout. CI's `dispatch-two-builds` job passes it to both of its earlier
+builds, since that job builds its dashboard in the checkout and compiles its tests from it at the
+same time: a build in the checkout would empty and rewrite the `web/dist` the dashboard writes,
+and regenerate the Go the compile reads. With `--resolve`, it changes only the mode note.
+
 ```bash
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
@@ -1885,18 +1889,18 @@ handed to it, which the browser harness holds for it, and knows the one dev sign
 that run gives both of its servers. A row that asserts a newer feature holds only beside a
 previous build that has it: the default previous build (`--previous-release`) and
 `release_publish`'s dispatch (the release before each tag) do, and an older build named by hand
-can fail such rows on a version gap, as the script's header shows for `edb69e0d`. `<dir>` must be
-absent or empty, or already
-hold a complete build of the same commit, which the script leaves as it is. It then holds
+can fail such rows on a version gap. `<dir>` must be absent or empty, or already hold a complete
+build of the same commit, which the script leaves as it is. It then holds
 `envoy-dispatch`, `web/` (the web app), `dispatch.js` (the `dispatch` command, run as
 `bun dispatch.js`), `pmdoc/testdata/corpus/`, `pmdoc/schema/blocks.json` and `text/testdata/` from
 the commit, then `ORIGIN`, and `COMMIT`, the full sha, written last. `ORIGIN` says where the
 server and the web app came from, `source <sha>` or `image <image>@sha256:<digest> linux/<arch>`;
 `dispatch.js` and the test data come from the commit's tree either way. The script prints it as
 `ORIGIN <dir>: <origin>` on stderr when it builds `<dir>` and when it leaves a complete one as it
-is, and it refuses a `<dir>` whose `COMMIT` names the commit but that holds no `ORIGIN` (an
-earlier version of the script wrote it) rather than guess its source. Point
-`DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
+is. It leaves a `<dir>` whose `COMMIT` names the commit but that holds no `ORIGIN` (an earlier
+version of the script built it) as it is too, with a note that nothing records where its server
+and web app came from; remove it, or give an empty directory, for a build that records `ORIGIN`.
+Point `DISPATCH_PREVIOUS_BUILD` at `<dir>` to run the two-build test.
 
 `--resolve` in place of `--out <dir>` builds nothing: it makes the same refusals, prints the same
 mode note to stderr, and prints only the full sha on stdout, which CI's `dispatch-two-builds` job

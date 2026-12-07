@@ -11,44 +11,47 @@
 # and the image's carry none: neither holds a .git. `go build` runs with `GOTOOLCHAIN=auto`, so a
 # commit that needs another Go toolchain gets it. In archive mode, where Docker can pull the image
 # the release published of the commit, the two are that image's published bytes instead, and its
-# web app carries the image build's stamp, not DISPATCH_BUILD (the archive mode below). From either
-# source, the server's `-X main.buildCommit`, which `go version -m` reads, must name the commit
-# before the script writes ORIGIN and COMMIT: a server built from source that names another commit
-# fails the script, and an image whose server does is refused (the archive mode below). The image
+# web app carries the image build's stamp, not DISPATCH_BUILD (the archive mode below). The image
 # does not build the `dispatch` command: from either source, the script builds the contracts
 # bundle, then runs the commit's own build-dispatch-cli.sh.
 #
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir>
-#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir>
-#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve
-#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --out <dir> [--archive]
+#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --out <dir> [--archive]
+#   packages/envoy/scripts/build-dispatch-build.sh --commit <sha|tag> --resolve [--archive]
+#   packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve [--archive]
 #
 # --previous-release builds the newest legion-envoy-v* tag that is an ancestor of
 # `git merge-base HEAD origin/main`: the release production ran before this branch. --commit HEAD
-# builds the current branch. Put <dir> under $TMPDIR. <dir> must be absent or empty, or hold a
-# complete build of the same commit, which the script then leaves as it is and whose ORIGIN it
-# prints. It refuses a COMMIT with no ORIGIN beside it, which an earlier version of this script
-# wrote, rather than guess where that server and web app came from. --resolve builds
-# nothing: it makes the same refusals, prints the mode note to standard error, and prints only the
-# full sha on standard output, so a caller can key a cache of <dir> by it before the build (CI's
-# dispatch-two-builds job).
+# builds the current branch. --archive takes archive mode whatever the commit, so a build of HEAD
+# runs in a directory of its own and not in the checkout: CI's dispatch-two-builds job passes it,
+# since that job builds its dashboard in the checkout and compiles its tests from it while its
+# earlier builds run. Put <dir> under $TMPDIR. <dir> must be absent or empty, or hold a complete
+# build of the same commit, which the script then leaves as it is and whose ORIGIN it prints. It
+# leaves a directory whose COMMIT has no ORIGIN beside it, which an earlier version of this script
+# wrote, as it is too, with a note that nothing records where that server and web app came from:
+# remove <dir>, or give an empty one, for a build that records it. --resolve builds nothing: it
+# makes the same refusals, prints the mode note to standard error (the one thing --archive changes
+# then), and prints only the full sha on standard output, so a caller can key a cache of <dir> by
+# it before the build (CI's dispatch-two-builds job).
 #
 # Two modes decide where the build runs, chosen after the refusals and reported in one note:
 # - Checkout mode runs in the repository checkout itself, with no `git archive` and no second
-#   `bun install`. The script takes it only when all three hold: the resolved commit equals `HEAD`,
-#   `git status --porcelain` prints nothing (no staged, unstaged, or untracked non-ignored file),
-#   and `node_modules` is a directory at the repository root. Building in the checkout avoids a
-#   second install and lets a later `go test -tags twobuild ./cmd/dispatch` in the checkout reuse
-#   the compiled server packages from Go's build cache: Go keys each compile made without
-#   -trimpath on its package's directory, so a compile in the archive copy is not one `go test` in
-#   the checkout can reuse, and -trimpath would not help, since it adds itself to each compile's
-#   key and `go test` compiles without it. The script never mutates git state; after the build,
-#   `git status --porcelain` must still print nothing, or the script fails, names each changed path
-#   with its status code, restores nothing itself, and writes no COMMIT. Restore a tracked path with
+#   `bun install`. The script takes it only without --archive and when all three hold: the
+#   resolved commit equals `HEAD`, `git status --porcelain` prints nothing (no staged, unstaged,
+#   or untracked non-ignored file), and `node_modules` is a directory at the repository root.
+#   Building in the checkout avoids a second install and lets a later
+#   `go test -tags twobuild ./cmd/dispatch` in the checkout reuse the compiled server packages from
+#   Go's build cache: Go keys each compile made without -trimpath on its package's directory, so a
+#   compile in the archive copy is not one `go test` in the checkout can reuse, and -trimpath would
+#   not help, since it adds itself to each compile's key and `go test` compiles without it.
+#   The script never mutates git state; after the build, `git status --porcelain` must still
+#   print nothing, or the script fails, names each changed path with its status code, restores
+#   nothing itself, and writes no COMMIT. Restore a tracked path with
 #   `git checkout HEAD -- <path>`, and remove an untracked one (`??`).
-# - Archive mode runs in every other case (a commit other than HEAD, a dirty working tree, or no
-#   `node_modules`; at HEAD the note names each condition that failed). It first takes the server
-#   and the web app from the image the release workflow published of the commit,
+# - Archive mode runs in every other case (--archive, a commit other than HEAD, a dirty working
+#   tree, or no `node_modules`; at HEAD the note names --archive, or else each condition that
+#   failed). It first takes the server and the web app from the image the release workflow
+#   published of the commit,
 #   `<image>:<full sha>`, where <image> is what `.github/scripts/repo-paths.sh envoy_image` prints
 #   and the Dockerfile put the server at /usr/local/bin/envoy-dispatch and the web app at
 #   /srv/dispatch-web. Docker is optional, and no build needs it: on a linux machine with `docker`
@@ -100,16 +103,11 @@
 # (packages/dispatch/e2e/run-server.sh). A row that asserts a newer feature holds only beside a
 # previous build that has the feature. The default previous build has it (--previous-release, the
 # newest release in main's history), and so does release_publish's dispatch (the release before
-# each tag). A dispatch that names an older build can fail such rows on a version gap. Beside
-# edb69e0d (legion-envoy-v30.20.2), for example, TestTwoBuildsAnswerEachOthersCLI is refused
-# `json: unknown field "new_document"`, TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt
-# finds elements this tree creates that that build's manifest does not declare, and
-# TestTwoBuildsReadAndEditEachOthersDocuments waits until the test binary's deadline for an answer
-# that build does not carry over.
+# each tag). A dispatch that names an older build can fail such rows on a version gap.
 set -euo pipefail
 
 usage() {
-  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> | --resolve)\n' "$0" >&2
+  printf 'usage: %s (--commit <sha|tag> | --previous-release) (--out <dir> | --resolve) [--archive]\n' "$0" >&2
   exit 2
 }
 
@@ -152,10 +150,9 @@ dirty_paths() {
 
 # check_build_commit <server>: succeeds when the `-X main.buildCommit` the server was linked with,
 # which `go version -m` reads from its build information, names $sha. Otherwise it prints the
-# commit the server names instead, or that `go version -m` could not read it, and fails. The server
-# from either source passes it before ORIGIN and COMMIT are written: image_parts refuses an image
-# whose server fails it, and the archive builds both parts instead; build_server_and_web fails the
-# script on a server built from source that fails it.
+# commit the server names instead, or that `go version -m` could not read it, and fails.
+# image_parts runs it on the server it copies out of the release image, which this script did not
+# build: it refuses an image whose server fails it, and the archive then builds both parts.
 check_build_commit() {
   local info named='' pattern='-X main\.buildCommit=([^ "]*)'
   info=$(go version -m "$1") || { printf 'go version -m could not read it'; return 1; }
@@ -185,9 +182,6 @@ build_server_and_web() {
   (cd -- "$tree/packages/envoy" &&
     GOTOOLCHAIN=auto go build -buildvcs=false -ldflags "-X main.buildCommit=$sha" -o "$out/envoy-dispatch" ./cmd/dispatch) ||
     fail "go build ./cmd/dispatch of $sha failed."
-  local refusal
-  refusal=$(check_build_commit "$out/envoy-dispatch") ||
-    fail "the server built from the source of $sha is refused: $refusal."
 }
 
 # build_parts <tree> (all | without-server-and-web): builds the parts of $sha in <tree> into $out:
@@ -336,6 +330,7 @@ image_parts() {
 commit=
 previous_release=
 resolve=
+archive=
 out=
 while (($# > 0)); do
   case "$1" in
@@ -350,6 +345,10 @@ while (($# > 0)); do
     ;;
   --resolve)
     resolve=1
+    shift
+    ;;
+  --archive)
+    archive=1
     shift
     ;;
   --out)
@@ -398,6 +397,8 @@ head_sha=$(git -C "$root" rev-parse HEAD)
 mode=archive
 if [[ "$sha" != "$head_sha" ]]; then
   note "mode: archive ($commit ($sha) is not HEAD $head_sha)"
+elif [[ -n "$archive" ]]; then
+  note "mode: archive ($sha matches HEAD, and --archive asked for a directory of its own)"
 else
   reasons=()
   dirty=$(dirty_paths 5)
@@ -426,14 +427,17 @@ out=$(cd -- "$out" && pwd -P)
 readonly out
 # ORIGIN, which the script writes before COMMIT, names the source of the server and the web app:
 # `source <sha>`, or `image <image>@sha256:<digest> linux/<arch>` (image_parts). A directory with
-# COMMIT and no ORIGIN comes from an earlier version of this script, and nothing records which
-# source filled it, so the script refuses it rather than guess.
+# COMMIT and no ORIGIN comes from an earlier version of this script. The script leaves it as it is,
+# as it leaves one with ORIGIN, and its note says that nothing records where its server and web
+# app came from, and how to get a build that records it.
 if [[ -f "$out/COMMIT" && "$(<"$out/COMMIT")" == "$sha" ]]; then
-  [[ -s "$out/ORIGIN" ]] ||
-    fail "$out holds a build of $sha with no ORIGIN, which an earlier version of this script wrote, so nothing records where its server and web app came from. Remove it, or give an empty directory."
-  origin=$(<"$out/ORIGIN")
   note "$out already holds the build of $sha. It stays as it is."
-  note "ORIGIN $out: $origin"
+  if [[ -s "$out/ORIGIN" ]]; then
+    origin=$(<"$out/ORIGIN")
+    note "ORIGIN $out: $origin"
+  else
+    note "$out holds no ORIGIN: an earlier version of this script built it, so nothing records where its server and web app came from. For a build that records its ORIGIN, remove $out, or give an empty directory."
+  fi
   exit 0
 fi
 [[ -z "$(ls -A -- "$out")" ]] ||

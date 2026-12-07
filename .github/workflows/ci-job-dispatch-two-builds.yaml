@@ -249,10 +249,11 @@ jobs:
       # on without it: "Wait for the dashboard build", after the Go step, waits for it. The step
       # then builds the previous build and the first-rollout build, compiles the Go step's test
       # binary into the restored build cache, so that step's go test finds its packages compiled,
-      # and installs Chromium. None of the four needs another, so they run at once, each into a log
-      # of its own that prints in a group once all end; the compile runs only where the Go step
-      # runs. A restored directory holds the complete build of that commit, which the script leaves
-      # as it is. The runner context is not available in a job's env, so each step that reads a
+      # and installs Chromium. None of the four needs another (--archive builds each earlier build
+      # in a directory of its own, even at HEAD), so they run at once, each into a log of its own
+      # that prints in a group once all end; the compile runs only where the Go step runs. A
+      # restored directory holds the complete build of that commit, which the script leaves as it
+      # is. The runner context is not available in a job's env, so each step that reads a
       # build's directory names it in its own. The dashboard is A's web/dist, built once for both
       # browser steps: they run `e2e:multiprocess:run` and not `e2e:multiprocess`, which would
       # build the contracts and A's dashboard again (packages/dispatch/package.json); no step sets
@@ -286,8 +287,8 @@ jobs:
           exec 9>&-
           logs=$(mktemp -d "$RUNNER_TEMP/earlier-builds.XXXXXX")
           build() { local start=$SECONDS status=0; "${@:2}" > "$logs/$1.log" 2>&1 || status=$?; echo "$1: exit $status after $((SECONDS - start)) s" >> "$logs/$1.log"; return "$status"; }
-          build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
-          build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
+          build previous packages/envoy/scripts/build-dispatch-build.sh --commit "$PREVIOUS_COMMIT" --archive --out "$DISPATCH_PREVIOUS_BUILD" & lanes=("previous:$!")
+          build first-rollout packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --archive --out "$DISPATCH_FIRST_ROLLOUT_BUILD" & lanes+=("first-rollout:$!")
           build chromium timeout 240 env -C packages/dispatch bunx playwright install chromium & lanes+=("chromium:$!")
           go_step="${{ inputs.dispatch_two_builds_go }}"
           if [[ "$go_step" == true ]]; then build tests env -C packages/envoy go test -tags twobuild -c -o "$logs/dispatch-twobuild.test" ./cmd/dispatch & lanes+=("tests:$!"); fi
