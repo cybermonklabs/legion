@@ -11,7 +11,7 @@
  
  .proof-editor {
    --sab: env(safe-area-inset-bottom, 0px);
-@@ -50,6 +51,123 @@
+@@ -50,6 +51,126 @@
    position: relative;
  }
  
@@ -80,7 +80,10 @@
 +
 +.proof-link-box {
 +  position: fixed;
-+  z-index: 1001;
++  /* Above the editor's own floating bars and cards (the link action card stands at 280), and
++     below an open Dispatch panel (300), which must stand over every layer the editor draws
++     (packages/dispatch/web/src/components/AnchoredPanel.test.tsx). */
++  z-index: 290;
 +  top: 30%;
 +  left: 50%;
 +  display: flex;
@@ -135,7 +138,7 @@
  .milkdown .editor {
    outline: none;
    min-height: 400px;
-@@ -64,6 +182,7 @@
+@@ -64,6 +185,7 @@
    position: relative;
    word-wrap: break-word;
    white-space: pre-wrap;
@@ -143,7 +146,7 @@
    white-space: break-spaces;
    -webkit-font-variant-ligatures: none;
    font-variant-ligatures: none;
-@@ -671,12 +790,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -671,12 +793,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    overflow-x: auto;
    padding: 24px;
  }
@@ -156,7 +159,7 @@
  .proof-mermaid-status {
    padding: 14px 16px 0;
    color: #b91c1c;
-@@ -718,9 +831,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
+@@ -718,9 +834,6 @@ span[data-proof="suggestion"][data-kind="replace"] {
    .proof-mermaid-preview {
      padding: 16px;
    }
@@ -166,7 +169,7 @@
  }
  .milkdown blockquote {
    border-left: 4px solid var(--blockquote-border);
-@@ -948,3 +1058,48 @@ span[data-dispatch="ask"] {
+@@ -948,3 +1061,48 @@ span[data-dispatch="ask"] {
    animation: dispatch-mark-pulse 1.2s ease-out;
    border-radius: 2px;
  }
