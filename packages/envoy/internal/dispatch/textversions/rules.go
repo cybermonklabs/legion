@@ -758,13 +758,11 @@ func (d *decider) size(e event, v version, starts bool) (int64, error) {
 	return size, nil
 }
 
-// entries is what the version an event starts counts against the batch's bound on entries
-// (batchEntries), the lexemes the insert writes into the keyword index for it: none for an event
-// that starts no version; for a post or an ask, those of its body (keywordEntries); and for an
-// issue, those of its key and its title and those of the primary document version it names,
-// which the batch read with that version's bytes (readSpecVersions, readIssueRows), since the
-// markdown itself stays in the database until the insert reads it. A lexeme of the key or the
-// title that the spec holds too counts twice, where the issue's vector holds it once.
+// entries is what the version an event starts counts against batchEntries, as batchEntries
+// states. An issue's spec counts from the entries the batch read beside its bytes
+// (readSpecVersions, readIssueRows), since its markdown stays in the database until the insert
+// reads it; a lexeme of the key or the title that the spec holds too counts twice, where the
+// issue's vector holds it once.
 func (d *decider) entries(v version, starts bool) int64 {
 	switch {
 	case !starts:
@@ -795,7 +793,7 @@ func keywordEntries(seen map[uint64]struct{}, texts ...string) int64 {
 	for _, text := range texts {
 		symbols := false
 		for i := 0; i < len(text); {
-			if r, size := runeAt(text, i); !isWordRune(r) {
+			if r, size := utf8.DecodeRuneInString(text[i:]); !isWordRune(r) {
 				symbols = symbols || r >= utf8.RuneSelf
 				i += size
 				continue
@@ -805,12 +803,12 @@ func keywordEntries(seen map[uint64]struct{}, texts ...string) int64 {
 			start, end, runs := i, i, 0
 		joined:
 			for i < len(text) {
-				r, size := runeAt(text, i)
+				r, size := utf8.DecodeRuneInString(text[i:])
 				switch {
 				case isWordRune(r):
 					run := i
 					for i += size; i < len(text); i += size {
-						if r, size = runeAt(text, i); !isWordRune(r) {
+						if r, size = utf8.DecodeRuneInString(text[i:]); !isWordRune(r) {
 							break
 						}
 					}
@@ -887,7 +885,7 @@ func addSymbolRuns(seen map[uint64]struct{}, text string) {
 	for i := 0; i < len(text); {
 		start, symbol := i, false
 		for i < len(text) {
-			r, size := runeAt(text, i)
+			r, size := utf8.DecodeRuneInString(text[i:])
 			if r < utf8.RuneSelf && !isWordRune(r) {
 				break
 			}
@@ -952,9 +950,6 @@ func addJoinedRun(seen map[uint64]struct{}, joined string) {
 
 // isWordRune is whether r is a letter or a digit, of which the parser makes its words.
 func isWordRune(r rune) bool {
-	if r < utf8.RuneSelf {
-		return 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z' || '0' <= r && r <= '9'
-	}
 	return unicode.IsLetter(r) || unicode.IsDigit(r)
 }
 
@@ -969,14 +964,6 @@ func isKeywordJoiner(r rune) bool {
 	return false
 }
 
-// runeAt is the rune of s at byte i and its size, read without a call for an ASCII byte.
-func runeAt(s string, i int) (rune, int) {
-	if c := s[i]; c < utf8.RuneSelf {
-		return rune(c), 1
-	}
-	return utf8.DecodeRuneInString(s[i:])
-}
-
 // foldHash is the 64-bit FNV-1a hash of the runes of s, each lowercased, as the parser lowercases
 // a lexeme, so two spellings of a word that differ only in case count once.
 func foldHash(s string) uint64 {
@@ -985,17 +972,8 @@ func foldHash(s string) uint64 {
 		prime64  = 1099511628211
 	)
 	h := uint64(offset64)
-	for i := 0; i < len(s); {
-		r, size := runeAt(s, i)
-		if r < utf8.RuneSelf {
-			if 'A' <= r && r <= 'Z' {
-				r += 'a' - 'A'
-			}
-		} else {
-			r = unicode.ToLower(r)
-		}
-		h = (h ^ uint64(r)) * prime64
-		i += size
+	for _, r := range s {
+		h = (h ^ uint64(unicode.ToLower(r))) * prime64
 	}
 	return h
 }
@@ -1134,9 +1112,9 @@ type specText struct {
 // specVersionsQuery measures each primary document version ($1 its documents' ids and $2 its
 // numbers): the bytes of its markdown, read from the column's own length without reading the
 // markdown, the lexemes of its vector (specEntriesSQL), and when it was made. A version that is
-// not there is answered with nulls.
+// not there is answered with 0 bytes, 0 entries and a null time.
 const specVersionsQuery = `
-	select s.artifact_id, s.number, octet_length(v.markdown), ` + specEntriesSQL + `, v.created_at
+	select s.artifact_id, s.number, coalesce(octet_length(v.markdown), 0), coalesce(` + specEntriesSQL + `, 0), v.created_at
 	  from unnest($1::text[], $2::integer[]) as s (artifact_id, number)
 	  left join public.artifact_versions v on v.artifact_id = s.artifact_id::uuid and v.number = s.number`
 
@@ -1169,16 +1147,9 @@ func readSpecVersions(ctx context.Context, tx pgx.Tx, specs []specVersion) (map[
 	defer rows.Close()
 	for rows.Next() {
 		var key specVersion
-		var bytes, entries *int64
 		var text specText
-		if err := rows.Scan(&key.artifact, &key.number, &bytes, &entries, &text.made); err != nil {
+		if err := rows.Scan(&key.artifact, &key.number, &text.bytes, &text.entries, &text.made); err != nil {
 			return nil, fmt.Errorf("measure %d versions of the issues' primary documents: %w", len(specs), err)
-		}
-		if bytes != nil {
-			text.bytes = *bytes
-		}
-		if entries != nil {
-			text.entries = *entries
 		}
 		texts[key] = text
 	}

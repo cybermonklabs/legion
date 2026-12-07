@@ -139,7 +139,7 @@ func TestAFillClosesABatchAtItsEntries(t *testing.T) {
 		t.Fatalf("the fill: %v", err)
 	}
 	textversionstest.RequireOnlyRowsOf(t, database, want)
-	batches := entryLines(t, &logs, batchMessage)
+	batches := messageLines(t, &logs, batchMessage, "entries")
 	t.Logf("the fill wrote %d events in the batches %+v", len(want), batches)
 	for _, b := range batches {
 		if b.Events < 2 {
@@ -210,8 +210,8 @@ func TestTheReReadCountsTheEntriesOfTheRowsItRedoes(t *testing.T) {
 	if err := this.toHorizon(t.Context()); err != nil {
 		t.Fatalf("a fill of this build: %v", err)
 	}
-	var rereads []entryLine
-	for _, line := range entryLines(t, &logs, rereadMessage) {
+	var rereads []logLine
+	for _, line := range messageLines(t, &logs, rereadMessage, "entries") {
 		if line.Events > 0 {
 			rereads = append(rereads, line)
 		}
@@ -225,11 +225,7 @@ func TestTheReReadCountsTheEntriesOfTheRowsItRedoes(t *testing.T) {
 			t.Errorf("the re-read's batch of %d events from event %d counts %d entries, over the bound of %d", line.Events, line.First, line.Entries, rereadTestEntries)
 		}
 	}
-	var redone int64
-	if err := database.Pool.QueryRow(t.Context(), `select length(search) from search_text_versions where event_id = $1`, messages[0].event).Scan(&redone); err != nil {
-		t.Fatalf("read the lexemes of the redone row of event %d: %v", messages[0].event, err)
-	}
-	if rereads[0].Entries < redone {
+	if redone := batchLexemes(t, database, messages[0].event, messages[0].event); rereads[0].Entries < redone {
 		t.Errorf("the re-read's first batch counts %d entries; the row it redid holds %d lexemes", rereads[0].Entries, redone)
 	}
 	for index, message := range messages {
@@ -265,47 +261,14 @@ func distinctWords(prefix string, n int) string {
 	return b.String()
 }
 
-// entryLine is what the tests of the bound on entries read of a batch's line.
-type entryLine struct {
-	First, Cursor int64
-	Events        int
-	Entries       int64
-}
-
-// entryLines is the lines of logs whose message is message, in order, each of which must hold a
-// JSON number at events, first_event, cursor and entries: a line that lacked entries would read
-// as 0 and pass every bound.
-func entryLines(t *testing.T, logs *logtest.Buffer, message string) []entryLine {
-	t.Helper()
-	var lines []entryLine
-	for _, record := range logtest.JSONLines(t, logs.String()) {
-		if record["msg"] != message {
-			continue
-		}
-		numbers := map[string]float64{}
-		for _, key := range []string{"events", "first_event", "cursor", "entries"} {
-			number, ok := record[key].(float64)
-			if !ok {
-				t.Fatalf("a line %q holds no number at %s: %v", message, key, record)
-			}
-			numbers[key] = number
-		}
-		lines = append(lines, entryLine{
-			First: int64(numbers["first_event"]), Cursor: int64(numbers["cursor"]), Events: int(numbers["events"]),
-			Entries: int64(numbers["entries"]),
-		})
-	}
-	return lines
-}
-
 // batchOf is the batch of batches that holds event id, the zero line where none does.
-func batchOf(batches []entryLine, id int64) entryLine {
+func batchOf(batches []logLine, id int64) logLine {
 	for _, b := range batches {
 		if b.First <= id && id <= b.Cursor {
 			return b
 		}
 	}
-	return entryLine{}
+	return logLine{}
 }
 
 // batchLexemes is the lexemes the rows of the events first to last hold, which their insert wrote

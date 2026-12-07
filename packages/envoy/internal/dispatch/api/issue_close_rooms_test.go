@@ -168,8 +168,8 @@ func TestAKeystrokeWaitingOnASlowClosesDocumentLockIsStored(t *testing.T) {
 	// within a bound on its own clock (roomQueries.query), so it runs on otherClock, a fake that
 	// nothing moves either. On the real clock that bound is roomQueryWait, 500 ms, which the
 	// keystroke's append can outlast on a loaded machine when the close's sweep asks its flush
-	// after the commit (sweepClosedIssueAsks): the room then left the flush unanswered, and the
-	// close waited for its answer until the test binary's deadline. Held, each flush is answered,
+	// after the commit (sweepClosedIssueAsks): the room then leaves the flush unanswered, and the
+	// close waits for its answer until the test binary's deadline. Held, each flush is answered,
 	// by a room that holds nothing unstored when it is asked (the flush before the withdrawal takes
 	// the document's lock), or once the keystroke its append was holding has landed after the
 	// close's commit. No timer of the browser's process that the test needs runs on otherClock:
