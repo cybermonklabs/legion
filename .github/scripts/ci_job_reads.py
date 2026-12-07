@@ -2141,12 +2141,10 @@ UNIT_ALONE_TESTS = {
     "cmd/dispatch": [
         "TestAProcessReportsASilentNATSCutWithinSeconds",
         "TestARollingUpdatesSuccessorHandsEachMentionTheOldProcessLeftOnce",
-        "TestClosingThePoolGivesUpOnALateConnectionOnceTheDatabaseStopsAnswering",
         "TestHealthzAnswersWhilePostgresAndTheBucketBothStopAnswering",
         "TestHealthzAnswersWhilePostgresStopsAnswering",
         "TestSIGTERMWhileARequestHoldsHTTPShutdownStillSettlesTheOwedDocument",
         "TestSIGTERMWithOpenStreamsExitsPromptlyAndSettlesTheOwedDocument",
-        "TestSIGTERMWithTheDatabaseUnansweringExitsWithinTheShutdownBudget",
     ],
     "internal/cipher/secretstore/gcp": [
         "TestGcloudLoginListAtItsDeadlineKillsGcloudsChild",

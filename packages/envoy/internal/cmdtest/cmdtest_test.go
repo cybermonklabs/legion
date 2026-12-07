@@ -8,6 +8,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,4 +297,40 @@ func TestWaitForOutputGivesUpAtTheSharedWaitNamingTheLine(t *testing.T) {
 		return
 	}
 	requireWaitGivesUp(t, "TestWaitForOutputGivesUpAtTheSharedWaitNamingTheLine", `the sleeping child to log "ready"`)
+}
+
+// waitForOutputChildEnv tells a copy of this test binary that the row it runs is the child whose
+// WaitForOutput sees its process exit first: TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst
+// runs the child's part when it is set.
+const waitForOutputChildEnv = "CMDTEST_WAIT_FOR_OUTPUT_CHILD"
+
+// waitForOutputGuard is the -timeout of that child (testwait.RunChild): a hang guard only, which a
+// child whose WaitForOutput never notes the exit runs into, and never what decides the row. The
+// child's whole run, its start and its process's exit included, measured 0.018 to 0.025 s (five
+// runs in an issue pod of 2 CPUs); two minutes is over four thousand times that.
+const waitForOutputGuard = 2 * time.Minute
+
+// WaitForOutput's failure for a process that exits before it logs the line names the caller's
+// line, as a failure of a helper marked t.Helper does, so a test that waits on one process twice
+// can tell which wait failed. The read inside testwait.Until only notes the exit; a t.Fatalf inside
+// it would name cmdtest.go. The row runs itself again as a child of its own (testwait.RunChild),
+// the run whose failure it reads: there, with waitForOutputChildEnv set, it waits for a line from a
+// process that exits at once and never logs it.
+func TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst(t *testing.T) {
+	t.Parallel()
+	if os.Getenv(waitForOutputChildEnv) == "1" {
+		exiting := Start(t, "the exiting child", exec.Command("true"))
+		exiting.WaitForOutput(t, "a line it never logs")
+		return
+	}
+	stdout, stderr, err := testwait.RunChild(t, os.Args[0], waitForOutputGuard,
+		"^TestWaitForOutputFailsAtItsCallersLineWhenTheProcessExitsFirst$", waitForOutputChildEnv+"=1")
+	text := stdout + stderr
+	if err == nil {
+		t.Fatalf("the child was meant to fail its row; it passed:\n%s", text)
+	}
+	want := regexp.MustCompile(`(?m)^\s+cmdtest_test\.go:\d+: the exiting child exited before it logged "a line it never logs":`)
+	if !want.MatchString(text) {
+		t.Fatalf("the child's failure names no line of cmdtest_test.go, its caller's file; its output:\n%s", text)
+	}
 }
