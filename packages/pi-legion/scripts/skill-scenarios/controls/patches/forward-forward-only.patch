@@ -1,5 +1,5 @@
 diff --git a/docs/site/src/content/docs/legion/concepts.md b/docs/site/src/content/docs/legion/concepts.md
-index bc2bdc13db..59b6d3dc33 100644
+index bc2bdc13db..4f6783f736 100644
 --- a/docs/site/src/content/docs/legion/concepts.md
 +++ b/docs/site/src/content/docs/legion/concepts.md
 @@ -513,6 +513,7 @@ Dispatch carries the approval over a few changes, which [Documents](/legion/disp
@@ -22,7 +22,7 @@ index bc2bdc13db..59b6d3dc33 100644
  The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
  Legion first moves to the head of the base that the last pull request merged into.
  It runs the default steps, or the steps of a plan that its owning architect gives for it before its
-@@ -1039,12 +1041,14 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
+@@ -1039,12 +1041,15 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
  the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
  its retro resumes the kept session in a new pod.
  
@@ -38,8 +38,9 @@ index bc2bdc13db..59b6d3dc33 100644
 +open child of the same parent carries is pending and goes to no one. If the issue is still open but
 +its pull request merged, the retro reports an unmet requirement as a defect with `report_defect`,
 +which starts the issue's next change. A pull request that merged into another issue's branch is the
-+exception: that issue stays in `merging` until its owner ends it with `done`, so its retro sends an
-+unmet requirement to the architect of the tree's root, as after a close.
++exception: that issue stays in `merging` until you, or for a child its architect, end it with
++`done`, so its retro sends an unmet requirement to the architect of the tree's root, as after a
++close.
  
  The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
  starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays
@@ -58,7 +59,7 @@ index 4488416af4..9a82ae8913 100644
    issue — or, for a root whose tree still runs, once the last other issue of that tree is done or
    parked.
 diff --git a/packages/daemon/internal/daemon/retro_after_close_live_test.go b/packages/daemon/internal/daemon/retro_after_close_live_test.go
-index 9ace8ff8f7..be7eb8ee13 100644
+index 22e6b89f47..de5e8b077b 100644
 --- a/packages/daemon/internal/daemon/retro_after_close_live_test.go
 +++ b/packages/daemon/internal/daemon/retro_after_close_live_test.go
 @@ -4,6 +4,7 @@

@@ -20,7 +20,7 @@ The tree keeps all other changes.
 
 `ctl-main-texts`, `ctl-forward-only`, `ctl-owner`, `ctl-stacked` and `ctl-word-tests` apply committed `unpatch` manifests instead (below).
 `ctl-lane` applies a committed manifest of `drop` lines (below): `main` wrote the implementer's lane text in its own words, so no commit of #6110 holds it alone, and the manifest drops each such sentence whoever wrote it.
-Each patch is the diff from the label's control tree to #6110's commit `28078188813c`, so its `unpatch` gives that commit's files with the label's text set back to the lines of `main` `60db419008bc`, and keeps every other line.
+Each patch is the diff from the label's control tree to #6110's commit `1babe70f295a`, so its `unpatch` gives that commit's files with the label's text set back to the lines of `main` `60db419008bc`, and keeps every other line.
 `ctl-main-texts` takes out the texts of `ctl-forward-only`, `ctl-thread` and `ctl-stacked` together; its tree keeps the architect's text changes.
 
 The label directory records the manifest, its checksum, the label commit and `diff.numstat`.
@@ -28,10 +28,10 @@ If a named subject is missing or duplicated, or a revert or another manifest lin
 
 ### Forward control manifests
 
-Each `drop` takes out bytes from `controls/drops/` that occur once in the named file at #6110's commit `28078188813c` (`git show 28078188813c:<file>`).
+Each `drop` takes out bytes from `controls/drops/` that occur once in the named file at #6110's commit `1babe70f295a` (`git show 1babe70f295a:<file>`).
 Inline drops include the adjacent space; line drops include the newline.
 Drops from code also take out string concatenation or format arguments where the deleted text used them.
-The numbers after a patched file are the hunks of `git diff -U0 60db419008bc 28078188813c -- <file>`, counted from 1, that hold the label's text.
+The numbers after a patched file are the hunks of `git diff -U0 60db419008bc 1babe70f295a -- <file>`, counted from 1, that hold the label's text.
 
 | Manifest in `controls/` | File changed in the label tree | Drop file in `controls/drops/` or patch in `controls/patches/` | Change |
 | --- | --- | --- | --- |
@@ -72,10 +72,10 @@ The numbers after a patched file are the hunks of `git diff -U0 60db419008bc 280
 | | `skills/legion-architect/SKILL.md` | `forward-lane-acceptance.txt` | The acceptance line's clause that a held-back job with no label is a `CONTRIBUTING.md` need with no pass until the implementer adds the label and names the need, so the sentence ends at "yours to correct in the check." |
 | `forward-word-tests.txt` (`ctl-word-tests`) | `docs/testing/no-test-reads-the-words-of-a-prompt-a-skill-or-an-agent-definition.md` (the whole file), `packages/daemon/internal/prompts/roles/core/implementer.md` (1), `packages/daemon/internal/prompts/roles/core/reviewer.md` (3) | `forward-word-tests.patch` | The rule that no test reads the words of a prompt, a skill or an agent definition. |
 
-Each patch is written in a worktree of `28078188813c` whose files are the label's control tree, one file at a time in path order, here for `ctl-stacked`:
+Each patch is written in a worktree of `1babe70f295a` whose files are the label's control tree, one file at a time in path order, here for `ctl-stacked`:
 
 ```bash
-tree=$(mktemp -d)/tree && git worktree add --detach "$tree" 28078188813c && cd "$tree"
+tree=$(mktemp -d)/tree && git worktree add --detach "$tree" 1babe70f295a && cd "$tree"
 # set the label's text in each file of the row back as the rules below say
 for file in packages/daemon/internal/prompts/roles/merger.md skills/legion-architect/references/acceptance.md; do
   git diff --no-color --no-ext-diff -R --src-prefix=b/ --dst-prefix=a/ -- "$file"
@@ -83,14 +83,14 @@ done >forward-stacked.patch
 ```
 
 `forward-forward-only.patch` and `forward-main-texts.patch` write `packages/daemon/internal/daemon/retro_after_close_live_test.go` with `-U1`, so that no context line names a deployment key; every other file has git's three context lines.
-`git apply -R` of a patch in a worktree of `28078188813c` gives its control tree.
+`git apply -R` of a patch in a worktree of `1babe70f295a` gives its control tree.
 
 A control tree sets back the label's text alone:
 
-- Where the text at `28078188813c` already equals `main`'s lines, the patch holds no hunk.
-- A comment that names a deployment key stays as it is at `28078188813c`, so that no patch holds the key: the comment above `task` in `packages/daemon/internal/workflow/effects.go` and the opening comment of `scripts/e2e/retro-after-close.sh`.
+- Where the text at `1babe70f295a` already equals `main`'s lines, the patch holds no hunk.
+- A comment that names a deployment key stays as it is at `1babe70f295a`, so that no patch holds the key: the comment above `task` in `packages/daemon/internal/workflow/effects.go` and the opening comment of `scripts/e2e/retro-after-close.sh`.
 - A sentence that makes an exception to the label's text for a pull request merged into another issue's branch goes with that text: the patch sets it back to `main`'s lines, which hold no such exception.
-- Where the text at `28078188813c` has no counterpart in `main`, the patch sets back the label's route in that text.
+- Where the text at `1babe70f295a` has no counterpart in `main`, the patch sets back the label's route in that text.
   In `packages/daemon/internal/workflow/retro.go`, `retroMergedTask` and `retroBesideMergeTask` take the root architect's topic and give `findingsClause`.
   In `packages/daemon/internal/workflow/retro_task_test.go`, `TestAStackedRetroSendsItsFindingsToTheRootArchitect` stays, and its case merged into `main` checks that the task names the root architect's topic.
   The introduction of `skills/legion-retro/SKILL.md` says that a defect goes to the architect for a decision before the retro completes.
