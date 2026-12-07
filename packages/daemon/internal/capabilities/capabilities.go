@@ -300,9 +300,10 @@ func Normalize(rows []claim.CapabilityRow) (kept []Row, dropped []string) {
 // still change what is left — a label the cut parted from its value, or a value it parted from the
 // rest of its `***` — but never the last character, since one character matches no rule; so
 // cleaning what this returns gives it back unchanged, and a cut never empties a detail that had
-// text. The Legion plugin cleans its report the same way before it sends it (`cleanDetail` in
-// `packages/pi-legion/src/capability-report.ts`); both are held to
-// `packages/contracts/fixtures/capability-redaction.json`.
+// text. It is the one cleaning of a report: the Legion plugin sends its rows as its checks found
+// them. The three case tables of packages/daemon/internal/capabilities/testdata/cases hold it:
+// capability-redaction-patterns.json, capability-redaction-branches.json and
+// capability-redaction-long-inputs.json.
 func cleanDetail(text string) string {
 	marked := strings.Map(func(r rune) rune {
 		switch {
@@ -390,14 +391,14 @@ const jwtFirstHeldSequence = `\x{FFFE}|\x{FFFF}(?:\[[0-?]*[@-~])?`
 // in doubt the rule masks too much and never too little (dispatch://INFRA-3557, the architect's
 // decision of round 5). Only the run's alternative takes a character of the run, and the run
 // shares no character with the one that must follow it, so the word reads each run once, from the
-// character that starts it: in the plugin's JavaScriptCore, which backtracks, an alternative that
-// could start inside a run would read that run once per start.
+// character that starts it.
 const labeledWord = `(?:[^ "'\\)\]}>,;:.!?]|[\\)\]}>,;:.!?]+[^ "'\\)\]}>,;:.!?])+`
 
 // credentialRules are the credential shapes redactCredentials replaces, each keeping what names
-// the credential and replacing the secret with `***`. The shared fixture is the fixed list of the
-// shapes they cover, each with an example, in this order; a secret that no named pattern marks,
-// such as a positional argument (`mysql -p hunter2`, `curl -u user:pw`), is not masked. They run on
+// the credential and replacing the secret with `***`. The fixed list of the shapes they cover,
+// each with an example, in this order, is testdata/cases/capability-redaction-patterns.json; a
+// secret that no named pattern marks, such as a positional argument (`mysql -p hunter2`,
+// `curl -u user:pw`), is not masked. They run on
 // cleanDetail's line, where a space is the only whitespace and held or c1Introducer stands for a
 // control rune: a value class runs across a heldSequence, and a separator takes a space or either
 // marker. A quote may follow a backslash, as it does in JSON that was escaped again. Order matters:
@@ -413,10 +414,10 @@ const labeledWord = `(?:[^ "'\\)\]}>,;:.!?]|[\\)\]}>,;:.!?]+[^ "'\\)\]}>,;:.!?])
 // userinfo rule reaches its `@` on the next. The JWT rule starts nowhere its first segment's class
 // could have run on from: not after held, a C1 introducer or a value character, and not after a
 // held `[` and its parameters, followed by any final byte or by a `\uXXXX` escape whose backslash
-// is that final byte. The plugin says so with a lookbehind; here the rule's last alternative
-// matches that held prefix with `eyJ` and redactJWT gives it back unchanged. It may start after an
-// opener, which its first segment does not run across, and right after a percent or `\u` escape
-// that no held sequence closes. A JWT may also start right after held when its first segment
+// is that final byte. Go's regexp has no lookbehind, so the rule's last alternative matches that
+// held prefix with `eyJ` and redactJWT gives it back unchanged. It may start after an opener,
+// which its first segment does not run across, and right after a percent or `\u` escape that no
+// held sequence closes. A JWT may also start right after held when its first segment
 // crosses no held character and no opener, only a C1 introducer, so a JWT right after a replacement
 // character is masked in the first pass, before the fourth reading would split it at a control
 // inside it. And it may start right after a held `[`, its parameters and an optional final byte or
@@ -424,10 +425,9 @@ const labeledWord = `(?:[^ "'\\)\]}>,;:.!?]|[\\)\]}>,;:.!?]+[^ "'\\)\]}>,;:.!?])
 // reading 2 would turn that introducer into an opener its first segment can't cross. A JWT with no
 // C1 introducer in its first segment is left to the later readings there, where its later segments
 // cross what the first pass would stop at. These segments stop at the next held character, and a
-// first segment ends at its one dot, so no start reads another's run: in the plugin's
-// JavaScriptCore, which backtracks, a start inside a run its first segment reads through would read
-// that run once per start. An Authorization value opened by an escaped quote ends at the next
-// backslash or quote; one opened by a quote runs over escaped characters to an unescaped quote; one
+// first segment ends at its one dot, so no start reads another's run. An Authorization value
+// opened by an escaped quote ends at the next backslash or quote; one opened by a quote runs over
+// escaped characters to an unescaped quote; one
 // with neither runs to a closing bracket or the end of the line, since an AWS signature or a Digest
 // credential carries commas, semicolons and quotes of its own. The API-key rule has no left anchor,
 // so `api-key` also covers `x-api-key`, `x-goog-api-key` and Datadog's `dd-api-key`, and
@@ -469,7 +469,8 @@ func redactJWT(match string) string {
 // redactCredentials is text with every credentialRules match replaced, rule by rule, pass after
 // pass until a pass changes nothing: a replacement can remove what kept an earlier rule from
 // matching, as the Authorization rule removes the `/` that kept a userinfo's `@` out of reach.
-// maxRedactionPasses bounds the passes; every case of the shared fixture settles well within it.
+// maxRedactionPasses bounds the passes; every case of capability-redaction-patterns.json settles
+// well within it.
 func redactCredentials(text string) string {
 	for range maxRedactionPasses {
 		next := redactOnce(text)
@@ -502,8 +503,8 @@ func redactOnce(text string) string {
 // character cannot take the whole detail. Its one caller is cleanDetail, whose line
 // credentialRules have read whole before the cut, and their first rule writes every URL's
 // userinfo as `***`, so the cut cannot stop inside one. It is not redact.Bytes: the URL rule would
-// remove what the shared fixture keeps of a detail (a userinfo as `***@`, a query's names), and
-// the plugin cleans its report as the fixture says.
+// remove what the cases of capability-redaction-patterns.json keep of a detail (a userinfo as
+// `***@`, a query's names).
 func truncate(text string, max int) string {
 	if len(text) <= max {
 		return text

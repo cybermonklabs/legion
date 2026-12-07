@@ -42,9 +42,6 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                   "behind keyedLayer"),
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-legion/src/tools.test.ts#fakeDispatchFetch` imports "
                                                      "it from @legion/envoy-client/test/fake-dispatch"),
-    ("packages/envoy-client/test/pattern-analysis.ts", "`packages/pi-legion/src/capability-report-patterns.test.ts#analyzerRows` imports "
-                                                        "it from @legion/envoy-client/test/pattern-analysis, and its rows hold each "
-                                                        "pattern cleanDetail runs to recheck's verdict"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),
@@ -55,8 +52,10 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                              "`packages/pi-legion/extensions/legion.ts#PLUGIN_CONTRACT`, `packages/pi-legion/src/claim-session.ts#PLUGIN_CONTRACT` and `packages/pi-legion/src/controller-session.ts#PLUGIN_CONTRACT` "
                              "and `packages/pi-shared/src/legion-phase-ops.ts#pluginBuildOf` for `packages/pi-legion/src/tools.ts#BUILD` take it when a test imports them, "
                              "and as the tests' own PLUGIN_CONTRACT takes it"),
-    (f"{FIX}/capability-redaction.json", "`packages/pi-legion/src/capability-report.test.ts#redaction`"),
-    (f"{FIX}/capability-redaction-plugin-report.json", "`packages/pi-legion/src/capability-report.test.ts#every row passes cleanDetail: each branch that quotes upstream text carries it redacted` and `packages/pi-legion/src/capability-report.test.ts#PLUGIN_REPORT`"),
+    (f"{FIX}/capability-redaction-plugin-report.json", "`packages/pi-legion/src/capability-report.test.ts#the plugin's report has one row per live capability` and `packages/pi-legion/src/capability-report.test.ts#PLUGIN_REPORT`; "
+                                                       "`packages/pi-legion/src/sameoutput/clean-detail.test.ts#PLUGIN_REPORT` reads its details as recorded inputs of R44 row 10a"),
+    (f"{DAEMON}/internal/capabilities/sameoutput/testdata/capability-redaction.json", "`packages/pi-legion/src/sameoutput/clean-detail.test.ts#KEPT_FIXTURE` reads the merge base's redaction fixture, kept there, "
+                                                                                     "for the recorded inputs of R44 row 10a"),
     ("packages/dispatch/e2e/**", "`packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/dispatch/e2e/run-server.sh` and `packages/pi-legion/scripts/skill-scenarios/rig-isolation.test.ts#packages/pi-legion/scripts/skill-scenarios/seed.ts` names packages/dispatch/e2e/run-server.sh and seed.ts in the checkout it builds, and `packages/pi-legion/scripts/skill-scenarios/seed.ts#@legion/dispatch-e2e/api` imports packages/dispatch/e2e/api.ts"),
     ("packages/dispatch/web/src/api/types.ts", "`packages/dispatch/e2e/api.ts#../web/src/api/types`"),
     ("packages/dispatch/web/src/api/paths.ts", "`packages/dispatch/e2e/api.ts#../web/src/api/paths` imports PathsOf, Op, PathParams, QueryParams, RequestBody, Query, Body and Result from it, since that client is keyed on the generated document's path patterns"),

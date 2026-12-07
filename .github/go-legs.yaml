@@ -171,6 +171,8 @@ packages/daemon:
       - internal/modeltoken                     # 11 s
       - internal/stream                         # 11 s
       - internal/capabilities                   # 10 s
+      - internal/capabilities/sameoutput        # 15 s (a workstation's run, not CI's)
+      - internal/capabilities/fixturetext
       - internal/testenvoy                      # 8 s
   # daemon-go-race (job daemon-go-race-legs): under the race detector, the five packages
   # .github/scripts/ci_job_reads.py's DAEMON_RACE_PACKAGES says why. internal/daemon runs in three

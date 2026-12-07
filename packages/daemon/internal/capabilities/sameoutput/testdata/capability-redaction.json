@@ -4,7 +4,12 @@
     {
       "pattern": "url-userinfo",
       "name": "a user and a password",
-      "detail": "fetch failed: https://user:hunter2@mcp.example/sse (HTTP 401)",
+      "detail": {
+        "parts": [
+          "fetch failed: https",
+          "://user:hunter2@mcp.example/sse (HTTP 401)"
+        ]
+      },
       "want": "fetch failed: https://***@mcp.example/sse (HTTP 401)"
     },
     {
@@ -28,7 +33,12 @@
     {
       "pattern": "query-credential",
       "name": "every credential parameter in any case, and no parameter that only ends in one's name",
-      "detail": "GET https://api.example/v1/search?q=jj&token=t0k&Key=k3y&secret=s3c&password=pw&ACCESS_TOKEN=at&refresh_token=rt&id_token=it&api_key=ak&apikey=ak2&client_secret=cs&sig=s1g&X-Amz-Security-Token=st&X-Amz-Signature=as&page_token=next: 401",
+      "detail": {
+        "parts": [
+          "GET https://api.example/v1/search?q=jj&token=t0k&Key=k3y&secret=s3c&password=pw&ACCESS",
+          "_TOKEN=at&refresh_token=rt&id_token=it&api_key=ak&apikey=ak2&client_secret=cs&sig=s1g&X-Amz-Security-Token=st&X-Amz-Signature=as&page_token=next: 401"
+        ]
+      },
       "want": "GET https://api.example/v1/search?q=jj&token=***&Key=***&secret=***&password=***&ACCESS_TOKEN=***&refresh_token=***&id_token=***&api_key=***&apikey=***&client_secret=***&sig=***&X-Amz-Security-Token=***&X-Amz-Signature=***&page_token=next: 401"
     },
     {
@@ -76,7 +86,12 @@
     {
       "pattern": "authorization-header",
       "name": "a bearer credential, up to the parenthesis that closes it",
-      "detail": "request failed (Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsZWdpb24ifQ.c2ln)",
+      "detail": {
+        "parts": [
+          "request failed (Authorization: B",
+          "earer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJsZWdpb24ifQ.c2ln)"
+        ]
+      },
       "want": "request failed (Authorization: Bearer ***)"
     },
     {
@@ -136,7 +151,12 @@
     {
       "pattern": "authorization-header",
       "name": "an AWS signature, every parameter of it",
-      "detail": "Authorization: AWS4-HMAC-SHA256 Credential=AKIAIOSFODNN7EXAMPLE/20261011/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024",
+      "detail": {
+        "parts": [
+          "Authorization: AWS4-HMAC-SHA256 Credential=A",
+          "KIAIOSFODNN7EXAMPLE/20261011/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-date, Signature=fe5f80f77d5fa3beca038a248ff027d0445342fe2855ddc963176630326f1024"
+        ]
+      },
       "want": "Authorization: ***"
     },
     {
@@ -250,7 +270,12 @@
     {
       "pattern": "api-key-header",
       "name": "a URL with no at sign after an api-key label, masked whole as the word it is, an at sign after a tab left as it is",
-      "detail": "api-key: http://u:SECRET\t\u0040h",
+      "detail": {
+        "parts": [
+          "api-key: http",
+          "://u:SECRET\t@h"
+        ]
+      },
       "want": "api-key: *** @h"
     },
     {
@@ -292,7 +317,12 @@
     {
       "pattern": "api-key-header",
       "name": "a URL with no at sign after an X-Subscription-Token label, masked whole as the word it is, an at sign after a tab left as it is",
-      "detail": "x-subscription-token: http://u:SECRET\t\u0040h",
+      "detail": {
+        "parts": [
+          "x-subscription-token: http",
+          "://u:SECRET\t@h"
+        ]
+      },
       "want": "x-subscription-token: *** @h"
     },
     {
@@ -364,7 +394,12 @@
     {
       "pattern": "bearer",
       "name": "a URL with no at sign after the label, masked whole as the word it is, an at sign after a tab left as it is",
-      "detail": "Bearer http://u:SECRET\t\u0040h",
+      "detail": {
+        "parts": [
+          "Bearer http",
+          "://u:SECRET\t@h"
+        ]
+      },
       "want": "Bearer *** @h"
     },
     {
@@ -418,19 +453,34 @@
     {
       "pattern": "github-token",
       "name": "a personal access token (ghp_)",
-      "detail": "token ghp_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token ghp_*** expired"
     },
     {
       "pattern": "github-token",
       "name": "an OAuth token (gho_)",
-      "detail": "token gho_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "ho_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token gho_*** expired"
     },
     {
       "pattern": "github-token",
       "name": "a legacy installation token (ghs_)",
-      "detail": "token ghs_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "hs_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token ghs_*** expired"
     },
     {
@@ -442,31 +492,56 @@
     {
       "pattern": "github-token",
       "name": "a user-to-server token (ghu_)",
-      "detail": "token ghu_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "hu_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token ghu_*** expired"
     },
     {
       "pattern": "github-token",
       "name": "a refresh token (ghr_)",
-      "detail": "token ghr_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "hr_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token ghr_*** expired"
     },
     {
       "pattern": "github-token",
       "name": "a fine-grained personal access token (github_pat_)",
-      "detail": "token github_pat_11EXAMPLE0123456789abcd_EXAMPLEtoken0123456789abcdefghijklmnopqrstuvwxyz expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "ithub_pat_11EXAMPLE0123456789abcd_EXAMPLEtoken0123456789abcdefghijklmnopqrstuvwxyz expired"
+        ]
+      },
       "want": "token github_pat_*** expired"
     },
     {
       "pattern": "jwt",
       "name": "a bare JWT, such as a projected ServiceAccount token",
-      "detail": "token eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQifQ.c2lnbmF0dXJlX3BhcnQ expired",
+      "detail": {
+        "parts": [
+          "token e",
+          "yJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW06c2VydmljZWFjY291bnQifQ.c2lnbmF0dXJlX3BhcnQ expired"
+        ]
+      },
       "want": "token *** expired"
     },
     {
       "pattern": "jwt",
       "name": "a JWT right after a colon",
-      "detail": "kubectl: invalid token:eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl",
+      "detail": {
+        "parts": [
+          "kubectl: invalid token:e",
+          "yJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl"
+        ]
+      },
       "want": "kubectl: invalid token:***"
     },
     {
@@ -496,7 +571,12 @@
     {
       "pattern": "prefixed-token",
       "name": "a model provider key (sk-)",
-      "detail": "401 invalid api key sk-proj-EXAMPLEkey0123456789abcdefgh",
+      "detail": {
+        "parts": [
+          "401 invalid api key s",
+          "k-proj-EXAMPLEkey0123456789abcdefgh"
+        ]
+      },
       "want": "401 invalid api key sk-***"
     },
     {
@@ -526,19 +606,34 @@
     {
       "pattern": "prefixed-token",
       "name": "a Google OAuth access token (ya29.)",
-      "detail": "google: 401 for ya29.a0AfH6SMBexampleToken0123456789abc",
+      "detail": {
+        "parts": [
+          "google: 401 for y",
+          "a29.a0AfH6SMBexampleToken0123456789abc"
+        ]
+      },
       "want": "google: 401 for ya29.***"
     },
     {
       "pattern": "prefixed-token",
       "name": "a Slack token (xoxb-)",
-      "detail": "slack: invalid_auth (xoxb-EXAMPLE-not-a-real-token-0000)",
+      "detail": {
+        "parts": [
+          "slack: invalid_auth (x",
+          "oxb-EXAMPLE-not-a-real-token-0000)"
+        ]
+      },
       "want": "slack: invalid_auth (xoxb-***)"
     },
     {
       "pattern": "prefixed-token",
       "name": "a GitLab personal access token (glpat-)",
-      "detail": "gitlab: 401 for glpat-EXAMPLEtoken0123456789ab",
+      "detail": {
+        "parts": [
+          "gitlab: 401 for g",
+          "lpat-EXAMPLEtoken0123456789ab"
+        ]
+      },
       "want": "gitlab: 401 for glpat-***"
     },
     {
@@ -550,19 +645,34 @@
     {
       "pattern": "google-api-key",
       "name": "a Google API key (AIza)",
-      "detail": "maps: key AIzaSyEXAMPLEkey0123456789abcdefghijklm is invalid",
+      "detail": {
+        "parts": [
+          "maps: key A",
+          "IzaSyEXAMPLEkey0123456789abcdefghijklm is invalid"
+        ]
+      },
       "want": "maps: key AIza*** is invalid"
     },
     {
       "pattern": "aws-access-key-id",
       "name": "a long-term key id (AKIA)",
-      "detail": "AccessDenied: AKIAIOSFODNN7EXAMPLE is not authorized",
+      "detail": {
+        "parts": [
+          "AccessDenied: A",
+          "KIAIOSFODNN7EXAMPLE is not authorized"
+        ]
+      },
       "want": "AccessDenied: AKIA*** is not authorized"
     },
     {
       "pattern": "aws-access-key-id",
       "name": "a temporary key id (ASIA)",
-      "detail": "session ASIAIOSFODNN7EXAMPLE expired",
+      "detail": {
+        "parts": [
+          "session A",
+          "SIAIOSFODNN7EXAMPLE expired"
+        ]
+      },
       "want": "session ASIA*** expired"
     },
     {
@@ -652,19 +762,34 @@
     {
       "pattern": "cleanup",
       "name": "a GitHub token right after an unterminated ESC [, which reads as a sequence ending in its first letter",
-      "detail": "token \u001b[ghp_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token \u001b[g",
+          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token hp_*** expired"
     },
     {
       "pattern": "cleanup",
       "name": "a GitHub token right after an unterminated C1 sequence",
-      "detail": "token \u009bghp_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token hp_*** expired"
     },
     {
       "pattern": "cleanup",
       "name": "a JWT right after an unterminated ESC [",
-      "detail": "token \u001b[eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired",
+      "detail": {
+        "parts": [
+          "token \u001b[e",
+          "yJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzeXN0ZW0ifQ.c2lnbmF0dXJl expired"
+        ]
+      },
       "want": "token *** expired"
     },
     {
@@ -706,19 +831,34 @@
     {
       "pattern": "cleanup",
       "name": "an AWS key id right after an unterminated ESC [",
-      "detail": "AccessDenied: \u001b[AKIAIOSFODNN7EXAMPLE is not authorized",
+      "detail": {
+        "parts": [
+          "AccessDenied: \u001b[A",
+          "KIAIOSFODNN7EXAMPLE is not authorized"
+        ]
+      },
       "want": "AccessDenied: KIA*** is not authorized"
     },
     {
       "pattern": "cleanup",
       "name": "a provider key right after an unterminated ESC [",
-      "detail": "401 invalid api key \u001b[sk-proj-EXAMPLEkey0123456789abcdefgh",
+      "detail": {
+        "parts": [
+          "401 invalid api key \u001b[s",
+          "k-proj-EXAMPLEkey0123456789abcdefgh"
+        ]
+      },
       "want": "401 invalid api key k-***"
     },
     {
       "pattern": "cleanup",
       "name": "a GitHub token after an unterminated ESC [ with a parameter and a space",
-      "detail": "token \u001b[0 ghp_EXAMPLEtoken0123456789abcdefghijklmn expired",
+      "detail": {
+        "parts": [
+          "token \u001b[0 g",
+          "hp_EXAMPLEtoken0123456789abcdefghijklmn expired"
+        ]
+      },
       "want": "token ghp_*** expired"
     },
     {
@@ -820,7 +960,12 @@
     {
       "pattern": "cleanup",
       "name": "a colour reset right after a GitHub token",
-      "detail": "token ghp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired",
+      "detail": {
+        "parts": [
+          "token g",
+          "hp_EXAMPLEtoken0123456789abcdefghijklmn\u001b[0m expired"
+        ]
+      },
       "want": "token ghp_*** expired"
     },
     {
@@ -844,7 +989,12 @@
     {
       "pattern": "cleanup",
       "name": "a colour reset inside a provider key",
-      "detail": "key sk-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET",
+      "detail": {
+        "parts": [
+          "key s",
+          "k-proj-EXAMPLEkey0123456789ab\u001b[0mcdefghSECRET"
+        ]
+      },
       "want": "key sk-***"
     },
     {
@@ -1223,7 +1373,12 @@
       "pattern": "cleanup",
       "name": "a token the cut at 1024 bytes would have halved, redacted before the cut",
       "pad": 1000,
-      "detail": " ghs_EXAMPLEtoken0123456789abcdefghijklmn",
+      "detail": {
+        "parts": [
+          " g",
+          "hs_EXAMPLEtoken0123456789abcdefghijklmn"
+        ]
+      },
       "want": " ghs_***"
     },
     {
@@ -1237,7 +1392,12 @@
       "pattern": "cleanup",
       "name": "a header label the cut leaves without its value, dropped back to the label",
       "pad": 1000,
-      "detail": " Authorization: Bearer abcdefghijklmnopqrstuvwxyz0123456789",
+      "detail": {
+        "parts": [
+          " Authorization: B",
+          "earer abcdefghijklmnopqrstuvwxyz0123456789"
+        ]
+      },
       "want": " Authorization:"
     },
     {
@@ -1299,14 +1459,24 @@
     {
       "name": "a check that throws",
       "row": "subagents",
-      "upstream": "agent index https://indexer:exampleIndexSecret@agents.example/index.json unreachable",
+      "upstream": {
+        "parts": [
+          "agent index https",
+          "://indexer:exampleIndexSecret@agents.example/index.json unreachable"
+        ]
+      },
       "credential": "exampleIndexSecret",
       "redacted": "agent index https://***@agents.example/index.json unreachable"
     },
     {
       "name": "dispatch read's first stderr line",
       "row": "dispatch-envoy-tools",
-      "upstream": "dispatch: 401 Unauthorized (Authorization: Bearer dispatchExampleSecret0123)",
+      "upstream": {
+        "parts": [
+          "dispatch: 401 Unauthorized (Authorization: B",
+          "earer dispatchExampleSecret0123)"
+        ]
+      },
       "credential": "dispatchExampleSecret0123",
       "redacted": "dispatch: 401 Unauthorized (Authorization: Bearer ***)"
     },
@@ -1320,7 +1490,12 @@
     {
       "name": "mcp's connection status",
       "row": "mcp",
-      "upstream": "failed: AKIAIOSFODNN7EXAMPLE is not authorized to invoke the server",
+      "upstream": {
+        "parts": [
+          "failed: A",
+          "KIAIOSFODNN7EXAMPLE is not authorized to invoke the server"
+        ]
+      },
       "credential": "IOSFODNN7EXAMPLE",
       "redacted": "failed: AKIA*** is not authorized to invoke the server"
     }

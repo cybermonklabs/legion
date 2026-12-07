@@ -25,14 +25,9 @@ import {
   type CapabilityHost,
   type CapabilityInput,
   type CommandResult,
-  CREDENTIAL_RULES,
-  cleanDetail,
-  credentialRuleCharacters,
   ENVOY_TOOL_NAMES,
-  HELD_READINGS,
   LIVE_CAPABILITIES,
   type LiveCapability,
-  MAX_DETAIL_BYTES,
   measureCapabilities,
   type RunOptions,
   WEB_SEARCH_PROBE_QUERY,
@@ -626,7 +621,7 @@ describe("mcp", () => {
     expect(fake.calls).toEqual(["wait", "disconnectAll"]);
   });
 
-  test("redacts the userinfo of a URL the recorded error quotes", async () => {
+  test("quotes the error the discovery recorded for a server that did not connect", async () => {
     const fake: FakeManager = { statuses: { alpha: "connected", beta: "failed" }, calls: [] };
     const rows = await measure(
       fakeHost({
@@ -636,7 +631,7 @@ describe("mcp", () => {
           errors: [
             {
               path: "mcp:beta",
-              error: "fetch failed: https://user:secret@mcp.example/sse (HTTP 401)",
+              error: "fetch failed: https://mcp.example/sse (HTTP 401)",
             },
           ],
         }),
@@ -645,7 +640,7 @@ describe("mcp", () => {
     expect(rows.mcp).toEqual({
       ok: false,
       detail:
-        "not connected: beta (fetch failed: https://***@mcp.example/sse (HTTP 401)); connected: alpha (.omp/mcp.json)",
+        "not connected: beta (fetch failed: https://mcp.example/sse (HTTP 401)); connected: alpha (.omp/mcp.json)",
     });
   });
 
@@ -1169,167 +1164,66 @@ describe("github", () => {
   });
 });
 
-/** The cases both funnels are held to: `cleanDetail` here and the daemon's `capabilities.NewRow`.
- * `patterns` is a detail per credential shape or cleanup rule and what it reads cleaned, each
- * prefixed with `pad` letters `a` where it has one; `branches` is each branch of a check that quotes
- * upstream text, with that text, the credential in it, and the text redacted; `linear`, which only
- * this test reads since the daemon's RE2 cannot backtrack, is a unit that, repeated, would make a
- * backtracking engine read a run once per start in it. */
-interface RedactionFixture {
-  readonly patterns: readonly {
-    readonly pattern: string;
-    readonly name: string;
-    readonly pad?: number;
-    readonly detail: string;
-    readonly want: string;
-  }[];
-  readonly branches: readonly {
-    readonly name: string;
-    readonly row: LiveCapability;
-    readonly upstream: string;
-    readonly credential: string;
-    readonly redacted: string;
-  }[];
-  readonly linear: readonly { readonly name: string; readonly unit: string }[];
-}
-
-const fixtures = path.resolve(import.meta.dir, "../../contracts/fixtures");
-const redaction = JSON.parse(
-  readFileSync(path.join(fixtures, "capability-redaction.json"), "utf8")
-) as RedactionFixture;
-
-/** The report rows this plugin sends for the fixture's branches, which the daemon's
+/** The report rows this plugin sends from the host below, which the daemon's
  * `TestNormalizeKeepsThePluginsReportAsItIs` runs through `Normalize`. `UPDATE_FIXTURES=1` rewrites
  * it from what the plugin sends now. */
-const PLUGIN_REPORT = path.join(fixtures, "capability-redaction-plugin-report.json");
+const PLUGIN_REPORT = path.resolve(
+  import.meta.dir,
+  "../../contracts/fixtures/capability-redaction-plugin-report.json"
+);
 
-describe("cleanDetail", () => {
-  for (const { pattern, name, pad = 0, detail, want } of redaction.patterns) {
-    test(`${pattern}: ${name}`, () => {
-      const padding = "a".repeat(pad);
-      expect(cleanDetail(padding + detail)).toBe(padding + want);
-      // The daemon cleans what this plugin sends again, so cleaning is idempotent.
-      expect(cleanDetail(padding + want)).toBe(padding + want);
-    });
-  }
+/** The upstream text each check that quotes one quotes, by row: texts of this test's own, each
+ * with no credential in it. */
+const UPSTREAM = {
+  "web-search":
+    "provider brave answered 401 for https://api.search.example/res/v1/web/search?q=jujutsu&key=***",
+  subagents: "agent index https://***@agents.example/index.json unreachable",
+  "dispatch-envoy-tools": "dispatch: 401 Unauthorized (Authorization: Bearer ***)",
+  github: "HTTP 401: Bad credentials (token ghs_***)",
+  mcp: "failed: AKIA*** is not authorized to invoke the server",
+} as const satisfies Partial<Record<LiveCapability, string>>;
 
-  // One test per case, as above, so each case's placements (its length plus 25, at most 1,033) have
-  // Bun's per-test budget to themselves; every case's together are about ten thousand.
-  for (const { pattern, name, pad, detail } of redaction.patterns) {
-    test(`at the cut keeps what came before it and is idempotent: ${pattern}: ${name}, each byte cut once`, () => {
-      const problems: string[] = [];
-      const whole = cleanDetail(detail);
-      for (
-        let letters = Math.max(0, 1024 - Buffer.byteLength(detail) - 16);
-        letters <= 1024 + 8;
-        letters++
-      ) {
-        const padding = "a".repeat(letters);
-        const once = cleanDetail(`${padding} ${detail}`);
-        const label = `pushed by ${letters} letters`;
-        if (cleanDetail(once) !== once) problems.push(`${label}: not idempotent`);
-        if (!once.startsWith(padding.slice(0, 1024))) problems.push(`${label}: lost its padding`);
-        if (pad === undefined && !`${padding} ${whole}`.startsWith(once)) {
-          problems.push(`${label}: not a prefix of the case cleaned whole`);
-        }
-      }
-      expect(problems).toEqual([]);
-    });
-  }
-
-  // A rule that may start inside a run its own value class reads through makes JavaScriptCore,
-  // which backtracks, read that run once per start: work quadratic in the detail, which the plugin
-  // cleans before it cuts it to 1,024 bytes, so one such detail stalls a session's start. Each
-  // fixture unit, repeated, holds a start for every repetition.
-  //
-  // Each row holds `cleanDetail`'s own count of the characters its rules' passes are handed
-  // (`credentialRuleCharacters`) to one pass of every rule over the detail, one more after each of
-  // `HELD_READINGS`, and one over what the cut keeps. A unit spends less than that where a reading
-  // shrinks its text or changes nothing, which sends nothing to the rules again: the three units
-  // where only `HELD_READINGS[2]` changes the text (the two U+FFFD units and BEL) spend two passes
-  // fewer, so the count allows them two extra passes over the whole detail, and every other unit
-  // at most one. A pass loop that did not stop at a pass that changes nothing would hand the rules
-  // eight passes for each, which every row fails. JavaScriptCore counts no step a regular
-  // expression takes, so the count does not catch a pass that backtracks within itself.
-  //
-  // No clock carries the verdict, since no limit on time holds a 2-CPU pod and CI alike: the count
-  // above is one verdict, and recheck's reading of each pattern
-  // (`capability-report-patterns.test.ts`) is the other, which holds each pass linear where no
-  // count reaches. Four rules have no verdict from recheck, a risk INFRA-3149's architect accepted
-  // (`WITHOUT_VERDICT` there): for those, this count is the one check, and it does not see a pass
-  // that backtracks within itself.
-  const RULES = CREDENTIAL_RULES.length;
-  const READINGS = HELD_READINGS.length;
-  for (const { name, unit } of redaction.linear) {
-    test(`cleans 64 KiB of ${name} in rule passes bounded by its length`, () => {
-      const text = unit.repeat(Math.ceil((64 * 1024) / unit.length));
-      const before = credentialRuleCharacters();
-      const cleaned = cleanDetail(text);
-      const handed = credentialRuleCharacters() - before;
-      // No rule redacts anything in these texts, so each reading settles in its first pass.
-      expect(cleaned).not.toContain("***");
-      // The cut keeps at most MAX_DETAIL_BYTES UTF-8 bytes, and so at most that many characters.
-      const allowed = RULES * ((1 + READINGS) * text.length + MAX_DETAIL_BYTES);
-      expect(
-        handed,
-        `cleaning 64 KiB of ${name} handed the rules ${handed} characters, where at most ${allowed} (${RULES} rules, each over the ${text.length} characters once and once more after each of ${READINGS} readings, and over the ${MAX_DETAIL_BYTES} the cut keeps) are allowed`
-      ).toBeLessThanOrEqual(allowed);
-    });
-  }
-});
-
-describe("credential redaction", () => {
-  test("every row passes cleanDetail: each branch that quotes upstream text carries it redacted", async () => {
-    const upstream = (row: LiveCapability): string => {
-      const branch = redaction.branches.find((candidate) => candidate.row === row);
-      if (branch === undefined) throw new Error(`the fixture has no branch on the ${row} row`);
-      return branch.upstream;
-    };
-    const report = await measureCapabilities(
-      fakeHost({
-        runSearchQuery: async () => ({ content: [], details: { error: upstream("web-search") } }),
-        discoverAgents: async () => {
-          throw new Error(`${upstream("subagents")}\n    at discoverAgents`);
-        },
-        run: async (command) =>
-          command === "dispatch"
-            ? { code: 1, stdout: "", stderr: `${upstream("dispatch-envoy-tools")}\nsecond line\n` }
-            : { code: 1, stdout: "", stderr: `${upstream("github")}\n` },
-        loadMCPConfigs: async () => ({
-          configs: { alpha: { url: "https://mcp.example/sse" } },
-          sources: {},
-        }),
-        discoverMCPServers: async () => ({
-          manager: {
-            waitForPendingConnections: async () => undefined,
-            getConnectionStatus: () => upstream("mcp"),
-            disconnectAll: async () => undefined,
-          },
-          errors: [],
-        }),
+test("the plugin's report has one row per live capability", async () => {
+  const report = await measureCapabilities(
+    fakeHost({
+      runSearchQuery: async () => ({ content: [], details: { error: UPSTREAM["web-search"] } }),
+      discoverAgents: async () => {
+        throw new Error(`${UPSTREAM.subagents}\n    at discoverAgents`);
+      },
+      run: async (command) =>
+        command === "dispatch"
+          ? { code: 1, stdout: "", stderr: `${UPSTREAM["dispatch-envoy-tools"]}\nsecond line\n` }
+          : { code: 1, stdout: "", stderr: `${UPSTREAM.github}\n` },
+      loadMCPConfigs: async () => ({
+        configs: { alpha: { url: "https://mcp.example/sse" } },
+        sources: {},
       }),
-      input()
-    );
+      discoverMCPServers: async () => ({
+        manager: {
+          waitForPendingConnections: async () => undefined,
+          getConnectionStatus: () => UPSTREAM.mcp,
+          disconnectAll: async () => undefined,
+        },
+        errors: [],
+      }),
+    }),
+    input()
+  );
 
-    const details = Object.fromEntries(report.rows.map((row) => [row.name, row.detail]));
-    for (const { name, row, redacted } of redaction.branches) {
-      expect({ name, detail: details[row] }).toEqual({
-        name,
-        detail: expect.stringContaining(redacted),
-      });
-    }
-    const wire = JSON.stringify(report);
-    for (const { credential } of redaction.branches) expect(wire).not.toContain(credential);
+  expect(report.rows.map((row) => row.name)).toEqual([...LIVE_CAPABILITIES]);
+  const details = Object.fromEntries(report.rows.map((row) => [row.name, row.detail]));
+  for (const [row, upstream] of Object.entries(UPSTREAM)) {
+    expect({ row, detail: details[row] }).toEqual({ row, detail: expect.stringContaining(upstream) });
+  }
 
-    const sent = { rows: report.rows };
-    const written = `${JSON.stringify(sent, null, 2)}\n`;
-    if (process.env.UPDATE_FIXTURES === "1") {
-      writeFileSync(PLUGIN_REPORT, written);
-    }
-    const committed = readFileSync(PLUGIN_REPORT, "utf8");
-    expect(JSON.parse(committed)).toEqual(sent);
-    // The file is what UPDATE_FIXTURES=1 writes, byte for byte: biome.json's formatter excludes it,
-    // as it does the other generated JSON, so neither a formatter nor a hand edit moves it.
-    expect(committed).toBe(written);
-  });
+  const sent = { rows: report.rows };
+  const written = `${JSON.stringify(sent, null, 2)}\n`;
+  if (process.env.UPDATE_FIXTURES === "1") {
+    writeFileSync(PLUGIN_REPORT, written);
+  }
+  const committed = readFileSync(PLUGIN_REPORT, "utf8");
+  expect(JSON.parse(committed)).toEqual(sent);
+  // The file is what UPDATE_FIXTURES=1 writes, byte for byte: biome.json's formatter excludes it,
+  // as it does the other generated JSON, so neither a formatter nor a hand edit moves it.
+  expect(committed).toBe(written);
 });

@@ -1,0 +1,66 @@
+{
+  "rule": "capability-redaction-branches",
+  "source": "packages/daemon/internal/capabilities/capabilities.go#cleanDetail",
+  "cases": [
+    {
+      "name": "web_search's error",
+      "input": {
+        "row": "web-search",
+        "upstream": "provider brave answered 401 for https://api.search.example/res/v1/web/search?q=jujutsu&key=BSAexampleKey0123",
+        "credential": "BSAexampleKey0123"
+      },
+      "want": "provider brave answered 401 for https://api.search.example/res/v1/web/search?q=jujutsu&key=***"
+    },
+    {
+      "name": "a check that throws",
+      "input": {
+        "row": "subagents",
+        "upstream": {
+          "parts": [
+            "agent index https",
+            "://indexer:exampleIndexSecret@agents.example/index.json unreachable"
+          ]
+        },
+        "credential": "exampleIndexSecret"
+      },
+      "want": "agent index https://***@agents.example/index.json unreachable"
+    },
+    {
+      "name": "dispatch read's first stderr line",
+      "input": {
+        "row": "dispatch-envoy-tools",
+        "upstream": {
+          "parts": [
+            "dispatch: 401 Unauthorized (Authorization: B",
+            "earer dispatchExampleSecret0123)"
+          ]
+        },
+        "credential": "dispatchExampleSecret0123"
+      },
+      "want": "dispatch: 401 Unauthorized (Authorization: Bearer ***)"
+    },
+    {
+      "name": "gh's first stderr line",
+      "input": {
+        "row": "github",
+        "upstream": "HTTP 401: Bad credentials (token ghs_1234567_eyJhbGciOiJSUzI1NiJ9.eyJpbnN0YWxsYXRpb25faWQiOjF9.c2lnbmF0dXJlX3BhcnQ)",
+        "credential": "eyJpbnN0YWxsYXRpb25faWQiOjF9"
+      },
+      "want": "HTTP 401: Bad credentials (token ghs_***)"
+    },
+    {
+      "name": "mcp's connection status",
+      "input": {
+        "row": "mcp",
+        "upstream": {
+          "parts": [
+            "failed: A",
+            "KIAIOSFODNN7EXAMPLE is not authorized to invoke the server"
+          ]
+        },
+        "credential": "IOSFODNN7EXAMPLE"
+      },
+      "want": "failed: AKIA*** is not authorized to invoke the server"
+    }
+  ]
+}

@@ -5,19 +5,26 @@ release: [legion-v]
 baseline_path: {none: "a case table: the table is its record"}
 source:
   symbol: packages/daemon/internal/capabilities/capabilities.go#cleanDetail
-  paths: [packages/daemon/internal/capabilities/capabilities.go, packages/contracts/fixtures/capability-redaction.json]
+  paths:
+    - packages/daemon/internal/capabilities/capabilities.go
+    - packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json
+    - packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json
+    - packages/daemon/internal/capabilities/testdata/cases/capability-redaction-long-inputs.json
 writers:
   - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
 readers:
   - {path: packages/daemon/internal/capabilities, releases: [legion-v]}
   - {path: packages/daemon/internal/daemon, releases: [legion-v]}
-  - {path: packages/pi-legion/src/capability-report.ts, releases: [pi-legion-v]}
 report_off: {}
+cases:
+  - path: packages/daemon/internal/capabilities/testdata/cases/capability-redaction-patterns.json
+    readers: [packages/daemon/internal/capabilities/capabilities_test.go]
+  - path: packages/daemon/internal/capabilities/testdata/cases/capability-redaction-branches.json
+    readers: [packages/daemon/internal/daemon/capability_reports_test.go]
+  - path: packages/daemon/internal/capabilities/testdata/cases/capability-redaction-long-inputs.json
+    readers: [packages/daemon/internal/capabilities/capabilities_test.go]
 compatibility:
   none: >-
-    Its cases are still packages/contracts/fixtures/capability-redaction.json, which is not a case
-    table that contracts:check reads. They move onto the case harness, with their readers, in a
-    later change, which then sets this entry's compatibility for good.
-notes: >-
-  The TypeScript cleanDetail in packages/pi-legion/src/capability-report.ts stays: it is the
-  TypeScript reader of the redaction cases, which both languages read.
+    Only Go performs redaction: the daemon's cleanDetail cleans every detail a session reports, and
+    the Legion plugin sends its rows as its checks found them, so no second implementation remains
+    to compare with these case tables.

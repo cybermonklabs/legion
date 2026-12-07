@@ -44,7 +44,9 @@
       "!!docs/research/internet-of-cognition/published",
       "!!docs/research/internet-of-cognition/evidence",
       "!!.legion",
-      "!!packages/proof-editor/copies"
+      "!!packages/proof-editor/copies",
+      "!!packages/pi-legion/src/sameoutput/clean-detail-inputs.json",
+      "!!packages/pi-legion/src/sameoutput/clean-detail-answers.json"
     ]
   },
   "formatter": {
