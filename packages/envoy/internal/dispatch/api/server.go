@@ -2055,14 +2055,12 @@ func (s *server) gateRouteScopes(scopes []string, handler http.HandlerFunc) http
 // (model.Credential.Cut) is answered 403 AS_OF_TOKEN_NOT_SERVED, naming the cut and the row, on
 // GET /ws/live and on every read of kind asOfNoHistory: every read but GET /api/v1/whoami and GET
 // /api/v2/me (asOfCaller) and the rows of kind answers (asOfAnswers), and next does not run: such
-// a row holds no answer at a past time, and it must not answer the token with the present. The
-// socket is refused for its cut first, since a socket delivers the present as it changes. Every
-// other caller whose credential is read-only is answered 403 READ_ONLY_TOKEN on every row that is
-// not a read (readWritesNothing), every write among them, and on GET /ws/live, and next does not
-// run. Every other request runs next as it always did: whoami and GET /api/v2/me name the token's
-// cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier marks a
-// credential one of the three ways or none, never two (ciphertoken.shapeOf), so a credential is
-// held to one of the three rules.
+// a row holds no answer at a past time, and it must not answer the token with the present.
+// Every other read-only credential is refused with 403 READ_ONLY_TOKEN on every row that is
+// not a read (readWritesNothing), every live conversation read, and GET /ws/live.
+// In each case next does not run. Other requests run next: whoami and GET /api/v2/me name the
+// token's cut, and a row of kind answers answers as of it (asOfGate). The broker's verifier
+// marks a credential as at most one of these three kinds (ciphertoken.shapeOf).
 //
 // Once the caller is resolved and before anything is answered, every answer to a request whose
 // personal token resolved names that token's expiry (nameTokenExpiry, tokenExpiresHeader), its
@@ -2091,8 +2089,9 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 	// limitedTokenRefusal is the code and message the gate answers r with, and whether it refuses r
 	// at all, in the gate's order: a results token, an approve-only token, a confirmed box sign-in's
 	// token on a route that creates a credential, then a read-only token's cut and its call of a row
-	// that is no read. It is built once a mount, from the route's read, refusesACut and noPastAnswer
-	// above; a request it does not refuse answers the zero code.
+	// that is no read or that refuses it (Read.RefuseReadOnly). It is built once a mount, from the
+	// route's read, refusesACut and noPastAnswer above; a request it does not refuse answers the
+	// zero code.
 	limitedTokenRefusal := func(r *http.Request) (code apicode.Code, message string, refused bool) {
 		if !route.ResultsScope && resultsOnlyRequest(r) {
 			return apicode.ResultsOnlyToken, resultsOnlyRefusal(), true
@@ -2109,7 +2108,7 @@ func (s *server) refuseLimitedToken(route apiRoute, next http.HandlerFunc) http.
 			return
 		case refusesACut && !credential.Cut.IsZero():
 			return apicode.AsOfTokenNotServed, "this token reads Dispatch as of " + cutText(credential.Cut) + noPastAnswer, true
-		case !read:
+		case !read || route.Read.RefuseReadOnly:
 			return apicode.ReadOnlyToken, readOnlyRefusal, true
 		}
 		return
