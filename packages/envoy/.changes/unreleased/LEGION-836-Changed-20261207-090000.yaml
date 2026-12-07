@@ -1,0 +1,24 @@
+kind: Changed
+body: |-
+  `envoy-infra:aws:NatsService` and `envoy-infra:aws:WebhookListener` make what they run on unless
+  the operator names an existing piece: given only the images, the tailnet credentials (NATS) and the
+  machine id, NATS URLs and webhooks (the listener), each makes its own VPC with private and public
+  subnets, an internet gateway and one NAT gateway, its task's security group (its own port from the
+  VPC's CIDR, egress anywhere), an ECS cluster, its execution and task roles (the execution role reads
+  exactly the secrets the task injects; NATS's task role writes its own two file systems; both open
+  ECS Exec's channels) and the private DNS namespace `<name>.internal`, and the listener its API token
+  (a 64-character random token in a secret it makes, which needs a `random` provider) and an alarm
+  topic with no subscription. New inputs `permissionsBoundaryArn`, `iamPath` and `namePrefix` apply
+  to every role a component makes. Every other input left out is derived from the component's name or
+  takes a fixed default (`cpu`/`memory` NATS 512/1024 and listener 256/512, `logRetentionDays` 30,
+  `metricNamespace` `Envoy/<name>`, `region` the aws provider's, NATS `serverArgs` JetStream on
+  `/data`, listener `listenHost` 0.0.0.0 and `natsReplicas` 1). The listener's `targetGroupArn` is
+  required only while `webhooks` lists one, it takes `subnetIds` without `vpcId` (reading the first
+  subnet's VPC through its provider), and gains an optional `platformVersion`. New outputs `vpcId`,
+  `subnetIds`, `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
+  `executionRoleArn` and `taskRoleArn` on both, and `apiTokenSecretArn` on the listener, let a second
+  component take the first one's network. A program that names every piece registers exactly what it
+  registered before.
+time: 2026-12-07T09:00:00Z
+custom:
+  Issue: LEGION-836

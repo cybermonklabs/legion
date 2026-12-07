@@ -318,6 +318,20 @@ func natsSeedRows() []seedRow[envoyaws.NatsServiceArgs] {
 			a.CloudMapNamespaceName = pulumi.String(v)
 			return v
 		}},
+		// The role settings, which reach a role only the component makes.
+		{input: "iamPath", set: func(a *A, s bool) string {
+			a.TaskRoleArn, a.IamPath = nil, "/"+pick(s, lowerSeed, "envoy")+"/"
+			return a.IamPath
+		}},
+		{input: "namePrefix", set: func(a *A, s bool) string {
+			a.TaskRoleArn, a.NamePrefix = nil, pick(s, testSeed, "example-")
+			return a.NamePrefix
+		}},
+		{input: "permissionsBoundaryArn", set: func(a *A, s bool) string {
+			v := exampleBoundary + "-" + pick(s, testSeed, "other")
+			a.TaskRoleArn, a.PermissionsBoundaryArn = nil, pulumi.String(v)
+			return v
+		}},
 	}
 }
 
@@ -462,6 +476,28 @@ func listenerSeedRows() []seedRow[envoyaws.WebhookListenerArgs] {
 		{input: "natsServiceArn", orders: true, set: func(a *A, s bool) string {
 			v := "example-nats-service-" + pick(s, testSeed, "other")
 			a.NatsServiceArn = pulumi.String(v)
+			return v
+		}},
+		{input: "platformVersion", set: func(a *A, s bool) string {
+			a.PlatformVersion = pick(s, testSeed, "1.4.0")
+			return a.PlatformVersion
+		}},
+		{input: "vpcId", set: func(a *A, s bool) string {
+			v := "vpc-" + pick(s, lowerSeed, "other")
+			a.VpcId = pulumi.String(v)
+			return v
+		}},
+		{input: "iamPath", set: func(a *A, s bool) string {
+			a.TaskRoleArn, a.IamPath = nil, "/"+pick(s, lowerSeed, "envoy")+"/"
+			return a.IamPath
+		}},
+		{input: "namePrefix", set: func(a *A, s bool) string {
+			a.TaskRoleArn, a.NamePrefix = nil, pick(s, testSeed, "example-")
+			return a.NamePrefix
+		}},
+		{input: "permissionsBoundaryArn", set: func(a *A, s bool) string {
+			v := exampleBoundary + "-" + pick(s, testSeed, "other")
+			a.TaskRoleArn, a.PermissionsBoundaryArn = nil, pulumi.String(v)
 			return v
 		}},
 	}
