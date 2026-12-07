@@ -21,11 +21,21 @@ import (
 // may take fewer, the states its route writes, and none the store does not hold. A `state` enum
 // of something else - an ask's, a check's, a pinned block's - names no node state and is passed
 // over. Both the document the emitter writes now and the one committed beside the clients are
-// read.
+// read. Three schemas describe a project's access rather than a node - AccessAnswer,
+// ProjectAccess and ProjectAccessInput, each carrying the projects row's visibility, which the
+// column's check holds to `public` or `private` (migration 20261116015736) and model.ProjectPublic
+// and model.ProjectPrivate spell: the `visibility` enum of each of those components is held to
+// those two values, every other `visibility` enum to the node's two, and each of the three must
+// declare one, so a node enum written on a project schema, a project enum written on any other
+// schema, and a project schema dropped or renamed all fail.
 func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 	t.Parallel()
 	states := slices.Sorted(slices.Values(graphstore.NodeStates()))
 	visibilities := slices.Sorted(slices.Values([]string{graphstore.VisibilityProject, graphstore.VisibilityAuthor}))
+	projectVisibilities := slices.Sorted(slices.Values([]string{model.ProjectPublic, model.ProjectPrivate}))
+	// projectAccessSchemas are the components whose visibility is the projects row's: what a
+	// project's access answer, its access read and its access write carry.
+	projectAccessSchemas := []string{"AccessAnswer", "ProjectAccess", "ProjectAccessInput"}
 	rendered, _ := readOpenAPI(t, apiV1)
 	for name, document := range map[string][]byte{"the emitted document": rendered, "the committed document": committedOpenAPI(t)} {
 		var tree any
@@ -33,6 +43,7 @@ func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 			t.Fatalf("decode %s: %v", name, err)
 		}
 		held := 0
+		heldProjects := map[string]bool{}
 		walkOpenAPI(tree, "", func(path string, object map[string]any) {
 			properties, _ := object["properties"].(map[string]any)
 			for _, field := range []string{"state", "visibility"} {
@@ -50,8 +61,13 @@ func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 				at := path + "/properties/" + field
 				if field == "visibility" {
 					held++
-					if !slices.Equal(values, visibilities) {
-						t.Errorf("%s declares %s as one of %v; a node's visibility is one of %v", name, at, values, visibilities)
+					want, of := visibilities, "a node's visibility"
+					if schema, component := strings.CutPrefix(path, "/components/schemas/"); component && slices.Contains(projectAccessSchemas, schema) {
+						want, of = projectVisibilities, "a project's visibility (projects.visibility)"
+						heldProjects[schema] = true
+					}
+					if !slices.Equal(values, want) {
+						t.Errorf("%s declares %s as one of %v; %s is one of %v", name, at, values, of, want)
 					}
 					continue
 				}
@@ -68,6 +84,11 @@ func TestEveryNodeStateAndVisibilityEnumIsTheStoresValues(t *testing.T) {
 				}
 			}
 		})
+		for _, schema := range projectAccessSchemas {
+			if !heldProjects[schema] {
+				t.Errorf("%s declares no visibility enum on the component %s, which describes a project's access", name, schema)
+			}
+		}
 		if held == 0 {
 			t.Fatalf("%s declares no node state or visibility enum anywhere: the walk read nothing worth checking", name)
 		}
