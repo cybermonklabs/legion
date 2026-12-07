@@ -5,10 +5,10 @@ import { fileURLToPath } from "node:url";
 import { skipWithoutIgnoreMasks } from "@legion/test-fixtures/held-process";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 
-import { ignoreMask } from "../../scripts/signal-ignores";
+import { ignoreMask } from "../signal-ignores";
 import { rowLimit, runBounded } from "./bounded-subprocess";
 
-// What scripts/signal-ignores.ts reads of the signals this process was started with ignored, and
+// What e2e/signal-ignores.ts reads of the signals this process was started with ignored, and
 // which stop listeners the harness arms from it (`armsStopListener`). Each process row runs a
 // script of its own that imports the module, arms a SIGHUP listener of its own (which clears the
 // mask's bit, so a read made after it would see nothing ignored), and prints what the module
@@ -18,7 +18,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 const withoutMasks = skipWithoutIgnoreMasks(
   "packages/dispatch/e2e/__tests__/signal-ignores.test.ts"
 );
-const module = fileURLToPath(new URL("../../scripts/signal-ignores.ts", import.meta.url));
+const module = fileURLToPath(new URL("../signal-ignores.ts", import.meta.url));
 const stubs = temporaryDirectory("signal-ignores-");
 const script = join(stubs, "read.ts");
 /** A preload that has the module read a status file that does not exist, as on a machine with no
@@ -46,7 +46,7 @@ import { readFileSync } from "node:fs";
 plugin({
   name: "an unreadable /proc/self/status",
   setup(build) {
-    build.onLoad({ filter: /\\/scripts\\/signal-ignores\\.ts$/ }, ({ path }) => {
+    build.onLoad({ filter: /\\/e2e\\/signal-ignores\\.ts$/ }, ({ path }) => {
       const source = readFileSync(path, "utf8");
       if (!source.includes('"/proc/self/status"')) throw new Error("no /proc/self/status read in " + path);
       return { contents: source.replace('"/proc/self/status"', '"/nonexistent/proc/self/status"'), loader: "ts" };
