@@ -73,6 +73,7 @@ Use the gutter arrow or Mod+Alt+F to fold or unfold a heading or list item.
 A heading folds its section up to, but not including, the next heading of equal or higher level.
 Your own move keeps your folds, and a folded heading you move stays folded over the same section.
 A fold hides only the blocks its section held when you folded it, so a block you add, move or drop there later stays visible.
+While a long document is still loading, the blocks that arrive inside a folded section are hidden with it, and the fold stays closed.
 Another reader's change that takes away a folded heading, or adds or takes away a block anywhere inside a folded section or list item, opens that fold whole.
 Their move, deletion or Enter there opens it, even inside a nested list, but their typing inside a hidden block keeps it closed.
 A drop lands where its line shows, never among a fold's hidden blocks.

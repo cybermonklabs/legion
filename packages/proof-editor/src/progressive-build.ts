@@ -52,10 +52,12 @@
  * `isChangeOrigin` exactly as `_forceRerender`'s own transaction does, so every plugin that
  * tells a remote change from a reader's - the block-id stamp (`./editor/schema/block-ids.ts`)
  * and the ask content rule (`./ask-content.ts`) - reads the build as what it is, none of it is
- * undoable, and none of it is written back to the Yjs document. A change another person makes
- * while the batches run is applied to the editor in the task it arrives in, for the block it
- * touched, with the reader's cursor kept, so their next keystroke neither writes over it nor
- * writes at a stale index.
+ * undoable, and none of it is written back to the Yjs document. Each batch also carries
+ * `BUILD_BATCH_META`, since `isChangeOrigin` alone does not tell it from another person's
+ * change, so a fold the reader makes while the batches run (`./outliner-folds.ts`) stays closed
+ * as the rest of the document arrives. A change another person makes while the batches run is
+ * applied to the editor in the task it arrives in, for the block it touched, with the reader's
+ * cursor kept, so their next keystroke neither writes over it nor writes at a stale index.
  */
 import type { Fragment, Node as ProseMirrorNode, Schema } from "@milkdown/kit/prose/model";
 import { TextSelection, type Transaction } from "@milkdown/kit/prose/state";
@@ -202,6 +204,14 @@ export function isTheDocumentsOwn(tr: Transaction): boolean {
   const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
   return meta?.isChangeOrigin === true;
 }
+
+/** The meta `place` sets, as `true`, on each batch it puts in the editor: the first replaces the
+ *  empty document Milkdown created, and each one after it appends the document's next blocks
+ *  after the last one built, which moves no position before them. A batch is the document's own
+ *  blocks arriving, and no reader's change; `ySyncPluginKey`'s `isChangeOrigin`, which it carries
+ *  too, also marks another person's change drawn while the batches run (`redraw`,
+ *  `restructure`). */
+export const BUILD_BATCH_META = "proof-editor:build-batch";
 
 /** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` uses. */
 interface DOMObserver {
@@ -427,8 +437,9 @@ export async function buildTheDocumentInBatches({
     );
   };
 
-  /** Puts `content` in the editor: the first batch replaces the empty document Milkdown
-   *  created, and every batch after it is appended at the end. */
+  /** Puts `content` in the editor, marked as a batch (`BUILD_BATCH_META`): the first batch
+   *  replaces the empty document Milkdown created, and every batch after it is appended at the
+   *  end. */
   const place = (content: Fragment, first: boolean): void => {
     change((tr) => {
       if (first) {
@@ -436,6 +447,7 @@ export async function buildTheDocumentInBatches({
       } else {
         tr.insert(tr.doc.content.size, content);
       }
+      tr.setMeta(BUILD_BATCH_META, true);
     });
   };
 

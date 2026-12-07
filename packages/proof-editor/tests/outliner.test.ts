@@ -35,7 +35,7 @@ import { dispatchAsOwnUndoStep, EditorUndoManager } from "../src/shared-undo";
 import { serverBlockSchema } from "./block-schema-fixture";
 import { withDomWindow } from "./dom-window";
 import { press, withMarksEditor } from "./marks-editor";
-import { paragraphs } from "./progressive-build-fixture";
+import { everyBlockText, paragraphs } from "./progressive-build-fixture";
 
 function paragraph(doc: Node, text: string): { node: Node; pos: number } {
   let result: { node: Node; pos: number } | undefined;
@@ -1755,6 +1755,92 @@ test("a peer's typing inside a hidden paragraph keeps the fold closed", async ()
     { undo: "shared" }
   );
 });
+
+/** The blocks of the first batch of a progressive build, its first eight
+ *  (`FIRST_BATCH_BLOCKS` in `src/progressive-build.ts`): the section of "Folded" runs to their
+ *  end. */
+const firstBatchTexts = [
+  "Title",
+  "Intro",
+  "Folded",
+  "Hidden one",
+  "Hidden two",
+  "Hidden three",
+  "Hidden four",
+  "Hidden five",
+];
+
+// A fold the reader makes while the document still loads. Each batch of the build after the
+// first (`place` in `src/progressive-build.ts`) is the rest of the document arriving, not another
+// reader's change: it opens no fold, and a folded section hides the blocks the batch adds to it.
+for (const { name, rest, hidden } of [
+  {
+    name: "stays folded over the next batch's blocks in its section and shows a block after it",
+    rest: "Hidden six\n\nHidden seven\n\n## After\n\nAfter body\n",
+    hidden: [...firstBatchTexts.slice(3), "Hidden six", "Hidden seven"],
+  },
+  {
+    name: "keeps its section and shows a next batch that starts with a heading of its level",
+    rest: "## Next\n\nNext body\n",
+    hidden: firstBatchTexts.slice(3),
+  },
+]) {
+  test(`a heading folded while the document builds ${name}`, async () => {
+    const { parseMarkdown } = await createHeadlessProof();
+    const full = parseMarkdown(
+      `# Title\n\nIntro\n\n## Folded\n\n${firstBatchTexts.slice(3).join("\n\n")}\n\n${rest}`
+    );
+    const ydoc = new Y.Doc();
+    const fragment = ydoc.getXmlFragment("prosemirror");
+    prosemirrorToYXmlFragment(full, fragment);
+    try {
+      await withDomWindow(async () => {
+        const root = document.body.appendChild(document.createElement("div"));
+        const held = Promise.withResolvers<"held">();
+        const released = Promise.withResolvers<void>();
+        const construction = await constructProofEditor(root, {
+          betweenBatches: (batchesDone) => {
+            if (batchesDone !== 1) return endOfTask();
+            held.resolve("held");
+            return released.promise;
+          },
+          heatMapMode: "hidden",
+          onMarkClick: () => {},
+          onMarkHover: () => {},
+          user: { color: "#0369a1", name: "alice" },
+          ydoc,
+        });
+        const { view } = construction;
+        const building = construction.bind();
+        try {
+          expect(await Promise.race([held.promise, building.then(() => "ended" as const)])).toBe(
+            "held"
+          );
+          expect(blockTexts(view.state.doc)).toEqual(firstBatchTexts);
+          const folded = paragraph(view.state.doc, "Folded").pos;
+          caretIn(view, "Intro", 0);
+          expect(toggleFold(view, folded)).toBe(true);
+          expect(hiddenTexts(view)).toEqual(firstBatchTexts.slice(3));
+          released.resolve();
+          await building;
+          expect(blockTexts(view.state.doc)).toEqual(blockTexts(full));
+          expect(everyBlockText(fragment)).toEqual(blockTexts(full));
+          expect(view.state.doc.toJSON()).toEqual(
+            view.state.schema.nodeFromJSON(yDocToProsemirrorJSON(ydoc)).toJSON()
+          );
+          expect(foldedAt(view)).toEqual([folded]);
+          expect(hiddenTexts(view)).toEqual(hidden);
+        } finally {
+          await construction.destroy();
+          released.resolve();
+          await building;
+        }
+      });
+    } finally {
+      ydoc.destroy();
+    }
+  });
+}
 
 test("typing above a folded heading, the reader's and a peer's, moves the fold with it and hides the same blocks", async () => {
   await withMarksEditor(

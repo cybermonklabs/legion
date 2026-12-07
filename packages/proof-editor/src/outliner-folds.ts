@@ -20,6 +20,7 @@ import {
   type SiblingView,
   sectionEnd,
 } from "./outliner-structure";
+import { BUILD_BATCH_META } from "./progressive-build";
 
 interface FoldRange {
   from: number;
@@ -28,11 +29,12 @@ interface FoldRange {
 
 interface FoldState {
   /** Each of the reader's folds, by the position of its heading or list item. A heading's fold
-   *  holds the blocks it hides, by ID: those its section held when it was folded. A block that
-   *  enters the section later is never one of them, and the reader's own stays drawn. A change
-   *  that takes a held block away opens the fold, and so does another reader's change that puts
-   *  a block in the fold or takes one from it, at any depth. A list item's fold holds no IDs: it
-   *  hides the item's blocks after its first paragraph. */
+   *  holds the blocks it hides, by ID: those its section held when it was folded, and those a
+   *  batch of the document's build adds to the section later (`grownByBatch`). Any other block
+   *  that enters the section later is never one of them, and the reader's own stays drawn. A
+   *  change that takes a held block away opens the fold, and so does another reader's change
+   *  that puts a block in the fold or takes one from it, at any depth. A list item's fold holds
+   *  no IDs: it hides the item's blocks after its first paragraph. */
   folds: ReadonlyMap<number, ReadonlySet<string> | undefined>;
   decorations: FoldDecorations;
 }
@@ -363,6 +365,38 @@ function keptFolds(tr: Transaction, previous: FoldState, before: Node): FoldStat
   return kept;
 }
 
+/** The folds after `tr`, a batch of the document's build (`BUILD_BATCH_META`), which appends the
+ *  document's next blocks after the last one built, from `before` to `tr.doc`, and moves no
+ *  position before them. A batch is no reader's change and opens no fold: each heading's fold
+ *  whose section it extends, up to the next heading of the same or a higher level, holds the
+ *  batch's blocks in that section too, so they are hidden with it. A list item's fold, and a
+ *  heading's inside another block, gains none, since a batch adds top-level blocks alone. The
+ *  first batch finds no fold: the reader has nothing to fold before it. Undefined where no fold
+ *  gains a block, so the batch changes no fold's hidden blocks. */
+function grownByBatch(
+  tr: Transaction,
+  folds: FoldState["folds"],
+  before: Node
+): FoldState["folds"] | undefined {
+  const start = before.content.size;
+  let grown: Map<number, ReadonlySet<string> | undefined> | undefined;
+  for (const [pos, holds] of folds) {
+    if (!holds) continue;
+    const end = sectionEnd(tr.doc, pos);
+    if (end <= start) continue;
+    const joined = new Set(holds);
+    for (let index = before.childCount, at = start; at < end; index++) {
+      const block = tr.doc.child(index);
+      const id = blockIdOf(block);
+      if (id) joined.add(id);
+      at += block.nodeSize;
+    }
+    grown ??= new Map(folds);
+    grown.set(pos, joined);
+  }
+  return grown;
+}
+
 /** The siblings the reader sees in `state`, through which a move or a drop finds its neighbour and
  *  its landing place: among its siblings, a block is hidden where a heading's fold hides it, as
  *  the decorations draw it. A list item's fold hides the item's own blocks, never a sibling of the
@@ -474,25 +508,33 @@ export const outlinerFoldsPlugin = $prose(
           const change = tr.getMeta(outlineFoldsKey) as FoldChange | undefined;
           if (!tr.docChanged && !tr.selectionSet && !change) return previous;
           if (previous.folds.size === 0 && !change) return previous;
-          const carried = change ? undefined : keptFolds(tr, previous, oldState.doc);
+          // A batch of the document's build changes only the folds whose sections it extends,
+          // and leaves every other fold, and the decorations, as they were (`grownByBatch`).
+          const batch = !change && tr.getMeta(BUILD_BATCH_META) === true;
+          const grown = batch ? grownByBatch(tr, previous.folds, oldState.doc) : undefined;
+          if (batch && !grown) return previous;
+          const carried = change || batch ? undefined : keptFolds(tr, previous, oldState.doc);
           if (carried) return carried;
           const restoring = change && "restore" in change ? change.restore : undefined;
           // Each fold by position, with the block IDs a heading's fold holds.
           const folds = new Map<number, ReadonlySet<string> | undefined>(restoring);
           const missing = new Map<string, ReadonlySet<string> | undefined>();
-          // Another reader's change, as y-prosemirror brings it from the room. The shared undo's
-          // own Yjs writes come back the same way, marked as an undo or redo: they are the
-          // reader's own, as is every transaction without the mark.
+          // Another reader's change: a transaction marked as y-prosemirror marks what it brings
+          // from the room, as the build (`./progressive-build.ts`) marks another person's change
+          // it draws while it runs. A batch of the build carries the same mark and is no
+          // reader's change, so it is left out here. The shared undo's own Yjs writes come back
+          // marked as an undo or redo: they are the reader's own, as is every transaction
+          // without the mark.
           const sync = tr.getMeta(ySyncPluginKey) as
             | { isChangeOrigin?: boolean; isUndoRedoOperation?: boolean }
             | undefined;
           const span =
-            tr.docChanged && sync?.isChangeOrigin && !sync.isUndoRedoOperation
+            tr.docChanged && !batch && sync?.isChangeOrigin && !sync.isUndoRedoOperation
               ? changedSpan(oldState.doc, tr.doc)
               : undefined;
           // Each fold that change reaches, by block ID, with its position before the change.
           const touched = new Map<string, number>();
-          for (const [pos, holds] of previous.folds) {
+          for (const [pos, holds] of grown ?? previous.folds) {
             if (restoring) break;
             const mapped = tr.mapping.mapResult(pos, 1);
             const at = mapped.pos;
@@ -542,8 +584,9 @@ export const outlinerFoldsPlugin = $prose(
             // every block it holds in its section opens whole: another reader's change, a move's
             // cut among them, took that block away. Another reader's change that puts a block in
             // the fold or takes one from it, at any depth, opens it whole too, so no block they
-            // add stands drawn inside a closed fold; their typing keeps it. The reader's own new
-            // block stays drawn, and their own move puts its folds back after its paste
+            // add stands drawn inside a closed fold; their typing keeps it. A batch of the build
+            // adds its blocks in a folded section to that fold, which stays closed. The reader's
+            // own new block stays drawn, and their own move puts its folds back after its paste
             // (`restoreFolds`). A fold that would hide the caret or a find match opens too.
             if (
               blocks.length === 0 ||
