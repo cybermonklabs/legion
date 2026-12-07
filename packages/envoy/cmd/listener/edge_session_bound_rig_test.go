@@ -14,6 +14,7 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"slices"
 	"strings"
@@ -42,6 +43,9 @@ type boundRig struct {
 	hop      edgeAgentHop
 	hopToken string
 	client   *edgeAgentClient
+	// private is set on a rig whose deployment marks projects private (newPrivateBoundRig): its
+	// shared listeners connect as the hub's static users that read them (natsURLOf).
+	private bool
 }
 
 // newBoundRig starts the hub, listing a listener entry for each of shared and the edge-session
@@ -54,16 +58,54 @@ func newBoundRig(t *testing.T, shared ...string) *boundRig {
 	return r
 }
 
-// startShared starts machine's shared listener on natsURL (the hub's, or a proxy of it), with the
+// newPrivateBoundRig is newBoundRig for a deployment that marks each project of private private,
+// naming its people (edgeAgentHub.markPrivate), before any listener starts: each of shared connects
+// as the hub's static user whose grant reads envoy_private_projects and every project's private
+// form (edgeAgentPrivateListener), as edgeAgentStack's shared listener does where a row marks
+// projects private, so its view reads those projects private.
+func newPrivateBoundRig(t *testing.T, private map[string][]string, shared ...string) *boundRig {
+	t.Helper()
+	r := &boundRig{binary: cmdtest.Build(t, "envoy-listener"), dispatch: newEdgeAgentDispatch(t), hop: newEdgeAgentHop(t), client: newEdgeAgentClient(), private: true}
+	static := make([]testnats.StaticUser, len(shared))
+	for i, machine := range shared {
+		static[i] = edgeAgentPrivateListener(machine)
+	}
+	r.hub = startEdgeAgentHub(t, r.dispatch, nil, []string{edgeAgentMachineA}, static...)
+	for _, project := range slices.Sorted(maps.Keys(private)) {
+		r.hub.markPrivate(t, project, private[project]...)
+	}
+	r.hopToken = r.hop.token(t, edgeAgentAccount(edgeAgentMachineA))
+	return r
+}
+
+// natsURLOf is the hub's URL machine's shared listener connects to: with its static user's name
+// and password on a private rig (privateRigUser), and bare otherwise, where it presents its
+// platform token to the auth service. A proxy of it (testnats.StartProxy) keeps the credentials.
+func (r *boundRig) natsURLOf(t *testing.T, machine string) string {
+	t.Helper()
+	if r.private {
+		return privateRigUser(t, r.hub.url, machine)
+	}
+	return r.hub.url
+}
+
+// startShared starts machine's shared listener on natsURL (natsURLOf, or a proxy of it), with the
 // shared token and the edge hop's settings, and waits for it to serve.
 func (r *boundRig) startShared(t *testing.T, machine, natsURL string) *listenerProcess {
 	t.Helper()
-	process := startEdgeAgentProcess(t, r.binary, "the shared listener "+machine, machine,
-		append([]string{
-			"NATS_URLS=" + natsURL,
-			bus.ServiceTokenFileEnvVar + "=" + r.hub.tokens[machine],
-			"ENVOY_API_TOKEN=" + listenerTestToken,
-		}, r.hop.env(r.dispatch, edgeAgentMachineA)...)...)
+	return r.startSharedOn(t, cmdtest.HoldPort(t), machine, natsURL)
+}
+
+// startSharedOn is startShared on held, a port the caller held first because a setting of extra,
+// added to the listener's environment, names it (ENVOY_PUBLIC_URL).
+func (r *boundRig) startSharedOn(t *testing.T, held *cmdtest.HeldPort, machine, natsURL string, extra ...string) *listenerProcess {
+	t.Helper()
+	credential := []string{"NATS_URLS=" + natsURL, bus.ServiceTokenFileEnvVar + "=" + r.hub.tokens[machine]}
+	if r.private {
+		credential = []string{"NATS_URLS=" + natsURL}
+	}
+	process := startEdgeAgentProcessOn(t, held, r.binary, "the shared listener "+machine, machine,
+		slices.Concat(credential, []string{"ENVOY_API_TOKEN=" + listenerTestToken}, r.hop.env(r.dispatch, edgeAgentMachineA), extra)...)
 	awaitReadyz(t, process)
 	return process
 }
@@ -219,9 +261,9 @@ func (r *boundRig) interestTopics(t *testing.T, sessionID string) []string {
 	return stored.Topics
 }
 
-// heldRegistrationAnswer is the answer to one registration a test sends while it holds something
-// of it.
-type heldRegistrationAnswer struct {
+// asyncAnswer is the answer to one request a test sends while it holds something of
+// it.
+type asyncAnswer struct {
 	status int
 	body   string
 	err    error
@@ -229,20 +271,26 @@ type heldRegistrationAnswer struct {
 
 // registerAsync sends the registration of sessionID at epoch, following topics, through the
 // listener as the edge forwards credential's request, and answers on the channel it returns.
-func (r *boundRig) registerAsync(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, sessionID, epoch string, topics ...string) <-chan heldRegistrationAnswer {
+func (r *boundRig) registerAsync(t *testing.T, listener *listenerProcess, credential edgeAgentCredential, sessionID, epoch string, topics ...string) <-chan asyncAnswer {
 	t.Helper()
-	answered := make(chan heldRegistrationAnswer, 1)
+	return r.sendAsync(t, listener, http.MethodPost, "/v1/interests/subscribe", consumerRegistration(sessionID, epoch, topics...), r.forwarded(credential))
+}
+
+// sendAsync sends method path with body and header to the listener, and answers on the channel it
+// returns.
+func (r *boundRig) sendAsync(t *testing.T, listener *listenerProcess, method, path, body string, header http.Header) <-chan asyncAnswer {
+	t.Helper()
+	answered := make(chan asyncAnswer, 1)
 	ctx := testwait.Context(t)
 	go func() {
-		status, _, body, err := r.client.send(ctx, listener.port, http.MethodPost, "/v1/interests/subscribe",
-			consumerRegistration(sessionID, epoch, topics...), r.forwarded(credential))
-		answered <- heldRegistrationAnswer{status: status, body: body, err: err}
+		status, _, answer, err := r.client.send(ctx, listener.port, method, path, body, header)
+		answered <- asyncAnswer{status: status, body: answer, err: err}
 	}()
 	return answered
 }
 
-// awaitAnswer waits for the answer registerAsync sends, failing the test past the listener's wait.
-func awaitAnswer(t *testing.T, answered <-chan heldRegistrationAnswer, what string) heldRegistrationAnswer {
+// awaitAnswer waits for the answer sendAsync sends, failing the test past the listener's wait.
+func awaitAnswer(t *testing.T, answered <-chan asyncAnswer, what string) asyncAnswer {
 	t.Helper()
 	select {
 	case answer := <-answered:
@@ -252,7 +300,7 @@ func awaitAnswer(t *testing.T, answered <-chan heldRegistrationAnswer, what stri
 		return answer
 	case <-time.After(listenerWaitBound(t)):
 		t.Fatalf("%s was never answered", what)
-		return heldRegistrationAnswer{}
+		return asyncAnswer{}
 	}
 }
 

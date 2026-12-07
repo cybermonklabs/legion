@@ -62,19 +62,22 @@ body: |-
   every other caller keeps the admission it had. The request is held as a limited member's is, to
   the projects Dispatch answers the token sees now, and a registration that names a GitHub topic is
   refused `403 github_not_served`, a GitHub topic in a private project's form among them. The
-  first edge-forwarded registration of a session binds it to
-  its token on its `envoy_sessions` record (`edge_token`, `edge_owner`, `edge_checked_at`) before
-  anything else of the session changes, and reads that binding again before each change another
-  session could suffer (the known-session principal, the release of role claims, the consumer and
-  the interest row); a later edge-forwarded request on a session another token or another
-  credential registered, its interests read included, is refused `403 session_not_bound`, a
-  second first registration of an id while the first is in flight is refused
-  `503 first_registration_in_flight` with `Retry-After`, a session's delete by its token removes
-  the record only while it is still bound to that token, and another credential's registration,
+  first edge-forwarded registration of a session binds it to its token on its `envoy_sessions`
+  record (`edge_token`, `edge_owner`, `edge_checked_at`) before anything else of the session
+  changes, and reads that binding again before each change another session could suffer (the
+  known-session principal, the release of role claims, the consumer and the interest row). An
+  edge-forwarded request records no admission on the replica: an edge-bound session's private
+  filters and frames are held to its record's projects. A role claim, an unsubscribe or a
+  registration's interest row written for an agent token is written back at the revision it landed
+  at once another credential took the session first. A later edge-forwarded request on a session
+  another token or another credential registered, its interests read included, is refused `403
+  session_not_bound`, a second first registration of an id while the first is in flight is refused
+  `503 first_registration_in_flight` with `Retry-After`, a session's delete by its token removes the
+  record only while it is still bound to that token, and another credential's registration,
   heartbeat or role claim ends the binding. An edge-bound session's frames go on
   `notifications.envoy.deliver.<token id>.<session id>`, its consumer holds at most 16 frames in
-  flight (what the edge's socket holds of the largest frames), and no task frame is published to
-  it. Each edge-forwarded request and edge check
+  flight (what the edge's socket holds of the largest frames), and no task frame is published to it.
+  Each edge-forwarded request and edge check
   writes Dispatch's answer on the record when its projects changed or it is 15 seconds old (and
   only an answer asked later than the one the record holds, in every writer), and
   the relay sends the session a frame only while that answer is younger than 40 seconds and names

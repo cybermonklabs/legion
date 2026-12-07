@@ -12,13 +12,15 @@ package main
 //     (bindEdgeRegistration, session.SessionRegistry.BindEdgeWithin), refused where the id's
 //     known-session record names another principal, and every later edge-forwarded request acts
 //     only on a session whose record names its token (edgeSessionNotBound), refused 403
-//     session_not_bound otherwise. A registration and a role claim read the binding again at the
-//     bucket's leader before each change another credential's session could suffer
-//     (reconfirmEdgeBinding), and a delete removes the record only at a revision bound to the
-//     token (session.DeleteConditions.EdgeToken), so a credential that took the session after the
-//     first read loses nothing to the token's request. The session's relay and reply subjects are
-//     spelled from the record alone (deliverySubjectOf, replySubjectOf), so the NATS auth
-//     service's grant, which is spelled with the token a connection presents
+//     session_not_bound otherwise. A registration reads the binding again at the bucket's leader
+//     before each change another credential's session could suffer (reconfirmEdgeBinding), a
+//     role claim's write and an unsubscribe's interest row are checked against it once they
+//     landed and taken back where it moved (requestChangeCheck), a delete removes the record only
+//     at a revision bound to the token (session.DeleteConditions.EdgeToken), and no edge request
+//     changes this replica's admissions (sessionDelivery.admit), so a credential that took the
+//     session after the first read loses nothing to the token's request. The session's relay and
+//     reply subjects are spelled from the record alone (deliverySubjectOf, replySubjectOf), so the
+//     NATS auth service's grant, which is spelled with the token a connection presents
 //     (natsgrant.EdgeSession), holds the binding too.
 //   - The recheck: every edge-forwarded request on a bound session, and the edge's check of it
 //     (edgeCheckHandler), writes Dispatch's answer on the record when its projects changed or the
@@ -252,33 +254,61 @@ func recheckEdgeRecord(ctx context.Context, logger *logging.Logger, sessions *se
 }
 
 // reconfirmEdgeBinding reads sessionID's record again at the bucket stream's leader
-// (session.SessionRegistry.StoredByWriter), within ctx, the request's own budget, right before a
-// change an edge-forwarded request of caller's token makes that another credential's session
-// could suffer: a registration's admission of its principal on the known-session record, its
-// release of the role claims the token's projects refuse, its record of the token's admission on
-// this replica, and each pass's consumer filter and interest row; a role claim's admission. It
-// answers nil while the record is still bound to caller's token, a write of the token's own since
-// the first read among them, an error wrapping session.ErrEdgeNotBound once it is not (another
-// credential registered the session, or claimed a role with it, and so ended the binding, or the
-// record is gone), and the read's own error for a read the leader did not answer. The first read
-// (bindEdgeRegistration, edgeSessionNotBound) fences only the writes of the record itself, whose
-// compare-and-swap refuses a record another credential took (session.ErrEdgeNotBound); no change
-// of the known-session record, the role bucket, the interest bucket, the consumer or this
-// replica's memory can be fenced on the session bucket's revision, so each is read for again.
-// What is left is the moment between this read and the change it precedes.
+// (session.SessionRegistry.StoredByWriter), within ctx, the request's own budget, around a change
+// an edge-forwarded request of caller's token makes that another credential's session could
+// suffer: right before a registration's admission of its principal on the known-session record,
+// its release of the role claims the token's projects refuse, and each pass's consumer filter and
+// interest row; and once a role claim's write or an unsubscribe's interest row has landed, as the
+// check that takes either back (requestChangeCheck). It answers nil while the record is still
+// bound to caller's token, a write of the token's own since the first read among them, an error
+// wrapping session.ErrEdgeNotBound once it is not (another credential registered the session, or
+// claimed a role with it, and so ended the binding, or the record is gone), and an error wrapping
+// errBindingUnread for a read the leader did not answer. The first read (bindEdgeRegistration,
+// edgeSessionNotBound) fences only the writes of the record itself, whose compare-and-swap refuses
+// a record another credential took (session.ErrEdgeNotBound); no change of the known-session
+// record, the role bucket, the interest bucket or the consumer can be fenced on the session
+// bucket's revision. A read before a change leaves the moment between it and the change; a check
+// after one leaves none, since a credential that took the session before the read is seen and the
+// change taken back, and one that took it after the read took it from the token's settled change.
 func reconfirmEdgeBinding(ctx context.Context, sessions *session.SessionRegistry, sessionID string, caller agenttoken.Caller) error {
 	entry, written, err := sessions.StoredByWriter(ctx, sessionID)
 	switch {
 	case err != nil:
-		return fmt.Errorf("read the binding of session %s again from the bucket's stream leader: %w", sessionID, err)
+		return fmt.Errorf("%w: read the binding of session %s again from the bucket's stream leader: %w", errBindingUnread, sessionID, err)
 	case !written || !entry.BoundTo(caller.TokenID):
 		return fmt.Errorf("session %s: %w", sessionID, session.ErrEdgeNotBound)
 	}
 	return nil
 }
 
-// refuseMovedBinding answers an edge-forwarded request whose binding, read again before a change
-// (reconfirmEdgeBinding), no longer holds or could not be read, with nothing further changed: 403
+// errBindingUnread is wrapped by reconfirmEdgeBinding's error for a read of a session's binding the
+// bucket stream's leader did not answer.
+var errBindingUnread = errors.New("the session's binding could not be read again")
+
+// requestChangeCheck is the check of a change r makes on sessionID once the change has landed
+// (store.WriteCheck): for a request an edge forwarded with its caller's agent token, a read of the
+// session's binding again at the bucket stream's leader (reconfirmEdgeBinding), whose refusal has
+// the store take the change back at the revision it landed at; nil, no check, for every other
+// request. A role claim's write (roleSetHandler) and an unsubscribe's interest row (the
+// unsubscribe route) take it, neither of which the session bucket's revision fences.
+func requestChangeCheck(r *http.Request, sessions *session.SessionRegistry, sessionID string) store.WriteCheck {
+	caller, forwarded := agentCallerOf(r)
+	if !forwarded {
+		return nil
+	}
+	return func(ctx context.Context) error {
+		return reconfirmEdgeBinding(ctx, sessions, sessionID, caller)
+	}
+}
+
+// movedBinding reports whether err is reconfirmEdgeBinding's refusal: the session's binding moved
+// to another credential, or could not be read again (refuseMovedBinding answers either).
+func movedBinding(err error) bool {
+	return errors.Is(err, session.ErrEdgeNotBound) || errors.Is(err, errBindingUnread)
+}
+
+// refuseMovedBinding answers an edge-forwarded request whose binding, read again around a change
+// (reconfirmEdgeBinding), no longer holds or could not be read, with nothing of its own changed: 403
 // session_not_bound for a session another credential took since the request's first read, and
 // the bus-unavailable 503 for a read that did not answer.
 func refuseMovedBinding(w http.ResponseWriter, logger *logging.Logger, sessionID, path string, err error) {

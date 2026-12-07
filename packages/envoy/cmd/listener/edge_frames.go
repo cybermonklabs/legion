@@ -629,16 +629,20 @@ func ownFrameAgentSubject(sessionID string, projects []string, subject string) b
 }
 
 // sessionAdmissions is the verified caller of each session's latest registration or role claim on
-// this replica (subscribeHandler, and the claim's admit in api.go): the projects its broker token
-// lists (ciphertoken.Caller.Projects) and the person it acts for (ciphertoken.Caller.Person), none
-// of either for a request that presented no broker token. Every listener records it: each
-// session's private consumer filters and the relay's private frames are held to it
-// (sessionDelivery.privateFilterProjects, sessionRelays.privateVerdict), and an edge
-// listener holds every frame of the session to its projects (sessionRelays.edgeWithholds). It is
-// memory only and is never read back from a record, which any writer of the bus could forge: a
-// session this replica admitted no registration or role claim of since it started has none here,
-// and the relay holds its frames in its consumer, at the edge every frame and elsewhere every frame
-// in a private form, until it registers or claims a role through this replica
+// this replica that no edge forwarded (subscribeHandler, and the claim's admit in api.go): the
+// projects its broker token lists (ciphertoken.Caller.Projects) and the person it acts for
+// (ciphertoken.Caller.Person), none of either for a request that presented no broker token. The
+// private consumer filters of a session whose record is bound to no agent token and the relay's
+// private frames to it are held to it (sessionDelivery.privateFilterProjects,
+// sessionRelays.privateVerdict), and a limited member's every frame (sessionRelays.edgeWithholds).
+// An edge-forwarded request records nothing here (sessionDelivery.admit): an edge-bound session's
+// filters and frames are held to its record (sessionDelivery.heldAdmission,
+// sessionRelays.edgeBoundVerdict), so no edge request changes the admission of a session another
+// credential holds. It is memory only and is never read back from a record, which any writer of
+// the bus could forge: a session bound to no token that this replica admitted no registration or
+// role claim of since it started has none here, and the relay holds in its consumer each of its
+// frames the rule of closing and private projects cannot weigh without one
+// (sessionRelays.privateVerdict) until it registers or claims a role through this replica
 // (sessionRelays.relayNATS), which the plugin does at every heartbeat. An entry is forgotten once
 // its session's record has left the session cache (prune): the map holds the sessions whose records
 // the bucket holds and those admitted within the last admissionGrace, each one session id, its

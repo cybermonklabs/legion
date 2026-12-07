@@ -14,6 +14,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -141,6 +142,28 @@ func (r *SessionRegistry) EdgeBound(sessionID string) bool {
 	cs, ok := r.cache.Get(sessionID)
 	r.mu.RUnlock()
 	return ok && !cs.expired(now) && cs.entry.Edge != nil
+}
+
+// EdgeSessionsListing is every session this registry's copy holds a record of bound to an agent
+// token (SessionEntry.Edge) that lists project, and with project "" every such session whose record
+// lists any project. A record past its deadline is no record, as Get reads it. It takes only the
+// shared lock. An edge-bound session's private consumer filters are those of its record's projects
+// (cmd/listener's sessionDelivery.privateFilterProjects), so these are the edge-bound sessions a
+// change of project's private key asks the filters of again (cmd/listener's followPrivateProjects).
+func (r *SessionRegistry) EdgeSessionsListing(project string) []string {
+	now := r.now()
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var sessions []string
+	for sessionID, cs := range r.cache.All() {
+		if cs.entry.Edge == nil || cs.expired(now) {
+			continue
+		}
+		if (project == "" && len(cs.entry.Projects) > 0) || slices.Contains(cs.entry.Projects, project) {
+			sessions = append(sessions, sessionID)
+		}
+	}
+	return sessions
 }
 
 // edgePlaceholderAbandoned is how old a placeholder (SessionEntry.EdgePlaceholder) grows before

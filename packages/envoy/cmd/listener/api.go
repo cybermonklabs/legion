@@ -2781,22 +2781,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		claimantInstanceID := body.ClientInstanceID
 		// The refresh names this machine as the session's relay, so a claim made through
 		// another replica than the one the session registered through moves the relay here. A
-		// relay holds the session's frames to the projects and person of the token this replica
-		// admitted it on (sessionAdmissions): at the edge every frame, and relays nothing to a
-		// session it admitted none of, and on every listener each frame of a closing or private
-		// project. So the claim records the admission of its own token first, as a registration
-		// does (subscribeHandler): the relay the refresh starts here has it, and the session's
-		// messages keep reaching it before its next registration. An edge-forwarded claim reads
-		// its session's binding again at the bucket's leader first (reconfirmEdgeBinding), as a
-		// registration does: a session another credential registered or claimed with since the
-		// claim's first read keeps this replica's admission of that credential, and the claim is
-		// refused 403 session_not_bound with nothing changed.
-		if caller, forwarded := agentCallerOf(r); forwarded {
-			if err := reconfirmEdgeBinding(ctx, d.sessions, body.SessionID, caller); err != nil {
-				refuseMovedBinding(w, logger, body.SessionID, r.URL.Path, err)
-				return
-			}
-		}
+		// relay holds the frames of a session bound to no agent token to the projects and person
+		// of the token this replica admitted it on (sessionAdmissions): each frame of a closing or
+		// private project. So the claim records the admission of its own token first, as a
+		// registration does (subscribeHandler): the relay the refresh starts here has it, and the
+		// session's messages keep reaching it before its next registration. An edge-forwarded
+		// claim records none (sessionDelivery.admit): its session's frames are held to its record,
+		// which the refresh below writes only while it is bound to the claim's token.
 		d.consumers.admit(r, body.SessionID)
 		// Whether the claimant was live before this refresh is read before it, from this
 		// listener's cache with no bucket call, as a registration reads it (registerPass): a
@@ -2829,7 +2820,9 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// a hiccup never wipes a session's projects. An edge-forwarded claim lands only over the
 		// record bound to its agent token, keeping the binding, and any other credential's ends a
 		// binding the record holds (session.SessionRegistry.PutClaimRefresh): a record another
-		// credential took since the claim's binding was read refuses it session_not_bound.
+		// credential took since the claim's binding was read refuses it session_not_bound. The role
+		// bucket is no such record, so the claim's own write is checked once it landed instead
+		// (requestChangeCheck, below).
 		caller, _ := brokerCaller(r)
 		prior, own, err := d.sessions.PutClaimRefresh(ctx, body.SessionID, machineID, true, registeringProjects(r), caller.Person, requestEdgeBinding(r))
 		if errors.Is(err, session.ErrEdgeNotBound) {
@@ -2840,7 +2833,7 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 			writeStoreError(ctx, w, fmt.Errorf("refresh role claimant registration: %w", err), http.StatusServiceUnavailable)
 			return
 		}
-		// At the edge the claim just recorded the session's admission, which resumes its relay there (resumeHeld).
+		// A held request's claim resumes its session's relay here (resumeHeld).
 		d.consumers.resumeHeld(r, body.SessionID)
 		// The claimant's registered client instance id, which the predecessor rule falls back to, is
 		// the one PutClaimRefresh's leader read found, as the record stood before the refresh, where
@@ -2859,8 +2852,14 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 		// (edgeScope.roles): a claim of another project's role, which the session's next
 		// registration releases, hands it nothing.
 		landed := false
+		// moved is set by an edge-forwarded claim refused because another credential took its
+		// session since its binding was read (requestChangeCheck): it hands that session nothing.
+		moved := false
 		if before != session.Live {
 			defer func() {
+				if moved {
+					return
+				}
 				held, _ := d.registry.RolesHeldBy(body.SessionID)
 				held = edgeScopeOf(r).roles(held)
 				for _, role := range held {
@@ -3017,6 +3016,12 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				}
 			}
 			tries := &takeoverTries{cfg: *d.delivery, claimant: body.SessionID, role: body.Role}
+			// An edge-forwarded claim's write is checked once it landed: a session another
+			// credential took since the claim's refresh, whose write fences nothing of the role
+			// bucket, has the claim taken back at the revision it landed at, the role's record as
+			// the claim found it, and the claim is refused 403 session_not_bound, or the
+			// bus-unavailable 503 where the binding could not be read again (requestChangeCheck,
+			// store.RoleClaimRequest.AfterWrite).
 			item, err := d.registry.SetRoleWithPrevious(ctx, store.RoleClaimRequest{
 				SessionID:         body.SessionID,
 				MachineID:         machineID,
@@ -3027,7 +3032,13 @@ func roleSetHandler(d *listenerDeps, machineID string, logger *logging.Logger) h
 				IfClaimRevision:   ifClaimRevision,
 				Supersedable:      supersedable,
 				BeforeTry:         tries.beforeTry,
+				AfterWrite:        requestChangeCheck(r, d.sessions, body.SessionID),
 			})
+			if movedBinding(err) {
+				moved = true
+				refuseMovedBinding(w, logger, body.SessionID, r.URL.Path, err)
+				return
+			}
 			// Neither wrote a claim, and both are the client's to make again: every try met a
 			// conflict until the deadline, or a try's takeover record did not store.
 			if errors.Is(err, store.ErrRoleClaimContended) || errors.Is(err, errTakeoverUnrecorded) {
@@ -3529,6 +3540,10 @@ type registeredSession struct {
 	// filter (planWithoutLeftOut), with what made it go, which the handler names in a warning and
 	// a WARN line each.
 	leftOut []filterLeftOut
+	// rowWrite is the write of the interest row the pass made (store.RowWrite), the zero one where
+	// it wrote none, which an edge-forwarded registration refused after it takes back
+	// (registerSession).
+	rowWrite store.RowWrite
 }
 
 // sessionEntryWriteError is the session entry's write failing (listenerDeps.registerPass). That
@@ -3601,20 +3616,30 @@ func (e *sessionEntryWriteError) Unwrap() error { return e.cause }
 //
 // ctx bounds the store work and the consumer calls alike (sendRequestBudget, from when the route
 // took the request). projects and person are what the session's entry records of the token that
-// made the registration (registeringProjects, ciphertoken.Caller.Person). hold is the edge's hold
-// of the registration's topics, nil on every other listener: each plan, the first and every one
-// made again after a conflict, is
+// made the registration (registeringProjects, ciphertoken.Caller.Person). admission is the caller
+// the registration was admitted on (sessionDelivery.admit), whose private forms each pass's
+// filter carries (sessionDelivery.register). hold is the edge's hold of the registration's topics,
+// nil on every other listener: each plan, the first and every one made again after a conflict, is
 // held to it before its filter or its row is written (edgeTopicHold.holdPlan), since each merges
 // in the stored row, which another writer may have given a topic the session may not follow
 // here.
+//
+// An edge-forwarded registration refused because another credential took its session after a pass
+// of it wrote the row - its entry write refused (session.ErrEdgeNotBound), or a reading of its
+// binding again before or within a later pass - takes that row write back before the settle runs,
+// so the settle filters the session's consumer on the row the other credential's registration
+// wrote and not on the token's: the write is undone at the revision it landed at, the row it
+// replaced written back, and a row another writer stored since keeps its own (store.Registry.
+// TakeBack). The writes of every pass count, each over the one before it (store.RowWrite.Over): a
+// registration that wrote over its own earlier row puts back the row from before both.
 func (d *listenerDeps) registerSession(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, planned, projects []string, person string,
-	hold *edgeTopicHold,
+	hold *edgeTopicHold, admission sessionAdmission,
 	logger *logging.Logger,
-) (registeredSession, *deliveryRefusal, error) {
+) (answer registeredSession, refused *deliveryRefusal, err error) {
 	// The gap any pass of this registration found, which the answer below carries whichever pass
 	// answers.
 	gap := false
@@ -3624,6 +3649,9 @@ func (d *listenerDeps) registerSession(
 	// answered is set on the one return that answers this registration, and the settle below
 	// runs on every other exit.
 	answered := false
+	// written is the row write of this registration's passes, each over the one before it, which
+	// an edge-forwarded registration refused for a session another credential took takes back.
+	var written store.RowWrite
 	// The settle holds the filter of a registration this listener did not answer to the row the
 	// bucket holds. A registration filters the session's consumer on the plan it is about to
 	// store, before it stores it (sessionDelivery.consumerFor), and the repair that follows its
@@ -3647,7 +3675,11 @@ func (d *listenerDeps) registerSession(
 	// exit added later would otherwise leave the filter of a plan nothing stored on the
 	// session's consumer, which is the bug the settle was added for.
 	defer func() {
-		if answered || !filtered {
+		if answered {
+			return
+		}
+		takeBack := errors.Is(err, session.ErrEdgeNotBound)
+		if !filtered && !takeBack {
 			return
 		}
 		// The settle outlives the client's own context, as the confirm of an answered
@@ -3659,6 +3691,12 @@ func (d *listenerDeps) registerSession(
 		// the caller's attempt (write_routes_frozen_bus_test.go).
 		settleCtx, cancel := withoutCancel(ctx, d.clk(), budgetEnds)
 		defer cancel()
+		if takeBack {
+			d.registry.TakeBack(settleCtx, written)
+		}
+		if !filtered {
+			return
+		}
 		// The registration fails with its own answer already, so whatever end this settle meets,
 		// a reconnect or a filter it leaves standing, is logged where it is met and changes
 		// nothing here.
@@ -3688,7 +3726,8 @@ func (d *listenerDeps) registerSession(
 		if err := hold.reconfirm(ctx, d.sessions); err != nil {
 			return registeredSession{}, nil, err
 		}
-		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, person, hold)
+		registered, answeredPass, refusal, err := d.registerPass(ctx, budgetEnds, machineID, body, plan, projects, person, hold, admission)
+		written = registered.rowWrite.Over(written)
 		registered.dropped = dropped
 		if refusal != nil {
 			filtered = filtered || refusal.filtered
@@ -3801,15 +3840,18 @@ func withoutCancel(ctx context.Context, clk clock.Clock, budgetEnds time.Time) (
 // written (deliverySubjectOf). An edge-forwarded registration reads its binding again between
 // the consumer call and the interest row's write (edgeTopicHold.reconfirm), so a session another
 // credential took while the call was out gets no row of the token's; the filter the call set is
-// held to the bucket's row by registerSession's settle.
+// held to the bucket's row by registerSession's settle. The pass answers the row write it made
+// (registeredSession.rowWrite), beside an entry write that failed too, so a registration refused
+// for a session another credential took between its row and its entry takes the row back
+// (registerSession).
 func (d *listenerDeps) registerPass(
 	ctx context.Context,
 	budgetEnds time.Time,
 	machineID string,
 	body listenerwire.SubscribeRequest, plan store.InterestPlan, projects []string, person string,
-	hold *edgeTopicHold,
+	hold *edgeTopicHold, admission sessionAdmission,
 ) (registeredSession, bool, *deliveryRefusal, error) {
-	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped)
+	outcome, refusal, unlock := d.consumers.register(ctx, body, plan.Topics, plan.WasStopped, admission)
 	defer unlock()
 	if refusal != nil {
 		return registeredSession{}, false, refusal, nil
@@ -3818,7 +3860,7 @@ func (d *listenerDeps) registerPass(
 	if err := hold.reconfirm(ctx, d.sessions); err != nil {
 		return registered, false, nil, err
 	}
-	row, err := d.registry.UpsertPlanned(ctx, store.Interest{
+	row, rowWrite, err := d.registry.UpsertPlannedWrite(ctx, store.Interest{
 		SessionID: body.SessionID,
 		MachineID: machineID,
 		Dir:       body.Dir,
@@ -3826,7 +3868,7 @@ func (d *listenerDeps) registerPass(
 	if err != nil {
 		return registered, false, nil, err
 	}
-	registered.row = row
+	registered.row, registered.rowWrite = row, rowWrite
 	if !slices.Equal(row.Topics, plan.Topics) {
 		return registered, false, nil, nil
 	}
@@ -3858,14 +3900,14 @@ func (d *listenerDeps) registerPass(
 	// promises a subject nothing sends on.
 	subject, err := deliverySubjectOf(body.SessionID, entry)
 	if err != nil {
-		return registeredSession{}, false, nil, fmt.Errorf("spell the relay subject of session %s: %w", body.SessionID, err)
+		return registered, false, nil, fmt.Errorf("spell the relay subject of session %s: %w", body.SessionID, err)
 	}
 	if err := d.sessions.PutWithin(ctx, body.SessionID, entry); err != nil {
 		// The row is stored and nothing tells another reader the session is here, so the
-		// registration travels as this error alone and no caller is handed it. The pass
-		// answers nothing: the error is the registration's, and the caller's switch over it
-		// returns it rather than planning again.
-		return registeredSession{}, false, nil, &sessionEntryWriteError{cause: err}
+		// registration travels as this error alone, beside the row write it made, and no caller
+		// is handed it. The pass answers nothing: the error is the registration's, and the
+		// caller's switch over it returns it rather than planning again.
+		return registered, false, nil, &sessionEntryWriteError{cause: err}
 	}
 	if outcome.answer != nil {
 		outcome.answer.Subject = subject
@@ -3884,7 +3926,7 @@ func (d *listenerDeps) registerPass(
 }
 
 // subscribeHandler answers POST /v1/interests/subscribe. Its store work - the interest record's
-// read and write (store.Registry.PlanInterest, then UpsertPlanned), the session entry's write,
+// read and write (store.Registry.PlanInterest, then UpsertPlannedWrite), the session entry's write,
 // the renewal of the role claims this registration's own process holds
 // (store.Registry.RenewRoleClaims) and the unwired-repository checks - runs within
 // sendRequestBudget of the request's own context, so a bus that does not answer is the
@@ -4036,10 +4078,12 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// role with it, and so end the binding, on any listener, after that read, and none of the
 		// changes below can be fenced on the session bucket's revision: so the registration reads
 		// the binding again at the bucket's leader right before each change another credential's
-		// session could suffer - this admission, the release of refused role claims, the
-		// consumer's admission and each pass's consumer filter and interest row - and is refused
-		// 403 session_not_bound, with nothing further changed, once the record no longer names its
-		// token (edgeTopicHold.reconfirm). A write of the token's own since keeps the binding.
+		// session could suffer - this admission, the release of refused role claims and each
+		// pass's consumer filter and interest row - and is refused 403 session_not_bound, with
+		// nothing further changed, once the record no longer names its token
+		// (edgeTopicHold.reconfirm). A write of the token's own since keeps the binding. It
+		// changes nothing of this replica's admissions (sessionDelivery.admit), which no read of
+		// its binding could fence.
 		if forwarded {
 			created, bound := d.bindEdgeRegistration(ctx, budgetEnds, w, r, body, machineID, caller, logger)
 			if !bound {
@@ -4084,18 +4128,18 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			writeEdgeReleaseRefusal(ctx, w, err)
 			return
 		}
-		// The relay holds the session's frames to the projects and the person of the token this
-		// registration was admitted on, which it keeps in memory and never reads back from a
-		// stored record (sessionAdmissions): at the edge every frame, and on every listener each
-		// frame of a closing or private project, whose private filters the session's consumer
-		// takes from it too (withPrivateFilters). It is recorded before the registration sets the
-		// session's filter and writes its entry, so the filter is built on it and the relay the
-		// entry's write starts already has it.
-		if err := hold.reconfirm(ctx, d.sessions); err != nil {
-			refuseMovedBinding(w, logger, body.SessionID, r.URL.Path, err)
-			return
-		}
-		d.consumers.admit(r, body.SessionID)
+		// The relay holds the frames of a session bound to no agent token to the projects and the
+		// person of the token its registration was admitted on here, which it keeps in memory and
+		// never reads back from a stored record (sessionAdmissions): each frame of a closing or
+		// private project, whose private filters the session's consumer takes from it too
+		// (privateFilterProjects). It is recorded before the registration sets the session's filter
+		// and writes its entry, so the relay the entry's write starts already has it. An
+		// edge-forwarded registration records nothing: its session's frames and filters are held
+		// to its record, which its own entry write gives the token's answer. Each pass's filter is
+		// built on the caller this registration was admitted on, which admit answers (ownAdmission),
+		// and never on the record or the admissions, which another registration of the session can
+		// change while this one runs.
+		ownAdmission := d.consumers.admit(r, body.SessionID)
 		// One read and one merge decide this registration's topics, which are both the row it
 		// stores and the filter of the session's own consumer (store.Registry.PlanInterest). The
 		// claim of the controller role behind a project's notice lane
@@ -4106,7 +4150,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// that lane from its own consumer now and from no core subscription of its own
 		// (INFRA-771): a heartbeat whose body leaves the lane out therefore keeps it in the filter
 		// and in the row alike, and the write below stores this plan rather than deciding it a
-		// second time (store.Registry.UpsertPlanned).
+		// second time (store.Registry.UpsertPlannedWrite).
 		//
 		// The session holds that role when the role's claim record names it, read from the claim
 		// bucket and not from this listener's copy of the claims, which can lack a claim the
@@ -4125,7 +4169,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (uncapturedTopics, below, which names such a topic in a warning once the registration is
 		// stored).
 		brokerToken, _ := brokerCaller(r)
-		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), brokerToken.Person, hold, logger)
+		registered, refusal, err := d.registerSession(ctx, budgetEnds, machineID, body, requested, registeringProjects(r), brokerToken.Person, hold, ownAdmission, logger)
 		entryWritten = refusal == nil && err == nil
 		if refusal != nil {
 			logger.Warn("listener refused a registration it can give no session consumer",
@@ -4150,7 +4194,8 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// roleOwnSessionVerdict). An edge-forwarded registration whose session another credential
 		// took since its binding was read (a pass's reading of the binding again, or the entry's
 		// write, session.ErrEdgeNotBound) records nothing: the roles are that credential's
-		// session's now, and it is refused 403 session_not_bound with nothing further changed.
+		// session's now, and it is refused 403 session_not_bound, its row write taken back
+		// (registerSession) and nothing further changed.
 		if err != nil {
 			if errors.Is(err, session.ErrEdgeNotBound) {
 				logger.Warn("listener refused an edge-forwarded registration: another credential took the session since its binding was read",
@@ -4277,7 +4322,7 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		// (answerRegistration), so it never costs that one either.
 		//
 		// The roles it weighs are the role topics of the stored row this registration's own
-		// UpsertPlanned returned - the bucket's row, read by that write and merged with the
+		// UpsertPlannedWrite returned - the bucket's row, read by that write and merged with the
 		// plan, so no cache that has not yet followed the bucket hides one - and the roles the
 		// role claim copy names for the session, and each of them is renewed only as its own
 		// claim record, read here, says (store.Registry.RenewRoleClaims). A claim the copy lost
@@ -4518,7 +4563,23 @@ func registerV1Routes(v1 *http.ServeMux, d *listenerDeps, machineID string, logg
 		// a session id names no process, and a second process that resumed this one's id hands
 		// back a role it does not hold. This route never forces a release; DELETE
 		// /v1/interests/<session_id> is the one that does.
-		removed, err := d.registry.Remove(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID})
+		//
+		// An edge-forwarded removal's change of the interest row is checked once it landed
+		// (requestChangeCheck, store.Registry.RemoveChecked): no write of the session's record
+		// fences the interest bucket, so another credential can take the session between the
+		// request's binding check and its write. Such a change is taken back at the revision it
+		// landed at, the row as the removal found it, a row it would have deleted included, and a
+		// write another writer made since keeps its own. The consumer's filter is then set from
+		// the row the bucket holds (refollow), since a filter built from the change in between
+		// would leave out the topics the row holds again, and the request is refused 403
+		// session_not_bound, or the bus-unavailable 503 where the binding could not be read again.
+		removed, err := d.registry.RemoveChecked(ctx, body.SessionID, body.Topics, store.RoleReleaseAuthority{ClientInstanceID: body.ClientInstanceID},
+			requestChangeCheck(r, d.sessions, body.SessionID))
+		if movedBinding(err) {
+			_ = d.consumers.refollow(ctx, d, body.SessionID)
+			refuseMovedBinding(w, logger, body.SessionID, r.URL.Path, err)
+			return
+		}
 		if err != nil {
 			writeStoreError(ctx, w, err, listenerwire.FaultStatus)
 			return

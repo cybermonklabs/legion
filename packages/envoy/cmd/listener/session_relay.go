@@ -1773,14 +1773,17 @@ func (m *sessionRelays) dropPrivateFrame(sessionID string, msg bus.SessionMessag
 // envoy_private_projects asks for (followPrivateProjects).
 const filterAfterPrivateProjects = "private projects change"
 
-// followPrivateProjects has the consumer filter of each session this replica admitted on a token
-// listing a project built again from the session's stored row (sessionDelivery.storedFilterWrite)
-// at each change of the view of envoy_private_projects to that project's key, so a put that takes
-// the session's person out of the project's value, or a delete of its key, takes the project's
-// private filters away, and one that names the person gives them, with no new registration. A
-// whole-view change - the view settled on a refusal or a missing bucket
-// and dropped every value it held - builds the filter of every session admitted on a token listing
-// any project again, and a change of the limited-members key builds none. The writes run
+// followPrivateProjects has the consumer filter of each session held to a caller listing a project
+// built again from the session's stored row (sessionDelivery.storedFilterWrite) at each change of
+// the view of envoy_private_projects to that project's key, so a put that takes the session's
+// person out of the project's value, or a delete of its key, takes the project's private filters
+// away, and one that names the person gives them, with no new registration. The sessions are those
+// this replica admitted on a token listing the project (sessionAdmissions.listing) and those whose
+// record this listener's copy holds bound to an agent token whose answer lists it
+// (session.SessionRegistry.EdgeSessionsListing), whose filters their records decide
+// (sessionDelivery.privateFilterProjects). A whole-view change - the view settled on a refusal or
+// a missing bucket and dropped every value it held - builds the filter of every such session
+// listing any project again, and a change of the limited-members key builds none. The writes run
 // on a loop of their own, off the view's goroutine, one session at a time; a session asked for
 // again before the loop took it is built once. The relay's own check of each frame reads the view
 // at once (privateVerdict), so a frame a filter still lets through meanwhile reaches no session
@@ -1793,7 +1796,7 @@ func (m *sessionRelays) followPrivateProjects() {
 		if change.Key == privatebucket.LimitedMembersKey {
 			return
 		}
-		sessions := m.delivery.admissions.listing(change.Key)
+		sessions := append(m.delivery.admissions.listing(change.Key), m.sessions.EdgeSessionsListing(change.Key)...)
 		if len(sessions) == 0 {
 			return
 		}

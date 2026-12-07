@@ -67,6 +67,12 @@ type RoleClaimRequest struct {
 	// route publishes the takeover record of the holder that read names here, so a claim that
 	// lands always has its record first.
 	BeforeTry func(ctx context.Context, read RoleClaim) error
+	// AfterWrite, when it is not nil, checks the claim once its write has landed and before
+	// anything else of it runs: the merge of the role's topic again, the old holder's cleanup. An
+	// error it answers undoes the claim (WriteCheck, undoClaimWrite): the record the claim replaced
+	// is written back at the revision the claim landed at, the claimant's interest topic is rolled
+	// back as a claim that did not land rolls it back, and the error is returned as it is.
+	AfterWrite WriteCheck
 }
 
 // SetRole makes sessionID the holder of role. A hard claim (soft=false) is
@@ -148,7 +154,8 @@ func (r *Registry) SetRole(sessionID, machineID, role string, soft bool, superse
 // IfClaimRevision is one try too, hard or soft, since that revision is the precondition described
 // below. Either way the claim that lands makes req.SessionID the holder it asked to be; the
 // interest write is UpsertWithin's. req.BeforeTry runs before each try, on the record that try
-// read.
+// read, and req.AfterWrite once a write has landed: a claim it refuses is undone and answers the
+// refusal (undoClaimWrite).
 //
 // The claim alone says who holds the role (RolesHeldBy, and role delivery), so the two cleanups
 // that follow are best-effort tidying of interest topics, within ctx like the rest: the rollback of
@@ -176,7 +183,7 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 	// a claim whose tries ran to their end is answered inside ctx's deadline, rollback included.
 	tries, cancelTries := r.claimTriesContext(ctx)
 	defer cancelTries()
-	oldClaim, oldRevision, err := r.roleClaimToWrite(tries, req.Role)
+	oldClaim, oldRevision, oldValue, err := r.roleClaimToWrite(tries, req.Role)
 	if err != nil {
 		return Interest{}, err
 	}
@@ -271,9 +278,10 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 				var (
 					next         RoleClaim
 					nextRevision uint64
+					nextValue    []byte
 				)
-				if next, nextRevision, readErr = r.roleClaimToWrite(tries, req.Role); readErr == nil {
-					oldClaim, oldRevision = next, nextRevision
+				if next, nextRevision, nextValue, readErr = r.roleClaimToWrite(tries, req.Role); readErr == nil {
+					oldClaim, oldRevision, oldValue = next, nextRevision, nextValue
 					continue
 				}
 			}
@@ -342,6 +350,13 @@ func (r *Registry) SetRoleWithPrevious(ctx context.Context, req RoleClaimRequest
 			return Interest{}, &ErrRoleHeld{Role: req.Role, Holder: holder}
 		}
 		return Interest{}, err
+	}
+	if req.AfterWrite != nil {
+		undo := func(checked context.Context) { r.undoClaimWrite(checked, req, oldValue, revision) }
+		if checkErr := req.AfterWrite.run(ctx, undo); checkErr != nil {
+			r.rollBackClaimTopic(ctx, req, roleTopic)
+			return Interest{}, checkErr
+		}
 	}
 	oldSessionID = oldClaim.HolderSessionID
 	r.setOwnRoleHolder(req.Role, req.SessionID, revision, epoch)
@@ -421,10 +436,11 @@ func (r *Registry) claimTriesContext(ctx context.Context) (context.Context, cont
 	return clk.WithDeadline(ctx, deadline.Add(-reserve))
 }
 
-// claimCleanupContext is the context the work after a claim's tries runs under: ctx's own deadline,
-// whether or not ctx was cancelled first, since a claim whose caller went away still owes its
-// rollback, and claimCleanupWindow when ctx has no deadline. So a claim is answered inside ctx's
-// deadline, rollback included, however its tries ended.
+// claimCleanupContext is the context the work after a claim's tries runs under, and a WriteCheck
+// with the undo of the write it refuses: ctx's own deadline, whether or not ctx was cancelled
+// first, since a claim whose caller went away still owes its rollback, and claimCleanupWindow when
+// ctx has no deadline. So a claim is answered inside ctx's deadline, rollback included, however
+// its tries ended.
 func claimCleanupContext(ctx context.Context) (context.Context, context.CancelFunc) {
 	detached := context.WithoutCancel(ctx)
 	if deadline, ok := ctx.Deadline(); ok {
@@ -434,10 +450,10 @@ func claimCleanupContext(ctx context.Context) (context.Context, context.CancelFu
 }
 
 // rollBackClaimTopic is rollBackUnlessHeld for a claim that wrote nothing because its BeforeTry
-// refused a try or every try met a conflict until its tries ended. It runs in the reserve of ctx's
-// budget (claimCleanupContext), since a claim whose tries ended still owes it, and a rollback that
-// fails is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the
-// role.
+// refused a try or every try met a conflict until its tries ended, and for one whose AfterWrite
+// refused its write (undoClaimWrite). It runs in the reserve of ctx's budget
+// (claimCleanupContext), since a claim whose tries ended still owes it, and a rollback that fails
+// is logged at WARN and changes nothing the claim answers: a topic it leaves gives nobody the role.
 func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest, roleTopic string) {
 	cleanup, cancel := claimCleanupContext(ctx)
 	defer cancel()
@@ -445,6 +461,39 @@ func (r *Registry) rollBackClaimTopic(ctx context.Context, req RoleClaimRequest,
 		r.logger().Warn("registry role claim that wrote nothing left its claimant's role topic",
 			slog.String("role", req.Role),
 			slog.String("session_id", req.SessionID),
+			slog.String("error", err.Error()))
+	}
+}
+
+// undoClaimWrite takes back the claim req wrote at written, which its AfterWrite refused: it writes
+// prior, the value of the claim record the write replaced, back over it with an Update at written,
+// or, where prior is nil because no claim record stood (a release marker, or no entry at all),
+// deletes it at written. Either is conditional on written, so a write of the role's record that
+// landed since keeps its own and the undo writes nothing. The role is then as the claim found it,
+// as after a try whose write did not land: a takeover record the claim's BeforeTry wrote stays, as
+// it stays after such a try. An undo the bucket did not take for another reason, or did not
+// answer, is logged at WARN naming the role and the session, since the refused claim then stands
+// until the role's next claim or release.
+func (r *Registry) undoClaimWrite(ctx context.Context, req RoleClaimRequest, prior []byte, written uint64) {
+	roles := r.roles()
+	_, answered, err := bus.BoundedOn(ctx, roles, func() (struct{}, error) {
+		if prior == nil {
+			return struct{}{}, roles.Delete(req.Role, nats.LastRevision(written))
+		}
+		_, err := roles.Update(req.Role, prior, written)
+		return struct{}{}, err
+	})
+	switch {
+	case answered && bus.IsCASConflict(err):
+		r.logger().Info("registry left a refused role claim to the write that landed over it since",
+			slog.String("role", req.Role),
+			slog.String("session_id", req.SessionID),
+			slog.Uint64("claim_revision", written))
+	case !answered || err != nil:
+		r.logger().Warn("registry could not take back a role claim its check refused; the claim stands",
+			slog.String("role", req.Role),
+			slog.String("session_id", req.SessionID),
+			slog.Uint64("claim_revision", written),
 			slog.String("error", err.Error()))
 	}
 }

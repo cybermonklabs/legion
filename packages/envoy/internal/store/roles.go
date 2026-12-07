@@ -1183,26 +1183,27 @@ func (r *Registry) RoleClaim(ctx context.Context, role string) (RoleClaim, error
 }
 
 // roleClaimToWrite is RoleClaim for the claim SetRoleWithPrevious is about to write over the
-// record it reads, with the revision that write is conditional on. The key is read with
-// bus.KeyValue.GetLatest, so that revision is the claim's own where a claim record stands, the
-// revision of the delete or purge marker that ended the last claim where none does, and 0 where
-// the key holds no entry at all, and the conditional write lands only over that very entry. The
-// claim hides the marker, as RoleClaim does: its zero Revision is what a caller reading the role
-// compares (IfClaimRevision).
-func (r *Registry) roleClaimToWrite(ctx context.Context, role string) (RoleClaim, uint64, error) {
+// record it reads, with the revision that write is conditional on and the record's value, nil
+// where no claim record stands, which a claim its check refuses writes back (undoClaimWrite). The
+// key is read with bus.KeyValue.GetLatest, so that revision is the claim's own where a claim record
+// stands, the revision of the delete or purge marker that ended the last claim where none does, and
+// 0 where the key holds no entry at all, and the conditional write lands only over that very entry.
+// The claim hides the marker, as RoleClaim does: its zero Revision is what a caller reading the
+// role compares (IfClaimRevision).
+func (r *Registry) roleClaimToWrite(ctx context.Context, role string) (RoleClaim, uint64, []byte, error) {
 	roles := r.roles()
 	read, answered, err := bus.BoundedOn(ctx, roles, func() (bus.LatestEntry, error) { return roles.GetLatest(role) })
 	if !answered {
-		return RoleClaim{}, 0, fmt.Errorf("read role %s's claim: %w", role, err)
+		return RoleClaim{}, 0, nil, fmt.Errorf("read role %s's claim: %w", role, err)
 	}
 	if errors.Is(err, nats.ErrKeyNotFound) {
-		return RoleClaim{}, read.Revision, nil
+		return RoleClaim{}, read.Revision, nil, nil
 	}
 	if err != nil {
-		return RoleClaim{}, 0, err
+		return RoleClaim{}, 0, nil, err
 	}
 	claim, err := decodeReadRoleClaim(read.Entry)
-	return claim, read.Revision, err
+	return claim, read.Revision, read.Entry.Value(), err
 }
 
 // decodeReadRoleClaim is the claim entry holds, stamped with the entry's revision
