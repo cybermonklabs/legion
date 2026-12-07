@@ -87,6 +87,9 @@ func CallOnDialClock[T any](t *testing.T, dialClock *clocktest.Fake, what string
 	return callOnDialClock(t, dialClock, what, call)
 }
 
+// ShortReconnectWait is shortReconnectWait, for a test outside the package.
+const ShortReconnectWait = shortReconnectWait
+
 // Answered is answered, for a test outside the package: the row's options with a request wait
 // (WithRequestWait) and a start's hang guard (WithStartHangGuard), each of the time left to the
 // test's give-up, and an acknowledgement clock (WithPublishAcknowledgementClock) that nothing moves

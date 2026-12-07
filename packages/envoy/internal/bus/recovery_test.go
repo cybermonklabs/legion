@@ -710,7 +710,7 @@ func TestAConnectionThatClosesAsARecoveryEndsIsRecovered(t *testing.T) {
 // would, and the bind returns that error at once rather than at the end of its wait; a restore
 // that waited for the bind would have run the hooks only after that. Every request of the client
 // waits to the test's give-up (bus.Answered), since the row needs the others answered and answers
-// the lost lookup itself. nats.go waits shortReconnectWait, not the bus's second, before it
+// the lost lookup itself. nats.go waits bus.ShortReconnectWait, not the bus's second, before it
 // redials in place (WithReconnectWait): the row waits for the reconnect and reads no duration. The
 // recovery's back-off runs on the client's clock (WithClock), a fake the row moves past it once it
 // is armed.
@@ -721,7 +721,7 @@ func TestAnInPlaceReconnectDoesNotWaitForABindInFlight(t *testing.T) {
 	sent := startSentRecorder(t, proxy.url())
 	clientLogs := captureBusLogs()
 	clock := clocktest.New(time.Now())
-	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{sent.url()}, bus.Answered(t, bus.WithLogger(clientLogs.logger), bus.WithClock(clock), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

@@ -287,7 +287,7 @@ func TestCoreSubOKIsFalseWhileTheServerRefusesTheResentSubscription(t *testing.T
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
 	environment := testnats.SeedOnly(seed)
-	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(environment), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -363,7 +363,7 @@ func TestCoreSubOKIsFalseOnceAReloadRevokesTheSubscription(t *testing.T) {
 	seed, public := testnats.User(t)
 	granted := testnats.SubscribeGrantConfig(public, subject, "_INBOX.>")
 	server, uri := testnats.StartConfig(t, granted, []string{"-js"}, false)
-	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithEnvironment(testnats.SeedOnly(seed)), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
@@ -572,7 +572,7 @@ func TestCoreSubOKStaysFalseThroughAResendTheServerRefuses(t *testing.T) {
 func TestResendRefusedCoreSendsNothingForTheRefusalOfTheSessionBeforeAReconnect(t *testing.T) {
 	t.Parallel()
 	const subject = "notifications.>"
-	client, server, granted, sent := revokedCoreClient(t, subject, "resend-session-test", bus.WithReconnectWait(shortReconnectWait))
+	client, server, granted, sent := revokedCoreClient(t, subject, "resend-session-test", bus.WithReconnectWait(bus.ShortReconnectWait))
 	held, release := make(chan struct{}), make(chan struct{})
 	var hold, free sync.Once
 	let := func() { free.Do(func() { close(release) }) }

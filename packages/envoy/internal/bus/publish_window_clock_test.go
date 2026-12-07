@@ -139,7 +139,7 @@ func TestAPublishWindowOnTheClientsClockIsReadThereAndEndsItsFlushThere(t *testi
 		held := bus.MovedAtTheGiveUp(t, clocktest.Held())
 		waiting, letGo := make(chan struct{}, 1), make(chan struct{})
 		release := sync.OnceFunc(func() { close(letGo) })
-		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithReconnectWait(shortReconnectWait), bus.WithReconnectWaitTick(func() {
+		client, err := bus.ConnectLettingRetries(t, bus.Connect, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithReconnectWaitTick(func() {
 			select {
 			case waiting <- struct{}{}:
 			default:

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -141,6 +142,16 @@ func TestASocketIsResetAtCloseOnlyWhileItCarriesAnUnconfirmedWrite(t *testing.T)
 // socket, and reconnects. Once the link moves and the server has handled everything the stalled
 // socket still sent, a subscriber of the row's own has not received the marker. The negative control
 // is a close that does not read the failed write: the marker arrives.
+//
+// The row arms the write deadline late, once the marker waits in the queue. nats.go sets
+// FlusherTimeout as a write deadline on every write of the connection (newWriter's timeoutWriter,
+// nats.go v1.55.0 :2344 and :7026), and on a loaded machine half a second can end a write that
+// would have finished. So the row's dialer (lateDeadlineDialer) drops the connection's write
+// deadlines until the row arms them, right after stallWithMarker: the handshake runs under the
+// connect's own timeout alone (nats.Timeout, the test's give-up), and the filler and the marker
+// under none. No write the row needs to succeed runs under FlusherTimeout; only the writes after
+// the arming do, the publishes the row needs to fail among them, as INFRA-3149's answer requires
+// (dispatch://INFRA-3149/comment/9d7d9701-64e5-4c17-b79e-2dde7c7ea457).
 func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 	t.Parallel()
 	const subject = "testbus.write-failed.marker"
@@ -148,10 +159,11 @@ func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 	relay := testnats.StartStallRelay(t, testnats.URL(t))
 	subscriber, received := markerSubscriber(t, subject)
 	dialer := newSeverableDialer((&net.Dialer{}).DialContext)
+	late := &lateDeadlineDialer{dialer: dialer}
 	gaveUp := make(chan struct{}, 1)
 	conn, err := nats.Connect(relay.URL(),
 		nats.Timeout(UntilGiveUp(t)),
-		nats.SetCustomDialer(dialer),
+		nats.SetCustomDialer(late),
 		nats.FlusherTimeout(500*time.Millisecond),
 		nats.PingInterval(silentCutPingInterval),
 		nats.MaxPingsOutstanding(silentCutMaxPingsOut),
@@ -169,6 +181,7 @@ func TestASocketWhoseWriteFailedSendsNothingMoreOnceTheLinkMoves(t *testing.T) {
 	}
 	t.Cleanup(conn.Close)
 	stallWithMarker(t, relay, conn, subject, marker)
+	late.armed.Store(true)
 	stop := make(chan struct{})
 	defer close(stop)
 	go func() {
@@ -209,6 +222,38 @@ func writeFailedOn(dialer *severableDialer) bool {
 		}
 	}
 	return false
+}
+
+// lateDeadlineDialer is the nats.CustomDialer of the row whose write fails at its deadline. It
+// dials through dialer, the severable dialer whose sockets the row reads (writeFailedOn), and hands
+// nats.go each connection it dials as a lateDeadlineConn, whose write deadlines take effect only
+// once armed is on. Dial is the one method nats.go calls on a CustomDialer (createConn).
+type lateDeadlineDialer struct {
+	dialer *severableDialer
+	armed  atomic.Bool
+}
+
+func (d *lateDeadlineDialer) Dial(network, address string) (net.Conn, error) {
+	conn, err := d.dialer.Dial(network, address)
+	if err != nil {
+		return nil, err
+	}
+	return &lateDeadlineConn{Conn: conn, armed: &d.armed}, nil
+}
+
+// lateDeadlineConn is a connection lateDeadlineDialer handed nats.go: it drops each write deadline
+// set on it (SetWriteDeadline) while armed is off, and passes it on once armed is on. Everything
+// else, Write, Close and SetDeadline among them, goes straight to the severableConn under it.
+type lateDeadlineConn struct {
+	net.Conn
+	armed *atomic.Bool
+}
+
+func (c *lateDeadlineConn) SetWriteDeadline(at time.Time) error {
+	if !c.armed.Load() {
+		return nil
+	}
+	return c.Conn.SetWriteDeadline(at)
 }
 
 // stalledPeer listens on loopback through a socket whose receive buffer is the smallest the kernel

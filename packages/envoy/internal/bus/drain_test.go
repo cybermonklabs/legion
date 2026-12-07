@@ -416,7 +416,7 @@ func TestADrainWhileReconnectingRunsItsHooksOnAnEndedContext(t *testing.T) {
 // subscription that delivers nothing yet. Drain returns once the connection has drained, and the
 // close ends the bind, which binds nothing: nats.go ends a request still waiting at a close with
 // ErrConnectionClosed, where the lost lookup left to itself ends with its context's
-// DeadlineExceeded once its wait has passed. The client waits shortReconnectWait between its
+// DeadlineExceeded once its wait has passed. The client waits bus.ShortReconnectWait between its
 // rounds of reconnect attempts, and its JetStream requests, the bind's lookup among them, wait to
 // the test's give-up (bus.Answered), past every wait of the row, so the lost lookup still holds
 // the bind in flight at the drain however late a loaded runner reaches it. Drain's deadline and its
@@ -429,7 +429,7 @@ func TestDrainDoesNotWaitForABindInFlight(t *testing.T) {
 	t.Parallel()
 	_, uri := startNATS(t)
 	proxy := startRelayProxy(t, uri)
-	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(shortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
+	client, err := bus.ConnectOwningStream([]string{proxy.url()}, bus.Answered(t, bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithClock(bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

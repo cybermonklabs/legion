@@ -68,7 +68,7 @@ func TestAWriteThroughANATSReconnectWaitsOrFailsByName(t *testing.T) {
 	bufferRefusal := natsgo.ErrReconnectBufExceeded.Error()
 	srv, uri := testnats.Start(t)
 	held := bus.MovedAtTheGiveUp(t, clocktest.Held())
-	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectLettingRetries(t, bus.ConnectOwningStream, []string{uri}, bus.Answered(t, bus.WithClock(held), bus.WithPublishAcknowledgementClock(held), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}

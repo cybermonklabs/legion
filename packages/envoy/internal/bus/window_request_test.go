@@ -710,7 +710,7 @@ func TestAWindowSendsNothingPastItsDeadline(t *testing.T) {
 	windows := clocktest.New(time.Now())
 	own := bus.MovedAtTheGiveUp(t, clocktest.New(time.Now()))
 	recheck := own.Now().Add(bus.ReconnectRecheck)
-	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(own), bus.WithReconnectWait(shortReconnectWait), bus.WithPublishAcknowledgementClock(clocktest.Held()))
+	server, _, client := requestClient(t, bus.WithWindowClock(windows), bus.WithClock(own), bus.WithReconnectWait(bus.ShortReconnectWait), bus.WithPublishAcknowledgementClock(clocktest.Held()))
 	subject := contracts.LegacyAgentSubject("ses_window_deadline")
 	server.Stop(t)
 	testwait.Until(t, "the client to see the stopped server's connection lost", func() (bool, bool) {

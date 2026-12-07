@@ -481,7 +481,8 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 					client *Client
 					server *testnats.Server
 				)
-				options := append([]ConnectOption{WithClock(fake)}, bound.options...)
+				// Hourly: a streamSubjectsRefresh tick would be due at the 1m bound's end too.
+				options := append([]ConnectOption{WithClock(fake), WithStreamSubjectsRefresh(time.Hour)}, bound.options...)
 				if row.freezes {
 					client, server = ownServerClient(t, options...)
 				} else {
@@ -768,6 +769,12 @@ func serverClient(t *testing.T, uri string, options ...ConnectOption) *Client {
 	t.Cleanup(func() { closeClient(t, client) })
 	return client
 }
+
+// shortReconnectWait is the wait between two rounds of nats.go's redials that a test sets with
+// WithReconnectWait in place of the bus's second, so its client redials soon after a loss. A test
+// uses it only where no verdict reads how long the reconnect took or how many tries it made: each
+// waits for the reconnect it needs.
+const shortReconnectWait = 20 * time.Millisecond
 
 // answered is options with a request wait (WithRequestWait) and a start's hang guard
 // (WithStartHangGuard), each of the time left to the test's give-up (testwait.GiveUpAt), and an

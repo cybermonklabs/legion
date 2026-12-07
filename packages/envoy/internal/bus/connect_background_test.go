@@ -31,13 +31,13 @@ func stoppedNATS(t *testing.T) (*testnats.Server, string) {
 // An owning client made while its server is down is returned at once, not connected, and
 // reconciles the stream on its first connection: before WithConnectInBackground the constructor
 // failed, which ended envoy-dispatch's boot. nats.go dials the server again a reconnect wait after
-// each failed attempt, which the client shortens (shortReconnectWait); the row waits for the
+// each failed attempt, which the client shortens (bus.ShortReconnectWait); the row waits for the
 // first connection, then for the stream, read through a JetStream context whose requests wait as
 // long as the row's waits do (testnats.MaxWait).
 func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnection(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground(), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground(), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
@@ -64,11 +64,11 @@ func TestAnOwningClientMadeWhileTheServerIsDownCreatesTheStreamOnItsFirstConnect
 // is the first hook of such a client (startKeeperOnce). A test that waits for this count waits
 // for this client's own work. The stream alone proves less: another writer can leave it holding
 // what the test asks of it. nats.go connects the client a shortened reconnect wait after the
-// server is back (shortReconnectWait), and the row waits for the count.
+// server is back (bus.ShortReconnectWait), and the row waits for the count.
 func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground(), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t, bus.WithConnectInBackground(), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect owning the stream while the server is down: %v", err)
 	}
@@ -94,7 +94,7 @@ func TestHookedConnectionEventsCountsTheFirstReconcileOfABackgroundClient(t *tes
 // registration stays for the first connection to bind; the core subscription is sent by nats.go
 // as it connects, and SubscribeCore returns at once rather than waiting out the outage. nats.go
 // connects the client a shortened reconnect wait after the server is back
-// (shortReconnectWait), and the row waits for the connection and then for each delivery.
+// (bus.ShortReconnectWait), and the row waits for the connection and then for each delivery.
 //
 // The publisher's publishes are answered by the server alone: it arms their bound (publishBound,
 // 5 s) on its own clock (WithClock) and, for the stored one, on its acknowledgement clock
@@ -114,7 +114,7 @@ func TestSubscriptionsMadeBeforeTheFirstConnectionDeliverAfterIt(t *testing.T) {
 	owner.Close()
 	srv.Stop(t)
 
-	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithConnectInBackground(), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithConnectInBackground(), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect while the server is down: %v", err)
 	}
@@ -216,8 +216,8 @@ func (c *shortAcknowledgementClock) passed() bool {
 // ended at that deadline and not before. The client's other timers wait on the fake too, and the
 // row needs none of them to fire: the server answers each read of the stream's ensure, and the
 // client reads no refusal of a credential once it has connected. nats.go connects the client a
-// shortened reconnect wait after the server is back (shortReconnectWait), and the row waits for a
-// publish that succeeds. Each publish after the first arms its acknowledgement bound on a fake
+// shortened reconnect wait after the server is back (bus.ShortReconnectWait), and the row waits for
+// a publish that succeeds. Each publish after the first arms its acknowledgement bound on a fake
 // nothing moves (shortAcknowledgementClock's later clock) and its bound on the client's clock as
 // well, so no bound of the bus's ends it: the row waits for each to return through the shared wait
 // (testwait.Returns), which names a publish that does not.
@@ -229,7 +229,7 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 	client, err := bus.ConnectOwningStream([]string{uri}, bus.Answered(t,
 		bus.WithConnectInBackground(),
 		bus.WithClock(clientClock),
-		bus.WithReconnectWait(shortReconnectWait),
+		bus.WithReconnectWait(bus.ShortReconnectWait),
 		bus.WithPublishAcknowledgementClock(acknowledgements))...)
 	if err != nil {
 		t.Fatalf("connect while the server is down: %v", err)
@@ -268,13 +268,13 @@ func TestAPublishBeforeTheFirstConnectionFailsWithinItsOwnDeadline(t *testing.T)
 // Dial with WithConnectInBackground returns a connection that has not connected, and a core
 // subscription made on it before it connects relays once it has: envoy-dispatch's agent
 // conversation relay takes its viewers' subscriptions on it while the bus is down. nats.go
-// connects it a shortened reconnect wait after the server is back (shortReconnectWait); the
+// connects it a shortened reconnect wait after the server is back (bus.ShortReconnectWait); the
 // row waits for the connection, then publishes until the relayed message arrives, each publish
 // flushed within the row's own give-up (testnats.Context).
 func TestDialInTheBackgroundRelaysACoreSubscriptionMadeBeforeItConnects(t *testing.T) {
 	t.Parallel()
 	srv, uri := stoppedNATS(t)
-	conn, err := bus.Dial("background-dial-test", []string{uri}, lookupOf(nil), bus.WithConnectInBackground(), bus.WithReconnectWait(shortReconnectWait))
+	conn, err := bus.Dial("background-dial-test", []string{uri}, lookupOf(nil), bus.WithConnectInBackground(), bus.WithReconnectWait(bus.ShortReconnectWait))
 	if err != nil {
 		t.Fatalf("dial while the server is down: %v", err)
 	}
@@ -403,8 +403,8 @@ func untilRefusalStands(t *testing.T, conn *natsgo.Conn, refusals func() int) {
 // row moving the fake to a tick after each, and still one line: the throttle's minute runs on a
 // clock of the row's own (WithReconnectErrClock), and the read after the row has moved that clock a
 // minute logs the second line. nats.go dials again a shortened reconnect wait after each refusal
-// (shortReconnectWait); the server refused attempts after the second refusal, which a client that
-// gave its connection up on that one never makes, and the row reads the connection still open.
+// (bus.ShortReconnectWait); the server refused attempts after the second refusal, which a client
+// that gave its connection up on that one never makes, and the row reads the connection still open.
 func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 	t.Parallel()
 	uri, seed, refusals := refusingServer(t)
@@ -421,7 +421,7 @@ func TestARefusedCredentialIsLoggedOnceAMinuteAndRetried(t *testing.T) {
 		bus.WithEnvironment(testnats.SeedOnly(seed)),
 		bus.WithReconnectErrClock(throttle.Now),
 		bus.WithClock(reads),
-		bus.WithReconnectWait(shortReconnectWait),
+		bus.WithReconnectWait(bus.ShortReconnectWait),
 		bus.WithConnectInBackground(),
 		bus.WithLogger(logs.logger))...)
 	if err != nil {
@@ -519,7 +519,7 @@ func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 			conn := row.connect(t, uri, seed,
 				bus.WithClock(fake),
 				bus.WithReconnectErrClock(throttle.Now),
-				bus.WithReconnectWait(shortReconnectWait),
+				bus.WithReconnectWait(bus.ShortReconnectWait),
 				bus.WithConnectInBackground(),
 				bus.WithLogger(logs.logger))
 			next, after := start.Add(time.Second), start.Add(2*time.Second)
@@ -554,11 +554,11 @@ func TestABackgroundConnectsRefusalReadRunsOnItsClientsClock(t *testing.T) {
 // relay and waits, through testwait, for the client's report of the cut, its disconnect hook, after
 // which the client reads not connected. The pings keep the bus's interval (silentCutPingInterval,
 // one second), so that wait takes two to three seconds. Once the relay thaws, nats.go reconnects a
-// shortened reconnect wait later (shortReconnectWait), and the row waits for the connection.
+// shortened reconnect wait later (bus.ShortReconnectWait), and the row waits for the connection.
 func TestASilentCutIsNoticedWithinSecondsAndHealsWhenTrafficResumes(t *testing.T) {
 	t.Parallel()
 	srv, uri := testnats.Start(t)
-	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithSilentCutDetection(), bus.WithReconnectWait(shortReconnectWait))...)
+	client, err := bus.Connect([]string{uri}, bus.Answered(t, bus.WithSilentCutDetection(), bus.WithReconnectWait(bus.ShortReconnectWait))...)
 	if err != nil {
 		t.Fatalf("connect: %v", err)
 	}
