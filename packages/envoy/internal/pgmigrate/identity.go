@@ -132,23 +132,38 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 		replaces = append(replaces, Identity{Name: match[1], Checksum: match[2]})
 		return nil
 	})
+	for _, line := range linesInsideLiterals(sql, replacesCommentStarts, isReplacesComment) {
+		problems = append(problems, fmt.Errorf(
+			"migration %s line %d reads as a replaces line, but Postgres reads it as part of a string literal, a dollar-quoted body or a continued string, where it declares nothing: put it on a line of its own outside every literal",
+			name, line))
+	}
+	if len(problems) > 0 {
+		return nil, errors.Join(problems...)
+	}
+	return replaces, nil
+}
+
+// linesInsideLiterals is the number of each line of sql whose text, from its first byte that is
+// not space, reads as a directive by reads, but where no comment Postgres reads as its own begins:
+// commentStarts holds the offset of each -- comment scanSQL read that reads as one. Postgres reads
+// such a line as part of a string literal, a dollar-quoted body, a continued string or a /* */
+// comment, so it declares nothing. readReplaces and readSupersedes refuse each one: read as
+// declaring nothing, the line would neither do what its author meant nor be refused when it is
+// malformed.
+func linesInsideLiterals(sql string, commentStarts map[int]bool, reads func(text string) bool) []int {
+	var lines []int
 	for start, line := 0, 1; start < len(sql); line++ {
 		end := len(sql)
 		if newline := strings.IndexByte(sql[start:], '\n'); newline >= 0 {
 			end = start + newline
 		}
 		text := strings.TrimLeft(sql[start:end], " \t\f\v")
-		if at := end - len(text); isReplacesComment(text) && !replacesCommentStarts[at] {
-			problems = append(problems, fmt.Errorf(
-				"migration %s line %d reads as a replaces line, but Postgres reads it as part of a string literal, a dollar-quoted body or a continued string, where it declares nothing: put it on a line of its own outside every literal",
-				name, line))
+		if at := end - len(text); reads(text) && !commentStarts[at] {
+			lines = append(lines, line)
 		}
 		start = end + 1
 	}
-	if len(problems) > 0 {
-		return nil, errors.Join(problems...)
-	}
-	return replaces, nil
+	return lines
 }
 
 // containsFold says whether s holds substr in any case, allocating nothing.
