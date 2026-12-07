@@ -5376,7 +5376,7 @@ export const scannedRouteStates: readonly ScannedRouteState[] = scannedRoutes.fl
  *  credits none. The opener rows read each in the browser, where one that does not parse throws
  *  and fails the row. */
 export function routeStateCovers(route: ReviewedRoute): readonly string[] {
-  return reviewed.flatMap((host) =>
+  return reviewedRoutes.flatMap((host) =>
     statesOf(host)
       .filter(
         ({ coversOn }) =>
