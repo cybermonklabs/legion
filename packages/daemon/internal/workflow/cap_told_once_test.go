@@ -305,7 +305,8 @@ func TestArchitectNoticesFollowCountedRounds(t *testing.T) {
 // Under `role_profile: rebuilt` the pr-blocked notice names skill://legion-stalled-work after its
 // reason, at the round that tells and at each counted round after it (stalledWorkWords); under
 // legacy, and with no setting, the reason is the cap's message alone, as on main. The cap's message
-// on the issue, which a person reads, names no skill under any profile.
+// on the issue, which a person reads, names no skill under any profile. The issue has no plan rows,
+// so no notice names a task under any profile.
 func TestARebuiltPrBlockedNoticeNamesTheStalledWorkSkill(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -339,6 +340,9 @@ func TestARebuiltPrBlockedNoticeNamesTheStalledWorkSkill(t *testing.T) {
 			for _, reason := range told.notices {
 				if strings.Contains(reason, "skill://legion-stalled-work") != tc.rebuilt {
 					t.Fatalf("the pr-blocked notice %q names skill://legion-stalled-work: %t, want %t", reason, !tc.rebuilt, tc.rebuilt)
+				}
+				if strings.Contains(reason, "task") {
+					t.Fatalf("the pr-blocked notice %q names a task, want none: the issue has no plan rows", reason)
 				}
 			}
 			if !sameStrings(told.messages, []string{capReason(3, 3, 0, true)}) {

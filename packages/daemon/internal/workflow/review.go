@@ -2108,7 +2108,7 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 // rebuilt`: the skill the rebuilt architect's part follows when work stops converging, which has it
 // diagnose before it acts (dispatch://INFRA-6331). The cap's message on the issue, which a person
 // reads, does not carry it.
-const stalledWorkWords = "The work on this task is not converging: load skill://legion-stalled-work and diagnose why before you act."
+const stalledWorkWords = "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."
 
 // capAgent is one agent the review round cap prompts: the recipient addressRoles named, and the
 // type of its step's role, which says whether it writes the task's patch.
