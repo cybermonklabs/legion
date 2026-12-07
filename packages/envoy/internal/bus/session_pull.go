@@ -82,7 +82,10 @@ var ErrSessionPullStalled = errors.New("bus: the session consumer's pull heard n
 // pull request with the connection it was sent on, so the pull would hear nothing more for it. A
 // disconnect alone ends the pull, at nats.go's report of it rather than at the reconnect that
 // follows or at the silence of twice sessionPullHeartbeat (ErrSessionPullStalled); its caller
-// pulls again once the connection is back.
+// pulls again once the connection is back. On a running client the error is that client's
+// ErrRequestLostWithConnection too, so the caller waits for the connection as it does after any
+// request the loss cut off, holding nothing (Reconnected); a stopped client's pull ends with
+// ErrSessionPullReconnected alone.
 var ErrSessionPullReconnected = errors.New("bus: the session consumer's pull request was lost with its connection")
 
 // SessionPull is a pull of one session consumer's messages, which arrive in stream order, except
@@ -335,7 +338,7 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 		stalled := p.heard.Add(2 * p.heartbeat).Sub(p.clock.Now())
 		p.mu.Unlock()
 		if p.watch.lost() {
-			return nil, ErrSessionPullReconnected
+			return nil, p.lostErr()
 		}
 		if stalled <= 0 {
 			return nil, ErrSessionPullStalled
@@ -355,6 +358,16 @@ func (p *SessionPull) take(ctx context.Context) (*nats.Msg, error) {
 		}
 		timer.Stop()
 	}
+}
+
+// lostErr is what a pull whose connection was lost ends with (take): ErrSessionPullReconnected,
+// and on a running client that client's loss of its connection too (connectionLost), which names
+// the client whose reconnect the caller waits for (Reconnected).
+func (p *SessionPull) lostErr() error {
+	if c := p.watch.client; c != nil && !c.stopped() {
+		return fmt.Errorf("%w: %w", ErrSessionPullReconnected, &connectionLost{client: c})
+	}
+	return ErrSessionPullReconnected
 }
 
 // sessionMessageOf is the message the server delivered as msg, whose reply subject carries its
@@ -416,14 +429,6 @@ const sessionPullStopFlush = 2 * time.Second
 // connection, so a detach then takes no interest away at the server and finishes only once the
 // connection is back, failing when that takes longer than sessionPullDrainWait.
 func (p *SessionPull) Connected() bool { return p.watch.conn.IsConnected() }
-
-// WaitConnected waits within ctx for the connection the pull's requests go out on while nats.go
-// reconnects it, as a request on the client waits (Client.ensureConnWithContext), and reports
-// whether that connection is connected once the wait ends: false when ctx ended first, and for a
-// connection that was closed, which the client replaces and which never comes back.
-func (p *SessionPull) WaitConnected(ctx context.Context) bool {
-	return p.watch.client.ensureConnWithContext(ctx) == nil && p.Connected()
-}
 
 // Detach takes the pull's interest away without answering anything: the server's next attempt to
 // deliver on the pull request still standing for this pull finds no interest and drops that

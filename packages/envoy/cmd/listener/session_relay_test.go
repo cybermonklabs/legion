@@ -492,7 +492,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 	standIn.reply(first[0], relayReplyDone)
 	awaitAcked(t, rig.consumers, sessionID, floor)
 
-	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	const pullLost = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
 	for attempt := 1; attempt <= 2; attempt++ {
 		held, _ := rig.storeEvent(t, agent)
 		pending := standIn.receive(t, 1)
@@ -1243,7 +1243,7 @@ func TestSessionConsumerRelayHandOverThatReachesNoServerSaysSo(t *testing.T) {
 // A relay whose pull the close of its connection ended before it lost its session still says its
 // hand-over failed. The close is a connection event, which ends the pull
 // (bus.ErrSessionPullReconnected), so the run keeps that pull and the frame it holds
-// (relayRun.lost) while its restart fails on the closed connection and it waits out its retry;
+// (relayRun.lost) while it waits out its retry, the stopped client bringing no connection back;
 // losing the session then hands them over, and the hand-over writes the failed line with returned
 // 0 and both halves of the error. The row above takes the session away right after the close, so
 // the pull's end and the loss of the session can come in either order there; this row waits for
@@ -1269,7 +1269,7 @@ func TestARelayWhosePullTheCloseEndedBeforeItLostTheSessionStillSaysItsHandOverF
 	// the hand-over nothing to reach the server with, as in the row above. The relay logs the
 	// pull's end before it restarts, so the session is taken away only once that line names it.
 	rig.deps.consumers.close()
-	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	const pullLost = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
 	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
 		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
 	})
@@ -1468,7 +1468,7 @@ func TestARelayWhosePullFailedBeforeItFoundItsSessionGoneStillSaysItsHandOver(t 
 	// restarts, so the record is lapsed only once that line names it; the restart then fails on the
 	// closed connection and the run keeps the pull and its frame.
 	rig.deps.consumers.close()
-	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	const pullLost = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
 	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
 		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
 	})
@@ -1532,7 +1532,7 @@ func TestARelayWhosePullEndedThenRestartedHandsOverOnlyWhatTheNewPullHeld(t *tes
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("reconnect the session-consumer connection in place: %v", err)
 	}
-	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	const pullLost = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
 	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
 		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
 	})
@@ -1736,11 +1736,11 @@ func TestARelayWhosePullEndedWhileItsConnectionWasDownHandsOverWholeAfterTheReco
 // reconnect at once, which the cut proxy accepts and closes, so the connection's reconnect count
 // moves while it is still down (nats.go v1.55.0 nats.go:3578). Let go, the callback wakes the pull,
 // which reads its request lost (bus.ErrSessionPullReconnected) with the connection down. The row
-// lets the connection back once the restart that follows holds its turn. Nothing awaits an ack
-// when the restart reads the consumer, so it keeps the consumer
-// (bus.SessionConsumers.RestartAtFloor); at that read (SetInfoFault) the row freezes the replies of
-// the main connection, which holds the restart in its settle of the filter, a read of the
-// session's interest row, before it starts the next pull. Once that read reaches the server, the
+// lets the connection back once the relay has returned from relayNATS and entered its reconnect
+// wait, holding no restart turn. Nothing awaits an ack when the restart reads the consumer, so it
+// keeps the consumer (bus.SessionConsumers.RestartAtFloor); at that read (SetInfoFault) the row
+// freezes the replies of the main connection, which holds the restart in its settle of the filter,
+// a read of the session's interest row, before it starts the next pull. Once that read reaches the server, the
 // row stores a message and waits for the server to settle it: delivered on the old request where
 // the kept pull still has interest, else left for the next pull. A restart that read the consumer
 // with the kept pull still subscribed had that message delivered into the pull it then stopped,
@@ -1793,8 +1793,17 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 	if err != nil {
 		t.Fatalf("open JetStream on the row's connection: %v", err)
 	}
-	rig.relays.setOwned(true)
 	sessionID := "ses_relay_pull_lost_down_" + id.New()
+	waiting := make(chan struct{}, 1)
+	rig.relays.beforeReconnectWait = func(id string) {
+		if id == sessionID {
+			select {
+			case waiting <- struct{}{}:
+			default:
+			}
+		}
+	}
+	rig.relays.setOwned(true)
 	agent := contracts.LegacyAgentSubject(sessionID)
 	standIn := startSessionStandIn(t, url, sessionID, answerDone)
 	registered := time.Now()
@@ -1857,14 +1866,17 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 		t.Fatal("the session-consumer connection is connected while its proxy is cut")
 	}
 	letDisconnectGo()
-	const pullLost = "session relay pull lost with its connection; restarting at the ack floor at once"
+	const pullLost = "session relay lost its NATS connection to pull the session's consumer; it restarts at the ack floor once the connection is back"
 	testwait.Eventually(t, "the relay of session "+sessionID+" to log "+pullLost, func() bool {
 		return len(linesIn(rig.harness.logs.String(), pullLost, map[string]any{"session_id": sessionID})) > 0
 	})
-	// The restart holds its turn (relayRestartLimit) while it waits for the session-consumer
-	// connection, and takes it only once relayNATS has returned: the run kept the lost pull while
-	// that connection was still down.
-	waitFor(t, "the relay's restart to be under way", func() bool { return len(rig.relays.restarts) == 1 })
+	// The relay waits for the session-consumer connection in its loop holding no restart turn
+	// (relayReconnected), and reaches that wait only once relayNATS has returned: the run kept
+	// the lost pull while that connection was still down.
+	testwait.Receive(t, "the relay to enter its reconnect wait after relayNATS returned", waiting)
+	if held := len(rig.relays.restarts); held != 0 {
+		t.Fatalf("the relay holds %d restart turn(s) while waiting for the session-consumer connection, want 0", held)
+	}
 	link.Restore()
 	if err := rig.deps.consumers.consumers.ForceReconnect(); err != nil {
 		t.Fatalf("have nats.go reconnect the session-consumer connection: %v", err)

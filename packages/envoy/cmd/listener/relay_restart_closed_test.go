@@ -9,12 +9,13 @@ import (
 )
 
 // A relay restart whose consumer call a close of the session consumers' connection cut off, the
-// client still running, restarts at once (restartFailed): the close is the loss of the call's
-// connection, bus.ErrRequestLostWithConnection, which says nothing of the session or its consumer,
-// so the restart logs it at INFO and returns relayReconnected, the outcome the relay restarts on
-// with no backoff. The hold withholds the reply of the restart's consumer read (RestartAtFloor's
-// info), and the row closes the connection (bus.SessionConsumers.CloseConnection) only once that
-// read's publish has reached the server and the PONG of its flush has been sent on to the client
+// client still running, restarts with no backoff (restartFailed): the close is the loss of the
+// call's connection, bus.ErrRequestLostWithConnection, which says nothing of the session or its
+// consumer, so the restart logs it at INFO and returns relayReconnected, on which the relay waits
+// for that connection holding nothing and restarts once it is back, at once where it already is.
+// The hold withholds the reply of the restart's consumer read (RestartAtFloor's info), and the row
+// closes the connection (bus.SessionConsumers.CloseConnection) only once that read's publish has
+// reached the server and the PONG of its flush has been sent on to the client
 // (testnats.HeldReplies' Withheld and Flushed): the read then waits for its reply, or, in the
 // instant before the client reads that PONG, for its flush. nats.go answers either wait
 // nats.ErrConnectionClosed at the close, and the bus names that answer the loss on a running
@@ -57,7 +58,7 @@ func TestARelayRestartWhoseConsumerCallAConnectionCloseCutOffRestartsAtOnce(t *t
 	outcome := testwait.Receive(t, "the return of the restart whose consumer read the close cut off", answered)
 	hold.Release()
 
-	const lost, retried = "session relay restart lost a call with its connection; restarting at the ack floor at once", "session relay could not restart the session's consumer; retrying"
+	const lost, retried = "session relay lost its NATS connection to restart the session's consumer", "session relay could not restart the session's consumer; retrying"
 	logs := rig.harness.logs.String()
 	if outcome != relayReconnected || !strings.Contains(logs, lost) || strings.Contains(logs, retried) {
 		t.Fatalf("the restart whose consumer read a close of its connection cut off returned outcome %d; want relayReconnected (%d), with %q in the listener log and not %q:\n%s",

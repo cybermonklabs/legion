@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package main
 
 import (
@@ -75,10 +73,10 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	}
 	const settleLost, pullLost = "session relay lost its NATS connection to settle the session's filter", "session relay lost its NATS connection to pull the session's consumer"
 	logs := rig.harness.logs.String()
-	if got.pull != nil || got.outcome != relayReconnected || !errors.Is(run.lost, bus.ErrRequestLostWithConnection) ||
+	if got.pull != nil || got.outcome != relayReconnected || !errors.Is(run.connLost, bus.ErrRequestLostWithConnection) ||
 		!strings.Contains(logs, settleLost) || strings.Contains(logs, pullLost) {
 		t.Fatalf("the restart returned outcome %d, pull %t, lost %v %s after the drop; want relayReconnected for the settle's loss (%q in the listener log, and not %q)",
-			got.outcome, got.pull != nil, run.lost, time.Since(dropped), settleLost, pullLost)
+			got.outcome, got.pull != nil, run.connLost, time.Since(dropped), settleLost, pullLost)
 	}
 	t.Logf("the restart returned relayReconnected for its settle's loss %s after the drop, the listener still disconnected", time.Since(dropped))
 
@@ -90,10 +88,10 @@ func TestARestartWhoseSettleLostItsConnectionReturnsForTheWaitHoldingNothing(t *
 	hold.Restore()
 	// The restarts below run under ctx too, which ends where the row's waits give up.
 	for {
-		if !bus.Reconnected(ctx, run.lost) {
-			t.Fatalf("the connection the restart lost (%v) was not back by the test's deadline", run.lost)
+		if !bus.Reconnected(ctx, run.connLost) {
+			t.Fatalf("the connection the restart lost (%v) was not back by the test's deadline", run.connLost)
 		}
-		run.lost = nil
+		run.connLost = nil
 		_, pull, outcome := relays.restart(ctx, run)
 		if pull != nil {
 			pull.Stop()

@@ -1,5 +1,3 @@
-//go:build infra8447pending
-
 package main
 
 import (
@@ -38,14 +36,28 @@ func TestARelockPastItsBudgetGivesUpRatherThanWaitForAnotherHolder(t *testing.T)
 	const sessionID = "ses_relock_budget"
 	unlock := m.locks.lock(sessionID)
 
+	// The loss is a request in flight that the drop cut off: main's request helper waits for a
+	// connection that is down rather than answering the loss of a request made then, so the
+	// request is sent first and the cut ends it (bus.RequestOnConnection).
+	sent := make(chan struct{})
+	answered := make(chan error, 1)
+	go func() {
+		_, err := bus.RequestOnConnection(context.Background(), client, func(bound context.Context) (struct{}, error) {
+			close(sent)
+			<-bound.Done()
+			return struct{}{}, context.Cause(bound)
+		})
+		answered <- err
+	}()
+	testwait.Receive(t, "the request to be sent before the cut", sent)
 	proxy.Cut()
 	testwait.Until(t, "the client to read its connection down once the proxy was cut (the last read is whether it still read connected)", func() (bool, bool) {
 		connected := client.Connected()
 		return connected, !connected
 	})
-	_, lost := bus.Request(context.Background(), client, func(context.Context) (struct{}, error) { return struct{}{}, nil })
+	lost := testwait.Receive(t, "the answer of the request the cut cut off", answered)
 	if !errors.Is(lost, bus.ErrRequestLostWithConnection) {
-		t.Fatalf("a request while the connection was down answered %v, want ErrRequestLostWithConnection", lost)
+		t.Fatalf("a request the cut cut off answered %v, want ErrRequestLostWithConnection", lost)
 	}
 
 	budget, end := context.WithCancel(context.Background())
