@@ -366,3 +366,31 @@ func TestTheBootAndANotMergedAnswerLeaveTheBaseUnnamed(t *testing.T) {
 		t.Fatalf("the engine's log = %s, want a WARN line naming %s with the reason %q", logged.String(), waitRoot, reason)
 	}
 }
+
+// The boot fills a missing base without replacing the incomplete snapshot's named fields.
+// A snapshot of another pull request keeps every field, including its missing base.
+func TestTheBootKeepsTheFieldsAnIncompleteSnapshotNames(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		number int
+		base   string
+	}{
+		{name: "the same pull request", number: waitRootNumber, base: "main"},
+		{name: "another pull request", number: waitRootNumber - 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newWaitRig(t, "")
+			snapshot := record.Merge{Number: tc.number, Head: headTwo, SHA: waitLaterMerge, Repo: "acme/kept",
+				MergedAt: waitMergedAt.Add(-time.Hour)}
+			rig.seedOnRow(waitRoot, phase.Verifying, "testing", mergedRowOf(waitRoot, rootsMerge), snapshot)
+
+			rig.fact(intake.DaemonBooted{Boot: 1})
+
+			want := snapshot
+			want.Base = tc.base
+			rig.snapshotIs(waitRoot, want, "after the boot beside a conflicting merged row")
+		})
+	}
+}
