@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The base-capture cases: read changes' steps from the file ci.yaml's changes job calls, evaluate
+# The base-capture cases: read the steps of ci.yaml's changes job, evaluate
 # their conditions through ci_router_outputs.py, run the base step in a local fixture repository,
 # and store the capture action's actual input file under its actual artifact name. Four stopped
 # jobs give only those stored artifacts to the real verdict and read merge-group-work.json.
@@ -82,8 +82,7 @@ import ci_router_outputs as router
 from workflow_paths import router as router_reading
 
 document = json.loads((root / "workflow.json").read_text())
-# The router's steps live in the file ci.yaml's changes job calls (INFRA-8107); read them, and the
-# inputs that call passes, through the shared reading rather than ci.yaml's own job mapping.
+# The router's steps, through the shared reading of ci.yaml's changes job.
 reading = router_reading(workflow)
 steps = reading.job["steps"]
 context = {
@@ -95,8 +94,6 @@ context = {
     "inputs": router.dispatch_inputs(document, "merge_group", []),
     "steps": {str(step["id"]): {"outputs": {}} for step in steps if step.get("id")},
 }
-if str((document["jobs"].get("changes") or {}).get("uses", "")).startswith("./"):
-    _, _, context["inputs"], _ = router.called_workflow_and_inputs(workflow, document, "changes", {}, context, "success")
 base_ref = re.compile(r"\bsteps\.base\.outputs(?:\.[A-Za-z0-9_-]+)?", re.I)
 ran, artifacts = [], []
 base_log = ""

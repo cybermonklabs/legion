@@ -5,10 +5,9 @@ The paths filter's own log prints `Filter <name> = true` for every filter whose 
 which for a slow suite on a pull-request push says the opposite of what the run does:
 the suite's output is false and the suite does not run on this head. This step prints one line for
 each output of `.github/workflows/ci.yaml#changes` that a pull request holds back
-(ci_router_outputs.held_back), the job read as ci.yaml reads it (workflow_paths.router), in the file
-ci.yaml's changes job calls for its steps. Whether the line says the suite runs is the output's own
-expression, evaluated by ci_router_outputs.Evaluator over what this step is handed; the reason
-beside it is a
+(ci_router_outputs.held_back), the job read as ci.yaml reads it (workflow_paths.router). Whether
+the line says the suite runs is the output's own expression, evaluated by
+ci_router_outputs.Evaluator over what this step is handed; the reason beside it is a
 fact the step is handed too: that the run selects every job, that the scope step selected the
 suite, that the filter dorny read was widened to every path, or that the suite's paths matched. A
 line that would contradict the output (paths matched on a merge group and the output false, or the
@@ -39,9 +38,9 @@ script from writing a statement, so not every engine import failure leaves it ab
 A computed header is written only by an engine that ran; if importing GENERATED_HEAD still
 fails, that is the `::error::` above, never a header taken on trust.
 
-ci-router-outputs.test.sh hands the script the env the changes job's step evaluates to, checks that
-its FILTERS_FILE is the file the paths-filter step reads, feeds it files ci-filters-generate.sh
-itself wrote, and holds each line to the output it is about.
+ci-router-outputs.test.sh hands the script the env ci.yaml's step evaluates to, checks that its
+FILTERS_FILE is the file the paths-filter step reads, feeds it files ci-filters-generate.sh itself
+wrote, and holds each line to the output it is about.
 
 Its inputs, from the step's env: GITHUB_EVENT_NAME, as Actions sets it; SCOPE,
 `toJSON(steps.scope.outputs)`; FILTERS_FILE, the filters file the paths-filter step read; FILTER,

@@ -108,8 +108,7 @@ if [ "$mode" = same-head ]; then
     echo "::warning title=same-head read refused::GitHub refused the read of this pull request's runs at $head, so this run does its work"
     exit 0
   }
-  # The router's API leaf names (workflow_paths.py's router reading): the flat historical `changes`
-  # and the leaf of the called file that holds its steps, `changes / changes`; never another leaf.
+  # The router's job names in the jobs API (workflow_paths.py's router reading).
   router_names=$(python3 "$script_dir/workflow_paths.py" "$script_dir/../workflows/ci.yaml" | jq -c .names)
   echo "concurrency group: ci-$number-$head"
   gh_read gh api --paginate "$runs_route?event=pull_request&head_sha=$head&per_page=100" --jq '.workflow_runs[]' \

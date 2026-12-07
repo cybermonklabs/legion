@@ -1,8 +1,8 @@
 # Notes for the changes job's steps
 
-The derivations of the `changes` job of `.github/workflows/ci-job-ci-filters.yaml` that a `# why:` line names.
-`.github/workflows/ci.yaml` calls it as `changes`; every `needs.changes` read remains there.
-The rest of the router's notes are in `.github/ci-notes/ci.md`.
+The derivations of the `changes` job of `.github/workflows/ci.yaml` that a `# why:` line of that
+job names. The rest of the router's notes are in `.github/ci-notes/ci.md`. A value's own
+arithmetic stays beside the value.
 
 ## The changes job's timeout, below the sum of its steps' own
 
@@ -111,12 +111,9 @@ On a `pull_request` run the scope step hands the run to `.github/scripts/ci-pull
 same-head`, with the `actions: read` this job holds, before any install step. It prints the
 concurrency group the run evaluated, `ci-<number>-<head sha>`, and lists the runs of the pull
 request at its head. Where another one, not cancelled and created before this run, has a `changes`
-job that has not completed (the router as `.github/scripts/workflow_paths.py` names it: the flat
-`changes` of a run made before the move, or the leaf `changes / changes` of the file that holds its
-steps, never the skipped `changes / ci-filters`), or a work job that did not end skipped (any job
-but `changes`, `ci-ok`, `pr-title` and `changelog-fragments`), it writes that run's id to
-`same_head_run`, with a
-notice naming it and why. A draft's run and a skip run start no work job, so neither counts; a run
+job that has not completed, or a work job that did not end skipped (any job but `changes`, `ci-ok`,
+`pr-title` and `changelog-fragments`), it writes that run's id to `same_head_run`, with a notice
+naming it and why. A draft's run and a skip run start no work job, so neither counts; a run
 created after this one waits behind it in the group, so it never counts either. The output is the
 scope step's value alone, as rule 19 of `.github/scripts/check-ci-filters.sh` holds it.
 
@@ -199,78 +196,6 @@ as `MERGE_GROUP_BASE`, and `merge_group_base` as `MERGE_GROUP_SELECTION_BASE`, m
 the group that `merge-group-entries.sh` starts the group's range from, so the replacement finds
 the range without computing the base again.
 
-## How the dispatch inputs reach the scope step
-
-`ci.yaml` passes `job: changes` to select this job of the shared file.
-That selector is not the dispatch's `job`, which names the work the dispatch requests.
-The caller passes the dispatch's value as `dispatch-job`, and the scope step reads `inputs.dispatch-job` for `JOB`.
-The other five scope environment inputs keep their names:
-
-| Scope variable | Input read in ci.yaml | The caller's with | Input read in the called job |
-| --- | --- | --- | --- |
-| `JOB` | `${{ inputs.job }}` | `dispatch-job: ${{ inputs.job }}` | `${{ inputs.dispatch-job }}` |
-| `PULL_REQUEST` | `${{ inputs.pull-request }}` | `pull-request: ${{ inputs.pull-request }}` | `${{ inputs.pull-request }}` |
-| `HEAD_SHA` | `${{ inputs.head-sha }}` | `head-sha: ${{ inputs.head-sha }}` | `${{ inputs.head-sha }}` |
-| `ISSUE` | `${{ inputs.issue }}` | `issue: ${{ inputs.issue }}` | `${{ inputs.issue }}` |
-| `CHECK` | `${{ inputs.check }}` | `check: ${{ inputs.check }}` | `${{ inputs.check }}` |
-| `TWO_BUILDS_PREVIOUS` | `${{ inputs.two-builds-previous }}` | `two-builds-previous: ${{ inputs.two-builds-previous }}` | `${{ inputs.two-builds-previous }}` |
-
-Each `with:` is evaluated in `ci.yaml`'s context; the called job reads its received inputs.
-`replaces-run` and `attempt` are forwarded so the queue cancel action can read them.
-The scope script reads replacement inputs from the original event payload.
-No step of `changes` reads `migration-base` or `round-trips`, so neither is passed as a called input.
-
-## The permissions come from the caller
-
-The `changes` caller grants `contents: read`, `actions: read`, `checks: write` and `pull-requests: read`.
-The called job declares no `permissions:` and inherits that grant.
-The other caller, `ci-filters`, keeps its three scopes: `contents: read`, `actions: read` and `checks: write`.
-
-## The outputs that ci.yaml reads
-
-Each called-job output has a same-name `on.workflow_call.outputs` entry with value `${{ jobs.changes.outputs.<name> }}`.
-Add both entries beside the same neighbor and keep their order; `ci.yaml` still reads `needs.changes.outputs.<name>`.
-`workflow_paths.router` follows the local `uses:` and refuses a dropped, swapped or differently named output.
-Rule 19 reports these refusals.
-
-The reusable-workflow probe, [run 47589088690](https://github.com/cybermonklabs/legion/actions/runs/47589088690), compared a call with plain jobs.
-Both delivered `set=yes` written before later failure or timeout, with results `failure` and `cancelled`.
-A failed-job rerun kept the successful call's outputs, as it kept the successful plain job's.
-The call included declared empty/unwritten outputs as `""`, where the plain job omitted them.
-Its skipped second job did not skip the three dependents.
-
-## The names in the Jobs API
-
-The probe listed `called-ok / one` successful and `called-ok / two` skipped.
-The API names each called job `<caller> / <called job>`, including the unselected half.
-Here the router is `changes / changes`; `changes / ci-filters` and `ci-filters / changes` are the unselected halves.
-A caller skipped by `ci.yaml` has only its caller name, as `tooling-checks` did in [run 47581036144](https://github.com/cybermonklabs/legion/actions/runs/47581036144).
-`large-pr-lanes.yaml` adds the prefix `approval / `.
-The shared router reader keeps historical flat `changes` distinct from the actual leaf, never matching every `changes / ` name.
-
-The report's `mine` and runner-shutdown reader accept a caller id or that id followed by ` / `.
-The report receives `toJSON(needs.changes)`, not a result inferred from the API name.
-`runner_shutdown_kills` reads each matching check's annotations until an ordinary failure ends the loop.
-Thus a failed router caller can add one conditional GET for its skipped half.
-
-## What a change to the host file selects
-
-`.github/scripts/ci_job_reads.py#CI_SELF` gets the host path from `workflow_paths.router`.
-Its gates and the three hand-maintained image gates read both files.
-A host-file change matches every filter that a `ci.yaml` change matches, not every filter:
-the hand-maintained `dispatch_references` filter names neither file.
-The two jobs share file-level paths, so a ci-filters-only edit also matches those filters.
-The callers' event conditions and slow-suite holds still apply.
-`docs-pages.yaml` push paths name both files; `check_push_workflows` holds them equal to the generated docs filter.
-
-## Where changes differs from the other jobs of a shared file
-
-Unlike the ordinary shape in [Two jobs that call one file](ci.md#two-jobs-that-call-one-file), `changes` has no own filter or ci-ok-report step.
-The caller's event/draft condition selects it, and it computes outputs for other jobs.
-`check_ci_ok` passes over `changes` by id before checking the report or ci-ok-changes input.
-The earlier checks of its `ref_is_main` output and `ref` step still read the called job.
-The `ci-filters` half keeps its own report and caller-supplied `toJSON(needs.changes)`.
-
 ## The changes job's output base
 
 The changes job hands its effective selection base on as output `base` for the record of a merge
@@ -299,9 +224,8 @@ The step follows these rules:
   Pull requests, reviews, schedules, ordinary branch dispatches and queue dispatches missing either replacement input skip it.
   The script chooses the started act on a merge group or the replacement's own check on a dispatch that names `replaces-run` (#the-cancel-step-on-a-replacement-run).
 
-- The `changes` caller in ci.yaml declares `contents: read`, `actions: write`, `checks: write`
+- The `changes` job declares `contents: read`, `actions: write`, `checks: write`
   and `pull-requests: read`, since a job's block replaces the workflow's.
-  The changes job in `.github/workflows/ci-job-ci-filters.yaml` inherits that grant.
   `gh run list` and the force-cancel need `actions: write`; a scope granted `write` grants its read.
   The step passes `GH_TOKEN` from `github.token` in its own `env:`, never the job's.
   The checkout keeps no credential (`persist-credentials: false`).

@@ -146,9 +146,7 @@ jq -e 'has("base_sha") and
   refuse "the record's base_source $source, base_sha and changes.result $result are inconsistent"
 
 workflow=$(yq -o=json '.' .github/workflows/ci.yaml)
-reading=$(python3 "$script_dir/workflow_paths.py" .github/workflows/ci.yaml)
-changes_outputs=$(jq -c .outputs <<<"$reading")
-router_names=$(jq -c .names <<<"$reading")
+router_names=$(python3 "$script_dir/workflow_paths.py" .github/workflows/ci.yaml | jq -c .names)
 if [ "$JOB" = ci-ok ] || ! jq -e --arg job "$JOB" '.jobs | has($job)' <<<"$workflow" > /dev/null; then
   refuse "job $JOB is no job of ci.yaml a replacement may name: it names one job of ci.yaml other than ci-ok"
 fi
@@ -159,7 +157,7 @@ if ! gh_read gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$replaces/
 fi
 jq -s '.' "$work/jobs.lines" > "$work/jobs.json"
 producers=$(yq -o=json '.' .github/wait-in-place-producers.yaml)
-printf -v document '{"workflow": %s, "changes_outputs": %s, "producers": %s}' "$workflow" "$changes_outputs" "$producers"
+printf -v document '{"workflow": %s, "producers": %s}' "$workflow" "$producers"
 # graph <jq argument>... <program>: the program run over the workflow and the producers file, with
 # ci-job-graph.jq's functions.
 graph() {

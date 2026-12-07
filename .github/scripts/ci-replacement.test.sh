@@ -639,47 +639,6 @@ refused_row "a classifier that exits 1" 3 classes-read 'test / test' \
 # Negative control: the copy that reads a refused jobs read as read, run with the read answered.
 refused_row "a jobs read GitHub refuses at every attempt" 3 jobs-read jobs CI_RUNS_GH_REPLACED_JOBS_FAIL=1
 
-echo "case: job=changes reads the router by its API leaf, changes / changes, and never by its sibling changes / ci-filters"
-# Run 47251097814's jobs as GitHub names them once the router's steps live in ci-job-ci-filters.yaml:
-# its changes job is `changes / changes`, beside the skipped `changes / ci-filters` of that call
-# (workflow_paths.py's router reading names the two names the router may hold, `changes` and
-# `changes / changes`). The leaf lost to a cancel from outside makes job=changes accepted over the
-# recorded bases; the flat-name rows above keep the historical `changes`.
-jq 'map(if .name == "changes" then .name = "changes / changes" else . end)
-  + [{id: 146000000001, run_id: 47251097814, name: "changes / ci-filters", status: "completed", conclusion: "skipped", steps: []}]' \
-  "$jobs_fixtures/jobs-47251097814.json" > "$work/jobs-leaf.json"
-leaf=(CI_RUNS_GH_REPLACED_JOBS="$work/jobs-leaf.json")
-# The record is the after-reader capture row's: INFRA-7845's real base step and capture input, then
-# the real writer (ci-replacement-record.test-helper.sh --capture-rows, which runs
-# ci-ok-replace-capture-cases.sh unchanged). The writer-to-selector cases below read the other rows.
-# Stated mutation of that row's jobs alone: changes carries its API leaf name, beside a skipped
-# changes / ci-filters; the record is unchanged.
-capture_rows=$work/capture-rows
-"$script_dir/ci-replacement-record.test-helper.sh" --capture-rows="$capture_rows"
-leaf_dir=$capture_rows/after-reader
-jq 'map(if .name == "changes" then .name = "changes / changes" else . end)
-  + [{id: 146000000001, run_id: 47251097814, name: "changes / ci-filters", status: "completed", conclusion: "skipped", steps: []}]' \
-  "$leaf_dir/jobs.json" > "$work/capture-leaf-jobs.json"
-{
-  read -r leaf_head
-  read -r leaf_ref
-  read -r leaf_event
-} < "$leaf_dir/identity"
-SCRIPTS=$script_dir scope JOB=changes GITHUB_REPOSITORY=o/r GITHUB_SHA="$leaf_head" GITHUB_REF="$leaf_ref" \
-  CI_RUNS_GH_REPLACED_RUN="$leaf_dir/run.json" CI_RUNS_GH_REPLACED_JOBS="$work/capture-leaf-jobs.json" \
-  CI_RUNS_GH_WORK_RECORD="$leaf_dir/artifacts.json" CI_RUNS_GH_FALLBACK="$leaf_dir/gh-stand-in" WK_GH="$leaf_dir/gh"
-leaf_accepted=$(all_true "$(is "$status" 0)" "$(is "$(out refusal)" "")" "$(is "$(out requested_jobs)" "")" \
-  "$(is "$(out merge_group_base)" "$(jq -r .base_sha "$leaf_dir/zip-15805860071/merge-group-work.json")")" \
-  "$(is "$(out merge_group_event_base)" "$leaf_event")")
-check "changes / changes classed outside accepts job=changes, writing the recorded bases alone" "$leaf_accepted"
-# Negative control: the same jobs with the router leaf classed success and its skipped sibling
-# classed outside. A reader that took every `changes / ` leaf for the router would accept; this
-# selector refuses, since no job the router's names name was lost.
-scope "${leaf[@]}" JOB=changes \
-  CI_REPLACEMENT_CLASSES="$(classes_like leaf-sibling 'del(.changes) + {"changes / changes": "success", "changes / ci-filters": "outside"}')"
-check "changes / ci-filters classed outside is no lost router: refused, naming no lost work" \
-  "$(all_true "$(refusal_shape)" "$(names_all "$(out refusal)" changes)")"
-
 echo "case: a job inside a called workflow is replaced by its caller's id"
 # Run 46755306161's jobs and classes: dispatch-browser / shard (3) classed outside makes the work
 # dispatch-browser, whose consumers start with it. The run object and the record are run

@@ -1,7 +1,6 @@
 # The worker_image filter, kept by hand: gates worker-image.yaml's image build; .github/scripts/check-image-trigger-paths.sh proves it covers every file the build reads.
 EXCLUDED = excluded('worker_image', "gates worker-image.yaml's image build; .github/scripts/check-image-trigger-paths.sh proves it covers every file the build reads", [
     '.github/workflows/ci.yaml',
-    '.github/workflows/ci-job-ci-filters.yaml',
     '.github/ci-gates/worker-image.py',
     '.github/workflows/worker-image.yaml',
     'package.json',

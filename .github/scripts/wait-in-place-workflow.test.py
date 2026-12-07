@@ -125,9 +125,8 @@ def read_yaml(root, path):
 
 
 def read_ci(root):
-    """ci.yaml, its changes job's outputs those ci.yaml reads as needs.changes.outputs: the outputs of
-    the job of the file it calls for its steps (workflow_paths.router), where S45 looks for the
-    merge_group_base declaration."""
+    """ci.yaml, its changes job's outputs those ci.yaml reads as needs.changes.outputs (the shared
+    reading, workflow_paths.router), where S45 looks for the merge_group_base declaration."""
     ci = read_yaml(root, CI)
     try:
         outputs = router(root / CI).outputs

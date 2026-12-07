@@ -760,21 +760,6 @@ check "the record holds no base and its source none, the event's base, the head 
 wk_verdict success
 check "one dispatch, of the work changes" "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
 
-wk_case "record: the router leaf changes / changes cancelled from outside owns every judged job, as the flat changes does"
-# The same real writer path as the flat-name case, with only the API name changed.
-wk_before 'small | map(if .name == "changes" then (never_ran | .name = "changes / changes") elif .name == "ci-ok" or .name == "pr-title" then . else to("skipped") end)'
-wk_annotate "$(jq -r '.[] | select(.name == "changes / changes") | .id' "$wk_jobs")" $wk_fa
-jq -c .artifacts "$wk_fixtures/artifacts-47251097814-ci-filters.json" > "$wk_root/gh/artifacts/$wk_run_id.json"
-wk_answer 1 200 $wk_r1
-wk_verdict
-check "changes / changes is CL7 and owns every judged job" \
-  "$(is "$(wk_is_class 'changes / changes' CL7)|$(wk_lines upload)" "true|$(wk_owed_all)")"
-check "the leaf writer records none, not a fabricated event base" \
-  "$(is "$(jq -c '[.base_sha,.base_source,.event_base_sha]' "$wk_root/state/merge-group-work/merge-group-work.json")" "[null,\"none\",\"$wk_base_sha\"]")"
-wk_verdict success
-check "one dispatch of changes for the router leaf" \
-  "$(is "$(wk_posts) $(contains "$(wk_post 1)" '-f inputs\[job\]=changes ')" '1 true')"
-
 # The commit that a changes lost after its base step commits in its changes-base artifact: a
 # stand-in sha, neither the event's base (wk_base_sha) nor the base output a changes-outputs holds
 # (wk_changes_base), so a record that holds either of those where it holds this one fails.
