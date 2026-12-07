@@ -344,8 +344,7 @@ func (p *parseCount) weigh(root ast.Node, source []byte) {
 		if p.server > 0 && nodeOffset(node) < p.server {
 			continue
 		}
-		p.write.made += nodeWeight(node, source)
-		if p.write.made > p.write.limit {
+		if !p.write.spend(nodeWeight(node, source), 0) {
 			p.at = nodeOffset(node)
 			return
 		}

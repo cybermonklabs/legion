@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"maps"
 	"math"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -120,7 +118,9 @@ type exchangeEnvelopeHeader struct {
 // inline body as its block's canonical inline projection (ExchangeFormat). So a tree holding U+0000
 // or a string that is not UTF-8, which no stored value holds and which canonical JSON and the
 // rendering would write as another character, is refused, as is a block with no id (storedBlockID)
-// or one whose id another block holds. doc itself is not changed.
+// or one whose id another block holds. So is a built-in block holding an attribute outside the
+// names and shapes ParseExchange reads (exchangeBuiltInAttributes): its export is refused
+// (ErrSchema, naming the block), rather than its exchange at import. doc itself is not changed.
 func RenderExchange(doc *Node, header ExchangeHeader, revision func(blockID string) string) (exchange string, err error) {
 	defer recoverPanic(&exchange, &err, "rendering an exchange")
 	if revision == nil {
@@ -196,15 +196,20 @@ func (w *exchangeWriter) collect(block *Node, depth int) error {
 		return fmt.Errorf("%w: %q is no block", ErrSchema, block.Type)
 	}
 	id := block.Attrs[BlockIDAttr].(string)
-	revision := w.revision(id)
-	if exchangeValueFault(revision) {
-		return fmt.Errorf("%w: the revision of block %q holds U+0000 or is not UTF-8", ErrExchange, id)
-	}
 	attrs := make(Attrs, len(block.Attrs))
 	for name, value := range block.Attrs {
 		if name != BlockIDAttr {
 			attrs[name] = value
 		}
+	}
+	if kind == NodeElement {
+		if fault := exchangeAttributeFault(block.Type, attrs); fault != "" {
+			return fmt.Errorf("%w: block %q: %s", ErrSchema, id, fault)
+		}
+	}
+	revision := w.revision(id)
+	if exchangeValueFault(revision) {
+		return fmt.Errorf("%w: the revision of block %q holds U+0000 or is not UTF-8", ErrExchange, id)
 	}
 	header, err := exchangeJSON(exchangeEnvelopeHeader{Attrs: attrs, ID: id, Kind: kind, Revision: revision, Type: block.Type})
 	if err != nil {
@@ -627,10 +632,9 @@ func (p *exchangeReader) refusal(format string, args ...any) error {
 // readExchangeInline reads body, one paragraph's or heading's inline Markdown starting at line
 // of the exchange and not blank (blankMarkdown), as Parse reads a paragraph, after a stand-in
 // definition (writeStandInDefinition) of each label of keys it calls, so a call of a label the
-// document defines reads as a reference, as it does in the document's rendering. The stand-ins
-// open the parsed source as the server's own text (origin.server). Markdown that reads as anything
-// but one paragraph is refused, since a paragraph's text is all a body of inline Markdown holds,
-// and so is markdown that a stand-in takes any line of.
+// document defines reads as a reference, as it does in the document's rendering. Markdown that
+// reads as anything but one paragraph is refused, since a paragraph's text is all a body of inline
+// Markdown holds, and so is markdown that a stand-in takes any line of.
 func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *WriteBudget) ([]*Node, error) {
 	labels := keys.Written(body)
 	var standIns strings.Builder
@@ -643,29 +647,20 @@ func readExchangeInline(body string, keys FootnoteLabelKeys, line int, budget *W
 	if err != nil {
 		return nil, err
 	}
+	// goldmark continues a definition with a line indented four columns, across blank lines too,
+	// so a stand-in can take in a body's first lines, or all of it: those lines would be lost.
 	read := min(len(labels), len(doc.Children))
-	own := doc.Children[read:]
-	for _, standIn := range doc.Children[:read] {
-		if standIn.Type != "footnote_definition" {
-			own = doc.Children
-			break
+	for index, standIn := range doc.Children[:read] {
+		if !standInReadsAsItself(standIn) {
+			return nil, fmt.Errorf("%w: its first lines read as part of the stand-in definition of footnote %q that it is read beside, not as the paragraph's text", ErrSchema, labels[index])
 		}
 	}
-	// A stand-in definition takes in a body whose first line is indented four columns, since
-	// goldmark continues a definition with such a line, so the body reads as nothing of its own.
+	own := doc.Children[read:]
 	if len(own) == 0 {
 		return nil, fmt.Errorf("%w: it reads as nothing, not as one paragraph's text", ErrSchema)
 	}
 	if len(own) != 1 || own[0].Type != "paragraph" {
 		return nil, fmt.Errorf("%w: it reads as %s, not as one paragraph's text", ErrSchema, BlockNames(own))
-	}
-	// goldmark continues a definition across blank lines too, so the stand-in can take in a body's
-	// first lines, indented four columns, and leave the rest one paragraph: those lines would be
-	// lost, where the body read alone reads as more than one block.
-	for index, standIn := range doc.Children[:read] {
-		if !standInReadsAsItself(standIn) {
-			return nil, fmt.Errorf("%w: its first lines read as part of the stand-in definition of footnote %q that it is read beside, not as the paragraph's text", ErrSchema, labels[index])
-		}
 	}
 	return own[0].Children, nil
 }
@@ -725,9 +720,10 @@ func exchangeKind(typeName string) (ElementKind, bool) {
 }
 
 // exchangeAttribute is the shape of one attribute of a built-in block: holds reports whether a
-// value, as JSON reads it, has the shape, and want says the shape as a refusal names it.
+// value, as JSON reads it or as a tree holds it (num reads its numbers), has the shape beside the
+// block's attributes, attrs, and want says the shape as a refusal names it.
 type exchangeAttribute struct {
-	holds func(value any) bool
+	holds func(value any, attrs Attrs) bool
 	want  string
 }
 
@@ -735,36 +731,48 @@ type exchangeAttribute struct {
 // the shape its two writers give it: the parser (parseBlock, parseList, parseListItem,
 // parseTableRow) and the browser editor, whose schema declares it (displayNodeDefaults) and which
 // alone writes some of its values, such as an ordered item's label and type, a heading's slug and
-// a column's width. A built-in block of a type it does not name holds no attribute but its id. The
-// canonical rendering writes several of these values as they are, so each shape is one it writes
-// back as the block alone: a heading's level is the number of its marker's #s, one to six; a code
-// block's language is the rest of its opening fence's line; and an ordered list's first number is
-// written in the nine digits at most that both parsers read as a list's first number.
+// a column's width. A built-in block of a type it does not name holds no attribute but its id.
+// ParseExchange reads each header against it, and RenderExchange writes each block against it
+// (exchangeAttributeFault). The canonical rendering writes several of these values as they are,
+// so each shape is one it writes back as the block alone: a heading's level is the number of its
+// marker's #s, one to six; a code block's language is the first word of its opening fence's info
+// string, so it is a word that fence reads back as written (fenceLanguageReadsBack); and an
+// ordered list's first number is written in the nine digits at most that both parsers read as a
+// list's first number. A cell's widths are one for each column its colspan spans, as the editor's
+// table plugin, prosemirror-tables, keeps them: it reads a pasted cell's widths only where they are
+// as many as its colspan, and each of its commands that changes a colspan adds or takes away
+// widths with it. A cell's colspan and rowspan are the editor's as it stores them, whole numbers of
+// 1 or more, of which the rendering writes at most maxColspan columns and the rows its table has
+// left (tableGrid).
 var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
-	text := exchangeAttribute{want: "a string", holds: func(value any) bool {
+	text := exchangeAttribute{want: "a string", holds: func(value any, _ Attrs) bool {
 		_, ok := value.(string)
 		return ok
 	}}
-	flag := exchangeAttribute{want: "true or false", holds: func(value any) bool {
+	flag := exchangeAttribute{want: "true or false", holds: func(value any, _ Attrs) bool {
 		_, ok := value.(bool)
 		return ok
 	}}
-	span := exchangeAttribute{want: "a whole number of 1 or more", holds: func(value any) bool {
+	span := exchangeAttribute{want: "a whole number of 1 or more", holds: func(value any, _ Attrs) bool {
 		return wholeNumberIn(value, 1, math.MaxFloat64)
 	}}
 	cell := map[string]exchangeAttribute{
-		"alignment": {want: "null or a string", holds: func(value any) bool {
+		"alignment": {want: "null or a string", holds: func(value any, _ Attrs) bool {
 			_, ok := value.(string)
 			return ok || value == nil
 		}},
 		"colspan": span,
-		"colwidth": {want: "null or a list of numbers", holds: func(value any) bool {
+		"colwidth": {want: "null or a list of one number for each column its colspan spans", holds: func(value any, attrs Attrs) bool {
+			if value == nil {
+				return true
+			}
+			// A cell holding no colspan spans one column, the schema's default.
 			widths, ok := value.([]any)
-			if !ok {
-				return value == nil
+			if !ok || float64(len(widths)) != num(attrs["colspan"], 1) {
+				return false
 			}
 			for _, width := range widths {
-				if _, number := width.(float64); !number {
+				if math.IsNaN(num(width, math.NaN())) {
 					return false
 				}
 			}
@@ -775,25 +783,25 @@ var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
 	return map[string]map[string]exchangeAttribute{
 		"heading": {
 			"id": text,
-			"level": {want: "a whole number from 1 to 6", holds: func(value any) bool {
+			"level": {want: "a whole number from 1 to 6", holds: func(value any, _ Attrs) bool {
 				return wholeNumberIn(value, 1, 6)
 			}},
 		},
 		"code_block": {
-			"language": {want: "null or a string of one line", holds: func(value any) bool {
+			"language": {want: "null or a word its opening fence reads back as written", holds: func(value any, _ Attrs) bool {
 				language, ok := value.(string)
-				return ok && !strings.ContainsAny(language, "\n\r") || value == nil
+				return ok && fenceLanguageReadsBack(language) || value == nil
 			}},
 		},
 		"bullet_list": {"spread": flag},
 		"ordered_list": {
-			"order": {want: "a whole number from 0 to 999999999", holds: func(value any) bool {
+			"order": {want: "a whole number from 0 to 999999999", holds: func(value any, _ Attrs) bool {
 				return wholeNumberIn(value, 0, 999_999_999)
 			}},
 			"spread": flag,
 		},
 		"list_item": {
-			"checked": {want: "null, true or false", holds: func(value any) bool {
+			"checked": {want: "null, true or false", holds: func(value any, _ Attrs) bool {
 				_, ok := value.(bool)
 				return ok || value == nil
 			}},
@@ -804,7 +812,7 @@ var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
 		"table_header": cell,
 		"table_cell":   cell,
 		"footnote_definition": {
-			"label": {want: "a string that is not empty", holds: func(value any) bool {
+			"label": {want: "a string that is not empty", holds: func(value any, _ Attrs) bool {
 				label, ok := value.(string)
 				return ok && label != ""
 			}},
@@ -812,39 +820,63 @@ var exchangeBuiltInAttributes = func() map[string]map[string]exchangeAttribute {
 	}
 }()
 
-// wholeNumberIn reports whether value, as JSON reads a number, is a whole number from least to
-// most.
-func wholeNumberIn(value any, least, most float64) bool {
-	number, ok := value.(float64)
-	return ok && number == math.Trunc(number) && least <= number && number <= most
+// fenceLanguageReadsBack reports whether language, a code block's, is read back as written from
+// the opening fence the canonical rendering writes for it, its fence (codeBlockFence) and then
+// language. Parse reads a code block's language as the first word of its fence's info string:
+// goldmark trims the info string's white space at either end (util.IsSpace) and ends its first
+// word at a space, and the parser refuses a language holding a backslash escape or a character
+// reference that decodes (blockRefusal, decodeMarkdownText), as the browser editor's parser reads
+// it otherwise. So a language holding a space or a line ending, opening or ending with white
+// space, or holding such an escape or reference does not read back as itself, and neither does one
+// that opens with a ~ and holds a backtick, whose fence is tildes that the ~ adds to. The empty
+// language, which is written as a bare fence, is the editor's reading of a bare fence, and null the
+// parser's.
+func fenceLanguageReadsBack(language string) bool {
+	if language == "" {
+		return true
+	}
+	if strings.ContainsAny(language, " \n\r") || util.IsSpace(language[0]) || util.IsSpace(language[len(language)-1]) {
+		return false
+	}
+	if language[0] == '~' && strings.Contains(language, "`") {
+		return false
+	}
+	return !strings.ContainsAny(language, `\&`) || decodeMarkdownText([]byte(language)) == language
 }
 
-// exchangeAttributeFault says how attrs, the attributes but the id that an exchange's header gives
-// a built-in block of type typeName, break exchangeBuiltInAttributes: the first of them, in byte
-// order, that the block holds no attribute of, or holds in another shape; "" where none does.
+// wholeNumberIn reports whether value is a whole number from least to most, a number as JSON
+// reads it or as a tree holds it (num). num reads a value that is no number as NaN, which is no
+// whole number.
+func wholeNumberIn(value any, least, most float64) bool {
+	number := num(value, math.NaN())
+	return number == math.Trunc(number) && least <= number && number <= most
+}
+
+// exchangeAttributeFault says how attrs, a built-in block's attributes but its id, as an
+// exchange's header gives them or as RenderExchange is to write them, break
+// exchangeBuiltInAttributes: the first of them in byte order, the empty name among them, that a
+// block of type typeName holds no attribute of, or holds in another shape; "" where none does.
 func exchangeAttributeFault(typeName string, attrs Attrs) string {
 	declared := exchangeBuiltInAttributes[typeName]
-	held := true
+	var fault string
+	found := false
 	for name, value := range attrs {
-		if attribute, ok := declared[name]; !ok || !attribute.holds(value) {
-			held = false
-			break
+		if found && name >= fault {
+			continue
+		}
+		if attribute, ok := declared[name]; !ok || !attribute.holds(value, attrs) {
+			fault, found = name, true
 		}
 	}
-	if held {
+	if !found {
 		return ""
 	}
-	for _, name := range slices.Sorted(maps.Keys(attrs)) {
-		attribute, ok := declared[name]
-		if !ok {
-			return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), name)
-		}
-		if !attribute.holds(attrs[name]) {
-			value, _ := exchangeJSON(attrs[name])
-			return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(string(value)), name, attribute.want)
-		}
+	attribute, ok := declared[fault]
+	if !ok {
+		return fmt.Sprintf("%s holds no attribute %q", blockName(typeName), fault)
 	}
-	return ""
+	value, _ := exchangeJSON(attrs[fault])
+	return fmt.Sprintf("%s holds %s as its %q, which is %s", blockName(typeName), openingWords(string(value)), fault, attribute.want)
 }
 
 // exchangeTreeError refuses doc, a valid tree, where a block has no id of its own or shares one

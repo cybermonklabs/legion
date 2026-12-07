@@ -9,11 +9,12 @@ body: |-
   adjacent text runs and the anchor and record marks read back as that Markdown writes them. The
   reader refuses another format, an exchange of another document than the one it is read for, a
   block id named twice, a delimiter of another level, a header not written canonically and a
-  built-in block's attribute in a shape the parser and the editor never write, and holds the tree
-  to the schema; what an import may keep of the attributes is the importer's to judge. It spends
-  the caller's write budget as markdown making the same tree spends an upload's, every block and
-  every inline node once, so an exchange of empty or text-free blocks is refused past the elements
-  one write may make, as that markdown is. The canonical rendering and every read keep their bytes.
+  built-in block's attribute in a shape the parser and the editor never write, which the writer
+  refuses to export as well, and holds the tree to the schema; what an import may keep of the
+  attributes is the importer's to judge. It spends the caller's write budget as markdown making
+  the same tree spends an upload's, every block and every inline node once, so an exchange of
+  empty or text-free blocks is refused past the elements one write may make, as that markdown is.
+  The canonical rendering and every read keep their bytes.
 time: 2026-12-07T04:52:14Z
 custom:
     Issue: pr7724

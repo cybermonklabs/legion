@@ -930,8 +930,8 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 
 		// The stand-in definition of a footnote a body calls stands before the body, and goldmark
 		// continues a definition with a line indented four columns, across blank lines too. A body
-		// opening with such a line is refused whether the stand-in takes in all of it, which then
-		// reads as nothing, or only its first lines, which would be lost while the rest read as the
+		// opening with such a line is refused, naming the body's line, whether the stand-in takes in
+		// all of it or only its first lines, which would be lost while the rest read as the
 		// paragraph. The body is the exchange's third line.
 		calling := renderExchangeForTest(t, &Node{Type: "doc", Children: []*Node{
 			{Type: "paragraph", Attrs: Attrs{BlockIDAttr: "p"}, Children: []*Node{{Type: "text", Text: "a"}, {Type: "footnote_reference", Attrs: Attrs{"label": "n"}}}},
@@ -943,16 +943,18 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 		if indented == calling {
 			t.Fatalf("the paragraph calling the footnote is not written a[^n]:\n%s", calling)
 		}
-		if _, err := ParseExchange(indented, exchangeTestHeader.Document, NewWriteBudget()); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), "it reads as nothing, not as one paragraph's text") {
-			t.Errorf("a body a stand-in definition takes in: ParseExchange = %v, want the refusal of a body that reads as nothing", err)
-		}
 		partly := strings.Replace(calling, "\na[^n]\n", "\n    hello\n\na[^n]\n", 1)
-		read, err := ParseExchange(partly, exchangeTestHeader.Document, NewWriteBudget())
-		if !errors.Is(err, ErrSchema) || refusedLine(err) != 3 {
-			t.Errorf("a body whose first lines a stand-in definition takes in: ParseExchange = %v, want ErrSchema naming line 3, the body's", err)
-		}
-		if read.Doc != nil {
-			t.Error("a body whose first lines a stand-in definition takes in returns a tree")
+		for _, row := range []struct{ name, text string }{
+			{"a body a stand-in definition takes in", indented},
+			{"a body whose first lines a stand-in definition takes in", partly},
+		} {
+			read, err := ParseExchange(row.text, exchangeTestHeader.Document, NewWriteBudget())
+			if !errors.Is(err, ErrSchema) || refusedLine(err) != 3 {
+				t.Errorf("%s: ParseExchange = %v, want ErrSchema naming line 3, the body's", row.name, err)
+			}
+			if read.Doc != nil {
+				t.Errorf("%s: a refused exchange returns a tree", row.name)
+			}
 		}
 	})
 
@@ -1376,8 +1378,9 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 // (exchangeBuiltInAttributes). Values only the browser editor writes, an ordered item's label and
 // type, a heading's slug and a column's width, read back as the exchange holds them; every other
 // value is refused (ErrSchema), naming the line of its block's header, before anything renders it.
-// The first two rows are values whose rendering would end the process and write blocks the tree
-// does not hold.
+// RenderExchange refuses each value in a stored tree too, naming the block, so no export writes an
+// exchange its import refuses. The first two rows are values whose rendering would end the process
+// and write blocks the tree does not hold.
 func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	t.Parallel()
 	paragraph := func(id, text string) *Node {
@@ -1414,6 +1417,12 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		{"an attribute no heading holds", "h", `{"id":"a-title"`, `{"href":"x","id":"a-title"`},
 		{"a code language holding a carriage return", "c", `"language":"go"`, `"language":"go\r"`},
 		{"a code language that is no string", "c", `"language":"go"`, `"language":1`},
+		{"a code language of two words, which its fence reads back as the first", "c", `"language":"go"`, `"language":"go extra"`},
+		{"a code language holding a backslash escape", "c", `"language":"go"`, `"language":"a\\*b"`},
+		{"a code language holding a character reference", "c", `"language":"go"`, `"language":"a&amp;b"`},
+		{"a code language opening with a space", "c", `"language":"go"`, `"language":" go"`},
+		{"a code language ending in a tab", "c", `"language":"go"`, `"language":"go\t"`},
+		{"a code language opening with a tilde and holding a backtick", "c", `"language":"go"`, "\"language\":\"~a`b\""},
 		{"an ordered list's first number past nine digits", "o", `"order":3`, `"order":1000000000`},
 		{"a negative first number", "o", `"order":3`, `"order":-1`},
 		{"a list's spread written as a string", "o", `"spread":false`, `"spread":"false"`},
@@ -1421,6 +1430,9 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		{"an item label that is no string", "i", `"label":"3."`, `"label":3`},
 		{"a column span of 0", "th", `"colspan":1`, `"colspan":0`},
 		{"a row span that is no whole number", "td", `"rowspan":1`, `"rowspan":1.5`},
+		{"column widths fewer than the columns the cell spans", "th", `"colwidth":[120]`, `"colwidth":[]`},
+		{"column widths more than the columns the cell spans", "th", `"colwidth":[120]`, `"colwidth":[120,80]`},
+		{"a column span its widths do not cover", "th", `"colspan":1`, `"colspan":2`},
 		{"column widths that are no numbers", "th", `"colwidth":[120]`, `"colwidth":["120"]`},
 		{"an alignment that is no string", "td", `"alignment":null`, `"alignment":1`},
 		{"an empty footnote label", "d", `"label":"n"`, `"label":""`},
@@ -1445,5 +1457,136 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 		if read.Doc != nil {
 			t.Errorf("%s: a refused exchange returns a tree", row.name)
 		}
+		// The stored tree holding the value: RenderExchange refuses it, naming the block, before it
+		// writes anything.
+		_, value, _ := strings.Cut(changed[opening], exchangeNodeMarker+" ")
+		var header exchangeEnvelopeHeader
+		if err := json.Unmarshal([]byte(value), &header); err != nil {
+			t.Fatalf("%s: the changed header is no JSON: %v", row.name, err)
+		}
+		stored := cloneNode(doc)
+		Walk(stored, func(node *Node) bool {
+			if node.Attrs[BlockIDAttr] == row.id {
+				node.Attrs = header.Attrs
+				node.Attrs[BlockIDAttr] = row.id
+			}
+			return true
+		})
+		if _, err := RenderExchange(stored, exchangeTestHeader, exchangeRevisionOf); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprintf("block %q", row.id)) {
+			t.Errorf("%s: RenderExchange of a stored tree holding it = %v, want ErrSchema naming block %q", row.name, err, row.id)
+		}
 	}
+}
+
+// exchangeAttributeFault names the first faulty attribute in byte order, whatever order the map
+// gives the attributes in: the empty name, which sorts first and which no block holds, before any
+// other, and otherwise the least of several faults, of a name or of a shape. Each refusal is held
+// to naming that attribute and no other the block holds, whatever its wording.
+func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		attrs  Attrs
+		faulty string
+	}{
+		{"an empty name beside other faults", Attrs{"": true, "href": "x", "id": "a", "level": 7.0}, ""},
+		{"three faults", Attrs{"href": "x", "id": "a", "level": 0.0, "zoom": 1.0}, "href"},
+		{"a fault of shape before one of name", Attrs{"id": 1.0, "level": 2.0, "slug": "x"}, "id"},
+	} {
+		// Go ranges over a map's keys in another order each time, so each row is asked many times.
+		for range 64 {
+			fault := exchangeAttributeFault("heading", row.attrs)
+			for name := range row.attrs {
+				if named := strings.Contains(fault, strconv.Quote(name)); named != (name == row.faulty) {
+					t.Fatalf("%s: exchangeAttributeFault = %q, want it to name attribute %q and no other", row.name, fault, row.faulty)
+				}
+			}
+		}
+	}
+	if fault := exchangeAttributeFault("heading", Attrs{"id": "a", "level": 2.0}); fault != "" {
+		t.Errorf("a heading holding its attributes in their shapes: exchangeAttributeFault = %q, want none", fault)
+	}
+}
+
+// A code language is read from an exchange, and written to one, only where the canonical Markdown
+// reads it back as written (fenceLanguageReadsBack). Each language taken is read back so: words
+// holding the characters the parser keeps as written, a backslash before a letter and an ampersand
+// that opens no character reference, one holding the other fence's character, and the empty
+// language the editor gives a bare fence, which the parser reads as null. Each language refused is
+// read back as another word by Parse, or refused, and its export is refused.
+// TestExchangeHoldsEachBuiltInBlockAttributeToItsShape refuses each of them in an exchange.
+func TestExchangeTakesOnlyACodeLanguageTheCanonicalMarkdownReadsBack(t *testing.T) {
+	t.Parallel()
+	code := func(language string) *Node {
+		return &Node{Type: "doc", Children: []*Node{
+			{Type: "code_block", Attrs: Attrs{BlockIDAttr: "c", "language": language}, Children: []*Node{{Type: "text", Text: "x"}}},
+		}}
+	}
+	readBack := func(language string) (any, error) {
+		markdown, err := Render(code(language))
+		if err != nil {
+			return nil, err
+		}
+		doc, err := Parse(markdown)
+		if err != nil {
+			return nil, err
+		}
+		return doc.Children[0].Attrs["language"], nil
+	}
+	for _, language := range []string{"go", "c++", `a\qb`, "a&bogus;b", "~x", "a`b", ""} {
+		roundTripExchange(t, fmt.Sprintf("code in %q", language), code(language))
+		want := any(language)
+		if language == "" {
+			want = nil
+		}
+		if got, err := readBack(language); err != nil || got != want {
+			t.Errorf("the canonical Markdown of code in %q reads its language back as %#v (%v), want %#v", language, got, err, want)
+		}
+	}
+	for _, language := range []string{"go extra", `a\*b`, "a&amp;b", " go", "go\t", "~a`b"} {
+		if got, err := readBack(language); err == nil && got == language {
+			t.Errorf("the canonical Markdown of code in %q reads it back as written, which the exchange refuses", language)
+		}
+		if _, err := RenderExchange(code(language), exchangeTestHeader, exchangeRevisionOf); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), `block "c"`) {
+			t.Errorf("code in %q: RenderExchange = %v, want ErrSchema naming block \"c\"", language, err)
+		}
+	}
+}
+
+// A cell's spans and widths are carried as the editor stores them, whatever the canonical
+// rendering writes of them: a colspan of 2000, which the editor keeps from a pasted table and the
+// rendering writes as maxColspan columns, with one width for each column it spans, as the editor's
+// column resizing writes them, over a body row of 2000 cells; and a rowspan of 65535 in a table of
+// one body row, which the rendering writes as the rows the table has left and the editor's table
+// plugin cuts to them on the table's next edit (fixTables).
+func TestExchangeCarriesTheSpansTheEditorStores(t *testing.T) {
+	t.Parallel()
+	cell := func(typeName, id string, colspan, rowspan int, colwidth any) *Node {
+		return &Node{
+			Type:     typeName,
+			Attrs:    Attrs{BlockIDAttr: id, "alignment": nil, "colspan": colspan, "colwidth": colwidth, "rowspan": rowspan},
+			Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockIDAttr: id + "-p"}}},
+		}
+	}
+	row := func(typeName, id string, cells ...*Node) *Node {
+		return &Node{Type: typeName, Attrs: Attrs{BlockIDAttr: id}, Children: cells}
+	}
+	widths := make([]any, 2000)
+	for index := range widths {
+		widths[index] = 0
+	}
+	widths[0] = 120
+	body := make([]*Node, 2000)
+	for index := range body {
+		body[index] = cell("table_cell", fmt.Sprintf("wide-%d", index), 1, 1, nil)
+	}
+	wide := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "wide"}, Children: []*Node{
+		row("table_header_row", "wide-head", cell("table_header", "wide-spanning", 2000, 1, widths)),
+		row("table_row", "wide-body", body...),
+	}}
+	tall := &Node{Type: "table", Attrs: Attrs{BlockIDAttr: "tall"}, Children: []*Node{
+		row("table_header_row", "tall-head", cell("table_header", "tall-head-1", 1, 1, nil)),
+		row("table_row", "tall-body", cell("table_cell", "tall-spanning", 1, 65535, nil)),
+	}}
+	roundTripExchange(t, "the spans the editor stores", &Node{Type: "doc", Children: []*Node{wide, tall}})
 }
