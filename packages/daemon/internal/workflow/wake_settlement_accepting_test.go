@@ -214,10 +214,11 @@ func TestAnAcceptingIssuesSettlementTellsTheLiveArchitectThatOwnsItAndWakesNobod
 // request wakes no architect. The child has its own released architect, so a missing claim cannot
 // mask the rule. The settlement still applies, but queues no wake and records no resume.
 //
-// wakeReleased independently refuses out-of-workflow wakes. The direct settlementWakeRoles
-// assertions therefore isolate its InWorkflow guard: backlog acceptance gives no role, while the
-// same acceptance in the workflow gives the architect. Removing that guard fails the first
-// assertion; never returning an architect fails the positive control.
+// wakeReleased independently refuses out-of-workflow wakes. The direct settlementWakesOwners
+// assertions therefore isolate its InWorkflow guard: backlog acceptance wakes no owner, while the
+// same acceptance in the workflow wakes its owner, with no worker's role beside it
+// (settlementWakeRoles). Removing that guard fails the first assertion; never waking an owner fails
+// the positive control.
 func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)
@@ -233,12 +234,15 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 		t.Fatalf("pod resumes of %s = %v, want none", acceptingChild.key, resumes)
 	}
 	child := issueOf(t, rig.pool, rig.engine, acceptingChild.key)
-	if got := settlementWakeRoles(child, child, ""); len(got) != 0 {
-		t.Fatalf("the settlement wake roles of a backlog acceptance = %v, want none", got)
+	if settlementWakesOwners(child, child, "") {
+		t.Fatal("the settlement of a backlog acceptance wakes its owner, want none")
 	}
 	child.Status = PhaseStatus(phase.Accepting)
-	if got, want := settlementWakeRoles(child, child, ""), []claim.Role{claim.RoleArchitect}; !slices.Equal(got, want) {
-		t.Fatalf("the settlement wake roles of an accepting issue in the workflow = %v, want %v", got, want)
+	if !settlementWakesOwners(child, child, "") {
+		t.Fatal("the settlement of an accepting issue in the workflow wakes no owner, want the owner of its acceptance")
+	}
+	if got := settlementWakeRoles(child, ""); len(got) != 0 {
+		t.Fatalf("the settlement wake roles of an accepting issue = %v, want none: its acceptance is no step that takes work", got)
 	}
 }
 
@@ -252,8 +256,8 @@ func TestASettlementOfAnAcceptingIssueOutOfTheWorkflowWakesNoArchitect(t *testin
 // TestAnAcceptingIssuesSettlementWakesTheReleasedArchitectThatOwnsIt holds.
 //
 // The fault it catches is a settlement that wakes the owner of an acceptance only while no step
-// takes work (its control: settlementWakeRoles answering the workers of the steps that take work
-// alone wherever one does, under which only b's implementer wakes).
+// takes work (its control: wakeOnSettlement waking the owners only where settlementWakeRoles
+// answers no role, under which only b's implementer wakes).
 func TestASettlementWakesTheOwnerOfATasksAcceptanceAndTheOtherTasksWorker(t *testing.T) {
 	t.Parallel()
 	rig := newWakeRig(t)

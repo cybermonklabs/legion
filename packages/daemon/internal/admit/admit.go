@@ -4350,6 +4350,11 @@ func (a *Admission) startMidPhaseMembers(ctx context.Context, tx pgx.Tx, root re
 		if err != nil {
 			return err
 		}
+		// The owner of the held task: a part's hold goes to its task's sub-owner, who was told its
+		// first held notice by name, and every other hold to the root's own architect.
+		if notice.To, err = workflow.CarriedHoldNoticeTo(ctx, a.store, tx, root); err != nil {
+			return err
+		}
 		if err := a.enqueue(ctx, tx, root.Key, notice, now); err != nil {
 			return err
 		}

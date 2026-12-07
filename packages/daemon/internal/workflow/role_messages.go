@@ -26,6 +26,36 @@ type roleRecipient struct {
 	claim claim.Token
 }
 
+// ownerRecipient is the owner of task, the task of issue's run a role message is about, as the
+// recipient of that message, over stored, the plan of issue's run the caller read: the owner
+// record.OwnerClaim answers, on its own claim, where its role is claim.RoleSubOwner, the sub-owner
+// of a part's task; otherwise the architect of issue itself where ownIssue, and else the architect
+// the owner walk from issue ends at (owningArchitect), each on the claim addressRoles reads. An
+// issue whose key claim.IsIssueKey refuses (recordsSteps) spells no claim of a sub-owner, so its
+// owner is the architect, with no owner read. An owner read that fails is an error, which fails the
+// caller's transaction. It is the one body of the owner told of a settlement (tellChecks) and of a
+// confirmed conflict at a phase the architect works (tellConfirmedConflict).
+func (e *Engine) ownerRecipient(ctx context.Context, tx pgx.Tx, issue record.Issue, stored *record.StoredPlan, task string, ownIssue bool) (roleRecipient, error) {
+	to := roleRecipient{issue: issue.Key, role: claim.RoleArchitect, row: issue.Key}
+	if recordsSteps(issue) {
+		owner, role, err := record.OwnerClaim(issue, stored, task)
+		if err != nil {
+			return roleRecipient{}, err
+		}
+		if role == claim.RoleSubOwner {
+			to.role, to.claim = role, owner
+			return to, nil
+		}
+	}
+	if !ownIssue {
+		var err error
+		if to.issue, err = e.owningArchitect(ctx, tx, issue); err != nil {
+			return roleRecipient{}, err
+		}
+	}
+	return to, nil
+}
+
 // addressedRole is a recipient the daemon can name: the claim token whose role topic the message
 // is published to, the role and the agent of the recipient that named it first, and the issue its
 // outbox row belongs to. The role is the recipient's and never read off the token, which names the

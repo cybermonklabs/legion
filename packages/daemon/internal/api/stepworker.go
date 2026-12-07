@@ -80,7 +80,7 @@ func (s *server) workerToken(ctx context.Context, issue string, role claim.Role,
 					merging, merges := stored.MergingTask()
 					steps := stored.Steps[task]
 					row, at, found := record.RoleRowAt(rows, role, task, planned.Place, steps, merges && task == merging, record.StandsAt(*recorded))
-					return record.StepWorkerAt(s.project, issue, role, row, found, at, steps, byTask)
+					return record.StepWorkerAt(s.project, issue, role, row, found, at, steps, byTask, planned.PartOf)
 				}
 			}
 			return record.WorkerClaim(s.project, issue, role, rows)

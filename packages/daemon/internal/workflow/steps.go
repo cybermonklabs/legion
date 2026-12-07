@@ -515,10 +515,11 @@ func agentOf(w Walk, place record.TaskPlace) claim.Agent {
 }
 
 // stepRunsOn is the claim that works place on w: the owner's claim for an owner's retro,
-// otherwise PlaceClaim over the step at that place and the complete plan's task-count rule.
-// Both the entry and the start read it, so an entry never names a sibling task's worker. A retro
-// is the task's that merges (record.StoredPlan.MergingTask), which is a task of the top level, so
-// its owner is the issue's own architect (record.OwnerClaim of no one task).
+// otherwise PlaceClaim over the step at that place, the task's PartOf (an owner's acceptance of a
+// part runs on its task's sub-owner) and the complete plan's task-count rule. Both the entry and
+// the start read it, so an entry never names a sibling task's worker. A retro is the task's that
+// merges (record.StoredPlan.MergingTask), which is a task of the top level, so its owner is the
+// issue's own architect (record.OwnerClaim of no one task).
 func stepRunsOn(issue record.Issue, w Walk, place record.TaskPlace, role claim.Role) (claim.Token, error) {
 	if place.Kind == record.PlaceRetro && ownersRetro(w) {
 		owner, _, err := record.OwnerClaim(issue, nil, "")
@@ -529,7 +530,7 @@ func stepRunsOn(issue record.Issue, w Walk, place record.TaskPlace, role claim.R
 		return "", err
 	}
 	step, planned := stepOf(w, place)
-	return record.PlaceClaim(project, issue.Key, role, step, planned, w.ClaimsByTask)
+	return record.PlaceClaim(project, issue.Key, role, step, planned, w.ClaimsByTask, w.PartOf)
 }
 
 // entryClaim is the claim and claim-agent name of the step role enters, read at the task's

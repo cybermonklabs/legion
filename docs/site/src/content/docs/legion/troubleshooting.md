@@ -744,9 +744,11 @@ sent again for such a turn: it carried no task.
 daemon's ran them or not, the daemon tells once, as `provider-errors on <KEY>`, with the run, the
 model where the prompt's result named one, and the cause
 (`supervise: a run of turns that ended in a provider error; it is handed to ProviderErrorRunReached`).
-A run of a phase worker's claim is told to the architect that owns the issue and to the project's
-controller, a run of the tree root's architect's own claim to the controller alone, and a run of a
-child's own architect's claim to the architect above that child and the controller. Nothing is held
+A run of a phase worker's claim is told to the owner of the task whose step that claim works (the
+architect that owns the issue, or, for a part of a task, that task's sub-owner) and to the project's
+controller, a run of the tree root's architect's own claim to the controller alone, a run of a
+child's own architect's claim to the architect above that child and the controller, and a run of a
+task's sub-owner's claim to the architect that owns the issue and the controller. Nothing is held
 and nothing is stopped by that count. A prompt's task is still kept and still sent again on the
 ladder, and the notice says so; a turn that no prompt of the daemon's ran carried no task, so
 nothing is sent again for it, the reminders keep their pace, and a notice whose sixth turn was such
@@ -1363,7 +1365,7 @@ re-admission resumes it as before.
 
 The issue stands in its phase, its worker does nothing, and the daemon's record of it reads like a healthy one.
 The claim is up and the state shows the tree at work.
-The daemon finds such a worker by itself and writes one `worker-silent` notice to the architect that owns the issue.
+The daemon finds such a worker by itself and writes one `worker-silent` notice to the owner of the task whose step the worker works: the architect that owns the issue, or, for a part of a task, that task's sub-owner.
 The project's controller reads the same issue in the `silent` list of its periodic tick.
 
 The rule is this: the claim's process is up and between turns, it holds no task, and its agent's last recorded step is older than `worker_silence_minutes`.
@@ -1381,7 +1383,7 @@ A suspension the operator or the controller holds over the agent is the one thin
 Resume the agent, or have the architect message the role and the controller start its session again with `fresh_session`.
 Under your own suspension, the daemon refuses the controller's `fresh_session` with `409 SUSPENDED_BY_OPERATOR`, so lift that hold first with your own `legion claims resume`.
 
-The daemon writes the same record to its own log, as `workflow: a phase worker nothing will prompt was found silent; its architect is told`, so an operator finds every silence without a Dispatch notice.
+The daemon writes the same record to its own log, as `workflow: a phase worker nothing will prompt was found silent; the owner of its task is told`, with the task and the claim the notice names, so an operator finds every silence without a Dispatch notice.
 
 The rule measures silence from the claim's last recorded step alone.
 A daemon that was itself down for longer than the bound comes back and reads every live worker as silent.
@@ -1392,8 +1394,8 @@ The merge ends the merger's work, and the issue then stands in `verifying`, whic
 
 A worker whose own session — the process the claim runs now — reports background work of its own running, an async job, a subagent or a background task, is left alone, however long it has been quiet.
 No bound can tell a forty-minute job from a worker that stopped, so the daemon prompts no such worker at all.
-When that report has stood past `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the architect that owns the issue, naming the kinds the session reported and how long they have stood, and sends the worker nothing, because a background job can hang.
-The architect reads what the session says it is waiting on and decides.
+When that report has stood past `worker_background_hours`, four hours by default, the daemon writes one `worker-background-stalled` notice to the owner of the worker's task (the architect that owns the issue, or, for a part of a task, that task's sub-owner), naming the kinds the session reported and how long they have stood, and sends the worker nothing, because a background job can hang.
+The owner reads what the session says it is waiting on and decides.
 The report counts for the process the claim runs now and for no other.
 A worker whose pod was replaced while a background task of its own ran left that report behind, and the work it names died with the pod, so the daemon reads such a worker as one that has reported nothing: it is prompted at the silence bound like any other, and it earns no `worker-background-stalled` notice.
 That is why the daemon clears a worker's report when it launches the worker again, and why a worker on the Claude Code backend is repaired at all: that session reports at the end of a turn alone, and a worker nothing prompts has no turn to end.
@@ -1526,7 +1528,7 @@ After a turn ends, the daemon waits up to 13 seconds for an activity report read
 If the report does not arrive, the daemon checks the task again at the grace deadline.
 This wait does not protect against work the session never reports.
 For example, Claude Code may send no report after `StopFailure` or a `Stop` report timeout.
-When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the issue's architect.
+When a running report reaches `worker_background_hours`, the daemon queues a `worker-background-stalled` notice for the owner of the waiting worker's task: the issue's architect, or, for a part of a task, that task's sub-owner.
 It uses the stored report time, including after a daemon restart.
 The notice does not release the hold.
 End the job in the reporting session, or ask the controller to stop or retry that claim.

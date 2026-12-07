@@ -153,8 +153,8 @@ func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 // handoffPosition, does not pay for.
 func (s *server) owningClaim(ctx context.Context, position completionPosition) (claim.Token, error) {
 	issue := *position.issue
-	owner, part, err := record.OwnerClaim(issue, position.run, position.task)
-	if err != nil || part {
+	owner, role, err := record.OwnerClaim(issue, position.run, position.task)
+	if err != nil || role == claim.RoleSubOwner {
 		return owner, err
 	}
 	err = store.TransactWith(ctx, s.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {

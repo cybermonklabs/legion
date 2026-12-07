@@ -285,6 +285,8 @@ func StepRoleSQL(key, generation string) string {
 // ByTask says the plan of this run holds more than one task (record.ClaimsByTask), so each step of
 // it but the owner's runs on the claim of the agent name the plan stores for it
 // (record.PlaceAgents). HeldStart is the phase of the start that the task's children hold, if any.
+// PartOf is the task the row's task is a part of (plan_tasks.part_of), "" for a task of the top
+// level: the owner of the task's owner steps is that task's sub-owner (record's ownerOfTask).
 type RunningRow struct {
 	Task      string      `json:"task"`
 	Held      bool        `json:"held"`
@@ -296,6 +298,7 @@ type RunningRow struct {
 	At        int         `json:"at"`
 	ByTask    bool        `json:"by_task,omitempty"`
 	HeldStart phase.Phase `json:"held_start,omitempty"`
+	PartOf    string      `json:"part_of,omitempty"`
 }
 
 // RunningColumn is the one read of an issue's running steps from its plan rows: an SQL expression
@@ -343,7 +346,7 @@ func AgentWaitersColumn(key, generation string) string {
 // the tasks the SQL condition which names, over their alias t, in the SQL order order names.
 func stepsColumn(key, generation, which, order string) string {
 	return `case when exists (select 1 from issue_plans p where p.issue = ` + key + ` and p.generation = ` + generation + `) then ` +
-		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, ` +
+		`coalesce((select json_agg(json_build_object('task', t.task, 'held', t.state = 'held', 'kind', t.running_kind, 'part_of', t.part_of, ` +
 		`'position', t.position, 'role', coalesce(a.role, ''), 'key', coalesce(a.agent_key, ''), 'agent', coalesce(a.agent, ''), ` +
 		`'at', coalesce(a.position, 0), 'held_start', t.children_wait_start, 'by_task', ` + ClaimsByTaskSQL(key, generation) + `) order by ` + order + `) ` +
 		`from plan_tasks t left join lateral (select s.role, s.agent_key, s.agent, s.position from plan_steps s ` +

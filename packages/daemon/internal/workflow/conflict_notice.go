@@ -40,16 +40,14 @@ func conflictNoticeOwed(issue record.Issue, pr *record.PullRequest) bool {
 // of that role's step of s's task (scopeWorkerOf), as mergeForward addresses its ask of the same
 // pull request. A task's own row supplies its worker; a run with no plan rows reads the role's
 // row now. A phase that is the architect's, or that no role works, tells the owner of s's task
-// (record.OwnerClaim over s's plan and task): a part's sub-owner, on its own claim, as tellChecks
-// tells it, and for a task of the top level and a run with no plan rows the architect that owns the
-// issue (owningArchitect). An issue whose key claim.IsIssueKey refuses (recordsSteps) spells no
-// claim of a sub-owner, so its notice goes to the architect that owns it, with no owner read. An
-// owner read that fails fails the transaction, as tellChecks's does; a role's worker this daemon
-// cannot name is logged (logUnnamable). The claim told is the notice's owner
-// (record.ConflictNoticeState.Owner), which a later launch of that agent is matched against
-// (conflictNoticesAtLaunch). s's task is the pull request's own (record.PullRequest.Task): its
-// callers read s on that pull request (mergeability, through issueOfPullRequest) or the pull
-// request on s (mergeForwardOnEntry).
+// (ownerRecipient, as tellChecks tells it): a part's sub-owner, on its own claim, and for a task of
+// the top level, a run with no plan rows and an issue whose key claim.IsIssueKey refuses the
+// architect that owns the issue (owningArchitect). An owner read that fails fails the transaction,
+// as tellChecks's does; a role's worker this daemon cannot name is logged (logUnnamable). The
+// claim told is the notice's owner (record.ConflictNoticeState.Owner), which a later launch of that
+// agent is matched against (conflictNoticesAtLaunch). s's task is the pull request's own
+// (record.PullRequest.Task): its callers read s on that pull request (mergeability, through
+// issueOfPullRequest) or the pull request on s (mergeForwardOnEntry).
 func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskScope, pr *record.PullRequest) error {
 	issue := s.issue
 	if !conflictNoticeOwed(issue, pr) {
@@ -66,22 +64,9 @@ func (e *Engine) tellConfirmedConflict(ctx context.Context, tx pgx.Tx, s TaskSco
 	unnamable := e.logUnnamable(ctx, "workflow: could not address a conflict notice", "pullRequest", pr.Number)
 	to := roleRecipient{issue: issue.Key, role: s.walk.endingRole(at), row: issue.Key}
 	if to.role == "" || to.role == claim.RoleArchitect {
-		var owner claim.Token
-		var part bool
-		if recordsSteps(issue) {
-			var err error
-			if owner, part, err = record.OwnerClaim(issue, s.plan, s.Task()); err != nil {
-				return err
-			}
-		}
-		if part {
-			to.role, to.claim = claim.RoleSubOwner, owner
-		} else {
-			owning, err := e.owningArchitect(ctx, tx, issue)
-			if err != nil {
-				return err
-			}
-			to.issue, to.role = owning, claim.RoleArchitect
+		var err error
+		if to, err = e.ownerRecipient(ctx, tx, issue, s.plan, s.Task(), false); err != nil {
+			return err
 		}
 	} else {
 		workers, err := e.workersOf(ctx, tx, issue)

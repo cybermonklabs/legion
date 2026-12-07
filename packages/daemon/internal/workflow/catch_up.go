@@ -640,15 +640,23 @@ func TreeCatchUp(ctx context.Context, tx pgx.Tx, store record.Store, steps []rec
 }
 
 // awaitingAcceptance is the keys, in the order given, of accepting — issues of issue's tree that
-// wait in accepting and are still in the workflow — whose acceptance is issue's architect's: the
-// architect the phase-finished notice that moved each there goes to, which is the owner walk from
-// the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk). So a
-// root's architect is not asked to accept an issue whose own architect, or an architect between
-// the two, holds its role, and is asked to accept one whose architects up to the root have all
-// failed, retired, never started, or been suspended by anyone but the idle release — the workflow,
-// the operator or the controller alike — whose suspended claim still holds its role
-// (supervise.HoldsRole). An issue whose key makes no claim token has no architect, so the walk
-// makes it the tree root's to accept. No claim is read when nothing waits.
+// wait in accepting and are still in the workflow — whose acceptance is issue's architect's. An
+// issue's acceptance is a task's: the task its copy stands at (standingScopeOn), whose owner is the
+// owner of that acceptance (acceptanceOwner, record.OwnerClaim), so an issue that stands at the
+// acceptance of a part, whose owner is its task's sub-owner, is listed for no architect. Its
+// sub-owner is told it by its own notices, which name its claim (record.Notice.To): the owner-step
+// the move into accepting writes (tellOwner), told again where no turn of the owner heard it
+// (tellOwedStep: its silence, its backstop, its next launch's ready). A sub-owner has no catch-up of
+// its own. Every other acceptance, of a task of the top level or of a run with no plan rows, is the
+// architect's the phase-finished notice that moved the issue there goes to, which is the owner walk
+// from the issue itself over the architect claims this transaction reads (record.ReadOwnerWalk).
+// So a root's architect is not asked to accept an issue whose own architect, or an architect
+// between the two, holds its role, and is asked to accept one whose architects up to the root have
+// all failed, retired, never started, or been suspended by anyone but the idle release — the
+// workflow, the operator or the controller alike — whose suspended claim still holds its role
+// (supervise.HoldsRole). An issue whose key makes no claim token has no architect and spells no
+// claim of a sub-owner (recordsSteps), so the walk makes it the tree root's to accept, with no plan
+// read. No claim is read when nothing waits.
 func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue, accepting []record.Issue) ([]string, error) {
 	if len(accepting) == 0 {
 		return nil, nil
@@ -667,6 +675,12 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 	}
 	awaiting := make([]string, 0, len(accepting))
 	for _, waiting := range accepting {
+		if part, err := acceptsAPart(ctx, tx, store, waiting); err != nil || part {
+			if err != nil {
+				return nil, err
+			}
+			continue
+		}
 		owner, err := walk.Architect(waiting, false)
 		if err != nil {
 			return nil, err
@@ -676,4 +690,24 @@ func awaitingAcceptance(ctx context.Context, tx pgx.Tx, store record.Store, issu
 		}
 	}
 	return awaiting, nil
+}
+
+// acceptsAPart says whether issue, which stands in accepting, stands at the acceptance of a part:
+// the owner of the task its copy stands at (standingScopeOn, acceptanceOwner) holds the role of a
+// task's sub-owner. An issue that records no steps (recordsSteps) holds no part, and is read no
+// plan.
+func acceptsAPart(ctx context.Context, tx pgx.Tx, store record.Store, issue record.Issue) (bool, error) {
+	if !recordsSteps(issue) {
+		return false, nil
+	}
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
+	if err != nil || stored == nil {
+		return false, err
+	}
+	s, err := standingScopeOn(issue, stored)
+	if err != nil {
+		return false, err
+	}
+	_, role, err := acceptanceOwner(s)
+	return role == claim.RoleSubOwner, err
 }

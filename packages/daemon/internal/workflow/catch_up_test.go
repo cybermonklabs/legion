@@ -271,26 +271,41 @@ func lastCatchUp(t *testing.T, pool *pgxpool.Pool) record.CatchUp {
 // wake, and it names every issue in accepting whose acceptance is that architect's, whatever each
 // is waiting for: the acceptance itself is refused while an issue beneath it is still in the
 // workflow (signOff), and the catch-up is what tells the architect the issue is there to be
-// decided.
+// decided. An issue that stands at the acceptance of a part, whose owner is the sub-owner of its
+// task (record.OwnerClaim), is no architect's to accept, and is not named; one that stands at the
+// acceptance of a task of the top level is. The control is awaitingAcceptance deciding by the owner
+// walk alone: the child at its part's acceptance is named, and that row fails.
 func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) {
 	t.Parallel()
 	const base = "the tree of LEGION-1 at generation 1 as the daemon records it now; start or resume it as your role says"
 	awaiting := func(keys string) string {
 		return base + "; in accepting, waiting for your acceptance, which no worker gives: " + keys + " (read the evidence, then sign_off or request_backward_move)"
 	}
+	// accepting is the child's plan with task id standing at its step `acceptance:owner`, a part of
+	// parent ("" for a task of the top level), beside task f, which names a sub-owner.
+	accepting := func(id, parent string) []planTask {
+		return []planTask{
+			{id: "f", owner: "architect", state: record.TaskWaiting},
+			{id: id, partOf: parent, steps: []string{"implementer:work", "acceptance:owner"}, agents: []claim.Agent{"implementer", ""},
+				state: record.TaskRunning, place: stepPlace(2)},
+		}
+	}
 	for _, tc := range []struct {
 		name                    string
 		root, child             phase.Phase
 		rootStatus, childStatus string
+		childTasks              []planTask
 		want                    string
 	}{
-		{"the root accepting, its child done", phase.Accepting, phase.Done, "needs_review", "done", awaiting("LEGION-1")},
-		{"the root accepting, its child parked in backlog", phase.Accepting, phase.Done, "needs_review", "backlog", awaiting("LEGION-1")},
-		{"the root accepting, its child still implementing", phase.Accepting, phase.Implementing, "needs_review", "in_progress", awaiting("LEGION-1")},
-		{"a child accepting while the root implements", phase.Implementing, phase.Accepting, "in_progress", "needs_review", awaiting("LEGION-2")},
-		{"the root and its child both accepting", phase.Accepting, phase.Accepting, "needs_review", "needs_review", awaiting("LEGION-1, LEGION-2")},
-		{"the root merging", phase.Merging, phase.Done, "retro", "done", base},
-		{"nothing accepting", phase.Reviewing, phase.Testing, "needs_review", "testing", base},
+		{"the root accepting, its child done", phase.Accepting, phase.Done, "needs_review", "done", nil, awaiting("LEGION-1")},
+		{"the root accepting, its child parked in backlog", phase.Accepting, phase.Done, "needs_review", "backlog", nil, awaiting("LEGION-1")},
+		{"the root accepting, its child still implementing", phase.Accepting, phase.Implementing, "needs_review", "in_progress", nil, awaiting("LEGION-1")},
+		{"a child accepting while the root implements", phase.Implementing, phase.Accepting, "in_progress", "needs_review", nil, awaiting("LEGION-2")},
+		{"the root and its child both accepting", phase.Accepting, phase.Accepting, "needs_review", "needs_review", nil, awaiting("LEGION-1, LEGION-2")},
+		{"a child accepting at its part's acceptance", phase.Implementing, phase.Accepting, "in_progress", "needs_review", accepting("f1", "f"), base},
+		{"a child accepting at its top-level task's acceptance", phase.Implementing, phase.Accepting, "in_progress", "needs_review", accepting("top", ""), awaiting("LEGION-2")},
+		{"the root merging", phase.Merging, phase.Done, "retro", "done", nil, base},
+		{"nothing accepting", phase.Reviewing, phase.Testing, "needs_review", "testing", nil, base},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -300,6 +315,9 @@ func TestACatchUpNamesEveryIssueWaitingForTheArchitectsAcceptance(t *testing.T) 
 			parent := root.Key
 			seedIssue(t, pool, record.Issue{Key: "LEGION-2", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-1", Project: "LEGION", Title: "Child", Parent: &parent,
 				Phase: tc.child, Generation: 1, Status: tc.childStatus, Rank: "V"})
+			if tc.childTasks != nil {
+				seedTasks(t, pool, "LEGION-2", 1, tc.childTasks...)
+			}
 			claimReady(t, pool, testEngine(config.DesignGateRootIssues, nil), root.Key, claim.RoleArchitect, 1)
 			got := catchUps(t, pool)
 			want := fmt.Sprintf("gen=1 launch=1 gates=spec(gated=true,unregistered=true) issues=LEGION-1,LEGION-2 reason=%s", tc.want)

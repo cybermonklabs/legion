@@ -688,7 +688,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		// copies the plan and would otherwise read no drift at all.
 		plan.recordedRepository = recordedRepositoryOf(workflow.recordedIssue)
 		// Supervision's outbox writes use the workflow's transaction and project scope.
-		plan.enqueue, plan.enqueueOnce = workflow.enqueueOutbox, workflow.enqueueOutboxOnce
+		plan.enqueue, plan.enqueueAbout = workflow.enqueueOutbox, workflow.enqueueOutboxAbout
 		plan.ensureWorkspace = workflow.ensureWorkspace
 		plan.ensureReviewClone, plan.reviewHead = workflow.ensureReviewClone, workflow.reviewHead
 		plan.owner = workflow.owningClaim
@@ -1658,15 +1658,20 @@ type plan struct {
 	// enqueue (workflowRuntime.enqueueOutbox); nil in a deployment with no workflow, which has no
 	// outbox to write to and no Dispatch issue to write on. run fills it beside repository, before
 	// the workflow attaches. Supervision reads it through the plan it holds: the update-round sweep's
-	// notices, asks and issue message (reconcilePodUpdates) and the stall backstop's owner notices
-	// (tellStallBackstopped). Rows that must land together go in one call, since a stall told the
-	// controller but not the issue would be told again at every tick (tellUpdateStalled). It
-	// answers whether it wrote them: it writes none of a claim of another project's issue, whose
-	// rows only that project's daemon runs, and each caller says so rather than report a row it
-	// did not write.
+	// notices, asks and issue message (reconcilePodUpdates). Rows that must land together go in one
+	// call, since a stall told the controller but not the issue would be told again at every tick
+	// (tellUpdateStalled). It answers whether it wrote them: it writes none of a claim of another
+	// project's issue, whose rows only that project's daemon runs, and each caller says so rather
+	// than report a row it did not write.
 	enqueue func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
-	// enqueueOnce also marks an event in processed_events, for adoption notices across restarts.
-	enqueueOnce func(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error)
+	// enqueueAbout is enqueue for the rows of a notice about about's step, of about's issue: each
+	// record.Notice among payloads names the owner of the task whose step about works where it is a
+	// part's sub-owner (workflow.ClaimNoticeTo, read in the transaction that writes the rows), and a
+	// non-empty eventID marks that event in processed_events in the same transaction, so a notice
+	// keyed by it is queued once across restarts (workflowRuntime.enqueueOutboxAbout). The stall
+	// backstop's owner notices (tellStallBackstopped) and the notice of background work that holds an
+	// adoption (adoptionBackgroundStalled) write through it; nil with no workflow.
+	enqueueAbout func(ctx context.Context, about supervise.Claim, eventID string, payloads ...record.OutboxPayload) (bool, error)
 	// holdOutbox, beforeStartTask, gateRegistrationRead, statusWriteRead, afterSignOffStatusWrite,
 	// beforeOutboxStatusWrite and dropConsumedEvent are the overrides of those names; nil holds,
 	// runs, tells and drops nothing.
@@ -1780,10 +1785,11 @@ func (p plan) writeOnIssue(ctx context.Context, issue string, post record.Messag
 	return p.enqueue(ctx, issue, post)
 }
 
-// adoptionBackgroundStalled queues an architect notice for the running report holding adoption.
-// The holding claim need not own the phase or be owed a prompt.
+// adoptionBackgroundStalled queues the notice of the running report holding adoption: to the owner
+// of the task whose step the waiting claim works (enqueueAbout: a part's sub-owner, else the
+// architect that owns the issue). The holding claim need not own the phase or be owed a prompt.
 func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.Claim, stall supervise.AdoptionBackgroundStall) (bool, error) {
-	if p.enqueueOnce == nil {
+	if p.enqueueAbout == nil {
 		return false, nil
 	}
 	work := "background work"
@@ -1792,7 +1798,7 @@ func (p plan) adoptionBackgroundStalled(ctx context.Context, waiting supervise.C
 	}
 	id := fmt.Sprintf("adoption-background:%s:%d:%s:%s:%s", stall.Holder, stall.HolderGeneration,
 		stall.Since.UTC().Format(time.RFC3339Nano), waiting.Token, stall.DeliveryID)
-	return p.enqueueOnce(ctx, waiting.Issue, id, record.Notice{
+	return p.enqueueAbout(ctx, waiting, id, record.Notice{
 		Kind: record.WorkerBackgroundStalledNotice, Role: waiting.Role, Phase: stall.Phase,
 		Reason: fmt.Sprintf("Phase task %s for %s cannot adopt. %s reported %s running %s ago. End the job in that session, or ask the controller to stop or retry the claim.",
 			stall.DeliveryID, waiting.Token, stall.Holder, work, stall.Age.Round(time.Second)),

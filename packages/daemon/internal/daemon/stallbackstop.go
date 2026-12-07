@@ -151,10 +151,11 @@ type stallNoticeOwed struct {
 	stop  supervise.StallBackstopStop
 }
 
-// tellStallBackstopped tells the architect that owns the stall's notice — for a phase worker the
-// architect its issue's notices reach, for a child's own architect the architect above that child,
-// and for a tree's architect that architect itself, with the controller too only when the stall's
-// end failed the claim over a stop the runtime did not confirm (enqueueStallNotice) — what the
+// tellStallBackstopped tells the owner of the stall's notice — for a phase worker the owner of the
+// task whose step it works (a part's sub-owner, else the architect its issue's notices reach), for
+// a child's own architect the architect above that child, and for a tree's architect that architect
+// itself, with the controller too only when the stall's end failed the claim over a stop the
+// runtime did not confirm (enqueueStallNotice) — what the
 // daemon's stall backstop did to this turn, with the record the machine acted on in the notice:
 // how long the agent was silent, the bound it passed, when the turn began and the call the record
 // names, if any. The call's arguments are in no part of it: their text is in no column either, a
@@ -172,7 +173,7 @@ type stallNoticeOwed struct {
 // claim has no issue and so no owner to tell; the line it logs is the whole of its telling, and
 // the record is in it. So is the line of a claim of another project's issue, which the operator's
 // spawn makes: its owner's notice would be a row keyed by that issue, which only that project's
-// daemon runs, so none is written (plan.enqueue), and the line says so.
+// daemon runs, so none is written (plan.enqueueAbout), and the line says so.
 func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Claim, stop supervise.StallBackstopStop) bool {
 	found := stallBackstopRecord(c, stop, s.plan.clock.Now().Sub(stop.LastStep))
 	if c.Issue == "" {
@@ -180,7 +181,7 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 			"claim", c.Token, "role", c.Role, "record", found)
 		return true
 	}
-	if s.plan.enqueue == nil {
+	if s.plan.enqueueAbout == nil {
 		s.log.Warn("supervise: the daemon's stall backstop acted on a stalled turn, and this deployment has no workflow to tell the owner through",
 			"claim", c.Token, "issue", c.Issue, "record", found)
 		return true
@@ -205,9 +206,11 @@ func (s *supervision) tellStallBackstopped(ctx context.Context, c supervise.Clai
 
 // enqueueStallNotice writes the owner's notice rows, both in one call so a stall told to one
 // side and not the other is never told again at the next sweep (tellUpdateStalled's own reason
-// for one call), and answers whether it wrote them (plan.enqueue). A phase worker's stall
-// is read by the architect that owns its issue, and a child's own architect's stall by the
-// architect above that child, as each one's death is. A tree architect's own stall whose end
+// for one call), and answers whether it wrote them (plan.enqueueAbout). A phase worker's stall is
+// read by the owner of the task whose step it works, as its death and its silence are: the notice
+// names a part's sub-owner (workflow.ClaimNoticeTo, which enqueueAbout reads in the transaction of
+// the write), and else goes to the architect that owns its issue. A child's own architect's stall
+// is read by the architect above that child, as its death is. A tree architect's own stall whose end
 // failed its claim over a stop the runtime did not confirm
 // (supervise.StallBackstopStop.StopUnconfirmed) is told to the controller as well, in a row of
 // its own: every notice of the tree that no child's own architect takes reaches that architect,
@@ -224,7 +227,7 @@ func (s *supervision) enqueueStallNotice(ctx context.Context, c supervise.Claim,
 	if claim.IsTreeArchitect(c.Role, c.Issue, c.Tree) && stop.End == supervise.EndFailed && stop.StopUnconfirmed {
 		rows = append(rows, record.ControllerNotice(notice))
 	}
-	return s.plan.enqueue(ctx, c.Issue, rows...)
+	return s.plan.enqueueAbout(ctx, c, "", rows...)
 }
 
 // stallBackstopNotice is the kind of the notice above (record's validNoticeKind), beside

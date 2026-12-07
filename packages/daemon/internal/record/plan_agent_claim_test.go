@@ -110,7 +110,7 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 					if running.Place.Kind == PlaceRetro && OwnersRetro(tc.steps) {
 						entryRole = claim.RoleArchitect
 					}
-					entry, err := PlaceClaim(project, key, entryRole, plannedStep, planned, byTask)
+					entry, err := PlaceClaim(project, key, entryRole, plannedStep, planned, byTask, "")
 					if err != nil || entry != want {
 						t.Fatalf("PlaceClaim = %q, %v; want %q", entry, err, want)
 					}
@@ -129,7 +129,7 @@ func TestStepWorkerOfRunningMatchesTheClaimOfItsPlace(t *testing.T) {
 							if found == RowOfTheStep {
 								t.Fatal("fixture unexpectedly has the step's own row")
 							}
-							worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps, byTask)
+							worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps, byTask, "")
 							if err != nil || worker != want {
 								t.Errorf("StepWorkerAt = %q, %v; want entry's claim %q", worker, err, want)
 							}
@@ -188,7 +188,7 @@ func TestStepWorkerOfRunningKeepsItsOwnRowsClaim(t *testing.T) {
 						if found != RowOfTheStep {
 							t.Fatalf("StepRowOf found %d, want the step's own row", found)
 						}
-						worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps, byTask)
+						worker, err := StepWorkerAt(project, key, running.Role, ownRow, found, running.Place, tc.steps, byTask, "")
 						if err != nil || worker != held.want {
 							t.Errorf("StepWorkerAt = %q, %v; want %q", worker, err, held.want)
 						}
@@ -221,7 +221,7 @@ func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) 
 			step := running[0]
 			own := claim.Token("legion-legion-legion-208-" + string(phase.RoleFor(at)))
 			numbered := claim.Token(string(own) + "-2")
-			entry, err := PlaceClaim(project, key, step.Role, PlanStep{}, false, false)
+			entry, err := PlaceClaim(project, key, step.Role, PlanStep{}, false, false, "")
 			if err != nil || entry != own {
 				t.Fatalf("PlaceClaim before an unplanned entry = %q, %v; want the role's own %q", entry, err, own)
 			}
@@ -245,7 +245,7 @@ func TestStepWorkerOfRunningKeepsTheRecordedWorkerWithoutPlanRows(t *testing.T) 
 					if found != RowNow {
 						t.Fatalf("RoleRowAt without plan rows found %d, want RowNow", found)
 					}
-					worker, err := StepWorkerAt(project, key, step.Role, row, found, place, nil, false)
+					worker, err := StepWorkerAt(project, key, step.Role, row, found, place, nil, false, "")
 					if err != nil || worker != tc.want {
 						t.Errorf("StepWorkerAt = %q, %v; want %q", worker, err, tc.want)
 					}
@@ -269,11 +269,11 @@ func TestStepWorkerOfRunningRefusesAnIssueThatNamesNoClaim(t *testing.T) {
 		if got, err := StepWorkerOfRunning("legion", "not-a-key", running, nil); err == nil || got != "" {
 			t.Errorf("StepWorkerOfRunning(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
 		}
-		if got, err := PlaceClaim("legion", "not-a-key", running.Role, step, true, byTask); err == nil || got != "" {
+		if got, err := PlaceClaim("legion", "not-a-key", running.Role, step, true, byTask, ""); err == nil || got != "" {
 			t.Errorf("PlaceClaim(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
 		}
 		row, found := StepRowOf(nil, running.Role, running.Task, running.Place.Position)
-		if got, err := StepWorkerAt("legion", "not-a-key", running.Role, row, found, running.Place, []PlanStep{step}, byTask); err == nil || got != "" {
+		if got, err := StepWorkerAt("legion", "not-a-key", running.Role, row, found, running.Place, []PlanStep{step}, byTask, ""); err == nil || got != "" {
 			t.Errorf("StepWorkerAt(byTask %t) = %q, %v; want no token and an error", byTask, got, err)
 		}
 	}

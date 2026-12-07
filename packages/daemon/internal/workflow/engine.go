@@ -1775,7 +1775,7 @@ func (e *Engine) claimFailed(ctx context.Context, tx pgx.Tx, fact intake.ClaimFa
 	}
 	// Read the failed claim's task, including a held or stopped step (scopeOfRole), rather than
 	// another task whose step happens to have the same role.
-	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+	s, err := scopeOfRole(ctx, e.store, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -2341,7 +2341,7 @@ func (e *Engine) sessionLost(ctx context.Context, tx pgx.Tx, fact intake.Session
 			return intake.Result{}, err
 		}
 		if _, agent, ok := token.Cut(); ok {
-			s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+			s, err := scopeOfRole(ctx, e.store, tx, *issue, fact.Role, fact.Claim)
 			if err != nil {
 				return intake.Result{}, err
 			}
@@ -2402,8 +2402,9 @@ func (e *Engine) sessionStoreFault(ctx context.Context, tx pgx.Tx, fact intake.S
 // claimWriteRefused tells who must know that the store refused a claim write for good
 // (intake.ClaimWriteRefused): the owner of the claim's task the notice reaches, unless the claim
 // is the tree root's own architect, and the controller, in a row of its own (noticeWithController,
-// or that row alone where no owner is told). The roles told are those a run of provider errors
-// tells (the daemon's providerErrorRunReached):
+// or that row alone where no owner is told). The owners told are those a run of provider errors
+// tells (the daemon's providerErrorRunReached), by the same rule of the claim's task (claimTask,
+// which the daemon's ClaimNoticeTo reads):
 //
 //   - a phase worker's claim tells the owner of the task whose step that claim's agent works
 //     (scopeOfRole on the fact's claim, as a failed claim and a lost session read theirs;
@@ -2431,13 +2432,9 @@ func (e *Engine) claimWriteRefused(ctx context.Context, tx pgx.Tx, fact intake.C
 	if !tellsArchitect {
 		return intake.Result{}, e.enqueue(ctx, tx, issue.Key, record.ControllerNotice(notice))
 	}
-	task := ""
-	if recordsSteps(*issue) && !OwnerRole(fact.Role) {
-		s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
-		if err != nil {
-			return intake.Result{}, err
-		}
-		task = s.Task()
+	task, err := claimTask(ctx, e.store, tx, *issue, fact.Role, fact.Claim)
+	if err != nil {
+		return intake.Result{}, err
 	}
 	return intake.Result{}, e.noticeWithController(ctx, tx, *issue, task, notice)
 }
@@ -2968,7 +2965,7 @@ func (e *Engine) restartPhase(ctx context.Context, tx pgx.Tx, fact intake.Restar
 	if err != nil || issue == nil {
 		return intake.Result{}, err
 	}
-	s, err := e.scopeOfRole(ctx, tx, *issue, fact.Role, fact.Claim)
+	s, err := scopeOfRole(ctx, e.store, tx, *issue, fact.Role, fact.Claim)
 	if err != nil {
 		return intake.Result{}, err
 	}
@@ -4975,7 +4972,7 @@ func stepWorkerOf(issue record.Issue, w Walk, role claim.Role, row record.PhaseR
 	if err != nil {
 		return "", err
 	}
-	return record.StepWorkerAt(project, issue.Key, role, row, found, place, w.Steps, w.ClaimsByTask)
+	return record.StepWorkerAt(project, issue.Key, role, row, found, place, w.Steps, w.ClaimsByTask, w.PartOf)
 }
 
 // stepWorkers holds one read of an issue's phases rows under its project token.

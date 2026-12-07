@@ -102,11 +102,12 @@ func (e *Engine) workerSilentWaiting(ctx context.Context, tx pgx.Tx, s TaskScope
 		return nil
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), waitSilence, workerSilentWaitDid)
-	if err := e.noticeOwner(ctx, tx, issue, s.Task(), record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	to, err := e.noticeOwnerTo(ctx, tx, issue, s.Task(), record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found})
+	if err != nil {
 		return err
 	}
-	e.warnOnCommit(ctx, "workflow: a phase worker of an issue waiting on another issue was found silent past the day; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "record", found)
+	e.warnOnCommit(ctx, "workflow: a phase worker of an issue waiting on another issue was found silent past the day; the owner of its task is told",
+		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "task", s.Task(), "to", to, "record", found)
 	return nil
 }
 
@@ -242,11 +243,13 @@ func (e *Engine) repairSilence(ctx context.Context, tx pgx.Tx, s TaskScope, root
 		return err
 	}
 	found := workerSilentRecord(issue, fact.Role, fact.LastStep, now.Sub(fact.LastStep), configuredSilence, workerSilentDid(behind, row.Entry, given))
-	if err := e.noticeOwner(ctx, tx, issue, s.Task(), record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	to, err := e.noticeOwnerTo(ctx, tx, issue, s.Task(), record.Notice{Kind: workerSilentNotice, Role: fact.Role, Phase: issue.Phase, Reason: found})
+	if err != nil {
 		return err
 	}
-	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "entry", row.Entry, "given", given, "behind", behind, "record", found)
+	e.warnOnCommit(ctx, "workflow: a phase worker nothing will prompt was found silent; the owner of its task is told",
+		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "entry", row.Entry, "given", given, "behind", behind,
+		"task", s.Task(), "to", to, "record", found)
 	return nil
 }
 
@@ -309,16 +312,19 @@ func (e *Engine) workerBackgroundStalled(ctx context.Context, tx pgx.Tx, fact in
 
 // tellBackgroundStalled writes the notice of a worker whose own background work has stood past
 // its bound, on s, the scope of its step's task, at now (workerBackgroundStalled decided it): one
-// `worker-background-stalled` notice to the owner of s's task (noticeOwner: a part's sub-owner,
-// else the architect the issue's notices reach), and its warning line once the fact commits.
+// `worker-background-stalled` notice to the owner of s's task (noticeOwnerTo: a part's sub-owner,
+// else the architect the issue's notices reach), and its warning line once the fact commits, which
+// names the task and the claim the notice names (to, none for the architect the owner walk
+// reaches).
 func (e *Engine) tellBackgroundStalled(ctx context.Context, tx pgx.Tx, s TaskScope, fact intake.WorkerBackgroundStalled, now time.Time) error {
 	issue := s.issue
 	found := workerBackgroundRecord(issue, fact.Role, fact.Kinds, fact.ReportedAt, now.Sub(fact.ReportedAt))
-	if err := e.noticeOwner(ctx, tx, issue, s.Task(), record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found}); err != nil {
+	to, err := e.noticeOwnerTo(ctx, tx, issue, s.Task(), record.Notice{Kind: record.WorkerBackgroundStalledNotice, Role: fact.Role, Phase: issue.Phase, Reason: found})
+	if err != nil {
 		return err
 	}
-	e.warnOnCommit(ctx, "workflow: a phase worker is waiting on background work that has stood past the bound; its architect is told",
-		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "record", found)
+	e.warnOnCommit(ctx, "workflow: a phase worker is waiting on background work that has stood past the bound; the owner of its task is told",
+		"issue", issue.Key, "role", fact.Role, "phase", issue.Phase, "task", s.Task(), "to", to, "record", found)
 	return nil
 }
 

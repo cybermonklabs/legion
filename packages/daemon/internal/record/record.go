@@ -1280,6 +1280,10 @@ func (i Issue) Answered() bool { return i.AwaitingPerson() && i.Awaiting.Answere
 // register_plan's answer names where each running task of a plan stands from it too
 // (StoredPlan.Running), which fills Task, Place and Role, what that answer names, and leaves the
 // rest zero: the plan is read there with no issue, before the issue's first step may have run.
+//
+// PartOf is the task the step's task is a part of (PlanTask.PartOf, pods.RunningRow.PartOf), ""
+// for a task of the top level and for a step synthesized with no plan rows: the owner of the
+// step's owner places is that task's sub-owner (StepWorkerOfRunning, ownerOfTask).
 type RunningStep struct {
 	Task        string
 	Place       TaskPlace
@@ -1288,6 +1292,7 @@ type RunningStep struct {
 	Agent       claim.Agent
 	RunsAsAgent claim.Agent
 	Held        bool
+	PartOf      string
 	// noPlanRows marks only steps synthesized by RunningOf without plan rows; RowOf then reads
 	// the role's row now. The zero value keeps a planned step's task and place authoritative.
 	noPlanRows bool
@@ -1371,7 +1376,7 @@ var stepPhases = append([]phase.Phase{phase.Step}, phase.Order...)
 // running steps (RunningOf), the step a stop ended (Postgres.StoppedStep) and the steps that wait
 // for their agent (Postgres.AgentWaiters) each read it.
 func stepOfRow(row pods.RunningRow) RunningStep {
-	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}}
+	step := RunningStep{Task: row.Task, Place: TaskPlace{Kind: row.Kind, Position: row.Position}, PartOf: row.PartOf}
 	switch row.Kind {
 	case PlaceRetro:
 		step.Phase = phase.Retro
@@ -5302,38 +5307,55 @@ func WorkerClaimOfRow(project, issue string, role claim.Role, row PhaseRow) (cla
 }
 
 // StepWorkerAt resolves role's worker at place at using the row and lookup result from RoleRowAt
-// or StepRowOf. steps belongs to that task; byTask is ClaimsByTask of the complete plan.
+// or StepRowOf. steps belongs to that task, and partOf is the task that task is a part of (""
+// for a task of the top level and a run with no plan rows, PartOfTask); byTask is ClaimsByTask of
+// the complete plan.
 //
 // RowOfTheStep and RowNow use WorkerClaimOfRow. RowOfNoStep and NoRowOfTheStep use the claim the
 // entry will record (PlaceClaim over StepOfPlace), not a claim left on a different step or from an
-// earlier generation. A retro without an implementation step uses the owner's architect claim
-// (OwnersRetro). Thus the worker before an entry agrees with the claim that entry records.
-func StepWorkerAt(project, issue string, role claim.Role, row PhaseRow, found RowFound, at TaskPlace, steps []PlanStep, byTask bool) (claim.Token, error) {
+// earlier generation. A retro without an implementation step uses the owner's claim (OwnersRetro,
+// ownerOfTask), which for the retro of the task that merges, a task of the top level, is the
+// issue's own architect. Thus the worker before an entry agrees with the claim that entry records.
+func StepWorkerAt(project, issue string, role claim.Role, row PhaseRow, found RowFound, at TaskPlace, steps []PlanStep, byTask bool, partOf string) (claim.Token, error) {
 	if found == RowOfTheStep || found == RowNow {
 		return WorkerClaimOfRow(project, issue, role, row)
 	}
 	if at.Kind == PlaceRetro && OwnersRetro(steps) {
-		return claim.NewToken(project, issue, claim.RoleArchitect)
+		owner, _, err := ownerOfTask(project, issue, partOf)
+		return owner, err
 	}
 	step, planned := StepOfPlace(steps, at)
-	return PlaceClaim(project, issue, role, step, planned, byTask)
+	return PlaceClaim(project, issue, role, step, planned, byTask, partOf)
 }
 
 // StepWorkerOfRunning is StepWorkerAt's rule for a running or stopped step, read from plan rows
 // or synthesized without them (RunningOf). Its selected row (RunningStep.RowOf), when present,
 // supplies the claim through WorkerClaimOfRow. Otherwise RunsAsAgent supplies the name PlaceClaim
 // would use: stepOfRow and PlaceClaim both obtain it from PlaceAgents for the same plan step and
-// task count. An empty name denotes the owner, including an owner's retro (OwnersRetro). A run
-// without plan rows falls back to its role's own agent. No plan read is needed. project is a
-// claim.ProjectToken.
+// task count. An empty name denotes the owner, including an owner's retro (OwnersRetro): the owner
+// of the step's task (ownerOfTask over RunningStep.PartOf), the sub-owner of the task a part is a
+// part of and the issue's own architect for a task of the top level. A run without plan rows falls
+// back to its role's own agent. No plan read is needed. project is a claim.ProjectToken.
 func StepWorkerOfRunning(project, issue string, step RunningStep, rows []PhaseRow) (claim.Token, error) {
 	if row, found := step.RowOf(rows); found == RowOfTheStep || found == RowNow {
 		return WorkerClaimOfRow(project, issue, step.Role, row)
 	}
 	if step.RunsAsAgent == "" {
-		return claim.NewToken(project, issue, claim.RoleArchitect)
+		owner, _, err := ownerOfTask(project, issue, step.PartOf)
+		return owner, err
 	}
 	return claim.AgentToken(project, issue, step.RunsAsAgent)
+}
+
+// PartOfTask is the task that task of stored, the plan of a run, is a part of (PlanTask.PartOf):
+// "" for a task of the top level, for one stored does not hold, and for a run with no plan rows
+// (stored nil). A reader of a step's worker that holds the plan passes it to StepWorkerAt.
+func PartOfTask(stored *StoredPlan, task string) string {
+	if stored == nil {
+		return ""
+	}
+	held, _ := stored.TaskOf(task)
+	return held.PartOf
 }
 
 // WorkerClaimOf is WorkerClaim over entries, a batched read of many issues' phases rows

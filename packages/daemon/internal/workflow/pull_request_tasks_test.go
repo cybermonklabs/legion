@@ -281,10 +281,10 @@ func TestAStoppedTasksPullRequestMovesNoTaskAndItsMergeIsTheIssuesMerge(t *testi
 // pull request no one task holds, which wakes every step of the issue as before.
 //
 // The fault it catches is a settlement that wakes the steps of every task of its issue (its
-// control: wakeOnSettlement calling settlementWakeRoles with the issue itself and the task "" in
-// place of the copy and the task settlementReach reads, so the roles are each open step's worker of
-// the issue and its architect wherever any task stands at its acceptance (taskAtAcceptance), under
-// which each settlement wakes both).
+// control: wakeOnSettlement calling settlementWakeRoles and settlementWakesOwners with the issue
+// itself and the task "" in place of the copy and the task settlementReach reads, so the roles are
+// each open step's worker of the issue and the owners are woken wherever any task stands at its
+// acceptance (taskAtAcceptance), under which each settlement wakes both).
 func TestASettlementOfOneTasksPullRequestWakesThatTaskAlone(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

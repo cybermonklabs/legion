@@ -633,7 +633,8 @@ type Notice struct {
 	// (workflow.BackgroundStalledWorker, SilentIssue.BackgroundSince), as admission derives the
 	// list (admit.Admission.silentWorkers). Only a tick controller notice carries it, as Blocked
 	// does: the tick is the turn that posts the day's report, and a tick with nothing silent
-	// carries none. The architect that owns the issue is told of each of these by a `worker-silent`
+	// carries none. The owner of the task whose step each of these workers works (OwnerClaim: a
+	// part's sub-owner, else the architect that owns the issue) is told of it by a `worker-silent`
 	// or `worker-background-stalled` notice of its own, judged by the same rules, with the two
 	// differences admit.Admission.silentWorkers sets out: a handler also refuses a fact whose run
 	// is not the issue's current generation, a term the tick does not weigh, since it reads the
@@ -1161,17 +1162,37 @@ type CatchUpIssue struct {
 
 func (Notice) OutboxKind() OutboxKind { return OutboxKindNotice }
 
-// NoticeGoesTo says whether a notice can go to the claim token names: an architect's, which a
-// notice that names no claim goes to (the daemon's noticeRecipient, by the owner walk), or a task's
-// sub-owner's (IsSubOwnerClaim), the owner of a part (OwnerClaim), which a notice reaches by naming it
-// (Notice.To). It is the one statement of the claims a notice reaches: the validation holds a
-// notice's To to it (validateOutboxPayload), and the daemon reads it where a claim's ready
-// releases the notices waiting for it (its claimReady) and where an earlier listener reports a
-// forward that failed (its exceptionNotice). The controller's claim is none: its notices are
-// controller notices, on a topic of their own.
-func NoticeGoesTo(token claim.Token) bool {
+// NoticeClaimRole is the role of the claim token names where a notice can go to that claim, and
+// false where none can: claim.RoleArchitect for an architect's claim, which a notice that names no
+// claim goes to (the daemon's noticeRecipient, by the owner walk), and claim.RoleSubOwner for a
+// task's sub-owner's, the owner of a part (OwnerClaim), which a notice reaches by naming it
+// (Notice.To). It reads the agent the token ends in (claim.Token.Cut), so a step's claim, the
+// controller's and a token that names no agent are none, even one that starts with `sub-owner-`
+// (plan.IsSubOwnerAgent). A reader that holds a bare token with no plan read beside it asks it: the
+// daemon's ownerComing, which reads the run of a notice's recipient under the role it holds. A
+// reader of the owner of a task reads OwnerClaim's role instead. The controller's claim is none:
+// its notices are controller notices, on a topic of their own.
+func NoticeClaimRole(token claim.Token) (claim.Role, bool) {
 	_, agent, named := token.Cut()
-	return named && (agent == claim.Agent(claim.RoleArchitect) || plan.IsSubOwnerAgent(agent))
+	switch {
+	case !named:
+		return "", false
+	case agent == claim.Agent(claim.RoleArchitect):
+		return claim.RoleArchitect, true
+	case plan.IsSubOwnerAgent(agent):
+		return claim.RoleSubOwner, true
+	}
+	return "", false
+}
+
+// NoticeGoesTo says whether a notice can go to the claim token names (NoticeClaimRole): an
+// architect's or a task's sub-owner's. It is the one statement of the claims a notice reaches: the
+// validation holds a notice's To to it (validateOutboxPayload), and the daemon reads it where a
+// claim's ready releases the notices waiting for it (its claimReady) and where an earlier listener
+// reports a forward that failed (its exceptionNotice).
+func NoticeGoesTo(token claim.Token) bool {
+	_, ok := NoticeClaimRole(token)
+	return ok
 }
 
 // Published is the notice the runner publishes for outbox row id, and the dedupe key it goes under:
@@ -4604,10 +4625,12 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // it, in the same migration that drops the four merge kinds from this list.
 //
 // `worker-stalled` is what the daemon's stall backstop did to a worker whose agent stopped
-// stepping, with the task it was serving still owed (internal/daemon's backstopStalledTurns),
-// which is a fact of that worker's issue and so the issue's architect's to read, as the
-// `worker-died` of a task of the top level is (a part's goes to its task's sub-owner, which the
-// notice names in To). What it did is usually the turn ended and the session brought back; where
+// stepping, with the task it was serving still owed (internal/daemon's backstopStalledTurns). It is
+// the owner's to read of the task whose step that worker works, as its `worker-died` is: for a
+// part, its task's sub-owner, which the notice names in To (internal/daemon's enqueueStallNotice,
+// through the workflow's ClaimNoticeTo); else the issue's architect, and for a child's own
+// architect's stall the architect above it (NoticeStartsAtParent). What it did is usually the
+// turn ended and the session brought back; where
 // the wake pacing parked the relaunch, it is the task taken back with that launch queued and
 // the stalled process still running until the launch's turn, which the notice names. The notice
 // says what became of that stalled process as well, where the end let it go: that it was
@@ -4629,14 +4652,18 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // Workflow's workerBackgroundStalled decides it, and tellBackgroundStalled writes it, when a
 // worker waits on its own background work: to the owner of the task whose step that worker works
 // (OwnerClaim: for a part, its task's sub-owner, which the notice names in To; else the issue's
-// architect). Daemon's adoptionBackgroundStalled writes it, to the issue's architect, when a phase
+// architect). Daemon's adoptionBackgroundStalled writes it, to the owner of the task whose step the
+// waiting claim works (the workflow's ClaimNoticeTo: a part's sub-owner, named in To; else the
+// issue's architect), when a phase
 // task waits to adopt. In the adoption case Role names the waiting role and Reason names the
 // holding claim. The notice does not release either hold.
 //
 // `provider-errors` is a claim whose turns have ended six times in a row in an error the model's
-// provider returned (supervise's tellOfProviderErrors). It is told to an architect and to the
-// controller, the controller's copy in a row of its own (ProviderErrorsNotice); internal/daemon's
-// providerErrorRunReached says which architect, and for which run none (NoticeStartsAtParent).
+// provider returned (supervise's tellOfProviderErrors). It is told to the owner of the task whose
+// step that claim works and to the controller, the controller's copy in a row of its own
+// (ProviderErrorsNotice): for a part, its task's sub-owner, which the notice names in To (the
+// workflow's ClaimNoticeTo); else an architect, of which internal/daemon's providerErrorRunReached
+// says which, and for which run none (NoticeStartsAtParent).
 //
 // `claim-write-refused` is a claim write the store refused for good (supervise's refusedWrite and
 // SortClaimWriteFailure): the store, the server or the driver judged the row the daemon's memory
@@ -4644,7 +4671,8 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // state. Workflow's claimWriteRefused writes it, in the fact that internal/daemon's
 // claimWriteRefused applies once for each claim, generation, SQLSTATE and constraint, so a second
 // refusal of the same claim with the same key tells nobody, also after a restart. It reaches the
-// architects a provider-errors notice reaches, and the controller in a row of its own
+// owners a provider-errors notice reaches, by the same rule of the claim's task (the workflow's
+// claimTask), and the controller in a row of its own
 // (ClaimWriteRefusedNotice): a phase worker's claim tells the owner of the task whose step its
 // agent works (OwnerClaim: for a part, its task's sub-owner, which the notice names in To; else the
 // architect that owns the issue), the tree root's architect's own claim tells no architect, and a
@@ -4709,12 +4737,14 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // session was not lost: nothing of it was deleted. No earlier release decodes it, so the way back
 // of migration 20261120042902 deletes its unsent rows.
 //
-// `next-change-workspace` is a next change's branch or working copy the owning architect must look
-// at before the change's work can go on: a branch tip that is neither the merged head nor holds the
-// base, which the daemon left where it stands (internal/daemon's startBranchAtBase,
-// branchLeftNotice), and a task of the change, written before the generation's start at the branch
-// ran, whose start of the working copy at the branch the shim refused (internal/daemon's
-// startAtRefused, once for each claim and task), which waits. No earlier release decodes it, so
+// `next-change-workspace` is a next change's branch or working copy that must be looked at before
+// the change's work can go on: a branch tip that is neither the merged head nor holds the base,
+// which the daemon left where it stands (internal/daemon's startBranchAtBase, branchLeftNotice),
+// told to the owning architect, since the branch is the issue's; and a task of the change, written
+// before the generation's start at the branch ran, whose start of the working copy at the branch
+// the shim refused (internal/daemon's startAtRefused, once for each claim and task), which waits,
+// told to the owner of the task whose step that claim works (the workflow's ClaimNoticeTo: a
+// part's sub-owner, named in To; else the owning architect). No earlier release decodes it, so
 // block A of the done-by-checks migration deletes its unsent rows.
 //
 // `close-waits`, `check-failed`, `check-unknown`, `defect-reported`, `next-change`,
@@ -4737,12 +4767,16 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 //
 // `hook-prompt-undelivered` is a hook's prompt to a role of the issue that ended with no session of
 // that role handed it: the role's claim failed or was retired, or no session of it held the role
-// within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The issue's
-// architect is told once for each message on the issue that names such prompts, when the first of
-// them opens that message (Store.NameUndeliveredHookPrompt), so a role that is not coming makes
-// one notice an hour, as it makes one message. The reason names the role, the hook, why the
-// prompt was not delivered, and when the message that names every prompt of that hour posts,
-// with the words, which the architect can give to the role another way. No earlier release
+// within the prompt's hour (internal/daemon's keptRoleMessageEnded, finishRefused). The owner of
+// the task whose step the prompted claim works is told (internal/daemon's
+// tellHookPromptUndelivered, through the workflow's ClaimNoticeTo: a part's sub-owner, named in
+// To; else the issue's architect), once for each message on the issue that names such prompts,
+// when the first of them opens that message (Store.NameUndeliveredHookPrompt), so a role that is
+// not coming makes one notice an hour, as it makes one message. The message is the role's for the
+// hour, not the task's, so a later prompt of that hour to the role's claim of another task is named
+// in the message alone, and that task's owner reads it there. The reason names the role, the hook,
+// why the prompt was not delivered, and when the message that names every prompt of that hour
+// posts, with the words, which the owner can give to the role another way. No earlier release
 // decodes it, so a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the
 // release that names undelivered hook prompts on the issue").
 //
@@ -4772,23 +4806,27 @@ func validMergeReadProgress(progress MergeReadProgress) error {
 // rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back below the release
 // whose owner does a step").
 //
-// `base-merged` tells the architect of an issue whose open pull request is based on another
-// issue's branch that the other issue's pull request merged: workflow's tellBaseMerged writes it
-// as the daemon records that merge (workflow's merged), one on the issue of each open pull request
-// the record holds on the merged pull request's branch whose issue the daemon records on that
+// `base-merged` tells the owner of the task of an open pull request based on another issue's
+// branch that the other issue's pull request merged: workflow's tellBaseMerged writes it as the
+// daemon records that merge (workflow's merged), one on the issue of each open pull request the
+// record holds on the merged pull request's branch whose issue the daemon records on that
 // repository (workflow's ownPullRequest, which drops another project's issue too), naming both
 // pull requests and their issues, the merge commit and the branch. It is written once for each
 // merge, in whatever phase the merged issue stands, merging included, before that merge's close or
-// its pr-merged notice. The stacked issue's architect reads it, reached by the walk every notice of
-// that issue takes, which starts at the issue (NoticeStartsAtParent): the architect of stacked work
-// waits in accepting for that merge and nothing else tells it of that merge, and GitHub moves the
-// stacked pull request's base only when the merged branch is deleted. It moves no phase, slot or
-// hold. No earlier release decodes it, so a rollback deletes its unsent rows first
-// (docs/kubernetes.md, "Rolling back the release that tells an architect its base merged").
+// its pr-merged notice. The owner of the task whose branch the stacked pull request is on reads it
+// (noticeOwner: for a part, its task's sub-owner, which the notice names in To; else the stacked
+// issue's architect, reached by the walk every notice of that issue takes, which starts at the
+// issue, NoticeStartsAtParent): the owner of stacked work waits in accepting for that merge and
+// nothing else tells it of that merge, and GitHub moves the stacked pull request's base only when
+// the merged branch is deleted. It moves no phase, slot or hold. No earlier release decodes it, so
+// a rollback deletes its unsent rows first (docs/kubernetes.md, "Rolling back the release that
+// tells an architect its base merged").
 //
 // `task-join-failed` (TaskJoinFailedNotice) is a task whose join of its needs cannot end, told to
-// its owner, the issue's architect, at its task_branch row's first try that GitHub answers 404 for
-// a need's branch (the daemon's taskBranch, joinCannotEnd): the task's step waits for its join, the
+// the owner of the task (the daemon's enqueueTaskNotice, through the workflow's NoticeTo: for a
+// part, its task's sub-owner, which the notice names in To; else the issue's architect), at its
+// task_branch row's first try that GitHub answers 404 for a need's branch (the daemon's taskBranch,
+// joinCannotEnd): the task's step waits for its join, the
 // row tries again on its backoff, and the reason names the task, the need and the branch GitHub
 // lacks. No earlier release decodes it, so the way back of migration 20261204062900_join_wait
 // deletes its unsent rows.
@@ -4820,15 +4858,15 @@ const PRMergedIntoBaseNotice NoticeKind = "pr-merged-into-base"
 // (validNoticeKinds says when it is written).
 const OwnerStepNotice NoticeKind = "owner-step"
 
-// BaseMergedNotice is the architect's notice that the pull request its issue's open pull request
-// is based on merged (validNoticeKinds says when it is written).
+// BaseMergedNotice is the owner's notice that the pull request its task's open pull request is
+// based on merged (validNoticeKinds says when it is written).
 const BaseMergedNotice NoticeKind = "base-merged"
 
-// TaskJoinFailedNotice is the architect's notice of a task whose join of its needs cannot end
+// TaskJoinFailedNotice is the owner's notice of a task whose join of its needs cannot end
 // (validNoticeKinds says when it is written).
 const TaskJoinFailedNotice NoticeKind = "task-join-failed"
 
-// HookPromptUndeliveredNotice is the architect's notice of a hook's prompt that ended undelivered
+// HookPromptUndeliveredNotice is the owner's notice of a hook's prompt that ended undelivered
 // (validNoticeKinds says when it is written).
 const HookPromptUndeliveredNotice NoticeKind = "hook-prompt-undelivered"
 

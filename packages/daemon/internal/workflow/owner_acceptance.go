@@ -69,12 +69,12 @@ func ownersAcceptance(w Walk, issue record.Issue) (standing, bool) {
 }
 
 // acceptanceOwner is the owner of the acceptance s stands at, the owner of s's task by the one
-// rule (record.OwnerClaim over s's plan and task), and whether it is a part's sub-owner (part): the
-// issue's own architect for a task of the top level and for a run with no plan rows, and for a part
-// its task's sub-owner. It is the claim the start of the step names (startAgent) and the owner-step
-// reaches (tellOwner), and each reader here that weighs a claim against the owner of an acceptance
-// reads it for the scope it acts for.
-func acceptanceOwner(s TaskScope) (claim.Token, bool, error) {
+// rule (record.OwnerClaim over s's plan and task), and the role its claim holds: the issue's own
+// architect for a task of the top level and for a run with no plan rows, and for a part its task's
+// sub-owner. It is the claim the start of the step names (startAgent) and the owner-step reaches
+// (tellOwner), and each reader here that weighs a claim against the owner of an acceptance reads
+// it for the scope it acts for.
+func acceptanceOwner(s TaskScope) (claim.Token, claim.Role, error) {
 	return record.OwnerClaim(s.issue, s.plan, s.Task())
 }
 
@@ -347,16 +347,12 @@ func (e *Engine) ownerSilent(ctx context.Context, tx pgx.Tx, fact intake.WorkerS
 	if err != nil {
 		return intake.Result{}, err
 	}
-	owner, part, err := acceptanceOwner(s)
+	owner, role, err := acceptanceOwner(s)
 	if err != nil {
 		return intake.Result{}, err
 	}
-	if fact.Claim != owner && (fact.Claim != "" || part) {
+	if fact.Claim != owner && (fact.Claim != "" || role == claim.RoleSubOwner) {
 		return intake.Result{}, nil
-	}
-	role := claim.RoleArchitect
-	if part {
-		role = claim.RoleSubOwner
 	}
 	run, err := e.store.RoleRun(ctx, tx, owner, *issue, role)
 	if err != nil {
@@ -429,7 +425,7 @@ func (e *Engine) ownerBackstopFired(ctx context.Context, tx pgx.Tx, issue *recor
 	if err := e.tellOwedStep(ctx, tx, *issue, owed, toldByBackstop); err != nil {
 		return err
 	}
-	detail := fmt.Sprintf("the backstop armed for %s's architect came due, and its acceptance waits", issue.Key)
+	detail := fmt.Sprintf("the backstop armed for %s's %s came due, and its acceptance waits", issue.Key, released.Role)
 	_, err = e.wakeReleased(ctx, tx, issue, released, pods.WakeBackstop, detail)
 	return err
 }
@@ -506,14 +502,14 @@ func (e *Engine) restartFailedOwner(ctx context.Context, tx pgx.Tx, issue record
 	if _, ok := ownersAcceptance(s.walk, issue); !ok {
 		return ownerElsewhere, nil
 	}
-	owner, part, err := acceptanceOwner(s)
+	owner, role, err := acceptanceOwner(s)
 	if err != nil {
 		return ownerLeft, err
 	}
-	if part {
+	if role == claim.RoleSubOwner {
 		return ownerElsewhere, nil
 	}
-	run, err := e.store.RoleRun(ctx, tx, owner, issue, claim.RoleArchitect)
+	run, err := e.store.RoleRun(ctx, tx, owner, issue, role)
 	if err != nil {
 		return ownerLeft, err
 	}
@@ -620,7 +616,7 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			}
 			continue
 		}
-		owner, part, err := acceptanceOwner(s)
+		owner, role, err := acceptanceOwner(s)
 		if err != nil {
 			return err
 		}
@@ -632,10 +628,6 @@ func (e *Engine) ownersAcceptanceRepair(ctx context.Context, tx pgx.Tx) error {
 			if err := e.restartOwnersRun(ctx, tx, s, step, start.Agent); err != nil {
 				return err
 			}
-		}
-		role := claim.RoleArchitect
-		if part {
-			role = claim.RoleSubOwner
 		}
 		run, err := e.store.RoleRun(ctx, tx, owner, issue, role)
 		if err != nil {

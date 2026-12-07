@@ -6435,6 +6435,30 @@ func (r *outbox) enqueueNotice(ctx context.Context, issue string, kind record.No
 	return nil
 }
 
+// enqueueTaskNotice is enqueueNotice for notice, a notice about task, the task of issue's run it
+// is about: in the transaction of its write it names the owner of task where that is a part's
+// sub-owner (workflow.NoticeTo, record.Notice.To), and none otherwise, so a notice about a task of
+// the top level goes to the architect that owns the issue, as before parts. An owner read that
+// fails writes nothing, and the caller's row tries again. The task-join-failed notice is written so
+// (joinCannotEnd).
+func (r *outbox) enqueueTaskNotice(ctx context.Context, issue record.Issue, task string, notice record.Notice) error {
+	if err := store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		if notice.To, err = workflow.NoticeTo(ctx, r.records, tx, issue, task); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue.Key, notice, r.now().UTC())
+		if err != nil {
+			return err
+		}
+		return r.records.Enqueue(ctx, tx, row)
+	}); err != nil {
+		return fmt.Errorf("queue the %s notice of %s: %w", notice.Kind, issue.Key, err)
+	}
+	r.wake(issue.Key, record.OutboxKindNotice)
+	return nil
+}
+
 // taskBranchWaitsForItsPod is roleWaitsForItsPod's fence for a start of a step on a task's own
 // branch (record.SuperviseRequest.Branch) where the issue's live pod records a maker below the
 // first contract whose shim adopts a task's own branch (api.DaemonAPITaskBranchAdoption), or

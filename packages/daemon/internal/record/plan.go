@@ -390,9 +390,9 @@ func (s PlanStep) PlanAgent() plan.Agent {
 
 // AgentName is the name of the step's agent, the last part of its claim token: every reader of the
 // name reads Agent through it but the store's write of the step (PutPlan), which stores Agent as
-// NameAgents gave it. A step of the key owner has none, since its agent is the owner of the issue's
-// acceptance, the issue's own architect (OwnerClaim), whose token ends in the architect's role and
-// no name of the plan.
+// NameAgents gave it. A step of the key owner has none, since its agent is the owner of its task
+// (OwnerClaim): the issue's own architect, whose token ends in the architect's role, or for a part
+// its task's sub-owner, whose token ends in a name no step of the plan takes (plan.SubOwnerAgent).
 func (s PlanStep) AgentName() claim.Agent {
 	return plan.StoredAgentName(s.AgentKey, s.Agent)
 }
@@ -414,19 +414,26 @@ func (s PlanStep) RunsAsAgent(byTask bool) claim.Agent {
 }
 
 // PlaceClaim is the claim that runs a place of issue's task in project (a claim.ProjectToken).
-// step and planned are StepOfPlace's result; byTask is ClaimsByTask of the run's plan. A named
-// claimAgent from PlaceAgents gives that agent's token. Otherwise the place uses role's own token:
-// the owner's acceptance, the merge and places of a run with no plan rows.
+// step and planned are StepOfPlace's result; byTask is ClaimsByTask of the run's plan; partOf is
+// the task issue's task is a part of, "" for a task of the top level (PartOfTask). A named
+// claimAgent from PlaceAgents gives that agent's token. A step of the key owner, the owner's
+// acceptance, which names no agent, runs on the owner of its task (ownerOfTask): the sub-owner of
+// partOf for a part, and the issue's own architect for a task of the top level. Otherwise the place
+// uses role's own token: the merge and places of a run with no plan rows.
 //
 // A retro without an implementation step belongs to the owner (OwnersRetro). Its callers resolve
 // the owner's claim before this lookup (StepWorkerAt and the workflow's stepRunsOn). A retro with
 // an implementation step uses that step. Entries and starts use this rule, so the worker before
 // the entry (StepWorkerAt) and the claim the entry records agree.
-func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned, byTask bool) (claim.Token, error) {
+func PlaceClaim(project, issue string, role claim.Role, step PlanStep, planned, byTask bool, partOf string) (claim.Token, error) {
 	if planned {
 		// PlaceAgents reads the phase of the place only where no plan step works it.
 		if _, agent := PlaceAgents(step, planned, byTask, ""); agent != "" {
 			return claim.AgentToken(project, issue, agent)
+		}
+		if step.PlanAgent().Owner() {
+			owner, _, err := ownerOfTask(project, issue, partOf)
+			return owner, err
 		}
 	}
 	return claim.NewToken(project, issue, role)

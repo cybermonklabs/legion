@@ -49,6 +49,10 @@ type Walk struct {
 	// Needs are the tasks the task needs, each by its id (record.PlanTask.Needs), which the run's
 	// plan node carries (planNode); nil where it needs none or the run has no plan rows.
 	Needs []string
+	// PartOf is the task the task is a part of (record.PlanTask.PartOf), "" for a task of the top
+	// level and a run with no plan rows: the owner of the task's owner places is that task's
+	// sub-owner (record.PlaceClaim, record.StepWorkerAt, which stepRunsOn and stepWorkerOf read).
+	PartOf string
 	// Line is the phases the task walks: one for each step, then, where the task merges, retro and
 	// merging, or merging alone where RetroBesideMerge.
 	Line []phase.Phase
@@ -162,7 +166,7 @@ func walksOf(key string, stored *record.StoredPlan) []Walk {
 // places of the line.
 func walkOfTask(key string, stored *record.StoredPlan, task record.PlanTask, merging string) Walk {
 	w := Walk{Stored: true, Task: task.Task, Branch: task.BranchOf(key), Text: task.BlockText, Steps: stored.Steps[task.Task], Needs: task.Needs,
-		Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
+		PartOf: task.PartOf, Merges: task.Task == merging, State: task.State, Place: task.Place, StoppedReason: task.StoppedReason,
 		HoldReason: task.HoldReason, HeldStart: task.HeldStart, Wait: task.StepWait, WaitSince: task.StepWaitSince,
 		JoinAttempt: task.JoinAttempt, Version: stored.Version, ClaimsByTask: record.ClaimsByTask(stored)}
 	w.walkLine(stored.RetroBesideMerge)

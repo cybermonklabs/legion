@@ -576,12 +576,13 @@ func (e *Engine) listenerWakeInRelease(ctx context.Context, tx pgx.Tx, held supe
 // skills/legion-worker/references/results.md says, even where its line is the one told already
 // and checks tells no role of it.
 //
-// The settlement wakes the roles whose business it is (settlementWakeRoles): the worker of each
-// step that takes work (OpenStepsOf) of the task whose branch the pull request is on
+// The settlement wakes the roles whose business it is: the worker of each step that takes work
+// (settlementWakeRoles, OpenStepsOf) of the task whose branch the pull request is on
 // (settlementReach, ownSteps), and, where that task stands at the owner's acceptance in accepting,
-// a step no worker runs, the owner of that acceptance (record.OwnerClaim), which reads the
-// settlement as the evidence its sign_off or its move back weighs: the issue's own architect for a
-// task of the top level, and for a part its task's sub-owner. No step of another task is woken by
+// a step no worker runs, and the issue is in the workflow (settlementWakesOwners), the owner of
+// each such acceptance (record.OwnerClaim), which reads the settlement as the evidence its sign_off
+// or its move back weighs: the issue's own architect for a task of the top level, and for a part
+// its task's sub-owner. No step of another task is woken by
 // it. An issue of one task, a run with no plan rows, and a pull request on a branch no one task of
 // a plan of several holds wake the workers of each step of the issue and the owner of each
 // acceptance a task stands at, as before tasks held branches of their own. Without that wake an
@@ -622,8 +623,9 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	if err != nil {
 		return nil, err
 	}
-	roles := settlementWakeRoles(*issue, reached, task)
-	if len(roles) == 0 {
+	roles := settlementWakeRoles(reached, task)
+	owners := settlementWakesOwners(*issue, reached, task)
+	if len(roles) == 0 && !owners {
 		return nil, nil
 	}
 	// A list of commit statuses the decoder could not read names none, and the pull request keeps
@@ -676,11 +678,6 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	}
 	steps := ownSteps(OpenStepsOf(reached), task)
 	for _, role := range roles {
-		// settlementWakeRoles names the owner of an acceptance as the architect, last; the loop
-		// below wakes each such owner at its own claim.
-		if role == claim.RoleArchitect {
-			continue
-		}
 		for _, of := range tasksOfRole(steps, role) {
 			scope, ok := scopeOrNoPlan(*issue, stored, of)
 			if !ok {
@@ -695,14 +692,14 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 			}
 		}
 	}
-	if !slices.Contains(roles, claim.RoleArchitect) {
+	if !owners {
 		return woke, nil
 	}
 	// The owner of the acceptance of each task there (record.OwnerClaim): a part's is its task's
 	// sub-owner, and every other acceptance's is the issue's own architect, read at the role level.
 	for _, of := range acceptingTasks(reached, task) {
-		owner, part, err := record.OwnerClaim(*issue, stored, of)
-		if err == nil && !part {
+		owner, role, err := record.OwnerClaim(*issue, stored, of)
+		if err == nil && role != claim.RoleSubOwner {
 			owner, err = workers.of(claim.RoleArchitect)
 		}
 		if err != nil {
@@ -715,27 +712,34 @@ func (e *Engine) wakeOnSettlement(ctx context.Context, tx pgx.Tx, fact intake.Pu
 	return woke, nil
 }
 
-// settlementWakeRoles names the issue's own roles to wake on a CI settlement of a pull request of
-// issue, reached being the copy of issue the settlement reaches and task its task
-// (settlementReach): the worker of each step of that task that takes work (OpenStepsOf, ownSteps),
-// each role once, in the steps' order, and after them, where that task stands at its owner's
-// acceptance (taskAtAcceptance) and issue is in the workflow, the role of the owner of that
-// acceptance, which wakeOnSettlement reads for each task there (acceptingTasks): the issue's own
-// architect, which never falls back to an ancestor's, or a part's sub-owner. An issue of one task,
-// a run with no plan rows and a pull request on a branch no one task holds reach every step of
-// issue (task ""). An issue of one task in accepting has no step that takes work, so it wakes its
-// architect alone.
-func settlementWakeRoles(issue, reached record.Issue, task string) []claim.Role {
+// settlementWakeRoles names the roles of the issue's workers to wake on a CI settlement of a pull
+// request of the issue, reached being the copy of the issue the settlement reaches and task its
+// task (settlementReach): the role of each step of that task that takes work (OpenStepsOf,
+// ownSteps), each role once, in the steps' order. An issue of one task, a run with no plan rows and
+// a pull request on a branch no one task holds reach every step of the issue (task ""). The owner of
+// an acceptance has no step that takes work and is no role of this list: settlementWakesOwners
+// says whether the settlement wakes the owners, and wakeOnSettlement reads each of them for each
+// task at its acceptance (acceptingTasks). An issue of one task in accepting has no step that takes
+// work, so it names no role, and the settlement wakes its owner alone.
+func settlementWakeRoles(reached record.Issue, task string) []claim.Role {
 	var roles []claim.Role
 	for _, step := range ownSteps(OpenStepsOf(reached), task) {
 		if !slices.Contains(roles, step.Role) {
 			roles = append(roles, step.Role)
 		}
 	}
-	if taskAtAcceptance(reached, task) && record.InWorkflow(issue) {
-		roles = append(roles, claim.RoleArchitect)
-	}
 	return roles
+}
+
+// settlementWakesOwners says whether a CI settlement of a pull request of issue wakes the owners of
+// the acceptances its task stands at (wakeOnSettlement's loop over acceptingTasks), reached being
+// the copy of issue the settlement reaches and task its task (settlementReach): where that task
+// stands at its owner's acceptance (taskAtAcceptance) and issue is in the workflow
+// (record.InWorkflow), the owner of each such acceptance, the issue's own architect, which never
+// falls back to an ancestor's, or a part's sub-owner. An issue out of the workflow owes no
+// acceptance, so it wakes no owner.
+func settlementWakesOwners(issue, reached record.Issue, task string) bool {
+	return taskAtAcceptance(reached, task) && record.InWorkflow(issue)
 }
 
 // acceptingTasks is the task of each step of task of issue (ownSteps, every step of issue for task
@@ -753,8 +757,8 @@ func acceptingTasks(issue record.Issue, task string) []string {
 
 // tasksOfRole is the task of each of steps whose role is role, in their order. Every role
 // wakeOnSettlement reads it for is a role of one of these steps (settlementWakeRoles names the
-// roles of the same steps, and the owner of an acceptance, which acceptingTasks reads instead), so
-// each has one task at least.
+// roles of the same steps; the owner of an acceptance is read over acceptingTasks instead), so each
+// has one task at least.
 func tasksOfRole(steps []record.RunningStep, role claim.Role) []string {
 	var tasks []string
 	for _, step := range steps {
@@ -788,8 +792,8 @@ func settledOn(detail string) string {
 	return "your pull request's head: " + detail
 }
 
-// acceptanceSettled is the detail of the task of an architect a settlement woke
-// (settlementWakeRoles).
+// acceptanceSettled is the detail of the task of the owner of an acceptance a settlement woke
+// (settlementWakesOwners).
 // It names first the pull request and the issue the settlement is of (acceptanceHead), since an
 // architect can own the acceptance of an issue beneath its own; then what the settlement came to,
 // as settlementDetail says it but with each check name and each commit status context quoted

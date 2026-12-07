@@ -118,7 +118,7 @@ var stepWorkerReaders = map[readerSite]stepWorkerReader{
 	{file: "internal/workflow/catch_up.go", fn: "readyStepOf"}: {calls: 3,
 		how:  "the worker of each open step of role on its own scope (ScopeWorker), else, where claims go by task and the plan has steps of role, each task's planned worker (scopeOfClaimOn); the role's row now only with no open step and no planned step of role: the merger at a task's merge",
 		test: "TestEachTasksAgentsReadyIsReadAgainstItsOwnTasksClaim"},
-	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfRole"}: {calls: 1, how: "the held or stopped task whose planned step of role the fact's claim works (scopeOfClaimOn), where claims go by task",
+	{file: "internal/workflow/scope.go", fn: "scopeOfRole"}: {calls: 1, how: "the held or stopped task whose planned step of role the fact's claim works (scopeOfClaimOn), where claims go by task",
 		test: "TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask"},
 	{file: "internal/workflow/effects.go", fn: "startTaskScope"}: {calls: 1, how: "the task whose planned step of role the start's claim works, where it runs no step (scopeOfClaimOn)",
 		test: "TestAReviewersStartNamesTheRoundOfItsOwnTask"},

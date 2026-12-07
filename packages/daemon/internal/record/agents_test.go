@@ -12,12 +12,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// A claim is a task's sub-owner's where the agent its token ends in is named for one
-// (plan.IsSubOwnerAgent), and only then: a step's claim, an architect's, the controller's and a
-// token that names no agent are not, even one that starts with `sub-owner-`. The fault is a test of
-// the whole token in place of its agent; the control is an IsSubOwnerClaim that tests the prefix
-// of the whole token, which misses the sub-owner's claim and takes the token with no agent.
-func TestIsSubOwnerClaimReadsTheAgentOfTheClaim(t *testing.T) {
+// A claim is one a notice goes to, and holds its role, where the agent its token ends in is named
+// for that role (NoticeClaimRole): an architect's is the architect's and a task's sub-owner's
+// (plan.IsSubOwnerAgent) the sub-owner's, and a step's claim, the controller's and a token that
+// names no agent are none, even one that starts with `sub-owner-`. The fault is a test of the whole
+// token in place of its agent; the control is a NoticeClaimRole that tests the prefix of the whole
+// token, which misses the sub-owner's claim and takes the token with no agent.
+func TestNoticeClaimRoleReadsTheAgentOfTheClaim(t *testing.T) {
 	token := func(agent claim.Agent) claim.Token {
 		t.Helper()
 		token, err := claim.AgentToken("legion", "I-1", agent)
@@ -29,16 +30,16 @@ func TestIsSubOwnerClaimReadsTheAgentOfTheClaim(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		token claim.Token
-		want  bool
+		want  claim.Role
 	}{
-		{name: "a sub-owner's claim", token: token(plan.SubOwnerAgent("f")), want: true},
+		{name: "a sub-owner's claim", token: token(plan.SubOwnerAgent("f")), want: claim.RoleSubOwner},
 		{name: "a step's claim", token: token("implementer")},
-		{name: "an architect's claim", token: token(claim.Agent(claim.RoleArchitect))},
+		{name: "an architect's claim", token: token(claim.Agent(claim.RoleArchitect)), want: claim.RoleArchitect},
 		{name: "the controller's claim", token: claim.ControllerToken("legion")},
 		{name: "a token that names no agent", token: claim.Token(plan.SubOwnerAgent("f"))},
 	} {
-		if got := IsSubOwnerClaim(tc.token); got != tc.want {
-			t.Errorf("IsSubOwnerClaim(%s), %s = %t; want %t", tc.token, tc.name, got, tc.want)
+		if got, ok := NoticeClaimRole(tc.token); got != tc.want || ok != (tc.want != "") || NoticeGoesTo(tc.token) != ok {
+			t.Errorf("NoticeClaimRole(%s), %s = %q, %t (NoticeGoesTo %t); want %q, %t", tc.token, tc.name, got, ok, NoticeGoesTo(tc.token), tc.want, tc.want != "")
 		}
 	}
 }
@@ -494,7 +495,7 @@ func TestAStepWithNoKeyTakesANameWhereItsPlacesRowHoldsNone(t *testing.T) {
 				t.Fatalf("the names = %q, want %q", agentNames(got), tc.want)
 			}
 			for _, step := range got {
-				if _, err := PlaceClaim("legion", "LEGION-209", claim.Role(step.Role), step, true, false); err != nil {
+				if _, err := PlaceClaim("legion", "LEGION-209", claim.Role(step.Role), step, true, false, ""); err != nil {
 					t.Errorf("step %d, %s, has no claim token: %v", step.Position, step.Role, err)
 				}
 			}
@@ -698,7 +699,7 @@ func TestThePlaceClaimOfAPlannedStepIsTheTokenOfTheNameItsClaimRunsOn(t *testing
 				if byTask {
 					want = tc.multiple
 				}
-				got, err := PlaceClaim("legion", "LEGION-209", tc.role, tc.step, true, byTask)
+				got, err := PlaceClaim("legion", "LEGION-209", tc.role, tc.step, true, byTask, "")
 				if err != nil || got != want {
 					t.Errorf("PlaceClaim(step %d, byTask %t) = %q, %v; want %q", tc.step.Position, byTask, got, err, want)
 				}
@@ -706,7 +707,7 @@ func TestThePlaceClaimOfAPlannedStepIsTheTokenOfTheNameItsClaimRunsOn(t *testing
 		})
 	}
 	// An invalid stored name is of no role in single-task mode, so the role's own token is valid.
-	if got, err := PlaceClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true, false); err != nil || got != "legion-legion-legion-209-implementer" {
+	if got, err := PlaceClaim("legion", "LEGION-209", claim.RoleImplementer, PlanStep{Task: "t", Position: 1, Role: "implementer", Agent: "Implementer"}, true, false, ""); err != nil || got != "legion-legion-legion-209-implementer" {
 		t.Errorf("PlaceClaim of a step named outside the agent grammar = %q, %v; want the role's own token", got, err)
 	}
 }
@@ -980,7 +981,7 @@ func TestEachSecondAgentOfARoleRunsInItsNamesClaim(t *testing.T) {
 			if !byTask {
 				t.Fatal("three tasks must use per-task claims")
 			}
-			got, err := PlaceClaim(project, key, claim.RoleImplementer, step, true, byTask)
+			got, err := PlaceClaim(project, key, claim.RoleImplementer, step, true, byTask, "")
 			if err != nil || got != want[i] {
 				t.Fatalf("PlaceClaim = %q, %v; want %q", got, err, want[i])
 			}
@@ -990,7 +991,7 @@ func TestEachSecondAgentOfARoleRunsInItsNamesClaim(t *testing.T) {
 			}
 			at := TaskPlace{Kind: PlaceStep, Position: step.Position}
 			row, found := StepRowOf(nil, claim.RoleImplementer, step.Task, at.Position)
-			worker, err := StepWorkerAt(project, key, claim.RoleImplementer, row, found, at, stored.Steps[step.Task], byTask)
+			worker, err := StepWorkerAt(project, key, claim.RoleImplementer, row, found, at, stored.Steps[step.Task], byTask, "")
 			if err != nil || worker != got {
 				t.Errorf("StepWorkerAt = %q, %v; want PlaceClaim's %q", worker, err, got)
 			}

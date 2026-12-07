@@ -784,27 +784,16 @@ func (e *Engine) tellChecks(ctx context.Context, tx pgx.Tx, pr *record.PullReque
 	if err != nil {
 		return err
 	}
-	// The owner told is the owner of the pull request's task (record.OwnerClaim, task "" for a pull
+	// The owner told is the owner of the pull request's task (ownerRecipient, task "" for a pull
 	// request that is no one task's). A part's owner is its task's sub-owner, told on its own claim.
 	// For a task of the top level, acceptance stays with the issue's own architect, even with no
 	// claim, and in other phases the ordinary owner walk selects the architect. If this settlement
 	// already woke the owner, the wake delivers its task.
-	taskOwner, part, err := record.OwnerClaim(issue, stored, task)
+	owner, err := e.ownerRecipient(ctx, tx, issue, stored, task, issue.Phase == phase.Accepting)
 	if err != nil {
 		return err
 	}
-	var recipients []roleRecipient
-	if part {
-		recipients = []roleRecipient{{issue: issue.Key, role: claim.RoleSubOwner, row: issue.Key, claim: taskOwner}}
-	} else {
-		owner := issue.Key
-		if issue.Phase != phase.Accepting {
-			if owner, err = e.owningArchitect(ctx, tx, *recorded); err != nil {
-				return err
-			}
-		}
-		recipients = []roleRecipient{{issue: owner, role: claim.RoleArchitect, row: issue.Key}}
-	}
+	recipients := []roleRecipient{owner}
 	workers, err := e.workersOf(ctx, tx, issue)
 	if err != nil {
 		return err

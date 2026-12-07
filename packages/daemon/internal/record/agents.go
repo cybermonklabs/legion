@@ -8,17 +8,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/plan"
 )
 
-// IsSubOwnerClaim reports whether token is the claim of a task's sub-owner: the agent its token
-// ends in (claim.Token.Cut) is named for one (plan.IsSubOwnerAgent). It is false for a step's
-// claim, an architect's, the controller's and a token that names no agent. A reader that holds a
-// bare token with no plan read beside it asks it: the daemon's ownerComing, of the claim a
-// notice names (Notice.To). A reader of the owner of a task reads OwnerClaim's part instead, and
-// NoticeGoesTo repeats the same test on its one cut of the token.
-func IsSubOwnerClaim(token claim.Token) bool {
-	_, agent, named := token.Cut()
-	return named && plan.IsSubOwnerAgent(agent)
-}
-
 // NameClaims is what NameAgents keeps of the stored claims of one issue (NameClaimsOf): every
 // claim, by the name its token ends in, with the role the claim holds and the key whose agent's
 // session it holds (NameClaim).

@@ -15,7 +15,7 @@ func TestAnAdoptionNoticeDoesNotRepeatAfterARestart(t *testing.T) {
 	pool := isolatedOutboxPool(t)
 	boot := func() plan {
 		w := &workflowRuntime{pool: pool, records: record.NewStore(), dispatchProject: "LEGION"}
-		return plan{enqueueOnce: w.enqueueOutboxOnce}
+		return plan{enqueueAbout: w.enqueueOutboxAbout}
 	}
 	waiting := supervise.Claim{Token: "legion-legion-legion-209-tester", Issue: "LEGION-209", Role: "tester"}
 	report := supervise.AdoptionBackgroundStall{

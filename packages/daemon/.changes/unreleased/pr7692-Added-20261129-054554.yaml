@@ -8,9 +8,9 @@ body: |-
     (`plan.Sinks` counts tasks of the top level alone, and `record.StoredPlan.MergingTask` with it).
     Each task with a sub-owner has an agent of its own, `sub-owner-` and the task's slug, or the
     slug of the id's hash where the name would pass 32 bytes (`plan.SubOwnerAgent`,
-    `plan.IsSubOwnerAgent`, `record.IsSubOwnerClaim`), and the deployment's `roles` refuses a role
-    named `sub-owner` or so, as `plan.Validate` refuses such a role of the plan. `plan.Validate` refuses, naming
-    the task and the cause: a task with both steps and a
+    `plan.IsSubOwnerAgent`, `record.NoticeClaimRole`), and the deployment's `roles` refuses a role
+    named `sub-owner` or starting with `sub-owner-`, as `plan.Validate` refuses such a role of the
+    plan. `plan.Validate` refuses, naming the task and the cause: a task with both steps and a
     sub-owner; a sub-owner whose role neither the deployment nor the plan defines; a task that needs
     a part of another task; a part that needs the task it is a part of, directly or through tasks; a
     part that needs a task of the top level that does not say `merges` and that no task of the top
@@ -21,14 +21,20 @@ body: |-
     of the deployment or of the plan.
     One function answers the owner of a task: `record.OwnerClaim(issue, plan, task)` answers the
     issue's own architect for a task of the top level, a run with no plan rows and no one task, and
-    the claim of the sub-owner of task P for a part of P, and says which of the two it answered.
-    Each reader of the owner's claim reads it through that function: the accepting step's agent,
-    the owed route's owner, a launch's owner, the checks' role message, the confirmed conflict at a
-    phase the owner works, the settlement's wake of an acceptance's owner, the backstop the release
-    of the pod arms for that owner (`workflow.AcceptanceOwner`, armed with the owner's own role),
-    the owner's silence, the restart of a failed owner, whose restart starts no architect at a
-    part's acceptance, and the boot's repair of an owner's acceptance. Each passes on an owner read
-    that fails, but the backstop's, which then arms none.
+    the claim of the sub-owner of task P for a part of P, with the role that claim holds
+    (`claim.RoleArchitect` or `claim.RoleSubOwner`). The step-worker rule answers the owner's place
+    of a part's acceptance by the same statement, from the part's `plan_tasks.part_of`
+    (`record.RunningStep.PartOf`, read with the running steps; `record.PlaceClaim`,
+    `record.StepWorkerAt`, `record.StepWorkerOfRunning`). These readers decide the owner of a task
+    by it: the accepting step's start and its entry, the owed route's owner, a launch's owner, the
+    checks' role message and the confirmed conflict at a phase the owner works (one recipient for
+    both), the settlement's wake of an acceptance's owner, the backstop the release of the pod arms
+    for that owner (`workflow.AcceptanceOwner`, armed with the owner's own role), the owner's
+    silence, the restart of a failed owner, whose restart starts no architect at a part's
+    acceptance, the boot's repair of an owner's acceptance, the tree architect's catch-up, which
+    lists an issue at a part's acceptance for no architect, and every reader of a step's worker.
+    Each passes on an owner read that fails, but the backstop's, which then arms none. The readers
+    that stay on the architect owner walk answer a question of the issue or its tree, not of a task.
     Each task's sub-owner has a slot in the issue's pod: `store.PlanAgents` names it with the role
     `sub-owner`, and its start waits on that slot alone until the pod's update round
     (`runtime.PodLacks`). An idle release names a sub-owner's claim on its stop rows
@@ -37,21 +43,27 @@ body: |-
     sub-owner's silence as an owner's, against the owner of the acceptance its issue stands in
     (`workflow.OwnerRole`).
     A notice can name the claim it goes to (`record.Notice.To`, the key `to`), an architect's claim
-    or a task's sub-owner's (`record.NoticeGoesTo`), and the outbox sends it there, in the order the
-    notices for that claim were written, and releases the notices waiting for that claim once it
-    says it is ready, as for an architect; a controller notice never holds it.
-    Notices about a stored part go to its parent task's sub-owner.
-    The recipient claim uses the current project and issue.
-    This covers review-round-cap, held, escalated hold, worker-died, worker-silent,
-    background-stalled, review-stuck, claim-write-refused, checks-red, the phase-move notices,
-    the confirmed conflict, owner-step, and lost or forgotten session notices; a sub-owner's launch
-    is told again a conflict it owns.
+    or a task's sub-owner's (`record.NoticeGoesTo`, `record.NoticeClaimRole`), and the outbox sends
+    it there, in the order the notices for that claim were written, and releases the notices
+    waiting for that claim once it says it is ready, as for an architect; a controller notice never
+    holds it.
+    Each notice about the step, the claim or the pull request of a part names its task's sub-owner,
+    read in the transaction that writes it (`workflow.NoticeTo`, `workflow.ClaimNoticeTo`): from
+    the workflow, phase-finished, held (an escalated hold and a carried root's hold among them),
+    worker-died, worker-silent, worker-background-stalled, review-stuck, pr-blocked, checks-red,
+    claim-write-refused, session-lost, session-forgotten, owner-step, task-stopped, pr-merged,
+    pr-closed-unmerged, pull-request-missing and base-merged, and the confirmed conflict's role
+    message; from the daemon, worker-stalled, provider-errors, worker-background-stalled at an
+    adoption, hook-prompt-undelivered, task-join-failed and next-change-workspace at a refused start
+    of a working copy. A sub-owner's launch is told again a conflict it owns. Notices about the issue
+    as a whole, its tree, its children, its design gate, its merge and close, its status, its pod and
+    its branch, stay with its architect.
     A notice for a sub-owner whose claim ended waits while a start of that claim is queued, as one
-    for an architect does (the outbox's ownerComing), and the outbox's lines about a notice name
-    its recipient as `owner`.
-    Task-stopped notices about a stored part go to its parent task's sub-owner too.
-    This covers `stop_task`, a failed step with no earlier implementation step that can take the
-    work, and a task stopped, or kept stopped at a todo, for a role the deployment no longer defines.
+    for an architect does (the outbox's ownerComing). Each outbox line about a notice, `outbox
+    notice published` among them, names its recipient under the field `owner` where it said
+    `architect`, and its text says owner. The silence's log lines say the owner of the worker's task
+    is told, and name the task and the claim the notice names; a woken owner's backstop task names
+    its own role.
     Top-level tasks and runs with no plan rows keep the delivery-time architect owner walk.
     Issue messages and controller copies are unchanged; a controller copy never names a claim.
     A missing task or an owner-read error aborts the producer's transaction.

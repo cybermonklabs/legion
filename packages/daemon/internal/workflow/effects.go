@@ -446,28 +446,115 @@ func (e *Engine) notice(ctx context.Context, tx pgx.Tx, issue string, notice rec
 }
 
 // noticeOwner queues a notice about task, the task of issue's run the notice is about, for that
-// task's owner (record.RunOwnerClaim: record.OwnerClaim over the plan of issue at its generation,
-// read in tx). It is the one writer of record.Notice.To, which it sets for a part's owner alone, the
-// sub-owner of the part's task: a task of the top level, a run with no plan rows and "", a notice
-// that is about no one task, leave To empty, since noticeOwner names no architect, so delivery
-// keeps the architect owner walk (the daemon's noticeRecipient). A notice of no kind is dropped
-// before any read (notice). A notice about no one task, and one of an issue whose key
-// claim.IsIssueKey refuses (recordsSteps), which has no claim token at all, as
-// record.SuperviseClaimNamed names none for it, name no claim and are written with no read. A task
-// the plan does not hold, and a read that fails, fail the producer's transaction rather than send a
-// part's notice to the architect.
+// task's owner (noticeOwnerTo).
 func (e *Engine) noticeOwner(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, notice record.Notice) error {
-	if notice.Kind == "" || task == "" || !recordsSteps(issue) {
-		return e.notice(ctx, tx, issue.Key, notice)
+	_, err := e.noticeOwnerTo(ctx, tx, issue, task, notice)
+	return err
+}
+
+// noticeOwnerTo queues a notice about task, the task of issue's run the notice is about, for that
+// task's owner, and answers the claim it named: the claim NoticeTo names, which it writes in
+// record.Notice.To, none where the notice goes by the delivery-time owner walk to the architect
+// that owns the issue. It is the one writer of To in the workflow; the daemon's writers of a notice
+// about a task name theirs through NoticeTo too, and those about a claim's step through
+// ClaimNoticeTo, which reads the same rule. A caller whose log line names whom it told reads the
+// answer (the silence's tellings). A notice of no kind is dropped before any read (notice).
+func (e *Engine) noticeOwnerTo(ctx context.Context, tx pgx.Tx, issue record.Issue, task string, notice record.Notice) (claim.Token, error) {
+	if notice.Kind == "" {
+		return "", nil
 	}
-	to, part, err := record.RunOwnerClaim(ctx, e.store, tx, issue, task)
+	to, err := NoticeTo(ctx, e.store, tx, issue, task)
 	if err != nil {
-		return err
+		return "", err
 	}
-	if part {
-		notice.To = to
+	notice.To = to
+	return to, e.notice(ctx, tx, issue.Key, notice)
+}
+
+// NoticeTo is the claim a notice about task, the task of issue's run the notice is about, names
+// (record.Notice.To): the owner of task (record.RunOwnerClaim: record.OwnerClaim over the plan of
+// issue at its generation, read through store in tx) where that owner is a part's, the sub-owner of
+// the part's task, and none otherwise. A task of the top level, a run with no plan rows and "", a
+// notice that is about no one task, name none, since a notice names no architect, so delivery keeps
+// the architect owner walk (the daemon's noticeRecipient). A notice about no one task, and one of an
+// issue whose key claim.IsIssueKey refuses (recordsSteps), which has no claim token at all, as
+// record.SuperviseClaimNamed names none for it, name none with no read. A task the plan does not
+// hold, and a read that fails, are errors, which fail the writer's transaction rather than send a
+// part's notice to the architect. Its readers are noticeOwner, ClaimNoticeTo and the daemon's
+// task-join-failed (its joinCannotEnd), whose task_branch row names its task; CarriedHoldNoticeTo
+// reads the same rule over a plan it read itself.
+func NoticeTo(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, task string) (claim.Token, error) {
+	if task == "" || !recordsSteps(issue) {
+		return "", nil
 	}
-	return e.notice(ctx, tx, issue.Key, notice)
+	return subOwnerNamed(record.RunOwnerClaim(ctx, store, tx, issue, task))
+}
+
+// subOwnerNamed is the claim a notice names of owner, the owner of its task in role
+// (record.OwnerClaim), err being that read's error: owner where it is a part's sub-owner, and none
+// for the architect, whom a notice reaches by the delivery-time owner walk (NoticeTo).
+func subOwnerNamed(owner claim.Token, role claim.Role, err error) (claim.Token, error) {
+	if err != nil || role != claim.RoleSubOwner {
+		return "", err
+	}
+	return owner, nil
+}
+
+// CarriedHoldNoticeTo is the claim the held notice admission tells a carried root at its
+// promotion names (HeldNotice, record.Notice.To; admit's startMidPhaseMembers), read through store
+// in tx: the owner of the task whose copy stands where root stands, held, first in task id order,
+// else the task that merges (standingScopeOn), where that owner is a part's sub-owner (NoticeTo's
+// rule), and none otherwise, so a hold of a task of the top level, and of a run with no plan rows,
+// goes to the root's own architect by the walk, as before parts. The first held notice of a part's
+// hold named its sub-owner already, which no hand-over of the root re-routes, so this telling
+// reaches that same owner. A root whose key claim.IsIssueKey refuses names none, with no read.
+func CarriedHoldNoticeTo(ctx context.Context, store record.Store, tx pgx.Tx, root record.Issue) (claim.Token, error) {
+	if !recordsSteps(root) {
+		return "", nil
+	}
+	stored, err := store.Plan(ctx, tx, root.Key, root.Generation)
+	if err != nil || stored == nil {
+		return "", err
+	}
+	s, err := standingScopeOn(root, stored)
+	if err != nil {
+		return "", err
+	}
+	return subOwnerNamed(record.OwnerClaim(root, stored, s.Task()))
+}
+
+// ClaimNoticeTo is the claim a notice about the step that role's claim named (an
+// intake.NamedClaim) works on the issue key names, read through store in tx, names
+// (record.Notice.To): the owner of the task of that step (claimTask, NoticeTo) where it is a part's,
+// and none otherwise, as noticeOwner names it. It is the rule the daemon's writers of such a notice
+// read in the transaction that writes it: the stall backstop's worker-stalled, a run of provider
+// errors, the background work that holds a phase task's adoption, a hook's prompt that ended
+// undelivered and a start of a next change's working copy the shim refused. An issue the record
+// does not hold names none.
+func ClaimNoticeTo(ctx context.Context, store record.Store, tx pgx.Tx, key string, role claim.Role, named claim.Token) (claim.Token, error) {
+	issue, err := store.Issue(ctx, tx, key)
+	if err != nil || issue == nil {
+		return "", err
+	}
+	task, err := claimTask(ctx, store, tx, *issue, role, named)
+	if err != nil {
+		return "", err
+	}
+	return NoticeTo(ctx, store, tx, *issue, task)
+}
+
+// claimTask is the task of issue's run whose step role's claim named works (scopeOfRole), the task
+// a notice about that claim is about: "" for an owner's claim, an architect's or a sub-owner's
+// (OwnerRole), which works no task's step, and for an issue that records no steps (recordsSteps).
+func claimTask(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (string, error) {
+	if !recordsSteps(issue) || OwnerRole(role) {
+		return "", nil
+	}
+	s, err := scopeOfRole(ctx, store, tx, issue, role, named)
+	if err != nil {
+		return "", err
+	}
+	return s.Task(), nil
 }
 
 // noticeWithController tells the owner of task, the task of issue's run the notice is about
@@ -2225,15 +2312,15 @@ func (e *Engine) withBaseMergeRun(ctx context.Context, tx pgx.Tx, issue record.I
 	return work + " " + baseMergeRun, nil
 }
 
-// HeldNotice is the notice of issue's hold as its architect answers one, with a retry or an
+// HeldNotice is the notice of issue's hold as its owner answers one, with a retry or an
 // escalation: the phase it stands at (record.StandsAt), the role that works it, and why it is held.
 // The role is the one the hold keeps at that phase (heldStepRole: the issue's running step held
 // there, the first in task id order; where its hold is its stopped task's, the step the stop
 // ended, read in tx on s from the plan rows, since a stopped task's step is no running step; and
-// where no step stands there, the role of that phase). Admission tells a carried root's own
-// architect with it, since the hold's first notice was routed in the tree the root was handed over
-// from, where it reached an architect above the root unless the root's own architect held its
-// role then.
+// where no step stands there, the role of that phase). Admission tells a carried root's owner with
+// it, the owner of the held task (CarriedHoldNoticeTo), since the hold's first notice of a task of
+// the top level was routed in the tree the root was handed over from, where it reached an
+// architect above the root unless the root's own architect held its role then.
 func HeldNotice(ctx context.Context, s record.Store, tx pgx.Tx, issue record.Issue) (record.Notice, error) {
 	role, err := heldStepRole(ctx, s, tx, issue)
 	return record.Notice{Kind: "held", Role: role, Phase: record.StandsAt(issue), Reason: string(issue.Hold.Reason)}, err

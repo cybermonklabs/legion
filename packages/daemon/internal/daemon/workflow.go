@@ -2668,10 +2668,10 @@ func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, r
 // enqueueOutbox writes outbox rows of issue, due now, in one transaction of its own, which owns
 // the commit hook that write registers (projectRecords, store.OnCommit) so each row's lane is
 // woken as it commits — exactly as the re-hold of a notice does (reholdNotice). It is what
-// supervision's update-round sweep and its stall backstop write their notices, their asks and
-// their issue message through (plan.enqueue), and the narrowest thing that gives
-// supervision an outbox at all: rows to write, and no engine, no admission and no Dispatch client
-// behind it. Rows given together land together or not at all, so a stall is never half told.
+// supervision's update-round sweep writes its notices, its asks and its issue message through
+// (plan.enqueue), and the narrowest thing that gives supervision an outbox at all: rows to write,
+// and no engine, no admission and no Dispatch client behind it. Rows given together land together
+// or not at all, so a stall is never half told.
 //
 // It answers whether it wrote them. Supervision builds its rows from a claim's issue with no
 // record read, and a claim of another project's issue, which the operator's spawn makes under
@@ -2680,26 +2680,25 @@ func (w *workflowRuntime) ensureReviewClone(ctx context.Context, issue string, r
 // nothing and answers false, and each caller says what it did instead; the store's refusal of
 // such a key (projectRecords.ownsKey) is never reached from here.
 func (w *workflowRuntime) enqueueOutbox(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, "", payloads)
+	return w.enqueueOutboxRows(ctx, issue, "", nil, payloads)
 }
 
-// enqueueOutboxOnce records the event and queues the notice in the same transaction.
-// Another daemon using the same event ID cannot queue a second notice.
-func (w *workflowRuntime) enqueueOutboxOnce(ctx context.Context, issue, eventID string, notice record.Notice) (bool, error) {
-	return w.enqueueOutboxRows(ctx, issue, eventID, []record.OutboxPayload{notice})
+// enqueueOutboxAbout is enqueueOutbox for the rows of a notice about about's step, of about's
+// issue (plan.enqueueAbout): in the transaction that writes them, each record.Notice among payloads
+// names the claim a notice about that step names (workflow.ClaimNoticeTo: the owner of the task
+// whose step about works where it is a part's sub-owner, none otherwise), and a non-empty eventID
+// is marked in processed_events first, so another daemon, or this one after a restart, queues no
+// second notice under it. A controller copy among payloads names no claim however it was made
+// (record.ControllerNotice).
+func (w *workflowRuntime) enqueueOutboxAbout(ctx context.Context, about supervise.Claim, eventID string, payloads ...record.OutboxPayload) (bool, error) {
+	return w.enqueueOutboxRows(ctx, about.Issue, eventID, &about, payloads)
 }
 
-func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, payloads []record.OutboxPayload) (bool, error) {
+// enqueueOutboxRows is the one body of enqueueOutbox and enqueueOutboxAbout: about, where it is not
+// nil, is the claim whose step the rows' notices are about.
+func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID string, about *supervise.Claim, payloads []record.OutboxPayload) (bool, error) {
 	if !claim.KeyOfProject(w.dispatchProject, issue) {
 		return false, nil
-	}
-	rows := make([]record.OutboxRow, 0, len(payloads))
-	for _, payload := range payloads {
-		row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
-		if err != nil {
-			return false, fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
-		}
-		rows = append(rows, row)
 	}
 	written := false
 	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -2709,7 +2708,22 @@ func (w *workflowRuntime) enqueueOutboxRows(ctx context.Context, issue, eventID 
 				return err
 			}
 		}
-		for _, row := range rows {
+		var to claim.Token
+		if about != nil {
+			var err error
+			if to, err = workflow.ClaimNoticeTo(ctx, w.records, tx, issue, about.Role, intake.NamedClaim(*about)); err != nil {
+				return fmt.Errorf("read the owner a notice about %s's step names: %w", about.Token, err)
+			}
+		}
+		for _, payload := range payloads {
+			if notice, ok := payload.(record.Notice); ok && about != nil {
+				notice.To = to
+				payload = notice
+			}
+			row, err := record.NewOutboxRow(issue, payload, time.Now().UTC())
+			if err != nil {
+				return fmt.Errorf("enqueue a %s row of %s: %w", payload.OutboxKind(), issue, err)
+			}
 			if err := w.records.Enqueue(ctx, tx, row); err != nil {
 				return fmt.Errorf("enqueue a %s row of %s: %w", row.Kind, issue, err)
 			}
@@ -3839,10 +3853,12 @@ func (w *workflowRuntime) sessionStoreFault(c supervise.Claim, detail string) {
 		intake.SessionStoreFault{Issue: c.Issue, Role: c.Role, Detail: detail}, "apply a session store fault", false)
 }
 
-// startAtRefused tells the owning architect that the shim refused to start a next change's working
-// copy at its branch (supervise's Deps.StartAtRefused), in one `next-change-workspace` notice with
-// the shim's words: a person or the architect resolves the branch by the refusal's ways out, and
-// the task waits for that, charged nothing. It answers nil only once the notice's row has
+// startAtRefused tells the owner of the task whose step c works that the shim refused to start a
+// next change's working copy at its branch (supervise's Deps.StartAtRefused), in one
+// `next-change-workspace` notice with the shim's words: the owner is a part's sub-owner, named in
+// the notice's To (workflow.ClaimNoticeTo, read in the transaction of the write), else the
+// architect that owns the issue. A person or the owner resolves the branch by the refusal's ways
+// out, and the task waits for that, charged nothing. It answers nil only once the notice's row has
 // committed, in its own transaction under ctx, the machine's claim-write deadline, since the
 // machine marks the task told on that answer alone. An error is the notice's enqueue failing, and
 // the task's next refusal tells again.
@@ -3857,13 +3873,17 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 	if c.Issue == "" || c.Role == claim.RoleController {
 		return nil
 	}
-	row, err := record.NewOutboxRow(c.Issue, startAtRefusedNotice(c, d, reason), time.Now().UTC())
-	if err != nil {
-		return err
-	}
+	notice := startAtRefusedNotice(c, d, reason)
 	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{}, func(ctx context.Context, tx pgx.Tx) error {
 		fresh, err := w.records.MarkProcessed(ctx, tx, startAtRefusedSource, startAtRefusedKey(c, d))
 		if err != nil || !fresh {
+			return err
+		}
+		if notice.To, err = workflow.ClaimNoticeTo(ctx, w.records, tx, c.Issue, c.Role, intake.NamedClaim(c)); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+		if err != nil {
 			return err
 		}
 		return w.records.Enqueue(ctx, tx, row)
@@ -3873,8 +3893,8 @@ func (w *workflowRuntime) startAtRefused(ctx context.Context, c supervise.Claim,
 	return nil
 }
 
-// startAtRefusedSource is the processed-events source of a task whose refused start the owning
-// architect was told of (startAtRefused), keyed by startAtRefusedKey.
+// startAtRefusedSource is the processed-events source of a task whose refused start its owner was
+// told of (startAtRefused), keyed by startAtRefusedKey.
 const startAtRefusedSource = "start-at-refused"
 
 // startAtRefusedKey names d, a task of claim c whose start the shim refused, for startAtRefusedSource:
@@ -3885,8 +3905,8 @@ func startAtRefusedKey(c supervise.Claim, d supervise.Delivery) string {
 	return fmt.Sprintf("%s:%d:%d:%s", c.Token, d.Generation, d.Entry, d.StartAt.Bookmark)
 }
 
-// startAtRefusedNotice is the owning architect's notice of a start the shim refused: which role's
-// task waits, at which branch, and the shim's words as the daemon keeps a far side's text.
+// startAtRefusedNotice is the owner's notice of a start the shim refused: which role's task waits,
+// at which branch, and the shim's words as the daemon keeps a far side's text.
 func startAtRefusedNotice(c supervise.Claim, d supervise.Delivery, reason string) record.Notice {
 	return record.Notice{Kind: "next-change-workspace", Role: c.Role, Phase: d.Phase,
 		Reason: fmt.Sprintf("The %s's task of the next change of %s, written before the change's working copy was started at %s, waits. Its shim did not start the working copy there. The shim answered: %s",
@@ -3988,16 +4008,19 @@ func (w *workflowRuntime) applySessionFact(c supervise.Claim, id string, fact in
 // with the provider-errors paragraph of docs/site/src/content/docs/legion/troubleshooting.md, which
 // changes with it:
 //
-//   - a run of a phase worker's claim tells the architect that owns the issue and the project's
-//     controller;
+//   - a run of a phase worker's claim tells the owner of the task whose step that claim works
+//     (workflow.ClaimNoticeTo, read in the transaction of the write: a part's sub-owner, named in
+//     the notice's To, else the architect that owns the issue) and the project's controller;
 //   - a run of the tree root's architect's own claim tells the controller alone (tellsArchitect);
 //   - a run of a child's own architect's claim tells the architect above that child
-//     (record.NoticeStartsAtParent) and the controller.
+//     (record.NoticeStartsAtParent) and the controller;
+//   - a run of a task's sub-owner's claim, which works no task's step, tells the architect that owns
+//     the issue and the controller.
 //
 // The machine counts the run and decides when to tell, and this names the notice kind, since
-// supervise records nothing of internal/record. An architect is told in a notice row, which the
+// supervise records nothing of internal/record. The owner is told in a notice row, which the
 // notice executor delivers, waking it where its pod was released (deliverNotice,
-// wakeForDelivery): narrowing the work the provider keeps refusing is the architect's. The
+// wakeForDelivery): narrowing the work the provider keeps refusing is the owner's. The
 // controller is told in a row of its own, since compacting the agent's session or starting that
 // agent in a fresh session is the controller's; admission's own check stops a second controller
 // notice while one still waits in the outbox (TellController). The two rows are one transaction.
@@ -4031,7 +4054,12 @@ func (w *workflowRuntime) providerErrorRunReached(c supervise.Claim, reason stri
 		defer cancel()
 		if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
 			if tellsArchitect {
-				row, err := record.NewOutboxRow(c.Issue, notice, time.Now().UTC())
+				owner := notice
+				var err error
+				if owner.To, err = workflow.ClaimNoticeTo(ctx, w.records, tx, c.Issue, c.Role, intake.NamedClaim(c)); err != nil {
+					return err
+				}
+				row, err := record.NewOutboxRow(c.Issue, owner, time.Now().UTC())
 				if err != nil {
 					return err
 				}

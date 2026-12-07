@@ -30,8 +30,8 @@ func runOfTasks(tasks ...PlanTask) *StoredPlan {
 // task of the top level of a plan, the plan's one task among them and a task with a sub-owner, for
 // a reader that acts for no one task, and for the task of a run with no plan rows, which walks the
 // default steps. The answer is the issue's own architect, whatever architect runs now, as the
-// start record of the acceptance names it, and no part's owner. A task the plan does not hold is an
-// error, naming it. The owner of a part is TestThePartsOwnerIsItsTasksSubOwner's.
+// start record of the acceptance names it, in the architect's role. A task the plan does not hold
+// is an error, naming it, with no role. The owner of a part is TestThePartsOwnerIsItsTasksSubOwner's.
 //
 // The fault is a task outside the plan answered with anyone. The control is an OwnerClaim that
 // answers the architect for every task: the missing task's check fails.
@@ -51,24 +51,24 @@ func TestTheOwnerOfATaskIsTheArchitectOfItsIssue(t *testing.T) {
 		{name: "no one task of a plan with parts", run: withParts, task: ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, part, err := OwnerClaim(ownerIssue, tc.run, tc.task); err != nil || got != issueArchitect || part {
-				t.Fatalf("the owner of task %q = %q (a part's: %t), %v; want the architect of its issue, %s, no part's owner", tc.task, got, part, err, issueArchitect)
+			if got, role, err := OwnerClaim(ownerIssue, tc.run, tc.task); err != nil || got != issueArchitect || role != claim.RoleArchitect {
+				t.Fatalf("the owner of task %q = %q (role %q), %v; want the architect of its issue, %s, in the architect's role", tc.task, got, role, err, issueArchitect)
 			}
 		})
 	}
 
-	got, part, err := OwnerClaim(ownerIssue, withParts, "g")
-	if err == nil || got != "" || part || !strings.Contains(err.Error(), "task g") {
-		t.Fatalf("the owner of task g, which the plan does not hold = %q (a part's: %t), %v; want no claim and an error naming g", got, part, err)
+	got, role, err := OwnerClaim(ownerIssue, withParts, "g")
+	if err == nil || got != "" || role != "" || !strings.Contains(err.Error(), "task g") {
+		t.Fatalf("the owner of task g, which the plan does not hold = %q (role %q), %v; want no claim, no role and an error naming g", got, role, err)
 	}
 }
 
 // The owner of a part of task P is the sub-owner of P (OwnerClaim): the claim of the agent of P's
-// sub-owner (plan.SubOwnerAgent) on the run's issue, LEGION-210, in that issue's project, answered
-// as a part's owner. Each part of P has that one owner. A part of a part is owned by the sub-owner
+// sub-owner (plan.SubOwnerAgent) on the run's issue, LEGION-210, in that issue's project, in the
+// sub-owner's role. Each part of P has that one owner. A part of a part is owned by the sub-owner
 // of the part it stands under, and the agent of a task of a long id is named for its hash. An issue
-// whose project spells no claim token gives no claim, and the answer is then an error naming the
-// part and its task.
+// whose project spells no claim token gives no claim and no role, and the answer is then an error
+// naming the part and its task.
 //
 // The faults are a part answered with the architect, which would hand the sub-owner's work to the
 // issue's owner, and a sub-owner's claim spelled on another issue. The control is an OwnerClaim
@@ -89,24 +89,24 @@ func TestThePartsOwnerIsItsTasksSubOwner(t *testing.T) {
 		{name: "a part of a task of a long id", task: "g1", want: "legion-legion-legion-210-sub-owner-t-d6796c45cce5"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got, part, err := OwnerClaim(ownerIssue, run, tc.task); err != nil || got != tc.want || !part {
-				t.Fatalf("the owner of the part %s = %q (a part's: %t), %v; want its task's sub-owner, %s, a part's owner", tc.task, got, part, err, tc.want)
+			if got, role, err := OwnerClaim(ownerIssue, run, tc.task); err != nil || got != tc.want || role != claim.RoleSubOwner {
+				t.Fatalf("the owner of the part %s = %q (role %q), %v; want its task's sub-owner, %s, in the sub-owner's role", tc.task, got, role, err, tc.want)
 			}
 		})
 	}
 
 	noProject := ownerIssue
 	noProject.Project = "--"
-	got, part, err := OwnerClaim(noProject, run, "f1")
-	if err == nil || got != "" || part || !strings.Contains(err.Error(), "part f1 of task f ") {
-		t.Fatalf("the owner of the part f1 of an issue whose project spells no claim = %q (a part's: %t), %v; want no claim and an error naming f1 and f", got, part, err)
+	got, role, err := OwnerClaim(noProject, run, "f1")
+	if err == nil || got != "" || role != "" || !strings.Contains(err.Error(), "part f1 of task f ") {
+		t.Fatalf("the owner of the part f1 of an issue whose project spells no claim = %q (role %q), %v; want no claim, no role and an error naming f1 and f", got, role, err)
 	}
 }
 
 // RunOwnerClaim is OwnerClaim of the task its reader names, over the plan the store holds for the
 // issue at its generation: on a stored plan of several tasks, one of them a part, the issue's own
-// architect for each task of the top level, the sub-owner of its task for the part, answered as a
-// part's owner, and the architect for "", a reader that acts for no one task, whose plan is not
+// architect for each task of the top level, the sub-owner of its task for the part, in the
+// sub-owner's role, and the architect for "", a reader that acts for no one task, whose plan is not
 // read. A generation with no plan rows answers the architect for its default task, and a task the
 // plan does not hold is an error naming it.
 //
@@ -128,31 +128,31 @@ func TestTheRunsOwnerIsTheOwnerOfTheTaskItsReaderNames(t *testing.T) {
 		generation uint64
 		task       string
 		want       claim.Token
-		part       bool
+		role       claim.Role
 	}{
-		{name: "a task of the top level", generation: 1, task: "f", want: issueArchitect},
-		{name: "another task of the top level", generation: 1, task: "h", want: issueArchitect},
-		{name: "a part", generation: 1, task: "f1", want: "legion-legion-legion-210-sub-owner-f", part: true},
-		{name: "no one task", generation: 1, task: "", want: issueArchitect},
-		{name: "a run with no plan rows", generation: 2, task: "default", want: issueArchitect},
+		{name: "a task of the top level", generation: 1, task: "f", want: issueArchitect, role: claim.RoleArchitect},
+		{name: "another task of the top level", generation: 1, task: "h", want: issueArchitect, role: claim.RoleArchitect},
+		{name: "a part", generation: 1, task: "f1", want: "legion-legion-legion-210-sub-owner-f", role: claim.RoleSubOwner},
+		{name: "no one task", generation: 1, task: "", want: issueArchitect, role: claim.RoleArchitect},
+		{name: "a run with no plan rows", generation: 2, task: "default", want: issueArchitect, role: claim.RoleArchitect},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			issue := ownerIssue
 			issue.Generation = tc.generation
 			inTx(t, st, func(tx pgx.Tx) {
-				got, part, err := RunOwnerClaim(ctx, NewStore(), tx, issue, tc.task)
-				if err != nil || got != tc.want || part != tc.part {
-					t.Fatalf("the owner of task %q of LEGION-210 at generation %d = %q (a part's: %t), %v; want %s (a part's: %t)",
-						tc.task, tc.generation, got, part, err, tc.want, tc.part)
+				got, role, err := RunOwnerClaim(ctx, NewStore(), tx, issue, tc.task)
+				if err != nil || got != tc.want || role != tc.role {
+					t.Fatalf("the owner of task %q of LEGION-210 at generation %d = %q (role %q), %v; want %s (role %q)",
+						tc.task, tc.generation, got, role, err, tc.want, tc.role)
 				}
 			})
 		})
 	}
 
 	inTx(t, st, func(tx pgx.Tx) {
-		got, part, err := RunOwnerClaim(ctx, NewStore(), tx, ownerIssue, "g")
-		if err == nil || got != "" || part || !strings.Contains(err.Error(), "task g") {
-			t.Fatalf("the owner of task g, which the plan does not hold = %q (a part's: %t), %v; want no claim and an error naming g", got, part, err)
+		got, role, err := RunOwnerClaim(ctx, NewStore(), tx, ownerIssue, "g")
+		if err == nil || got != "" || role != "" || !strings.Contains(err.Error(), "task g") {
+			t.Fatalf("the owner of task g, which the plan does not hold = %q (role %q), %v; want no claim, no role and an error naming g", got, role, err)
 		}
 	})
 }

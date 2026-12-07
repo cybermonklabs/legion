@@ -212,7 +212,7 @@ func (s *server) handoffPosition(ctx context.Context, key string, role claim.Rol
 		}
 		role = pos.stepRole(role)
 		if row, place, found := pos.roleRowFound(role); row.StepTask != "" {
-			if pos.stepClaim, err = record.StepWorkerAt(s.project, key, role, row, found, place, pos.steps, record.ClaimsByTask(stored)); err != nil {
+			if pos.stepClaim, err = record.StepWorkerAt(s.project, key, role, row, found, place, pos.steps, record.ClaimsByTask(stored), record.PartOfTask(stored, pos.task)); err != nil {
 				return err
 			}
 		}

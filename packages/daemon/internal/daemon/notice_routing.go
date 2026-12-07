@@ -32,12 +32,13 @@ func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 
 const noticeSummarySeparator = " on "
 
-// errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
-// can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
-// one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,
-// while the wake pacing holds its architect's launch, at that launch's turn or parkedWakeBound
-// on, whichever comes first (wakeForDelivery's turn, parkedWait).
-var errNoticeWaits = wait.New("the notice waits for its architect")
+// errNoticeWaits is a notice held for its owner, an architect or a task's sub-owner the notice
+// names (record.Notice.To): the owner holds no role while its claim can hold it again, or an
+// earlier notice held for the same owner has not gone yet, and a later one must not overtake it.
+// The row is tried again on the outbox's backoff, logged once, or, while the wake pacing holds its
+// owner's launch, at that launch's turn or parkedWakeBound on, whichever comes first
+// (wakeForDelivery's turn, parkedWait).
+var errNoticeWaits = wait.New("the notice waits for its owner")
 
 // errNoticeUnroutable is a notice whose architect cannot be resolved from the record: its issue is
 // not recorded, has no tree or no recorded root, or its keys make no claim token. readNoticeRoute
@@ -368,15 +369,15 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // (workflow.ArchitectStartPending, read with no claim, which asks the same question of the sweep:
 // is the addressee coming, not is it here; with no claim it reads only whether a start that brings
 // work is queued, whatever the role of the run). The owner is an issue's architect, the end of the
-// owner walk, or a task's sub-owner (record.IsSubOwnerClaim), the claim a notice about a part names
-// (record.Notice.To), whose run is read with the role sub-owner, the role its starts carry. A
-// failed child architect is such a case: its child's next phase start brings it back (workflow's
-// reviveArchitect). For a claim this daemon supervises none of, it is coming too once it has made
-// its claim since the caller read none. A notice for such an owner is held until it comes
-// (noticeAnswered): finished, it would be recorded as delivered to nobody, and a record that tells
-// once a generation (the branch-refused notice) would then silence every later row. The owner's
-// issue is the tree issue token names; a token that names none of them, or that is no claim a
-// notice goes to (record.NoticeGoesTo), is not coming.
+// owner walk, or a task's sub-owner, the claim a notice about a part names (record.Notice.To), and
+// its run is read with the role its claim holds (record.NoticeClaimRole), the role its starts
+// carry. A failed child architect is such a case: its child's next phase start brings it back
+// (workflow's reviveArchitect). For a claim this daemon supervises none of, it is coming too once
+// it has made its claim since the caller read none. A notice for such an owner is held until it
+// comes (noticeAnswered): finished, it would be recorded as delivered to nobody, and a record that
+// tells once a generation (the branch-refused notice) would then silence every later row. The
+// owner's issue is the tree issue token names; a token that names none of them, or that is no claim
+// a notice goes to (record.NoticeClaimRole answers none), is not coming.
 //
 // state is the claim the caller read once, for architectEnded too, so both checks read one claim:
 // a start that made its claim between two reads would be gone to architectEnded and here to the
@@ -389,14 +390,11 @@ func architectEnded(tree treeSnapshot, state supervise.ClaimState) string {
 // retired claim is read no second time: it is never empty, so the second read would hold the
 // notice for ever; it is coming only while a start that brings it work is queued.
 func (r *outbox) ownerComing(ctx context.Context, tree treeSnapshot, token claim.Token, state supervise.ClaimState) (bool, error) {
-	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil || !record.NoticeGoesTo(token) {
+	role, goes := record.NoticeClaimRole(token)
+	if tree.root.Lingers() || !record.ClaimEnded(state) || r.pool == nil || r.records == nil || !goes {
 		return false, nil
 	}
 	_, agent, _ := token.Cut()
-	role := claim.RoleArchitect
-	if record.IsSubOwnerClaim(token) {
-		role = claim.RoleSubOwner
-	}
 	for _, issue := range tree.issues {
 		owner, err := claim.AgentToken(tree.project, issue.Key, agent)
 		if err != nil || owner != token {

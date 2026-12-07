@@ -17,70 +17,87 @@ func OwningArchitect(project string, tree map[string]Issue, issue Issue, fromPar
 	return claim.NewToken(project, OwningIssue(project, tree, issue, fromParent, runs), claim.RoleArchitect)
 }
 
-// OwnerClaim is the claim of the owner of task by rule, and whether that owner is a part's
-// sub-owner (part): the one answer to who owns a task, which each reader of the owner's claim reads
-// through (RunOwnerClaim among them) and branches on part, never on the spelling of the token. run
-// is the plan of issue's run at its generation, nil where the run has no plan rows, and task is the
-// task of run the reader acts for, "" for a reader that acts for no one task.
+// OwnerClaim is the claim of the owner of task by rule, and the role that claim holds: the one
+// answer to who owns a task, which each reader of the owner's claim reads through (RunOwnerClaim
+// among them) and branches on the role it answers, never on the spelling of the token. run is the
+// plan of issue's run at its generation, nil where the run has no plan rows, and task is the task of
+// run the reader acts for, "" for a reader that acts for no one task.
 //
 // The owner of a task of the top level, of the run of an issue with no plan rows, which walks the
-// default steps, and of "" is the architect of issue itself, whatever architect runs now, and part
-// is false. The start record of the acceptance names it, and the notice owner-step reaches it and
-// no architect above it (the daemon's noticeRecipient), so a child's acceptance waits for the
-// child's own architect while that claim does not hold its role. An architect above keeps sign_off
-// and request_backward_move on the issue in accepting.
+// default steps, and of "" is the architect of issue itself, whatever architect runs now, and its
+// role is claim.RoleArchitect. The start record of the acceptance names it, and the notice
+// owner-step reaches it and no architect above it (the daemon's noticeRecipient), so a child's
+// acceptance waits for the child's own architect while that claim does not hold its role. An
+// architect above keeps sign_off and request_backward_move on the issue in accepting.
 //
 // The owner of a part of task P is the sub-owner of P, the agent of its own that P's `owner` names
-// (plan.SubOwnerAgent): its claim on issue, in issue's project, and part is true. A part of a part
-// is a part of the part it stands under (plan.Places), so its owner is that part's sub-owner. A
-// task that run does not hold is an error naming it, and so is a project or key that spells no
-// claim. A reader passes the error on, so the write or the read that asked fails rather than tell
-// the architect what is the sub-owner's; the one that drops it is the workflow's AcceptanceOwner,
-// which answers no owner, so the daemon arms no backstop and tells no one.
-func OwnerClaim(issue Issue, run *StoredPlan, task string) (claim.Token, bool, error) {
-	project, err := claim.ProjectToken(issue.Project)
+// (plan.SubOwnerAgent): its claim on issue, in issue's project, and its role is
+// claim.RoleSubOwner. A part of a part is a part of the part it stands under (plan.Places), so its
+// owner is that part's sub-owner. A task that run does not hold is an error naming it, and so is a
+// project or key that spells no claim. A reader passes the error on, so the write or the read that
+// asked fails rather than tell the architect what is the sub-owner's; the one that drops it is the
+// workflow's AcceptanceOwner, which answers no owner, so the daemon arms no backstop and tells no
+// one.
+func OwnerClaim(issue Issue, run *StoredPlan, task string) (claim.Token, claim.Role, error) {
+	var partOf string
 	if run != nil && task != "" {
 		held, ok := run.TaskOf(task)
 		if !ok {
-			return "", false, fmt.Errorf("the owner of task %s of %s at generation %d: the plan holds no such task", task, issue.Key, run.Version.Generation)
+			return "", "", fmt.Errorf("the owner of task %s of %s at generation %d: the plan holds no such task", task, issue.Key, run.Version.Generation)
 		}
-		if held.PartOf != "" {
-			var owner claim.Token
-			if err == nil {
-				owner, err = claim.AgentToken(project, issue.Key, plan.SubOwnerAgent(held.PartOf))
-			}
-			if err != nil {
-				return "", false, fmt.Errorf("the owner of the part %s of task %s of %s: %w", task, held.PartOf, issue.Key, err)
-			}
-			return owner, true, nil
-		}
+		partOf = held.PartOf
 	}
-	var token claim.Token
+	project, err := claim.ProjectToken(issue.Project)
 	if err == nil {
-		token, err = claim.NewToken(project, issue.Key, claim.RoleArchitect)
+		var owner claim.Token
+		var role claim.Role
+		if owner, role, err = ownerOfTask(project, issue.Key, partOf); err == nil {
+			return owner, role, nil
+		}
 	}
+	if partOf != "" {
+		return "", "", fmt.Errorf("the owner of the part %s of task %s of %s: %w", task, partOf, issue.Key, err)
+	}
+	return "", "", fmt.Errorf("the owner of %s: %w", issue.Key, err)
+}
+
+// ownerOfTask is the one statement of the owner of a task of issue, in project (a
+// claim.ProjectToken), and the role its claim holds: the claim of the sub-owner of partOf, the task
+// the task is a part of (plan.SubOwnerAgent), where partOf is not "", and the issue's own architect
+// otherwise. OwnerClaim reads it over a stored plan's PartOf, and the step-worker rule over the
+// PartOf a running step or a walk carries (StepWorkerOfRunning, PlaceClaim). A project or key that
+// spells no claim is an error.
+func ownerOfTask(project, issue, partOf string) (claim.Token, claim.Role, error) {
+	if partOf != "" {
+		owner, err := claim.AgentToken(project, issue, plan.SubOwnerAgent(partOf))
+		if err != nil {
+			return "", "", err
+		}
+		return owner, claim.RoleSubOwner, nil
+	}
+	owner, err := claim.NewToken(project, issue, claim.RoleArchitect)
 	if err != nil {
-		return "", false, fmt.Errorf("the owner of %s: %w", issue.Key, err)
+		return "", "", err
 	}
-	return token, false, nil
+	return owner, claim.RoleArchitect, nil
 }
 
 // RunOwnerClaim is OwnerClaim of task, the task of issue's run its reader acts for, over the plan
 // of issue at its generation, read in tx: the owner of a task for a reader that holds no plan of
-// its own. For "", a reader that acts for no one task, it reads no plan. Where part, the owner is
-// the sub-owner of the part's task, whose claim the reader names. Otherwise it is issue's own
-// architect by rule, and the reader takes the architect its own way: the daemon's launch
-// addressing walks from issue (OwnerWalk.Architect), which reaches the architect above it while
-// that claim does not hold its role (internal/daemon's workflowRuntime.owningClaim), and a writer
-// of a notice names no claim (Notice.To), so the notice goes by the delivery-time owner walk (the
-// workflow's noticeOwner). A task the plan does not hold is an error naming it, which the reader
-// passes on.
-func RunOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue, task string) (claim.Token, bool, error) {
+// its own. For "", a reader that acts for no one task, it reads no plan. Where the role is
+// claim.RoleSubOwner, the owner is the sub-owner of the part's task, whose claim the reader names.
+// Otherwise it is issue's own architect by rule, and the reader takes the architect its own way:
+// the daemon's launch addressing walks from issue (OwnerWalk.Architect), which reaches the
+// architect above it while that claim does not hold its role (internal/daemon's
+// workflowRuntime.owningClaim), and a writer of a notice names no claim (Notice.To), so the notice
+// goes by the delivery-time owner walk (the workflow's noticeOwner). A task the plan does not hold
+// is an error naming it, which the reader passes on.
+func RunOwnerClaim(ctx context.Context, store Store, tx pgx.Tx, issue Issue, task string) (claim.Token, claim.Role, error) {
 	var run *StoredPlan
 	if task != "" {
 		var err error
 		if run, err = store.Plan(ctx, tx, issue.Key, issue.Generation); err != nil {
-			return "", false, err
+			return "", "", err
 		}
 	}
 	return OwnerClaim(issue, run, task)

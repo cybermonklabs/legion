@@ -569,8 +569,8 @@ func (w *workflowRuntime) owningClaim(ctx context.Context, project string, c sup
 		if c.Role != claim.RoleArchitect {
 			_, agent, _ := c.Token.Cut()
 			if step, ok := issue.StepOfClaimAgent(agent); ok && step.Task != "" {
-				taskOwner, part, err := record.RunOwnerClaim(ctx, w.records, tx, *issue, step.Task)
-				if err != nil || part {
+				taskOwner, role, err := record.RunOwnerClaim(ctx, w.records, tx, *issue, step.Task)
+				if err != nil || role == claim.RoleSubOwner {
 					owner = taskOwner
 					return err
 				}

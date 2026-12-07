@@ -221,7 +221,7 @@ var runningStepsReaders = map[readerSite]inventoryReader{
 		"TestACompletionOfAPhaseTheWaitStoppedIsRefused", "TestTwoCompletionsOfOneRoleAreOfTheirOwnTasks",
 		"TestAStepThatWaitsIsNoRunningStep"}},
 	{file: "internal/workflow/scope.go", fn: "Engine.backwardScope"}: {calls: 1, tests: []string{"TestEveryBackwardMoveIsCountedByItsPair"}},
-	{file: "internal/workflow/scope.go", fn: "Engine.scopeOfRole"}: {calls: 2, tests: []string{
+	{file: "internal/workflow/scope.go", fn: "scopeOfRole"}: {calls: 2, tests: []string{
 		"TestARetryOfATaskOfAnotherRoleIsToldItsOwnPullRequest", "TestAFailedClaimOfOneRoleHoldsItsTaskAndTheTaskOfAnotherGoesOn",
 		"TestTheOperatorsRestartOfAPhaseStartsItsWorkerWithThePhasesTask", "TestTheOperatorsRestartOfAStoppedTasksRoleIsReadOnThatTask",
 		"TestAFailureOrARetryNamingAClaimIsOfThatClaimsTask"}},

@@ -32,12 +32,18 @@ import (
 // (tellBackgroundStalled), the stuck review round of each of its two writers (tellStuckReview,
 // tellStuckMergeState), a move's notice (startMove), the worker-died of a role that does not work
 // the phase and of a claim that does not work the role's step of its task (claimFailed), the
-// escalated hold (escalateHold), checks-red (mergeForward) and the refused claim write
-// (claimWriteRefused), each with the smallest fact or row that reaches its write. A parent held
-// before its retro (holdBeforeRetro) is only ever the task that merges or a run with no plan rows,
-// so that producer runs for the default task alone, where its move's notice and the retro-held
-// notice of the hold both name no claim. The control is the producers calling notice directly:
-// every part's To is empty, including the worker-died beside a failed claim's held notice.
+// escalated hold (escalateHold), checks-red (mergeForward), the refused claim write
+// (claimWriteRefused), and the notices of the recipient's own pull request, on its task's branch
+// (AssignTaskBranch; the issue's own branch for the default task): its merge outside merging
+// (merged, pr-merged), its close unmerged (closed, pr-closed-unmerged), its absence at the
+// implementer's handoff (pullRequestMissing, with the recipient at its implementer's step) and its
+// open head other than the handoff's (tellPullRequestAtAnotherHead), both pull-request-missing,
+// and the merge of the branch it is based on (tellBaseMerged, base-merged), each with the smallest
+// fact or row that reaches its write. A parent held before its retro (holdBeforeRetro) is only
+// ever the task that merges or a run with no plan rows, so that producer runs for the default task
+// alone, where its move's notice and the retro-held notice of the hold both name no claim. The
+// control is the producers calling notice directly: every part's To is empty, including the
+// worker-died beside a failed claim's held notice, and each pull request notice's.
 //
 // The owner step is the owner-step of the acceptance of the recipient's task (`implementer:work
 // acceptance:owner` at step 2), written by its one writer, tellOwner: a part's names its task's
@@ -56,7 +62,8 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 	producers := []string{"review cap", "failed claim", "lost session", "forgotten session", "owner step",
 		"silent worker waiting", "silent worker", "background stalled", "review stuck", "review stuck at its merge state",
 		"phase move", "retro hold", "worker died off its phase", "worker died on another claim", "escalated hold",
-		"checks red", "claim write refused", "confirmed conflict"}
+		"checks red", "claim write refused", "confirmed conflict", "pull request merged", "pull request closed",
+		"pull request missing", "pull request at another head", "base merged"}
 	// stuck is the round both writers of a stuck review tell.
 	stuck := round{outcome: roundStuck, cause: stuckMergeState, head: "head-43", state: "blocked", reason: "GitHub answers blocked for head-43"}
 	for _, recipient := range []struct {
@@ -84,11 +91,15 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 					engine := stepEngine(nil)
 					stepRoot(t, pool, phase.Implementing)
 					// The owner step and the confirmed conflict stand the recipient at its owner's
-					// acceptance; every other producer acts on its review.
+					// acceptance, and the missing and the merged pull request at its implementer's
+					// step, where no review round settles; every other producer acts on its review.
 					accepting := producer == "owner step" || producer == "confirmed conflict"
-					at, steps, last := phase.Reviewing, []string{"implementer:work", "reviewer:review"}, claim.Agent("reviewer-2")
+					at, steps, last, place := phase.Reviewing, []string{"implementer:work", "reviewer:review"}, claim.Agent("reviewer-2"), stepPlace(2)
 					if accepting {
 						at, steps, last = phase.Accepting, []string{"implementer:work", "acceptance:owner"}, ""
+					}
+					if producer == "pull request missing" || producer == "pull request merged" {
+						at, place = phase.Implementing, stepPlace(1)
 					}
 					issue := stepChild(t, pool, "LEGION-209", at, nil)
 					agent := claim.Agent("reviewer")
@@ -116,7 +127,7 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 						agent = "reviewer-2"
 						tasks = append(tasks, planTask{id: recipient.task, partOf: recipient.parent,
 							steps: steps, agents: []claim.Agent{"implementer-2", last},
-							state: record.TaskRunning, place: stepPlace(2)})
+							state: record.TaskRunning, place: place})
 						seedTasks(t, pool, issue.Key, issue.Generation, tasks...)
 						// The role row belongs to a different running task. A claim's producer must
 						// use the task of the step its claim works, not the first task or the role
@@ -130,6 +141,21 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 					onRecipient := func(act func(ctx context.Context, tx pgx.Tx, s TaskScope) error) {
 						t.Helper()
 						onTask(t, pool, engine, issue.Key, recipient.task, act)
+					}
+					// branch is the branch of the recipient's own pull request: its task's own,
+					// and the issue's for the default task of a run with no plan rows.
+					branch := func() string {
+						t.Helper()
+						if recipient.noPlan {
+							return "legion/" + issue.Key
+						}
+						var assigned string
+						seedRecord(t, pool, func(tx pgx.Tx) error {
+							var err error
+							assigned, err = record.NewStore().AssignTaskBranch(t.Context(), tx, issue.Key, issue.Generation, recipient.task)
+							return err
+						})
+						return assigned
 					}
 
 					var wantNotices []record.Notice
@@ -289,6 +315,50 @@ func TestEachNoticeAboutAPartGoesToItsTasksSubOwner(t *testing.T) {
 							told = treeRoleToken(t, "LEGION-208", claim.RoleArchitect)
 						}
 						wantTold = []string{told}
+					case "pull request merged":
+						// The merge of the recipient's pull request while its task implements: no
+						// merge of the issue, which merging takes, so its owner is told.
+						seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43,
+							Branch: branch(), Base: "main", HeadSHA: "head-43", Failing: []string{}})
+						applyRefusingNothing(t, pool, engine, intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 43, MergeSHA: "merge-43",
+							HeadSHA: "head-43", Base: "main", MergedAt: stepClock})
+						wantNotices = []record.Notice{{Kind: "pr-merged", Role: claim.RoleArchitect, To: to}}
+					case "pull request closed":
+						seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43,
+							Branch: branch(), Base: "main", HeadSHA: "head-43", Failing: []string{}})
+						applyRefusingNothing(t, pool, engine, intake.PullRequestClosed{Repo: "sjawhar/legion", Number: 43, HeadSHA: "head-43",
+							UpdatedAt: stepClock})
+						wantNotices = []record.Notice{{Kind: "pr-closed-unmerged", Role: claim.RoleArchitect, To: to}}
+					case "pull request missing":
+						// The recipient's implementer completed at commit-1 on its task's own step,
+						// and no pull request is recorded on its branch.
+						row := record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, Claim: agentClaim(t, issue.Key, "implementer-2"),
+							HandoffCommit: "commit-1", CompletedAt: stepClock}
+						if !recipient.noPlan {
+							row.StepTask, row.StepPlace = recipient.task, 1
+						}
+						seedPhase(t, pool, row)
+						applyRefusingNothing(t, pool, engine, intake.PullRequestMissing{Issue: issue.Key, Repo: "sjawhar/legion", Branch: branch(),
+							HandoffCommit: "commit-1"})
+						wantNotices = []record.Notice{{Kind: "pull-request-missing", Role: claim.RoleArchitect, To: to}}
+					case "pull request at another head":
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.tellPullRequestAtAnotherHead(ctx, tx, s.issue,
+								record.PhaseRow{Issue: issue.Key, Role: claim.RoleImplementer, HandoffCommit: "commit-1"},
+								record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43,
+									Branch: "legion/LEGION-209", HeadSHA: "head-43"})
+						})
+						wantNotices = []record.Notice{{Kind: "pull-request-missing", Role: claim.RoleArchitect, To: to}}
+					case "base merged":
+						// The recipient's pull request is based on the branch of LEGION-300's,
+						// which merged.
+						seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: issue.Key, Repo: "sjawhar/legion", Number: 43,
+							Branch: branch(), Base: "legion/LEGION-300", HeadSHA: "head-43", Failing: []string{}})
+						onRecipient(func(ctx context.Context, tx pgx.Tx, s TaskScope) error {
+							return engine.tellBaseMerged(ctx, tx, record.PullRequest{State: record.PullRequestMerged, Issue: "LEGION-300",
+								Repo: "sjawhar/legion", Number: 50, Branch: "legion/LEGION-300", MergeSHA: "merge-50"})
+						})
+						wantNotices = []record.Notice{{Kind: record.BaseMergedNotice, Role: claim.RoleArchitect, To: to}}
 					}
 
 					gotNotices := issueNotices(t, pool, issue.Key)
@@ -425,6 +495,56 @@ func TestTheReadersOfAnAcceptanceReadTheOwnerOfItsTask(t *testing.T) {
 				t.Errorf("the restart of the failed architect of %s at the acceptance of task %s = %d with the architect starts %+v, want %d with %d",
 					issue.Key, tc.task, restart, starts, tc.restart, wantStarts)
 			}
+		})
+	}
+}
+
+// The held notice admission tells a carried root at its promotion (HeldNotice; admit's
+// startMidPhaseMembers) names the owner of the root's held task (CarriedHoldNoticeTo): the task
+// whose copy stands held, a part f1 of task f, whose owner is f's sub-owner; a held task of the
+// top level, and a run with no plan rows, name none, so their notice goes to the root's own
+// architect as before parts. The control is the re-tell naming no claim, as before this change:
+// the part's row fails.
+func TestACarriedRootsHoldIsToldToTheOwnerOfItsHeldTask(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, task, parent string
+		noPlan             bool
+		want               claim.Token
+	}{
+		{name: "a held part", task: "f1", parent: "f", want: "legion-legion-legion-208-sub-owner-f"},
+		{name: "a held task of the top level", task: "top"},
+		{name: "a run with no plan rows", noPlan: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pool := migratedPool(t)
+			engine := stepEngine(nil)
+			root := record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion", Tree: "LEGION-208",
+				Project: "LEGION", Title: "root", Phase: phase.Held, Hold: &record.Hold{From: phase.Testing, Reason: record.HoldEscalated},
+				Generation: 1, Status: "in_progress", Rank: "U", LastDispatchSeq: 1}
+			seedIssue(t, pool, root)
+			seedTreeLifecycle(t, pool, root.Key)
+			if !tc.noPlan {
+				seedTasks(t, pool, root.Key, root.Generation,
+					planTask{id: "f", owner: "architect", state: record.TaskWaiting},
+					planTask{id: tc.task, partOf: tc.parent, steps: []string{"tester"}, agents: []claim.Agent{"tester"},
+						state: record.TaskHeld, place: stepPlace(1)})
+			}
+			applyInTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+				stored, err := engine.store.Issue(ctx, tx, root.Key)
+				if err != nil || stored == nil {
+					return fmt.Errorf("read %s: %v", root.Key, err)
+				}
+				got, err := CarriedHoldNoticeTo(ctx, engine.store, tx, *stored)
+				if err != nil {
+					return err
+				}
+				if got != tc.want {
+					t.Errorf("the carried root's held notice names %q, want %q", got, tc.want)
+				}
+				return nil
+			})
 		})
 	}
 }

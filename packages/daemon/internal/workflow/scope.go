@@ -385,15 +385,16 @@ func scopeOfClaimOn(issue record.Issue, stored *record.StoredPlan, role claim.Ro
 }
 
 // scopeOfRole is the scope of the task whose step a fact of role's claim named is of
-// (intake.ClaimFailed, intake.RestartPhase). It first reads the running step of that claim
-// (StepOfClaimAgent), including a keyed claim's step of another role in a plan of several tasks.
-// A held or stopped task whose step of role belongs to that claim is the fallback where claims
-// go by task: a stopped step is no running step. Otherwise it reads the first running step of
-// role, then its first held or stopped task, then the task standing where the issue stands.
-// Callers fence the fact against that task's worker (claimWorksOn, stepMovedRefusal).
-// A run with no plan rows is its issue.
-func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (TaskScope, error) {
-	stored, err := e.store.Plan(ctx, tx, issue.Key, issue.Generation)
+// (intake.ClaimFailed, intake.RestartPhase), read through store in tx. It first reads the running
+// step of that claim (StepOfClaimAgent), including a keyed claim's step of another role in a plan
+// of several tasks. A held or stopped task whose step of role belongs to that claim is the fallback
+// where claims go by task: a stopped step is no running step. Otherwise it reads the first running
+// step of role, then its first held or stopped task, then the task standing where the issue stands.
+// Callers fence the fact against that task's worker (claimWorksOn, stepMovedRefusal). A run with no
+// plan rows is its issue. The daemon's notices about a claim's step read it too (claimTask,
+// ClaimNoticeTo).
+func scopeOfRole(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue, role claim.Role, named claim.Token) (TaskScope, error) {
+	stored, err := store.Plan(ctx, tx, issue.Key, issue.Generation)
 	if err != nil || stored == nil {
 		return noPlanScope(issue), err
 	}
@@ -402,7 +403,7 @@ func (e *Engine) scopeOfRole(ctx context.Context, tx pgx.Tx, issue record.Issue,
 	}
 	if record.ClaimsByTask(stored) {
 		if want := factClaim(issue, role, named); want != "" {
-			rows, err := e.store.Phases(ctx, tx, issue.Key)
+			rows, err := store.Phases(ctx, tx, issue.Key)
 			if err != nil {
 				return TaskScope{}, err
 			}

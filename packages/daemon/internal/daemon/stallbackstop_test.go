@@ -72,14 +72,14 @@ func newBackstopRig(t *testing.T) *backstopRig {
 		},
 	}
 	rig.s = &supervision{
-		cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{clock: stillClock{}, enqueue: func(_ context.Context, issue string, payloads ...record.OutboxPayload) (bool, error) {
+		cfg: cfg, log: quietLogger(), supervisor: sup, plan: plan{clock: stillClock{}, enqueueAbout: func(_ context.Context, about supervise.Claim, _ string, payloads ...record.OutboxPayload) (bool, error) {
 			rig.mu.Lock()
 			defer rig.mu.Unlock()
 			rig.attempts++
 			if rig.refuse != nil {
 				return false, rig.refuse
 			}
-			rig.rows[issue] = append(rig.rows[issue], payloads...)
+			rig.rows[about.Issue] = append(rig.rows[about.Issue], payloads...)
 			return true, nil
 		}},
 		refreshGate: supervise.NewRefreshGate(0),
@@ -520,7 +520,7 @@ func TestTheStallBackstopKeepsTheNewerNoticeOwedWhileTheSweepRetriedTheOlder(t *
 				notices []record.Notice
 			)
 			s := &supervision{log: quietLogger(), plan: plan{clock: stillClock{}}}
-			s.plan.enqueue = func(_ context.Context, _ string, payloads ...record.OutboxPayload) (bool, error) {
+			s.plan.enqueueAbout = func(_ context.Context, _ supervise.Claim, _ string, payloads ...record.OutboxPayload) (bool, error) {
 				mu.Lock()
 				refusing, inside := refused, during
 				during = nil
