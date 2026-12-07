@@ -187,9 +187,18 @@ The two extra runner jobs, `lead` and the hold, keep an approval run within the 
 
 Each of the three jobs is a matrix over its entries of the plan: at most 6 x86-64 and 5 arm64 shard entries, the four browser jobs (`alone`, `multiprocess`, `embedder` and `visual`) and the lint job.
 An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64.
-Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
-A shard entry whose groups hold the configuration `x86-64-stamped` or `x86-64-worker-image` first fetches the checked-out commit's history and main's, which the contract entries' merge order reads and the one-commit checkout lacks (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
-One that holds `x86-64-worker-image` then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
+Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan, fetches the git objects its entry's groups read, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
+The checkout is one commit deep, so the step "Fetch the git history this entry's configurations read, and read the worker image's stamp" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
+- for a group whose flags pass `--test_env=CI_BASE_SHA`, the plan's `ci_base_sha`, one commit deep, where the checkout lacks it (#the-commit-a-change-is-measured-against);
+- for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or that holds `x86-64-worker-image`, the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
+
+ci.yaml writes the step once, in the shard job, as the anchor `.github/workflows/ci.yaml#git_history`, and the browser and lint jobs repeat it by its alias.
+The flags decide the base's fetch, so a configuration that passes the base gets it in whichever job runs it.
+The fetch with no blob makes origin the checkout's promisor remote: git fetches a blob a target reads when it reads it, and a test's own fetch from origin takes no blob either.
+`//packages/envoy/internal/dispatch/pmdoc/gen:differential` reads the base with `git archive` and fetches nothing itself: in run 47789266992, whose step fetched for the merge order alone, it failed with `fatal: not a tree object` on the base.
+The other base-reading checks fetch the base themselves where the checkout lacks it, as in a run outside CI, and in CI find it fetched.
+The move registry's test (`arm64-registry`) also fetches the commits from the base to the checked-out commit itself, with `.github/scripts/edited-migrations-base.sh --require-ancestor`, so a base that is no ancestor of that commit fails that test alone.
+An entry that holds `x86-64-worker-image` then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
@@ -248,7 +257,7 @@ So the remote cache serves a check's result only for the files it read, and in a
 | `//.github/scripts:ci_citations_test`, `:ci_citations_check`, `:bun_lock_check`, `:biome_tree_check`, `:image_build_inputs_check`, `//scripts/e2e/lib:bun_test_nats_image`, `:bun_test_worker_tar` | the steps that ran `bazel test` already |
 | `//.github/scripts:check_daemon_api_contract`, `:shellcheck_check` (`lint-base`) | the daemon API contract, and ShellCheck over the shell files the change adds or edits |
 
-`lint-base` holds the two checks that read the base commit and passes `--test_env=CI_BASE_SHA`, so only their keys follow the base (#the-commit-a-change-is-measured-against); each fetches the base from origin, one commit deep and without blobs, where the checkout lacks it.
+`lint-base` holds the checks that read the base commit, the two above and `//packages/dispatch:check_clones` (the dispatch-ui job's clone ratchet), and passes `--test_env=CI_BASE_SHA`, so only their keys follow the base (#the-commit-a-change-is-measured-against); the job's fetch step fetches the base before Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries), and each check fetches it from origin itself, one commit deep and without blobs, where the checkout lacks it.
 The step that found main's commit under a merge group left with it: CI_BASE_SHA is that base now.
 `//bazel:test_inventory` and `//.github/scripts:ci_bazel_jobs_test` ask Bazel about the tree, and the Bazel that runs them holds its server until they end: each asks through `bazel/sh/nested-bazel.sh`, a second server with an output base of its own, which reads the runner's `~/.bazelrc` and setup-bazel's caches, since the targets inherit HOME, BAZELISK_HOME, BAZELISK_VERIFY_SHA256 and BUN_INSTALL_CACHE_DIR.
 ShellCheck is the `shellcheck` rows' `ci_tool`, and the Go of the Go checks the Go SDK Bazel fetched, so no step installs either (#where-a-jobs-tools-come-from-and-the-steps-that-became-targets).
@@ -596,6 +605,8 @@ The script is the only base policy:
 
 A configuration whose tests read the base passes it with `--test_env=CI_BASE_SHA`, so only those
 targets' keys follow the base. No target reads an event file or chooses another base.
+The same flag makes the entry's job fetch the base, one commit deep and with no blob, before
+Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` for a
 merge group and for a dispatch of main, `head` for every other run. Its Head and MergedRange operations stay unchanged.
 Only that configuration also declares REGISTRY_HEAD_SHA, the plan's immutable Head. MergedRange

@@ -323,23 +323,43 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
-      # For an entry that holds the configuration x86-64-stamped or x86-64-worker-image, the
-      # history the contract entries' merge order reads, which the depth-1 checkout lacks, fetched
-      # as worker-image.yaml's contract_order step fetches it; and where the entry holds
-      # x86-64-worker-image, the checked-out commit's stamp, read as that step reads it.
+      # The git objects this entry's configuration groups read and the depth-1 checkout lacks,
+      # read off the plan's groups and fetched with no blob before Bazel runs: the plan's
+      # ci_base_sha, one commit deep, for a group whose flags pass --test_env=CI_BASE_SHA; HEAD's
+      # history and main's, which the contract entries' merge order reads, for one whose workspace
+      # status command is bazel/go/contract-order-status.sh or that holds x86-64-worker-image,
+      # fetched as worker-image.yaml's contract_order step fetches it. The fetch with no blob makes
+      # origin the checkout's promisor remote, so a blob a test reads later comes from origin then,
+      # and a test's own fetch from origin takes no blob either, as the move registry's of the
+      # commits from the base to HEAD (tools/moves/registry/registry_test.go). Where the entry holds
+      # x86-64-worker-image, the step then reads the checked-out commit's stamp, as that step reads
+      # it. The browser and lint jobs run this step too.
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
       # why: .github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from
       # why: .github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history
-      - name: Fetch the history of the contract entries' merge order, and read the worker image's stamp
-        id: contract_order
+      - &git_history
+        name: Fetch the git history this entry's configurations read, and read the worker image's stamp
+        id: history
         timeout-minutes: 3
         env:
+          JOB: ${{ github.job }}
           ENTRY: ${{ matrix.entry.entry }}
         run: |
-          held=$(jq -r --arg entry "$ENTRY" '.shard[] | select(.entry == $entry) | .groups[].configuration | select(. == "x86-64-stamped" or . == "x86-64-worker-image")' "$RUNNER_TEMP/shard-plan/shard-plan.json")
-          [ -n "$held" ] || exit 0
+          plan=$RUNNER_TEMP/shard-plan/shard-plan.json
+          reads=$(jq -r --arg job "$JOB" --arg entry "$ENTRY" '[.[$job][] | select(.entry == $entry) | .groups[]]
+            | (if any(.[]; .configuration == "x86-64-worker-image" or any(.flags[]; . == "--workspace_status_command=bazel/go/contract-order-status.sh")) then "order" else empty end),
+              (if any(.[].flags[]; . == "--test_env=CI_BASE_SHA") then "base" else empty end),
+              (if any(.[]; .configuration == "x86-64-worker-image") then "stamp" else empty end)' "$plan")
+          [ -n "$reads" ] || exit 0
           head=$(git rev-parse HEAD)
-          git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
-          grep -qx x86-64-worker-image <<<"$held" || exit 0
+          base=$(jq -r .ci_base_sha "$plan")
+          if grep -qx order <<<"$reads"; then
+            git fetch --filter=blob:none --unshallow origin "$head" refs/heads/main:refs/remotes/origin/main
+          fi
+          if grep -qx base <<<"$reads" && ! git cat-file -e "$base^{commit}" 2>/dev/null; then
+            .github/scripts/fetch-depth-if-shallow.sh --depth=1 --filter=blob:none --no-tags origin "$base"
+          fi
+          grep -qx stamp <<<"$reads" || exit 0
           stamp=$(bash scripts/daemon-contract-order.sh --stamp "$head")
           [ -n "$stamp" ] || { echo "::error::scripts/daemon-contract-order.sh printed no stamp for $head, whose Dockerfile requires one"; exit 1; }
           echo "stamp=$stamp" >> "$GITHUB_OUTPUT"
@@ -379,7 +399,7 @@ jobs:
           LEGION_E2E_DAEMON_LOG: ${{ runner.temp }}/step-models-evidence/daemon.log
           LEGION_E2E_STEP_MODELS_EVIDENCE: ${{ runner.temp }}/step-models-evidence
           # The stamp the step above read, empty in an entry without x86-64-worker-image.
-          LEGION_CONTRACT_ORDER: ${{ steps.contract_order.outputs.stamp }}
+          LEGION_CONTRACT_ORDER: ${{ steps.history.outputs.stamp }}
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
@@ -490,6 +510,8 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      - *git_history
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}
@@ -576,6 +598,8 @@ jobs:
         with:
           name: shard-plan
           path: ${{ runner.temp }}/shard-plan
+      # why: .github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries
+      - *git_history
       - name: Run this entry's configuration groups
         env:
           ENTRY: ${{ matrix.entry.entry }}

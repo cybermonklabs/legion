@@ -95,9 +95,10 @@ The target inherits the variable from the environment of the Bazel command (`env
 So the stamp is in the key of that target alone: `//.github/ci/jobs:worker-image_steps`, beside it in the configuration `x86-64-worker-image`, and every other target keep their keys whatever the stamp is.
 A configuration's bare `--test_env` passes only a value that is the same on every runner of an architecture (`tools/bazelci/cmd/bazel-shards/main.go`, "The configuration file"), and the stamp changes with the commit's contract entries.
 
-The value is the shard job's (`.github/workflows/ci.yaml#shard`), from its step "Fetch the history of the contract entries' merge order, and read the worker image's stamp".
-The checkout is one commit deep, so where the plan's groups of the job's entry hold the configuration `x86-64-worker-image` or `x86-64-stamped`, the step fetches the checked-out commit's history and main's, with no blob, as worker-image.yaml's contract_order step does (the section above).
+The value is the shard job's (`.github/workflows/ci.yaml#shard`), from its step "Fetch the git history this entry's configurations read, and read the worker image's stamp".
+The checkout is one commit deep, so where the plan's groups of the job's entry hold the configuration `x86-64-worker-image`, or run `bazel/go/contract-order-status.sh` as their workspace status command (`x86-64-stamped`), the step fetches the checked-out commit's history and main's, with no blob, as worker-image.yaml's contract_order step does (the section above).
 `x86-64-stamped` needs that history for its own stamp (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
+The same step fetches the base that other configurations read (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 Only where the groups hold `x86-64-worker-image` does the step then run `scripts/daemon-contract-order.sh --stamp` over that commit, refuse an empty stamp and write it; it writes no stamp for any other entry.
 `x86-64-stamped` reads the order through its workspace status command, not through this output, so a stamp written for it would reach no target.
 The step has no pre-cutover branch: ci.yaml runs from the commit it checks out, and that commit holds the order script.
