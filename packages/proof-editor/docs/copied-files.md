@@ -217,9 +217,14 @@ Biome formats, lints and organizes the copies as it does every file of `src/`, a
     The block before the list must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
     The blank line makes the sublist read back as a list and not as more of the paragraph.
 
-68. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+68. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
+    It colours code with view decorations, without changing document nodes.
+    `src/lib.css` replaces the unused Prism token rules with the foreground-only `.proof-code-token` rule.
+    Dispatch owns the language table, Shiki worker, request queue and read-only styles.
 
-69. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
+69. `src/lib.ts` installs `keptStoredMarksPlugin` from `./kept-stored-marks`, with a comment saying why, so text typed after a mark's closing delimiter is not under that mark.
+
+70. `src/editor/plugins/authored-tracker.ts` imports `typedRange`, `placeTypedRanges` and `TypedRange` from `../../typed-ranges`, notes each keystroke as a `TypedRange`, and marks only the ranges `placeTypedRanges` finds holding its text, with a comment saying why, so the authorship mark (`proofAuthored`) lands only on the characters a person typed.
 
 ## The two micromark copies
 
