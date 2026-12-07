@@ -375,6 +375,9 @@ At the merge base, set `BASE_DIR` to the directory you run it from, and set `FOR
 The script then copies the head's two test files into the base before it runs them, so that each test reaches the old bounded-subprocess implementation.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+`e2e/tools/upload-line/` is the kit of INFRA-5478's slow-line checks: a stand-in Dispatch that reads each keyed upload at a set rate and answers `GET /api/v1/request-keys/{key}/received`, a TCP proxy that forwards each connection's bytes at a set rate, and one driver per client (`DispatchClient`, and Chromium on the web app's write path).
+`bun e2e/tools/upload-line/run-matrix.ts --tree=<root>` runs the check `k-forced` against the clients of the checkout at `<root>`, so the one text of the kit runs `main`'s clients and the head's; its header holds the rest of its contract, and its rows are `e2e/__tests__/upload-line-*.test.ts`.
+
 ## Projects
 
 The suite has sixteen projects. `chromium` runs every spec except the two plain-HTTP specs,
