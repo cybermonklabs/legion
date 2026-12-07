@@ -300,6 +300,7 @@ The one Output line kept is the work-pool redial test's structured observation, 
 A passing redial row without that line is UNKNOWN.
 Each child's `failure-sites.json` names, for each test that failed, the `file:line` that each of its own output lines begins with and none of their text, so a failed setup step can be found in the source.
 A failed export round reaches the evidence only as its class: its SQLSTATE, one name from a fixed list, or the pure projection's own fixed code.
+An error no class names is `other:` and its lowercase words, with every quoted value, number and word holding a capital letter, a digit or other punctuation dropped, so the class names the failure and keeps none of its values.
 
 Exit codes: 0 means all required observations passed and causal controls were caught.
 1 means failure, 2 means usage, and 3 means unjudged work.

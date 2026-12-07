@@ -248,6 +248,18 @@ func writerReadCorpus(path string) (writerCorpus, error) {
 	if corpus.Version != 1 || !corpus.Complete || corpus.Source == "" || len(corpus.BrokerSHA256) != 64 || corpus.CatalogSHA256 == "" || len(corpus.Cases) == 0 {
 		return corpus, fmt.Errorf("incomplete real compatibility capture")
 	}
+	// writerSaveCorpus indents each row's detail with the file; the corpus a run holds keeps it
+	// compact, as writerNormalizedCorpus decodes it. Compacting changes no key order, lexeme or
+	// value, so the comparison stays exact.
+	for i := range corpus.Cases {
+		for j := range corpus.Cases[i].Rows {
+			var compact bytes.Buffer
+			if err := json.Compact(&compact, corpus.Cases[i].Rows[j].Detail); err != nil {
+				return corpus, err
+			}
+			corpus.Cases[i].Rows[j].Detail = compact.Bytes()
+		}
+	}
 	return corpus, nil
 }
 
@@ -385,5 +397,34 @@ func TestAuditWriterPartialCaptureNormalizesWithoutChangingLiveRows(t *testing.T
 	}
 	if _, err := writerReadCorpus(path); err == nil {
 		t.Fatal("a partial capture was accepted as real compatibility evidence")
+	}
+}
+
+// A complete capture read back from its file is the same case as the corpus that wrote it, row
+// for row: the file's indentation is no difference, and a changed value still is.
+func TestAuditWriterSavedCaptureMatchesTheCorpusThatWroteIt(t *testing.T) {
+	t.Parallel()
+	row := writerCapturedRow{Kind: "request.created", Actor: "fixture", Detail: json.RawMessage(`{"applied":false,"items":["b","a"],"n":9007199254740993,"nested":{"optional":null}}`)}
+	corpus := writerCorpus{Version: 1, Complete: true, Source: "fixture-source", BrokerSHA256: strings.Repeat("a", 64), CatalogSHA256: "fixture-catalog",
+		Cases: []writerCaptureCase{{Name: "fixture", Flow: "fixture flow", Claims: []writerCatalogRow{{Kind: "request.created", Site: "fixture.Site", Variant: "{}"}}, Rows: []writerCapturedRow{row}}}}
+	normalized, err := writerNormalizedCorpus(corpus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "corpus.json")
+	if err := writerSaveCorpus(path, normalized); err != nil {
+		t.Fatal(err)
+	}
+	read, err := writerReadCorpus(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !writerSameCase(normalized.Cases[0], read.Cases[0]) {
+		t.Fatalf("a saved capture differs from the corpus that wrote it: %s, read back %s", normalized.Cases[0].Rows[0].Detail, read.Cases[0].Rows[0].Detail)
+	}
+	changed := read.Cases[0]
+	changed.Rows = []writerCapturedRow{{Kind: row.Kind, Actor: row.Actor, Detail: json.RawMessage(`{"applied":true,"items":["b","a"],"n":9007199254740993,"nested":{"optional":null}}`)}}
+	if writerSameCase(normalized.Cases[0], changed) {
+		t.Fatal("a changed value matched the capture")
 	}
 }

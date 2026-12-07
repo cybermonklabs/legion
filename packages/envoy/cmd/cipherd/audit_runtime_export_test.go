@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/audit"
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -260,6 +261,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// The 25,000 rows go through runs; the admitted burst's 8-MiB fixture row, above the run bound,
 	// leaves its run for the per-row fill.
 	exportBatchOperations(t, x, r, "25000-and-ordinary", len(expected), burst.Fixture.Identity.AuditID)
+	exportRunTiming(x, r, "25000-and-ordinary", start, committed)
 	// No held/steered source transaction is excluded from this timed run.
 	auditWait(10*time.Second, func() bool {
 		for _, relay := range r.relays {
@@ -706,9 +708,11 @@ func exportLag(t *testing.T, x *exportRun) {
 	if _, err := lock.Exec(r.ctx, "lock table audit_export_cursor in access exclusive mode"); err != nil {
 		t.Fatal(err)
 	}
-	// The held lock makes the sampler's five-second statement timeout fire; a sample that never
-	// reports failing is a missing observation, not a 60-minute wait.
-	sampleFailed := auditWait(30*time.Second, func() bool {
+	// The held lock makes the sampler's five-second statement timeout fire. The next sample can
+	// start a whole sample interval after the lock, and fails five seconds later, so the wait is
+	// that interval, that timeout and a margin; a sample that never reports failing in it is a
+	// missing observation, not a 60-minute wait.
+	sampleFailed := auditWait(auditexport.LagSampleInterval+15*time.Second, func() bool {
 		return len(recordsWith(b.p.Log(), "audit export: the lag sample failed", nil)) > 0
 	})
 	failed := scrapeMetric(t, b.p.MetricsAddr(t), "cipher_audit_export_lag_seconds")[""]
@@ -718,7 +722,7 @@ func exportLag(t *testing.T, x *exportRun) {
 	if sampleFailed {
 		x.judge("lag-includes-held", "sample-timeout-keeps-growing", failed > first, "a failed independent sample publishes the last value plus elapsed time, never false zero", map[string]any{"before": first, "after_timeout": failed})
 	} else {
-		x.unknown("lag-includes-held", "sample-timeout-keeps-growing", "no failed lag sample was logged within 30 seconds of the held cursor lock")
+		x.unknown("lag-includes-held", "sample-timeout-keeps-growing", "no failed lag sample was logged within a sample interval and its statement timeout of the held cursor lock")
 	}
 	r.storage.gcs.Grant("storage.objects.get", "storage.objects.create")
 	r.restart(0)

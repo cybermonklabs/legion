@@ -245,7 +245,10 @@ build_mode() (
 			tree="$work/$label"
 			mkdir -p "$tree/packages/envoy" || return 1
 			if ! tar -C "$module" --exclude='./internal/cipher/proxyrules/lean/.lake' -cf - . | tar -C "$tree/packages/envoy" -xf -; then return 1; fi
-			if ! patch -p1 --batch --forward -d "$tree" -i "$patch_file" >"$out/controls/$label/build.log" 2>&1 ||
+			# --fuzz=0 builds exactly what the -F0 dry run proves applies. A hunk that applies at an
+			# offset leaves no .orig beside its file: a migration directory holding one is refused whole
+			# by the broker it builds, which then never reaches the control's property.
+			if ! patch -p1 --batch --forward --fuzz=0 --no-backup-if-mismatch -r - -d "$tree" -i "$patch_file" >"$out/controls/$label/build.log" 2>&1 ||
 				! (cd "$tree/packages/envoy" && go build -p=1 -trimpath -ldflags "-X main.buildCommit=$head" -o "$out/controls/$label/broker" ./cmd/cipherd) >>"$out/controls/$label/build.log" 2>&1; then
 				printf 'audit-check: control %s did not build (not a caught control)\n' "$label" >&2; return 1
 			fi

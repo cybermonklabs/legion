@@ -350,10 +350,20 @@ func bfrJSONShape(t *testing.T, raw []byte) string {
 	return shape(value)
 }
 
+// bfrTemplate materializes a captured row: each linked identity's placeholder becomes its
+// BFR_ marker, and every other placeholder one value the capture recorded for it. A capture is
+// the union of many rigs, so one placeholder (a broker URL, a time) can stand for several raw
+// values; the first in the capture's sorted substitutions is taken, so the rules stay one per
+// placeholder.
 func bfrTemplate(t *testing.T, row writerCapturedRow, substitutions []writerSubstitution, credential string) writerCapturedRow {
 	t.Helper()
 	var rules []writerSubstitution
+	ruled := map[string]bool{}
 	for _, s := range substitutions {
+		if ruled[s.To] {
+			continue
+		}
+		ruled[s.To] = true
 		value := s.From
 		switch {
 		case strings.HasPrefix(s.To, "@enrollment:"):
@@ -458,13 +468,13 @@ func bfrExpandCorpus(t *testing.T, r *writerRig, p pod, a writerAsk, templates [
 	}
 	// 100 interleaved identities per 20,000-row block, 200 events each. This distribution is recorded, not a claim about production.
 	bfrExec(t, r.db, `insert into audit(at,kind,enrollment_id,request_id,grant_id,actor,detail)
-		select '2026-10-15T12:00:00Z'::timestamptz+n*interval '1 millisecond',t.kind,
+		select '2026-10-15T12:00:00Z'::timestamptz+s.n*interval '1 millisecond',t.kind,
 		case when t.enrollment then i.enrollment_id end,case when t.request then i.request_id end,case when t.grant_ref then i.grant_id end,
 		replace(replace(replace(t.actor,'BFR_ENROLLMENT',i.enrollment_id::text),'BFR_REQUEST',i.request_id::text),'BFR_GRANT',i.grant_id::text),
 		replace(replace(replace(replace(replace(t.detail,'BFR_ENROLLMENT',i.enrollment_id::text),'BFR_REQUEST',i.request_id::text),'BFR_GRANT',i.grant_id::text),'BFR_RECORD',i.record_id),'BFR_THUMBPRINT',i.thumbprint)::jsonb
-		from generate_series(1,$1::int) n
-		join bfr_identities i on i.n=(((n-1)/20000)*100+(n-1)%100)%10000
-		join bfr_templates t on t.n=((n-1)/100+(n-1)%100+$2::int)%$3::int order by n`, bfrCorpusRows, bfrCorpusSeed, len(templates))
+		from generate_series(1,$1::int) as s(n)
+		join bfr_identities i on i.n=(((s.n-1)/20000)*100+(s.n-1)%100)%10000
+		join bfr_templates t on t.n=((s.n-1)/100+(s.n-1)%100+$2::int)%$3::int order by s.n`, bfrCorpusRows, bfrCorpusSeed, len(templates))
 	invalid := r.count(`select count(*) from audit a left join enrollments e on e.id=a.enrollment_id left join requests q on q.id=a.request_id left join grants g on g.id=a.grant_id where a.enrollment_id is not null and e.id is null or a.request_id is not null and q.id is null or a.grant_id is not null and g.id is null`)
 	if invalid != 0 || r.count(`select count(*) from bfr_identities i join enrollments e on e.id=i.enrollment_id join requests r on r.id=i.request_id join request_secrets s on s.request_id=r.id where s.name='BFR_KEY_'||lpad(i.n::text,5,'0')`) != bfrCorpusIdentities {
 		t.Fatal("expanded corpus does not retain all 10000 valid linked identity references")

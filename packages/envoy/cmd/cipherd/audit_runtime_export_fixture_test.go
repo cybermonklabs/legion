@@ -114,6 +114,8 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 		State  string  `json:"state"`
 	}
 	if err := json.Unmarshal(out, &answer); err != nil || code != cliExitPending || answer.ID == "" {
+		// The CLI's exit code and the answer's state word name why, and nothing of its text.
+		r.x.e.record("", "judged-fixture-request", auditUnknown, map[string]any{"exit": cliExitPending, "state": "pending"}, map[string]any{"exit": code, "state": answer.State, "answer_parsed": err == nil, "request_id": answer.ID != ""})
 		t.Fatal("the actual signed 2000-key request did not enter the pending judge path")
 	}
 	var g, xid, at, actor, detail, facts string
@@ -124,6 +126,7 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 		return err == nil
 	})
 	if !visible {
+		r.x.e.record("", "judged-fixture-row", auditUnknown, "a committed request.judged row within 90 seconds", map[string]any{"seconds": time.Since(start).Seconds()})
 		t.Fatal("the real judge produced no committed request.judged row within its existing run budget")
 	}
 	var timestamp time.Time
@@ -153,7 +156,7 @@ func (f *exportJudgedFixture) commit(t *testing.T, r *exportRig) (auditPublished
 	for _, call := range judged.Calls {
 		seen[call.Key] = true
 		validRaw = validRaw && utf8.RuneCountInString(call.Raw) == 2000
-		if call.Verdict == "deny" && call.Error != "" {
+		if call.Verdict == string(audit.CallFailed) && call.Error != "" {
 			failed++
 		}
 	}

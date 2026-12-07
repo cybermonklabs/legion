@@ -206,7 +206,8 @@ func (w *writerRun) airlockFlows(t *testing.T) {
 		auditWait(10*time.Second, func() bool {
 			for _, line := range strings.Split(r.broker.Log()[beforeLog:], "\n") {
 				record, ok := logRecord(line)
-				if ok && record["severity"] == "WARN" && record["message"] != writerCallMessage {
+				// The broker's log handler names slog's warn level WARNING (internal/logging).
+				if ok && record["severity"] == "WARNING" && record["message"] != writerCallMessage {
 					warn = true
 				}
 			}

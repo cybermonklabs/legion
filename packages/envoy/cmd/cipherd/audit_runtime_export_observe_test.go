@@ -481,10 +481,102 @@ func exportBatchOperations(t *testing.T, x *exportRun, r *exportRig, name string
 		}
 		return n
 	})
+	if c.Batches == 0 {
+		x.unknown("drain-operations", name, "no batch was confirmed, so no batch counted its operations")
+		return
+	}
 	if !c.Observed {
 		x.unknown("drain-operations", name, "the tested binary did not expose an observed pure Window count and its run and per-row counters on every confirmed batch")
 		return
 	}
 	x.judge("drain-operations", name, c.operations(), "discovery, caller fills, pure Windows, runs and per-row fills are counted apart, and the relays saw a DECLARE for each run and per-row fill counted", c)
 	x.judge("drain-operations", name+"-paths", c.paths(ordinary, len(bound)), "ordinary rows go through runs; only rows above the run bound leave one, each for a per-row fill", map[string]any{"counts": c, "ordinary_rows": ordinary, "named_above_bound_rows": len(bound)})
+}
+
+// exportRunTiming records, for each broker of r, where a timed drain's source time went, from
+// since on, as information outside any claim: its run transactions' count, durations and
+// statements, and the time their FETCH FORWARD answers took on the server, which leaves the rest
+// to the broker; the rows, rows left and end reasons of its run lines; its per-row fills; the
+// grant-log page statements of the load beside it; and when its first run began after
+// committed. It keeps durations and counts alone.
+func exportRunTiming(x *exportRun, r *exportRig, name string, since, committed time.Time) {
+	ms := func(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+	quantiles := func(ds []time.Duration) map[string]float64 {
+		if len(ds) == 0 {
+			return nil
+		}
+		sort.Slice(ds, func(i, j int) bool { return ds[i] < ds[j] })
+		var sum time.Duration
+		for _, d := range ds {
+			sum += d
+		}
+		return map[string]float64{"p50_ms": ms(ds[len(ds)/2]), "p90_ms": ms(ds[len(ds)*9/10]), "max_ms": ms(ds[len(ds)-1]), "sum_ms": ms(sum)}
+	}
+	for slot, b := range r.brokers {
+		if b == nil {
+			continue
+		}
+		var runs, fills []time.Duration
+		var fetch, pages time.Duration
+		fetches, statements, pageStatements := 0, 0, 0
+		first := time.Time{}
+		for _, tx := range r.relays[slot].Transactions() {
+			if tx.Begin.Before(since) || tx.End.IsZero() {
+				continue
+			}
+			switch sourceKindOf(tx) {
+			case "run":
+				runs = append(runs, tx.End.Sub(tx.Begin))
+				statements += len(tx.Statements)
+				if first.IsZero() || tx.Begin.Before(first) {
+					first = tx.Begin
+				}
+				for _, s := range tx.Statements {
+					if strings.HasPrefix(sourceSQL(s.SQL), "fetch forward ") && !s.End.IsZero() {
+						fetches++
+						fetch += s.End.Sub(s.Start)
+					}
+				}
+			case "fill":
+				fills = append(fills, tx.End.Sub(tx.Begin))
+			}
+		}
+		for _, s := range r.relays[slot].Statements() {
+			if !s.Start.Before(since) && resourceLogSQL(s.SQL) && !s.End.IsZero() {
+				pageStatements++
+				pages += s.End.Sub(s.Start)
+			}
+		}
+		ended := map[string]int{}
+		var rowsPerRun []int
+		rows, left := 0, 0
+		for _, line := range recordsWith(b.p.Log(), "audit projection run", nil) {
+			at, _ := time.Parse(time.RFC3339Nano, fmt.Sprint(line["time"]))
+			if at.Before(since) {
+				continue
+			}
+			word, _ := line["ended"].(string)
+			ended[word]++
+			n, _ := line["rows"].(float64)
+			l, _ := line["rows_left"].(float64)
+			rowsPerRun = append(rowsPerRun, int(n))
+			rows += int(n)
+			left += int(l)
+		}
+		sort.Ints(rowsPerRun)
+		perRun := map[string]int{}
+		if len(rowsPerRun) > 0 {
+			perRun = map[string]int{"min": rowsPerRun[0], "p50": rowsPerRun[len(rowsPerRun)/2], "max": rowsPerRun[len(rowsPerRun)-1]}
+		}
+		firstRun := -1.0
+		if !first.IsZero() {
+			firstRun = first.Sub(committed).Seconds()
+		}
+		x.e.record("", "run-timing", auditPass, "information: where the timed drain's source time went, outside any claim", map[string]any{
+			"case": name, "broker": slot, "run_transactions": len(runs), "run_ms": quantiles(runs), "run_statements": statements,
+			"fetch_forward": fetches, "fetch_forward_server_ms": ms(fetch), "run_lines": len(rowsPerRun), "run_rows": rows, "run_rows_left": left,
+			"rows_per_run": perRun, "ended": ended, "per_row_fills": len(fills), "per_row_fill_ms": quantiles(fills),
+			"page_statements": pageStatements, "page_server_ms": ms(pages), "first_run_after_commit_seconds": firstRun,
+		})
+	}
 }

@@ -55,6 +55,9 @@ var auditRoundErrorClasses = []struct{ class, text string }{
 	{"projection-continuity", "store: the run's cursor"},
 	{"projection-continuity", "store: a run's"},
 	{"projection-continuity", "store: the run read"},
+	{"projection-continuity", "store: a projection native row"},
+	{"projection-continuity", "store: an audit projection read of a run row"},
+	{"run-not-candidate", "is not a candidate of the batch after the last one its runs read"},
 	{"context-deadline", context.DeadlineExceeded.Error()},
 	{"canceled", context.Canceled.Error()},
 	{"unexpected-eof", io.ErrUnexpectedEOF.Error()},
@@ -71,13 +74,39 @@ var auditRoundErrorClasses = []struct{ class, text string }{
 	{"eof", io.EOF.Error()},
 }
 
-// auditRoundErrorOther is the class of an error no class matches.
+// auditRoundErrorOther is the class of an error no class matches: "other:" and that error's
+// format words (auditFormatWords).
 const auditRoundErrorOther = "other"
 
-// auditRoundErrorClass classifies a failed round's logged error without keeping any of its text:
+// auditQuoted is a quoted value in an error's text: a value a format put between quotes.
+var auditQuoted = regexp.MustCompile("\"[^\"]*\"|'[^']*'|`[^`]*`")
+
+// auditFormatWords is what of an error's text names which failure it was and holds none of its
+// values: its words of two to fourteen lowercase letters, in order, at most twenty, once each in
+// a row. Every quoted value is dropped first, and so is every word holding a capital letter, a
+// digit or other punctuation, which is where a position, key, identity, URL or credential shape
+// of a format's values stands.
+func auditFormatWords(err string) string {
+	var words []string
+	for _, word := range strings.FieldsFunc(auditQuoted.ReplaceAllString(err, " "), func(r rune) bool { return r == ' ' || r == ':' || r == ',' || r == ';' || r == '(' || r == ')' }) {
+		plain := len(word) >= 2 && len(word) <= 14
+		for _, r := range word {
+			plain = plain && r >= 'a' && r <= 'z'
+		}
+		if plain && (len(words) == 0 || words[len(words)-1] != word) {
+			words = append(words, word)
+		}
+		if len(words) == 20 {
+			break
+		}
+	}
+	return strings.Join(words, " ")
+}
+
+// auditRoundErrorClass classifies a failed round's logged error and keeps none of its values:
 // "sqlstate-" and the code of the first `(SQLSTATE XXXXX)` it carries, otherwise the first class
 // of auditRoundErrorClasses whose text it holds, otherwise "projection-" and the pure
-// projection's code, otherwise auditRoundErrorOther; "" for no error.
+// projection's code, otherwise "other:" and its format words; "" for no error.
 func auditRoundErrorClass(err string) string {
 	if err == "" {
 		return ""
@@ -93,7 +122,7 @@ func auditRoundErrorClass(err string) string {
 	if code := auditProjectionCode.FindStringSubmatch(err); code != nil {
 		return "projection-" + code[1]
 	}
-	return auditRoundErrorOther
+	return auditRoundErrorOther + ":" + auditFormatWords(err)
 }
 
 // auditFailedRoundClasses is the class of each round log reports failing after its first after
@@ -111,11 +140,12 @@ func auditFailedRoundClasses(log string, after int) []string {
 	return classes
 }
 
-// A failed round's error is kept as its class alone: the code of a server error, or one fixed
-// class of the exporter's own refusals, the transport's failures, archive storage and end of
-// input, matched in the text each wrapping keeps; nothing else of the text, which carries row
-// positions, object keys, server messages and connection parameters.
-func TestAuditRoundErrorClassKeepsNoneOfTheText(t *testing.T) {
+// A failed round's error is kept as its class: the code of a server error, or one fixed class of
+// the exporter's own refusals, the transport's failures, archive storage and end of input,
+// matched in the text each wrapping keeps, or, for an error no class names, its lowercase format
+// words; none of its values, which are row positions, object keys, server messages, connection
+// parameters and credentials.
+func TestAuditRoundErrorClassKeepsNoValueOfTheText(t *testing.T) {
 	t.Parallel()
 	key := "audit/0b1c/row-7/part-0"
 	for _, c := range []struct{ err, want string }{
@@ -152,13 +182,17 @@ func TestAuditRoundErrorClassKeepsNoneOfTheText(t *testing.T) {
 		{"audit archive row 1/7: audit projection of audit row 7: audit projection: structure at output byte 4194310", "projection-structure"},
 		{fmt.Errorf("create archive object %q: %w", key, errors.New("googleapi: Error 503: backendError")).Error(), "archive-storage"},
 		{"audit archive row 1/7: audit projection of audit row 7: EOF", "eof"},
-		{"audit generation 0b1c: something no class names", auditRoundErrorOther},
+		{"audit generation 0b1c: something no class names", "other:audit generation something no class names"},
+		{fmt.Sprintf("audit generation 0b1c: audit archive row 1/7: fixture %q at https://stand.internal.example/b/k?x=1 user=audit: %s token_%s failed",
+			"caller text", exportAWSShape, strings.Repeat("Z", 12)), "other:audit generation audit archive row fixture at https failed"},
 	} {
 		got := auditRoundErrorClass(c.err)
 		if got != c.want {
 			t.Errorf("auditRoundErrorClass(%q) = %q, want %q", c.err, got, c.want)
 		}
-		known := got == "" || got == auditRoundErrorOther || strings.HasPrefix(got, "sqlstate-") && auditSQLState.MatchString("(SQLSTATE "+strings.TrimPrefix(got, "sqlstate-")+")") ||
+		words := strings.TrimPrefix(got, auditRoundErrorOther+":")
+		known := got == "" || strings.HasPrefix(got, auditRoundErrorOther+":") && words == auditFormatWords(words) && !strings.ContainsAny(words, "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ\"'/_.=?-") ||
+			strings.HasPrefix(got, "sqlstate-") && auditSQLState.MatchString("(SQLSTATE "+strings.TrimPrefix(got, "sqlstate-")+")") ||
 			strings.HasPrefix(got, "projection-") && auditProjectionCode.MatchString("audit projection: "+strings.TrimPrefix(got, "projection-")+" at output byte 0") ||
 			slices.ContainsFunc(auditRoundErrorClasses, func(k struct{ class, text string }) bool { return k.class == got })
 		if !known {
