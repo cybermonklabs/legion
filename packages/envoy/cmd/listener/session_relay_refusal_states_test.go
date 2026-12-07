@@ -155,7 +155,6 @@ func waitForRelayEvent(t *testing.T, standIn *sessionStandIn, item contracts.Env
 // relayFrameArrives reports whether the frame carrying item reaches the session's stand-in within
 // the bound. A relay publishes every frame unjudged, so the frames before it are the ones the relay
 // refused nothing of.
-// The bounded diagnostic in edge_replica_claim_test.go keeps this legacy form.
 func relayFrameArrives(standIn *sessionStandIn, item contracts.Envelope, within time.Duration) bool {
 	deadline := time.After(within)
 	for {

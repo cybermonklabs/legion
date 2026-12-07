@@ -263,9 +263,9 @@ func TestEdgeFrameVerdictPassesADispatchFrameOnlyOfAListedProject(t *testing.T) 
 	)
 	for _, tc := range rows {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, own, tc.data)
+			verdict := limitedFrameVerdict(allPublicView(), payloadSession, projects, own, tc.data)
 			if verdict != tc.want {
-				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+				t.Fatalf("limitedFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					own, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
@@ -361,19 +361,19 @@ func TestEdgeFrameVerdictPassesAPersonsMessageInTheSessionsOwnConversation(t *te
 		{"control: the same mention on another project's document", own, documentMention("PUB"), frameDrops(withheldProjectNotHeld)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			verdict := edgeFrameVerdict(nil, payloadSession, projects, tc.subject, tc.data)
+			verdict := limitedFrameVerdict(allPublicView(), payloadSession, projects, tc.subject, tc.data)
 			if verdict != tc.want {
-				t.Fatalf("edgeFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
+				t.Fatalf("limitedFrameVerdict(subject=%q, %s) = {action %d, reason %q}, want {action %d, reason %q}",
 					tc.subject, tc.data, verdict.action, verdict.reason, tc.want.action, tc.want.reason)
 			}
 		})
 	}
 
-	// A listener that is no edge one runs no frame rule (sessionRelays.edgeWithholds).
-	t.Run("control: a message on no issue aimed at another session, at a listener that is no edge one", func(t *testing.T) {
+	// A listener holds no frame of a session it holds no hold of (sessionRelays.edgeWithholds).
+	t.Run("control: a message on no issue aimed at another session, of a session no hold holds", func(t *testing.T) {
 		msg := bus.SessionMessage{Subject: own, Data: sent(t, apiEvent("", "message.created", message("", "hi", "session:ses_w")), targeted, "m-1:steer", "")}
-		if verdict := (&sessionRelays{delivery: allPublicSessionDelivery()}).edgeWithholds(payloadSession, sessionAdmission{}, false, limitation{}, msg); verdict != framePasses() {
-			t.Fatalf("edgeWithholds at a listener that is no edge one = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
+		if verdict := (&sessionRelays{delivery: allPublicSessionDelivery()}).edgeWithholds(payloadSession, false, limitation{}, msg); verdict != framePasses() {
+			t.Fatalf("edgeWithholds of a session no hold holds = {action %d, reason %q}, want a pass", verdict.action, verdict.reason)
 		}
 	})
 }

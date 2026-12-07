@@ -267,7 +267,12 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		}
 
 		// Row 10: Dispatch answers again, the token still live. The client opens its socket again,
-		// as it does after a 1013, and every frame the socket had not received is delivered once.
+		// as it does after a 1013, and every frame the socket had not received is delivered to the
+		// host once. The wire may carry a frame again: plan task a-edge, the relay socket's
+		// paragraph, "a frame published while it reconnects gets no receipt and the shared
+		// listener's relay sends it again", and the relay sends again from the session's ack floor.
+		// envoy-client answers such a frame done and hands it nobody (edgeAgentClient.handOnce), so
+		// the row counts what the host is handed, and holds the stream flowing after the re-sends.
 		received := map[string]bool{}
 		for _, delivery := range row.socket.received() {
 			received[delivery.eventID] = true
@@ -287,9 +292,12 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		testwait.Span(t, stateQuiet, "a frame delivered twice comes, if at all, after the relay's receipt wait, and leaves no event to wait for")
 		for _, eventID := range held {
 			if n := again.count(eventID) + row.socket.count(eventID); n != 1 {
-				t.Errorf("row 10: session %s's sockets received the held frame %s %d times, want once", row.session, eventID, n)
+				t.Errorf("row 10: session %s's host was handed the held frame %s %d times, want once", row.session, eventID, n)
 			}
 		}
+		after, _ := stack.hub.storeIssueEvent(t, stateSeen, row.issues[stateSeen])
+		again.awaitDelivered(t, "row 10: a frame stored after the held frames were delivered, to session "+row.session+"'s socket: the stream flows on after the relay's re-sends", after.EventID)
+		t.Logf("row 10: the socket received %d frames again that the host was already handed, each answered done", again.resent()+row.socket.resent())
 	})
 
 	t.Run("row 11: no frame is lost or delivered twice as the connection's user ends and reconnects", func(t *testing.T) {
@@ -305,11 +313,15 @@ func TestEdgeCurrentProjectsStateTable(t *testing.T) {
 		}
 		row.socket.awaitDelivered(t, fmt.Sprintf("each of the %d frames stored across the user's lives to session %s's socket", len(stored), row.session), stored...)
 		testwait.Span(t, stateQuiet, "a frame delivered twice comes, if at all, after the relay's receipt wait, and leaves no event to wait for")
+		// The wire may carry a frame again (row 10 says why); the host is handed each once.
 		for _, eventID := range stored {
 			if n := row.socket.count(eventID); n != 1 {
-				t.Errorf("session %s's socket received frame %s %d times across the reconnects of its connection's user, want once", row.session, eventID, n)
+				t.Errorf("session %s's host was handed frame %s %d times across the reconnects of its connection's user, want once", row.session, eventID, n)
 			}
 		}
+		after, _ := stack.hub.storeIssueEvent(t, stateSeen, row.issues[stateSeen])
+		row.socket.awaitDelivered(t, "a frame stored after the reconnects, to session "+row.session+"'s socket: the stream flows on after the relay's re-sends", after.EventID)
+		t.Logf("row 11: the socket received %d frames again that the host was already handed, each answered done", row.socket.resent())
 		if cids := stack.hub.edgeUsers(t, "all", edgeUser(edgeAgentMachineA, row.session)); len(cids) < 3 {
 			t.Errorf("the hub admitted %d connections of %s since %s, want one each user life of %s: the row tested no reconnect",
 				len(cids), edgeUser(edgeAgentMachineA, row.session), from.Format(time.RFC3339), edgeAgentUserLife)

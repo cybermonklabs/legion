@@ -66,6 +66,7 @@ import (
 	"github.com/sjawhar/envoy/internal/clock"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
@@ -113,164 +114,6 @@ const (
 // service token's subject and to the shared listener as its hop token's subject.
 func edgeAgentAccount(machine string) string {
 	return "system:serviceaccount:example-ns:" + machine
-}
-
-// edgeAgentCredential is one personal agent token of Dispatch: the token itself, which only its
-// holder and Dispatch know, the id Dispatch answers for it (token_id), its person and the
-// projects it sees.
-type edgeAgentCredential struct {
-	token, id, owner string
-	projects         []string
-}
-
-// newEdgeAgentCredential is a fresh token of a personal agent token's form, dsp_ and 43 base64url
-// characters, whose id names it for every failure: the token itself is never printed.
-func newEdgeAgentCredential(t *testing.T, owner, id string, projects ...string) edgeAgentCredential {
-	t.Helper()
-	raw := make([]byte, 32)
-	if _, err := rand.Read(raw); err != nil {
-		t.Fatalf("make an agent token: %v", err)
-	}
-	return edgeAgentCredential{token: "dsp_" + base64.RawURLEncoding.EncodeToString(raw), id: id, owner: owner, projects: projects}
-}
-
-// edgeAgentDispatch is a stand-in Dispatch: GET /api/v1/whoami answers each token the test made
-// live with the body Dispatch writes for a person's agent token (whoamiAgent with task
-// a-dispatch's token_id and projects), a revoked one 401 TOKEN_REVOKED, a token it stops
-// answering, and every token while it is down, 503 with Retry-After, and every other bearer 401.
-type edgeAgentDispatch struct {
-	server *httptest.Server
-
-	mu      sync.Mutex
-	answers map[string]edgeAgentAnswer
-	ids     map[string]string
-	stopped map[string]bool
-	down    bool
-}
-
-// edgeAgentAnswer is what the stand-in answers one token: a status and a body.
-type edgeAgentAnswer struct {
-	status int
-	body   []byte
-}
-
-func newEdgeAgentDispatch(t *testing.T) *edgeAgentDispatch {
-	t.Helper()
-	d := &edgeAgentDispatch{answers: map[string]edgeAgentAnswer{}, ids: map[string]string{}, stopped: map[string]bool{}}
-	d.server = httptest.NewServer(http.HandlerFunc(d.serve))
-	t.Cleanup(d.server.Close)
-	return d
-}
-
-func (d *edgeAgentDispatch) serve(w http.ResponseWriter, r *http.Request) {
-	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	d.mu.Lock()
-	answer, known := d.answers[token]
-	unavailable := d.down || d.stopped[token]
-	d.mu.Unlock()
-	w.Header().Set("Content-Type", "application/json")
-	switch {
-	case r.Method != http.MethodGet || r.URL.Path != "/api/v1/whoami":
-		w.WriteHeader(http.StatusNotFound)
-		_, _ = w.Write([]byte(`{"code":"NOT_FOUND","error":"no such route"}`))
-	case unavailable:
-		w.Header().Set("Retry-After", "1")
-		w.WriteHeader(http.StatusServiceUnavailable)
-		_, _ = w.Write([]byte(`{"code":"UNAVAILABLE","error":"Dispatch is not answering"}`))
-	case !known:
-		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"code":"UNAUTHORIZED","error":"unknown credential"}`))
-	default:
-		w.WriteHeader(answer.status)
-		_, _ = w.Write(answer.body)
-	}
-}
-
-// URL is the stand-in's base URL, ENVOY_AGENT_TOKEN_DISPATCH_URL.
-func (d *edgeAgentDispatch) URL() string { return d.server.URL }
-
-// whoamiBody is Dispatch's body for a person's agent token: scopes is the scopes it holds, read
-// among them for a read-only token.
-func whoamiBody(t *testing.T, credential edgeAgentCredential, scopes []string, projects []string) []byte {
-	t.Helper()
-	body, err := json.Marshal(map[string]any{
-		"cut": nil, "kind": "agent", "owner": credential.owner, "project": nil, "scopes": scopes,
-		"service": nil, "session": nil, "sign_in_required": false,
-		"token_id": credential.id, "projects": append([]string{}, projects...),
-	})
-	if err != nil {
-		t.Fatalf("encode the whoami body of token %s: %v", credential.id, err)
-	}
-	return body
-}
-
-// live makes Dispatch accept credential, seeing its projects.
-func (d *edgeAgentDispatch) live(t *testing.T, credential edgeAgentCredential) {
-	t.Helper()
-	d.set(credential, edgeAgentAnswer{status: http.StatusOK, body: whoamiBody(t, credential, []string{"person"}, credential.projects)})
-}
-
-// sees makes Dispatch answer that credential sees projects now, from this moment: a project taken
-// off the token, or the person's loss of access to one, as Dispatch's answer shows either.
-func (d *edgeAgentDispatch) sees(t *testing.T, credential edgeAgentCredential, projects ...string) time.Time {
-	t.Helper()
-	d.set(credential, edgeAgentAnswer{status: http.StatusOK, body: whoamiBody(t, credential, []string{"person"}, projects)})
-	return time.Now()
-}
-
-// readOnly makes Dispatch answer credential as a read-only token.
-func (d *edgeAgentDispatch) readOnly(t *testing.T, credential edgeAgentCredential) {
-	t.Helper()
-	d.set(credential, edgeAgentAnswer{status: http.StatusOK, body: whoamiBody(t, credential, []string{"person", "read"}, credential.projects)})
-}
-
-// revoke makes Dispatch answer credential as a revoked token, from this moment, which it answers.
-func (d *edgeAgentDispatch) revoke(credential edgeAgentCredential) time.Time {
-	d.set(credential, edgeAgentAnswer{status: http.StatusUnauthorized, body: []byte(`{"code":"TOKEN_REVOKED","error":"this agent token was revoked"}`)})
-	return time.Now()
-}
-
-// stopAnswering makes Dispatch answer every ask about credential 503 from this moment, which it
-// answers; answerAgain ends that.
-func (d *edgeAgentDispatch) stopAnswering(credential edgeAgentCredential) time.Time {
-	d.mu.Lock()
-	d.stopped[credential.token] = true
-	d.mu.Unlock()
-	return time.Now()
-}
-
-func (d *edgeAgentDispatch) answerAgain(credential edgeAgentCredential) {
-	d.mu.Lock()
-	delete(d.stopped, credential.token)
-	d.mu.Unlock()
-}
-
-// setDown makes Dispatch answer every ask 503 while down is true.
-func (d *edgeAgentDispatch) setDown(down bool) {
-	d.mu.Lock()
-	d.down = down
-	d.mu.Unlock()
-}
-
-func (d *edgeAgentDispatch) set(credential edgeAgentCredential, answer edgeAgentAnswer) {
-	d.mu.Lock()
-	d.answers[credential.token] = answer
-	d.ids[credential.token] = credential.id
-	d.mu.Unlock()
-}
-
-// nameOf names token, a value a request carried, for a failure: by the id of the credential the
-// test made it for, else by what it is, never by the token itself.
-func (d *edgeAgentDispatch) nameOf(token string) string {
-	if token == "" {
-		return "none"
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if id, known := d.ids[token]; known {
-		return "token " + id
-	}
-	return "a token the test made no answer for"
 }
 
 // edgeAgentHub is the in-process hub with the real auth service in front of it, its admin user
@@ -410,13 +253,41 @@ func readEdgeAgentPlatformToken(raw string) (string, time.Time, time.Time, error
 	return claims.Sub, time.Unix(claims.Iat, 0), time.Unix(claims.Exp, 0), nil
 }
 
-// storeIssueEvent stores, as Dispatch publishes it, a comment on issue of project, and returns the
-// envelope with its stream sequence. Every project travels in its public form: the hub admits the
-// shared listener with a listener's grant, which reads no envoy_private_projects, so its view
-// holds no private project, and the edge's hold rests on Dispatch's answer alone.
+// storeIssueEvent stores, as Dispatch's outbox publishes it, a comment on issue of project
+// (dispatchCommentEnvelope), and returns the envelope with its stream sequence. Every project
+// travels in its public form: the hub admits the shared listener with a listener's grant, which
+// reads no envoy_private_projects, so its view holds no private project, and the edge's hold rests
+// on Dispatch's answer alone.
 func (h *edgeAgentHub) storeIssueEvent(t *testing.T, project, issue string) (contracts.Envelope, uint64) {
 	t.Helper()
-	return h.storeEvent(t, "dispatch", contracts.DispatchIssueSubject(project, issue, "comment.created"))
+	item, err := dispatchCommentEnvelope(project, issue)
+	if err != nil {
+		t.Fatalf("encode a comment on %s: %v", issue, err)
+	}
+	ack, err := h.js.Publish(item.Topic, marshalListenerEnvelope(t, item))
+	if err != nil {
+		t.Fatalf("store a comment on %s: %v", issue, err)
+	}
+	return item, ack.Sequence
+}
+
+// dispatchCommentEnvelope is the envelope Dispatch's outbox publishes for a comment on issue of
+// project: from dispatch, on the issue's comment.created subject, its payload the comment.created
+// event naming its project (issueEvent, comment), the one form of a Dispatch frame the hold's
+// rule passes to a session held to that project (dispatchFrameWithheld). It reports no test
+// failure itself, so a flow's own goroutine can call it.
+func dispatchCommentEnvelope(project, issue string) (contracts.Envelope, error) {
+	subject := contracts.DispatchIssueSubject(project, issue, "comment.created")
+	item := newEnvelope("dispatch", subject, "comment.created")
+	payload, err := json.Marshal(struct {
+		model.Event
+		Quiet bool `json:"quiet"`
+	}{Event: issueEvent(project, "comment.created", comment(issue, "a comment on "+issue))})
+	if err != nil {
+		return contracts.Envelope{}, err
+	}
+	item.Payload = string(payload)
+	return item, nil
 }
 
 // storeEvent stores a message of source on subject, as its publisher stores one, and returns the
@@ -450,10 +321,12 @@ func (h *edgeAgentHub) consumerOf(t *testing.T, session string) *natsgo.Consumer
 	return info
 }
 
-// edgeAgentConnection is one client connection the hub reports, with the user it authorized it
-// as: for an edge connection, the name the auth service gave it, edge-session/<machine>/<session>.
+// edgeAgentConnection is one client connection the hub reports: the name its client gave it, and
+// the user the hub authorized it as: for an edge connection, the name the auth service gave it,
+// edge-session/<machine>/<session>.
 type edgeAgentConnection struct {
 	CID            uint64 `json:"cid"`
+	Name           string `json:"name"`
 	AuthorizedUser string `json:"authorized_user"`
 }
 
@@ -740,11 +613,18 @@ func (s *edgeAgentStack) startEdge(t *testing.T, machine string) *listenerProces
 // edgeAgentClient is one caller's client of the listeners: its HTTP client and its websocket
 // dialer both connect from a loopback address of its own. The edge keys the per-address bucket a
 // request spends before Dispatch is asked on the caller's address (edge_forwarded.go), so callers
-// that share no address share no bucket, and a row's many asks spend no other row's.
+// that share no address share no bucket, and a row's many asks spend no other row's. Its sockets
+// hand each frame to the client's host once, as envoy-client's delivery ledger does (handOnce).
 type edgeAgentClient struct {
 	source string
 	http   *http.Client
 	dialer websocket.Dialer
+
+	handedMu sync.Mutex
+	// handed is each event id a socket of the client handed its host, by session: the client's
+	// delivery ledger, which outlives a socket, as envoy-client's does across the reopens of a
+	// session's socket.
+	handed map[string]map[string]bool
 }
 
 // edgeAgentSources numbers the loopback addresses edgeAgentClient connects from.
@@ -760,7 +640,28 @@ func newEdgeAgentClient() *edgeAgentClient {
 		source: source.String(),
 		http:   &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{DialContext: dial}},
 		dialer: websocket.Dialer{Subprotocols: []string{relaySubprotocol}, HandshakeTimeout: 10 * time.Second, NetDialContext: dial},
+		handed: map[string]map[string]bool{},
 	}
+}
+
+// handOnce reports whether a frame of session carrying eventID goes to the client's host: true
+// the first time, recording it, and false for every later frame of that event, which envoy-client
+// answers done and hands nobody (consumer-delivery.ts, receive: alreadyWritten, the ledger's
+// delivered). A frame with no event id is handed every time, as the client keys none.
+func (c *edgeAgentClient) handOnce(session, eventID string) bool {
+	if eventID == "" {
+		return true
+	}
+	c.handedMu.Lock()
+	defer c.handedMu.Unlock()
+	if c.handed[session] == nil {
+		c.handed[session] = map[string]bool{}
+	}
+	if c.handed[session][eventID] {
+		return false
+	}
+	c.handed[session][eventID] = true
+	return true
 }
 
 // call sends method path with body to the listener at port with header, and answers the status,
@@ -840,20 +741,23 @@ func requireEdgeRefusalReason(t *testing.T, status int, body string, want int, r
 	}
 }
 
-// edgeAgentDelivery is one msg frame a client's socket received: the envelope's event id and
-// topic, the subject the edge wrote, and when it arrived.
+// edgeAgentDelivery is one msg frame a client's socket handed its host: the envelope's event id
+// and topic, the subject the edge wrote, and when it arrived.
 type edgeAgentDelivery struct {
 	eventID, topic, subject string
 	at                      time.Time
 }
 
 // edgeAgentSocket is a client's relay socket on an edge, opened with an agent token as its
-// bearer: one goroutine reads every frame, answers each msg frame received and then done on the
-// receipt subject the frame names, as a session that wrote it does, and records it; it records
-// the close the server ends with. Writes after the close are dropped, so a row can watch a socket
-// the server closes without failing on a receipt it could no longer send.
+// bearer: one goroutine reads every frame and answers each msg frame received and then done on the
+// receipt subject the frame names, as envoy-client does, and records the frames it handed its
+// host: a frame of an event the client already handed is a re-send, answered and counted apart
+// (resent), as envoy-client answers it done and hands it nobody. It records the close the server
+// ends with. Writes after the close are dropped, so a row can watch a socket the server closes
+// without failing on a receipt it could no longer send.
 type edgeAgentSocket struct {
 	session string
+	client  *edgeAgentClient
 	conn    *websocket.Conn
 	writeMu sync.Mutex
 	pongs   chan struct{}
@@ -861,6 +765,7 @@ type edgeAgentSocket struct {
 
 	mu         sync.Mutex
 	deliveries []edgeAgentDelivery
+	resends    int
 	other      []string
 	closeCode  int
 	closeText  string
@@ -876,7 +781,7 @@ func (c *edgeAgentClient) dial(t *testing.T, port int, header http.Header, sessi
 	if err != nil {
 		return nil, response, err
 	}
-	s := &edgeAgentSocket{session: session, conn: conn, pongs: make(chan struct{}, 8), closed: make(chan struct{})}
+	s := &edgeAgentSocket{session: session, client: c, conn: conn, pongs: make(chan struct{}, 8), closed: make(chan struct{})}
 	conn.SetPongHandler(func(string) error {
 		select {
 		case s.pongs <- struct{}{}:
@@ -930,11 +835,20 @@ func (s *edgeAgentSocket) read() {
 		if raw, err := base64.StdEncoding.DecodeString(frame.Data); err == nil && json.Unmarshal(raw, &item) == nil {
 			delivery.eventID, delivery.topic = item.EventID, item.Topic
 		}
-		s.mu.Lock()
-		s.deliveries = append(s.deliveries, delivery)
-		s.mu.Unlock()
+		// envoy-client answers received first, then hands the frame to its host and answers done
+		// once written, or answers done at once for an event it already handed
+		// (consumer-delivery.ts, receive).
 		if frame.Reply != "" {
 			s.write(map[string]any{"op": "pub", "subject": frame.Reply, "data": base64.StdEncoding.EncodeToString([]byte(relayReplyReceived))})
+		}
+		s.mu.Lock()
+		if s.client.handOnce(s.session, delivery.eventID) {
+			s.deliveries = append(s.deliveries, delivery)
+		} else {
+			s.resends++
+		}
+		s.mu.Unlock()
+		if frame.Reply != "" {
 			s.write(map[string]any{"op": "pub", "subject": frame.Reply, "data": base64.StdEncoding.EncodeToString([]byte(relayReplyDone))})
 		}
 	}
@@ -976,14 +890,22 @@ func (s *edgeAgentSocket) close() {
 	_ = s.conn.Close()
 }
 
-// received is every delivery so far.
+// received is every delivery to the host so far.
 func (s *edgeAgentSocket) received() []edgeAgentDelivery {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.Clone(s.deliveries)
 }
 
-// count is how many times the socket received eventID.
+// resent is how many frames of an event the client had already handed its host the socket
+// received again and answered done.
+func (s *edgeAgentSocket) resent() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.resends
+}
+
+// count is how many times the socket handed eventID to the host.
 func (s *edgeAgentSocket) count(eventID string) int {
 	n := 0
 	for _, delivery := range s.received() {
@@ -1115,8 +1037,12 @@ func (h *edgeAgentHub) startFlow(t *testing.T, interval time.Duration, issues ma
 		defer ticker.Stop()
 		for {
 			for _, project := range projects {
-				subject := contracts.DispatchIssueSubject(project, issues[project], "comment.created")
-				item := newEnvelope("dispatch", subject, "a comment on "+issues[project])
+				item, err := dispatchCommentEnvelope(project, issues[project])
+				if err != nil {
+					t.Errorf("encode a comment on %s: %v", issues[project], err)
+					return
+				}
+				subject := item.Topic
 				data, err := json.Marshal(item)
 				if err != nil {
 					t.Errorf("encode a comment on %s: %v", issues[project], err)

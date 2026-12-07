@@ -128,8 +128,8 @@ func startFailureLine(err error, start *natsStart, environment func(string) (str
 // leaves no connection to close: each of its tries closed its own client before it returned. The
 // error returns only when exit does, as a test's exit does, so a test runs the step's whole failure
 // on the start's held clock (heldStart) without ending its process.
-func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
-	client, err := connectListenerBus(cfg, edge, instance, start)
+func openListenerBus(cfg config.Service, instance string, start *natsStart, lines *log.Logger, environment func(string) (string, bool), exit func(int)) (*bus.Client, error) {
+	client, err := connectListenerBus(cfg, instance, start)
 	if err != nil {
 		lines.Print(startFailureLine(err, start, environment))
 		exit(1)
@@ -137,14 +137,24 @@ func openListenerBus(cfg config.Service, edge *edgeGrant, instance string, start
 	return client, err
 }
 
+// connectListenerBus opens the listener's main client as instance. It owns the stream
+// (bus.ConnectOwningStream, listenerStreamOptions): it creates it when the server has none and
+// keeps its configuration. Its start waits out a refusal of its credential, of the connect or of a
+// request of the stream's reconcile, for up to start's wait (natsStart.options,
+// bus.WithCredentialWait), handing each refusal to start, which /healthz answers 503 naming while
+// it lasts and which forgets it once the connect has got in (natsStart.admitted).
+func connectListenerBus(cfg config.Service, instance string, start *natsStart) (*bus.Client, error) {
+	name := bus.WithName("envoy-listener " + instance)
+	return bus.ConnectOwningStream(cfg.NATSURLs, append(append(listenerStreamOptions(cfg), name), start.options()...)...)
+}
+
 // startSessionDelivery opens the listener's session-consumer connection (connectSessionDelivery)
 // as a connect of the start: on cfg's servers, with inactiveThreshold, the listener's main client,
-// stream, its view and its session registry, and, on an edge listener, its inbox prefix
-// (edgeGrant.connectOptions), waiting out a refusal of the credential under the start's bound
-// (natsStart.options), which /healthz reports while it lasts, and forgotten once its connect gets
-// in, before the check of the server's version that follows it.
-func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, edge *edgeGrant, start *natsStart) (*sessionDelivery, error) {
-	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, sessions, logger, append(edge.connectOptions(), start.options()...)...)
+// stream, its view and its session registry, waiting out a refusal of the credential under the
+// start's bound (natsStart.options), which /healthz reports while it lasts, and forgotten once its
+// connect gets in, before the check of the server's version that follows it.
+func startSessionDelivery(cfg config.Service, inactiveThreshold time.Duration, stream *bus.Client, view *privateProjects, sessions *session.SessionRegistry, logger *logging.Logger, start *natsStart) (*sessionDelivery, error) {
+	return connectSessionDelivery(cfg.NATSURLs, inactiveThreshold, stream, view, sessions, logger, start.options()...)
 }
 
 // healthz is next, answering /healthz, behind the start's own answer while it waits out a refusal

@@ -161,3 +161,51 @@ func edgeHopTokenOf(t *testing.T, stack *edgeAgentStack, machine string) string 
 	t.Fatalf("the edge %s was started with no %s", machine, edgeAgentEnvUpstreamTokenFile)
 	return ""
 }
+
+// requireEdgeStartRefused starts machine's edge from its settings with setting set to value
+// beside them, and fails the test unless the edge refuses to start, naming setting.
+func requireEdgeStartRefused(t *testing.T, stack *edgeAgentStack, machine, setting, value string) {
+	t.Helper()
+	refused := startEdgeAgentProcess(t, stack.binary, "an edge started with "+setting, machine,
+		append(stack.edgeEnvOf(t, machine), setting+"="+value)...)
+	select {
+	case <-refused.Exited:
+	case <-time.After(listenerWaitBound(t)):
+		t.Fatalf("the edge started with %s beside its edge settings was still running %s later; it must refuse to start:\n%s",
+			setting, listenerWaitBound(t), refused.Output.String())
+	}
+	if out := refused.Output.String(); refused.Cmd.ProcessState.Success() || !strings.Contains(out, setting) {
+		t.Errorf("the edge started with %s exited %v, want a refusal naming %s:\n%s", setting, refused.Cmd.ProcessState, setting, out)
+	}
+}
+
+// TestEdgeNoBrokerRouteStartsWithNoBrokerSetting holds the second clause of R4: the edge holds no
+// broker client or URL. It starts from its settings, none of which is a broker setting, and
+// serves; an edge started with any broker setting beside them (ENVOY_AGENT_SECRETS_URL, its
+// account token file, its Google audience) refuses to start, naming the setting. Control: the edge
+// started from its settings alone answers /readyz 200.
+func TestEdgeNoBrokerRouteStartsWithNoBrokerSetting(t *testing.T) {
+	t.Parallel()
+	stack := startEdgeAgentStack(t, edgeAgentStackOptions{noShared: true})
+	brokerSettings := []string{EnvBrokerURL, EnvBrokerAccountTokenFile, EnvBrokerGoogleAudience}
+	for _, entry := range stack.edgeEnv[edgeAgentMachineA] {
+		name, _, _ := strings.Cut(entry, "=")
+		if slices.Contains(brokerSettings, name) || strings.HasPrefix(name, "ENVOY_AGENT_SECRETS_") {
+			t.Errorf("the edge was started with the broker setting %s", name)
+		}
+	}
+	tokenFile := filepath.Join(t.TempDir(), "broker-account-token")
+	if err := os.WriteFile(tokenFile, []byte("a broker account token"), 0o600); err != nil {
+		t.Fatalf("write the broker account token file: %v", err)
+	}
+	for _, row := range []struct{ setting, value string }{
+		{EnvBrokerURL, "https://broker.example"},
+		{EnvBrokerAccountTokenFile, tokenFile},
+		{EnvBrokerGoogleAudience, "https://broker.example"},
+	} {
+		t.Run(row.setting, func(t *testing.T) {
+			t.Parallel()
+			requireEdgeStartRefused(t, stack, edgeAgentMachineA, row.setting, row.value)
+		})
+	}
+}

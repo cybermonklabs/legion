@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/logging"
-	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -638,69 +637,46 @@ func TestANakGapReMarkRunsOffTheReceiptCallback(t *testing.T) {
 	})
 }
 
-// A frame of a session this replica admitted no registration of is held unacknowledged, for the
-// consumer to deliver again once the session registers here, never acknowledged away: edgeWithholds
-// answers frameHold for it (the relay loop's `case frameHold: continue`), not frameDrop (which
-// acknowledges and counts). This row fails if a not-admitted frame is acknowledged instead of held.
-func TestTheRelayHoldsANotAdmittedFrameRatherThanAcknowledgingIt(t *testing.T) {
+// The relay loop holds a frame the held session's rule cannot place yet rather than acknowledging
+// it: edgeWithholds answers frameHold for a limited member's Slack frame while the view cannot
+// tell each channel's project (a project's key holds a value that is no record, so that project
+// answers unknown, limitedFrameVerdict), and the loop's `case frameHold: continue` leaves the frame
+// pending for the consumer to deliver it again once the view can tell. This row fails if the loop
+// acknowledges a held frame (acknowledgeWithheld in place of the continue): the consumer's ack
+// floor would then pass the frame.
+func TestTheRelayLoopHoldsAFrameItsRuleCannotPlaceYet(t *testing.T) {
 	t.Parallel()
-	m := &sessionRelays{repositories: &edgeRepositories{}, delivery: allPublicSessionDelivery()}
-	msg := bus.SessionMessage{Subject: contracts.LegacyAgentSubject("ses_unadmitted"), Data: []byte(`{"topic":"notifications.agent.ses_unadmitted"}`)}
-	if verdict := m.edgeWithholds("ses_unadmitted", sessionAdmission{}, false, limitation{}, msg); verdict.action != frameHold {
-		t.Fatalf("edgeWithholds for a session this replica admitted no registration of = action %d, reason %q; want it held (frameHold, unacknowledged), not acknowledged away",
-			verdict.action, verdict.reason)
-	}
-}
-
-// The relay loop holds a frame of a session this replica no longer admits rather than
-// acknowledging it: edgeWithholds answers frameHold, and the loop's `case frameHold: continue`
-// leaves the frame pending for the consumer to deliver it again once the session registers here.
-// The session is admitted when relayNATS passes its own not-admitted guard, and the admission is
-// forgotten during the restart's stored-row read, before the first frame is pulled, so the loop
-// reaches the hold with no admission - the window a prune opens before the relay applies the same
-// pass's lapse. This row fails if the loop acknowledges a held frame (acknowledgeWithheld in place
-// of the continue): the consumer's ack floor would then pass the frame.
-func TestTheRelayLoopHoldsAFrameWhoseAdmissionWasForgotten(t *testing.T) {
-	t.Parallel()
-	met := metrics.New()
-	grant, err := newEdgeGrant("edge-a", []string{"PRIV"}, met)
-	if err != nil {
-		t.Fatalf("the edge's grant: %v", err)
-	}
-	rig := newRelayRigUnownedAs(t, relayPauseFirst, relayPauseMax, grant)
-	rig.relays.clock = clocktest.New(time.Unix(0, 0))
-	rig.relays.repositories = &edgeRepositories{withheld: newEdgeWithheldCounter(met)}
-
+	rig := newEdgeRig(t)
 	const sessionID = "ses_relay_loop_hold"
-	agent := contracts.LegacyAgentSubject(sessionID)
-	rig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
+	const slackTopic = "notifications.slack.T0HOLD.C0HOLD"
+	person := personOf(sessionID)
+	rig.limit(person, []string{"PRIV"})
+	// The session follows the Slack channel through a registration no hold holds, so its consumer
+	// takes the channel's frames, and is then admitted as the limited member held to PRIV, whose
+	// frames the relay holds to PRIV (sessionAdmissions, read again for each frame).
+	rig.sessionConsumerRig.subscribe(t, consumerRegistration(sessionID, "epoch-1", slackTopic+".>"))
 	rig.requireConsumer(t, sessionID)
-	_, seq := rig.storeEvent(t, agent)
-
-	// Admit the session so relayNATS enters its loop, then forget the admission during the
-	// restart's stored-row read, before the first frame is pulled: the loop then judges the frame
-	// with no admission, as it does in the window between a prune and the relay applying the lapse.
-	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"}, "")
-	var once sync.Once
-	rig.deps.consumers.afterStoredRowRead = func() {
-		once.Do(func() {
-			rig.deps.consumers.admissions.prune(time.Now().Add(time.Hour), func(string) bool { return true })
-		})
+	rig.deps.consumers.admissions.admit(sessionID, []string{"PRIV"}, person)
+	revision, err := rig.bucket.Put("BROKE", []byte(`{"not":"a record"}`))
+	if err != nil {
+		t.Fatalf("write a value that is no record at the bucket's key BROKE: %v", err)
 	}
+	testwait.Eventually(t, "the view to apply the value that is no record and answer BROKE unknown", func() bool {
+		rig.view.mu.Lock()
+		applied := rig.view.applied >= revision
+		rig.view.mu.Unlock()
+		return applied && rig.view.project("BROKE").unknown()
+	})
+	if _, _, err := rig.view.slackChannel("C0HOLD"); err == nil {
+		t.Fatal("UNKNOWN: the view tells the Slack channel's project while BROKE answers unknown, so the rule would not hold the frame")
+	}
+	_, seq := rig.storeEvent(t, slackTopic+".message")
 
-	ctx, cancel := context.WithCancel(context.Background())
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		rig.relays.relayNATS(ctx, &relayRun{sessionID: sessionID, outstanding: map[string]*relayFrame{}})
-	}()
 	// Wait for the loop to pull the frame; it then holds it (or, under the mutation, acknowledges it).
 	testwait.Eventually(t, "the relay to pull the held frame", func() bool {
 		info, infoErr := rig.consumers.Info(context.Background(), sessionID)
 		return infoErr == nil && info.Delivered.Consumer >= 1
 	})
-	cancel()
-	testwait.Receive(t, "the relay loop to stop after cancellation", done)
 	// The held frame is still pending, acknowledged by nobody; a loop that acknowledged it would
 	// have advanced the consumer's ack floor past it.
 	requireStillPending(t, rig.consumers, sessionID, seq)

@@ -81,10 +81,6 @@ type listenerAPIAuth struct {
 	google *googleIdentities
 	// brokers takes access tokens the secrets broker issued; nil on a listener that takes none.
 	brokers *brokerTokens
-	// edgeProjects is ENVOY_EDGE_PROJECTS (config.Service.EdgeProjects): the projects an edge
-	// listener serves, empty on every other listener. Non-empty, /v1 admits a broker token alone,
-	// and only one EdgeAdmits admits (project_scope.go).
-	edgeProjects []string
 	// privateProjects is the listener's view of envoy_private_projects (private_projects.go): when
 	// the view answers a verified broker token's person limited (limitation), apiAuth marks the
 	// request held to the projects the person is held to (withLimitedHold), and while it cannot
@@ -126,11 +122,10 @@ func (a listenerAPIAuth) clk() clock.Clock {
 }
 
 // requiresBearer reports whether /v1 takes a bearer, which is what closes it to a caller that
-// presents none. An edge listener always does: it admits a broker token alone. The edge hop
-// (edgeHop) is no such bearer: it admits only a request that also carries an agent token, so
-// configuring it closes /v1 to no caller.
+// presents none. The edge hop (edgeHop) is no such bearer: it admits only a request that also
+// carries an agent token, so configuring it closes /v1 to no caller.
 func (a listenerAPIAuth) requiresBearer() bool {
-	return a.token != "" || a.verifier != nil || a.google != nil || len(a.edgeProjects) > 0
+	return a.token != "" || a.verifier != nil || a.google != nil
 }
 
 // googleIdentities admits a caller by its own Google identity token, the credential of a caller
@@ -462,10 +457,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		r, read := auth.readEdgeCaller(w, r)
-		if !read {
-			return
-		}
 		// An agent token is judged before every other credential, and only as an edge's forward
 		// (admitForwarded): a request that carries one is no caller of any other branch, so no
 		// open /v1 serves it and no other bearer beside it is weighed.
@@ -499,14 +490,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 		}
 		_, presented := ciphertoken.Presented(r)
 		if auth.brokers != nil && presented {
-			// An edge listener gives a body-less request its proof back on a 503
-			// (proofReleasingWriter), so the one retry Google's load balancer sends of it is not
-			// refused as a replay. No other listener has that balancer in front of it.
-			var spend *proofSpend
-			if r.ContentLength == 0 && len(auth.edgeProjects) > 0 {
-				spend = &proofSpend{}
-				r = r.WithContext(withProofSpend(r.Context(), spend))
-			}
 			caller, err := auth.brokers.verify(r)
 			if err != nil {
 				refuseBrokerToken(w, auth.logger, r, auth.brokers, err)
@@ -521,28 +504,12 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 				return
 			}
 			ctx := withBrokerCaller(r.Context(), caller)
-			if len(auth.edgeProjects) > 0 {
-				if err := EdgeAdmits(auth.edgeProjects, caller); err != nil {
-					auth.logger.Warn("listener: edge listener refused a broker token",
-						slog.String("session", caller.Session),
-						slog.String("reason", err.Error()),
-						slog.Any("served", auth.edgeProjects),
-						slog.String("path", r.URL.Path))
-					writeJSON(w, http.StatusForbidden, listenerwire.EdgeRefusal{Reason: edgeTokenNotAdmitted, Error: err.Error()})
-					return
-				}
-				ctx = withEdgeHold(ctx, auth.logger)
-			} else {
-				switch limit := auth.privateProjects.limitation(caller.Person, caller.Projects); {
-				case limit.state == limitLimited:
-					ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
-				case limit.state == limitUnknown && caller.Person != "":
-					writeUnconfirmed(w, requestRecordOf(r))
-					return
-				}
-			}
-			if spend != nil {
-				w = &proofReleasingWriter{ResponseWriter: w, r: r, spend: spend, logger: auth.logger}
+			switch limit := auth.privateProjects.limitation(caller.Person, caller.Projects); {
+			case limit.state == limitLimited:
+				ctx = withLimitedHold(ctx, limit.projects, auth.privateProjects, auth.logger)
+			case limit.state == limitUnknown && caller.Person != "":
+				writeUnconfirmed(w, requestRecordOf(r))
+				return
 			}
 			admit(w, r.WithContext(ctx), credentialBroker)
 			return
@@ -555,13 +522,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 			admit(w, r, credentialNone)
 			return
 		}
-		// An edge listener admits a broker token alone (EdgeAdmits): whatever else a request
-		// presents, it is refused here as an unknown credential is, before any bearer is compared.
-		if len(auth.edgeProjects) > 0 {
-			writeJSONError(w, http.StatusUnauthorized, "unauthorized")
-			return
-		}
-
 		authorization := r.Header.Get("Authorization")
 		if auth.token != "" && subtle.ConstantTimeCompare(
 			[]byte(authorization),
@@ -594,31 +554,6 @@ func apiAuth(auth listenerAPIAuth, next http.Handler) http.Handler {
 
 		writeJSONError(w, http.StatusUnauthorized, "unauthorized")
 	})
-}
-
-// readEdgeCaller is r as an edge listener reads it before anything else of it: carrying the
-// address Google's load balancer forwarded for its caller (withCallerAddress), which the broker
-// token's introspection bucket keys on (listenerSourceAddress), so the address is read once,
-// here. It reports false when it refused r, a request from the balancer's proxies that names no
-// such address (edgeCallerAddress), with the 400 and the log line that says why. Every other
-// listener's r is answered as it is.
-func (a listenerAPIAuth) readEdgeCaller(w http.ResponseWriter, r *http.Request) (*http.Request, bool) {
-	if len(a.edgeProjects) == 0 {
-		return r, true
-	}
-	address, forwarded, err := edgeCallerAddress(r)
-	if err != nil {
-		a.logger.Warn("listener: edge request without the address Google's load balancer forwards",
-			slog.String("reason", err.Error()),
-			slog.String("path", r.URL.Path),
-			slog.String("remote", r.RemoteAddr))
-		writeJSONError(w, http.StatusBadRequest, edgeForwardedRefusal)
-		return nil, false
-	}
-	if forwarded {
-		r = r.WithContext(withCallerAddress(r.Context(), address))
-	}
-	return r, true
 }
 
 // refuseBrokerToken answers a DPoP presentation this listener did not admit, and logs the one
@@ -682,7 +617,7 @@ func refuseBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Re
 // presentation writes, under the class membership_held.
 func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request, caller ciphertoken.Caller) {
 	logger.Warn("listener: broker token rejected",
-		slog.String("reason", relaySocketReasonMembershipHeld),
+		slog.String("reason", brokerReasonMembershipHeld),
 		slog.String("path", r.URL.Path))
 	writeJSON(w, http.StatusUnauthorized, listenerwire.APIError{Code: "MEMBERSHIP_HELD", Error: fmt.Sprintf(
 		"Dispatch holds %s's credentials; they work again once Dispatch confirms them", caller.Person)})
@@ -698,12 +633,20 @@ func refuseHeldBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *htt
 // class deadline_passed.
 func refuseLapsedBrokerToken(w http.ResponseWriter, logger *logging.Logger, r *http.Request) {
 	logger.Warn("listener: broker token rejected",
-		slog.String("reason", relaySocketReasonDeadlinePassed),
+		slog.String("reason", brokerReasonDeadlinePassed),
 		slog.String("path", r.URL.Path))
 	w.Header().Set("Retry-After", "60")
 	writeJSON(w, http.StatusServiceUnavailable, listenerwire.APIError{Code: "BROKER_UNAVAILABLE",
 		Error: "whether this token's person may still act could not be read; try again in a minute"})
 }
+
+// The classes of a refused broker token that passed every check of this listener but the
+// broker's answer for its person (refuseHeldBrokerToken, refuseLapsedBrokerToken), as the log
+// names them.
+const (
+	brokerReasonMembershipHeld = "membership_held"
+	brokerReasonDeadlinePassed = "deadline_passed"
+)
 
 // brokerTokenCheckFailed is the class of a presentation this listener could not judge at all:
 // its spent-proof store did not answer. It is this listener's own failure, so refuseBrokerToken
@@ -981,9 +924,6 @@ func describeListenerAPIAuth(auth listenerAPIAuth, issuer string) string {
 		named = append(named, "google "+auth.google.audience+" for "+strings.Join(auth.google.accounts, ", "))
 	}
 	if described := auth.brokers.describe(); described != "" {
-		if len(auth.edgeProjects) > 0 {
-			described += " alone, as the edge listener of " + strings.Join(auth.edgeProjects, ", ")
-		}
 		named = append(named, described)
 	}
 	if described := auth.edgeHop.describe(); described != "" {

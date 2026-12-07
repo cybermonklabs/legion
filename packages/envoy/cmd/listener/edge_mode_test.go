@@ -1,23 +1,19 @@
 package main
 
-// edge_mode_test.go holds the edge listener's request rules on a real bus: the admission, the
-// topics a session follows and the stored topics a plan brings in, the roles a session claims,
-// the sends and publishes, the reads, the start, and the record of the registering token's
-// projects on each session. The rows of the roles a session brings to the edge and of a role read
-// naming an outside holder are in edge_roles_test.go, the GitHub rows in
-// edge_repositories_test.go, and the rig every one of them runs on is in edge_rig_test.go.
-//
-// Every row reads the projects its listener serves from ENVOY_EDGE_PROJECTS when the test's own
-// environment sets it, and serves PRIV otherwise (edgeTestProjects). So the control every row is
-// run under once is the same command with ENVOY_EDGE_PROJECTS set empty: the listener is in no
-// edge mode, answers as every listener does today, and each row fails naming the call it expected
-// refused.
+// edge_mode_test.go holds the request rules of a session a listener holds to some projects (a
+// limited member's, withLimitedHold, and an edge-forwarded agent token's, withAgentHold) on a real
+// bus: the topics a session follows and the stored topics a plan brings in, the roles a session
+// claims, the sends and publishes, the reads, and the record of the registering token's projects
+// on each session; and the edge listener's start. The rows of the roles a session brings to a hold
+// and of a role read naming an outside holder are in edge_roles_test.go, and the rig every one of
+// them runs on is in edge_rig_test.go: a listener that holds each limited member's session to its
+// token's projects (newEdgeRig). The control of a row is the same row on a rig that holds no
+// session (newEdgeRigHolding with held false), which answers as every listener does, and each row
+// fails there naming the call it expected refused.
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os/exec"
@@ -26,141 +22,15 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
-	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
 )
-
-// The admission: an edge listener admits a broker token alone, and only one whose projects are
-// all among the ones it serves, of project scope named or person; every other caller is refused
-// before any handler runs, and a refusal names what the token carries and never a project the
-// edge serves that the token does not list, which may be another customer's private project. A
-// job's named token is admitted for its one project as a person's is, and a job's public token is
-// refused naming its scope, whatever it lists: no edge's list bounds the public projects it
-// reaches. The exported admission (EdgeAdmits) is the very rule apiAuth asks.
-func TestEdgeAdmitsOnlyTokensOfItsProjects(t *testing.T) {
-	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := ciphertokentest.NewStubBroker(t)
-	caller := ciphertokentest.NewCaller(t)
-	reached := 0
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		reached++
-		w.WriteHeader(http.StatusNoContent)
-	})
-	logger := logging.NewWithWriter("test-machine", io.Discard)
-	handler := apiAuth(listenerAPIAuth{brokers: listenerBrokerTokens(t, broker), edgeProjects: projects, privateProjects: allPublicView(), logger: logger}, next)
-	answer := func(session, scope string, projects ...string) ciphertoken.Introspection {
-		got := sessionAnswer(session, "outside@example.com", caller.JKT())
-		got.ProjectScope, got.Projects = scope, projects
-		return got
-	}
-	service := serviceAnswer("ses_service", "example-fleet", caller.JKT())
-	consented := answer("ses_consented", ciphertoken.ProjectScopeConsented, "PRIV")
-	consented.Scope, consented.SignIn = "person", "6f1f9d5e-3c2a-4b7e-9d1a-0b5e2a9c7d11"
-	for _, tc := range []struct {
-		name   string
-		answer *ciphertoken.Introspection
-		header string
-		admit  bool
-		status int
-		// names is what the refusal's text says of the token, where the row holds it.
-		names string
-	}{
-		{name: "a named token of the project it serves", answer: new(answer("ses_named", ciphertoken.ProjectScopeNamed, "PRIV")), admit: true},
-		{name: "a person token listing only that project", answer: new(answer("ses_person", ciphertoken.ProjectScopePerson, "PRIV")), admit: true},
-		{name: "a consented token listing only that project", answer: &consented, admit: true},
-		{name: "a person token listing a project it does not serve beside it", answer: new(answer("ses_two", ciphertoken.ProjectScopePerson, "INFRA", "PRIV")), status: http.StatusForbidden},
-		{name: "a named token of another project", answer: new(answer("ses_other", ciphertoken.ProjectScopeNamed, "INFRA")), status: http.StatusForbidden},
-		{name: "a person token listing no project", answer: new(answer("ses_none", ciphertoken.ProjectScopePerson)), status: http.StatusForbidden},
-		{name: "a service's token, which lists none", answer: &service, status: http.StatusForbidden},
-		{name: "a job's named token of the project it serves", answer: new(jobAnswer("ses_job_named", ciphertoken.ProjectScopeNamed, caller.JKT(), "PRIV")), admit: true},
-		{name: "a job's named token of another project", answer: new(jobAnswer("ses_job_other", ciphertoken.ProjectScopeNamed, caller.JKT(), "ACME")), status: http.StatusForbidden},
-		{name: "a job's public token listing only the project it serves", answer: new(jobAnswer("ses_job_public", ciphertoken.ProjectScopePublic, caller.JKT(), "PRIV")), status: http.StatusForbidden, names: `project scope is "public"`},
-		{name: "a read-only token", answer: new(readOnlyAnswer("ses_reader", "example-reader", caller.JKT())), status: http.StatusUnauthorized},
-		{name: "no credential at all", status: http.StatusUnauthorized},
-		{name: "a shared bearer", header: "Bearer some-shared-token", status: http.StatusUnauthorized},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			reached = 0
-			var request *http.Request
-			switch {
-			case tc.answer != nil:
-				token := "token-" + tc.answer.Session
-				broker.Says(token, *tc.answer)
-				request = brokerTokenRequest(t, caller, http.MethodGet, "/v1/sessions", token, "")
-			default:
-				request = httptest.NewRequest(http.MethodGet, "/v1/sessions", nil)
-				request.Host = "127.0.0.1:9020"
-				if tc.header != "" {
-					request.Header.Set("Authorization", tc.header)
-				}
-			}
-			recorder := httptest.NewRecorder()
-			handler.ServeHTTP(recorder, request)
-			if tc.admit {
-				if recorder.Code != http.StatusNoContent || reached != 1 {
-					t.Fatalf("GET /v1/sessions under %s: status %d, reached the handler %d times (%s), want it admitted", tc.name, recorder.Code, reached, recorder.Body.String())
-				}
-				return
-			}
-			if recorder.Code != tc.status || reached != 0 {
-				t.Fatalf("GET /v1/sessions under %s: status %d, reached the handler %d times (%s), want %d before any handler", tc.name, recorder.Code, reached, recorder.Body.String(), tc.status)
-			}
-			if tc.names != "" {
-				var refusal listenerwire.EdgeRefusal
-				if err := json.Unmarshal(recorder.Body.Bytes(), &refusal); err != nil || !strings.Contains(refusal.Error, tc.names) {
-					t.Fatalf("the refusal of %s reads %s (%v), want it to name %s", tc.name, recorder.Body.String(), err, tc.names)
-				}
-			}
-			if tc.answer != nil {
-				requireNoServedProjectNamed(t, recorder.Body.String(), projects, tc.answer.Projects, "the refusal of "+tc.name)
-			}
-		})
-	}
-	// The exported rule, as apiAuth asks it of each request's caller.
-	for _, tc := range []struct {
-		caller ciphertoken.Caller
-		admit  bool
-	}{
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: []string{"PRIV"}}, true},
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: ciphertoken.ProjectScopePerson, Projects: []string{"INFRA", "PRIV"}}, false},
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: ciphertoken.ProjectScopePerson}, false},
-		{ciphertoken.Caller{Session: "s", Service: "f", ProjectScope: ciphertoken.ProjectScopeNone, ReadOnly: true}, false},
-		{ciphertoken.Caller{Session: "s", Person: "p", ProjectScope: "elsewhere", Projects: []string{"PRIV"}}, false},
-	} {
-		err := EdgeAdmits(projects, tc.caller)
-		if tc.admit != (err == nil) {
-			t.Errorf("EdgeAdmits(%v, %+v) = %v, want admitted %t", projects, tc.caller, err, tc.admit)
-		}
-		if err != nil && !errors.Is(err, ErrEdgeNotAdmitted) {
-			t.Errorf("EdgeAdmits(%v, %+v) = %v, which is not ErrEdgeNotAdmitted", projects, tc.caller, err)
-		}
-		if err != nil {
-			requireNoServedProjectNamed(t, err.Error(), projects, tc.caller.Projects, fmt.Sprintf("EdgeAdmits(%+v)", tc.caller))
-		}
-	}
-}
-
-// requireNoServedProjectNamed fails the test when text, an admission refusal's, names a project
-// of served that listed, the refused token's own projects, does not hold: the edge tells a token
-// it refuses nothing of the projects it serves.
-func requireNoServedProjectNamed(t *testing.T, text string, served, listed []string, what string) {
-	t.Helper()
-	for _, project := range served {
-		if !slices.Contains(listed, project) && strings.Contains(text, project) {
-			t.Errorf("%s reads %q: it names %s, a project the edge serves and the token does not list", what, text, project)
-		}
-	}
-}
 
 // Every subject of no project but GitHub's is refused 403 topic_not_in_project: the
 // intakes, the shared wake, the listener's own lanes.
@@ -212,17 +82,13 @@ func TestAnEdgeRefusesAnotherProjectsTopicAndEveryWildcardAcrossProjects(t *test
 	), http.StatusOK, "a registration following PRIV's topics")
 }
 
-// A token that lists two projects the edge serves is admitted and held to both, as a token of
-// one project is held to it: its session follows the topics of each and claims a role of each,
-// and is refused another project's topic and role. Control: with edge mode off (the listener then
-// serves no project) the INFRA topic and the INFRA role are taken.
+// A token that lists two projects is held to both, as a token of one project is held to it: its
+// session follows the topics of each and claims a role of each, and is refused another project's
+// topic and role. Control: on a listener that holds no session the INFRA topic and the INFRA role
+// are taken.
 func TestAnEdgeHoldsATokenOfTwoServedProjectsToBoth(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	if len(projects) > 0 {
-		projects = []string{"PRIV", "SECOND"}
-	}
-	rig := newEdgeRigServing(t, projects)
+	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_two_projects"
 	token := rig.personToken(sessionID, "PRIV", "SECOND")
 	requireStatus(t, rig.subscribe(t, token, sessionID, "notifications.dispatch.issue.PRIV.>", "notifications.dispatch.issue.SECOND.>"),
@@ -238,13 +104,11 @@ func TestAnEdgeHoldsATokenOfTwoServedProjectsToBoth(t *testing.T) {
 	requireEdgeRefusal(t, claim("legion-infra-infra-1-tester"), http.StatusForbidden, "role_not_in_project", "a claim of legion-infra-infra-1-tester")
 }
 
-// The publish rule: an edge session publishes only a role subject of its project in the form
-// that names the project, for a role that works for that project (contracts.ClaimProject): a
-// Legion role of the project, or a free-form role under it. Anything else is 403
-// topic_not_published, a Legion role of another project named under this one among it. A publish
-// the rule takes reaches the role's holder, and one to a role of the project that no session holds
-// is the 404 unclaimed, since the edge's grant keeps no role message for a next holder
-// (keepForNextHolder).
+// The publish rule: a held session publishes only a role subject of its project in the form that
+// names the project, for a role that works for that project (contracts.ClaimProject): a Legion
+// role of the project, or a free-form role under it. Anything else is 403 topic_not_published, a
+// Legion role of another project named under this one among it. A publish the rule takes reaches
+// the role's holder.
 func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -276,9 +140,6 @@ func TestEdgePublishesOnlyRoleSubjectsOfItsProjects(t *testing.T) {
 		published = append(published, publishToHeldRole(t, rig, token, sessionID, held.topic))
 	}
 	requireFrames(t, standIn.collect(t, len(published), 10*time.Second), published...)
-	unheld := contracts.RoleSubject("PRIV", "legion-priv-priv-2-tester")
-	body := fmt.Sprintf(`{"topic":%q,"message":"for no holder","source":"agent","source_session":%q}`, unheld, sessionID)
-	requireEdgeRefusal(t, rig.call(t, http.MethodPost, token, "/v1/messages/publish", body), http.StatusNotFound, "unclaimed", "a publish to "+unheld+", a role of PRIV no session holds")
 }
 
 // The send rule: an edge session sends only to a session whose token lists one of its token's
@@ -444,49 +305,56 @@ func TestEdgeSessionEntryRecordsTheRegisteringTokensProjects(t *testing.T) {
 	}
 }
 
-// The start rule: an edge listener refuses to start beside any credential that admits a caller by
-// something other than a broker token, beside webhooks, and without the whole broker-token group;
-// each refusal names the variable. The last row starts the built binary that way.
+// The start rule of edge mode: an edge listener (ENVOY_EDGE_UPSTREAM_URL) refuses to start beside
+// any setting it does not read that would admit a caller by something other than a Dispatch agent
+// token, hold a project list, reach the secrets broker, connect to NATS as a stored seed or serve a
+// route it does not, each refusal naming the variable; and every listener, an edge or not, refuses
+// the retired ENVOY_EDGE_PROJECTS, naming it and that the edge reads each token's projects from
+// Dispatch. A setting set blank is unset. The last row starts the built binary that way.
 func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := []string{
-		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
-		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
-		"ENVOY_PUBLIC_URL=https://edge.example",
-	}
 	for _, tc := range []struct {
 		extra []string
-		drop  string
 		names string
 	}{
 		{extra: []string{"ENVOY_API_TOKEN=shared"}, names: "ENVOY_API_TOKEN"},
-		{extra: []string{"ENVOY_OIDC_ISSUER=https://issuer.example", "ENVOY_OIDC_AUDIENCE=envoy"}, names: "ENVOY_OIDC_ISSUER"},
+		{extra: []string{"ENVOY_OIDC_ISSUER=https://issuer.example", "ENVOY_OIDC_AUDIENCE=envoy"}, names: "ENVOY_OIDC_AUDIENCE, ENVOY_OIDC_ISSUER"},
 		{extra: []string{"ENVOY_OIDC_ACCOUNTS=system:serviceaccount:a:b"}, names: "ENVOY_OIDC_ACCOUNTS"},
 		{extra: []string{"ENVOY_OIDC_GOOGLE_AUDIENCE=envoy"}, names: "ENVOY_OIDC_GOOGLE_AUDIENCE"},
+		{extra: []string{"ENVOY_EDGE_HOP_OIDC_ISSUER=https://issuer.example"}, names: "ENVOY_EDGE_HOP_OIDC_ISSUER"},
+		{extra: []string{"ENVOY_EDGE_ACCOUNTS=system:serviceaccount:a:edge"}, names: "ENVOY_EDGE_ACCOUNTS"},
 		{extra: []string{"ENVOY_WEBHOOKS=github"}, names: "ENVOY_WEBHOOKS"},
 		{extra: []string{"ENVOY_GITHUB_WEBHOOK_SECRET=s"}, names: "ENVOY_GITHUB_WEBHOOK_SECRET"},
 		{extra: []string{"ENVOY_SLACK_SIGNING_SECRET=s"}, names: "ENVOY_SLACK_SIGNING_SECRET"},
-		{drop: "ENVOY_AGENT_SECRETS_URL", names: "ENVOY_AGENT_SECRETS_URL"},
-		{drop: "ENVOY_PUBLIC_URL", names: "ENVOY_PUBLIC_URL"},
+		{extra: []string{"ENVOY_AGENT_SECRETS_URL=http://broker.example"}, names: "ENVOY_AGENT_SECRETS_URL"},
+		{extra: []string{"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token"}, names: "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"},
+		{extra: []string{"ENVOY_PUBLIC_URL=https://edge.example"}, names: "ENVOY_PUBLIC_URL"},
+		{extra: []string{"NATS_NKEY_SEED=SUAEXAMPLE"}, names: "NATS_NKEY_SEED"},
+		{extra: []string{"NATS_NKEY_SEED_FILE=/var/run/secrets/nats/seed"}, names: "NATS_NKEY_SEED_FILE"},
 	} {
-		env := slices.DeleteFunc(slices.Clone(broker), func(entry string) bool { return tc.drop != "" && strings.HasPrefix(entry, tc.drop+"=") })
-		env = append(env, tc.extra...)
-		err := validateEdgeMode(projects, env)
-		if err == nil || !strings.Contains(err.Error(), tc.names) {
-			t.Errorf("an edge listener of %v with %v: %v, want a refusal naming %s", projects, env, err, tc.names)
+		err := validateEdgeMode(true, tc.extra)
+		if err == nil || !strings.HasPrefix(err.Error(), tc.names+" set beside ENVOY_EDGE_UPSTREAM_URL") {
+			t.Errorf("an edge listener with %v: %v, want a refusal naming %s beside ENVOY_EDGE_UPSTREAM_URL", tc.extra, err, tc.names)
+		}
+		if err := validateEdgeMode(false, tc.extra); err != nil {
+			t.Errorf("a listener that is no edge with %v: %v, want it to start", tc.extra, err)
 		}
 	}
-	if err := validateEdgeMode(projects, broker); err != nil {
-		t.Fatalf("an edge listener with the broker-token group alone: %v, want it to start", err)
+	if err := validateEdgeMode(true, []string{"ENVOY_API_TOKEN= ", "ENVOY_OIDC_ISSUER="}); err != nil {
+		t.Fatalf("an edge listener whose refused settings are blank: %v, want it to start", err)
+	}
+	for _, edge := range []bool{true, false} {
+		err := validateEdgeMode(edge, []string{"ENVOY_EDGE_PROJECTS=PRIV"})
+		if err == nil || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS is retired") || !strings.Contains(err.Error(), "Dispatch") {
+			t.Errorf("a listener (edge %t) with ENVOY_EDGE_PROJECTS=PRIV: %v, want a refusal naming the retired setting and that the edge reads each token's projects from Dispatch", edge, err)
+		}
 	}
 
 	binary := cmdtest.Build(t, "envoy-listener")
-	listener := startListenerProcess(t, binary, testnats.URL(t), "edge-refused",
-		"ENVOY_EDGE_PROJECTS="+strings.Join(projects, ","))
-	listener.WaitExit(t, "it was started with ENVOY_EDGE_PROJECTS="+strings.Join(projects, ",")+" beside ENVOY_API_TOKEN, which it must refuse")
-	if out := listener.Output.String(); listener.Cmd.ProcessState.Success() || !strings.Contains(out, "ENVOY_API_TOKEN") || !strings.Contains(out, "ENVOY_EDGE_PROJECTS") {
-		t.Fatalf("the listener with ENVOY_EDGE_PROJECTS beside ENVOY_API_TOKEN exited %v, want a refusal naming both:\n%s", listener.Cmd.ProcessState, out)
+	listener := startListenerProcess(t, binary, testnats.URL(t), "edge-refused", "ENVOY_EDGE_UPSTREAM_URL=http://127.0.0.1:9")
+	listener.WaitExit(t, "it was started with ENVOY_EDGE_UPSTREAM_URL beside ENVOY_API_TOKEN, which it must refuse")
+	if out := listener.Output.String(); listener.Cmd.ProcessState.Success() || !strings.Contains(out, "ENVOY_API_TOKEN") || !strings.Contains(out, "ENVOY_EDGE_UPSTREAM_URL") {
+		t.Fatalf("the listener with ENVOY_EDGE_UPSTREAM_URL beside ENVOY_API_TOKEN exited %v, want a refusal naming both:\n%s", listener.Cmd.ProcessState, out)
 	}
 }
 
@@ -496,71 +364,57 @@ func TestEdgeRefusesToStartBesideSharedCredentials(t *testing.T) {
 // role mark. A value of white space alone names no principal, and the edge starts.
 func TestAnEdgeRefusesToStartBesideDispatchsPrincipal(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := []string{
-		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
-		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
-		"ENVOY_PUBLIC_URL=https://edge.example",
-	}
 	for _, principal := range []string{"system:serviceaccount:dispatch:example-dispatch", "dispatch@example.iam.gserviceaccount.com"} {
-		env := append(slices.Clone(broker), "ENVOY_DISPATCH_PRINCIPAL="+principal)
-		err := validateEdgeMode(projects, env)
-		if err == nil || !strings.Contains(err.Error(), "ENVOY_DISPATCH_PRINCIPAL") || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
-			t.Errorf("an edge listener of %v with ENVOY_DISPATCH_PRINCIPAL=%s: %v, want a refusal naming ENVOY_DISPATCH_PRINCIPAL and ENVOY_EDGE_PROJECTS", projects, principal, err)
+		err := validateEdgeMode(true, []string{"ENVOY_DISPATCH_PRINCIPAL=" + principal})
+		if err == nil || !strings.Contains(err.Error(), "ENVOY_DISPATCH_PRINCIPAL") || !strings.Contains(err.Error(), "ENVOY_EDGE_UPSTREAM_URL") {
+			t.Errorf("an edge listener with ENVOY_DISPATCH_PRINCIPAL=%s: %v, want a refusal naming ENVOY_DISPATCH_PRINCIPAL and ENVOY_EDGE_UPSTREAM_URL", principal, err)
 		}
 	}
-	if err := validateEdgeMode(projects, append(slices.Clone(broker), "ENVOY_DISPATCH_PRINCIPAL= ")); err != nil {
+	if err := validateEdgeMode(true, []string{"ENVOY_DISPATCH_PRINCIPAL= "}); err != nil {
 		t.Fatalf("an edge listener whose ENVOY_DISPATCH_PRINCIPAL is white space alone: %v, want it to start", err)
 	}
 }
 
 // An edge listener refuses to start beside ENVOY_LEGION_DAEMON_PRINCIPALS, in either principal
-// shape, naming the variable and not a principal's own refusal: the edge admits a broker token
-// alone, so no daemon's identity token reaches its delete route. A value of white space alone
-// names no daemon, and the edge starts.
+// shape, naming the variable and not a principal's own refusal: the edge admits a Dispatch agent
+// token alone, so no daemon's identity token reaches its delete route. A value of white space
+// alone names no daemon, and the edge starts.
 func TestAnEdgeRefusesToStartBesideALegionDaemonsPrincipal(t *testing.T) {
 	t.Parallel()
-	projects := edgeTestProjects(t)
-	broker := []string{
-		"ENVOY_AGENT_SECRETS_URL=http://broker.example",
-		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=/var/run/secrets/broker/token",
-		"ENVOY_PUBLIC_URL=https://edge.example",
-	}
 	for _, entry := range []string{"system:serviceaccount:legion:example-daemon=PRIV", "daemon@example.iam.gserviceaccount.com=PRIV"} {
-		env := append(slices.Clone(broker), "ENVOY_LEGION_DAEMON_PRINCIPALS="+entry)
-		err := validateEdgeMode(projects, env)
-		want := "ENVOY_LEGION_DAEMON_PRINCIPALS set beside ENVOY_EDGE_PROJECTS="
+		err := validateEdgeMode(true, []string{"ENVOY_LEGION_DAEMON_PRINCIPALS=" + entry})
+		want := "ENVOY_LEGION_DAEMON_PRINCIPALS set beside ENVOY_EDGE_UPSTREAM_URL"
 		if err == nil || !strings.HasPrefix(err.Error(), want) {
-			t.Errorf("an edge listener of %v with ENVOY_LEGION_DAEMON_PRINCIPALS=%s: %v, want the edge's refusal beginning %q", projects, entry, err, want)
+			t.Errorf("an edge listener with ENVOY_LEGION_DAEMON_PRINCIPALS=%s: %v, want the edge's refusal beginning %q", entry, err, want)
 		}
 	}
-	if err := validateEdgeMode(projects, append(slices.Clone(broker), "ENVOY_LEGION_DAEMON_PRINCIPALS= ")); err != nil {
+	if err := validateEdgeMode(true, []string{"ENVOY_LEGION_DAEMON_PRINCIPALS= "}); err != nil {
 		t.Fatalf("an edge listener whose ENVOY_LEGION_DAEMON_PRINCIPALS is white space alone: %v, want it to start", err)
 	}
 }
 
-// A registration the edge refuses names exactly the topics it refuses, as the
-// registration carried them, so the client drops those and registers the rest again; the allowed
-// topic beside them is named nowhere, and nothing of the registration is stored.
+// A registration the hold refuses names exactly the topics it refuses, as the registration carried
+// them, so the client drops those and registers the rest again; the allowed topic beside them is
+// named nowhere, and nothing of the registration is stored.
 func TestAnEdgeRefusalNamesOnlyTheRefusedTopics(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
 	const sessionID = "ses_edge_mixed"
 	token := rig.personToken(sessionID, "PRIV")
-	const refused, allowed = "notifications.github.acme.priv.>", "notifications.github.acme.pub.>"
-	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, refused, allowed), "repository_not_in_project", refused)
+	const refused, allowed = "notifications.dispatch.issue.INFRA.>", "notifications.dispatch.issue.PRIV.>"
+	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, refused, allowed), "topic_not_in_project", refused)
 	if _, err := rig.deps.registry.Get(t.Context(), sessionID); err == nil {
 		t.Fatalf("a refused registration stored %s's interest record", sessionID)
 	}
-	// A refusal of both kinds names every topic it refuses, in the request's order, under the
-	// reason of the kind that is not GitHub's.
+	// A refusal of several topics names every topic it refuses, in the request's order.
 	requireTopicRefusal(t, rig.subscribe(t, token, sessionID, "notifications.slack.>", allowed, refused), "topic_not_in_project",
 		"notifications.slack.>", refused)
 	requireStatus(t, rig.subscribe(t, token, sessionID, allowed), http.StatusOK, "the registration of the allowed topic alone")
 }
 
-// The listener links no package of Dispatch's store and no PostgreSQL driver: the edge reads a
-// broker token's projects as the list the token carries and asks nothing of
+// The listener links no package of Dispatch's store and no PostgreSQL driver: a held session's
+// projects are its token's, as the view of envoy_private_projects or Dispatch's answer for an
+// agent token (internal/agenttoken, over HTTP) gives them, and the listener asks nothing of
 // internal/dispatch/access. A listing that names no package, the listener among them, has read
 // nothing and fails as UNKNOWN.
 func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
@@ -587,13 +441,12 @@ func TestEdgeListenerLinksNoDispatchStore(t *testing.T) {
 }
 
 // The topics a session's interest row already holds, which another listener stored for it under
-// a token of other projects, are held to the edge's rule as the topics a registration names are:
-// the session registers at the edge naming a topic of PRIV alone, and its row's subject of no
-// project (notifications.slack.>), its INFRA issue topic and its GitHub topic of INFRA's
-// repository are dropped from the row and from its consumer's filter, each named in the answer's
-// warnings, while its GitHub topic of PRIV's repository stays. No event of a dropped topic reaches
-// the session, and another PRIV session's GET /v1/sessions and GET /v1/registry/<id> show none of
-// them.
+// a token of other projects, are held to the hold's rule as the topics a registration names are:
+// the session registers held to PRIV naming a topic of PRIV alone, and its row's subject of no
+// project (notifications.slack.>) and its INFRA issue topic are dropped from the row and from its
+// consumer's filter, each named in the answer's warnings, while its GitHub topic stays. No event
+// of a dropped topic reaches the session, and another PRIV session's GET /v1/sessions and GET
+// /v1/registry/<id> show none of them.
 func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -601,20 +454,19 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 	const (
 		slack      = "notifications.slack.>"
 		infra      = "notifications.dispatch.issue.INFRA.INFRA-7.>"
-		infraRepo  = "notifications.github.acme.priv.>"
 		privRepo   = "notifications.github.acme.pub.>"
 		privIssues = "notifications.dispatch.issue.PRIV.>"
 	)
-	rig.placeElsewhereFollowing(t, moved, []string{}, slack, infra, infraRepo, privRepo)
+	rig.placeElsewhereFollowing(t, moved, []string{}, slack, infra, privRepo)
 	standIn := startSessionStandIn(t, rig.url, moved, answerDone)
 	answer := rig.subscribe(t, rig.personToken(moved, "PRIV"), moved, privIssues)
-	requireStatus(t, answer, http.StatusOK, "the moved session's registration at the edge")
+	requireStatus(t, answer, http.StatusOK, "the moved session's registration held to PRIV")
 	warnings := registrationWarnings(t, answer)
-	for _, dropped := range []string{slack, infra, infraRepo} {
+	for _, dropped := range []string{slack, infra} {
 		requireWarning(t, warnings, dropped+" was removed")
 	}
 	row := bucketInterestRow(t, rig.harness.client, moved)
-	for _, dropped := range []string{slack, infra, infraRepo} {
+	for _, dropped := range []string{slack, infra} {
 		if slices.Contains(row.Topics, dropped) {
 			t.Errorf("after the registration at the edge %s's row still holds %s: %v", moved, dropped, row.Topics)
 		}
@@ -625,10 +477,9 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 
 	rig.storeEvent(t, "notifications.slack.T1.C1.message")
 	rig.storeEvent(t, "notifications.dispatch.issue.INFRA.INFRA-7.comment.created")
-	rig.storeGithubEvent(t, "acme/priv", "pr.8")
 	priv, _ := rig.storeEvent(t, "notifications.dispatch.issue.PRIV.PRIV-1.comment.created")
-	// The frames go in stream order, so PRIV's event arriving first is the proof that none of
-	// the three before it was relayed.
+	// The frames go in stream order, so PRIV's event arriving first is the proof that neither of
+	// the two before it was relayed.
 	frames := standIn.collect(t, 1, 10*time.Second)
 	if frames[0].item.EventID != priv.EventID {
 		t.Fatalf("the moved session's first frame is %s on %s, want PRIV's event: an event of a stored topic of another project reached it",
@@ -638,7 +489,7 @@ func TestAnEdgeDropsTheStoredTopicsOfOtherProjects(t *testing.T) {
 
 	token := rig.namedToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	shown := requireTopicsHidden(t, rig, token, moved, slack, infra, infraRepo)
+	shown := requireTopicsHidden(t, rig, token, moved, slack, infra)
 	if !slices.Contains(shown, privIssues) {
 		t.Errorf("GET /v1/registry/%s shows %v, want it to show %s, a topic of PRIV", moved, shown, privIssues)
 	}
@@ -686,12 +537,12 @@ func TestAnEdgeHoldsThePlanItMakesAgainAfterAConflict(t *testing.T) {
 	}
 }
 
-// A read at the edge shows a session's topics of the reader's projects alone, also before the
-// session registers at the edge: a session another listener registered under a PRIV token, whose
-// row holds a subject of no project, an INFRA issue topic and the GitHub topics of an INFRA and a
-// PRIV repository beside its PRIV topic, is listed to a PRIV reader without the first three, by
-// GET /v1/sessions and by GET /v1/registry/<id>, and the session's own GET /v1/interests/<id> at
-// the edge shows its own record the same way.
+// A held read shows a session's topics of the reader's projects alone, also before the session
+// registers under the hold: a session another listener registered under a PRIV token, whose row
+// holds a subject of no project and an INFRA issue topic beside its GitHub topic and its PRIV
+// topic, is listed to a PRIV reader without the first two, by GET /v1/sessions and by GET
+// /v1/registry/<id>, and the session's own GET /v1/interests/<id> held to PRIV shows its own
+// record the same way.
 func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	t.Parallel()
 	rig := newEdgeRig(t)
@@ -699,15 +550,13 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	const (
 		slack      = "notifications.slack.>"
 		infra      = "notifications.dispatch.issue.INFRA.INFRA-7.>"
-		infraRepo  = "notifications.github.acme.priv.>"
 		privRepo   = "notifications.github.acme.pub.>"
 		privIssues = "notifications.dispatch.issue.PRIV.>"
 	)
-	rig.placeElsewhereFollowing(t, elsewhere, []string{"PRIV"}, slack, infra, infraRepo, privRepo, privIssues)
-	rig.tick(t)
+	rig.placeElsewhereFollowing(t, elsewhere, []string{"PRIV"}, slack, infra, privRepo, privIssues)
 	token := rig.namedToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
-	shown := requireTopicsHidden(t, rig, token, elsewhere, slack, infra, infraRepo)
+	shown := requireTopicsHidden(t, rig, token, elsewhere, slack, infra)
 	for _, kept := range []string{privRepo, privIssues, contracts.LegacyAgentSubject(elsewhere)} {
 		if !slices.Contains(shown, kept) {
 			t.Errorf("GET /v1/registry/%s shows %v, want it to show %s", elsewhere, shown, kept)
@@ -719,7 +568,7 @@ func TestAnEdgeReadShowsOnlyTheTopicsOfTheTokensProjects(t *testing.T) {
 	if err := json.Unmarshal(own.Body.Bytes(), &record); err != nil {
 		t.Fatalf("decode %s: %v", own.Body.String(), err)
 	}
-	for _, hidden := range []string{slack, infra, infraRepo} {
+	for _, hidden := range []string{slack, infra} {
 		if slices.Contains(record.Topics, hidden) {
 			t.Errorf("the session's own GET /v1/interests/%s shows %s: %v", elsewhere, hidden, record.Topics)
 		}

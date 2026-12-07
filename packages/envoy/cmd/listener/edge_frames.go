@@ -1,19 +1,16 @@
 package main
 
-// edge_frames.go is the edge listener's rule for every frame it hands an outside session: the
-// relay's, before it publishes a frame on the session's relay subject (sessionRelays.edgeWithholds),
-// and the relay socket's, before it writes one to the client (relaySocket.forward). A frame passes
-// only when it is of a project the session's token lists, when it is the session's own message, or
-// when it is a GitHub event that the repository rule passes (edgeRepositories.relayVerdict).
+// edge_frames.go is the frame rule of a held session, a limited member's or one an edge forwarded
+// with its agent token: the relay's, before it publishes a frame on the session's relay subject
+// (sessionRelays.edgeWithholds, sessionRelays.edgeBoundVerdict). A frame passes only when it is of
+// a project the session is held to, when it is the session's own message, or when it is a GitHub
+// event the hold passes (limitedFrameVerdict, agentFrameVerdict).
 //
-// The projects are a token's own, and never a stored record's: the socket holds the token it was
-// opened with, which it asks the broker about again and closes on when the answer names other
-// projects (relaySocket.admitted, relaySocket.verdict), and the relay holds the token this replica
-// admitted the session's registration on, in memory (sessionAdmissions). So nothing the bus stores -
-// a session's entry, an interest row, a role claim, the filter of the session's consumer - can
-// put another project's frame in front of the session. Every frame the rule drops is acknowledged
-// undelivered and counted under its verdict's reason (frameVerdict.reason); frameAction names the
-// other ways it withholds one.
+// The projects are never a stored record's that the bus could forge: the relay holds the token
+// this replica admitted the session's registration on, in memory (sessionAdmissions), and an
+// edge-bound session's record, which only the bound token's own requests write Dispatch's answer
+// on (edge_bound.go). Every frame the rule drops is acknowledged undelivered and logged under its
+// verdict's reason (frameVerdict.reason); frameAction names the other way it withholds one.
 
 import (
 	"bytes"
@@ -30,21 +27,21 @@ import (
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
-// withheldProjectNotHeld is the reason envoy_edge_github_withheld_total counts a frame under that
-// is of no project the session's token lists.
+// withheldProjectNotHeld is the reason a withheld frame is logged under that is of no project the
+// session is held to.
 const withheldProjectNotHeld = "project_not_held"
 
-// withheldAmbiguousKey is the reason envoy_edge_github_withheld_total counts a frame under that
-// names a field the edge judges by under more than one top-level key, or under a key that differs
+// withheldAmbiguousKey is the reason a withheld frame is logged under that names a field the rule
+// judges by under more than one top-level key, or under a key that differs
 // from the field's name only in case (errAmbiguousFrameKey).
 const withheldAmbiguousKey = "ambiguous_key"
 
-// withheldPrototypeKey is the reason envoy_edge_github_withheld_total counts a frame under that
-// holds a top-level "__proto__" key (errPrototypeFrameKey).
+// withheldPrototypeKey is the reason a withheld frame is logged under that holds a top-level
+// "__proto__" key (errPrototypeFrameKey).
 const withheldPrototypeKey = "prototype_key"
 
-// withheldDispatchProjectUnread is the reason envoy_edge_github_withheld_total counts a Dispatch
-// frame under that the edge cannot place in a project: no payload, or a payload the session's
+// withheldDispatchProjectUnread is the reason a withheld Dispatch frame is logged under that the
+// rule cannot place in a project: no payload, or a payload the session's
 // plugin reads as no event (dispatchFrameEvent, contracts.DispatchPayloadIsEvent), an event that
 // names no project and no issue and is no person's message in the session's own conversation
 // (dispatchDirectMessage), or two projects that disagree (dispatchEventProject). The frame cannot
@@ -62,71 +59,67 @@ func frameKeyWithheld(err error) frameVerdict {
 	return frameDrops(withheldAmbiguousKey)
 }
 
-// withheldNotAdmitted is why the relay withholds, unacknowledged and uncounted, a frame of a
-// session this listener admitted no registration of (sessionRelays.edgeWithholds).
-const withheldNotAdmitted = "not_admitted"
+// withheldChannelUnplaced is why the relay withholds, unacknowledged and uncounted, a Slack frame
+// of a held session whose channel the view of envoy_private_projects cannot place in a project yet
+// (limitedFrameVerdict): the consumer delivers it again, to be weighed once the view can.
+const withheldChannelUnplaced = "slack_channel_unplaced"
 
-// frameAction is what the edge does with a frame (edgeFrameVerdict): the control flow its callers
-// switch on, so a new mode is a value they must handle rather than a reason string that falls
-// through to acknowledge-and-count. The metric label a counted drop or a withhold carries is
-// frameVerdict.reason, a field apart from the action.
+// frameAction is what the rule does with a frame: the control flow its callers switch on, so a new
+// mode is a value they must handle rather than a reason string that falls through to
+// acknowledge-and-count. The label a drop or a withhold logs is frameVerdict.reason, a field apart
+// from the action.
 type frameAction uint8
 
 const (
 	// framePass delivers the frame.
 	framePass frameAction = iota
-	// frameDrop acknowledges the frame undelivered and counts it under its reason.
+	// frameDrop acknowledges the frame undelivered and logs it under its reason.
 	frameDrop
 	// frameHold withholds the frame unacknowledged, for the consumer to deliver again
-	// (withheldNotAdmitted); the relay alone reaches it, and it is never counted.
+	// (withheldChannelUnplaced); the relay alone reaches it, and it is never counted.
 	frameHold
-	// frameAnswerUnknown withholds a GitHub frame for want of a fresh repository answer: the relay
-	// marks the session's gap and acknowledges it, the socket answers it nak, and it is sent again.
-	frameAnswerUnknown
 )
 
-// frameVerdict is the edge's decision on one frame: its action, the metric label (reason) a
-// counted drop or a withhold logs under, and whether a fresh repository answer made it (answered):
-// a GitHub event relayed because a fresh answer names its repository, or dropped because every
-// answer of the session's projects is fresh and none names it (relayVerdict). Only such a verdict
-// ends a run of GitHub frames given back for want of an answer (sessionRelays.endGiveBacks,
-// relaySocket.endUnknownNaks); a drop of an event that names no repository, or of an envelope that
-// is no GitHub event, says nothing of the answer.
+// frameVerdict is the rule's decision on one frame: its action, and the reason a drop or a
+// withhold logs under.
 type frameVerdict struct {
-	action   frameAction
-	reason   string
-	answered bool
+	action frameAction
+	reason string
 }
 
 func framePasses() frameVerdict             { return frameVerdict{action: framePass} }
 func frameDrops(reason string) frameVerdict { return frameVerdict{action: frameDrop, reason: reason} }
-func frameHolds() frameVerdict              { return frameVerdict{action: frameHold, reason: withheldNotAdmitted} }
-func frameAnswerUnknownVerdict() frameVerdict {
-	return frameVerdict{action: frameAnswerUnknown, reason: withheldAnswerUnknown}
+func frameHolds() frameVerdict {
+	return frameVerdict{action: frameHold, reason: withheldChannelUnplaced}
 }
 
-// edgeFrameVerdict is whether the edge withholds from sessionID, whose token lists projects, a
-// frame of the message stored on subject with data, and why. Every field of data it judges by is
-// read by its exact top-level key, as the session's plugin reads the frame (exactFrameField), and
-// a frame that holds such a field under more than one key, or under a key that differs from the
-// field's name only in case, is withheld: readers disagree on which of those keys a field is. A
-// frame with a top-level "__proto__" key is withheld too, on every branch: the plugin reads that
-// key's fields as the envelope's own (errPrototypeFrameKey). A Dispatch frame (source "dispatch")
-// is withheld, on every branch and before its subject or topic is judged, unless its payload is an
-// event the session's plugin shows (contracts.DispatchPayloadIsEvent) of a project the token lists
-// (dispatchFrameWithheld, dispatchEventProject), or a person's message in the session's own
-// conversation on its own agent subject (dispatchDirectMessage); one the edge cannot place in a
-// project is withheld under dispatch_project_unread.
+// limitedFrameVerdict is whether the relay withholds from sessionID, held to projects, a frame of
+// the message stored on subject with data, and why: for a limited member's session, E, the projects
+// privateProjects.limitation holds the member to, and for an edge-bound session the projects of its
+// record (agentFrameVerdict). A private-form frame unwraps its private.<P>. prefix only for P among
+// projects. Every field of data it judges by is read by its exact top-level key, as the session's
+// plugin reads the frame (exactFrameField), and a frame that holds such a field under more than one
+// key, or under a key that differs from the field's name only in case, is withheld: readers
+// disagree on which of those keys a field is. A frame with a top-level "__proto__" key is withheld
+// too, on every branch: the plugin reads that key's fields as the envelope's own
+// (errPrototypeFrameKey). A Dispatch frame (source "dispatch") is withheld, on every branch and
+// before its subject or topic is judged, unless its payload is an event the session's plugin shows
+// (contracts.DispatchPayloadIsEvent) of a project among projects (dispatchFrameWithheld,
+// dispatchEventProject), or a person's message in the session's own conversation on its own agent
+// subject (dispatchDirectMessage); one the rule cannot place in a project is withheld under
+// dispatch_project_unread.
 //
-//   - a GitHub event is the repository rule's (relayVerdict), with no reader withheld
-//     answer_unknown, and one whose envelope names a topic that is no GitHub event's is withheld;
+//   - a GitHub event passes, and one whose envelope names a topic that is no GitHub event's is
+//     withheld;
+//   - a Slack frame passes only for a channel a project of projects names in view, and is held
+//     while the view cannot tell each channel's project (slackChannel);
 //   - a message on an agent subject passes only on the session's own (ownFrameAgentSubject): a
 //     role message - a role-lane forward or a role-marked send, told by the read the session
 //     relay tells one by (readRoleFrame) - is judged by the project its role's claim works for
 //     (roleOfProjects), not by the subject it is stored on, since a forged role claim or a kept
 //     or taken copy can store another project's role's message on the session's own subject, but
 //     only where a role message's topic is: a role lane, or an agent subject (roleFrameVerdict,
-//     roleMarkOnAgentSubject). A frame with a role mark of a project the token does not list is
+//     roleMarkOnAgentSubject). A frame with a role mark of a project not among projects is
 //     withheld wherever its topic points; one whose topic is neither, or names no topic, is
 //     judged by its topic, as a frame with no role mark. Any other frame, a message whose role
 //     that read cannot tell among them, as the relay sends one, passes by the topic its envelope
@@ -135,35 +128,18 @@ func frameAnswerUnknownVerdict() frameVerdict {
 //     a GitHub event or of another agent subject, an envelope that names no topic, and a frame
 //     encoding/json does not read (frameIsJSON) that is no role message whose topic is a role lane
 //     or an agent subject, are withheld;
-//   - every other frame passes when contracts.SubjectProject gives it a project the token lists
+//   - every other frame passes when contracts.SubjectProject gives it a project among projects
 //     and, where its envelope names a topic, that topic is of the same project: the subject a
 //     relay header names and the envelope it carries are both what a publisher on the relay
 //     subject writes, so a frame whose envelope names another project's event under a header of
-//     the token's project is withheld.
-func edgeFrameVerdict(repositories *edgeRepositories, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	return frameVerdictFor(repositories, nil, false, sessionID, projects, subject, data)
-}
-
-// limitedFrameVerdict is the per-session frame rule for a limited member's session held to
-// projects, E, the projects privateProjects.limitation holds the member to: dispatchFrameWithheld
-// with E, a GitHub frame passes with no repository reader, a Slack frame passes only for a channel
-// a project of E names in view
-// and is held while the view cannot tell each channel's project (slackChannel), a private-form
-// frame unwraps its private.<P>. prefix only for P in E, and every other frame follows
-// edgeFrameVerdict.
+//     one of projects is withheld.
 func limitedFrameVerdict(view *privateProjects, sessionID string, projects []string, subject string, data []byte) frameVerdict {
-	return frameVerdictFor(nil, view, true, sessionID, projects, subject, data)
-}
-
-func frameVerdictFor(repositories *edgeRepositories, view *privateProjects, limited bool, sessionID string, projects []string, subject string, data []byte) frameVerdict {
 	var privProject string
-	if limited {
-		if p, inner, isPrivate := contracts.SplitPrivate(subject); isPrivate {
-			if !slices.Contains(projects, p) {
-				return frameDrops(withheldProjectNotHeld)
-			}
-			privProject, subject = p, inner
+	if p, inner, isPrivate := contracts.SplitPrivate(subject); isPrivate {
+		if !slices.Contains(projects, p) {
+			return frameDrops(withheldProjectNotHeld)
 		}
+		privProject, subject = p, inner
 	}
 	topic, named, err := exactFrameTopic(data)
 	if err != nil {
@@ -183,15 +159,9 @@ func frameVerdictFor(repositories *edgeRepositories, view *privateProjects, limi
 		if named && !strings.HasPrefix(topic, contracts.GithubTopicPrefix) {
 			return frameDrops(withheldProjectNotHeld)
 		}
-		if limited {
-			return framePasses()
-		}
-		if repositories == nil {
-			return frameAnswerUnknownVerdict()
-		}
-		return repositories.relayVerdict(projects, subject, data)
+		return framePasses()
 	}
-	if limited && strings.HasPrefix(subject, slackTopicPrefix) {
+	if strings.HasPrefix(subject, slackTopicPrefix) {
 		channel, ok := slackSubjectChannel(subject)
 		if !ok {
 			return frameDrops(withheldProjectNotHeld)
@@ -385,10 +355,9 @@ func exactFramePayload(data []byte) (json.RawMessage, bool, error) {
 // ambiguous_key or prototype_key when the source, the payload or a field of the event is a key
 // readers disagree on. It answers false for any other frame, for a Dispatch frame of one of
 // projects, and for such a direct message, each of which the rest of the rule then judges; the
-// verdict beside false is a drop, so a caller that ignores the bool withholds the frame. Every edge
-// token is an outside token, restricted to the projects it lists, and edgeFrameVerdict runs at the
-// edge alone (sessionRelays.edgeWithholds, relaySocket.forward), so a listener that is no edge one
-// hands a Dispatch frame on as before.
+// verdict beside false is a drop, so a caller that ignores the bool withholds the frame. It runs
+// for a held session alone (limitedFrameVerdict), so a session no hold holds is handed a Dispatch
+// frame on as before.
 func dispatchFrameWithheld(data []byte, sessionID string, projects []string, subject string) (frameVerdict, bool) {
 	source, _, err := exactFrameField(data, "source")
 	if err != nil {

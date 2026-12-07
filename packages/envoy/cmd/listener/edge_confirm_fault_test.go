@@ -18,18 +18,19 @@ import (
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
-// edgeConfirmRequest builds a request an edge listener admitted for outside, held to projects
-// (withEdgeHold, withBrokerCaller), under ctx. A cancelled ctx fails only the leader read
-// the confirmation (edgeScope.showsConfirmed) makes: every cache read the routes make before it (session.SessionRegistry.Lookup)
-// ignores the context, so the session still reads as present and only its stored-record confirmation
-// does not answer.
+// edgeConfirmRequest builds a request a listener admitted for outside and held to projects as a
+// limited member's (withLimitedHold, withBrokerCaller), under ctx. A cancelled ctx fails only the
+// leader read the confirmation (edgeScope.showsConfirmed) makes: every cache read the routes make
+// before it (session.SessionRegistry.Lookup) ignores the context, so the session still reads as
+// present and only its stored-record confirmation does not answer.
 func edgeConfirmRequest(ctx context.Context, outside string, projects []string, method, path, body string) *http.Request {
 	caller := ciphertoken.Caller{Session: outside, Person: "outside@example.com", ProjectScope: ciphertoken.ProjectScopeNamed, Projects: projects}
 	var reader io.Reader
 	if body != "" {
 		reader = strings.NewReader(body)
 	}
-	return httptest.NewRequest(method, path, reader).WithContext(withEdgeHold(withBrokerCaller(ctx, caller), logging.New("test")))
+	logger := logging.New("test")
+	return httptest.NewRequest(method, path, reader).WithContext(withLimitedHold(withBrokerCaller(ctx, caller), projects, allPublicView(), logger))
 }
 
 // Every edge decision that shows or sends to a session confirms it by a leader read of its stored
@@ -45,7 +46,7 @@ func edgeConfirmRequest(ctx context.Context, outside string, projects []string, 
 // leader-read seam instead, with a working bucket read, to reach the confirmation's own 503 branch.
 func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const outside, peer = "ses_confirm_fault_outside", "ses_confirm_fault_peer"
 	rig.placeElsewhere(t, peer, "PRIV")
 
@@ -71,7 +72,7 @@ func TestAnEdgeBusFaultConfirmingASessionAnswersBusUnavailable(t *testing.T) {
 	}{
 		{"the full registry view", http.MethodGet, "/v1/registry/" + peer, "", sessionEntryHandler(rig.deps), false},
 		{"the registration view", http.MethodGet, "/v1/registry/" + peer + "?view=registration", "", sessionEntryHandler(rig.deps), true},
-		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.registry, rig.deps.sessions, rig.deps.repositories), false},
+		{"the session list", http.MethodGet, "/v1/sessions", "", sessionsHandler(rig.deps.registry, rig.deps.sessions), false},
 		{"the send route", http.MethodPost, "/v1/messages/send", sendBody, sendHandler(rig.deps, logging.New("test")), false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

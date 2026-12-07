@@ -78,55 +78,39 @@ func newRelayRigOnFakeClock(t *testing.T) (*relayRig, *clocktest.Fake) {
 // A test that must run the durable path before any relay orders them this way rather than by timing.
 func newRelayRigUnowned(t *testing.T, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedAs(t, first, max, nil, sessionOptions...)
-}
-
-// newRelayRigUnownedAs is newRelayRigUnowned whose relay is an edge listener's when edge is set,
-// as main starts it in edge mode (listenerDeliveryHandlerConfig.edge): its receipts arrive under
-// its machine's receipt family (natsgrant.EdgeRelayReplyPrefix, under bus.RelayReplyPrefix).
-func newRelayRigUnownedAs(t *testing.T, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
-	t.Helper()
 	url := testnats.URL(t)
 	client, err := bus.ConnectOwningStream([]string{url}, bus.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
 	t.Cleanup(client.Close)
-	return newRelayRigUnownedOnAs(t, client, url, first, max, edge, sessionOptions...)
+	return newRelayRigUnownedOn(t, client, url, first, max, sessionOptions...)
 }
 
 // newRelayRigUnownedOn is newRelayRigUnowned over client, the listener's main connection, which
 // the test opened to the server at url, or to a proxy of it, while the session-consumer
 // connection goes to url itself: a test that takes the main connection off NATS while the
 // session-consumer connection stays opens client through a testnats.Proxy.
-func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, max time.Duration) *relayRig {
+func newRelayRigUnownedOn(t *testing.T, client *bus.Client, url string, first, max time.Duration, sessionOptions ...session.SessionRegistryOption) *relayRig {
 	t.Helper()
-	return newRelayRigUnownedOnAs(t, client, url, first, max, nil)
-}
-
-// newRelayRigUnownedOnAs is newRelayRigUnownedOn whose relay is an edge listener's when edge is
-// set (newRelayRigUnownedAs).
-func newRelayRigUnownedOnAs(t *testing.T, client *bus.Client, url string, first, max time.Duration, edge *edgeGrant, sessionOptions ...session.SessionRegistryOption) *relayRig {
-	t.Helper()
-	return relayRigOver(t, newSessionConsumerRigOn(t, client, url, sessionOptions...), url, first, max, edge)
+	return relayRigOver(t, newSessionConsumerRigOn(t, client, url, sessionOptions...), url, first, max)
 }
 
 // relayRigOver is the relay rig over rig, whose session-consumer connection goes to url: a test
 // that opens that connection itself (newSessionConsumerRigWithConnections) starts the relays over
 // it here.
-func relayRigOver(t *testing.T, rig *sessionConsumerRig, url string, first, max time.Duration, edge *edgeGrant) *relayRig {
+func relayRigOver(t *testing.T, rig *sessionConsumerRig, url string, first, max time.Duration) *relayRig {
 	t.Helper()
-	relay := startUnownedRelayRig(t, rig, url, edge)
+	relay := startUnownedRelayRig(t, rig, url)
 	// Set before gaining the binding, which starts the first relay.
 	relay.relays.pauseFirst, relay.relays.pauseMax = first, max
 	return relay
 }
 
 // startUnownedRelayRig starts the relay manager for a rig without giving it the durable binding.
-func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string, edge *edgeGrant) *relayRig {
+func startUnownedRelayRig(t *testing.T, rig *sessionConsumerRig, url string) *relayRig {
 	t.Helper()
 	config := rig.harness.config
-	config.edge = edge
 	relays, err := startSessionRelays(rig.deps.consumers, config)
 	if err != nil {
 		t.Fatalf("start the session relays: %v", err)
@@ -455,7 +439,7 @@ func TestASessionRelayRestartsAtTheAckFloorWhenItsConsumerConnectionReconnects(t
 	// can cut short its next retry wait.
 	consumerRig.subscribe(t, consumerRegistration(sessionID, "epoch-1"))
 
-	rig := startUnownedRelayRig(t, consumerRig, url, nil)
+	rig := startUnownedRelayRig(t, consumerRig, url)
 	fake := clocktest.New(time.Unix(0, 0))
 	rig.relays.clock = fake
 	rig.relays.setOwned(true)
@@ -1752,7 +1736,7 @@ func TestARelayWhosePullLostWhileItsConnectionWasDownLeavesNoMessageToTheAckWait
 		consumersClient = c
 		return nil
 	})}
-	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, link.URL(), link.URL(), nil, dial), link.URL(), relayPauseFirst, relayPauseMax, nil)
+	rig := relayRigOver(t, newSessionConsumerRigWithConnections(t, client, link.URL(), link.URL(), nil, dial), link.URL(), relayPauseFirst, relayPauseMax)
 	t.Cleanup(func() {
 		hub.Restore()
 		link.Restore()
@@ -2307,13 +2291,13 @@ accounts {
 	}
 	returned := make(chan outcome, 1)
 	clock.goStart(func() {
-		client, err := connectListenerBus(cfg, nil, listenerTryInstance, start)
+		client, err := connectListenerBus(cfg, listenerTryInstance, start)
 		if err != nil {
 			returned <- outcome{err: fmt.Errorf("open the main client: %w", err)}
 			return
 		}
 		defer client.Close()
-		lane, err := startRoleLane(cfg, nil, func(*natsgo.Msg) {}, nil, metrics.New(), logger, start)
+		lane, err := startRoleLane(cfg, func(*natsgo.Msg) {}, nil, metrics.New(), logger, start)
 		if err != nil {
 			returned <- outcome{err: fmt.Errorf("open the role lane: %w", err)}
 			return
@@ -2332,7 +2316,7 @@ accounts {
 			got.exitCodes = append(got.exitCodes, code)
 			got.closedAtExit = mainConn.IsClosed()
 		}
-		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logger, nil, start, testnats.SeedOnly(""), exit)
+		delivery, err := openSessionDelivery(cfg, bus.SessionConsumerInactiveThreshold, client, allPublicView(), sessions, logger, start, testnats.SeedOnly(""), exit)
 		if err == nil {
 			delivery.close()
 		}

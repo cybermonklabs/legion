@@ -1,9 +1,9 @@
 package main
 
-// relay_socket_queue.go is what a relay socket holds for its client: the frames its subscription
-// delivered and it has not yet written, in a queue of its own that one writer (pump) drains in
-// order, counted against the socket's own limits, its caller's share and the replica's budget
-// (relaySocketPendingMsgs, relaySocketPendingBytes, relaySocketCallerPendingBytes,
+// relay_socket_queue.go is what an edge's relay socket holds for its client: the frames its
+// subscription delivered and it has not yet written, in a queue of its own that one writer (pump)
+// drains in order, counted against the socket's own limits, its person's share and the replica's
+// budget (relaySocketPendingMsgs, relaySocketPendingBytes, relaySocketCallerPendingBytes,
 // relaySocketReplicaPendingBytes).
 
 import (
@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nats-io/nats.go"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 // queuedFrame is one frame a socket holds for its client: the subscription's sid, the message, and
@@ -104,14 +105,16 @@ func (socket *relaySocket) pump() {
 			if headers == nil {
 				headers = nats.Header{}
 			}
+			// The frame goes out under the subject the client subscribed (bus.DeliverSubject), the
+			// one it knows, rather than the token's spelling the socket subscribed for it.
 			err := socket.write(relayMsgFrame{
-				Op: "msg", SID: next.sid, Subject: next.msg.Subject, Reply: next.msg.Reply, Headers: headers,
+				Op: "msg", SID: next.sid, Subject: bus.DeliverSubject(socket.session), Reply: next.msg.Reply, Headers: headers,
 				Data: base64.StdEncoding.EncodeToString(next.msg.Data),
 			})
 			socket.settle(1, next.bytes)
 			if err != nil {
 				if !errors.Is(err, errRelaySocketEnded) {
-					socket.sockets.logger.Warn("listener: the relay socket could not write a frame; it is closed",
+					socket.sockets.logger.Warn("edge: the relay socket could not write a frame; it is closed",
 						slog.String("session_id", socket.session), slog.String("error", err.Error()))
 					socket.end(0, "")
 				}

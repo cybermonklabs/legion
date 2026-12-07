@@ -74,7 +74,6 @@ const (
 func withAgentHold(ctx context.Context, caller agenttoken.Caller, view *privateProjects, logger *logging.Logger) context.Context {
 	return context.WithValue(ctx, edgeHoldKey{}, edgeHold{
 		logger:          logger,
-		limited:         true,
 		projects:        caller.Projects,
 		privateProjects: view,
 		agent:           &caller,
@@ -402,7 +401,7 @@ func unservedTopics(sessionID string, projects []string, topics []string) []stri
 			unserved = append(unserved, topic)
 		case strings.HasPrefix(topic, slackTopicPrefix):
 		default:
-			if reason, _, _ := edgeTopicRule(sessionID, projects, topic); reason != "" {
+			if edgeTopicRule(sessionID, projects, topic) != "" {
 				unserved = append(unserved, topic)
 			}
 		}

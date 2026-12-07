@@ -81,9 +81,7 @@ var errHandoverUnrecorded = errors.New("the claim landed, but the handover recor
 // written (bus.Client.WriteHandoverRecord), so a session that claims its role again at every
 // registration costs one record. A successor id no session consumer can be named for
 // (bus.SessionConsumerName) has no subject to copy to, so it gets none; the claim route refuses a
-// previous_session_id of that kind before it writes anything (roleSetHandler), and calls this only
-// on a listener that is no edge (claimHandover), whose grant publishes no takeover lane
-// (natsgrant.Edge).
+// previous_session_id of that kind before it writes anything (roleSetHandler).
 func publishHandover(ctx context.Context, cfg listenerDeliveryHandlerConfig, role, previous, successor string) error {
 	if _, ok := bus.SessionConsumerName(successor); !ok {
 		return nil
@@ -273,8 +271,8 @@ func handoverRefusedWarning(role, replaced string, took bool, why string) string
 
 // claimHandover is the claim route's handover of replaced's unread messages to claimant, for a
 // claim of role that landed and named replaced as the session it replaces (previous_session_id;
-// "" for a claim that names none, which hands nothing over and is answered nothing). On a
-// listener that is no edge it judges the claim by the rule that holds a handover to one principal
+// "" for a claim that names none, which hands nothing over and is answered nothing). It judges the
+// claim by the rule that holds a handover to one principal
 // (handoverRefusal) and, where the rule allows it, writes replaced's handover record
 // (publishHandover) before the claim's own handover reads the role's records, so the first pass
 // runs there. It answers the warning the claim is answered with, or "", and the error the route
@@ -284,14 +282,9 @@ func handoverRefusedWarning(role, replaced string, took bool, why string) string
 // claim judges and writes it. A claim the rule refuses stands, writes no record and is answered
 // with the refusal as its warning, logged at INFO; took says the claim took role from replaced
 // while replaced held it, whose own messages of role move all the same (handoverRefusedWarning).
-// An edge listener writes no handover record and judges none, as its grant publishes no takeover
-// lane (natsgrant.Edge): its warning says replaced's messages stay on replaced's own subject.
 func claimHandover(ctx context.Context, r *http.Request, d *listenerDeps, logger *logging.Logger, role, replaced, claimant string, took bool) (string, error) {
-	switch {
-	case replaced == "":
+	if replaced == "" {
 		return "", nil
-	case d.delivery.edge != nil:
-		return fmt.Sprintf("this edge listener hands over no messages: the unread messages of %s stay on its own subject, and a claim through a shared listener hands them to this session", replaced), nil
 	}
 	why, err := handoverRefusal(ctx, r, d.known, replaced, claimant)
 	switch {
@@ -457,10 +450,10 @@ func messageToSession(frame roleFrame, session string) bool {
 // handOverDirectFrame copies frame, a message to previous itself stored at seq on previous's own
 // agent subject (takenFrame), to successor's own agent subject, where successor's session consumer
 // delivers it as a message to successor: its envelope with successor's subject as its topic, which
-// the edge's frame rule (edgeFrameVerdict) and the plugins read a message to the session by, and a
-// dedupe key of its own (takenFrameDedupeKey), under handedOverMsgID. Everything else of the
-// envelope is the message's own: its event id, its sender and source session, so a reply goes to
-// whoever sent it. A message that names no event id is given one on its first copy
+// the held session's frame rule (limitedFrameVerdict) and the plugins read a message to the
+// session by, and a dedupe key of its own (takenFrameDedupeKey), under handedOverMsgID. Everything
+// else of the envelope is the message's own: its event id, its sender and source session, so a
+// reply goes to whoever sent it. A message that names no event id is given one on its first copy
 // (handedOverEventID), which every later copy of that copy keeps, so it is one message across
 // hops as a message with an event id is. The stream drops a second copy of the message to
 // successor for its whole duplicate window - by a pass that stopped, by another listener's, by the

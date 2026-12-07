@@ -7,11 +7,14 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testport"
 )
 
@@ -106,7 +109,6 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 	broker.Says(unconfirmedToken, sessionAnswer("ses_unconfirmed_caller_record", "unconfirmed-caller@example.com", caller.JKT()))
 	auth := listenerAPIAuth{token: shared, brokers: listenerBrokerTokens(t, broker)}
 	unavailable := listenerAPIAuth{brokers: listenerBrokerTokensOver(t, "http://"+testport.Refused(t), &spentProofsInMemory{})}
-	edge := edgeLBAuth(auth.brokers, nil)
 	unconfirmed := listenerAPIAuth{brokers: auth.brokers, privateProjects: newPrivateProjects(logging.NewWithWriter("test", io.Discard))}
 
 	rows := []struct {
@@ -122,7 +124,6 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 		{name: "held broker token", auth: auth, brokerToken: heldToken, status: http.StatusUnauthorized, outcome: "auth_refused"},
 		{name: "wrong content type", auth: auth, bearer: shared, contentType: "text/plain", status: http.StatusUnsupportedMediaType, outcome: "invalid_request"},
 		{name: "host refused by open listener", host: "unserved.example", status: http.StatusMisdirectedRequest, outcome: "invalid_request"},
-		{name: "invalid edge forwarding", auth: edge, peer: "35.191.7.7:40001", status: http.StatusBadRequest, outcome: "invalid_request"},
 		{name: "broker unreachable", auth: unavailable, brokerToken: unknownToken, status: http.StatusServiceUnavailable, outcome: "auth_unavailable"},
 		{name: "private projects unconfirmed", auth: unconfirmed, brokerToken: unconfirmedToken, status: http.StatusServiceUnavailable, outcome: "private_projects_unconfirmed"},
 		{name: "malformed JSON", auth: auth, bearer: shared, body: strings.TrimSuffix(callerTestBody, "}"), status: http.StatusBadRequest, outcome: "invalid_request", credential: "shared_token"},
@@ -170,7 +171,13 @@ func TestMessageCallerRecordsBeforeBodyDecode(t *testing.T) {
 			})
 		}
 		t.Run(route.line+"/broker rate limited", func(t *testing.T) {
-			limited := edgeLBAuth(edgeLBTokens(t, broker.Server.URL, &spentProofsInMemory{}), nil)
+			// Two introspections an address on a clock that does not move, so no bucket refills
+			// between two requests however slowly the box runs them.
+			frozen := time.Now()
+			limited := listenerAPIAuth{privateProjects: allPublicView(), brokers: listenerBrokerTokensOver(t, broker.Server.URL, &spentProofsInMemory{}, func(options *ciphertoken.Options) {
+				options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 2}
+				options.Now = func() time.Time { return frozen }
+			})}
 			request := func() *http.Request {
 				req := brokerTokenRequest(t, caller, http.MethodPost, route.path, unknownToken, callerTestBody)
 				req.RemoteAddr = callerTestPeer

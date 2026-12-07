@@ -151,7 +151,7 @@ func TestARenewalBindsNoCopiedRecord(t *testing.T) {
 // claim's [].
 func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const claimant = "ses_d1t_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV", "PUB")
 	bare, _ := rig.sharedRoleClaims(t)
@@ -173,7 +173,7 @@ func TestARoleClaimRefreshKeepsTheLeaderRecordsProjects(t *testing.T) {
 // record's [PUB].
 func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const claimant = "ses_d1r_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV", "PUB")
 	_, byToken := rig.sharedRoleClaims(t)
@@ -201,7 +201,7 @@ func TestARoleClaimRefreshDropsALeaderRecordNamingNoKey(t *testing.T) {
 // record no writer's stands for fails the compare.
 func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const claimant = "ses_h1_claimant"
 	rig.placeElsewhere(t, claimant, "PRIV")
 	if err := rig.deps.sessions.Put(claimant, session.SessionEntry{
@@ -235,7 +235,7 @@ func TestARoleClaimRefreshClearsAForgedRecordsFields(t *testing.T) {
 		MachineID:      "shared-listener",
 		SelfSubscribed: true,
 		Projects:       []string{"PRIV"},
-		Person:         "outside@example.com",
+		Person:         personOf(claimant),
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("the refresh over a forged record wrote %+v, want %+v: every field but the machine, self-subscription, the claim token's projects and person and the stamped UpdatedAt - the gap mark and the display fields Host, TmuxPlace, ConsumerStart, Plugin and PluginVersion among them - must be cleared",

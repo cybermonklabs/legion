@@ -16,7 +16,7 @@ import (
 )
 
 // updateDispatchProperty rewrites dispatchPropertyFixture from this tree's generator and
-// edgeFrameVerdict.
+// limitedFrameVerdict.
 var updateDispatchProperty = flag.Bool("update-dispatch-property", false,
 	"rewrite packages/contracts/fixtures/dispatch-frame-property.json")
 
@@ -120,8 +120,8 @@ func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 	t.Parallel()
 	own := contracts.LegacyAgentSubject("ses_v")
 	frames := generatedDispatchFrames()
-	// A frame's verdict is a function of that frame alone (edgeFrameVerdict with no repository
-	// reader keeps no state), so the frames are judged in dispatchPropertyShards subtests, each a
+	// A frame's verdict is a function of that frame alone (limitedFrameVerdict keeps no state), so
+	// the frames are judged in dispatchPropertyShards subtests, each a
 	// leaf of its own. The shards run in turn in this test's one parallel slot, so the property's
 	// CPU work holds one slot of the leg and not one per shard. Each shard writes the verdicts of
 	// its own run of frames into passes, which are read back in frame order after the group's
@@ -132,9 +132,9 @@ func TestEdgeFrameVerdictOnGeneratedDispatchFrames(t *testing.T) {
 		for start := 0; start < len(frames); start += size {
 			end := min(start+size, len(frames))
 			t.Run(fmt.Sprintf("frames_%06d_to_%06d", start, end-1), func(t *testing.T) {
-				projects := []string{"PRIV"}
+				projects, view := []string{"PRIV"}, allPublicView()
 				for i := start; i < end; i++ {
-					passes[i] = edgeFrameVerdict(nil, "ses_v", projects, own, []byte(frames[i])) == framePasses()
+					passes[i] = limitedFrameVerdict(view, "ses_v", projects, own, []byte(frames[i])) == framePasses()
 				}
 			})
 		}

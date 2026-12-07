@@ -5,6 +5,7 @@ package main
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -133,6 +134,31 @@ func TestEdgeAgentTokenRefusesEveryRouteWithoutAnAcceptedToken(t *testing.T) {
 	}
 	names := []string{session, project, role}
 	began := time.Now()
+
+	// The inventory is the edge's own routes: newEdgeMux tells its seam each pattern it registers,
+	// and each must be the pattern some route of the inventory reaches, so a route the edge adds
+	// later fails here until a row covers it.
+	t.Run("the inventory reaches every route the edge registers", func(t *testing.T) {
+		var registered []string
+		mux := newEdgeMux(http.NotFoundHandler(), http.NotFoundHandler(), func(pattern string) { registered = append(registered, pattern) })
+		reached := map[string]bool{}
+		for _, route := range edgeAgentInventory(session, role, project) {
+			_, pattern := mux.Handler(httptest.NewRequest(route.method, route.path, nil))
+			reached[pattern] = true
+		}
+		for _, path := range edgeAgentHealthRoutes {
+			_, pattern := mux.Handler(httptest.NewRequest(http.MethodGet, path, nil))
+			reached[pattern] = true
+		}
+		if len(registered) == 0 {
+			t.Fatal("newEdgeMux told its seam no pattern")
+		}
+		for _, pattern := range registered {
+			if !reached[pattern] {
+				t.Errorf("the edge registers %q, which no route of edgeAgentInventory reaches: add a row for it", pattern)
+			}
+		}
+	})
 
 	// send sends route with credential and answers the status, the Retry-After and the body: for
 	// the socket, the upgrade's answer.

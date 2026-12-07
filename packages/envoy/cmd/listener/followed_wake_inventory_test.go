@@ -33,33 +33,6 @@ func TestNoPrivateStreamSubjectRaisesAFollowedWake(t *testing.T) {
 	assertOnlyPublicTopicWakesFollowers(t, subjects)
 }
 
-// TestAnEdgeListenerRaisesNoFollowedWake checks both the durable's pre-decode decision and
-// delivery's edge guard when an owned row makes the message reach the fan-out anyway.
-func TestAnEdgeListenerRaisesNoFollowedWake(t *testing.T) {
-	t.Parallel()
-	harness := newListenerDeliveryHarness(t)
-	putWakeFollower(t, harness, "ses_stopped_edge", followedTeamTopic, true)
-	cfg := harness.config
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); !needed {
-		t.Error("shared durable does not need the subject that only the stopped row follows")
-	}
-	cfg.edge = &edgeGrant{}
-	if needed, _ := durableNeedsDelivery(cfg, followedTeamTopic, 1); needed {
-		t.Error("edge durable needs the subject that only the stopped row follows, want it skipped")
-	}
-	putWakeFollower(t, harness, "ses_owned_edge", followedTeamTopic, false)
-	item := listenerTestEnvelope(followedTeamTopic, "edge-follower")
-	ack, err := harness.client.JS().Publish(item.Topic, marshalListenerEnvelope(t, item))
-	if err != nil {
-		t.Fatalf("store the followed message: %v", err)
-	}
-	handler := durableTestHandler(t, wireTestRoleForwarder(t, cfg))
-	handFollowedMessage(t, harness.client, handler, ack.Sequence)
-	if got := storedWakeCount(t, harness.client); got != 0 {
-		t.Errorf("edge listener stored %d wake reports, want none", got)
-	}
-}
-
 func TestADurableSkipsFollowedMessagesAfterTheIntervalsWakeIsStored(t *testing.T) {
 	t.Parallel()
 	rig := newSessionConsumerRig(t)

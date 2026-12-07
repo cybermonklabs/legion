@@ -99,8 +99,7 @@ func (m *followedWakeMemo) finish(key followedWakeKey, pending *followedWakeAtte
 // followedWakeOwed is the part of the wake decision that does not need the envelope.
 // The caller checks private overlap once per subject, not once per follower.
 func followedWakeOwed(cfg listenerDeliveryHandlerConfig, interval time.Time, key followedWakeKey, overlapsPrivate bool) bool {
-	return cfg.edge == nil &&
-		!(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
+	return !(overlapsPrivate && bus.ReachesPrivateStreamSubject(key.session, key.subject, nil)) &&
 		!cfg.followedWakes.stored(interval, key)
 }
 
@@ -135,17 +134,13 @@ func followedWakeSees(cfg listenerDeliveryHandlerConfig, sessionID, project stri
 // message has no delivery count. At that point each failed store is logged and fan-out settles
 // the message normally. Private subjects, a session's own publishes, and, for a message stored in a
 // project's private form, a follower whose record exists and does not see the project
-// (followedWakeSees) do not wake it this way, nor does anything on an edge listener, whose grant
-// may not publish the wake topic.
+// (followedWakeSees) do not wake it this way.
 // A message stored in a closing or private project's form, private.<P>.<S>, is read as S, the
 // public subject a session follows, as the fan-out reads it: the followers are matched on the
 // envelope's topic, which stays S in every form, and the private check and the memo read the
 // stored subject in its public form. Each report is stored on the lane of the message's form
 // (followedWakeLane).
 func reportFollowedWakes(cfg listenerDeliveryHandlerConfig, message deliveryMessage, item contracts.Envelope, owned []store.Interest) (sendBack bool) {
-	if cfg.edge != nil {
-		return false
-	}
 	stopped := cfg.registry.MatchStopped(item.Topic)
 	if len(owned) == 0 && len(stopped) == 0 {
 		return false

@@ -138,7 +138,7 @@ func TestAnEdgeGrantsNoScopeToARecordNamingNoKey(t *testing.T) {
 		}
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			rig := newEdgeRigServing(t, []string{"PRIV"})
+			rig := newEdgeRig(t)
 			// The routes run on the harness's session clock, which this row never moves
 			// (onStillClock), set before the rig's first request: no row here waits a route bound
 			// out.

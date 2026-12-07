@@ -50,7 +50,7 @@ func republishSessionRecord(t *testing.T, rig *edgeRig, sessionID string, projec
 // before the confirmation it named the in-house holder and its process.
 func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const reader, foreign, role = "ses_rh_reader", "ses_rh_foreign", "legion-priv-priv-6-tester"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
@@ -81,7 +81,7 @@ func TestAnEdgeRoleHolderOverARepublishedRecordNamesNoHolder(t *testing.T) {
 // token's projects (none, for an in-house claim) when it is no writer's.
 func TestAnEdgeHidesASessionAClaimRefreshedFromARepublishedRecord(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const reader, inHouse = "ses_cr_reader", "ses_cr_in_house"
 	token := rig.personToken(reader, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, reader), http.StatusOK, "the reader's registration")
@@ -126,7 +126,7 @@ func TestAnEdgeHidesASessionAClaimRefreshedFromARepublishedRecord(t *testing.T) 
 // it was shown; the control is the live agent, which the listing must keep.
 func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const outside, live, gone, issue, roleToken = "ses_ga_outside", "ses_ga_live", "ses_ga_gone", "PRIV-9", "legion-priv-priv-9-tester"
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
@@ -188,7 +188,7 @@ func TestAnEdgeShowsNoGoneLegionAgentOfTheTokensProject(t *testing.T) {
 // and the full view, whose confirmations the reviewer's mutation left with no failing test.
 func TestAnEdgeHidesARepublishedRecordOnTheRegistryRoutes(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const outside, forged, live = "ses_reg_outside", "ses_reg_forged", "ses_reg_live"
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
@@ -218,7 +218,7 @@ func TestAnEdgeHidesARepublishedRecordOnTheRegistryRoutes(t *testing.T) {
 // is named.
 func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const claimant, holder, role = "ses_409_claimant", "ses_409_holder", "legion-priv-priv-7-tester"
 	token := rig.personToken(claimant, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, claimant), http.StatusOK, "the claimant's registration")
@@ -252,7 +252,7 @@ func TestAnEdgeClaim409NamesNoRePublishedHolder(t *testing.T) {
 // the answer names no holder. Control: a confirmed holder is named.
 func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const sender, holder, role = "ses_send_sender", "ses_send_holder", "legion-priv-priv-8-tester"
 	token := rig.personToken(sender, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, sender), http.StatusOK, "the sender's registration")
@@ -288,7 +288,7 @@ func TestAnEdgeRoleSendNamesNoRePublishedHolder(t *testing.T) {
 // newer, the older's replaced_by is null; control: a confirmed newer is named.
 func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const outside, older, newer, issue, roleToken = "ses_repl_outside", "ses_repl_older", "ses_repl_newer", "PRIV-9", "legion-priv-priv-10-tester"
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
@@ -344,7 +344,7 @@ func TestAnEdgeShowsNoReplacementOverARepublishedRecord(t *testing.T) {
 // token's project. Control: a live confirmed session answers 200.
 func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const outside, live, forged = "ses_pw_outside", "ses_pw_live", "ses_pw_forged"
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
@@ -370,33 +370,5 @@ func TestAnEdgeHidesAPastWindowRepublishedRecordAsUnknown(t *testing.T) {
 	_ = json.Unmarshal(rec.Body.Bytes(), &refusal)
 	if refusal.LastSeen != 0 {
 		t.Errorf("the 404 for %s names last_seen %d: the not-live branch judged the cached entry and answered a stopped session of the token's project, not an unknown one", forged, refusal.LastSeen)
-	}
-}
-
-// R10: pruneEdgeInterests judges a session's GitHub topics by the token this replica admitted it on,
-// not by its stored record, and skips a session this replica admitted no registration of. A record
-// and interest row at the edge's own machine for a session the edge never admitted, following a
-// GitHub topic of a repository no served project's answer names: the prune leaves the topic, because
-// nothing here registered the session. A revert to the stored record's projects would read PRIV's
-// answer and remove the topic.
-func TestPruneEdgeInterestsSkipsAnUnadmittedSession(t *testing.T) {
-	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
-	rig.tick(t)
-	const unadmitted = "ses_prune_unadmitted"
-	const githubTopic = contracts.GithubTopicPrefix + "acme.zzz.>"
-	if err := rig.deps.sessions.Put(unadmitted, session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}}); err != nil {
-		t.Fatalf("store %s's record: %v", unadmitted, err)
-	}
-	if _, err := rig.deps.registry.Upsert(store.Interest{SessionID: unadmitted, MachineID: "test-machine"}, []string{githubTopic}); err != nil {
-		t.Fatalf("store %s's interest row: %v", unadmitted, err)
-	}
-	pruneEdgeInterests(context.Background(), rig.deps, "test-machine")
-	row, _, err := rig.deps.registry.RefreshAt(context.Background(), unadmitted)
-	if err != nil {
-		t.Fatalf("read %s's row after the prune: %v", unadmitted, err)
-	}
-	if !slices.Contains(row.Topics, githubTopic) {
-		t.Errorf("the prune removed %s's GitHub topic %q, though this replica admitted no registration of it: it judged the stored record's projects, not the admitted token (%v)", unadmitted, githubTopic, row.Topics)
 	}
 }

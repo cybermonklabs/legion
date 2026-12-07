@@ -20,7 +20,7 @@ import (
 // row is the outside session's own entry, which every read answers.
 func TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const (
 		outside   = "ses_agents_outside"
 		inHouse   = "ses_agents_in_house"
@@ -108,7 +108,7 @@ func TestAnEdgeShowsALegionAgentOnlyOfASessionOfItsIssuesProject(t *testing.T) {
 // token's own project under a record that says it answers, which reads true.
 func TestAnEdgeAnswersTheRoleReadsAnsweringFlagOnlyOfItsOwnProjects(t *testing.T) {
 	t.Parallel()
-	rig := newEdgeRigServing(t, []string{"PRIV"})
+	rig := newEdgeRig(t)
 	const outside = "ses_role_answering_outside"
 	token := rig.personToken(outside, "PRIV")
 	requireStatus(t, rig.subscribe(t, token, outside), http.StatusOK, "the outside session's registration")
