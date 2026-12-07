@@ -107,9 +107,9 @@ type AppContext struct {
 	rumIntakeURL url.URL
 }
 
-// AppContextOptions is the explicit-injection bundle main.go assembles
+// AppContextOptions is the explicit-injection bundle startup_services.go assembles
 // after deciding which storage / config sources to use. The router takes
-// what it's given; selection logic stays in cmd/dispatch/main.go.
+// what it's given; selection logic stays in cmd/dispatch/startup_services.go.
 type AppContextOptions struct {
 	SigningKey auth.SigningKeys
 	WebDistDir string
