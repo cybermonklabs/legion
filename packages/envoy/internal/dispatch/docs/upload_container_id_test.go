@@ -170,11 +170,10 @@ func uploadDocumentVersion(t *testing.T, database *store.Store, service *Service
 
 // uploadDocumentVersionErr writes markdown as the document's next version as the upload route
 // writes one (api's storeArtifact): the document's text replaced by Docs.ReplaceText under the
-// token of the version it replaces, the version row, and the version's references indexed by
-// Docs.IndexDocumentReferences, whose store write the route appends under the event it records,
-// all in one transaction. This helper records no event, so the store write carries the store's
-// sentinel, as writeIndexedDocument's does. It returns any error rather than failing the test, so
-// a goroutine may call it.
+// token of the version it replaces, the version row, the version's references indexed by
+// Docs.IndexDocumentReferences, and the version's artifact.version event, under which the index's
+// store write is appended (recordVersionEvent), all in one transaction. It returns any error
+// rather than failing the test, so a goroutine may call it.
 func uploadDocumentVersionErr(service *Service, artifactID, markdown string) error {
 	alice := model.Actor{Kind: "user", ID: "alice"}
 	return joinedWrite(service, func(ctx context.Context) error {
@@ -187,19 +186,45 @@ func uploadDocumentVersionErr(service *Service, artifactID, markdown string) err
 			return err
 		}
 		tx, _ := txFromContext(ctx)
-		var number int
+		version := model.Version{Authors: []model.Actor{alice}}
+		var issue, name string
 		if err := tx.QueryRow(ctx, `
-			insert into artifact_versions (artifact_id, number, markdown, authors)
-			select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
-			returning number
-		`, artifactID, written).Scan(&number); err != nil {
+			with inserted as (
+				insert into artifact_versions (artifact_id, number, markdown, authors)
+				select $1, max(number) + 1, $2, '[{"kind":"user","id":"alice"}]' from artifact_versions where artifact_id = $1
+				returning number, created_at
+			)
+			select inserted.number, inserted.created_at, a.issue_key, a.name from inserted join artifacts a on a.id = $1
+		`, artifactID, written).Scan(&version.Number, &version.CreatedAt, &issue, &name); err != nil {
 			return err
 		}
-		_, write, err := service.IndexDocumentReferences(ctx, artifactID, number, written)
+		changes, stated, err := service.IndexDocumentReferences(ctx, artifactID, version.Number, written)
 		if err != nil {
 			return err
 		}
-		return causeInWritePhase(ctx, tx, write, graphstore.NoEvent)
+		return recordVersionEvent(ctx, tx, service, artifactID, model.Event{
+			IssueKey: &issue, Type: "artifact.version", Actor: alice,
+			Payload: ArtifactVersionEventPayload(artifactID, name, version, nil, changes),
+		}, stated)
+	})
+}
+
+// recordVersionEvent queues on the write phase of the ledger ctx joins tx to, after every write
+// queued so far, what the upload route queues once a version is indexed (api's storeArtifact):
+// event, the artifact.created or artifact.version that records the version, appended through the
+// service's broker; the stamp of the document's reference edges that hold no source_seq yet with
+// that event's id (refs.QueueStamp); and what the version's index stated, appended under that event
+// (graphstore.LatestEvent). Without that append the index's rows and nodes are written but its
+// tuples are not, and the graph_edges tuple arm, which answers every row that names its node,
+// answers nothing for the document.
+func recordVersionEvent(ctx context.Context, tx pgx.Tx, service *Service, artifactID string, event model.Event, stated graphstore.Uncaused) error {
+	return write(ctx, tx, func(b *store.WriteBatch) error {
+		if err := service.events.QueueAppend(b, event, func(model.Event) {}); err != nil {
+			return err
+		}
+		refs.QueueStamp(b, "artifact", artifactID)
+		graphstore.QueueCaused(b, stated, graphstore.LatestEvent)
+		return nil
 	})
 }
 
