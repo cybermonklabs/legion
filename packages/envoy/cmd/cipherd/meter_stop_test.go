@@ -153,14 +153,12 @@ func (s *meterStand) take(path string) *heldCall {
 	return held
 }
 
-// quotaReadsSince is when each GET /rate_limit that arrived at since or after arrived, in order.
 func (s *meterStand) quotaReadsSince(since time.Time) []time.Time {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return slices.DeleteFunc(slices.Clone(s.quotaReads), func(at time.Time) bool { return at.Before(since) })
 }
 
-// openWindow is the stand's open window of installation, failing t unless it has one.
 func (s *meterStand) openWindow(t *testing.T, installation string) proxyrulestest.GitHubWindow {
 	t.Helper()
 	window, open := s.stand.OpenWindow(installation)
@@ -352,7 +350,6 @@ type rateLine struct {
 	keys map[string]json.RawMessage
 }
 
-// has reports whether the line holds key at all.
 func (l rateLine) has(key string) bool {
 	_, held := l.keys[key]
 	return held

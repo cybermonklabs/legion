@@ -13,10 +13,8 @@ const (
 	RunnerMinted  = "minted"
 )
 
-// airlockRunner is the runner of a connection of a grant of enr (AirlockConnection.Runner): the
-// name of a pod's ServiceAccount, read from the subject the pod's own token proved, and
-// RunnerMachine for a session, the one other kind of enrollment. A pod enrollment always records
-// its ServiceAccount subject; one that recorded none answers "".
+// airlockRunner is AirlockConnection.Runner of a grant of enr. A pod enrollment always records its
+// ServiceAccount subject; one that recorded none answers "".
 func airlockRunner(enr enrollmentRow) string {
 	if enr.Kind != "pod" {
 		return RunnerMachine

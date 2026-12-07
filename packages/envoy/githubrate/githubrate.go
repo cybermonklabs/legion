@@ -281,9 +281,6 @@ func peekBody(response *http.Response) []byte {
 	return head
 }
 
-// peek reads at most limit bytes of body and answers them (head), a body that gives those bytes
-// and then the rest of body and closes body, so a caller can still send or read all of it, and the
-// read's error.
 func peek(body io.ReadCloser, limit int64) (head []byte, rebuilt io.ReadCloser, err error) {
 	head, err = io.ReadAll(io.LimitReader(body, limit))
 	return head, struct {
@@ -303,7 +300,6 @@ func (c *Counter) SecondaryUntil(installation string) time.Time {
 	return c.secondary[installation]
 }
 
-// count counts one answer, headers, to request (Transport), as a content write too where write.
 func (c *Counter) count(request *http.Request, headers http.Header, write bool) {
 	token, ok := bearer(request.Header.Get("Authorization"))
 	if !ok {
@@ -440,9 +436,7 @@ func (c *Counter) OwnCounts(installation string) (core, graphql Bucket) {
 		ownCounts(c.live(window{installation: installation, counter: GraphQL}, now))
 }
 
-// ownCounts is a live window's calls and the content writes among them, by caller kind, for
-// OwnCounts and Fill: copies the caller owns, and empty, never nil, for nil, a counter with no live
-// window. The caller holds c.mu.
+// ownCounts copies counts, which the caller reads under c.mu.
 func ownCounts(counts *counted) Bucket {
 	if counts == nil {
 		return Bucket{Own: map[string]int{}, OwnWrites: map[string]int{}}
@@ -474,8 +468,7 @@ func (c *Counter) heldReset(key window, now time.Time) time.Time {
 	return time.Time{}
 }
 
-// live is key's window where it still counts at now, and nil where the Counter holds none or its
-// reset has passed. The caller holds c.mu.
+// live is called with c.mu held.
 func (c *Counter) live(key window, now time.Time) *counted {
 	counts := c.counts[key]
 	if counts == nil || (!counts.reset.IsZero() && !now.Before(counts.reset)) {
@@ -528,8 +521,6 @@ type rateLimitCounter struct {
 	Reset int64 `json:"reset"`
 }
 
-// bucket is the counter as a reading takes it, and an error naming resources.name where the answer
-// holds no such counter, or one with no limit, no non-negative used count or no reset.
 func (counter *rateLimitCounter) bucket(name string) (Bucket, error) {
 	if counter == nil || counter.Limit <= 0 || counter.Used == nil || *counter.Used < 0 || counter.Reset <= 0 {
 		return Bucket{}, fmt.Errorf("GitHub's rate_limit answer holds no resources.%s counter", name)

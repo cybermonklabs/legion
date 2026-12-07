@@ -159,7 +159,6 @@ type endedWindow struct {
 	OwnWrites map[string]int `json:"own_writes"`
 }
 
-// has reports whether the line holds key at all.
 func (l line) has(key string) bool {
 	_, held := l.keys[key]
 	return held
@@ -192,7 +191,6 @@ func (l *lineLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-// readings is every github_rate_reading line logged so far, in order.
 func (l *lineLog) readings() []line {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -372,7 +370,6 @@ func (r *rig) quota(token string) (core, graphql githubrate.Bucket) {
 	return core, graphql
 }
 
-// windows is every window the stand counted of installation, oldest first, its open one last.
 func (r *rig) windows(installation string) []proxyrulestest.GitHubWindow {
 	var windows []proxyrulestest.GitHubWindow
 	for _, window := range r.stand.Windows() {
@@ -572,7 +569,6 @@ func (p pass) String() string {
 	return p.at.String()
 }
 
-// minutes is m minutes and s seconds.
 func minutes(m, s int) time.Duration {
 	return time.Duration(m)*time.Minute + time.Duration(s)*time.Second
 }
@@ -753,10 +749,10 @@ func TestAnUnlistedUnservedInstallationSchedulesNoExtraPass(t *testing.T) {
 // the last reading before a reset, the one in that reset's last minute, appear on the first line
 // after the reset in core_ended and graphql_ended, whose reset is the one the stand sent for that
 // window and whose own and own_writes are the stand's calls and writes in it; no later line carries
-// them, and no line before. The last row ends the collection as the spec's "Reading a complete
-// collection" says: the meter's stop line first (BeginLast, then its finish), then POST
-// /windows/github ends the stand's open window, whose reset is the stop line's core_own_reset and
-// whose calls and writes are the stop line's own calls and writes; in that window the row makes
+// them, and no line before. The last row ends the collection as a run ends its collection: the
+// meter's stop line first (BeginLast, then its finish), then POST /windows/github ends the stand's
+// open window, whose reset is the stop line's core_own_reset and whose calls and writes are the
+// stop line's own calls and writes; in that window the row makes
 // one airlock call through Answer and then gives back that call's token with one DELETE
 // /installation/token of cipherd's own through AnswerCipherd, and the stand's cipherd_calls and
 // cipherd_writes are 1 and 1, as the stop line's cipherd own calls and writes are. Over the whole
@@ -979,9 +975,9 @@ func TestEachLineTakesTheNextSeqOfItsIncarnation(t *testing.T) {
 
 // TestTheStopLineCoversAnInstallationFirstServedDuringTheDrain: the stop pass reads the
 // installations it knows when its reads start, and one the process first mints for and serves
-// after that, while the airlock drains, gets a stop line too, which finish writes with the others,
-// as the review's probe drives it: the pass's quota read of installation 11, the one installation
-// its source lists, is held until installation 22's token has been minted and an airlock POST made
+// after that, while the airlock drains, gets a stop line too, which finish writes with the others:
+// the pass's quota read of installation 11, the one installation its source lists, is held until
+// installation 22's token has been minted and an airlock POST made
 // with it, and released before finish runs. 22's line is final with seq 1, names the App and owner
 // its minter registered, counts the POST's call and write and the token request, as the stand
 // counted them, and holds error in place of every quota field, since no read of it fits the stop's

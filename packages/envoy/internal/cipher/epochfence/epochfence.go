@@ -1,12 +1,12 @@
 // Package epochfence is the broker's fence of a former Legion daemon leader. A daemon leads a
 // project at an epoch, and sends that epoch with each write it makes to the broker, in one
 // Legion-Epoch header of <project>/<epoch>. The broker keeps one fence row for each account and
-// project (legion_epoch_fences, store/migrations/0058_legion_epoch_fences.up.sql): the highest
-// epoch the account raised for that project (Raise). A write of a lower epoch is refused
-// STALE_EPOCH, and a write of a higher one, or of any epoch where the account holds no row for the
-// project, EPOCH_NOT_RAISED, in the transaction that would make the write (Check), so no write of
-// a lower epoch commits after a raise commits. A write with no header, and a write whose login
-// proved no ServiceAccount, are served as before: the fence is off until a daemon raises.
+// project in legion_epoch_fences: the highest epoch the account raised for that project (Raise). A
+// write of a lower epoch is refused STALE_EPOCH, and a write of a higher one, or of any epoch
+// where the account holds no row for the project, EPOCH_NOT_RAISED, in the transaction that would
+// make the write (Check), so no write of a lower epoch commits after a raise commits. A write with
+// no header, and a write whose login proved no ServiceAccount, are served as before: the fence is
+// off until a daemon raises.
 //
 // The airlock's writes are fenced too, in legion_epoch_writes: each write of a grant of an epoch
 // registers before a byte of it leaves the airlock (Register), its cut moves while its request is
@@ -42,7 +42,6 @@ type Epoch struct {
 	Value   int64
 }
 
-// String is e as the header writes it, <project>/<epoch>.
 func (e Epoch) String() string {
 	return e.Project + "/" + strconv.FormatInt(e.Value, 10)
 }
@@ -53,9 +52,9 @@ var ErrInput = errors.New("the Legion-Epoch header must be one field line of <pr
 
 var (
 	projectKey = regexp.MustCompile(contracts.ProjectKeyPattern)
-	// epochDigits is Dispatch's rule for an epoch's digits (cybermonklabs/legion#6854): no sign,
-	// no comma, no space and no leading zero, at most 19 digits. Parse holds the value to 2^63-1
-	// as well, which 19 digits can pass.
+	// epochDigits is Dispatch's rule for an epoch's digits: no sign, no comma, no space and no
+	// leading zero, at most 19 digits. Parse holds the value to 2^63-1 as well, which 19 digits
+	// can pass.
 	epochDigits = regexp.MustCompile(`^[1-9][0-9]{0,18}$`)
 )
 
@@ -110,8 +109,6 @@ func Account(subject string) string {
 	return namespace + "/" + name
 }
 
-// accountPart reports whether part can be one half of an account: not empty, with no colon and no
-// slash, so an account names one ServiceAccount and Subject gives it back.
 func accountPart(part string) bool {
 	return part != "" && !strings.ContainsAny(part, ":/")
 }
@@ -155,7 +152,6 @@ type Querier interface {
 	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
 }
 
-// fenceRead is an account's fence epoch for a project; no row is epoch 0.
 const fenceRead = `select epoch from legion_epoch_fences where account=$1 and project=$2`
 
 // Check is the fence of a write, read in the transaction q that makes the write, before its first
@@ -194,7 +190,6 @@ func Peek(ctx context.Context, q Querier, account string, e *Epoch) error {
 	return judge(*e, fence)
 }
 
-// read is the fence epoch statement answers for account and project, 0 for no row.
 func read(ctx context.Context, q Querier, statement, account, project string) (int64, error) {
 	var fence int64
 	err := q.QueryRow(ctx, statement, account, project).Scan(&fence)
@@ -204,7 +199,6 @@ func read(ctx context.Context, q Querier, statement, account, project string) (i
 	return fence, err
 }
 
-// judge is the fence's verdict on e against the epoch its row holds.
 func judge(e Epoch, fence int64) error {
 	switch {
 	case e.Value < fence:

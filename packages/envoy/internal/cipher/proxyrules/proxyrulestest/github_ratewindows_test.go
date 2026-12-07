@@ -63,7 +63,6 @@ func newCountingRig(t *testing.T, o GitHubOptions) *countingRig {
 	return rig
 }
 
-// standAnswer is one answer of the stand: its status, its headers and its body.
 type standAnswer struct {
 	status int
 	header http.Header
@@ -505,7 +504,6 @@ func windowsOf(t *testing.T, status int, body string) []string {
 	return windows
 }
 
-// listWindows is GET of the window route; closeWindows POSTs body to it.
 func (r *countingRig) listWindows(t *testing.T) []string {
 	t.Helper()
 	status, body := r.windowRoute(t, http.MethodGet, "")
@@ -518,7 +516,6 @@ func (r *countingRig) closeWindows(t *testing.T, body string) []string {
 	return windowsOf(t, status, answered)
 }
 
-// windowRoute sends method with body to the window route and answers its status and body.
 func (r *countingRig) windowRoute(t *testing.T, method, body string) (int, string) {
 	t.Helper()
 	request, err := http.NewRequestWithContext(t.Context(), method, r.windows, strings.NewReader(body))
@@ -528,7 +525,6 @@ func (r *countingRig) windowRoute(t *testing.T, method, body string) (int, strin
 	return answerOf(t, &http.Client{Timeout: 10 * time.Second}, request)
 }
 
-// window is routeWindow's String of one window.
 func window(installation string, reset time.Time, calls, writes, cipherdCalls, cipherdWrites, mints int, open bool) string {
 	return routeWindow{
 		Installation: installation, Reset: reset.UTC().Format(time.RFC3339), Calls: calls, Writes: writes,

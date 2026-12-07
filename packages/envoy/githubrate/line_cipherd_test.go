@@ -38,25 +38,21 @@ func newMeterRig(t *testing.T, start, reset time.Time, keep bool) *meterRig {
 	return rig
 }
 
-// at moves the clock to now and the stand-in's answers to reset.
 func (r *meterRig) at(now, reset time.Time) {
 	r.now = now
 	r.limits.answerWith(byPath(reset))
 }
 
-// get is one REST read of caller's.
 func (r *meterRig) get(t *testing.T, caller string) {
 	t.Helper()
 	sendWith(t, r.client, http.MethodGet, r.url+"/repos/acme/proofs/keys", "ghs_first", caller, "", nil)
 }
 
-// post is one REST write of caller's.
 func (r *meterRig) post(t *testing.T, caller string) {
 	t.Helper()
 	sendWith(t, r.client, http.MethodPost, r.url+"/repos/acme/proofs/statuses/abc123", "ghs_first", caller, `{"state":"success"}`, nil)
 }
 
-// graphQL is one POST /graphql of caller's, body its body.
 func (r *meterRig) graphQL(t *testing.T, caller, body string) {
 	t.Helper()
 	sendWith(t, r.client, http.MethodPost, r.url+"/graphql", "ghs_first", caller, body, nil)
@@ -100,7 +96,6 @@ func lineKeys(t *testing.T, text string) []string {
 	return keys
 }
 
-// checkKeys holds that the JSON object text holds the keys want, in that order, and no others.
 func checkKeys(t *testing.T, what, text string, want []string) {
 	t.Helper()
 	if got := lineKeys(t, text); !slices.Equal(got, want) {
@@ -129,13 +124,11 @@ func checkEndedKeys(t *testing.T, text string) {
 	}
 }
 
-// endedWindow is one window of a line's ended list as the line decodes.
 func endedWindow(reset time.Time, own, writes map[string]any) map[string]any {
 	return map[string]any{"reset": reset.Format(time.RFC3339), "own": own, "own_writes": writes}
 }
 
-// The keys of a cipherd line, in the order of the spec's Design, "The line", after the JSON
-// handler's own three.
+// The keys of a cipherd line, in order, after the JSON handler's own three.
 var (
 	cipherdIdentity = []string{"time", "level", "msg", "program", "process", "incarnation", "seq", "final", "project",
 		"app_id", "app_slug", "owner", "installation_id", "installations", "permissions", "before_reset"}
@@ -145,18 +138,17 @@ var (
 	cipherdEnded     = []string{"core_ended", "graphql_ended"}
 )
 
-// cipherd's line (WriteCipherd) holds the fields of the spec's Design, "The line", and no others,
-// in that order, each of its type: the identity, with the incarnation, the seq from 1 and final,
-// true on the stop line alone; GitHub's quota; the own calls and content writes of both counters,
-// as objects of consumer to number; the reset of the window each counter's own counts count in,
-// where they are not empty, as GitHub's answers to those calls named it; mints; and the windows
-// that ended since the last line, as lists of reset, own and own_writes. A reading whose quota
-// read failed holds error and none of the six quota fields, never a zero, and still the own
-// counts, their resets, mints and the ended windows; its own resets are those of the windows its
-// calls were counted in, not the reset its core read answered. A line whose own counts are empty
-// holds no own reset, and one where no window ended no ended list. A daemon reading's line (Write)
-// keeps its own form, with the two write fields, and holds no own reset and no ended window,
-// whatever its buckets hold of them.
+// cipherd's line (WriteCipherd) holds these fields and no others, in that order, each of its type:
+// the identity, with the incarnation, the seq from 1 and final, true on the stop line alone;
+// GitHub's quota; the own calls and content writes of both counters, as objects of consumer to
+// number; the reset of the window each counter's own counts count in, where they are not empty, as
+// GitHub's answers to those calls named it; mints; and the windows that ended since the last line,
+// as lists of reset, own and own_writes. A reading whose quota read failed holds error and none of
+// the six quota fields, never a zero, and still the own counts, their resets, mints and the ended
+// windows; its own resets are those of the windows its calls were counted in, not the reset its
+// core read answered. A line whose own counts are empty holds no own reset, and one where no window
+// ended no ended list. A daemon reading's line (Write) keeps its own form, with the two write
+// fields, and holds no own reset and no ended window, whatever its buckets hold of them.
 func TestWriteLogsTheCipherdLineShape(t *testing.T) {
 	const airlock, cipherd = "airlock:GITHUB_WRITE:legion-implementer", "cipherd"
 	const mutation, query = `{"query":"mutation { __typename }"}`, `{"query":"query { viewer { login } }"}`

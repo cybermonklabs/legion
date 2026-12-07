@@ -23,7 +23,6 @@ const CutAfter = 10 * time.Second
 // the margin holds a pod whose clock runs behind the database's by up to pastCut.
 const pastCut = 10 * time.Second
 
-// drainPoll is how often a drain reads the writes it waits for again.
 const drainPoll = 250 * time.Millisecond
 
 // Registration is one airlock write of a grant of an epoch, as Register wrote it: the row's id,
@@ -32,8 +31,6 @@ type Registration struct {
 	ID string
 }
 
-// registerWrite writes one row of legion_epoch_writes: $1 the account, $2 and $3 the project and
-// epoch, $4 the grant; cut_by CutAfter past the transaction's now().
 const registerWrite = `insert into legion_epoch_writes (id, account, project, epoch, grant_id, cut_by)
 	values (gen_random_uuid(), $1, $2, $3, $4, now() + make_interval(secs => $5))
 	returning id::text`
@@ -67,8 +64,6 @@ func Register(ctx context.Context, pool *pgxpool.Pool, grantID, account string, 
 	return r, nil
 }
 
-// renewWrite moves a registered write's cut_by to CutAfter past the transaction's now(), while
-// GitHub has not answered it.
 const renewWrite = `update legion_epoch_writes set cut_by = now() + make_interval(secs => $2) where id = $1 and not answered`
 
 // Renew moves the cut_by of the write id, of account at e, to CutAfter past the database's now(),
@@ -114,20 +109,14 @@ func Sweep(ctx context.Context, pool *pgxpool.Pool) (int64, error) {
 	return deleted.RowsAffected(), err
 }
 
-// olderWrites is the ids of every write of account $1 and project $2 below epoch $3, the writes a
-// raise to $3 waits for.
 const olderWrites = `select id::text from legion_epoch_writes where account = $1 and project = $2 and epoch < $3 order by id`
 
-// openWrites is the moment a drain reads at, $4 or the database's clock_timestamp() where $4 is
-// null, and the ids of olderWrites still open then: unanswered and before cut_by + pastCut ($5).
 const openWrites = `with moment as (select coalesce($4::timestamptz, clock_timestamp()) as at)
 	select moment.at, coalesce(array_agg(w.id::text order by w.id) filter (where w.id is not null), '{}')
 	from moment left join legion_epoch_writes w on w.account = $1 and w.project = $2 and w.epoch < $3
 		and not w.answered and moment.at < w.cut_by + make_interval(secs => $5)
 	group by moment.at`
 
-// deleteEnded deletes olderWrites ended at the moment $4: answered, or at or past cut_by +
-// pastCut.
 const deleteEnded = `delete from legion_epoch_writes where account = $1 and project = $2 and epoch < $3
 	and (answered or cut_by + make_interval(secs => $5) <= $4)`
 
@@ -206,7 +195,6 @@ func Drain(ctx context.Context, pool *pgxpool.Pool, account string, e Epoch, clo
 	}
 }
 
-// writeIDs is the ids statement answers.
 func writeIDs(ctx context.Context, pool *pgxpool.Pool, statement string, args ...any) ([]string, error) {
 	rows, err := pool.Query(ctx, statement, args...)
 	if err != nil {
@@ -215,8 +203,6 @@ func writeIDs(ctx context.Context, pool *pgxpool.Pool, statement string, args ..
 	return pgx.CollectRows(rows, pgx.RowTo[string])
 }
 
-// drainEnded is a drain's answer to err: *DrainIncomplete, naming open, where ctx's deadline has
-// passed, and err itself otherwise.
 func drainEnded(ctx context.Context, e Epoch, open []string, err error) error {
 	if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 		return &DrainIncomplete{Project: e.Project, Epoch: e.Value, Open: open}

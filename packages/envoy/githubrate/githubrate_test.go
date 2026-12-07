@@ -63,7 +63,6 @@ func answering(resource string, reset time.Time) func(*http.Request) (string, ti
 	return func(*http.Request) (string, time.Time) { return resource, reset }
 }
 
-// answerWith makes answer how the stand-in answers from its next request on.
 func (s *limitServer) answerWith(answer func(*http.Request) (string, time.Time)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

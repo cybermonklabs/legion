@@ -10,8 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/store"
 )
 
-// legionEpochActor is who a raise of project's Legion epoch to epoch records as having revoked,
-// ended and raised: legion-epoch:<project>/<epoch>, on each row it writes and each line it logs.
 func legionEpochActor(project string, epoch int64) string {
 	return "legion-epoch:" + epochfence.Epoch{Project: project, Value: epoch}.String()
 }
@@ -37,7 +35,6 @@ func storedEpoch(project *string, value *int64) *epochfence.Epoch {
 	return &epochfence.Epoch{Project: *project, Value: *value}
 }
 
-// epochColumns is e as a request row's legion_project and legion_epoch, both nil for none.
 func epochColumns(e *epochfence.Epoch) (*string, *int64) {
 	if e == nil {
 		return nil, nil
@@ -55,9 +52,8 @@ func sameEpoch(a, b *epochfence.Epoch) bool {
 	return *a == *b
 }
 
-// olderPendingRequests locks FOR UPDATE each pending request of a project at a lower epoch than $2
-// that a session under the launcher login of the subject $3 made, the requests a raise ends. FOR
-// UPDATE OF r locks the request rows alone: neither the enrollment nor the login is written.
+// olderPendingRequests is the pending requests a raise ends. FOR UPDATE OF r locks the request rows
+// alone: neither the enrollment nor the login is written.
 const olderPendingRequests = `select r.id::text from requests r
 	join enrollments e on e.id = r.enrollment_id
 	join launcher_credentials c on c.id = e.launcher_credential_id
@@ -65,12 +61,11 @@ const olderPendingRequests = `select r.id::text from requests r
 	order by r.id
 	for update of r`
 
-// olderLiveGrants is each live grant, not revoked and not expired, of a request of a project at a
-// lower epoch than $2 that a session under the launcher login of the subject $3 made, the grants a
-// raise revokes. It reads every grant of such a request, whether its enrollment is live or not: a
-// dormant enrollment's grant is carried to the session's next enrollment (enroll.Service.adopt),
-// so it is revoked too. The expiry is the column form, the one the broker's live grants are read
-// by (grants_live_expiry, store/migrations/0057_grants_request_and_live_expiry.up.sql).
+// olderLiveGrants is the live grants a raise revokes. It reads every grant of a request of a lower
+// epoch, whether its enrollment is live or not: a dormant enrollment's grant is carried to the
+// session's next enrollment (enroll.Service.adopt), so it is revoked too. Its expiry test is the
+// plain-column form, which the index grants_live_expiry serves, as it serves the read of the
+// broker's live grants.
 const olderLiveGrants = `select g.id::text from grants g
 	join requests r on r.id = g.request_id
 	join enrollments e on e.id = r.enrollment_id

@@ -376,8 +376,6 @@ func (m GitHubApp) tokenClient() *http.Client {
 	return &counted
 }
 
-// register registers token, which GitHub minted for installationID, an installation of appID on
-// owner, on the Meter, so the calls made with it are counted under that installation.
 func (m GitHubApp) register(token, appID string, installationID int64, owner string) {
 	m.Meter.Register(token, strconv.FormatInt(installationID, 10), appID, owner)
 }

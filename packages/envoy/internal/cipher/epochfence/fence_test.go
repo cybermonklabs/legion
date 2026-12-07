@@ -124,7 +124,6 @@ func newFenceRig(t *testing.T) *fenceRig {
 	}
 }
 
-// pod is the enrolment of worker pod uid at epoch, its projected token minted now.
 func (r *fenceRig) pod(t *testing.T, uid string, epoch *epochfence.Epoch) enroll.Enrollment {
 	t.Helper()
 	claims := r.issuer.Claims(workerSubject, podAudience)
@@ -147,10 +146,10 @@ func (r *fenceRig) enrolled(t *testing.T, uid string) enroll.Enrollment {
 // (the request's id for a request, "" for any other) and its error.
 type storeWrite func(ctx context.Context, epoch *epochfence.Epoch) (string, error)
 
-// fencedStoreWrites are the store calls of the five fenced writes (the plan's list L1), each the
-// daemon's: heldAt is which of the call's fence reads the row's hold stops it at, counted from 1,
-// where the fence holds the write's epoch; where it holds no row the call's first read refuses
-// it, so it is held there. prepare writes what the call needs and answers the call.
+// fencedStoreWrites are the store calls of the five fenced writes, each the daemon's: heldAt is
+// which of the call's fence reads the row's hold stops it at, counted from 1, where the fence holds
+// the write's epoch; where it holds no row the call's first read refuses it, so it is held there.
+// prepare writes what the call needs and answers the call.
 var fencedStoreWrites = []struct {
 	name    string
 	heldAt  int

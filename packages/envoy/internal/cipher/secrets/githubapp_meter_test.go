@@ -58,7 +58,6 @@ type meterLine struct {
 	CoreOwnWrites  map[string]int `json:"core_own_writes"`
 }
 
-// lines is every github_rate_reading line the meter logged, in order.
 func (l *meterLog) lines(t *testing.T) []meterLine {
 	t.Helper()
 	var lines []meterLine

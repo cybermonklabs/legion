@@ -22,9 +22,7 @@ type EndedWindow struct {
 	Own, OwnWrites map[string]int
 }
 
-// end notes the end of key's window, counts, where its reset has passed by now and its end is not
-// noted yet, and keeps it among the ended windows where the Counter keeps them
-// (KeepEndedWindows), with the calls and writes it counted, which no later answer adds to. The
+// end freezes key's window once its reset has passed: no later answer adds to its counts. The
 // caller holds c.mu.
 func (c *Counter) end(key window, counts *counted, now time.Time) {
 	if counts == nil || counts.ended || counts.reset.IsZero() || now.Before(counts.reset) {

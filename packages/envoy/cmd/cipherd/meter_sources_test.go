@@ -37,7 +37,6 @@ func (r failingRead) Read(ctx context.Context, source string, opts secretstore.R
 	return r.Reader.Read(ctx, source, opts)
 }
 
-// recordsOf is every JSON record logged in written whose msg is message.
 func recordsOf(t *testing.T, written, message string) []map[string]any {
 	t.Helper()
 	var records []map[string]any

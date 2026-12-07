@@ -28,8 +28,6 @@ import (
 // keeps the cut 7 s or more ahead of the next.
 const epochRenewEvery = 3 * time.Second
 
-// epochWriteMethod reports whether a call of method is a write the fence registers: every method
-// but GET, HEAD and OPTIONS.
 func epochWriteMethod(method string) bool {
 	return method != http.MethodGet && method != http.MethodHead && method != http.MethodOptions
 }
@@ -207,8 +205,6 @@ func (w *epochWrite) renew(ctx context.Context, timer clock.Timer) {
 	}
 }
 
-// moveDeadline moves the write's deadline on to to, and its cut with it, while it is neither
-// answered, cut nor ended.
 func (w *epochWrite) moveDeadline(to time.Time) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -219,7 +215,6 @@ func (w *epochWrite) moveDeadline(to time.Time) {
 	w.timer.ResetAt(to)
 }
 
-// stopRenewal stops the write's renewal, once.
 func (w *epochWrite) stopRenewal() {
 	w.stopOnce.Do(func() { close(w.stopped) })
 }
@@ -284,7 +279,6 @@ func (t *epochWriteTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	return t.base.RoundTrip(out)
 }
 
-// epochWriteBody is a write's request body as its transport reads it (epochWriteTransport).
 type epochWriteBody struct {
 	io.ReadCloser
 	write *epochWrite

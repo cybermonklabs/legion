@@ -299,7 +299,6 @@ func (g *GitHubStand) Answers(answer GitHubAnswer) {
 	g.answer = answer
 }
 
-// holding reports whether the stand holds every installation under the secondary limit.
 func (g *GitHubStand) holding() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -810,8 +809,7 @@ type githubRoute struct {
 	name                   string
 	owner, repository, sha string
 	permission, level      string
-	// installation is the installation a token request mints for.
-	installation int64
+	installation           int64
 }
 
 // route identifies one of the stand's eleven routes, with its account, repository, installation

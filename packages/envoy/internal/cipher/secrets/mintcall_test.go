@@ -78,7 +78,6 @@ type mintClock struct {
 	waits []time.Duration
 }
 
-// retry is a Retry on the clock, counting its attempts on registry.
 func (c *mintClock) retry(registry *metrics.Registry) *Retry {
 	retry := NewRetry(registry)
 	retry.Now = func() time.Time { return c.now }
@@ -90,7 +89,6 @@ func (c *mintClock) retry(registry *metrics.Registry) *Retry {
 	return retry
 }
 
-// mintAttemptSamples is every sample of broker_mint_attempts_total on registry, sorted.
 func mintAttemptSamples(registry *metrics.Registry) []string {
 	var samples []string
 	for line := range strings.Lines(string(registry.Text("broker_mint_attempts_total"))) {

@@ -37,8 +37,8 @@ type Raised struct {
 	RequestsEnded []string
 }
 
-// raiseFence writes an account's fence row for a project at an epoch where it holds a lower one,
-// or none; it moves no row that holds the epoch or a higher one, and locks the row either way.
+// raiseFence locks the account's row for the project even where its where clause moves nothing:
+// Postgres's on conflict do update locks the conflicting row either way.
 const raiseFence = `insert into legion_epoch_fences (account, project, epoch) values ($1, $2, $3)
 	on conflict (account, project) do update set epoch=excluded.epoch, raised_at=now()
 	where legion_epoch_fences.epoch < excluded.epoch`

@@ -1,5 +1,5 @@
 // packages/envoy/internal/cipher/proxy/epoch_drain_test.go
-// The airlock's writes of a grant of a Legion epoch, which a raise drains (R2): the profile rig's
+// The airlock's writes of a grant of a Legion epoch, which a raise drains: the profile rig's
 // broker, a real requests.Machine on a schema of its own, whose session enrolled under the
 // launcher login of a daemon's ServiceAccount, so a request it makes at an epoch stores the epoch
 // and the grant's connection carries it (requests.AirlockConnection's Account and Epoch); the
@@ -43,7 +43,6 @@ const (
 	epochProfile = "GITHUB_WRITE"
 )
 
-// epochAt is epochProject at epoch value.
 func epochAt(value int64) *epochfence.Epoch {
 	return &epochfence.Epoch{Project: epochProject, Value: value}
 }
@@ -114,12 +113,10 @@ func (er *epochRig) grantOf(t *testing.T, epoch *epochfence.Epoch) granted {
 	return granted{id: id, password: released.ProxyPassword, placeholder: placeholderOf(t, released, epochProfile, requests.SlotValue)}
 }
 
-// standURL is the URL of one of epochStand's paths on the bound host.
 func standURL(answer string) string {
 	return "https://" + boundHost + "/repos/ada/proofs/" + answer
 }
 
-// epochWriteRow is one row of legion_epoch_writes.
 type epochWriteRow struct {
 	grant, account string
 	epoch          epochfence.Epoch
@@ -127,7 +124,6 @@ type epochWriteRow struct {
 	answered       bool
 }
 
-// epochWrites is every row of legion_epoch_writes, by cut_by.
 func (er *epochRig) epochWrites(t *testing.T) []epochWriteRow {
 	t.Helper()
 	rows, err := er.st.Pool.Query(context.Background(), `select grant_id::text, account, project, epoch, cut_by, answered from legion_epoch_writes order by cut_by, id`)
@@ -242,7 +238,6 @@ type epochStand struct {
 	chunks     chan string
 }
 
-// standCall is one request that reached the stand.
 type standCall struct {
 	method string
 	body   bytes.Buffer
@@ -309,8 +304,6 @@ func (s *epochStand) serve(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// calls is what the stand has been sent: each request's method, the body it read and whether
-// that body ended.
 func (s *epochStand) calls() []standCall {
 	s.mu.Lock()
 	defer s.mu.Unlock()

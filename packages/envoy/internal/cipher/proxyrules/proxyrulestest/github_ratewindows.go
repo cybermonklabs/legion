@@ -30,7 +30,6 @@ const GitHubWindowsPath = "/windows/github"
 // githubWindowSpan is how long one rate-limit window lasts, GitHub's hour.
 const githubWindowSpan = time.Hour
 
-// maxWindowsBody is what a POST to GitHubWindowsPath is read of: a list of installation ids.
 const maxWindowsBody = 1 << 20
 
 // GitHubWindow is one rate-limit window of one installation as the stand counted it, in the JSON
@@ -52,10 +51,9 @@ type GitHubWindow struct {
 	Open          bool      `json:"open,omitempty"`
 }
 
-// GitHubCall is one call the stand answered and counted for an installation: its method and
-// path, the counter it was counted on (githubrate.Core or githubrate.GraphQL), whether it is a
-// write, whether it reached the stand through AnswerCipherd, and the reset of the window it was
-// counted in.
+// GitHubCall is one call the stand answered and counted for an installation: Resource is the
+// counter it was counted on (githubrate.Core or githubrate.GraphQL), Cipherd whether it reached the
+// stand through AnswerCipherd, and Reset the reset of the window it was counted in.
 type GitHubCall struct {
 	Method, Path string
 	Resource     string
@@ -71,8 +69,8 @@ type GitHubRecord struct {
 	Mints int
 }
 
-// githubWindow is one rate-limit window of one installation: its reset, the used count of each
-// of its two counters, and what the stand counted in it (GitHubWindow).
+// githubWindow is one rate-limit window of one installation; core and graphql are the used counts
+// of its two counters.
 type githubWindow struct {
 	reset                       time.Time
 	core, graphql               int
@@ -130,7 +128,7 @@ func (g *GitHubStand) now() time.Time {
 	return time.Now()
 }
 
-// countsOf is installation's counts, made at its first count. The caller holds g.mu.
+// countsOf is called with g.mu held.
 func (g *GitHubStand) countsOf(installation string) *githubCounts {
 	counts, ok := g.counted[installation]
 	if !ok {
@@ -140,8 +138,8 @@ func (g *GitHubStand) countsOf(installation string) *githubCounts {
 	return counts
 }
 
-// countedInstallations is every installation the stand counted anything of, in the order of their
-// ids. The caller holds g.mu.
+// countedInstallations is every installation the stand counted, ordered by id as a number. The
+// caller holds g.mu.
 func (g *GitHubStand) countedInstallations() []string {
 	return slices.SortedFunc(maps.Keys(g.counted), func(a, b string) int {
 		if len(a) != len(b) {
@@ -310,8 +308,6 @@ func (g *GitHubStand) WindowsHandler() http.Handler {
 	return mux
 }
 
-// installed reports whether installation, an id in decimal as a window names it, is one of an App
-// the stand serves.
 func (g *GitHubStand) installed(installation string) bool {
 	id, err := strconv.ParseInt(installation, 10, 64)
 	if err != nil || strconv.FormatInt(id, 10) != installation {
@@ -336,8 +332,6 @@ func (g *GitHubStand) installed(installation string) bool {
 	return false
 }
 
-// writeLimitHeaders writes GitHub's five limit headers of window's counter resource onto header,
-// by the names githubrate reads them by.
 func writeLimitHeaders(header http.Header, window githubWindow, resource string) {
 	limit, used := capturedRateLimits.Resources[githubrate.Core].Limit, window.core
 	if resource == githubrate.GraphQL {

@@ -330,8 +330,7 @@ func (m *Meter) BeginLast() (finish func()) {
 // late is the stop pass's reading of each installation the process minted or served a token of
 // (Register, Minted) that readings, the pass's own, hold none of: one first served after those
 // reads started. None of them is read, since no read that starts then fits the stop's bound, so
-// each is an error, and its line carries the local counts alone. They come in the order of their
-// ids.
+// each is an error, and its line carries the local counts alone.
 func (m *Meter) late(readings []githubrate.Reading) []githubrate.Reading {
 	inPass := make(map[string]bool, len(readings))
 	for _, r := range readings {
@@ -353,7 +352,6 @@ func (m *Meter) late(readings []githubrate.Reading) []githubrate.Reading {
 	return late
 }
 
-// next is when the next pass is due after one at now.
 func (m *Meter) next(now time.Time) time.Time {
 	at, _ := githubrate.Next(now, m.unread(now))
 	return at
@@ -385,7 +383,7 @@ func (m *Meter) unread(now time.Time) []time.Time {
 	return resets
 }
 
-// heldOf is what the meter holds of installation, made at its first use. The caller holds m.mu.
+// heldOf is called with m.mu held.
 func (m *Meter) heldOf(installation string) *held {
 	h := m.held[installation]
 	if h == nil {
@@ -406,8 +404,6 @@ type target struct {
 	refusal   string
 }
 
-// readAll is one pass's reads: every installation it reads (targets), at once, under readBound
-// on parent, and each one's reading, quota or error, in the order of their ids.
 func (m *Meter) readAll(parent context.Context) []githubrate.Reading {
 	ctx, cancel := context.WithTimeout(githubrate.WithCaller(parent, Cipherd), readBound)
 	defer cancel()
@@ -421,8 +417,6 @@ func (m *Meter) readAll(parent context.Context) []githubrate.Reading {
 	return readings
 }
 
-// write writes the line of each reading, the stop line where final. A periodic pass whose context
-// ended writes no line from then on.
 func (m *Meter) write(ctx context.Context, readings []githubrate.Reading, final bool) {
 	for _, r := range readings {
 		if !final && ctx.Err() != nil {
@@ -432,10 +426,8 @@ func (m *Meter) write(ctx context.Context, readings []githubrate.Reading, final 
 	}
 }
 
-// writeLine writes r, one installation's reading, as its line: the next seq of its installation,
-// the mints since its last line, and what the Counter holds of it (Fill), whatever the read gave.
-// A quota whose reset came before the line is no quota of the window the line's own counts are
-// in, and is an error. It marks each reset the line was written in the last minute before read.
+// writeLine writes r as its installation's line. A quota whose reset came before the line is no
+// quota of the window the line's own counts are in, so it is an error.
 func (m *Meter) writeLine(r githubrate.Reading, final bool) {
 	installation := r.InstallationID
 	at := time.Now()
@@ -483,7 +475,6 @@ func (m *Meter) targets(ctx context.Context) []target {
 	m.mu.Unlock()
 	targets := map[string]target{}
 	listed := map[string]target{}
-	// add is t read in this pass, the first source's that names it, and kept as listed.
 	add := func(t target) {
 		id := t.reading.InstallationID
 		if _, named := targets[id]; named {
@@ -493,7 +484,6 @@ func (m *Meter) targets(ctx context.Context) []target {
 		t.jwt, t.stored = "", ""
 		listed[id] = t
 	}
-	// carry is each installation of the last listing that of keeps, refused with refusal.
 	carry := func(refusal string, of func(target) bool) {
 		for id, t := range last {
 			if _, named := targets[id]; named || !of(t) {
@@ -574,9 +564,6 @@ type listedInstallation struct {
 	Permissions map[string]string `json:"permissions"`
 }
 
-// list is each installation GET /app/installations names to app's JWT, every page, as the
-// github-app minter reads them, each named by the App id and slug the listing gives, or the App's
-// own id where it gives none.
 func (m *Meter) list(ctx context.Context, app App) ([]target, error) {
 	jwt, err := githubappjwt.Sign(app.ID, app.Key, time.Now())
 	if err != nil {
@@ -620,8 +607,6 @@ func (m *Meter) list(ctx context.Context, app App) ([]target, error) {
 	return targets, nil
 }
 
-// read is t's reading: its identity, and GitHub's quota of its two counters or why it was not
-// read.
 func (m *Meter) read(ctx context.Context, t target) githubrate.Reading {
 	r := t.reading
 	r.Program, r.Process = Cipherd, m.process

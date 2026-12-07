@@ -1251,11 +1251,10 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	return req, nil
 }
 
-// errReplayedJTI is the refusal of a request object whose jti is recorded already.
 var errReplayedJTI = fmt.Errorf("%w: replayed jti", record.ErrRequestInvalid)
 
-// spendJTI records obj's jti through the Replay seam, in the transaction ctx carries if it carries
-// one, and refuses a jti that is recorded already.
+// spendJTI records obj's jti through the Replay seam, in the transaction ctx carries where it
+// carries one.
 func (m *Machine) spendJTI(ctx context.Context, obj record.RequestObject) error {
 	fresh, err := m.Replay(ctx, obj.JTI, obj.Expires.Add(m.Skew+jtiRetentionMargin))
 	if err != nil {

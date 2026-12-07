@@ -171,7 +171,6 @@ func (r *meterRig) stopLine(t *testing.T, installation string) meterLine {
 	return of[0]
 }
 
-// window is the stand-in's open window of installation, failing t unless it has one.
 func (r *meterRig) window(t *testing.T, installation string) proxyrulestest.GitHubWindow {
 	t.Helper()
 	window, open := r.stand.OpenWindow(installation)

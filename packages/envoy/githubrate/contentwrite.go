@@ -16,13 +16,9 @@ var graphQLPaths = map[string]bool{"/graphql": true, "/api/graphql": true}
 // name in that much is a write.
 const GraphQLPeek = 64 << 10
 
-// contentWrite is whether request is a content write (ContentWrite), and the request to send. For
-// a POST to GitHub's GraphQL endpoint that carries a token and a body, it reads the body's first
-// GraphQLPeek bytes for the operation, and the request to send is a copy of request whose body is
-// those bytes and then the rest, so the whole body is sent; the copy keeps request's GetBody,
-// which gives the whole body again for a redirect or a retry. Every other request is sent as it
-// is, and its body is not read. A body whose read fails is a write, and the copy sends the same
-// failure.
+// contentWrite is ContentWrite of request, and the request to send: where it reads the head of a
+// GraphQL body, a copy of request that sends the head and then the rest. The copy keeps request's
+// GetBody, which gives the whole body again for a redirect or a retry.
 func contentWrite(request *http.Request) (*http.Request, bool) {
 	if request.Method != http.MethodPost || !graphQLPaths[request.URL.Path] ||
 		request.Body == nil || request.Body == http.NoBody {
@@ -60,8 +56,6 @@ func ContentWrite(method, path string, body []byte) bool {
 	return false
 }
 
-// graphQLMutation says whether the operation a GraphQL request's body, head, runs is a mutation,
-// and true where head names no operation (ContentWrite).
 func graphQLMutation(head []byte) bool {
 	var request struct {
 		Query         string `json:"query"`

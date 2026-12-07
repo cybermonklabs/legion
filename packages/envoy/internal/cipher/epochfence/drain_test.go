@@ -38,7 +38,6 @@ func (r *raiseRig) write(t *testing.T, account string, epoch epochfence.Epoch, g
 	return id
 }
 
-// writes is the id of every write the table holds, in id order.
 func (r *raiseRig) writes(t *testing.T) []string {
 	t.Helper()
 	rows, err := r.st.Pool.Query(context.Background(), `select id::text from legion_epoch_writes order by id`)
@@ -52,7 +51,6 @@ func (r *raiseRig) writes(t *testing.T) []string {
 	return ids
 }
 
-// drained is what one drain answered.
 type drained struct {
 	waited []string
 	err    error

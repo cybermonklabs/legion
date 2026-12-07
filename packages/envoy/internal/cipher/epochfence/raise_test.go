@@ -51,14 +51,13 @@ const (
 	brokerAudience = "https://broker.example"
 )
 
-// at is fencedProject at epoch value; noEpoch is a request made with no epoch.
 func at(value int64) epochfence.Epoch {
 	return epochfence.Epoch{Project: fencedProject, Value: value}
 }
 
+// noEpoch stands for a request made with no epoch.
 var noEpoch epochfence.Epoch
 
-// raiseActor is the actor a raise of fencedProject to epoch writes each of its rows as.
 func raiseActor(epoch int64) string {
 	return "legion-epoch:" + at(epoch).String()
 }
@@ -100,7 +99,6 @@ func newRaiseRig(t *testing.T) *raiseRig {
 	return &raiseRig{st: st, machine: machine, log: capture, page: page, logins: map[string]uuid.UUID{}}
 }
 
-// raiseAnswer is what one background raise answered.
 type raiseAnswer struct {
 	raised epochfence.Raised
 	err    error
@@ -191,7 +189,6 @@ func (r *raiseRig) granted(t *testing.T, subject string, epoch epochfence.Epoch)
 	return a
 }
 
-// decide is person's approval of recordID on the broker's approval page.
 func (r *raiseRig) decide(ctx context.Context, recordID string) (requests.Decision, error) {
 	return r.machine.ApplyPageDecision(ctx, recordID, true, r.page)
 }
@@ -202,7 +199,6 @@ func (r *raiseRig) raise(ctx context.Context, epoch int64) (epochfence.Raised, e
 	return epochfence.Raise(ctx, r.st.Pool, daemonAccount, at(epoch), r.machine)
 }
 
-// fence is account's fence epoch for fencedProject, and whether it has a row.
 func (r *raiseRig) fence(t *testing.T, account string) (int64, bool) {
 	t.Helper()
 	var epoch int64
@@ -216,7 +212,6 @@ func (r *raiseRig) fence(t *testing.T, account string) (int64, bool) {
 	return epoch, true
 }
 
-// revokedBy is who revoked grant, "" for a live grant.
 func (r *raiseRig) revokedBy(t *testing.T, grant string) string {
 	t.Helper()
 	var by string
@@ -226,7 +221,6 @@ func (r *raiseRig) revokedBy(t *testing.T, grant string) string {
 	return by
 }
 
-// state is request's state and who it records as deciding it.
 func (r *raiseRig) state(t *testing.T, request string) (state, decidedBy string) {
 	t.Helper()
 	if err := r.st.Pool.QueryRow(context.Background(), `select state, coalesce(decided_by, '') from requests where id=$1`, request).Scan(&state, &decidedBy); err != nil {
@@ -235,7 +229,6 @@ func (r *raiseRig) state(t *testing.T, request string) (state, decidedBy string)
 	return state, decidedBy
 }
 
-// liveOlderGrants is every live grant of a request fencedProject's epoch 4 stamps.
 func (r *raiseRig) liveOlderGrants(t *testing.T) []string {
 	t.Helper()
 	rows, err := r.st.Pool.Query(context.Background(), `select g.id::text from grants g join requests q on q.id = g.request_id
@@ -256,7 +249,6 @@ type auditRow struct {
 	Detail                           map[string]any
 }
 
-// audited is every audit row actor wrote, in the order they were written.
 func (r *raiseRig) audited(t *testing.T, actor string) []auditRow {
 	t.Helper()
 	rows, err := r.st.Pool.Query(context.Background(), `select kind, coalesce(enrollment_id::text, ''), coalesce(request_id::text, ''), coalesce(grant_id::text, ''), detail
@@ -297,7 +289,6 @@ func (r *raiseRig) logged(t *testing.T, actor string) []map[string]any {
 	return lines
 }
 
-// ofKind is the rows of kind among rows.
 func ofKind(rows []auditRow, kind string) []auditRow {
 	var out []auditRow
 	for _, row := range rows {
@@ -308,7 +299,6 @@ func ofKind(rows []auditRow, kind string) []auditRow {
 	return out
 }
 
-// linesOfKind is the lines of kind among lines.
 func linesOfKind(lines []map[string]any, kind string) []map[string]any {
 	var out []map[string]any
 	for _, line := range lines {

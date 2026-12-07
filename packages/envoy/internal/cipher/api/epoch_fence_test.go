@@ -1,8 +1,8 @@
 // epoch_fence_test.go drives the Legion epoch fence on the real broker api_test.go mounts: the
 // raise route, POST /v1/legion-epoch/raise, which a daemon's ServiceAccount calls with the epoch it
 // leads at, and which revokes the older epochs' grants of that account and project; and the five
-// daemon writes the fence holds (the plan's list L1), each refused below the fence and served as
-// before with no epoch.
+// daemon writes the fence holds (fencedWrites), each refused below the fence and served as before
+// with no epoch.
 package api_test
 
 import (
@@ -44,8 +44,6 @@ type wireLegionEpochRaised struct {
 	WaitedFor     []string `json:"waited_for"`
 }
 
-// raiseLegionEpoch posts a raise with bearer as the calling service's own ServiceAccount token
-// and epoch as its one Legion-Epoch field line, none when epoch is "".
 func (ts *testServer) raiseLegionEpoch(t *testing.T, bearer, epoch string) (int, []byte) {
 	t.Helper()
 	headers := map[string]string{"Authorization": "Bearer " + bearer}
@@ -262,7 +260,6 @@ func (ts *testServer) sendWithEpoch(t *testing.T, method, path string, headers m
 	return resp.StatusCode, answer
 }
 
-// sessionProof is the Proof header of session e for method path, signed now.
 func (ts *testServer) sessionProof(t *testing.T, e enrolled, method, path string) map[string]string {
 	t.Helper()
 	p, err := proof.Sign(e.key, e.id, method, ts.URL+path, time.Now())
@@ -272,7 +269,6 @@ func (ts *testServer) sessionProof(t *testing.T, e enrolled, method, path string
 	return map[string]string{"Proof": p}
 }
 
-// launcherProof is the Proof header of launcher l for method path, signed now.
 func (ts *testServer) launcherProof(t *testing.T, l launcherLogin, method, path string) map[string]string {
 	t.Helper()
 	p, err := proof.SignLauncher(l.key, l.id, method, ts.URL+path, time.Now())
@@ -282,13 +278,11 @@ func (ts *testServer) launcherProof(t *testing.T, l launcherLogin, method, path 
 	return map[string]string{"Proof": p}
 }
 
-// accountBearer is the Authorization header of account's own projected token, minted now.
 func (ts *testServer) accountBearer(t *testing.T, account string) map[string]string {
 	t.Helper()
 	return map[string]string{"Authorization": "Bearer " + ts.accountToken(t, account, "", time.Hour)}
 }
 
-// raised has account raise its fence to epoch, failing t unless the raise answers 200.
 func (ts *testServer) raised(t *testing.T, account, epoch string) {
 	t.Helper()
 	if status, body := ts.raiseLegionEpoch(t, ts.accountToken(t, account, "", time.Hour), epoch); status != http.StatusOK {
@@ -315,7 +309,6 @@ func (ts *testServer) heldRows(t *testing.T) map[string]string {
 	return held
 }
 
-// changedTables is each of writtenTables whose rows differ between two heldRows reads.
 func changedTables(before, after map[string]string) []string {
 	var changed []string
 	for _, table := range writtenTables {
@@ -373,7 +366,7 @@ func enrolmentWrite(t *testing.T, ts *testServer, daemon launcherLogin, existing
 // ciphertest.ExchangeRolesAccount, whose exchange entry fixes no session.
 const fencePodSession = "implementer-g1"
 
-// fencedWrites are the daemon writes of the plan's list L1, each made as the Legion daemon makes
+// fencedWrites are the five daemon writes the fence holds, each made as the Legion daemon makes
 // it, by daemonAccount: through its token login (serviceLogin) and the worker pods it enrols under
 // it, and with its own token on the pod-session routes. POST /v1/requests is a row for each of its
 // two bodies, and POST /v1/enrollments a row for a new enrollment and one that meets a live one.
@@ -428,8 +421,8 @@ var fencedWrites = []struct {
 	}},
 }
 
-// TestEachDaemonWriteBelowTheFenceIsRefusedAndChangesNothing: each daemon write of the plan's list
-// L1, made by the ServiceAccount that raised the fence of INFRA to 5, is refused 409 STALE_EPOCH at
+// TestEachDaemonWriteBelowTheFenceIsRefusedAndChangesNothing: each daemon write of fencedWrites,
+// made by the ServiceAccount that raised the fence of INFRA to 5, is refused 409 STALE_EPOCH at
 // epoch 4 and 409 EPOCH_NOT_RAISED at epoch 6, and at epoch 1 of OPS, a project the account holds
 // no fence row for; each refusal names the project, the sent epoch and the fence's. A malformed
 // value, an empty one and two field lines are each 400 EPOCH_INPUT. None of them adds, changes or
@@ -559,11 +552,11 @@ func TestEachDaemonWriteBelowTheFenceIsRefusedAndChangesNothing(t *testing.T) {
 }
 
 // TestAWriteWithNoEpochIsServedAsBefore: the fence is off for a write that carries no epoch and for
-// a login that proved no ServiceAccount. Each daemon write of L1 with no Legion-Epoch header is
-// served, by an account that holds a fence row for INFRA, and by one that holds none beside another
-// account's. A person's machine login, which proved no ServiceAccount, enrols a session, asks for a
-// secret, which stores no epoch, and ends the session with a Legion-Epoch header below the
-// daemon's fence, and is served each time.
+// a login that proved no ServiceAccount. Each daemon write of fencedWrites with no Legion-Epoch
+// header is served, by an account that holds a fence row for INFRA, and by one that holds none
+// beside another account's. A person's machine login, which proved no ServiceAccount, enrols a
+// session, asks for a secret, which stores no epoch, and ends the session with a Legion-Epoch
+// header below the daemon's fence, and is served each time.
 func TestAWriteWithNoEpochIsServedAsBefore(t *testing.T) {
 	t.Parallel()
 	for _, raiser := range []struct{ what, account string }{

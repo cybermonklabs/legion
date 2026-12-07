@@ -48,8 +48,6 @@ func WriteCipherd(log *slog.Logger, r CipherdReading) {
 	log.LogAttrs(context.Background(), slog.LevelInfo, Msg, attrs...)
 }
 
-// appendOwnReset is attrs and the reset of the window counter's own counts, b's, count in, where
-// they are not empty.
 func appendOwnReset(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
 	if len(b.Own) == 0 {
 		return attrs
@@ -57,14 +55,12 @@ func appendOwnReset(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
 	return append(attrs, slog.String(counter+"_own_reset", b.OwnReset.UTC().Format(time.RFC3339)))
 }
 
-// endedLine is one ended window as cipherd's line writes it.
 type endedLine struct {
 	Reset     string         `json:"reset"`
 	Own       map[string]int `json:"own"`
 	OwnWrites map[string]int `json:"own_writes"`
 }
 
-// appendEnded is attrs and the ended windows of counter, b's, where it holds any, oldest first.
 func appendEnded(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
 	if len(b.Ended) == 0 {
 		return attrs

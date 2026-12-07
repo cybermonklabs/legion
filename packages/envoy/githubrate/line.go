@@ -91,7 +91,7 @@ func errorText(value string) string {
 	return value[:cut] + marker
 }
 
-// orEmpty is m, or an empty map where m is nil, so a line writes {} rather than null.
+// orEmpty makes a line write {} rather than null for a nil map.
 func orEmpty[V any](m map[string]V) map[string]V {
 	if m == nil {
 		return map[string]V{}
@@ -99,9 +99,6 @@ func orEmpty[V any](m map[string]V) map[string]V {
 	return m
 }
 
-// appendInstallation is attrs and what both lines name the reading's App and installation by,
-// after their program and process and in this order: the project, the App's id and slug, the
-// installation's owner and id, and how many installations the App's list held.
 func appendInstallation(attrs []slog.Attr, r Reading) []slog.Attr {
 	return append(attrs,
 		slog.String("project", r.Project),
@@ -113,7 +110,6 @@ func appendInstallation(attrs []slog.Attr, r Reading) []slog.Attr {
 	)
 }
 
-// appendQuota is attrs and GitHub's quota of counter, b: its used count, limit and reset.
 func appendQuota(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
 	return append(attrs,
 		slog.Int(counter+"_used", b.Used),
@@ -122,7 +118,6 @@ func appendQuota(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
 	)
 }
 
-// appendOwn is attrs and the own calls and content writes of counter, b, each {} where none.
 func appendOwn(attrs []slog.Attr, counter string, b Bucket) []slog.Attr {
 	return append(attrs, slog.Any(counter+"_own", orEmpty(b.Own)), slog.Any(counter+"_own_writes", orEmpty(b.OwnWrites)))
 }
