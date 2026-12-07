@@ -7,7 +7,6 @@ import (
 	"math/rand/v2"
 	"slices"
 	"strings"
-	"testing"
 	"time"
 
 	"github.com/google/uuid"
@@ -186,7 +185,7 @@ var shapeAnswered = time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 // version with no markdown, a title change between two spec versions, specs that repeat the
 // title's words past the positions a lexeme keeps, a title whose words stand next to each other
 // only in the spec, and an ask block.
-func WriteProductionShape(t testing.TB, database *store.Store, broker *events.Broker, scale int) ProductionShape {
+func WriteProductionShape(t Failer, database *store.Store, broker *events.Broker, scale int) ProductionShape {
 	t.Helper()
 	if scale < shapeSpecials {
 		t.Fatalf("the production shape needs at least %d issues, one for each special version; scale is %d", shapeSpecials, scale)
@@ -302,7 +301,7 @@ func planShape(rng *rand.Rand, scale int) shapePlan {
 
 // shapeWriter writes a planned fixture, one step at a time, and keeps what it wrote.
 type shapeWriter struct {
-	t        testing.TB
+	t        Failer
 	database *store.Store
 	broker   *events.Broker
 	rng      *rand.Rand
@@ -421,13 +420,7 @@ func (w *shapeWriter) specVersion(tx pgx.Tx, issue *ShapeIssue) model.Event {
 		return issue.InsertVersion(t, tx, number, HalvedSpec())
 	case issue.N == noMarkdownIssue && number == 2:
 		w.shape.NoMarkdown = version
-		const content = "%PDF-1.7 a spec version uploaded as a file, with no markdown"
-		if _, err := tx.Exec(t.Context(), `
-			insert into artifact_versions (artifact_id, number, content, mime, size, authors)
-			values ($1::uuid, $2, $3, 'application/pdf', $4, '[]')`, issue.Artifact, number, []byte(content), len(content)); err != nil {
-			t.Fatalf("insert version %d of %s's primary document, with no markdown: %v", number, issue.Key, err)
-		}
-		return issue.versionEvent(number, len(content))
+		return issue.insertNoMarkdownVersion(t, tx, number)
 	}
 	markdown := w.corpus.edit(w.rng, w.prior[issue.N])
 	w.prior[issue.N], issue.Markdown = markdown, markdown
@@ -526,10 +519,10 @@ type Execer interface {
 // differs from the vector issue_search_vector makes of its markdown: its first lexeme deleted, so
 // no issue row that names the version recomposes from it, and the keyword table's pass keeps such
 // a row whole. It fails t unless it wrote that one row, whose vector must hold a lexeme.
-// WriteProductionShape writes its Differing versions so, and the search test of the API at a past
-// time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) one of its issues' spec
-// versions.
-func WriteDifferingSpecVector(t testing.TB, db Execer, version SpecVersion) {
+// WriteProductionShape writes its Differing versions so, WriteVersionKinds its one, and the search
+// test of the API at a past time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) one
+// of its issues' spec versions.
+func WriteDifferingSpecVector(t Failer, db Execer, version SpecVersion) {
 	t.Helper()
 	if tag, err := db.Exec(t.Context(), `
 		update artifact_versions set search = ts_delete(search, (tsvector_to_array(search))[1])
@@ -541,9 +534,10 @@ func WriteDifferingSpecVector(t testing.TB, db Execer, version SpecVersion) {
 // HalvedSpec is the halved spec's markdown (halvedRepeats, halvedWords): its document vector holds
 // every word, and with any issue's key and a title that holds a word of its own,
 // issue_search_vector halves it, so the issue row that names it holds its first half alone, the
-// repeated word. WriteProductionShape writes it as its Halved version, and the search test of the
-// API at a past time (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) as one of its
-// issues' spec versions.
+// repeated word. WriteProductionShape writes it as its Halved version, WriteHalvedVersion as the
+// version it answers, and the search test of the API at a past time
+// (TestAPastTimeSearchAnswersTheSameWithTheSpecVectorStoredOnce) as one of its issues' spec
+// versions.
 func HalvedSpec() string {
 	var b strings.Builder
 	b.Grow(halvedRepeats*9 + halvedWords*8)
