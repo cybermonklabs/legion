@@ -38,6 +38,7 @@ import { ApiError, api, priorityPatchRequest } from "../../api/client";
 import { prioritiesQuery } from "../../api/queries";
 import type { DisplayTree, IssueSummary, Priorities, Priority, PriorityRow } from "../../api/types";
 import { textMutedOnCanvas } from "../../theme/classes";
+import type { CreateEditor, EditorHandle } from "../doc/editor";
 import { DocumentRuntime } from "../doc/runtime";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
@@ -239,13 +240,37 @@ function page(
   client.setQueryData(["whoami"], whoami);
   // An open row's description is drawn in the documents' own editor, which a test edits through.
   const editors = recordedEditors();
+  // Hold the real factory's result until the row can let the description commit inside act.
+  let opening: { release: () => void; result: Promise<EditorHandle> } | undefined;
+  const createEditor: CreateEditor = (root, options) => {
+    const { promise, resolve } = Promise.withResolvers<void>();
+    const result = editors.runtime.createEditor(root, options).then(async (handle) => {
+      await promise;
+      return handle;
+    });
+    opening = { release: resolve, result };
+    return result;
+  };
+  const runtime = { ...editors.runtime, createEditor };
+  const description = async (name: string) => {
+    const { release, result } = await waitFor(() => {
+      if (opening === undefined) throw new Error("The description editor did not start");
+      return opening;
+    });
+    opening = undefined;
+    await act(async () => {
+      release();
+      await result;
+    });
+    return editors.named(name);
+  };
   // What runs in the commit the next read the page takes draws, before the page's effects: after
   // the page's render of it, before the page's effects take it in (`beforeEffects`).
   const { beforeEffects, step } = stepBeforeEffects();
   const steering: { navigate?: NavigateFunction } = {};
   const tree = (
     <QueryClientProvider client={client}>
-      <DocumentRuntime.Provider value={editors.runtime}>
+      <DocumentRuntime.Provider value={runtime}>
         <KeymapProvider>
           <PrioritiesPage />
           <Address />
@@ -268,6 +293,7 @@ function page(
   let view = render(routed());
   restores.push(() => {
     view.unmount();
+    opening?.release();
     client.clear();
     for (const spy of [priorities, listing, state, agents, viewer, create, patch])
       spy.mockRestore();
@@ -310,7 +336,7 @@ function page(
     beforeEffects,
     client,
     create,
-    editors,
+    description,
     go,
     listing,
     patch,
@@ -1331,7 +1357,7 @@ test("on a phone held sideways the place and the title take the whole box", asyn
 
 test("the start of a description shows on a closed row, its lines run together in two lines at most, and the whole of it when it opens", async () => {
   const user = userEvent.setup();
-  const { editors } = page(FIFTEEN, [issue("CORE-1", ["legion-first"]), issue("CORE-2")]);
+  const { description } = page(FIFTEEN, [issue("CORE-1", ["legion-first"]), issue("CORE-2")]);
   await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   // Closed, the row shows the description's start, its line break read as a space, clamped to
   // two lines that end in '…' where it runs on.
@@ -1342,7 +1368,7 @@ test("the start of a description shows on a closed row, its lines run together i
   await user.click(screen.getByRole("button", { name: "Open #1 Legion works reliably first" }));
   // Open, the row holds the whole description in the documents' editor, its line break read as
   // the space a paragraph's soft break is.
-  const { box } = await editors.named("Description of #1");
+  const { box } = await description("Description of #1");
   expect(box.classList.contains("ProseMirror")).toBe(true);
   expect(box.textContent).toBe(
     "The first line. The rest of it, which the row shows when it is open."
@@ -1447,10 +1473,13 @@ test("a closed row's excerpt is drawn from the server's tree of its description,
 
 test("opening a row shows its description and no work: the work is on the priority's own page", async () => {
   const user = userEvent.setup();
-  const { editors, listing } = page(FIFTEEN, [issue("CORE-1", ["legion-first"]), issue("OPS-3")]);
+  const { description, listing } = page(FIFTEEN, [
+    issue("CORE-1", ["legion-first"]),
+    issue("OPS-3"),
+  ]);
   const row = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   await user.click(screen.getByRole("button", { name: "Open #1 Legion works reliably first" }));
-  await editors.named("Description of #1");
+  await description("Description of #1");
   // The tab draws one table, whatever is open, and reads no work for it: the way to the work is
   // the title, a link to the priority's own page.
   expect(screen.getAllByRole("table").map((table) => table.getAttribute("aria-label"))).toEqual([
@@ -1682,10 +1711,10 @@ test("a 94-character title shows whole on its row, with no clamp and no cut", as
 
 test("the reader's description kept beside a row outlives the row leaving the table, and is written when they use it", async () => {
   const user = userEvent.setup();
-  const { editors, patch, writtenElsewhere } = page(FIFTEEN);
+  const { description, patch, writtenElsewhere } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   await user.click(screen.getByRole("button", { name: "Open #2 Linkage closure eval" }));
-  const { handle } = await editors.named("Description of #2");
+  const { handle } = await description("Description of #2");
   handle.view.focus();
   writeAtEnd(handle, "Mine.");
   // Another person's description reaches the page before the typing rests.
@@ -1702,7 +1731,7 @@ test("the reader's description kept beside a row outlives the row leaving the ta
   );
   expect(notice()).not.toBeNull();
   await user.clear(search);
-  await editors.named("Description of #2");
+  await description("Description of #2");
   const kept = notice();
   if (kept === null) throw new Error("no notice beside the description drawn again");
   expect(within(kept).getByText(/Mine\./)).toBeDefined();
@@ -1725,7 +1754,7 @@ test("the reader's description kept beside a row outlives the row leaving the ta
 // over "A", whose end is unknown, its landing lets "A" go, and the Retry of "A" sends nothing.
 test("Use my text of a row's description above the table, the row not drawn, is made on the stopped write its texts were made on, which its landing lets go", async () => {
   const user = userEvent.setup();
-  const { client, editors, patch, priorities } = page(FIFTEEN);
+  const { client, description, patch, priorities } = page(FIFTEEN);
   let stored = "";
   patch.mockImplementation(async (id, input) => {
     if (input.description === "A\n") {
@@ -1743,7 +1772,7 @@ test("Use my text of a row's description above the table, the row not drawn, is 
   }));
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   await user.click(screen.getByRole("button", { name: "Open #2 Linkage closure eval" }));
-  const { handle } = await editors.named("Description of #2");
+  const { handle } = await description("Description of #2");
   await onFakeClock(async () => {
     for (const end of ["A", "B", "C"]) {
       handle.view.focus();
@@ -1787,10 +1816,10 @@ test("Use my text of a row's description above the table, the row not drawn, is 
 // the reader's text once, beside the row's description.
 test("a description written on an open row once the page read another person's, before the editor took it in, names the description the editor started from, and is offered once", async () => {
   const user = userEvent.setup();
-  const { beforeEffects, client, editors, patch, writtenElsewhere } = page(FIFTEEN);
+  const { beforeEffects, client, description, patch, writtenElsewhere } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   await user.click(screen.getByRole("button", { name: "Open #2 Linkage closure eval" }));
-  const { box, handle } = await editors.named("Description of #2");
+  const { box, handle } = await description("Description of #2");
   handle.view.focus();
   patch.mockRejectedValueOnce(PRIORITY_DESCRIPTION_CHANGED);
   await onFakeClock(async () => {
@@ -1866,7 +1895,7 @@ function keepRefused(key: string, attribute: "description" | "title", text: stri
 // priority's own page takes it.
 test("a refused description of a row the table does not draw stays on the shell's line, the row drawn again takes it, and a refused title stays there", async () => {
   const user = userEvent.setup();
-  const { client } = page(FIFTEEN);
+  const { client, description } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#2 Linkage closure eval" });
   const search = screen.getByRole("searchbox", { name: "Search priorities" });
   await user.type(search, "OSS");
@@ -1892,14 +1921,15 @@ test("a refused description of a row the table does not draw stays on the shell'
   expect(within(kept).getByText("Mine.")).toBeDefined();
   expect(row("resumed-rename")).toMatchObject({ claimed: false, status: "refused" });
   expect(screen.queryByRole("alert", { name: /^Title of/ })).toBeNull();
+  await description("Description of #2");
 });
 
 test("a description is written on the open row: the empty editor under the prompt that says none is", async () => {
   const user = userEvent.setup();
-  const { editors, patch } = page(FIFTEEN);
+  const { description, patch } = page(FIFTEEN);
   await screen.findByRole("row", { name: "#3 OSS Verify" });
   await user.click(screen.getByRole("button", { name: "Open #3 OSS Verify" }));
-  const { box, handle } = await editors.named("Description of #3");
+  const { box, handle } = await description("Description of #3");
   expect(screen.getByText("No description is written. Write one below.")).toBeDefined();
   expect(box.textContent).toBe("");
   handle.view.focus();
@@ -1966,11 +1996,11 @@ test("the keyboard moves a priority one place, as the drag does", async () => {
 
 test("j, k and Enter act on the priorities and x is no key of theirs, a row opened or not", async () => {
   const user = userEvent.setup();
-  const { editors } = page(FIFTEEN, [issue("CORE-1", ["legion-first"])]);
+  const { description } = page(FIFTEEN, [issue("CORE-1", ["legion-first"])]);
   const first = await screen.findByRole("row", { name: "#1 Legion works reliably first" });
   // An opened row adds no second table, so the keys stay the priorities table's.
   await user.click(screen.getByRole("button", { name: "Open #1 Legion works reliably first" }));
-  await editors.named("Description of #1");
+  await description("Description of #1");
   const focused = () => document.activeElement?.getAttribute("aria-label");
   first.focus();
   await user.keyboard("j");
