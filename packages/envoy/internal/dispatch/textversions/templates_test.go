@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 	"time"
 
@@ -60,37 +59,29 @@ type sweepVersions struct {
 var sweepWritten sweepVersions
 
 // sizeTemplate is the template the first leaf of
-// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion clones, and sweptSizeTemplate
-// copies: project ACME, a fixture of production's shape at sizeScale
-// (textversionstest.WriteProductionShape), and the fill of its events with every row whole
-// (fillTemplateEvents), which does not rest between its batches: no process serves beside the
-// template, so a rest would only lengthen every run of the binary. TestMain names it
-// (storetest.MainEager), so the binary writes it once, before the tests.
+// TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion clones, as its later leaves do
+// where specVectorsHeldSwitch is set, and sweptSizeTemplate copies: project ACME, a fixture of
+// production's shape at sizeScale (textversionstest.WriteProductionShape), and the fill of its
+// events with every row whole (fillTemplateEvents), which does not rest between its batches: no
+// process serves beside the template, so a rest would only lengthen every run of the binary.
+// TestMain names it (storetest.MainEager), so the binary writes it once, before the tests.
 var sizeTemplate = storetest.Filled{Key: "the size test's production shape", Fill: fillSizeTemplate}
 
-// sweptSizeTemplate is the template the size test's later leaves read: a copy of sizeTemplate
-// (storetest.Filled.From) after one whole sweep of the pass (SweepToEnd), or, with
-// specVectorsHeldSwitch set, the copy with no sweep, every row whole, as a pass held by a process
-// of an earlier build leaves it. The sweep takes most of a second on the scale-24 rows, and it is
-// in the template so that the size test's own time leaves it out: the size test reads what the
-// sweep leaves, and TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce and
+// sweptSizeTemplate is the template the size test's later leaves read where specVectorsHeldSwitch
+// is unset: a copy of sizeTemplate (storetest.Filled.From) after one whole sweep of the pass
+// (SweepToEnd). The sweep takes most of a second on the scale-24 rows, and it is in the template
+// so that the size test's own time leaves it out: the size test reads what the sweep leaves, and
+// TestTheSweepStoresAReplacedIssueVersionsSpecVectorOnce and
 // TestTheSpecVectorPassNarrowsInBatchesAndBlocksNoReadOrWrite hold how it sweeps. SweepToEnd does
 // not rest between its batches either: no process serves beside the template, so a rest would only
 // lengthen every run of the binary. TestMain names it (storetest.MainEager), so the binary sweeps
 // once, before the tests.
 var sweptSizeTemplate = storetest.Filled{Key: "the size test's production shape, swept", From: &sizeTemplate, Fill: fillSweptSizeTemplate}
 
-// sizeSweep is what sweptSizeTemplate's Fill did: whether specVectorsHeldSwitch held the pass, so
-// it did not sweep, and what the sweep answered where it did.
-type sizeSweep struct {
-	held  bool
-	swept SpecVectorSweep
-}
-
-// sizeSwept is what sweptSizeTemplate's Fill did. The Fill sets it once, as sweepWritten's sets
-// that, so a test that reads it after its OpenFilled of sweptSizeTemplate reads what the Fill set.
-// No test changes it.
-var sizeSwept sizeSweep
+// sizeSwept is what the sweep of sweptSizeTemplate's Fill answered. The Fill sets it once, as
+// sweepWritten's sets that, so a test that reads it after its OpenFilled of sweptSizeTemplate
+// reads what the Fill set. No test changes it.
+var sizeSwept SpecVectorSweep
 
 // fillKindsTemplate is kindsTemplate's Fill. Its writers fail through a templateFailer
 // (writeTemplate), and take no connection they do not give back: textversionstest's writers run
@@ -164,19 +155,13 @@ func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 
 // fillSweptSizeTemplate is sweptSizeTemplate's Fill: on sizeTemplate's rows it runs one whole sweep
 // (SweepToEnd), which holds no connection once it returns, and keeps what it answered in
-// sizeSwept. With specVectorsHeldSwitch set to 1 it sweeps nothing and keeps that the pass was
-// held: the template is built once per run of the binary, and the switch is read once per run, so
-// the template and the test it serves see the same switch.
+// sizeSwept.
 func fillSweptSizeTemplate(ctx context.Context, database *store.Store) error {
-	if os.Getenv(specVectorsHeldSwitch) == "1" {
-		sizeSwept = sizeSweep{held: true}
-		return nil
-	}
 	swept, err := SweepToEnd(ctx, database)
 	if err != nil {
 		return fmt.Errorf("sweep the production shape: %w", err)
 	}
-	sizeSwept = sizeSweep{swept: swept}
+	sizeSwept = swept
 	return nil
 }
 

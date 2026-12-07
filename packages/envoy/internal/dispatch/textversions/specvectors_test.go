@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -28,9 +29,11 @@ import (
 
 // specVectorsHeldSwitch is the environment variable that runs
 // TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion as its negative control: set to
-// 1, the pass is held, as a process of an earlier build holds it, so sweptSizeTemplate's Fill
-// sweeps nothing, the rule is off, every issue row stays whole, and the test fails naming the table
-// and the issue kind. Unset, as CI runs it, the rule is on.
+// 1, the test's later leaves read a clone of sizeTemplate, every row whole, on which the second
+// holds the pass (textversionstest.HoldSpecVectors), as a process of an earlier build holds it, so
+// its sweep (SweepToEnd) answers ErrSpecVectorsHeld and writes nothing, the rule is off, every
+// issue row stays whole, and the third fails naming the table and the issue kind. Unset, as CI
+// runs it, the rule is on.
 const specVectorsHeldSwitch = "DISPATCH_SPEC_VECTORS_HELD"
 
 // sizeScale is the issues of the size test's fixture (textversionstest.WriteProductionShape): 24,
@@ -72,8 +75,10 @@ const issueSweptShare = 0.656
 // rows stand in production's shape, and a fixture of short specs, as the pass test's is, says
 // nothing of that peak.
 //
-// With specVectorsHeldSwitch set, sweptSizeTemplate's Fill sweeps nothing, the second leaf fails
-// where its clone holds a mark, and the third fails the issue kind's bound.
+// With specVectorsHeldSwitch set, the parent clones sizeTemplate instead of sweptSizeTemplate, and
+// the second leaf holds the pass on that clone (textversionstest.HoldSpecVectors) and sweeps it
+// (SweepToEnd): it fails unless the sweep answers ErrSpecVectorsHeld having done nothing and the
+// clone holds no mark. The third then fails the issue kind's bound.
 func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T) {
 	t.Parallel()
 	// What the first leaf leaves for the ones after it: the live bytes and the sizes on disk before
@@ -92,15 +97,34 @@ func TestTheSpecVectorIsStoredOnceAndTheTableKeepsItsSizePerVersion(t *testing.T
 		return
 	}
 
-	database := storetest.OpenFilled(t, sweptSizeTemplate)
-	held, swept := sizeSwept.held, sizeSwept.swept
+	// With specVectorsHeldSwitch set, the later leaves read a clone of the rows before the sweep,
+	// which the second sweeps under a hold; otherwise a clone of the rows after it, and what that
+	// sweep did.
+	held := os.Getenv(specVectorsHeldSwitch) == "1"
+	var (
+		database *store.Store
+		swept    SpecVectorSweep
+	)
+	if held {
+		database = storetest.OpenFilled(t, sizeTemplate)
+	} else {
+		database = storetest.OpenFilled(t, sweptSizeTemplate)
+		swept = sizeSwept
+	}
 
 	if !t.Run("the sweep narrows the replaced versions", func(t *testing.T) {
+		var err error
+		if held {
+			textversionstest.HoldSpecVectors(t, database)
+			swept, err = SweepToEnd(t.Context(), database)
+		}
 		marks := countMarks(t, database)
 		switch {
-		case held && (swept != (SpecVectorSweep{}) || marks != 0):
-			t.Fatalf("with the pass held by a process of an earlier build the template's sweep did %+v and its clone holds %d marks; want no sweep and no mark", swept, marks)
-		case !held && (swept.Narrowed == 0 || marks == 0):
+		case held && (!errors.Is(err, ErrSpecVectorsHeld) || swept != (SpecVectorSweep{}) || marks != 0):
+			t.Fatalf("the sweep held by a process of an earlier build answered %+v, %v, and its clone holds %d marks; want ErrSpecVectorsHeld, no sweep and no mark", swept, err, marks)
+		case held:
+			t.Logf("the sweep held by a process of an earlier build answered %v, and its clone holds no mark", err)
+		case swept.Narrowed == 0 || marks == 0:
 			t.Fatalf("the sweep did %+v and its clone holds %d marks; want issue rows narrowed and marked", swept, marks)
 		}
 	}) {
@@ -330,7 +354,7 @@ func requireKeptWhole(t *testing.T, rows []ruleRow, version textversionstest.Spe
 // hold about 300 to 1,900 bytes each, and the long version's row 52 kB, so its first sweep over
 // them, with the row the test's retitle adds, takes seven batches: two cut by rows, four by bytes,
 // the long version's row alone among them, past the byte bound, and its last. The test requires at
-// least passSweepBatches. Production's bounds (sweepRows, sweepBytes) are not changed.
+// least passSweepBatches.
 const (
 	passRows         = 8
 	passBytes        = 4 << 10
