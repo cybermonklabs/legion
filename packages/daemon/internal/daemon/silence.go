@@ -167,16 +167,16 @@ func (s *supervision) tellSilentPhaseWorkers(ctx context.Context, claims []super
 // open run its fact is keyed on (openRuns), and whose silence over that run is past its bound too
 // (workflow.OwnerSilentSince, workflow.OwnerSilentPast): bound, or workflow.WaitSilenceBound where
 // waiting holds the issue (the issues the daemon records as waiting on another issue). Each fact
-// is keyed on the newest open run of the tasks its owner owns (record.OwnerClaim): an architect's
-// on the newest open run of its issue whose task is no part, so where two tasks of the top level
-// stand at their acceptances it is minted once the newer run is past the bound, and a part's newer
-// run delays it nothing, since that run is the part's sub-owner's; a sub-owner's on the run of its
-// own acceptance, so another task's newer run delays it nothing. In a run with no part, and in a
-// run with no plan rows, an architect's key is the newest open run of its issue. The owner of that
-// run had that bound to answer the run's notice. Each fact names its claim, so the handler weighs
-// that claim's silence against that claim's own acceptance, the first task whose acceptance it
-// owns, and that acceptance's run (workflow's ownerSilent). A failed read mints none and is
-// logged, and the next sweep reads again.
+// is keyed on the open run openRuns reads for its owner: an architect's on the newest open run of
+// its issue whose task is no part, so where two tasks of the top level stand at their acceptances
+// it is minted once the newer run is past the bound, and a part's newer run delays it nothing,
+// since that run is the part's sub-owner's; a sub-owner's on the open run of its own acceptance,
+// not the newest run of the parts it owns, so another task's newer run delays it nothing. In a run
+// with no part, and in a run with no plan rows, an architect's key is the newest open run of its
+// issue. The owner of that run had that bound to answer the run's notice. Each fact names its
+// claim, so the handler weighs that claim's silence against that claim's own acceptance, the first
+// task whose acceptance it owns, and that acceptance's run (workflow's ownerSilent). A failed read
+// mints none and is logged, and the next sweep reads again.
 func (s *supervision) ownersSilent(ctx context.Context, owners []supervise.Claim, bound time.Duration, now time.Time, waiting map[string]bool) []sweptFact {
 	if len(owners) == 0 || s.openRuns == nil {
 		return nil

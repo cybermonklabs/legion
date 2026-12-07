@@ -488,10 +488,10 @@ func TestAReleasedOwnersAcceptanceIsWokenAndToldAgain(t *testing.T) {
 }
 
 // The periodic pass over a silent owner weighs that owner's own acceptance, and the real sweep
-// keys each owner's fact on the newest open run of the tasks that owner owns (the daemon's
-// openRuns): an architect's on the newest open run of its issue whose task is no part, a
-// sub-owner's on the run of its own acceptance. Each row's later run started ten minutes before
-// the sweep, within the bound, and every other run two hours before it:
+// keys each owner's fact on one open run (the daemon's openRuns): an architect's on the newest
+// open run of its issue whose task is no part, a sub-owner's on the open run of its own
+// acceptance, not the newest run of the parts it owns. Each row's later run started ten minutes
+// before the sweep, within the bound, and every other run two hours before it:
 //
 //   - the part f1 of task f and the task top of the top level stand at their acceptances, both runs
 //     started together: the sweep over the architect, idle past the bound, tells top's acceptance

@@ -43,8 +43,9 @@ import (
 //     launch that follows a failure of the claim are told, and an architect's after the catch-up
 //     that no launch wrote, a hand-over of what the tree keeps among them (CatchUpTheTreesOwed);
 //   - the periodic pass over an owner silent past the bound (ownerSilent), which the daemon's
-//     silence sweep mints for an owner idle over the newest open run of the tasks it owns: an
-//     architect's of the tasks that are no part, a sub-owner's of its own acceptance;
+//     silence sweep mints for an owner idle over the open run it keys that owner's fact on: for an
+//     architect the newest open run of its issue whose task is no part, for a sub-owner the open
+//     run of its own acceptance;
 //   - the fire of the backstop that the release of the owner's pod arms at its acceptance
 //     (ownerBackstopFired), which wakes the owner too, and the fire of the backstop that the first
 //     wake tick after the boot arms for an owner the release before released with none (the
@@ -189,14 +190,14 @@ func AcceptanceOwners(ctx context.Context, store record.Store, tx pgx.Tx, issue 
 // stands in, by the owner's claim, as store holds the plan of its run in tx: the step of the first
 // task in task id order whose acceptance that owner owns (ownedAcceptancesOn, ownersAcceptance),
 // the acceptance the periodic pass weighs that owner's silence against (ownerSilent,
-// owedOwnersStepOn). The daemon's silence sweep keys each owner's fact on the newest open run of
-// the tasks that owner owns (internal/daemon's openRuns): a sub-owner's on the open run at the
-// place this answers for it, so where a part's acceptance and another task's are open at once, the
-// sub-owner's fact and the handler's judgement read one run, the sub-owner's own, and another
-// task's newer run delays it nothing; an architect's on the newest open run of its issue whose task
-// is no part, for which no place here is read. None where issue is out of the workflow or stands at
-// no acceptance, and no plan is read then: an owner with no acceptance standing is owed nothing,
-// and the sweep mints a sub-owner no fact.
+// owedOwnersStepOn). The daemon's silence sweep keys each owner's fact on one open run
+// (internal/daemon's openRuns): a sub-owner's on the open run at the place this answers for it, at
+// the issue's generation, not the newest run of the parts it owns, so where a part's acceptance and
+// another task's are open at once, the sub-owner's fact and the handler's judgement read one run,
+// the sub-owner's own, and another task's newer run delays it nothing; an architect's on the newest
+// open run of its issue whose task is no part, for which no place here is read. None where issue is
+// out of the workflow or stands at no acceptance, and no plan is read then: an owner with no
+// acceptance standing is owed nothing, and the sweep mints a sub-owner no fact.
 func OwnAcceptancePlaces(ctx context.Context, store record.Store, tx pgx.Tx, issue record.Issue) (map[claim.Token]record.StepPlace, error) {
 	if !record.InWorkflow(issue) || issue.Phase != phase.Accepting || issue.Hold != nil {
 		return nil, nil
@@ -438,10 +439,10 @@ const (
 // the bound to answer the run's own notice, and a notice that reached no turn opens a silence of
 // its own. It is the one rule of the three readers of an owner's silence, each of which judges it
 // with OwnerSilentPast: the daemon's sweep, which keys the silence's fact on this moment over the
-// run it keys that fact on (ownersSilent: the newest open run of the tasks the owner owns, an
-// architect's of the tasks that are no part, a sub-owner's its own acceptance's), and the periodic
-// pass's handler (ownerSilent) and the owner's backstop (ownerBackstopFired), which each weigh it
-// over the owner's own acceptance's run.
+// run it keys that fact on (ownersSilent: for an architect the newest open run of its issue whose
+// task is no part, for a sub-owner the open run of its own acceptance), and the periodic pass's
+// handler (ownerSilent) and the owner's backstop (ownerBackstopFired), which each weigh it over the
+// owner's own acceptance's run.
 func OwnerSilentSince(lastStep time.Time, run record.IssueStepRun) time.Time {
 	since := lastStep
 	for _, at := range []time.Time{run.StartedAt, run.NoticeEndedAt} {
@@ -461,9 +462,9 @@ func OwnerSilentPast(since time.Time, bound time.Duration, now time.Time) bool {
 
 // ownerSilent applies one intake.WorkerSilent of an owner's claim, an architect's or a task's
 // sub-owner's (the daemon's tellSilentPhaseWorkers mints one for an owner idle past the silence
-// bound since OwnerSilentSince of the run it keys the fact on, with that moment: the newest open
-// run of the tasks the owner owns, an architect's of the tasks that are no part and a sub-owner's
-// of its own acceptance): the owner of an acceptance that started and has not ended
+// bound since OwnerSilentSince of the run it keys the fact on, with that moment: for an architect
+// the newest open run of its issue whose task is no part, and for a sub-owner the open run of its
+// own acceptance): the owner of an acceptance that started and has not ended
 // (owedOwnersStepOn) is told that acceptance again, once for each such silence. It decides on the
 // record read inside the fact's own transaction, as workerSilent does. The silence weighed is the
 // claim's the fact names, against that claim's own acceptance (acceptanceOf: the first task in task

@@ -49,13 +49,13 @@ body: |-
     (`runtime.PodLacks`). An idle release names a sub-owner's claim on its stop rows
     (`claim.Token.NamedForRole`), so two claims of one role each resume in their own session; the
     boot's drift read asks no role of a sub-owner's claim; and the silence sweep weighs a
-    sub-owner's silence as an owner's (`workflow.OwnerRole`). It keys each owner's fact on the newest
-    open run of the tasks that owner owns (`record.OwnerClaim`): an architect's on the newest open
-    run of its issue whose task is no part, which for a run with no part or no plan rows is the
-    newest open run of the issue, as before, so a part's newer run, its sub-owner's, delays no
-    architect's telling; a sub-owner's on the open run of its own acceptance
-    (`workflow.OwnAcceptancePlaces`), the run the handler judges, so another task's newer run delays
-    no sub-owner's telling.
+    sub-owner's silence as an owner's (`workflow.OwnerRole`). It keys an architect's fact on the
+    newest open run of its issue whose task is no part in the plan of the issue's generation (a run
+    whose task that plan does not hold counts as the architect's), which for a run with no part or
+    no plan rows is the newest open run of the issue, as before, so a part's newer run, its
+    sub-owner's, delays no architect's telling; and a sub-owner's fact on the open run of its own
+    acceptance (`workflow.OwnAcceptancePlaces`), the run the handler judges, not the newest run of
+    the parts it owns, so another task's newer run delays no sub-owner's telling.
     A notice can name the claim it goes to (`record.Notice.To`, the key `to`), an architect's claim
     or a task's sub-owner's (`record.NoticeGoesTo`, `record.NoticeClaimRole`), and the outbox sends
     it there, in the order the notices for that claim were written, and releases the notices

@@ -2373,10 +2373,10 @@ type supervision struct {
 	applySweepFacts func(ctx context.Context, facts []sweptFact) error
 	// openRuns reads, for each of owners, the open run its silence is keyed on, by its claim
 	// (workflowRuntime.openRuns), in one read-only transaction; nil in a deployment with no
-	// workflow: the newest open run of the tasks that owner owns, for an architect the newest open
-	// run of its issue whose task is no part (every run of an issue with no part or no plan rows),
-	// and for a task's sub-owner the open run of its own acceptance. The silence sweep reads it for
-	// the owners it finds idle, so the fact it mints for such an owner is keyed on that run
+	// workflow: for an architect the newest open run of its issue whose task is no part (every run
+	// of an issue with no part or no plan rows), and for a task's sub-owner the open run of its own
+	// acceptance, not the newest run of the parts it owns. The silence sweep reads it for the owners
+	// it finds idle, so the fact it mints for such an owner is keyed on that run
 	// (ownerSilentEventID): a run that starts later is a new fact, and an owner with no such run
 	// mints none.
 	openRuns func(ctx context.Context, owners []supervise.Claim) (map[claim.Token]record.IssueStepRun, error)

@@ -2857,16 +2857,19 @@ func (w *workflowRuntime) attach(supervision *supervision) {
 }
 
 // openRuns is, for each of owners, idle owners' claims, the open run the silence sweep keys that
-// owner's fact on (supervision.openRuns, ownersSilent), read in one read-only transaction: the
-// newest open run of the tasks that owner owns (record.OwnerClaim, by the task's PartOf).
+// owner's fact on (supervision.openRuns, ownersSilent), read in one read-only transaction. Each
+// kind of owner has its own key, as below: an architect's is the newest of the open runs that are
+// its, and a sub-owner's is the run of its own acceptance, not the newest run of the parts it owns.
 //
 //   - An architect's fact is keyed on the run that started last among the open runs of its issue
 //     whose task is no part, of any generation: a part's run is its sub-owner's, so a part's run
-//     that started later delays the architect nothing. Whether a run's task is a part is read from
-//     the plan of the issue's generation (record.Store.PlansOf, one statement for every such issue,
-//     made only for an issue that holds an open run); a task that plan does not hold, and every run
-//     of an issue with no plan rows at its generation, is the architect's. So in a run with no
-//     part, and in a run with no plan rows, the key is the newest open run of the issue.
+//     that started later delays the architect nothing. This branch applies the PartOf rule of
+//     record's ownerOfTask itself and calls no record.OwnerClaim: a run's task is a part where the
+//     plan of the issue's generation holds it with a PartOf (record.Store.PlansOf, one statement
+//     for every such issue, made only for an issue that holds an open run). A run whose task that
+//     plan does not hold, which OwnerClaim answers with an error, and every run of an issue with no
+//     plan rows at its generation, counts as the architect's. So in a run with no part, and in a
+//     run with no plan rows, the key is the newest open run of the issue.
 //   - A task's sub-owner's fact is keyed on the open run of its own acceptance: the step of the
 //     first task in task id order whose acceptance that claim owns of those its issue stands in
 //     (workflow.OwnAcceptancePlaces, the read the handler's ownerSilent makes), and the run at that
