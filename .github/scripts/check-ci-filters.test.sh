@@ -6866,14 +6866,16 @@ echo "case: ci-results.yaml and its caller hold rule 27, letter by letter, and e
 # formal-models (on ubuntu-24.04-arm, whenever the run is not cancelled), each uploading its report
 # as the artifact named for it, and the two jobs that run the models at the depth deep, each on
 # ubuntu-24.04-arm: formal-models-select (at the depth deep alone) and formal-models-legs, named
-# for its leg, with fail-fast false, uploading its leg's report as formal-models-leg--<leg>--<run
-# attempt> right after its tests step and saving the fuzz corpus after that upload at the depth
-# deep alone; and a spec file with one program check naming go-checks. The passing
-# ci-results-push.yaml runs on a push, and its one job calls main's copy of ci-results.yaml with
-# contents: read and nothing more. Neither file holds a stored secret, an ID token or a join of the
-# tailnet. A stand-in for the results action, which saves no cache, is there for the step of rule
-# (q) that uses it. Each refusal below starts from a fresh copy of both files, makes one change in
-# one of them, and asserts the check fails naming the rule's letter, the file and the job or step.
+# for its leg, with fail-fast false, uploading its leg's report as
+# formal-models-leg--<artifact>--<run attempt>, its artifact the leg's id with each character
+# GitHub refuses in an artifact name made `_`, right after its tests step and saving the fuzz
+# corpus after that upload at the depth deep alone; and a spec file with one program check naming
+# go-checks. The passing ci-results-push.yaml runs on a push, and its one job calls main's copy of
+# ci-results.yaml with contents: read and nothing more. Neither file holds a stored secret, an ID
+# token or a join of the tailnet. A stand-in for the results action, which saves no cache, is there
+# for the step of rule (q) that uses it. Each refusal below starts from a fresh copy of both files,
+# makes one change in one of them, and asserts the check fails naming the rule's letter, the file
+# and the job or step.
 # go-checks' tests step runs the go -C "$dir" test -json line and formal-models' the
 # "$RUNNER_TEMP/models" run line, the two lines of ci_report_rule.py's REPORT_FORMS, each word for
 # word, so rule 27 (j), which holds each job that reports to a line of that list as rule 26 holds a
@@ -7042,6 +7044,15 @@ refused_in() {
 # replacements made in ci-results.yaml and in ci-results-push.yaml.
 results_refused() { refused_in "$results" "$@"; }
 caller_refused() { refused_in "$caller" "$@"; }
+# results_passes <description> <old> <new>: both passing files, with the one literal replacement
+# made in ci-results.yaml, checked: the check passes.
+results_passes() {
+  printf '%s\n' "$results_passing" > "$results"
+  printf '%s\n' "$caller_passing" > "$caller"
+  replace "$results" "$2" "$3"
+  run_check "$root"
+  check "passes with $1" "$(is "$status" 0)"
+}
 
 # One of the two files without the other, each way round, and neither: the tree passes again.
 printf '%s\n' "$results_passing" > "$results"
@@ -7079,8 +7090,8 @@ done
 # save none and pass; a setup-bun in formal-models with no with: and with `cache: 'true'`, each
 # refused naming that shape, and with `cache: 'false'`, which saves none and passes, though the
 # no-cache of the action's own oven-sh/setup-bun is an expression that is not true; each part of
-# formal-models' corpus-save the rule holds; and an `if:` of corpus-save on github.event_name in
-# place of the depth.
+# formal-models-legs' corpus-save the rule holds; and an `if:` of corpus-save on github.event_name
+# in place of the depth.
 results_refused "a cache save in go-checks" "$refused_at job go-checks step save saves a cache (actions/cache/save): rule 27 (c)" \
   "$(results_step checks)" \
   $'      - id: save\n        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0\n        with:\n          path: ~/go/pkg/mod\n          key: go-envoy-test-x\n'"$(results_step checks)"
@@ -7092,11 +7103,8 @@ results_setup_go=$'      - id: setup-go\n        uses: actions/setup-go@b7ad1dad
 results_refused "a setup-go in go-checks with no cache input" \
   "$refused_at job go-checks step setup-go saves a cache (actions/setup-go, whose cache input is not false): rule 27 (c)" \
   "$(results_step checks)" "$results_setup_go"$'\n'"$(results_step checks)"
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-replace "$results" "$(results_step checks)" "$results_setup_go"$'\n          cache: false\n'"$(results_step checks)"
-run_check "$root"
-check "passes with a setup-go in go-checks whose cache is false" "$(is "$status" 0)"
+results_passes "a setup-go in go-checks whose cache is false" \
+  "$(results_step checks)" "$results_setup_go"$'\n          cache: false\n'"$(results_step checks)"
 mkdir -p "$root/.github/actions/saver"
 cat > "$root/.github/actions/saver/action.yml" <<'YAML'
 name: Saver
@@ -7135,11 +7143,8 @@ results_refused "a local action in go-checks whose oven-sh/setup-bun has a no-ca
   "$refused_at job go-checks step installer saves a cache (./.github/actions/bun-installer, whose step Install Bun saves one: oven-sh/setup-bun, whose no-cache input is not true): rule 27 (c)" \
   "$(results_step checks)" "$results_bun_installer$(results_step checks)"
 replace "$root/.github/actions/bun-installer/action.yml" "no-cache: \${{ github.ref != 'refs/heads/main' }}" "no-cache: true"
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-replace "$results" "$(results_step checks)" "$results_bun_installer$(results_step checks)"
-run_check "$root"
-check "passes with a local action in go-checks whose oven-sh/setup-bun has no-cache: true" "$(is "$status" 0)"
+results_passes "a local action in go-checks whose oven-sh/setup-bun has no-cache: true" \
+  "$(results_step checks)" "$results_bun_installer$(results_step checks)"
 rm -r "$root/.github/actions/bun-installer"
 # A stand-in for .github/actions/setup-bun, whose oven-sh/setup-bun saves on main unless its
 # caller passes cache 'false', so a rule that read the step through it would refuse every form.
@@ -7167,11 +7172,8 @@ results_refused "a setup-bun in formal-models with no with:" "$setup_bun_refused
   "$results_models_steps" "$results_setup_bun"
 results_refused "a setup-bun in formal-models with cache 'true'" "$setup_bun_refused" \
   "$results_models_steps" "$results_setup_bun"$'        with:\n          cache: \'true\'\n'
-printf '%s\n' "$results_passing" > "$results"
-printf '%s\n' "$caller_passing" > "$caller"
-replace "$results" "$results_models_steps" "$results_setup_bun"$'        with:\n          cache: \'false\'\n'
-run_check "$root"
-check "passes with a setup-bun in formal-models whose cache is 'false'" "$(is "$status" 0)"
+results_passes "a setup-bun in formal-models whose cache is 'false'" \
+  "$results_models_steps" "$results_setup_bun"$'        with:\n          cache: \'false\'\n'
 rm -r "$root/.github/actions/setup-bun"
 # The corpus save is the legs': in formal-models-legs it passes as the fixture has it, and each part
 # of it the rule holds is refused, the if: with the depth or the leg's fuzz left out among them; the
@@ -7567,16 +7569,22 @@ set -euo pipefail
 printf '%s\n' "$LISTING_LEGS"
 SH
 chmod +x "$listing_root/bin/go" "$listing_root/models"
-# listing_step <job> <step id> <file>: the run: text of that step of the repository's
-# ci-results.yaml, written to <file>.
-listing_step() {
+# results_step_field <job> <step id> <key>...: the value at <key>... of that step of the
+# repository's ci-results.yaml, written to standard output as the file holds it, with no newline
+# added.
+results_step_field() {
   PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-results.yaml" "$@" <<'PY'
 import sys, yaml
-workflow, job, step_id, out = sys.argv[1:]
-step = next(s for s in yaml.safe_load(open(workflow))["jobs"][job]["steps"] if s.get("id") == step_id)
-open(out, "w").write(step["run"])
+workflow, job, step_id, *keys = sys.argv[1:]
+value = next(s for s in yaml.safe_load(open(workflow))["jobs"][job]["steps"] if s.get("id") == step_id)
+for key in keys:
+    value = value[key]
+sys.stdout.write(value)
 PY
 }
+# listing_step <job> <step id> <file>: the run: text of that step of the repository's
+# ci-results.yaml, written to <file>.
+listing_step() { results_step_field "$1" "$2" run > "$3"; }
 # without_refusal <file> <copy>: the step's text with its refusal taken out, from the line that
 # sets refused to the fi after it.
 without_refusal() {
@@ -7668,21 +7676,13 @@ check "  (the control's text differs from the step's)" \
 # no models check it builds nothing and gives no leg.
 listing_step formal-models-select select "$listing_root/legs-select.sh"
 without_refusal "$listing_root/legs-select.sh" "$listing_root/legs-select-control.sh"
-listing_prefix=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-results.yaml" <<'PY'
-import sys, yaml
-jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-step = next(s for s in jobs["formal-models-select"]["steps"] if s.get("id") == "select")
-print(step["env"]["FUZZ_KEY_PREFIX"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64"))
-PY
-)
-corpus_key=$(PYTHONDONTWRITEBYTECODE=1 python3 - "$script_dir/../workflows/ci-results.yaml" <<'PY'
-import sys, yaml
-jobs = yaml.safe_load(open(sys.argv[1]))["jobs"]
-step = next(s for s in jobs["formal-models-legs"]["steps"] if s.get("id") == "corpus-save")
-print(step["with"]["key"].replace("${{ runner.os }}", "Linux").replace("${{ runner.arch }}", "ARM64")
-      .replace("${{ matrix.leg.model }}", "airlock"))
-PY
-)
+listing_prefix=$(results_step_field formal-models-select select env FUZZ_KEY_PREFIX)
+listing_prefix=${listing_prefix//'${{ runner.os }}'/Linux}
+listing_prefix=${listing_prefix//'${{ runner.arch }}'/ARM64}
+corpus_key=$(results_step_field formal-models-legs corpus-save with key)
+corpus_key=${corpus_key//'${{ runner.os }}'/Linux}
+corpus_key=${corpus_key//'${{ runner.arch }}'/ARM64}
+corpus_key=${corpus_key//'${{ matrix.leg.model }}'/airlock}
 legs_kept='[{"id":"airlock-kept","runner":"models","selector":"airlock goAgrees","job":"formal-models"},'"$models_kept"
 legs_wrong="$legs_kept"',{"id":"swapped","runner":"go","selector":"example.com/m/lib TestData","job":"formal-models"}]'
 legs_argv="select --depth deep --model=airlock --model=fixture"

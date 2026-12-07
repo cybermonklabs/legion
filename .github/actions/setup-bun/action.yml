@@ -66,18 +66,18 @@ description: >-
   cache off for its call, on every ref, so oven-sh/setup-bun neither restores Bun from it nor
   saves Bun to it, and the second source, the sha256 check and the refusals run as on every
   other call.
-  Job formal-models of ci-results.yaml passes it, since rule 27 (c) of
-  .github/scripts/check-ci-filters.sh refuses there a step of this action without it: that rule
-  admits no cache save in that file but the fuzz corpus, because a save carries what a run's code
-  wrote into an entry other runs restore, and the file's daily schedule runs on main, where this
-  action saves otherwise.
+  Jobs formal-models and formal-models-legs of ci-results.yaml pass it, since rule 27 (c) of
+  .github/scripts/check-ci-filters.sh refuses in that file a step of this action without it: that
+  rule admits no cache save in that file but the legs' fuzz corpus, because a save carries what a
+  run's code wrote into an entry other runs restore, and the file's daily schedule runs on main,
+  where this action saves otherwise.
 
 inputs:
   cache:
     description: >-
       'false' turns the Actions cache off for this call: Bun is neither restored from it nor
-      saved to it. Job formal-models of ci-results.yaml passes 'false', so that rule 27 (c) of
-      .github/scripts/check-ci-filters.sh admits the step.
+      saved to it. Jobs formal-models and formal-models-legs of ci-results.yaml pass 'false', so
+      that rule 27 (c) of .github/scripts/check-ci-filters.sh admits the step.
     default: 'true'
 
 runs:

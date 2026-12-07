@@ -1435,6 +1435,15 @@ def check_results_caller(caller: dict, refuse) -> None:
     check_private_inputs(file, caller, refuse)
 
 
+def held_spelt(letter: str, where: str, holder: dict, key: str, wanted: str, refuse) -> None:
+    """Refuse, under letter and at where, a holder (a job or a step) that has no key, or whose key
+    is spelt (spelt) otherwise than wanted, each refusal naming `<key>: <wanted>`."""
+    if key not in holder:
+        refuse(letter, where, f"has no {key}:, where it has `{key}: {wanted}`")
+    elif spelt(holder[key]) != wanted:
+        refuse(letter, where, f"has `{key}: {spelt(holder[key])}`, where it has `{key}: {wanted}`")
+
+
 def check_upload_steps(where: str, steps: list, order: tuple, ifs: dict, wanted: dict, refuse) -> int:
     """Rule (j) over the steps of one job (where names it): the steps of order run in that order
     with no other step between them; each step of ifs that is there has its one `if:`; step upload
@@ -1457,13 +1466,8 @@ def check_upload_steps(where: str, steps: list, order: tuple, ifs: dict, wanted:
             refuse("j", where, f"runs {ran}, where steps {', '.join(order)} run in that order with no "
                                f"other step between them")
     for step_id, wanted_if in ifs.items():
-        if step_id not in by_id:
-            continue
-        if "if" not in by_id[step_id]:
-            refuse("j", f"{where} step {step_id}", f"has no if:, where it has `if: {wanted_if}`")
-        elif if_spelt(by_id[step_id]) != wanted_if:
-            refuse("j", f"{where} step {step_id}", f"has `if: {if_spelt(by_id[step_id])}`, where it has "
-                                                   f"`if: {wanted_if}`")
+        if step_id in by_id:
+            held_spelt("j", f"{where} step {step_id}", by_id[step_id], "if", wanted_if, refuse)
     if "upload" in by_id:
         upload = by_id["upload"]
         uses = spelt(upload.get("uses", ""))
@@ -1553,10 +1557,7 @@ def check_results_workflow(document: dict, refuse) -> None:
 
     if LEGS_JOB in jobs:
         job, where = jobs[LEGS_JOB], f"{CI_RESULTS} job {LEGS_JOB}"
-        if "name" not in job:
-            refuse("l", where, f"has no name:, where it has `name: {LEGS_NAME}`")
-        elif spelt(job["name"]) != LEGS_NAME:
-            refuse("l", where, f"has `name: {spelt(job['name'])}`, where it has `name: {LEGS_NAME}`")
+        held_spelt("l", where, job, "name", LEGS_NAME, refuse)
         strategy = job.get("strategy")
         if not isinstance(strategy, dict) or "fail-fast" not in strategy:
             refuse("e", where, "has no strategy.fail-fast, so GitHub's default, true, holds, where it has "

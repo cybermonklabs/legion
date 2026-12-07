@@ -5175,9 +5175,9 @@ step, and the job learns its legs only in step select, from a `models select` bu
 commit. A job before it that chose would spend a second runner, a Go setup, a cache restore and a
 second build of the models command on every push, to save one container start. At ci the job
 restores the newest Go fuzz corpus of the family prefix models-fuzz-corpus-<os>-<arch>-, where a
-model fuzzes, which reads the newest entry any model's leg saved, and it saves none. A push run
-starts the jobs it started before the legs, go-checks and formal-models: formal-models-select
-runs at deep alone, and formal-models-legs needs it.
+leg fuzzes, which reads the newest entry any model's leg saved, and it saves none. A push run
+starts two jobs, go-checks and formal-models: formal-models-select runs at deep alone, and
+formal-models-legs needs it.
 
 At deep, ci-results.yaml's job formal-models-select lists the checks that name formal-models, as
 formal-models' step select lists them, refuses a check of another runner exactly as that step
@@ -5191,8 +5191,8 @@ that prefix are the legs'. The job formal-models-legs runs one job for each of t
 ci-job-formal-models.yaml's formal-models-legs runs one for ci.yaml: `models run --leg` at deep
 with --enforce-limit, on ubuntu-24.04-arm, with `strategy.fail-fast: false`, since GitHub's
 default cancels every other leg when one fails and each leg must still run and report. Each leg
-starts the Postgres service, its settings read back and its URLs named, only where its model
-needs Postgres (an empty image starts none), and installs Bun with its cache off, the elan home
+starts the Postgres service, its settings read back and its URLs named, only where the leg needs
+Postgres (an empty image starts none), and installs Bun with its cache off, the elan home
 and Java only where it needs them. Its name is `formal-models-legs (<leg id>)`, never
 formal-models: Dispatch takes the report of the one job whose check run is named for the job a
 check names, and refuses a run with two jobs of that name. Its limit is 360 minutes, the limit of a
@@ -5222,14 +5222,14 @@ its model, and the step exits 1 after the join, so step upload still uploads wha
 gave. A leg's artifact is kept the 7 days Dispatch's reconcile pass reads a run in, so a rerun of
 the failed jobs within them still finds the report of each leg that passed.
 
-The one cache save of the file is the leg's: where its model fuzzes, at the depth deep alone and
+The one cache save of the file is the leg's: where the leg fuzzes, at the depth deep alone and
 not after a cancel, under its model's own key, models-fuzz-corpus-<os>-<arch>-<model>:<run
 id>-<attempt>, written out in the step rather than read from the selection's prefix, since rules
 11 and 27 (c) of check-ci-filters.sh read its family in its text. The schedule's save is main's,
 and a branch's deep call saves to that branch's cache scope, which no run of main reads. Each leg
-restores the newest entry of its own model's prefix. No job deletes an entry: each goes after 7
-days unread, by GitHub's eviction. Each attempt of a deep run saves at most one entry for each leg
-that fuzzes: the deep probe's run, before the legs, saved one entry of 53,399 bytes.
+that fuzzes restores the newest entry of its model's prefix. No job deletes an entry: each goes
+after 7 days unread, by GitHub's eviction. Each attempt of a deep run saves at most one entry for
+each leg that fuzzes: the deep probe's run, before the legs, saved one entry of 53,399 bytes.
 
 formal-models' timeout at ci is twice the time the job took on a probe run of the workflow's own
 copy, rounded up to the next 10 minutes and at most 360 minutes, GitHub's cap: 10 minutes (4 min

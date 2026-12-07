@@ -4,8 +4,9 @@ name: CI results push
 # main's copy of that reusable workflow, which runs the program checks of .dispatch/spec that name
 # one of its jobs on the pushed commit. go-checks and formal-models each upload their report as an
 # artifact named spec-report--<job id>--${{ github.run_attempt }}; at the depth deep, which a
-# branch's caller can ask for, the legs of formal-models-legs upload their own artifacts,
-# formal-models-leg--<leg>--${{ github.run_attempt }}, which formal-models joins into its report.
+# branch's caller can ask for, the legs of formal-models-legs upload their own artifacts, which
+# formal-models joins into its report: formal-models-leg--<artifact>--${{ github.run_attempt }},
+# its artifact the leg's id with each character GitHub refuses in an artifact name made `_`.
 # Dispatch reads the run and the attempt's spec-report artifacts with its own GitHub App and writes
 # each result. It takes only a run of main's copy, one whose referenced workflows name
 # ci-results.yaml at refs/heads/main, so this job calls main's copy and not the branch's own: a

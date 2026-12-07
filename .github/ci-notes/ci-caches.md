@@ -774,14 +774,14 @@ dispatch restores but leaves no entry.
 
 ci-results.yaml keeps its family, `models-fuzz-corpus-<os>-<arch>-`, a prefix of its own for each
 model within it, `models-fuzz-corpus-<os>-<arch>-<model>:`, which formal-models-select gives each
-leg that fuzzes, the colon ending the model ID as above. Each leg of formal-models-legs whose model
-fuzzes restores the newest entry of its model's prefix, and saves under that prefix and its run ID
+leg that fuzzes, the colon ending the model ID as above. Each leg of formal-models-legs that fuzzes
+restores the newest entry of its model's prefix, and saves under that prefix and its run ID
 and attempt, at the depth deep alone and not after a cancel: the schedule's save is main's, and a
 branch's deep call saves to that branch's cache scope, which main does not read
 (.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
 The save is the one save of ci-results.yaml, and its key is written out in the step, since rule 11
 and rule 27 (c) of check-ci-filters.sh read a save's family in its text. ci-results.yaml's job
-formal-models, at the depth ci, where a model fuzzes, restores the newest entry of the family
+formal-models, at the depth ci, where a leg fuzzes, restores the newest entry of the family
 prefix `models-fuzz-corpus-<os>-<arch>-`, whichever model's leg saved it, and saves none.
 
 Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
