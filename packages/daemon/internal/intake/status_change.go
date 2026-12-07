@@ -98,8 +98,7 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 // An event it cannot read (StatusChangeOf) at or below upTo is an error, since a change after it
 // is unknown: a *dispatch.EventLogError that names the event's place in the page and its sequence,
 // and wraps StatusChangeOf's error. Such an event's sequence is read alone to place it against
-// upTo; one whose sequence does not decode either cannot be placed, and its error says so and
-// names no sequence.
+// upTo.
 func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, error) {
 	var newest *StatusChange
 	for i, raw := range events {
@@ -108,10 +107,9 @@ func NewestStatusChange(events []json.RawMessage, upTo int64) (*StatusChange, er
 			var event struct {
 				Seq int64 `json:"seq"`
 			}
-			if seqErr := json.Unmarshal(raw, &event); seqErr != nil {
-				return nil, &dispatch.EventLogError{Event: i + 1,
-					Err: fmt.Errorf("decode Dispatch event %d of %d, whose sequence cannot be read either (%v): %w", i+1, len(events), seqErr, err)}
-			}
+			// EventsAfter serves no event whose seq does not decode, and one that did not would
+			// stay at sequence 0, at or below upTo, and be this error all the same.
+			_ = json.Unmarshal(raw, &event)
 			if event.Seq > upTo {
 				break
 			}

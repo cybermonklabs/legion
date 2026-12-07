@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +25,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -322,27 +324,43 @@ func (d *retryDispatch) EventsAfter(ctx context.Context, key string, after int64
 	return events, err
 }
 
-// retried runs the retry after the boot (retryListedWrites) over w, its backoff 10 ms doubling to
-// 40 ms, until it owes no issue a read, and fails the test where it still owes one 30 seconds on.
-// The retry has stopped when it returns, as the daemon's stop waits for it to.
+// retried runs the refresher (refreshRepositories) over w until the retry after the boot, its
+// eighth job (retryListedWritesOnce), owes no issue a read. The refresher's first job prepares
+// acme/widgets, on which both Apps are installed. The retry runs 10 ms doubling to 40 ms, and each
+// wait the refresher asks for goes through its clock (recheckAfter): the first must be the retry's
+// first 10 ms, since the boot left an issue owed and nothing else of the board is due, so the pass
+// runs on the refresher's clock and backoff. The refresher has stopped when it returns, as the
+// daemon's stop waits for it to.
 func retried(t *testing.T, w *workflowRuntime) {
 	t.Helper()
+	const initial = 10 * time.Millisecond
 	withReads(func(reads *repositoryReadBounds) {
-		reads.retry = bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 40 * time.Millisecond}
+		reads.retry = bootprobe.Retry{Initial: initial, Max: 4 * initial}
 	})(w)
+	w.installs = &installations{}
+	var mu sync.Mutex
+	var waits []time.Duration
+	w.recheckAfter = func(d time.Duration) <-chan time.Time {
+		mu.Lock()
+		waits = append(waits, d)
+		mu.Unlock()
+		return time.After(d)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		w.retryListedWrites(ctx)
+		w.refreshRepositories(ctx)
 	}()
-	select {
-	case <-done:
-	case <-time.After(30 * time.Second):
+	defer func() {
 		cancel()
 		<-done
-		t.Fatalf("the retry after the boot still owes a read 30 s on: %v", w.listedWritesOwed)
+	}()
+	testwait.Eventually(t, "the retry after the boot owing no read", func() bool { return !w.owesListedWrites() })
+	mu.Lock()
+	defer mu.Unlock()
+	if len(waits) == 0 || waits[0] != initial {
+		t.Fatalf("the refresher asked its clock for %v, want the retry's first %s first", waits, initial)
 	}
 }
 
@@ -365,7 +383,7 @@ func rootLogEvent(seq int64, writeID string) json.RawMessage {
 }
 
 // The boot's listing leaves out of admission a recorded issue whose event log read Dispatch
-// answered with a 5xx, and the retry after the boot reads it again (retryListedWrites):
+// answered with a 5xx, and the retry after the boot reads it again (retryListedWritesOnce):
 //
 //   - a 5xx on the child's log alone: the boot ends, admission records writeTodo, and the child
 //     stands as it stood, its identity open, with one ERROR line naming it, the answer's status and

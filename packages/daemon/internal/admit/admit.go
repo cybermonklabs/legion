@@ -1666,7 +1666,7 @@ func (a *Admission) applyListed(ctx context.Context, tx pgx.Tx, summary intake.D
 	// The record's repository follows the one Dispatch resolves the issue to, as it does for a
 	// live event (the engine's ApplyRepositoryChange). A recorded issue reaches this from the boot
 	// listing, and from the retry after the boot of an issue the boot's listing left out (the
-	// daemon's retryListedWrites): the recovery listing takes no recorded issue (the daemon's
+	// daemon's retryListedWritesOnce): the recovery listing takes no recorded issue (the daemon's
 	// recoveredOn). The boot listing's preparation reads no GitHub for a change and asks for the
 	// daemon's follow pass instead (followListing), which calls the engine itself once the boot is
 	// over, so the fact here carries no read and corrects nothing (Resolution.Unread); the retry's

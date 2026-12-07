@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"maps"
 	"net/http"
 	"os"
 	"slices"
@@ -296,7 +295,8 @@ type workflowRuntime struct {
 	// listedWritesOwed is each recorded issue a listing left out of admission because the read of
 	// its event log for the write of its listed status failed on Dispatch's side
 	// (listedWriteLeftOut), with what the retry after the boot owes it (listedWriteOwed), under
-	// listedWritesMu: that retry reads each one again (retryListedWrites).
+	// listedWritesMu: that retry, the refresher's eighth job, reads each one again
+	// (retryListedWritesOnce).
 	listedWritesMu   sync.Mutex
 	listedWritesOwed map[string]listedWriteOwed
 	// rereadWake, recoverWake, heardWake, heldWake, liveWake and followWake are the refresher's
@@ -2349,10 +2349,13 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("list Dispatch issues for admission: %w", err)
 	}
-	refused, err := w.reconcileListing(ctx, issues, nil, true)
+	refused, leftOut, err := w.reconcileListing(ctx, issues, nil, true)
 	if err != nil {
 		return err
 	}
+	// The issues the listing left out on a read of the write of their listed status that failed on
+	// Dispatch's side are read again once the boot is over (retryListedWritesOnce).
+	w.oweListedWrites(leftOut)
 	// The boot's listing is read before the catch-up, the API and the consumers apply any fact, so
 	// no applied fact should be newer than it and it should refuse no summary (reconcileListing).
 	// A summary it did refuse leaves its issue unrecorded until that issue's next event or the next
@@ -2367,13 +2370,18 @@ func (w *workflowRuntime) reconcile(ctx context.Context) error {
 // reconcileListing applies issues, a Dispatch listing of the project, as reconcile says: the
 // boot's whole listing (keep nil, boot set, which also holds the roots the boot's catch-up reads
 // out of admission's decision and refills the project's rows of the copy of Dispatch's issues
-// where its mark asks for it), or a recovery's (recoverRepositories), scoped to the summaries
-// keep keeps, judged against every record, while every summary of the listing is still the walk
-// each chain is read up. Once it commits it answers the keys admission found older than an issue
-// fact of theirs the daemon applied and so recorded nothing from (admit's Reconcile), for a
-// recovery to keep in the scope of its next pass. The boot's listing finds none: it is read
-// after every fact the daemon applied before it starts, and before the consumers apply any.
-func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool) ([]string, error) {
+// where its mark asks for it), or a recovery's (recoverRepositories) or a pass's of the retry after
+// the boot (retryListedWritesOnce), scoped to the summaries keep keeps, judged against every
+// record, while every summary of the listing is still the walk each chain is read up. Once it
+// commits it answers the keys admission found older than an issue fact of theirs the daemon
+// applied and so recorded nothing from (admit's Reconcile), for a recovery to keep in the scope of
+// its next pass. The boot's listing finds none: it is read after every fact the daemon applied
+// before it starts, and before the consumers apply any. It answers too each recorded issue it left
+// out of admission on a read of the write of its listed status that failed on Dispatch's side
+// (listedWriteLeftOut), with what the retry after the boot owes it, for the boot's reconcile and
+// the retry to owe it (oweListedWrites); a recovery's listing takes no recorded issue, so it
+// leaves none out.
+func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatch.IssueSummary, keep func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool, boot bool) ([]string, map[string]listedWriteOwed, error) {
 	// The transaction performs no I/O: what admission reads of a listed issue's repository, the
 	// Dispatch chain above a todo issue's parent, and who set the label of a labelled triage root
 	// the workflow does not record, are read now, up one walk over the whole listing
@@ -2385,18 +2393,15 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	var err error
 	if keep != nil || len(issues) > 0 {
 		if records, walk, err = w.listingAncestry(ctx, issues); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	scope := make([]dispatch.IssueSummary, 0, len(issues))
 	listed := make([]intake.DispatchIssue, 0, len(issues))
 	// leftOut is each recorded issue this listing leaves out of admission on a failed read of the
-	// write of its listed status (listedWriteLeftOut), by its summary's sequence, and settled each
-	// recorded issue whose write this listing prepared, read or needing no read: once the listing
-	// commits, the retry after the boot owes the first and no longer owes the second
-	// (oweListedWrites).
-	leftOut := map[string]int64{}
-	var settled []string
+	// write of its listed status (listedWriteLeftOut), with what the retry after the boot owes it
+	// once the listing commits.
+	leftOut := map[string]listedWriteOwed{}
 	for _, summary := range issues {
 		if keep != nil && !keep(records, summary) {
 			continue
@@ -2415,7 +2420,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		// reads GitHub for no repository, so its preparation of a recorded issue Dispatch moved
 		// asks for the follow after the boot instead (prepareRecorded), which reads it; a
 		// recovery's listing takes no recorded issue, and the retry after the boot
-		// (retryListedWrites) takes only the recorded issues a listing left out, whose preparation
+		// (retryListedWritesOnce) takes only the recorded issues a listing left out, whose preparation
 		// reads GitHub as an event's does. An unrecorded todo is what admission records, from the
 		// repository this reads for it. Only a todo that queues under its parent takes an ancestry
 		// (intake.DispatchIssue.QueuesUnderParent), so an issue of any other status gains none: it
@@ -2423,7 +2428,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		case records[summary.Key] != nil || fact.Status == "todo":
 			prepared, err := w.prepareListed(ctx, records, walk, fact, boot)
 			if err != nil {
-				return nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
+				return nil, nil, fmt.Errorf("prepare the repository of %s for admission: %w", summary.Key, err)
 			}
 			// What the preparation read: the chain it walked, and what GitHub answered for the
 			// repository the issue resolves to, which this listing's own apply acts on: its
@@ -2449,16 +2454,15 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			if recorded := records[summary.Key]; recorded != nil {
 				change, err := w.listedWrite(ctx, *recorded, fact)
 				if w.listedWriteLeftOut(summary.Key, err) {
-					leftOut[summary.Key] = summary.LastSeq
+					leftOut[summary.Key] = listedWriteOwed{seq: summary.LastSeq, inWorkflow: record.InWorkflow(*recorded)}
 					continue
 				}
 				if err != nil {
-					return nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
+					return nil, nil, fmt.Errorf("prepare the write of the status the listing shows of %s for admission: %w", summary.Key, err)
 				}
 				if change != nil && change.WriteID != "" {
 					fact.WriteID, fact.WriteSeq = change.WriteID, change.Seq
 				}
-				settled = append(settled, summary.Key)
 			}
 		case labelledTriageRoot:
 			// A labelled triage root the workflow records nothing of, which the arm above takes
@@ -2489,18 +2493,18 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 				continue
 			}
 			if err != nil {
-				return nil, fmt.Errorf("prepare who set the label of %s for admission: %w", summary.Key, err)
+				return nil, nil, fmt.Errorf("prepare who set the label of %s for admission: %w", summary.Key, err)
 			}
 		}
 		listed = append(listed, fact)
 	}
 	target, err := w.consumers.DispatchTarget(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read notification stream target: %w", err)
+		return nil, nil, fmt.Errorf("read notification stream target: %w", err)
 	}
 	position, err := w.consumers.ReconcilePosition(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("read Dispatch consumer position: %w", err)
+		return nil, nil, fmt.Errorf("read Dispatch consumer position: %w", err)
 	}
 	// The reconcile is its own transaction, so it owns the commit hooks its admission and workflow
 	// changes register (store.OnCommit), as ApplyFact does for a fact, and it records issues, so it
@@ -2578,10 +2582,9 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 		}
 		return settle(ctx, tx)
 	}); err != nil {
-		return nil, fmt.Errorf("reconcile admission: %w", err)
+		return nil, nil, fmt.Errorf("reconcile admission: %w", err)
 	}
-	w.oweListedWrites(records, leftOut, settled)
-	return refused, nil
+	return refused, leftOut, nil
 }
 
 // leftOutOfListing says whether err, the failure of a listed issue's preparation, is an event log
@@ -2595,203 +2598,6 @@ func (w *workflowRuntime) leftOutOfListing(key string, err error) bool {
 	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
 		"issue", key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
 	return true
-}
-
-// listedWriteLeftOut says whether err, the failure of the read listedWrite makes for a recorded
-// issue of a listing, leaves that issue out of the listing's admission, and logs the Error line
-// that says so: an event log of the issue the daemon cannot read (leftOutOfListing, whose line it
-// is), or a 5xx Dispatch answered the read with, coded or not. A 5xx can be about that one issue's
-// log (an ask event whose stored payload Dispatch cannot read answers 500 for that log alone), and
-// it can be an outage of Dispatch's database, which answers every read of the events route with a
-// coded 500 INTERNAL. Either way the listing goes on with the other summaries, and the retry after
-// the boot reads the issue again (retryListedWrites), so a summary only the listing shows, a
-// person's todo among them, is not lost to an outage that began after the listing. Every other
-// failure says nothing about the one issue and fails the listing: a transport failure, which is
-// no answer at all (dispatch.TransientError), every 4xx, which the events route answers for every
-// request alike (the label setter's read in reconcileListing says which), and every failure that is
-// no answer of Dispatch's. The boot then reads again where it waits the failure out
-// (readinessAttempt), and a pass of the retry tries again on its backoff.
-func (w *workflowRuntime) listedWriteLeftOut(key string, err error) bool {
-	if w.leftOutOfListing(key, err) {
-		return true
-	}
-	var transient *dispatch.TransientError
-	var answer *dispatch.Error
-	if errors.As(err, &transient) || !errors.As(err, &answer) || answer.Status < http.StatusInternalServerError {
-		return false
-	}
-	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again",
-		"issue", key, "status", answer.Status, "code", answer.Code, "error", err)
-	return true
-}
-
-// listedWrite is the status change the fact of recorded's listing, listed, takes its write id
-// from to admission: the newest status change of the issue's Dispatch event log after the
-// record's sequence and at or below the listing's (intake.NewestStatusChange; intake.ListedIssue
-// sets the fact's sequence to the summary's LastSeq), nil for none. Its WriteID is the UUID of the
-// write that made it, "" where it carries none, and its Seq the sequence of that status event,
-// which the fact carries as its WriteSeq. A next change's own todo write carries one (workflow's
-// ownNextChangeWrite), so the engine then takes the listed todo as it takes that write's event:
-// with no move, and the identity matched at the write's sequence. A route's todo, a person's
-// status, and a write that never landed carry none, so the listing applies them as any status it
-// shows. A change committed after the listing is never taken: the listing does not show it, and its
-// own event comes to the consumer in its turn.
-//
-// It reads the log only for a listing the engine acts on (admit's applyListed): one newer than the
-// record that shows another status than the record's, and only where the issue holds an identity
-// the record has not passed or matched (record.Store.OpenStatusWrites), so a boot reads no log for
-// an issue whose next change wrote nothing since its record. Its error is the read's: a page of the
-// log the client cannot read, or a log the daemon read and cannot decode at or below the listing's
-// sequence, is a *dispatch.EventLogError that names the event, and every other is the client's
-// (listedWriteLeftOut says what the listing does with each).
-func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue, listed intake.DispatchIssue) (*intake.StatusChange, error) {
-	if !recorded.Behind(listed.Seq) || listed.Status == recorded.Status {
-		return nil, nil
-	}
-	var open bool
-	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
-		var err error
-		open, err = w.records.OpenStatusWrites(ctx, tx, recorded.Key, recorded.LastDispatchSeq)
-		return err
-	}); err != nil {
-		return nil, fmt.Errorf("read the open status writes of %s: %w", recorded.Key, err)
-	}
-	if !open {
-		return nil, nil
-	}
-	events, err := w.dispatch.EventsAfter(ctx, recorded.Key, recorded.LastDispatchSeq)
-	if err != nil {
-		return nil, fmt.Errorf("read the event log of %s after %d from Dispatch for the write of the status its listing shows: %w",
-			recorded.Key, recorded.LastDispatchSeq, err)
-	}
-	return intake.NewestStatusChange(events, listed.Seq)
-}
-
-// listedWriteOwed is what the retry after the boot owes a recorded issue a listing left out
-// (listedWriteLeftOut): seq is the sequence of the summary it left out, and inWorkflow whether the
-// issue's record stood in the workflow (record.InWorkflow) when it did.
-type listedWriteOwed struct {
-	seq        int64
-	inWorkflow bool
-}
-
-// oweListedWrites records what a listing that committed did with the recorded issues whose write
-// it prepared, each by its record as the listing read it (records): each of leftOut, by the
-// sequence of its summary, is owed to the retry after the boot (retryListedWrites), and each of
-// settled is owed no longer.
-func (w *workflowRuntime) oweListedWrites(records map[string]*record.Issue, leftOut map[string]int64, settled []string) {
-	w.listedWritesMu.Lock()
-	defer w.listedWritesMu.Unlock()
-	for _, key := range settled {
-		delete(w.listedWritesOwed, key)
-	}
-	for key, seq := range leftOut {
-		if w.listedWritesOwed == nil {
-			w.listedWritesOwed = map[string]listedWriteOwed{}
-		}
-		w.listedWritesOwed[key] = listedWriteOwed{seq: seq, inWorkflow: record.InWorkflow(*records[key])}
-	}
-}
-
-// owesListedWrites says whether the retry after the boot owes any issue a read.
-func (w *workflowRuntime) owesListedWrites() bool {
-	w.listedWritesMu.Lock()
-	defer w.listedWritesMu.Unlock()
-	return len(w.listedWritesOwed) != 0
-}
-
-// retryListedWrites is the retry the daemon owns of each recorded issue a listing left out of
-// admission on a read of the write of its listed status that failed on Dispatch's side
-// (listedWriteLeftOut). The boot's listing leaves such an issue out, and a pass of this retry can
-// leave it out again; without the retry, its record and its identity would stand untouched until
-// its next event, and a summary only the listing shows would be lost. run starts it once the boot
-// is over, beside the other loops, with the daemon's context, which ends it.
-//
-// It waits the refresher's retry (repositoryReadBounds.retry, the backoff its recovery of a
-// repository's issues from the listing runs on: 30 seconds in production, doubling to 10 minutes)
-// before each pass (retryListedWritesOnce), and the wait doubles after each pass up to that cap. It
-// ends once no issue is owed: each pass takes an issue out once the issue goes through admission,
-// or is owed no longer.
-func (w *workflowRuntime) retryListedWrites(ctx context.Context) {
-	retry := w.reads().retry
-	for passes := 0; w.owesListedWrites(); passes++ {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(retry.Delay(passes)):
-		}
-		w.retryListedWritesOnce(ctx)
-	}
-}
-
-// retryListedWritesOnce is one pass of the retry after the boot: one read of Dispatch's project
-// listing, applied as a recovery's listing is (reconcileListing, boot false), scoped to the
-// summaries of the issues still owed, whose write each summary's preparation reads again
-// (listedWrite). An issue owed no longer is passed over and taken out: one the workflow no longer
-// records, one that has left the workflow since the listing left it out (record.InWorkflow), and
-// one whose record has applied a fact at or past the sequence of the summary left out, which
-// then holds all that summary showed. An issue whose read fails on Dispatch's side again is left
-// out again, with the listing's line, and stays owed; one whose write the listing prepared goes
-// through admission as the boot's listing would apply it, and is owed no longer
-// (oweListedWrites). A listing that fails is logged here, and every issue stays owed.
-func (w *workflowRuntime) retryListedWritesOnce(ctx context.Context) {
-	w.listedWritesMu.Lock()
-	owed := maps.Clone(w.listedWritesOwed)
-	w.listedWritesMu.Unlock()
-	if len(owed) == 0 {
-		return
-	}
-	keys := slices.Sorted(maps.Keys(owed))
-	attempt, cancel := context.WithTimeout(ctx, w.callBounds().attempt)
-	defer cancel()
-	issues, err := w.dispatch.ListIssues(attempt, w.dispatchProject, nil)
-	if err == nil {
-		_, err = w.reconcileListing(attempt, issues, func(records map[string]*record.Issue, summary dispatch.IssueSummary) bool {
-			left, in := owed[summary.Key]
-			if !in {
-				return false
-			}
-			recorded := records[summary.Key]
-			if recorded != nil && recorded.Behind(left.seq) && (!left.inWorkflow || record.InWorkflow(*recorded)) {
-				return true
-			}
-			w.settleListedWrite(summary.Key, left)
-			w.log.Info("workflow: the retry after the boot owes no read to an issue a listing left out: the workflow no longer records it, it left the workflow, or its record took a fact at or past the summary left out",
-				"issue", summary.Key, "seq", left.seq)
-			return false
-		}, false)
-	}
-	if err != nil {
-		w.log.Warn("workflow: the retry after the boot read none of the issues a listing left out of admission; it reads them again",
-			"issues", keys, "error", err)
-		return
-	}
-	var taken []string
-	for _, key := range keys {
-		if !w.owesListedWrite(key) {
-			taken = append(taken, key)
-		}
-	}
-	if len(taken) != 0 {
-		w.log.Info("workflow: the retry after the boot took the issues a listing left out through admission, or owes them no read", "issues", taken)
-	}
-}
-
-// settleListedWrite takes key out of the retry after the boot where it is still owed as left.
-func (w *workflowRuntime) settleListedWrite(key string, left listedWriteOwed) {
-	w.listedWritesMu.Lock()
-	defer w.listedWritesMu.Unlock()
-	if w.listedWritesOwed[key] == left {
-		delete(w.listedWritesOwed, key)
-	}
-}
-
-// owesListedWrite says whether the retry after the boot owes key a read.
-func (w *workflowRuntime) owesListedWrite(key string) bool {
-	w.listedWritesMu.Lock()
-	defer w.listedWritesMu.Unlock()
-	_, owed := w.listedWritesOwed[key]
-	return owed
 }
 
 // deploymentApps is each role the deployment defines with the App its github_app names: the
@@ -3548,12 +3354,6 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.pollHoldRelease(store.ForConcurrentWorker(running))
-		return nil
-	})
-	group.Go(func() error {
-		// The issues the boot's listing left out on a read of their event log that failed on
-		// Dispatch's side are read again once the boot is over (retryListedWrites).
-		w.retryListedWrites(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {

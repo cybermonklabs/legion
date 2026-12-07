@@ -512,16 +512,7 @@ func TestAMarkedEventTheDaemonKeepsNoIdentityForTakesMainsPath(t *testing.T) {
 	if notices := noticesOfKind(t, rig.pool, waitChild, "child-status"); !reflect.DeepEqual(notices, append(told, ChildReenteredNotice(waitChild, waitRoot))) {
 		t.Fatalf("the child-status notices of %s = %+v, want the start's, then main's one re-entry notice", waitChild, notices)
 	}
-	var warned []map[string]any
-	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-		var entry map[string]any
-		if err := json.Unmarshal([]byte(line), &entry); err != nil {
-			t.Fatalf("decode the log line %q: %v", line, err)
-		}
-		if entry["level"] == "WARN" && strings.Contains(entry["msg"].(string), "keeps no identity") {
-			warned = append(warned, entry)
-		}
-	}
+	warned := logLines(t, &logged, slog.LevelWarn, "keeps no identity")
 	if len(warned) != 1 || warned[0]["issue"] != waitChild || warned[0]["write"] != lost || warned[0]["seq"] != float64(event.Seq) {
 		t.Fatalf("the Warn lines of the unmatched event = %+v, want one naming %s, the write %s and sequence %d:\n%s", warned, waitChild, lost,
 			event.Seq, logged.String())
@@ -611,16 +602,7 @@ func TestTheSweepRetiresOnlyIdentitiesTheRecordPassedWhoseRowIsGone(t *testing.T
 					t.Errorf("the identity of %s kept = %t after the %s, want %t", key, kept, tc.trigger, key != passed)
 				}
 			}
-			var swept []map[string]any
-			for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
-				var entry map[string]any
-				if err := json.Unmarshal([]byte(line), &entry); err != nil {
-					t.Fatalf("decode the log line %q: %v", line, err)
-				}
-				if entry["level"] == "DEBUG" && strings.Contains(entry["msg"].(string), "retired the identities") {
-					swept = append(swept, entry)
-				}
-			}
+			swept := logLines(t, &logged, slog.LevelDebug, "retired the identities")
 			if len(swept) != 1 || swept[0]["trigger"] != tc.trigger || swept[0]["swept"] != float64(1) {
 				t.Fatalf("the sweep's Debug lines = %+v, want one at the %s naming one identity retired", swept, tc.trigger)
 			}
@@ -653,8 +635,8 @@ func (r *waitRig) matchedThenMovedOn() (string, intake.DispatchIssue) {
 	return write, event
 }
 
-// warned is each Warn line of logged whose message holds text, decoded.
-func warned(t *testing.T, logged *bytes.Buffer, text string) []map[string]any {
+// logLines is each line of logged at level whose message holds text, decoded.
+func logLines(t *testing.T, logged *bytes.Buffer, level slog.Level, text string) []map[string]any {
 	t.Helper()
 	var lines []map[string]any
 	for _, line := range strings.Split(strings.TrimSpace(logged.String()), "\n") {
@@ -662,7 +644,7 @@ func warned(t *testing.T, logged *bytes.Buffer, text string) []map[string]any {
 		if err := json.Unmarshal([]byte(line), &entry); err != nil {
 			t.Fatalf("decode the log line %q: %v", line, err)
 		}
-		if entry["level"] == "WARN" && strings.Contains(entry["msg"].(string), text) {
+		if entry["level"] == level.String() && strings.Contains(entry["msg"].(string), text) {
 			lines = append(lines, entry)
 		}
 	}
@@ -673,7 +655,7 @@ func warned(t *testing.T, logged *bytes.Buffer, text string) []map[string]any {
 // write, matched at 20, naming the child, the UUID, the match, and the copy's sequences at seq.
 func copiedWarned(t *testing.T, logged *bytes.Buffer, write string, seq int64) {
 	t.Helper()
-	lines := warned(t, logged, "is not that write's matched event")
+	lines := logLines(t, logged, slog.LevelWarn, "is not that write's matched event")
 	if len(lines) != 1 || lines[0]["issue"] != waitChild || lines[0]["write"] != write || lines[0]["matched_seq"] != float64(20) ||
 		lines[0]["write_seq"] != float64(seq) || lines[0]["seq"] != float64(seq) {
 		t.Fatalf("the Warn lines of the copy = %+v, want one naming %s, the write %s matched at 20, and the copy's write_seq and seq %d:\n%s",

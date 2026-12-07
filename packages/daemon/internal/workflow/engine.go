@@ -983,9 +983,8 @@ func (e *Engine) keepStatus(ctx context.Context, tx pgx.Tx, issue record.Issue, 
 // (askAncestorsRead) where fact changes what Dispatch shows of issue, its status or its parent. A
 // change of what Dispatch shows of an issue changes what the close of each issue above it in
 // verifying waits for, whoever wrote it: the echo of the daemon's own status write among them,
-// since a read made before that write reached Dispatch saw the old status (D15). The read reads
-// the children from Dispatch after the change. dispatchIssue asks it for every fact the record has
-// not applied, and ownNextChangeWrite for the next change's own todo it records with no move.
+// since a read made before that write reached Dispatch saw the old status. The read reads the
+// children from Dispatch after the change.
 func (e *Engine) askAncestorsReadOnShownChange(ctx context.Context, tx pgx.Tx, issue record.Issue, fact intake.DispatchIssue) error {
 	recordedParent := ""
 	if issue.Parent != nil {

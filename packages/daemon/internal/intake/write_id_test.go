@@ -91,7 +91,7 @@ func TestAnIssueEventCarriesTheWriteIDOfTheWriteThatMadeIt(t *testing.T) {
 // and the PATCH above that sequence is not taken; on the page that ends at the marked write, that
 // write. A page with no status change has none. An event it cannot read at or below the sequence
 // is an error wherever it stands, since the change it hides may be the newest, naming its place in
-// the page and its sequence, or saying its sequence cannot be read; one above the sequence is past
+// the page and its sequence, 0 where its sequence does not decode; one above the sequence is past
 // what the walk reads.
 func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 	t.Parallel()
@@ -132,10 +132,8 @@ func TestTheNewestStatusChangeOfALogPage(t *testing.T) {
 		seq   int64
 		says  string
 	}{
-		{name: "an unreadable event before the changes", page: append([]json.RawMessage{unreadable}, events...), upTo: 4, event: 1,
-			says: "whose sequence cannot be read either"},
-		{name: "an unreadable event after the changes", page: append(append([]json.RawMessage{}, events...), unreadable), upTo: 4, event: 4,
-			says: "whose sequence cannot be read either"},
+		{name: "an unreadable event before the changes", page: append([]json.RawMessage{unreadable}, events...), upTo: 4, event: 1},
+		{name: "an unreadable event after the changes", page: append(append([]json.RawMessage{}, events...), unreadable), upTo: 4, event: 4},
 		{name: "an undecodable event at the sequence", page: append(append([]json.RawMessage{}, events...), undecodable), upTo: 5, event: 4, seq: 5,
 			says: "decode the issue payload of Dispatch event 5"},
 	} {

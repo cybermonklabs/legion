@@ -2573,11 +2573,17 @@ When that read cannot decode an event, the line above names the event, and the d
 When Dispatch answers that read with a 5xx, the daemon logs the error line `workflow: the listing leaves out of admission an issue whose Dispatch event log read Dispatch answered with a server error; the retry after the boot reads it again`, with the fields `issue`, `status`, `code` and `error`, and leaves that one issue out too.
 Every other failure of that read (no answer at all, or any 4xx) fails the whole listing, as for the label's read above.
 
-An issue left out either way is not lost: after the boot, the daemon reads the project's listing and that issue's log again, first after 30 seconds and then at a doubling interval up to 10 minutes.
+An issue left out either way is not lost: after the boot, once the daemon has prepared the repositories its records name, it reads the project's listing and that issue's log again, first after 30 seconds and then at a doubling interval up to 10 minutes.
 Each failed attempt is logged.
 Once both reads succeed, the listing's status applies as the boot's listing would have applied it.
-The retry ends there, or earlier once the issue leaves the workflow or the daemon has applied a fact of the issue past the listing's sequence.
-Nobody needs to act.
+The retry ends there, or earlier once the issue leaves the workflow or the daemon has applied a fact of the issue at or past the listing's sequence.
+
+A 5xx clears by itself: once Dispatch answers the read, the next attempt applies the listing's status, and nobody needs to act.
+
+An event the daemon cannot decode fails every attempt the same way, because Dispatch never rewrites a log.
+The line comes back at each attempt, every 10 minutes once the interval has reached its cap, and the listing's status never applies.
+The retry ends only once the daemon applies the issue's next event or the issue leaves the workflow.
+A person ends the line: any change to the issue in Dispatch, such as a new title or a move to another status, writes the issue's next event, and once the daemon has applied that event the retry no longer reads the issue.
 
 ## An architect is told `pull-request-missing`
 
