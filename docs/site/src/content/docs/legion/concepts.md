@@ -385,12 +385,11 @@ never under `admission.active`, which is how you tell it from an issue a person 
 in none of the three.
 
 Dispatch decides the order of the waiting line.
-Under priority first, the bands are P0, P1, P2, P3, then no priority.
-An issue begins with the priority Dispatch resolves for it.
-An unfinished start prerequisite can inherit a higher band from the rank of an issue it blocks.
-Under board rank alone, the line has one band.
-Within each band, the issues whose work came back stand first, oldest first.
-Dispatch orders the new starts in that band by delivery rank, not by the board rank of their tree roots.
+Dispatch ranks the issues of every project in one board order: an issue's own rank is its place on the board, then its creation time, then its key, and no priority and no project orders it.
+An unfinished start prerequisite takes the rank of each issue it blocks, through every unfinished `blocked_by` link of a chain, in any project.
+The line is one band, and in it the issues whose work came back stand first, oldest first.
+Dispatch orders the new starts after them by delivery rank, not by the board rank of their tree roots.
+A Dispatch release before the one board order answers priority bands instead, P0, P1, P2, P3, then no priority, and the daemon follows them.
 If the decision is not current, the daemon lists the waiting issues but starts none of them from the line.
 A P0 start needs no free regular slot.
 Delivery rank takes no slot back from work that runs.
@@ -405,7 +404,7 @@ priority is its own or none).
 `admission.rank` shows the last decision's setting, ordered keys and read time, and why it is not current, if applicable.
 Each waiting issue carries `waitingLine`: `place`, `length`, `part` (`returned` or `starting`), and `kind`.
 When the decision is current, `partPlace` and `partLength` count within the same band and part.
-`priority` gives the band only under priority first (0 for P0 through 3 for P3, or null for none).
+`priority` gives the band only in a decision of a Dispatch release before the one board order (0 for P0 through 3 for P3, or null for none), and is absent from a decision of one band.
 `holdsSlot` says whether the issue already holds a slot.
 The entry also carries `since` for returned work, or `ownRank` and `rootKey` for a new start.
 `reason` explains the wait.

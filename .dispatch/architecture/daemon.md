@@ -51,6 +51,7 @@ Each task of a plan has one writer, who alone changes it (`plan.Plan.WriterOf`):
 Admission orders its waiting line by Dispatch's delivery rank decision, never by a sort of its own.
 `record.Waiting` gathers the eligible line, the returned part in age order and the starting part in key order.
 `internal/admit/rank.go` asks Dispatch's `POST /api/v1/projects/{key}/delivery-rank` for exactly that line, the project's current slot holders and the issues of the line that wait for a slot alone (`blockers.SlotWaiters`) once the fact commits.
+A Dispatch of this release answers that request by one board order across projects: `rank_order` `board_rank_alone` and one band, `all`, its returned keys in the order sent, then its starting keys by board rank, creation time and key, each at least as high as each unfinished issue it blocks, in any project; the daemon reads priority bands only from a Dispatch release before it.
 The reader loop in `internal/daemon/delivery_rank.go` reads outside any transaction and applies the answer as `intake.RankDecisionRead`.
 Under the fact lock, the pass takes the answer only when it covers the current line, holders and issues that wait for a slot, and no rank input it saw while the read was out moved.
 The stored decision keeps the issues it was read for and the returned keys in the order it sent them, and `blockers.JudgeLine` holds it current only while those issues still wait for a slot and the returned keys keep that order, which Dispatch keeps in each band.
@@ -59,11 +60,11 @@ The slots reading in `legion state` and the tick notice name the current decisio
 Without a current decision the reading carries no `belowFirstWaiting`, and its `slots:` line says the count waits for Dispatch's decision.
 `admission.rank` in `legion state` and in the published admission block names the setting, the order, when Dispatch read it and why the line has none.
 `legion rank-readers --since <deploy time>` names each configured project whose stored block does not show such a daemon.
-`scripts/e2e/delivery-rank.sh` is the live proof.
+`scripts/e2e/delivery-rank.sh` is the live proof: its steps (`internal/daemon/delivery_rank_live_test.go` and the `delivery_rank_*_live_test.go` beside it) run real daemons beside a Dispatch of this tree, one per project where a step needs several, and prove the one order in the admission line and in a whole Dispatch's merge window, a new start's own place, inheritance down a chain and across projects, `POST /api/v1/delivery-rank`, an unread rank, and the reader release's own checks on that order.
 
 The daemon records when it sends the request on its own clock. That time sets the 60-second expiry for decisions with hidden inputs. The `readAt` field in state still reports Dispatch's snapshot time.
 
-The reader subscribes the Dispatch durable to each new project's updates before accepting a decision that used its setting.
+The reader subscribes the Dispatch durable to each new project's updates before accepting a decision that read that project.
 It reads the same line again after adding subjects. This covers changes made before the durable heard those subjects.
 If the subscription fails, the reader marks the rank unread and retries.
 After admission takes a decision, the reader keeps only the extra project subjects that decision uses.

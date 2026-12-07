@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  With a Dispatch of this release, the admission waiting line follows one board order across
+  projects: Dispatch's decision names `board_rank_alone` and one band, so `legion state` prints
+  `rank: board rank alone`, no waiting issue's `waitingLine` carries `priority`, and no reason names
+  a priority band. Within that band, the work that came back stands first, oldest first, then the
+  new starts by board rank, creation time and key, each at least as high as each unfinished issue
+  it blocks, in any project. The daemon reads priority bands only from a Dispatch release before
+  this one, and the root architect's prompt says `waitingLine.priority` names such a band alone.
+time: 2026-12-07T06:47:33Z
+custom:
+    Issue: pr7693

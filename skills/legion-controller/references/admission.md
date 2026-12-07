@@ -22,12 +22,12 @@ The rules behind them: [Admission and the `legion` label](https://cybermonklabs.
   Use this, not `admission.active`, for which trees run.
 
 - `admission.waiting`: the line, in order.
-  Dispatch decides the order of the line.
+  Dispatch decides the order of the line: one board order across projects, where an issue ranks by its board place, creation time and key, at least as high as each unfinished issue it blocks, and no priority and no project orders it.
   In each band, returned work stands first, oldest first, then new starts in Dispatch's order.
-  Under board rank alone there is one band.
+  Dispatch decides one band; only a Dispatch release before the one board order decides priority bands.
   The daemon starts nothing from the line when Dispatch's decision is not current. Read `admission.rank.unread` for the reason.
-  `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves.
-  `waitingLine.priority` gives the decision's band under priority first.
+  `issues.<KEY>.priority` is the issue's own priority and `resolvedPriority` is what Dispatch resolves; under the one board order neither places an issue in the line.
+  `waitingLine.priority` gives the decision's band only in a decision of such an earlier Dispatch release.
   `issues.<KEY>.waitingLine` says where one stands (`priority`, `part`, `kind`, `holdsSlot`, `reason`): quote its `reason` before you call an order wrong.
 
 - `admission.blocked`: issues waiting on an unfinished `blocked_by` issue, or a parent waiting for its open children.

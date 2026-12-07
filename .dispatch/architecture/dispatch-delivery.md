@@ -85,10 +85,13 @@ Retries, attribution reads, installation lookups and token mints count too.
 `ReadWindow` returns facts for each selected current head and the layer on each head branch.
 `ReadWindow` also returns a pull request whose queue place no read has answered, approved or not, where it lands on the default branch, directly or as its stack's trunk, where its stack is not known at its head and base, or before the first complete read gives the default branch, so the evaluator asks about it at any rank.
 It reads `pull_request_heads` without writing to it.
-`LoadWindowSnapshot` maps those facts and each issue's project, board rank and resolved priority into a snapshot.
+`LoadWindowSnapshot` maps those facts into a snapshot, with the delivery rank of each issue the pull requests name, read through `deliveryrank.LoadEach` over every project in the same transaction, and the priority each resolves to, which ranks nothing.
+An issue whose rank the loader cannot read (a dependency closure past its bound, a cycle), and every issue where the pull requests name more than `deliveryrank.MaxCandidates` (2,000), carries why, and `BuildSnapshot` makes that rank the unread fact `the delivery rank of <KEY>, the Dispatch issue of #<n> (<why>)`.
 
 `mergewindow` imports no Dispatch delivery code.
 It defines readiness (`Ready`), delivery rank (`CompareRank`), snapshot rules (`BuildSnapshot`), the conflict questions (`Needed`) and the verdict of each head (`Evaluate`).
+`CompareRank` orders two pull requests' issues by `deliveryrank.CompareRanked`, the one order of every project's issues (`dispatch-model`), and a pull request with no issue lowest, so only pull requests whose highest ranks are one issue's, or of no issue, rank equal.
+A ready upper layer of a stack lends its issue's whole rank, with what that issue inherits, to each layer below it in its run (`lend`), and a lower layer counts at the higher of its own rank and that one.
 Outside the queue, `Ready` refuses a pull request that GitHub answers `CONFLICTING` at its current head and base.
 The refused pull request holds no other pull request.
 The check summary includes the refusal reason.
@@ -99,8 +102,8 @@ A conflict with either, or a question with no answer, about such a pull request 
 An entry with no head commit that may land on the default branch gives no new success to any pull request outside its stack.
 `Evaluator` runs under the `merge-window` lease and wakes on a Dispatch event commit or `dispatch_merge_window`, not on `dispatch_merge_window_refresh`.
 It loads a snapshot through `LoadWindowSnapshot`, asks the conflict worker the questions the verdict needs, and posts the check run when a head's verdict changes.
-Each pass first reads every project's delivery-rank setting (`deliveryrank.SettingColumn`), and while one holds a value `deliveryrank.ParseSetting` refuses (a value a later release stored), or the read fails, the pass stands down: it judges no repository, posts nothing, writes none of the window's tables, and logs the project and the value, or the error.
-The lease is freed after it as after any pass, so a process of the release that stores the value takes it for its own pass, and only that release posts verdicts.
+A pass reads no project's delivery-rank setting, since no project has one, so it judges every repository whatever `project_rank_orders` holds.
+Every write that can move a delivery rank, a board rank, a status to or from `done` or a `blocked_by` link, appends its event in its own transaction, whose commit wakes the evaluator, and each pass reads every rank anew.
 The conflict worker (`conflicts`) lands each `(base, below, head)` once per base and keeps that landing in memory alongside each step-2 `(parent, protected)` base-merge result and the raw tree-diff summaries kept per `(parent, change)` and per `(parent, protected)`, never reusing an answer across bases.
 It keeps them, and the loose objects they name, for as long as the repository's base stays, through any maintenance pass; the first request at a base that the recorded base does not descend from (a newer base, the first base, or a base after a force-push) clears them and moves the loose objects aside, since none of them serves another base, and a request at an older base keeps the newer base's results.
 It reuses bare comparison directories per concurrency slot.

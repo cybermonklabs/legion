@@ -6,10 +6,19 @@ paths: [packages/envoy/internal/dispatch/model, packages/envoy/internal/dispatch
 ---
 The row and read shapes the API and the document service share (`model`, a search hit and the answer state of an ask hit among them), plus four small packages that travel with them: ask-follower bookkeeping (`asks`, whose `PlanFollowAuthor` and `PlanFollowNewAsk` plan an author's follow in a writer's read phase and whose `PlannedFollow.Queue` puts it on that writer's write-phase batch, `store.WriteBatch`), fractional rank allocation (`rank`), delivery rank (`deliveryrank`), and actor identity resolution with the sign-in pool's membership check, which names every person by lowercase email (`identity`, which imports `auth` and the listener's `oidc`). None is large enough to be its own component, and the bugs they produce — a rank collision, a missed follower, an ask read through the wrong columns — surface across every caller at once.
 
-`deliveryrank` compares issue ranks under each source project's setting.
-`Load` reads the exact line and slot holders, their resolved priorities and their unfinished reverse dependencies in one snapshot.
+`deliveryrank` holds the one delivery order of the issues of every project, with no priority term and no project term.
+An issue's own rank (`Base`) is its board rank compared as bytes, then its creation time, then its key (`Compare`), which answers `Same` only for one key, so the order is total.
+Its effective rank (`Ranked.Effective`) is the highest (`Highest`) of its own rank and the effective rank of each unfinished issue that an unfinished `blocked_by` link says it blocks, in any project, and `CompareRanked` orders two issues by effective rank, then own rank.
+`Setting` keeps only `BoardRankAlone`, which the per-project answer names in its `rank_order` field because the deployed Legion daemons require that field.
+`Load` reads the exact line and slot holders of one project, and `LoadAcross` exact keys of any projects, each with its keys' unfinished dependency closure, in one snapshot.
+Each answers unread `RANK_BOUND` for a closure past `MaxClosure` (5,000 issues) or one that holds a cycle, and `RANK_INPUT_MISSING` for a key no issue holds, in `Load` a key no issue of its project holds, and in `LoadAcross` an issue of a project the visibility rule does not cover.
+`LoadEach` answers an unread rank for each key apart, so a key whose rank cannot be read leaves every other key ranked; the merge window reads its pull requests' issues through it.
 A private input outside the caller's scope still affects rank but does not enter the read set.
-`BuildAnswer` keeps the caller's returned order within each band, orders the starting keys in that band, names the first waiting key of that line as `First`, and says for each holder whether `First` ranks above it.
+`BuildAnswer` answers one band, `All`, for a line that holds a key: the caller's returned keys in their order, then the starting keys by `CompareRanked`.
+It names the first waiting key of that line as `First`, and says for each holder whether `First` ranks above it.
+`BuildAcross` orders exact keys by `CompareRanked`, highest first, and names the issue a rank is inherited from only where the caller can read it.
+`CutoverActor` and `CutoverSummary` are the system actor and the published summary of the `project.updated` events the delivery-rank cutover appends (`api.DeliveryRankCutover`, `dispatch-api.md`).
+`model.Project` carries no delivery-rank setting, so neither a project route nor a `project.created` or `project.updated` event carries `rank_order`.
 
 `Suggestions` holds the search outcome, mode, words and related items.
 It also names the near copies a `--force` create went past and the likely duplicate an unforced create can report.

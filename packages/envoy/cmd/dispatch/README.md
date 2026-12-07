@@ -1009,7 +1009,7 @@ These times do not measure production attribution repairs.
 ### The `merge-window` check run
 
 The window's evaluator (lease `merge-window`, `mergewindow.Run`) posts a check run named `merge-window`, through the App, to the head of each open pull request of those repositories that is approved at any commit, queued, or holds reviews not read, an approval no writers-only read has returned among them, and to each open merge group's commit.
-It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries a change of a priority, a board rank or an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
+It runs once at start, after each write of the window's facts (`dispatch_merge_window`, which an issue link's mark that owes the window a read, and the end of that read, also notify) and each event commit (`dispatch_events`, which carries every write that can move a delivery rank, a board rank, a status to or from `done` or a `blocked_by` link, and every change of an issue link), two seconds apart at least, and every five minutes, when a repository whose last complete read began over 15 minutes ago turns unread.
 A pass reads each repository's snapshot (`delivery.LoadWindowSnapshot`, in one read-only REPEATABLE READ transaction, so the facts and the queue record it reads are one snapshot of the database), asks the worker whether each approval that is not at its head carries to it by forward merges of the base alone, asks the conflict questions its verdicts need (64 to a request, four requests at once), judges each head (`mergewindow.Evaluate`), and posts changed verdicts.
 Worker reads share a five-minute deadline.
 Answered questions are reused while their commits remain relevant; transient failures retry with a delay of five seconds to one minute, and deterministic stale stacks wait for changed inputs.
@@ -1021,7 +1021,13 @@ It is the input of one build: the commit the image build stamps (`buildversion.C
 While replicas of two releases share the lease, a pass of one release after a pass of the other judges again.
 A conflict answer of another method than this build's (`conflicts.MethodVersion`) is no answer, and before a repository's first complete read, which gives the base, the worker is asked nothing.
 
-A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank: its issue's resolved priority, then its board rank within one project; two issues of one priority in two projects rank equal, and a pull request with no issue ranks lowest.
+A pull request waits while its merge would add a conflict to a ready pull request of higher delivery rank.
+Delivery rank is the one order Dispatch ranks the issues of every project by, the order `POST /api/v2/delivery-rank` answers (Routes, below), and the window reads it through the same loader (`deliveryrank.LoadEach`, in the snapshot's transaction).
+An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation time, the earlier higher, then its key compared as bytes.
+Its delivery rank is the highest of its own rank and the own rank of each issue it blocks through unfinished `blocked_by` links, in any project and down a whole chain of them, where a link is unfinished while neither of its issues is `done`.
+Two pull requests whose issues share a delivery rank that way order by their issues' own ranks, so two different issues always have an order: no priority and no project orders them, and no project has a setting the window reads.
+A pull request with no issue ranks lowest.
+The rank of an issue whose dependency closure holds more than 5,000 issues or a cycle, and of every issue where the pull requests name more than 2,000, is a fact not read (below).
 Outside the merge queue, a pull request with `CONFLICTING` at its current head and base is not ready.
 Its approvals do not make it a holder.
 A pull request whose read queue place matches its head stays ready and retains its hold.
@@ -1039,6 +1045,7 @@ Dispatch can update that check's summary, but cannot create a new success or tre
 The one other keep, under a queue cap, holds on other conditions: a run is published at the head, the queue record and GitHub's facts are read, and the head's own verdict is one the cap alone decides, so it never covers a hold or an unread fact (below).
 For a stack, the window judges every change the request would land, using the effective ranks of its ready layers.
 A ready upper layer lends its rank to each open lower layer it still needs, even if the lower layer was requested alone.
+The rank it lends is its issue's delivery rank, with what that issue inherits, and the lower layer counts at the higher of that rank and its own.
 The window recomputes this on each pass.
 A stale, unread, or broken stack does not lend rank.
 A failed stack read does not establish a trunk for a pull request based on another branch.
@@ -1053,7 +1060,7 @@ A pull request the recorded queue names whose move waits for a read, a dequeue o
 While it keeps the run, the window posts nothing there, not even its summary, the cap neither frees it nor makes it wait, its entry counts against the cap as the record says, and a layer above it in its stack takes it as queued.
 Otherwise its head gets the window's own verdict: a conflict holds it, a head pushed since with no run gets its verdict at once, and with the queue record or GitHub not read it is Not judged, as every pull request is then.
 With a place for each other pull request, each is freed and no rank is compared.
-With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
+With fewer, the ready pull requests take places first, the highest effective delivery rank first; at equal rank, which only pull requests whose highest ranks are one issue's, or of no issue, share, the one whose standing approval that makes it ready was given first, then the lower number, and a pull request whose approval time no record holds after one whose time is held.
 A pull request that is not ready takes a place only after every ready one has one, by rank, then number, so it holds no success that would let it in the moment it turns ready while a ready one waits.
 Places go in that order until one does not fit: it waits, and so does every pull request after it.
 A head that needs more places than the cap takes them when it is first in that order and the queue is empty.
@@ -1077,9 +1084,10 @@ Every verdict is `completed`:
 | Waiting for the queue cap | failure | `Waiting for the queue cap: #<n> waits for a place in a queue capped at <cap>` |
 | Waiting for a layer below it | failure | `Waiting for #<lower>, a layer below it, to enter first` |
 
-A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
+A fact not read is an issue link no read decided (`the Dispatch issue of #<n>`, never treated as no issue), the delivery rank of a pull request's issue that the window could not read (`the delivery rank of <KEY>, the Dispatch issue of #<n> (<why>)`), a holder's readiness, or the queue place, which a read did not answer, of a pull request of any rank that may land on the default branch (`the state of #<q>`), a pull request's reviews, an approval no writers-only read has returned among them (`the reviews of #<n>`), a stack (`the stack of #<n>`), an approval carry (`the approval carry of #<n>`), a conflict the worker did not answer (`the conflict of #<x> with #<q>`), a merge queue not read (`the merge queue of <repo>`), or GitHub itself, and none of them justifies a new success.
 A stale stack says `the stack of #<n>, not up to date`.
 The summary has one line for each pull request at the head, with its rank and readiness.
+A rank reads `<KEY> at board rank <rank>`, then, where the issue inherits a higher rank, `, inheriting the rank of <KEY> at board rank <rank>, which waits on it`, and, for a layer that counts at the rank of a ready layer above it, `, at the rank of #<n> above it`.
 Ready forms are `approved at <sha7>` or `queued`.
 Unread readiness says `<fact> not read`.
 Otherwise it says `not ready`, with the refusal reason when one exists.
@@ -1103,7 +1111,7 @@ Reservations are atomic in Postgres; refused requests count, but requests held l
 Failures post first, and deferred writes wait until both limits allow them.
 Each pass of the evaluator logs one line for each repository it may call GitHub for (`dispatch: merge window pass`), and its `requests` field counts that repository's GitHub requests as the reconcile pass counts its own (above): by method and endpoint template, configured repository, App installation ID, and HTTP status.
 It counts the token mints, the App identity read, the check-run reads and the check-run writes, including a write GitHub refused.
-It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
+It also carries the queue's length (`queue_entries`), its cap (`queue_cap`, 0 for none), how many of its entries clients put in against a held verdict (`queue_entries_against_held`), and the admission list the pass judged (`admissions`), each pull request every other rule frees, in this order: first those whose place the cap cannot hold, one on its way into the queue and one at the head of a pull request queued or on its way in, each by its head's verdict; then those the cap frees, in the order it gives them places while places are short and in the order of the heads otherwise; then those that wait, for a place or for a layer below them; and last those whose rank was not read, or, with the queue not read, every other one, not judged; each as `#<n> free`, `#<n> waits`, `#<n> not judged` or `#<n> held`, then its effective rank with each board rank and its issue's creation time, its readiness, when it became ready (`ready since <time>` or `unknown`) and why, a wait for a layer below it starting `waits for #<lower>, a layer below it, to enter first` and naming no queue cap; a pull request at a head kept as published is not in it.
 Its `queue_stays_kept` and `queue_stays_withheld` count the heads a queue stay or the cap's keep kept as published, and those left with no run because none was published there.
 A pass whose check-token mint fails logs the line too, with every other count zero and the requests the mint made.
 An App without Checks write is tried again every minute, so these lines show what those tries cost.
@@ -2030,6 +2038,7 @@ What the two processes share, and what each keeps to itself:
   any process whose bus is connected publishes each row not yet published, with the event id `dispatch-server-started-<commit>-<seq>` and `started_at` the database's time of the announcement.
   Each process looks every 5 seconds, and an advisory lock keeps two from inserting or publishing at once.
   So a roll announces nothing until its last old process is gone, a restart of every process on one commit announces nothing, and a rollback to an earlier commit announces it again.
+  A pass that holds that lock and finds the fleet agreeing on its own commit also makes the delivery-rank cutover where it is not made yet, in the same transaction, whether or not it inserts a row ("Two builds at once", below, The delivery rank).
   A process whose NATS is down announces into the table and leaves the publish to one whose bus answers.
   Builds before this registry do not register:
   the first release that carries it announces as soon as its own processes agree, and a process of an earlier release that starts during that release still publishes its own start, so that release is deployed with no process of the earlier one serving beside it (production ran one pod with `Recreate` for it).
@@ -2349,6 +2358,20 @@ So for each surface the two builds share, this is what build N+1 may change whil
   So while a row at 0 is in the fleet (`processes.EarlierKeywordSpecVectors`, the window of "An earlier build in the fleet", below), the keyword fill's pass narrows no version, and no process of this build narrows again until none is.
   Before a rollback to a build before this release, run `envoy-dispatch keyword-versions-restore`, which writes every narrowed version whole again and deletes every mark, and roll back only once it reports none left: exit 0 and `failed=0` (Database migrations, below).
   A fill of a build before this release that finds the event log reset empties the keyword table and its cursor row and fills them again, and leaves the marks, which it knows nothing of; the cursor row it writes takes a new token (`search_text_versions_fill.token`), and a mark counts only while it carries the cursor row's token, so this build reads each row under such a mark whole as it stands, and deletes those marks at its pass's next hold and in the restore.
+
+- **The delivery rank.**
+  This build ranks the issues of every project by one board order across projects (`deliveryrank`, the merge window and `POST /api/v2/delivery-rank`, Routes, below) and reads no project's delivery-rank setting.
+  A build of the release before it (INFRA-8306's) ranks each project by its row of `project_rank_orders` and refuses to rank a project whose value it does not know.
+  While a release rolls, a process of each answers by its own rule until the delivery-rank cutover (`api.DeliveryRankCutover`), and from the cutover on a process of the release before answers no rank (below).
+  The startup announcer makes it in the transaction of its pass that holds the announcer's lock and finds every live server process serving this build's own stamped commit (`startup.Deps.Agreed`), so the cutover waits for the last live process of the release before, and commits with that agreement or not at all.
+  Every later pass that finds the fleet agreeing on such a build reads that the cutover is made and writes nothing, and a process of an unstamped build, which serves no commit, never agrees and never makes it.
+  The cutover stores `one_board_order` in every row of `project_rank_orders`, inserts a row holding it for each project that has none, and makes it the column's default, which the row of every project created after it takes, whichever release creates the project.
+  It appends one `project.updated`, with the project row as every `project.updated` carries it, to each project that has a Legion setting (`legion_settings`), as Dispatch's system actor `delivery-rank-cutover`, and the outbox publishes each under the summary `delivery rank: one board order across projects`.
+  Those events move each such project's `last_seq`, the cutover's one write of `projects`, so a Legion daemon that read a decision before the cutover discards it once it hears its project's event, since that decision read an earlier sequence of the project.
+  Each lock the cutover waits for, the owner locks of those projects and the table lock its default takes, is bounded at 500 ms, below Postgres's one-second `deadlock_timeout`, so in a lock cycle with a request the cutover gives up first, and the announcer's next pass, five seconds later, tries it again.
+  A process of the release before that serves after the cutover still answers its project reads, which list `rank_order` `one_board_order`, answers `POST /api/v1|v2/projects/{key}/delivery-rank` with no decision, since it refuses that value, and its merge window evaluator stands down on every pass and posts nothing, so only this release posts verdicts.
+  Like every decision over the fleet, the agreement counts a process silent past the registry's live window as gone, so a process of the release before that falls silent, and serves again after the cutover, answers so too.
+  A rollback to the release before runs migration `20261207062052`'s rollback script first, which undoes the cutover (Database migrations, below).
 
 - **Owner locks.**
   Both builds' writers of one issue, document or project exclude each other, so a write of either build decides on what the other committed.
@@ -3094,8 +3117,8 @@ What the operator does:
   The edited file's header says how a release supports both, and its tests cover both histories.
   Without that support, a database that ran the earlier text can lack the edit's tables or columns, so reset it as above.
   `20261201141645_project_rank_order` is such an edit.
-  Its new text creates `project_rank_orders`, which holds a project's delivery-rank setting: each project that a create route of this release makes gets its row there, holding the column's default, null, which reads `priority_first`.
-  A project created before this release, or by an older process while it rolls, has no row, and reads `priority_first` too.
+  Its new text creates `project_rank_orders`, the table of a project's delivery-rank setting, and each project that a create route makes gets its row there in the create's transaction, naming only the key, so the row holds the column's default.
+  No read of this release takes the table, since Dispatch ranks every project by one board order, and the delivery-rank cutover stores `one_board_order` in every row for the release before ("Two builds at once", above, and `20261207062052`, below).
   Its first text added the column `projects.rank_order` instead.
   A database that ran the first text gets that table, and each value its column holds, from `20261206233626_project_rank_orders_carry`, and keeps the column, which no build of this release reads or writes, as the carry migration's header says.
   The first replaces line names the identity the version first shipped with, and a later line goes after the ones there, in their order; the next boot accepts the row as it is.
@@ -4804,6 +4827,20 @@ From the same release on, every write of such a field stores the new name (`refs
 an issue's own repository and its external link URLs on a create and a patch, a project's default repository, the delivery settings' repositories, an architecture source's repository, and the issue URLs a pull request's body cites.
 The attribution of pull requests, the results read, the writers of `pull_request_heads`, the issue reference read (`GET /api/v1/issues/resolve`) and the CI reconcile still read the pairs (`refs.Renames`, `refs.CanonicalRepoSQL`).
 So a row that a failed pass left on an old name still attaches its pull requests.
+
+Migration `20261207062052_project_rank_orders_one_board_order` widens the check on `project_rank_orders.rank_order` to take `one_board_order` beside `priority_first` and `board_rank_alone`: the value the delivery-rank cutover stores in every row, a value the release before does not know, so that from the cutover on that release answers no rank ("Two builds at once", above).
+No read of this release takes the table, and its writes are each project create's row, which names only the key and so holds the column's default, and the cutover's.
+It drops the check without `cascade` and adds the wider one back `not valid`, both catalog-only forms of `alter table` (`pgmigrate`'s `catalogOnlyAlterTable`), so it reads and rewrites no stored row, each of which the narrower check took, and its census answers `0`.
+It names no table but `project_rank_orders`, so it takes no lock on `projects`, and it holds ACCESS EXCLUSIVE on that small table for its catalog write alone, under the runner's `lock_timeout`.
+The check widens what the table takes and narrows nothing, so the release before serves beside it while it rolls: that release writes no value, since its create's row holds the column's default, null, and reads the two values it knows, which the check still takes.
+
+Before Dispatch goes back to the release before this one, run `20261207062052_project_rank_orders_one_board_order.down.sql` by hand.
+It is one statement, so one transaction, and it first takes ACCESS EXCLUSIVE on `project_rank_orders` under a five-second `lock_timeout`, so no project create inserts its row between its steps; a wait past that fails it, changing nothing, and it is run again.
+It drops the default the cutover set, so a project created after it holds null, as the release before creates it, stores `board_rank_alone` wherever a row holds `one_board_order`, inserts a row holding `board_rank_alone` for each project that has none, reading `projects` with a reader's ACCESS SHARE alone, narrows the check back to `priority_first` and `board_rank_alone`, and deletes the version's row.
+So the release before ranks every project that exists by board rank alone, within each project.
+A process of this release that still serves tries the cutover again at the announcer's next pass, every five seconds, and the narrowed check refuses it: the cutover reads the check from the catalog once it holds its lock, and its whole transaction rolls back, until a boot applies the migration again.
+The next boot of a release that carries the migration widens the check again, and the fleet's next agreement on such a build makes the cutover again.
+A child of INFRA-6648 drops `project_rank_orders` in the next release.
 
 Migration `20261105112616_pull_request_heads_repo_head` creates `pull_request_heads_repo_head` on `pull_request_heads (lower(repo), head_sha)`, the index behind the question the results read asks before it reads GitHub about a commit:
 has any open or merged stored pull request this commit of this repository as its head, whatever issue it is attributed to (`delivery.HeadStoredAt`)?
@@ -7457,11 +7494,10 @@ Each item below names a path with its method and identity, then its purpose.
 
 - `/api/v1/projects` (GET; cookie, trusted header, or bearer)
 
-  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `rank_order`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
+  List projects (`key`, `name`, `open_asks`, `gated_steps`, `proven_sessions`, `created_at`, and `default_repo` for a project with a default repository), ordered by key.
   `proven_sessions` is `true` while the project's proven-sessions setting is on (`/api/v1/projects/{key}/proven-sessions`, below).
-  `rank_order` is `priority_first` (resolved priority, then board rank) or `board_rank_alone` (board rank only).
-  A project with no stored value reports `priority_first`, and no route writes this setting in this release.
-  Treat an older response with no `rank_order` as `priority_first`.
+  A project carries no delivery-rank setting, since Dispatch ranks the issues of every project by one board order (`/api/v2/delivery-rank`, below), so neither this list, `GET /api/v2/projects`, a create's answer nor a `project.created` or `project.updated` event carries `rank_order`.
+  A process of the release before this one lists `rank_order` while a release rolls, and a reader passes over it.
   A project's default assignee is not listed: `GET /api/v1/settings/project-default-assignees`, which needs the `person` scope, is the one read of it.
 
 - `/api/v1/projects` (POST; cookie, trusted header, or bearer)
@@ -7519,12 +7555,24 @@ Each item below names a path with its method and identity, then its purpose.
   `returned` and `starting` are required, and a key can appear only once across them; `holding` defaults to an empty array, and a holding key can also stand in the line, once.
   `waiting` defaults to an empty array and names the keys of `returned` and `starting` that wait for a slot, each once; a key outside the line is refused.
   More than 2,000 keys across `returned`, `starting` and `holding` answers `400 CAP_EXCEEDED`; `waiting` is not counted, because it names only keys of the line.
-  The answer gives the setting, ordered bands, `first`, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
-  Returned issues keep the caller's order and precede starting issues in their band.
+  The answer gives `rank_order`, the bands, `first`, the visible issues and project sequences read, `hidden_inputs`, and `read_at`.
+  `rank_order` is always `board_rank_alone`, which the Legion daemons deployed require, and the line is one band, `all`, when it holds a key: its returned keys in the caller's order, then its starting keys in delivery rank order.
+  An issue's own rank is its board rank compared as bytes, the smaller higher, then its creation time, the earlier higher, then its key compared as bytes; no priority and no project orders it.
+  Its delivery rank is the highest of its own rank and the own rank of each issue it blocks through unfinished `blocked_by` links, in any project and down a whole chain of them, and two issues of one delivery rank order by their own ranks.
   `first` is the first `waiting` key in the decision's line, or `null` when `waiting` is empty, and `holders` gives each holding key with `below_first`, whether `first` ranks above it.
   An incomplete read answers `200` with `unread` (`RANK_BOUND` or `RANK_INPUT_MISSING`) instead of a partial decision.
   A project-scoped credential that requests another project gets `403 PROJECT_SCOPE`.
   The route does not store a decision, append an event, or use `Idempotency-Key`.
+
+- `/api/v2/delivery-rank` and `/api/v1/delivery-rank` (POST; cookie, trusted header, or bearer)
+
+  Read the delivery rank of exact issues of any projects from one snapshot, by the rule of the project route above, which the merge window ranks by too (Merge window, above).
+  The body is `{"issues": [<key>, ...]}`: a missing or null `issues`, a key that is not an issue key and a key named twice are `400 INVALID_BODY`, and more than 2,000 keys is `400 CAP_EXCEEDED`.
+  The answer is `{order, hidden_inputs, read_at}`, where `order` lists every issue the body names, highest first: by delivery rank, then by own rank, each `{issue, inherits, rank_source}`.
+  `inherits` says whether the issue's delivery rank is the own rank of another issue, one it blocks through unfinished `blocked_by` links, and `rank_source` names that issue where the caller can read it, and is left out otherwise.
+  A credential that names one project reads each public project and each private project it names, and an issue of a private project it does not name is answered as a key no issue holds is, in words that name neither; such an issue that the read follows can still raise a rank, and shows only as `hidden_inputs`.
+  A key no issue holds, or an issue the caller cannot read, answers `200` with `{unread, read_at}` in place of an order, `unread` `RANK_INPUT_MISSING`, and so does a dependency closure of more than 5,000 issues or one that holds a cycle, with `RANK_BOUND`.
+  The route writes no row, appends no event and uses no `Idempotency-Key`.
 
 - `/api/v1/projects/{key}/results` (GET, POST; cookie, trusted header, or bearer)
 
