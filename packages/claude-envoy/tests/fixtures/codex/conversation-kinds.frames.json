@@ -1711,21 +1711,13 @@
     "publishedAt": 1794614360000
   },
   {
-    "kind": "message",
-    "message": {
+    "kind": "tool-result",
+    "result": {
       "at": 1794614358866,
-      "id": "image-generation",
-      "order": 78,
-      "parts": [
-        {
-          "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\",\n  \"result\": \"[image]\"\n}",
-          "toolCallId": "image-generation",
-          "toolName": "image_generation",
-          "type": "tool-call"
-        }
-      ],
-      "role": "assistant",
-      "streaming": false
+      "isError": false,
+      "output": "completed",
+      "toolCallId": "web-search",
+      "toolName": "web_search"
     },
     "seq": 1794614360000080,
     "v": 1,
@@ -1735,12 +1727,14 @@
     "kind": "message",
     "message": {
       "at": 1794614358867,
-      "id": "reasoning-summary",
+      "id": "image-generation",
       "order": 79,
       "parts": [
         {
-          "text": "Check the result before replying.",
-          "type": "reasoning"
+          "argsText": "{\n  \"revised_prompt\": \"A tiny blue square\"\n}",
+          "toolCallId": "image-generation",
+          "toolName": "image_generation",
+          "type": "tool-call"
         }
       ],
       "role": "assistant",
@@ -1751,23 +1745,13 @@
     "publishedAt": 1794614360000
   },
   {
-    "kind": "message",
-    "message": {
+    "kind": "tool-result",
+    "result": {
       "at": 1794614358868,
-      "id": "e:codex-line-95",
-      "order": 80,
-      "parts": [
-        {
-          "text": "Codex compaction:",
-          "type": "text"
-        },
-        {
-          "text": "Compacted the work in [local path] and [local path].",
-          "type": "text"
-        }
-      ],
-      "role": "user",
-      "streaming": false
+      "isError": false,
+      "output": "[image]",
+      "toolCallId": "image-generation",
+      "toolName": "image_generation"
     },
     "seq": 1794614360000082,
     "v": 1,
@@ -1777,15 +1761,15 @@
     "kind": "message",
     "message": {
       "at": 1794614358869,
-      "id": "e:compaction",
+      "id": "reasoning-summary",
       "order": 81,
       "parts": [
         {
-          "text": "Codex compaction:",
-          "type": "text"
+          "text": "Check the result before replying.",
+          "type": "reasoning"
         }
       ],
-      "role": "user",
+      "role": "assistant",
       "streaming": false
     },
     "seq": 1794614360000083,
@@ -1796,11 +1780,15 @@
     "kind": "message",
     "message": {
       "at": 1794614358870,
-      "id": "e:compaction-alias",
+      "id": "e:codex-line-95",
       "order": 82,
       "parts": [
         {
           "text": "Codex compaction:",
+          "type": "text"
+        },
+        {
+          "text": "Compacted the work in [local path] and [local path].",
           "type": "text"
         }
       ],
@@ -1815,7 +1803,7 @@
     "kind": "message",
     "message": {
       "at": 1794614358871,
-      "id": "e:context-compaction",
+      "id": "e:compaction",
       "order": 83,
       "parts": [
         {
@@ -1834,15 +1822,11 @@
     "kind": "message",
     "message": {
       "at": 1794614358872,
-      "id": "e:codex-2026-11-13T23:59:18.872Z-7d253a9f4e0ca2b5",
+      "id": "e:compaction-alias",
       "order": 84,
       "parts": [
         {
-          "text": "Codex configuration update:",
-          "type": "text"
-        },
-        {
-          "text": "Reasoning effort: high",
+          "text": "Codex compaction:",
           "type": "text"
         }
       ],
@@ -1857,8 +1841,50 @@
     "kind": "message",
     "message": {
       "at": 1794614358873,
-      "id": "final",
+      "id": "e:context-compaction",
       "order": 85,
+      "parts": [
+        {
+          "text": "Codex compaction:",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000087,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358874,
+      "id": "e:codex-2026-11-13T23:59:18.872Z-7d253a9f4e0ca2b5",
+      "order": 86,
+      "parts": [
+        {
+          "text": "Codex configuration update:",
+          "type": "text"
+        },
+        {
+          "text": "Reasoning effort: high",
+          "type": "text"
+        }
+      ],
+      "role": "user",
+      "streaming": false
+    },
+    "seq": 1794614360000088,
+    "v": 1,
+    "publishedAt": 1794614360000
+  },
+  {
+    "kind": "message",
+    "message": {
+      "at": 1794614358875,
+      "id": "final",
+      "order": 87,
       "parts": [
         {
           "text": "Finished the three turns.",
@@ -1869,7 +1895,7 @@
       "streaming": false,
       "model": "openai/standin-model"
     },
-    "seq": 1794614360000087,
+    "seq": 1794614360000089,
     "v": 1,
     "publishedAt": 1794614360000
   }

@@ -366,18 +366,28 @@ export function transcriptEvents(raw: string, now: number = Date.now()): CodexTr
           kind === "tool_search_call"
             ? { execution: payload["execution"], arguments: payload["arguments"] }
             : kind === "image_generation_call"
-              ? { revised_prompt: payload["revised_prompt"], result: PICTURE_PLACEHOLDER }
+              ? { revised_prompt: payload["revised_prompt"] }
               : payload["action"]
-        return [
-          {
-            arguments: JSON.stringify(args ?? {}),
-            at,
-            callId: text(payload["call_id"]) ?? id(),
-            id: id(),
-            kind: "tool-call",
-            name: kind.slice(0, -"_call".length),
-          },
-        ]
+        const callId = text(payload["call_id"]) ?? id()
+        const call: CodexTranscriptEvent = {
+          arguments: JSON.stringify(args ?? {}),
+          at,
+          callId,
+          id: id(),
+          kind: "tool-call",
+          name: kind.slice(0, -"_call".length),
+        }
+        // A hosted call is one rollout item that holds its own outcome; a shell or search call's
+        // output is an item of its own, read below.
+        if (kind === "web_search_call") {
+          return [call, { at, callId, kind: "tool-result", output: text(payload["status"]) ?? "" }]
+        }
+        if (kind === "image_generation_call") {
+          const output =
+            payload["result"] === undefined ? (text(payload["status"]) ?? "") : PICTURE_PLACEHOLDER
+          return [call, { at, callId, kind: "tool-result", output }]
+        }
+        return [call]
       }
       if (
         kind === "function_call_output" ||

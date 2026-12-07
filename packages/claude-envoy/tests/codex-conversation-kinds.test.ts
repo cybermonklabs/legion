@@ -175,8 +175,14 @@ const expected: Record<string, readonly ExpectedRow[]> = {
         '{"status":"completed","execution":"client","tools":[{"type":"function","name":"project_lookup","description":"Look up a project.","parameters":{"type":"object","properties":{}}}]}',
     },
   ],
-  "web-search": [{ role: "assistant", tool: "web_search", call: "web-search" }],
-  "image-generation": [{ role: "assistant", tool: "image_generation", call: "image-generation" }],
+  "web-search": [
+    { role: "assistant", tool: "web_search", call: "web-search" },
+    { tool: "web_search", call: "web-search", output: "completed" },
+  ],
+  "image-generation": [
+    { role: "assistant", tool: "image_generation", call: "image-generation" },
+    { tool: "image_generation", call: "image-generation", output: PICTURE_PLACEHOLDER },
+  ],
   "reasoning-summary": [{ role: "assistant", reasoning: "Check the result before replying." }],
   compacted: [
     {
@@ -325,15 +331,6 @@ describe("the Codex conversation while a viewer watches", () => {
         .map((message) => message.order)
         .toSorted((left, right) => (left ?? 0) - (right ?? 0)),
     )
-    expect(messages.find((message) => message.id === "image-generation")?.parts).toEqual([
-      expect.objectContaining({
-        argsText: JSON.stringify(
-          { revised_prompt: "A tiny blue square", result: PICTURE_PLACEHOLDER },
-          null,
-          2,
-        ),
-      }),
-    ])
   })
 
   test("keeps system prompts, private reasoning, picture bytes and local event paths out of every frame", () => {
