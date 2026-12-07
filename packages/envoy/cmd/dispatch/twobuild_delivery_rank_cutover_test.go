@@ -30,36 +30,40 @@ const rankCutoverStamp = "6648664866486648664866486648664866486648"
 // rankCutoverDownMigration is the rollback script of the migration that admits the cutover's value,
 // as an operator runs it by hand.
 var rankCutoverDownMigration = filepath.Join("..", "..", "internal", "dispatch", "store", "migrations",
-	"20261206234136_project_rank_order_one_board_order.down.sql")
+	"20261207062052_project_rank_orders_one_board_order.down.sql")
 
 // The cutover waits for the roll and a rollback undoes it. The row creates a project with a Legion
 // setting and two issues through the previous build and starts this tree's stamped build beside it.
 // While both serve, the previous build's project reads and its POST
 // /api/v2/projects/{key}/delivery-rank answer. Once the previous build's process goes, the cutover
-// is made: one_board_order is the default and every project's value. A process of the previous
-// build started after that still answers its project reads. Then the rollback: this tree's process
-// stops, the migration's down script runs, and the previous build serving alone answers rank_order
-// board_rank_alone. A process of this tree started again, whose boot applies the migration again,
-// makes the cutover again, which appends the project's project.updated, once the previous build's
-// process goes.
+// is made: one_board_order is the default of project_rank_orders.rank_order and every project's
+// row holds it. A process of the previous build started after that still answers its project
+// reads. Then the rollback: this tree's process stops, the migration's down script runs, every
+// project has a row holding board_rank_alone, and the previous build serving alone answers
+// rank_order board_rank_alone. A process of this tree started again, whose boot applies the
+// migration again, makes the cutover again, which appends the project's project.updated, once
+// the previous build's process goes.
 //
 // What the previous build does around the cutover is the build's own, and the row reads which it is
 // from its project list before the cutover:
 //
-//   - A build that ranks each project by its stored setting, as INFRA-7240's release (47a8e017)
-//     does, lists rank_order. Nothing of it makes the cutover, and the lane's database holds none:
-//     no cutover is made while both builds serve, the first one appends the project's
-//     project.updated, and after it the build's rank route answers no decision, since the build
-//     refuses a value it does not know.
+//   - A build that ranks each project by its stored setting, as INFRA-8306's (7f88eb1e, which
+//     carries INFRA-7240 and INFRA-8328) does from project_rank_orders, lists rank_order. Nothing
+//     of it makes the cutover, and the lane's database holds none: no cutover is made while both
+//     builds serve, the first one appends the project's project.updated, and after it the build's
+//     rank route answers no decision, since the build refuses a value it does not know.
 //   - A build that reads no setting, as this tree built as the previous build is (CI's same-build
 //     job), lists none. It makes the cutover itself, stamped, and may have made it when it booted
-//     alone on the lane's database, before the row created the project, which then takes the
-//     default and gets no event of the first cutover. Its rank route answers board_rank_alone
-//     throughout, and after the rollback it tries the cutover again and is refused by the narrowed
-//     check until a boot applies the migration again.
+//     alone on the lane's database, before the row created the project, whose row then takes the
+//     default and which gets no event of the first cutover. Its rank route answers
+//     board_rank_alone throughout, and after the rollback it tries the cutover again and is refused
+//     by the narrowed check until a boot applies the migration again.
 //
-// The previous build must serve the per-project rank route, which INFRA-7240's release added: a
-// build before it fails the row at its first rank read, naming the route.
+// The previous build must serve the per-project rank route, which INFRA-7240's release added, and
+// read the setting from project_rank_orders, as INFRA-8306's does: a build before the route fails
+// the row at its first rank read, naming the route, and one that reads projects.rank_order, as
+// INFRA-7240's merge does, fails it once the cutover is made, since the cutover writes no row of
+// projects and that build's rank route still answers a decision.
 func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackUndoesIt(t *testing.T) {
 	builds := newTwoBuilds(t)
 	stamped := cmdtest.BuildStamped(t, "envoy-dispatch-rank-cutover", rankCutoverStamp)
@@ -95,7 +99,7 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackUndoesIt(t *testing.T)
 		t.Fatalf("before the cutover the %s's rank route answered %s, want a decision naming its rank_order", builds.previousName(), decision.answer)
 	}
 	if made := rankCutoverDefault(t, builds); readsSetting && made != "" {
-		t.Fatalf("while both builds serve, projects.rank_order has the default %s, want none: no cutover while two builds serve", made)
+		t.Fatalf("while both builds serve, project_rank_orders.rank_order has the default %s, want none: no cutover while two builds serve", made)
 	}
 
 	stop(t, previous)
@@ -128,6 +132,16 @@ func TestTheDeliveryRankCutoverWaitsForTheRollAndARollbackUndoesIt(t *testing.T)
 	}
 	if _, err := builds.database.Pool.Exec(ctx, string(down)); err != nil {
 		t.Fatalf("run the down migration: %v", err)
+	}
+	var rows string
+	if err := builds.database.Pool.QueryRow(ctx, `
+		select coalesce(string_agg(p.key || '=' || coalesce(r.rank_order, case when r.project_key is null then 'none' else 'null' end), ',' order by p.key), '')
+		from projects p left join project_rank_orders r on r.project_key = p.key
+		where r.rank_order is distinct from 'board_rank_alone'`).Scan(&rows); err != nil {
+		t.Fatalf("read the projects' rows of project_rank_orders: %v", err)
+	}
+	if rows != "" {
+		t.Fatalf("after the down migration these projects have no row holding board_rank_alone: %s", rows)
 	}
 	if decision := rankDecision(t, builds, previous, project, lower, higher); decision.status != http.StatusOK || decision.setting == nil || *decision.setting != string(deliveryrank.BoardRankAlone) {
 		t.Fatalf("after the rollback the %s, serving alone, answered %s, want a decision naming board_rank_alone", builds.previousName(), decision.answer)
@@ -189,22 +203,24 @@ func rankDecision(t *testing.T, builds *twoBuilds, p *dispatchProcess, project, 
 	return rankAnswer{status: answer.status, setting: decision.Setting, answer: answer}
 }
 
-// rankCutoverDefault is the default of projects.rank_order as the catalog prints it, "" for none.
+// rankCutoverDefault is the default of project_rank_orders.rank_order as the catalog prints it, ""
+// for none.
 func rankCutoverDefault(t *testing.T, builds *twoBuilds) string {
 	t.Helper()
 	var value string
 	if err := builds.database.Pool.QueryRow(context.Background(), `
 		select coalesce(pg_get_expr(d.adbin, d.adrelid), '')
 		from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-		where a.attrelid = 'projects'::regclass and a.attname = 'rank_order'`).Scan(&value); err != nil {
-		t.Fatalf("read the default of projects.rank_order: %v", err)
+		where a.attrelid = 'project_rank_orders'::regclass and a.attname = 'rank_order'`).Scan(&value); err != nil {
+		t.Fatalf("read the default of project_rank_orders.rank_order: %v", err)
 	}
 	return value
 }
 
-// awaitRankCutover waits until the cutover is made: one_board_order is the default and every
-// project's value, and project, which has a Legion setting, has at least events project.updated
-// events of the cutover's actor. It answers how many it has then.
+// awaitRankCutover waits until the cutover is made: one_board_order is the default of
+// project_rank_orders.rank_order and every project's row holds it, and project, which has a Legion
+// setting, has at least events project.updated events of the cutover's actor. It answers how many
+// it has then.
 func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events int) int {
 	t.Helper()
 	type reading struct {
@@ -214,7 +230,8 @@ func awaitRankCutover(t *testing.T, builds *twoBuilds, project string, events in
 	read := testwait.Until(t, fmt.Sprintf("the cutover, with at least %d cutover events of %s, once only this tree's build serves", events, project), func() (reading, bool) {
 		var now reading
 		if err := builds.database.Pool.QueryRow(context.Background(), `
-			select (select count(*) from projects where rank_order is distinct from 'one_board_order'),
+			select (select count(*) from projects p left join project_rank_orders r on r.project_key = p.key
+			        where r.rank_order is distinct from 'one_board_order'),
 			       (select count(*) from events where type = 'project.updated' and project_key = $1 and actor->>'kind' = $2 and actor->>'id' = $3)`,
 			project, deliveryrank.CutoverActor.Kind, deliveryrank.CutoverActor.ID).Scan(&now.others, &now.appended); err != nil {
 			t.Fatalf("read the cutover: %v", err)

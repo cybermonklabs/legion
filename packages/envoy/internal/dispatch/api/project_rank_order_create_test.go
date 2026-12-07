@@ -9,13 +9,15 @@ import (
 // Each project create, POST /api/v1/projects and POST /api/v2/projects alike, inserts the
 // project's row of project_rank_orders in its own transaction, naming only the key, and neither
 // its answer nor its project.created carries a rank_order: no read of this release reads the row.
-// Under the column's null default the row holds null; under the default board_rank_alone, set in
-// this test's own database, it holds board_rank_alone, so the insert names no value of its own. A
-// row stored by hand for a key no project holds refuses the create, and leaves no project and no
-// project.created of that key: the project's insert and the row's are one transaction.
+// Before the delivery-rank cutover the column's default is null, and the row holds null; after it
+// (DeliveryRankCutover, run as the startup announcer runs it, in a transaction of its own), the
+// row of a project created by this build's route holds the cutover's default, one_board_order,
+// which the release before refuses to rank by. A row stored by hand for a key no project holds
+// refuses the create, and leaves no project and no project.created of that key: the project's
+// insert and the row's are one transaction.
 func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 	t.Parallel()
-	handler, database := newTestHandlerWithStore(t)
+	handler, database, deps := newTestServer(t, testServerOptions{})
 	routes := []struct{ path, suffix string }{{"/api/v1/projects", "1"}, {"/api/v2/projects", "2"}}
 
 	created := func(path, key string, stored *string) {
@@ -55,10 +57,24 @@ func TestAProjectCreateInsertsItsRankOrderRow(t *testing.T) {
 		created(route.path, "PLAIN"+route.suffix, nil)
 	}
 
-	seedExec(t, database, "a default of board_rank_alone", `alter table project_rank_orders alter column rank_order set default 'board_rank_alone'`)
-	board := "board_rank_alone"
+	tx, err := database.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(t.Context()) }()
+	committed, err := DeliveryRankCutover(deps)(t.Context(), tx)
+	if err != nil {
+		t.Fatalf("make the delivery-rank cutover: %v", err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("commit the delivery-rank cutover: %v", err)
+	}
+	if committed != nil {
+		committed()
+	}
+	oneBoardOrder := "one_board_order"
 	for _, route := range routes {
-		created(route.path, "BOARD"+route.suffix, &board)
+		created(route.path, "AFTER"+route.suffix, &oneBoardOrder)
 	}
 
 	for _, route := range routes {

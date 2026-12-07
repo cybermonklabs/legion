@@ -24,19 +24,21 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The release before the cutover's (INFRA-7240), and two builds of the cutover's release.
+// The release before the cutover's (INFRA-8306's), and two builds of the cutover's release.
 const (
-	rankBefore = "7240724072407240724072407240724072407240"
+	rankBefore = "8306830683068306830683068306830683068306"
 	rankFirst  = "6648664866486648664866486648664866486648"
 	rankLater  = "6649664966496649664966496649664966496649"
 )
 
 // cutoverDownMigration is the rollback script of the migration that admits the cutover's value.
-const cutoverDownMigration = "../store/migrations/20261206234136_project_rank_order_one_board_order.down.sql"
+const cutoverDownMigration = "../store/migrations/20261207062052_project_rank_orders_one_board_order.down.sql"
 
-// rankWorld is a database holding three projects as the release before leaves them - ALSO with
-// priority_first stored, PLAIN with board_rank_alone, WIRED with no value - of which ALSO and
-// WIRED have a Legion setting, and the broker the cutover's events are handed to.
+// rankWorld is a database holding four projects as the release before leaves them, each with its
+// row of project_rank_orders - ALSO's holding priority_first, PLAIN's board_rank_alone, WIRED's
+// null, as that release's create writes it - but ELDER, created before that release, which has
+// none; of them ALSO and WIRED have a Legion setting. It holds too the broker the cutover's events
+// are handed to.
 type rankWorld struct {
 	database *store.Store
 	broker   *events.Broker
@@ -46,10 +48,13 @@ func newRankWorld(t *testing.T) rankWorld {
 	t.Helper()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(context.Background(), `
-		insert into projects (key, name, default_assignee, rank_order) values
-		  ('ALSO', 'Also wired', 'alice', 'priority_first'),
-		  ('PLAIN', 'No daemon', 'alice', 'board_rank_alone'),
-		  ('WIRED', 'Wired', 'alice', null);
+		insert into projects (key, name, default_assignee) values
+		  ('ALSO', 'Also wired', 'alice'),
+		  ('ELDER', 'Created before the table', 'alice'),
+		  ('PLAIN', 'No daemon', 'alice'),
+		  ('WIRED', 'Wired', 'alice');
+		insert into project_rank_orders (project_key, rank_order) values
+		  ('ALSO', 'priority_first'), ('PLAIN', 'board_rank_alone'), ('WIRED', null);
 		insert into legion_settings (project, state_url, created_by) values
 		  ('ALSO', 'http://also.internal.example', '{"kind":"user","id":"alice"}'),
 		  ('WIRED', 'http://wired.internal.example', '{"kind":"user","id":"alice"}')`); err != nil {
@@ -67,9 +72,10 @@ func (w rankWorld) announcer(commit string) *Announcer {
 	})
 }
 
-// rankState is what the cutover changes: the column's default as the catalog prints it ("" for
-// none), every project's stored value (key=value in key order, null for none), every project's
-// last_seq, and each project.updated event, in id order.
+// rankState is what the cutover changes: the default of project_rank_orders.rank_order as the
+// catalog prints it ("" for none), every project's row of that table (key=value in key order, null
+// for a row that holds none, none for a project with no row), every project's last_seq, and each
+// project.updated event, in id order.
 type rankState struct {
 	defaultValue string
 	values       string
@@ -92,10 +98,11 @@ func (w rankWorld) state(t *testing.T) rankState {
 	state := rankState{lastSeq: map[string]int64{}}
 	if err := w.database.Pool.QueryRow(ctx, `
 		select coalesce(pg_get_expr(d.adbin, d.adrelid), ''),
-		       (select string_agg(key || '=' || coalesce(rank_order, 'null'), ',' order by key) from projects)
+		       coalesce((select string_agg(p.key || '=' || case when r.project_key is null then 'none' else coalesce(r.rank_order, 'null') end, ',' order by p.key)
+		        from projects p left join project_rank_orders r on r.project_key = p.key), '')
 		from pg_attribute a left join pg_attrdef d on d.adrelid = a.attrelid and d.adnum = a.attnum
-		where a.attrelid = 'projects'::regclass and a.attname = 'rank_order'`).Scan(&state.defaultValue, &state.values); err != nil {
-		t.Fatalf("read the default and the values of projects.rank_order: %v", err)
+		where a.attrelid = 'project_rank_orders'::regclass and a.attname = 'rank_order'`).Scan(&state.defaultValue, &state.values); err != nil {
+		t.Fatalf("read the default of project_rank_orders.rank_order and the projects' rows: %v", err)
 	}
 	rows, err := w.database.Pool.Query(ctx, `select key, last_seq from projects`)
 	if err != nil {
@@ -136,32 +143,33 @@ func (w rankWorld) state(t *testing.T) rankState {
 	return state
 }
 
-// requireUntouched fails t unless the cutover changed nothing of before: no default, the values
-// the release before stored, every last_seq and no project.updated event.
+// requireUntouched fails t unless the cutover changed nothing of before: no default, the rows the
+// release before stored and ELDER with none, every last_seq and no project.updated event.
 func requireUntouched(t *testing.T, w rankWorld, what string) {
 	t.Helper()
 	state := w.state(t)
-	if state.defaultValue != "" || state.values != "ALSO=priority_first,PLAIN=board_rank_alone,WIRED=null" || len(state.updates) != 0 {
-		t.Fatalf("%s: default %q, values %s and %d project.updated events, want no default, the values the release before stored and none",
-			what, state.defaultValue, state.values, len(state.updates))
+	if want := "ALSO=priority_first,ELDER=none,PLAIN=board_rank_alone,WIRED=null"; state.defaultValue != "" || state.values != want || len(state.updates) != 0 {
+		t.Fatalf("%s: default %q, rows %s and %d project.updated events, want no default, the rows the release before stored (%s) and none",
+			what, state.defaultValue, state.values, len(state.updates), want)
 	}
-	if want := map[string]int64{"ALSO": 0, "PLAIN": 0, "WIRED": 0}; !maps.Equal(state.lastSeq, want) {
+	if want := map[string]int64{"ALSO": 0, "ELDER": 0, "PLAIN": 0, "WIRED": 0}; !maps.Equal(state.lastSeq, want) {
 		t.Fatalf("%s: the projects' last_seq is %v, want %v", what, state.lastSeq, want)
 	}
 }
 
 // requireCutover fails t unless the cutover is made, as the state before it was: one_board_order
-// the default and every value, and, after the events of before, one project.updated for each
-// project with a Legion setting alone, as Dispatch's cutover actor, with the project as a project
-// read gives it, with no rank_order, its sequence the project's next and now its last_seq.
+// the default and in every project's row, ELDER's inserted, and, after the events of before, one
+// project.updated for each project with a Legion setting alone, as Dispatch's cutover actor, with
+// the project as a project read gives it, with no rank_order, its sequence the project's next and
+// now its last_seq.
 func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 	t.Helper()
 	state := w.state(t)
 	if state.defaultValue != "'one_board_order'::text" {
-		t.Fatalf("%s: the default of projects.rank_order is %q, want one_board_order", what, state.defaultValue)
+		t.Fatalf("%s: the default of project_rank_orders.rank_order is %q, want one_board_order", what, state.defaultValue)
 	}
-	if want := "ALSO=one_board_order,PLAIN=one_board_order,WIRED=one_board_order"; state.values != want {
-		t.Fatalf("%s: the projects hold %s, want %s", what, state.values, want)
+	if want := "ALSO=one_board_order,ELDER=one_board_order,PLAIN=one_board_order,WIRED=one_board_order"; state.values != want {
+		t.Fatalf("%s: the projects' rows are %s, want %s", what, state.values, want)
 	}
 	added := state.updates[len(before.updates):]
 	var projects []string
@@ -185,8 +193,10 @@ func requireCutover(t *testing.T, w rankWorld, before rankState, what string) {
 			t.Errorf("%s: %s's project.updated has seq %d and the project's last_seq is %d, want both %d", what, update.project, update.seq, state.lastSeq[update.project], want)
 		}
 	}
-	if state.lastSeq["PLAIN"] != before.lastSeq["PLAIN"] {
-		t.Errorf("%s: PLAIN, which has no Legion setting, moved from last_seq %d to %d", what, before.lastSeq["PLAIN"], state.lastSeq["PLAIN"])
+	for _, key := range []string{"ELDER", "PLAIN"} {
+		if state.lastSeq[key] != before.lastSeq[key] {
+			t.Errorf("%s: %s, which has no Legion setting, moved from last_seq %d to %d", what, key, before.lastSeq[key], state.lastSeq[key])
+		}
 	}
 }
 
@@ -205,11 +215,13 @@ func received(stream <-chan model.Event) []string {
 
 // While a process of the release before is live beside one of the cutover's release, no pass of
 // the latter makes the cutover. Once the release before's process goes, the next pass makes it,
-// once: it stores one_board_order as the default and in every row, appends one project.updated
-// for each project with a Legion setting, which moves that project's last_seq, and hands those
-// events to the broker once the transaction has committed. A project created after it takes the
-// default. A later agreement, a restart on the same build or a later build of the release, makes
-// no second cutover: no event is appended and no sequence moves.
+// once: it makes one_board_order the default of project_rank_orders.rank_order, stores it in every
+// row, inserts a row holding it for ELDER, which had none, appends one project.updated for each
+// project with a Legion setting, which moves that project's last_seq, and hands those events to
+// the broker once the transaction has committed. A project created after it, whose row names only
+// its key as every project create's does, takes the default. A later agreement, a restart on the
+// same build or a later build of the release, makes no second cutover: no row changes, no event
+// is appended and no sequence moves.
 func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -233,11 +245,13 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	if rows := announcements(t, w.database); len(rows) != 1 || rows[0].commit != rankFirst {
 		t.Errorf("the announcements are %+v, want the one of %s, made with the cutover", rows, rankFirst)
 	}
-	if _, err := w.database.Pool.Exec(ctx, `insert into projects (key, name, default_assignee) values ('LATER', 'Created after the cutover', 'alice')`); err != nil {
+	if _, err := w.database.Pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee) values ('LATER', 'Created after the cutover', 'alice');
+		insert into project_rank_orders (project_key) values ('LATER')`); err != nil {
 		t.Fatalf("create a project after the cutover: %v", err)
 	}
 	var later *string
-	if err := w.database.Pool.QueryRow(ctx, `select rank_order from projects where key = 'LATER'`).Scan(&later); err != nil {
+	if err := w.database.Pool.QueryRow(ctx, `select rank_order from project_rank_orders where project_key = 'LATER'`).Scan(&later); err != nil {
 		t.Fatal(err)
 	}
 	if later == nil || *later != "one_board_order" {
@@ -251,7 +265,7 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	deregister(t, restarted...)
 	register(t, w.database, rankLater)
 	w.announcer(rankLater).pass(ctx)
-	if again := w.state(t); len(again.updates) != len(made.updates) || !maps.Equal(again.lastSeq, made.lastSeq) || again.values != made.values {
+	if again := w.state(t); len(again.updates) != len(made.updates) || !maps.Equal(again.lastSeq, made.lastSeq) || again.values != made.values || again.defaultValue != made.defaultValue {
 		t.Fatalf("a restart and a later build of the release made the cutover again: %d project.updated events and last_seq %v, want %d and %v",
 			len(again.updates), again.lastSeq, len(made.updates), made.lastSeq)
 	}
@@ -263,10 +277,11 @@ func TestTheDeliveryRankCutoverIsMadeOnceTheFleetAgreesOnTheBuild(t *testing.T) 
 	}
 }
 
-// The rollback script undoes the cutover. While a process of the cutover's release still serves
-// alone, its next pass tries the cutover again, which the narrowed check refuses, so nothing of the
-// rollback is undone. Once a build of the cutover's release boots again, which applies the
-// migration again, the next agreement makes the cutover again.
+// The rollback script undoes the cutover: no default, board_rank_alone in every project's row,
+// ELDER's included. While a process of the cutover's release still serves alone, its next pass
+// tries the cutover again, which the narrowed check refuses, so nothing of the rollback is undone.
+// Once a build of the cutover's release boots again, which applies the migration again, the next
+// agreement makes the cutover again.
 func TestTheDeliveryRankCutoverIsMadeAgainAfterTheDownMigration(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -285,8 +300,8 @@ func TestTheDeliveryRankCutoverIsMadeAgainAfterTheDownMigration(t *testing.T) {
 		t.Fatalf("run the down migration: %v", err)
 	}
 	rolledBack := w.state(t)
-	if rolledBack.defaultValue != "" || rolledBack.values != "ALSO=board_rank_alone,PLAIN=board_rank_alone,WIRED=board_rank_alone" {
-		t.Fatalf("after the down migration the default is %q and the projects hold %s, want no default and board_rank_alone in each", rolledBack.defaultValue, rolledBack.values)
+	if want := "ALSO=board_rank_alone,ELDER=board_rank_alone,PLAIN=board_rank_alone,WIRED=board_rank_alone"; rolledBack.defaultValue != "" || rolledBack.values != want {
+		t.Fatalf("after the down migration the default is %q and the projects' rows are %s, want no default and %s", rolledBack.defaultValue, rolledBack.values, want)
 	}
 	first.pass(ctx)
 	if again := w.state(t); again.defaultValue != "" || again.values != rolledBack.values || len(again.updates) != len(rolledBack.updates) {
@@ -303,6 +318,57 @@ func TestTheDeliveryRankCutoverIsMadeAgainAfterTheDownMigration(t *testing.T) {
 	register(t, w.database, rankLater)
 	w.announcer(rankLater).pass(ctx)
 	requireCutover(t, w, rolledBack, "the agreement after the rollback")
+}
+
+// On a database that holds no project the rollback script leaves no row whose write could refuse
+// the cutover's value, so the cutover reads the narrowed check from the catalogue itself. While a
+// process of the cutover's release still serves alone after the down script, its pass refuses the
+// cutover, naming the check, and leaves nothing: no default, which every project the release
+// before creates next would take, no row, no event, no announcement, and nothing handed to the
+// broker. Once a boot applies the migration again, the next agreement makes the cutover: the
+// default alone, since no project needs a row or an event.
+func TestNoDeliveryRankCutoverIsMadeOverTheNarrowedCheckOfAnEmptyDatabase(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	w := rankWorld{database: storetest.Open(t), broker: events.NewBroker()}
+	stream, unsubscribe := w.broker.Subscribe()
+	defer unsubscribe()
+	if empty := w.state(t); empty.defaultValue != "" || empty.values != "" || len(empty.updates) != 0 {
+		t.Fatalf("the database holds default %q, rows %q and %d project.updated events, want an empty one", empty.defaultValue, empty.values, len(empty.updates))
+	}
+	down, err := os.ReadFile(cutoverDownMigration)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.database.Pool.Exec(ctx, string(down)); err != nil {
+		t.Fatalf("run the down migration: %v", err)
+	}
+
+	first := w.announcer(rankFirst)
+	register(t, w.database, rankFirst)
+	if _, err := first.announce(ctx); err == nil || !strings.Contains(err.Error(), "admits no one_board_order") {
+		t.Fatalf("a pass over the narrowed check answered %v, want the cutover's refusal naming the check", err)
+	}
+	if refused := w.state(t); refused.defaultValue != "" || refused.values != "" || len(refused.updates) != 0 {
+		t.Fatalf("a refused cutover left default %q, rows %q and %d project.updated events, want none of them", refused.defaultValue, refused.values, len(refused.updates))
+	}
+	if rows := announcements(t, w.database); len(rows) != 0 {
+		t.Fatalf("a refused cutover left the announcements %+v, want none", rows)
+	}
+	if got := received(stream); len(got) != 0 {
+		t.Fatalf("a refused cutover handed the broker %v, want nothing", got)
+	}
+
+	if err := w.database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate as the next boot of the cutover's release does: %v", err)
+	}
+	first.pass(ctx)
+	if made := w.state(t); made.defaultValue != "'one_board_order'::text" || made.values != "" || len(made.updates) != 0 {
+		t.Fatalf("the agreement after the migration left default %q, rows %q and %d project.updated events, want the default one_board_order alone", made.defaultValue, made.values, len(made.updates))
+	}
+	if rows := announcements(t, w.database); len(rows) != 1 || rows[0].commit != rankFirst {
+		t.Errorf("the announcements are %+v, want the one of %s, made with the cutover", rows, rankFirst)
+	}
 }
 
 // The cutover's writes and its events commit together. With every append of WIRED's project.updated

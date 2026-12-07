@@ -2,22 +2,24 @@ package api
 
 // delivery_rank_cutover.go is INFRA-6648's cutover: the one moment from which Dispatch ranks every
 // issue by one board order across projects (deliveryrank) and a process of the release before
-// (INFRA-7240), which ranks each project by its projects.rank_order setting, answers no decision.
+// (INFRA-8306's), which ranks each project by its row of project_rank_orders, answers no decision.
 // That release refuses to rank a project whose value it does not know (its
 // deliveryrank.ParseSetting), so the cutover stores such a value, one_board_order, in every
-// project's row and makes it the column's default, which every project created after it takes,
-// whichever release creates it. Nothing of this release reads the column; the release after it
-// drops the column.
+// project's row, inserts a row holding it for each project that has none, and makes it the
+// column's default, which the row of every project created after it takes, whichever release
+// creates it: each create of either release inserts its project's row naming only project_key.
+// Nothing of this release reads the table; the release after it drops the table.
 //
 // The startup announcer runs it (startup.Deps.Agreed) in the transaction in which it finds every
 // live server process serving its own stamped commit, so the cutover waits for the last live
 // process of the release before to go, and commits with that agreement or not at all. Each later
 // agreement, a restart or a later build of this release, finds it made and does nothing; after a
-// rollback that ran 20261206234136_project_rank_order_one_board_order.down.sql, the next agreement
-// on a build of this release makes it again.
+// rollback that ran 20261207062052_project_rank_orders_one_board_order.down.sql, the next
+// agreement on a build of this release makes it again.
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 
@@ -29,18 +31,33 @@ import (
 )
 
 // deliveryRankCutoverMade reads whether the cutover is made: the column's default is
-// one_board_order and no row holds another value or none.
+// one_board_order, no row holds another value or none, and no project lacks a row.
 const deliveryRankCutoverMade = `
 	select coalesce((
 			select pg_get_expr(d.adbin, d.adrelid) = '''one_board_order''::text'
 			from pg_attrdef d
 			join pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
-			where d.adrelid = 'projects'::regclass and a.attname = 'rank_order'), false)
-		and not exists (select from projects where rank_order is distinct from 'one_board_order')`
+			where d.adrelid = 'project_rank_orders'::regclass and a.attname = 'rank_order'), false)
+		and not exists (select from project_rank_orders where rank_order is distinct from 'one_board_order')
+		and not exists (select from projects p where not exists (select from project_rank_orders r where r.project_key = p.key))`
+
+// deliveryRankCutoverAdmitted reads from the catalogue whether the check of
+// project_rank_orders.rank_order admits one_board_order: every check constraint of the table names
+// the value, as the widening (20261207062052) writes it and the narrowed check its rollback script
+// puts back does not. A table with no check admits it.
+const deliveryRankCutoverAdmitted = `
+	select coalesce(bool_and(pg_get_constraintdef(c.oid) like '%''one_board_order''%'), true)
+	from pg_constraint c
+	where c.conrelid = 'project_rank_orders'::regclass and c.contype = 'c'`
+
+// errDeliveryRankCutoverRefused is the cutover's answer while the table's check admits no
+// one_board_order: after the rollback script of 20261207062052, until a boot applies that
+// migration again.
+var errDeliveryRankCutoverRefused = errors.New("the check of project_rank_orders.rank_order admits no one_board_order, as the rollback script of 20261207062052 leaves it: no delivery rank cutover until a boot applies that migration again")
 
 // deliveryRankCutoverLockWait bounds each lock the cutover waits for: the owner locks of the
-// projects it appends events for, and the table lock its default takes, behind which every read of
-// projects queues while it waits. It is below Postgres's deadlock_timeout (1 s), so in a lock cycle
+// projects it appends events for, and the table lock its default takes, behind which every project
+// create queues while it waits. It is below Postgres's deadlock_timeout (1 s), so in a lock cycle
 // with a request the cutover gives up first, and the announcer's next pass tries it again.
 const deliveryRankCutoverLockWait = "500ms"
 
@@ -50,16 +67,25 @@ const deliveryRankCutoverLockWait = "500ms"
 //
 // The hook does nothing when the cutover is made (deliveryRankCutoverMade). Otherwise, holding a
 // bound on each lock wait (deliveryRankCutoverLockWait), it takes the owner lock of every project
-// that has a Legion setting (legion_settings) in one events.Broker.LockOwners call, before the
-// table lock, as every writer of several owners does; sets the column's default to
-// one_board_order, whose ACCESS EXCLUSIVE lock waits for every project insert in flight and holds
-// back the next until the transaction commits; stores one_board_order in every row that holds
-// another value or none; and appends one project.updated to each of those projects, as Dispatch's
-// system actor deliveryrank.CutoverActor, with the project as loadProject reads it, which moves the
-// project's last_seq. A daemon of the release before discards a decision it read before the
-// cutover once it hears that event, since the decision's read set holds an earlier sequence of the
-// project. The hook answers the publish of those events, for the announcer to run once the
-// transaction has committed.
+// that has a Legion setting (legion_settings) in one events.Broker.LockOwners call, as every writer
+// of several owners does before its first append. Its first write sets the default of
+// project_rank_orders.rank_order to one_board_order: that ACCESS EXCLUSIVE lock of the small table
+// waits for every project create in flight, which has inserted its project's row there, and holds
+// back the row of the next until the transaction commits, so the statements after it see every
+// project created before it, and every project created after it takes the default. Holding that
+// lock, it reads the table's check from the catalogue (deliveryRankCutoverAdmitted), which no
+// rollback script can narrow while the lock is held, and answers errDeliveryRankCutoverRefused
+// where the check admits no one_board_order, so the announcer's transaction rolls back with the
+// default it set: a database with no row to refuse the value, an empty one, takes no default its
+// earlier release's creates would store either. It then stores one_board_order in every row that
+// holds another value or none, inserts a row holding it for each project that has none (a project
+// created before INFRA-8306's release), and appends one project.updated to each project that has
+// a Legion setting, as Dispatch's system actor deliveryrank.CutoverActor, with the project as
+// loadProject reads it, which moves the project's last_seq: the cutover's only write of projects.
+// A daemon of INFRA-7240's release discards a decision it read before the cutover once it hears
+// that event, since the decision's read set holds an earlier sequence of the project. The hook
+// answers the publish of those events, for the announcer to run once the transaction has
+// committed.
 func DeliveryRankCutover(deps Deps) func(ctx context.Context, tx pgx.Tx) (func(), error) {
 	s := &server{deps: deps}
 	return s.cutDeliveryRankOver
@@ -91,12 +117,26 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (func(), er
 	if err := s.deps.Events.LockOwners(ctx, tx, owners...); err != nil {
 		return nil, fmt.Errorf("lock the projects that have a Legion setting: %w", err)
 	}
-	if _, err := tx.Exec(ctx, `alter table projects alter column rank_order set default 'one_board_order'`); err != nil {
-		return nil, fmt.Errorf("make one_board_order the default of projects.rank_order: %w", err)
+	if _, err := tx.Exec(ctx, `alter table project_rank_orders alter column rank_order set default 'one_board_order'`); err != nil {
+		return nil, fmt.Errorf("make one_board_order the default of project_rank_orders.rank_order: %w", err)
 	}
-	stored, err := tx.Exec(ctx, `update projects set rank_order = 'one_board_order' where rank_order is distinct from 'one_board_order'`)
+	var admitted bool
+	if err := tx.QueryRow(ctx, deliveryRankCutoverAdmitted).Scan(&admitted); err != nil {
+		return nil, fmt.Errorf("read whether project_rank_orders.rank_order admits one_board_order: %w", err)
+	}
+	if !admitted {
+		return nil, errDeliveryRankCutoverRefused
+	}
+	stored, err := tx.Exec(ctx, `update project_rank_orders set rank_order = 'one_board_order' where rank_order is distinct from 'one_board_order'`)
 	if err != nil {
-		return nil, fmt.Errorf("store one_board_order in every project: %w", err)
+		return nil, fmt.Errorf("store one_board_order in every row of project_rank_orders: %w", err)
+	}
+	inserted, err := tx.Exec(ctx, `
+		insert into project_rank_orders (project_key, rank_order)
+		select p.key, 'one_board_order' from projects p
+		where not exists (select from project_rank_orders r where r.project_key = p.key)`)
+	if err != nil {
+		return nil, fmt.Errorf("insert one_board_order for each project with no row of project_rank_orders: %w", err)
 	}
 	for i := range owners {
 		project, err := s.loadProject(ctx, tx, projects[i])
@@ -118,7 +158,7 @@ func (s *server) cutDeliveryRankOver(ctx context.Context, tx pgx.Tx) (func(), er
 	}
 	return func() {
 		slog.Info("dispatch: made the delivery rank cutover: one board order across projects",
-			"rows", stored.RowsAffected(), "events", len(appended))
+			"stored", stored.RowsAffected(), "inserted", inserted.RowsAffected(), "events", len(appended))
 		s.publish(ctx, appended...)
 	}, nil
 }
