@@ -1,6 +1,7 @@
 package answertreetest
 
 import (
+	"maps"
 	"reflect"
 	"slices"
 	"testing"
@@ -10,7 +11,9 @@ import (
 // a $ref, a property, an array's items, a map's values, an allOf whose arms are one object, an
 // anyOf of an object and null, a oneOf of two shapes at the same place, and a comment whose
 // replies are comments, so a walk that entered a schema already on its path would not end. Beside
-// them stand a node that names a document and holds no tree, and an excerpt it holds.
+// them stand a node that names a document and holds no tree, and an excerpt it holds. The read
+// also refuses an id written short with a 409 whose anyOf is an ambiguous id's candidates, each
+// naming its document, or an error; answers a 304 with no body; and declares a default error.
 const synthetic = `{
   "openapi": "3.1.0",
   "paths": {
@@ -18,6 +21,10 @@ const synthetic = `{
       "get": {
         "responses": {
           "200": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Thread"}}}},
+          "304": {"description": "Not Modified"},
+          "409": {"content": {"application/json": {"schema": {"anyOf": [
+            {"$ref": "#/components/schemas/AmbiguousIDError"}, {"$ref": "#/components/schemas/Error"}
+          ]}}}},
           "default": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Error"}}}}
         }
       }
@@ -27,6 +34,22 @@ const synthetic = `{
     "schemas": {
       "Tree": {"type": "object", "properties": {"type": {"type": "string"}}},
       "Error": {"type": "object", "properties": {"error": {"type": "string"}}},
+      "AmbiguousIDError": {
+        "type": "object",
+        "properties": {
+          "error": {"type": "string"},
+          "candidates": {"type": ["array", "null"], "items": {"$ref": "#/components/schemas/Candidate"}}
+        }
+      },
+      "Candidate": {
+        "type": "object",
+        "properties": {
+          "kind": {"type": "string"},
+          "id": {"type": "string"},
+          "first_line_tree": {"$ref": "#/components/schemas/Tree"},
+          "question_document": {"type": ["string", "null"]}
+        }
+      },
       "Thread": {
         "type": "object",
         "properties": {
@@ -77,18 +100,43 @@ const synthetic = `{
   }
 }`
 
-// readSynthetic is the objects the synthetic read's answer holds.
-func readSynthetic(t *testing.T) []Object {
+// syntheticRoute is the synthetic read as the coverage step names it; an answer of it is named by
+// the route and its status.
+const syntheticRoute = "GET /api/v1/threads/{id}"
+
+// syntheticDocument is the synthetic document, read.
+func syntheticDocument(t *testing.T) *Document {
 	t.Helper()
 	document, err := Read([]byte(synthetic))
 	if err != nil {
 		t.Fatalf("Read: %v", err)
 	}
-	objects, err := document.Answer("GET", "/api/v1/threads/{id}", "200")
+	return document
+}
+
+// readSynthetic is the objects the synthetic read's 200 answer holds.
+func readSynthetic(t *testing.T) []Object {
+	t.Helper()
+	objects, err := syntheticDocument(t).Answer("GET", "/api/v1/threads/{id}", "200")
 	if err != nil {
 		t.Fatalf("Answer: %v", err)
 	}
 	return objects
+}
+
+// syntheticAnswers is every answer of the synthetic read that has a body, each named by the route
+// and its status, as the coverage step names them.
+func syntheticAnswers(t *testing.T) map[string][]Object {
+	t.Helper()
+	answers, err := syntheticDocument(t).Answers("GET", "/api/v1/threads/{id}")
+	if err != nil {
+		t.Fatalf("Answers: %v", err)
+	}
+	named := map[string][]Object{}
+	for status, objects := range answers {
+		named[syntheticRoute+" "+status] = objects
+	}
+	return named
 }
 
 // The walk finds each object that holds a display tree where the answer holds it, in the
@@ -140,17 +188,16 @@ func TestAnswerFindsAnObjectThatHoldsNoTree(t *testing.T) {
 	}
 }
 
-// A read the document does not declare, at a status it does not declare, is no answer to walk.
+// A read the document does not declare, at a status it does not declare or declares with no body,
+// is no answer to walk.
 func TestAnswerRefusesWhatTheDocumentDoesNotDeclare(t *testing.T) {
 	t.Parallel()
-	document, err := Read([]byte(synthetic))
-	if err != nil {
-		t.Fatalf("Read: %v", err)
-	}
+	document := syntheticDocument(t)
 	for _, read := range [][3]string{
 		{"GET", "/api/v1/nothing", "200"},
 		{"POST", "/api/v1/threads/{id}", "200"},
 		{"GET", "/api/v1/threads/{id}", "404"},
+		{"GET", "/api/v1/threads/{id}", "304"},
 	} {
 		if _, err := document.Answer(read[0], read[1], read[2]); err == nil {
 			t.Errorf("Answer(%s %s at %s) found an answer", read[0], read[1], read[2])
@@ -158,90 +205,160 @@ func TestAnswerRefusesWhatTheDocumentDoesNotDeclare(t *testing.T) {
 	}
 }
 
-// syntheticClasses puts every object of the synthetic read that holds a tree in one class: the
-// comments and asks name their documents and have cases, the parts of an ask are held by it, the
-// excerpt is held by the node, and the note is a text of no record.
+// Answers walks every answer the read declares with a body, each by its status and as Answer walks
+// it: the 200, the 409 whose anyOf holds an ambiguous id's candidates beside the error, and the
+// default error. The 304, which declares no body, holds nothing to walk; a read the document does
+// not declare has no answers.
+func TestAnswersWalksEachDeclaredAnswerThatHasABody(t *testing.T) {
+	t.Parallel()
+	document := syntheticDocument(t)
+	answers, err := document.Answers("GET", "/api/v1/threads/{id}")
+	if err != nil {
+		t.Fatalf("Answers: %v", err)
+	}
+	if statuses := slices.Sorted(maps.Keys(answers)); !slices.Equal(statuses, []string{"200", "409", "default"}) {
+		t.Fatalf("Answers walked the statuses %v, want 200, 409 and default", statuses)
+	}
+	if !reflect.DeepEqual(answers["200"], readSynthetic(t)) {
+		t.Errorf("the 200 answer holds\n%+v\nwant what Answer finds\n%+v", answers["200"], readSynthetic(t))
+	}
+	for status, want := range map[string][]Object{
+		"409": {
+			{Path: "", Schema: "AmbiguousIDError"},
+			{Path: "", Schema: "Error"},
+			{Path: "candidates[]", Schema: "Candidate", Trees: []string{"first_line_tree"}, QuestionDocument: true},
+			{Path: "candidates[].first_line_tree", Schema: "Tree"},
+		},
+		"default": {{Path: "", Schema: "Error"}},
+	} {
+		if !reflect.DeepEqual(answers[status], want) {
+			t.Errorf("the %s answer holds\n%+v\nwant\n%+v", status, answers[status], want)
+		}
+	}
+	for _, read := range [][2]string{{"GET", "/api/v1/nothing"}, {"POST", "/api/v1/threads/{id}"}} {
+		if _, err := document.Answers(read[0], read[1]); err == nil {
+			t.Errorf("Answers(%s %s) found answers", read[0], read[1])
+		}
+	}
+}
+
+// syntheticClasses puts every object of the synthetic read's answers that holds a tree in one
+// class: the comments and asks of the 200 and the candidates of the 409 name their documents and
+// have cases in those answers, the parts of an ask are held by it, the excerpt is held by the node,
+// and the note is a text of no record.
 func syntheticClasses() Classes {
-	cased := map[string]bool{}
+	var cases []Case
 	for _, path := range []string{"comment", "comment.ask", "replies[]", "replies[].ask", "page[]", "page.asks[]", "node"} {
-		cased[path+" "+QuestionDocument] = true
+		cases = append(cases, Case{Answer: syntheticRoute + " 200", Path: path, Member: QuestionDocument})
 	}
 	for _, path := range []string{"comment", "replies[]"} {
-		cased[path+" "+AskQuestionDocument] = true
+		cases = append(cases, Case{Answer: syntheticRoute + " 200", Path: path, Member: AskQuestionDocument})
 	}
+	cases = append(cases, Case{Answer: syntheticRoute + " 409", Path: "candidates[]", Member: QuestionDocument})
 	parts := []Part{{Path: "excerpt", Holders: []string{"node"}}}
 	for _, ask := range []string{"comment.ask", "replies[].ask", "page[]", "page.asks[]"} {
 		parts = append(parts, Part{Path: ask + ".answer", Holders: []string{ask}}, Part{Path: ask + ".options[]", Holders: []string{ask}})
 	}
 	return Classes{
-		Cased: func(_, path, member string) bool { return cased[path+" "+member] },
+		Cases: cases,
 		Parts: parts,
 		Own:   map[string]string{"Note.text_tree": "a note of no record", "Note.trees": "the note's trees"},
 	}
 }
 
-// Each object that holds a tree is in exactly one class, each holder of a part names its document
-// and is judged by a case, and each entry of the two lists matches an object; each way of breaking
-// that is found, and nothing else.
+// withoutCase is cases without the case of answer at path for member.
+func withoutCase(cases []Case, answer, path, member string) []Case {
+	return slices.DeleteFunc(slices.Clone(cases), func(at Case) bool {
+		return at == Case{Answer: answer, Path: path, Member: member}
+	})
+}
+
+// Each object that holds a tree, in each answer, is in exactly one class; each holder of a part
+// names its document and is judged by a case; each entry of the two lists matches an object; and
+// each case names an object of its answer that has its member. Each way of breaking that is found,
+// and nothing else: among them the candidates of a 409 that no case judges, a case keyed by an
+// answer that holds no such object (a 409 form's case read against the 200), a 409 answer that
+// gains a tree in no class, and a 409 declared as the error alone, whose case then names nothing.
 func TestCheckFindsEachObjectOutsideTheClassesAndEachStaleEntry(t *testing.T) {
 	t.Parallel()
-	answers := map[string][]Object{"GET /api/v1/threads/{id}": readSynthetic(t)}
-	if findings := syntheticClasses().Check(answers); len(findings) != 0 {
+	ok, conflict := syntheticRoute+" 200", syntheticRoute+" 409"
+	if findings := syntheticClasses().Check(syntheticAnswers(t)); len(findings) != 0 {
 		t.Fatalf("the synthetic read's classes found %v", findings)
 	}
 	for _, row := range []struct {
 		name   string
-		change func(c *Classes, objects *[]Object)
-		want   Problem
+		change func(c *Classes, answers map[string][]Object)
+		want   []Problem
 	}{
-		{"a new object with a tree that names no document", func(_ *Classes, objects *[]Object) {
-			*objects = append(*objects, Object{Path: "quote", Schema: "Quote", Trees: []string{"body_tree"}})
-		}, InNoClass},
-		{"an object that names its document and has no case", func(c *Classes, _ *[]Object) {
-			cased := c.Cased
-			c.Cased = func(route, path, member string) bool { return path != "replies[]" && cased(route, path, member) }
-		}, NoCase},
-		{"an object that names its quoted ask's document and has no case for it", func(c *Classes, _ *[]Object) {
-			cased := c.Cased
-			c.Cased = func(route, path, member string) bool {
-				return (path != "comment" || member != AskQuestionDocument) && cased(route, path, member)
-			}
-		}, NoCase},
-		{"a holder that names no document", func(_ *Classes, objects *[]Object) {
-			for index := range *objects {
-				if (*objects)[index].Path == "node" {
-					(*objects)[index].QuestionDocument = false
+		{"a new object with a tree that names no document", func(_ *Classes, answers map[string][]Object) {
+			answers[ok] = append(answers[ok], Object{Path: "quote", Schema: "Quote", Trees: []string{"body_tree"}})
+		}, []Problem{InNoClass}},
+		{"an object that names its document and has no case", func(c *Classes, _ map[string][]Object) {
+			c.Cases = withoutCase(c.Cases, ok, "replies[]", QuestionDocument)
+		}, []Problem{NoCase}},
+		{"an object that names its quoted ask's document and has no case for it", func(c *Classes, _ map[string][]Object) {
+			c.Cases = withoutCase(c.Cases, ok, "comment", AskQuestionDocument)
+		}, []Problem{NoCase}},
+		{"the candidates of a 409 that no case judges", func(c *Classes, _ map[string][]Object) {
+			c.Cases = withoutCase(c.Cases, conflict, "candidates[]", QuestionDocument)
+		}, []Problem{NoCase}},
+		{"a holder that names no document, whose case then names nothing", func(_ *Classes, answers map[string][]Object) {
+			for index := range answers[ok] {
+				if answers[ok][index].Path == "node" {
+					answers[ok][index].QuestionDocument = false
 				}
 			}
-		}, HolderNamesNoDocument},
-		{"a holder no case judges", func(c *Classes, _ *[]Object) {
-			cased := c.Cased
-			c.Cased = func(route, path, member string) bool { return path != "node" && cased(route, path, member) }
-		}, HolderNotCased},
-		{"a holder the answer does not hold", func(c *Classes, _ *[]Object) {
+		}, []Problem{HolderNamesNoDocument, StaleCase}},
+		{"a holder no case judges", func(c *Classes, _ map[string][]Object) {
+			c.Cases = withoutCase(c.Cases, ok, "node", QuestionDocument)
+		}, []Problem{HolderNotCased}},
+		{"a holder the answer does not hold", func(c *Classes, _ map[string][]Object) {
 			c.Parts[0].Holders = []string{"elsewhere"}
-		}, NoHolder},
-		{"a part that is also listed as a text of no record", func(c *Classes, _ *[]Object) {
+		}, []Problem{NoHolder}},
+		{"a part that is also listed as a text of no record", func(c *Classes, _ map[string][]Object) {
 			c.Parts = append(c.Parts, Part{Schema: "Note", Path: "notes{}"})
-		}, InTwoClasses},
-		{"a text of no record whose other tree is not named", func(c *Classes, _ *[]Object) {
+		}, []Problem{InTwoClasses}},
+		{"a text of no record whose other tree is not named", func(c *Classes, _ map[string][]Object) {
 			delete(c.Own, "Note.trees")
-		}, InNoClass},
-		{"a part that matches no object", func(c *Classes, _ *[]Object) {
+		}, []Problem{InNoClass}},
+		{"a part that matches no object", func(c *Classes, _ map[string][]Object) {
 			c.Parts = append(c.Parts, Part{Path: "gone[]", Holders: []string{""}})
-		}, StalePart},
-		{"a text of no record that matches no object", func(c *Classes, _ *[]Object) {
+		}, []Problem{StalePart}},
+		{"a text of no record that matches no object", func(c *Classes, _ map[string][]Object) {
 			c.Own["Gone.body_tree"] = "gone"
-		}, StaleOwn},
+		}, []Problem{StaleOwn}},
+		{"a case keyed by an answer that holds no object at its path", func(c *Classes, _ map[string][]Object) {
+			c.Cases = append(c.Cases, Case{Answer: ok, Path: "candidates[]", Member: QuestionDocument})
+		}, []Problem{StaleCase}},
+		{"a case whose object does not have its member", func(c *Classes, _ map[string][]Object) {
+			c.Cases = append(c.Cases, Case{Answer: ok, Path: "excerpt", Member: QuestionDocument})
+		}, []Problem{StaleCase}},
+		{"a case of an answer that is not walked", func(c *Classes, _ map[string][]Object) {
+			c.Cases = append(c.Cases, Case{Answer: syntheticRoute + " 404", Path: "candidates[]", Member: QuestionDocument})
+		}, []Problem{StaleCase}},
+		{"a tree in a 409 answer that is in no class", func(_ *Classes, answers map[string][]Object) {
+			answers[conflict] = append(answers[conflict], Object{Path: "candidates[].note", Schema: "CandidateNote",
+				Trees: []string{"note_tree"}})
+		}, []Problem{InNoClass}},
+		{"a 409 declared as the error alone", func(_ *Classes, answers map[string][]Object) {
+			answers[conflict] = []Object{{Path: "", Schema: "Error"}}
+		}, []Problem{StaleCase}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			classes := syntheticClasses()
-			objects := readSynthetic(t)
-			row.change(&classes, &objects)
-			findings := classes.Check(map[string][]Object{"GET /api/v1/threads/{id}": objects})
-			if len(findings) == 0 || slices.ContainsFunc(findings, func(f Finding) bool { return f.Problem != row.want }) {
-				t.Errorf("Check found %v, want problem %d alone", findings, row.want)
+			answers := syntheticAnswers(t)
+			row.change(&classes, answers)
+			findings := classes.Check(answers)
+			var problems []Problem
+			for _, finding := range findings {
+				if !slices.Contains(problems, finding.Problem) {
+					problems = append(problems, finding.Problem)
+				}
+			}
+			slices.Sort(problems)
+			if !slices.Equal(problems, row.want) {
+				t.Errorf("Check found %v, want the problems %v alone", findings, row.want)
 			}
 		})
 	}

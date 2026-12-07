@@ -33,18 +33,20 @@ type scopedReader struct {
 var scopedReaders = []scopedReader{{login: "alice", actor: privateNodeAuthor()}, {login: "bob", actor: privateNodeReader()}}
 
 // TestEachTextReadNamesItsDocument: every read of the inventory (text_read_inventory_test.go), with
-// and without `Dispatch-Trees: 1`, answers each comment, ask and message it holds with
-// `question_document`, the document refs.ScopeOf answers for the request's reader, under the field
-// placement contract written at the top of that file: a text on the second document names it, a
-// text on a document reserved for its author names it to the author and null to bob, and a direct
-// message names null. Each subtest first proves the answer holds the texts the read is for, by kind
-// and id, and only then judges the member, which must be present (null where there is no document,
-// never left out). A read at the seed's cut is judged against ScopeOf at that cut.
+// and without `Dispatch-Trees: 1`, answers each comment, ask and message it holds, and each
+// document a short document id's 409 lists, with `question_document`, the document refs.ScopeOf
+// answers for the request's reader, under the field placement contract written at the top of that
+// file: a text on the second document names it, a text on a document reserved for its author names
+// it to the author and null to bob, a direct message names null, and a document names itself. Each
+// subtest first proves the answer holds the texts the read is for, by kind and id, and only then
+// judges the member, which must be present (null where there is no document, never left out). A
+// read at the seed's cut is judged against ScopeOf at that cut.
 //
-// Before it reads, its first subtest walks the answer schema of each read in the committed OpenAPI
-// documents and holds each stored text with a display tree there to a case of the inventory, to a
-// holder in the same answer that has one, or to a reason the page reads no question map for it
-// (requireScopedTreeCoverage).
+// Before it reads, its first subtest walks the schema of every answer each read declares with a
+// body in the committed OpenAPI documents, its 409 ID_AMBIGUOUS among them, and holds each stored
+// text with a display tree there to a case of the inventory at that status, to a holder in the
+// same answer that has one, or to a reason the page reads no question map for it, and each case to
+// an object of the answer it names (requireScopedTreeCoverage).
 //
 // Then the answers a server keeps and the validators it gives (the comment lists, the event feeds,
 // the issue references and the reference names) are read by both readers in both orders, plain and

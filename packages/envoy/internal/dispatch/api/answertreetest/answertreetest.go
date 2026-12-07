@@ -1,7 +1,8 @@
-// Package answertreetest reads an OpenAPI document of Dispatch's API and finds every object the
-// answer of one of its operations can hold: where the answer holds it, in the notation of the
-// text-read inventory of internal/dispatch/api (text_read_inventory_test.go), which of its members
-// hold a display tree, and whether it names a text's document (question_document,
+// Package answertreetest reads an OpenAPI document of Dispatch's API and finds every object an
+// answer of one of its operations can hold, at each status it declares a body for (a 200, a 409
+// ID_AMBIGUOUS's candidates): where the answer holds it, in the notation of the text-read
+// inventory of internal/dispatch/api (text_read_inventory_test.go), which of its members hold a
+// display tree, and whether it names a text's document (question_document,
 // ask_question_document). The coverage step of that package's TestEachTextReadNamesItsDocument
 // reads the committed documents through it. It imports nothing of internal/dispatch/api, so it and
 // its tests build without that package. It is an ordinary package rather than a _test.go file
@@ -72,6 +73,17 @@ type Object struct {
 // HoldsTree reports whether the object has a member that holds a display tree.
 func (o Object) HoldsTree() bool { return len(o.Trees) > 0 }
 
+// names reports whether the object has member, QuestionDocument or AskQuestionDocument.
+func (o Object) names(member string) bool {
+	switch member {
+	case QuestionDocument:
+		return o.QuestionDocument
+	case AskQuestionDocument:
+		return o.AskQuestionDocument
+	}
+	return false
+}
+
 // Answer is every object the answer of the operation method path gives at status can hold, sorted
 // by path and schema. The walk follows each $ref, each member of `properties`, `items`, the
 // schema of `additionalProperties` and each arm of `allOf`, `oneOf` and `anyOf`, whose members
@@ -79,26 +91,50 @@ func (o Object) HoldsTree() bool { return len(o.Trees) > 0 }
 // that is already on the path it walks, so a recursive shape (a reply holding replies) is read
 // once at each place it stands, and not again inside itself.
 func (d *Document) Answer(method, path, status string) ([]Object, error) {
-	item, ok := d.paths[path].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("the document holds no path %s", path)
+	responses, err := d.responses(method, path)
+	if err != nil {
+		return nil, err
 	}
-	operation, ok := item[strings.ToLower(method)].(map[string]any)
-	if !ok {
-		return nil, fmt.Errorf("the document holds no operation %s %s", method, path)
-	}
-	responses, _ := operation["responses"].(map[string]any)
 	response, ok := responses[status].(map[string]any)
 	if !ok {
 		return nil, fmt.Errorf("%s %s declares no answer at status %s", method, path, status)
 	}
-	content, _ := response["content"].(map[string]any)
-	media, ok := content["application/json"].(map[string]any)
+	schema, ok := jsonSchema(response)
 	if !ok {
 		return nil, fmt.Errorf("%s %s declares no application/json answer at status %s", method, path, status)
 	}
+	return d.walk(schema, method, path, status)
+}
+
+// Answers is every answer the operation method path declares with an application/json body, by
+// its status as the document keys it ("200", "409", "default"), each the objects Answer finds in
+// it. A status that declares no such body, a 304 or a 204, has no entry: its answer holds no
+// object. An answer whose objects hold no tree, an error's body, gives Classes.Check nothing to
+// hold to a class.
+func (d *Document) Answers(method, path string) (map[string][]Object, error) {
+	responses, err := d.responses(method, path)
+	if err != nil {
+		return nil, err
+	}
+	answers := map[string][]Object{}
+	for status, declared := range responses {
+		response, _ := declared.(map[string]any)
+		schema, ok := jsonSchema(response)
+		if !ok {
+			continue
+		}
+		if answers[status], err = d.walk(schema, method, path, status); err != nil {
+			return nil, err
+		}
+	}
+	return answers, nil
+}
+
+// walk is every object schema, the answer of the operation method path at status, can hold,
+// sorted by path and schema.
+func (d *Document) walk(schema any, method, path, status string) ([]Object, error) {
 	w := walker{schemas: d.schemas, found: map[string]Object{}}
-	w.walk(media["schema"], "")
+	w.walk(schema, "")
 	if w.err != nil {
 		return nil, fmt.Errorf("%s %s at status %s: %w", method, path, status, w.err)
 	}
@@ -108,6 +144,30 @@ func (d *Document) Answer(method, path, status string) ([]Object, error) {
 			slices.Compare(a.Trees, b.Trees))
 	})
 	return objects, nil
+}
+
+// responses are the answers the operation method path declares, by status.
+func (d *Document) responses(method, path string) (map[string]any, error) {
+	item, ok := d.paths[path].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("the document holds no path %s", path)
+	}
+	operation, ok := item[strings.ToLower(method)].(map[string]any)
+	if !ok {
+		return nil, fmt.Errorf("the document holds no operation %s %s", method, path)
+	}
+	responses, _ := operation["responses"].(map[string]any)
+	return responses, nil
+}
+
+// jsonSchema is the schema of response's application/json body, and false where it declares none.
+func jsonSchema(response map[string]any) (any, bool) {
+	content, _ := response["content"].(map[string]any)
+	media, ok := content["application/json"].(map[string]any)
+	if !ok {
+		return nil, false
+	}
+	return media["schema"], true
 }
 
 // walker walks one answer's schema.
