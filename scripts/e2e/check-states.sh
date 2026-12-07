@@ -32,6 +32,36 @@
 #         is published yes after that read.
 #     In every row the stand-in's log holds no request attributable to state settlement, and the
 #     daemon holds the row's yes in its store, its engine logging that it holds it.
+#   - the cases of the testing move, each on issues of its own, whose tester is a real Oh My Pi pane
+#     under `legion worker-shim`, its model the driver's stand-in, which calls the real `legion`
+#     tool: the tester records its results with the real `dispatch result` and writes its test
+#     record with the real `dispatch handoff-write`, its tool completes testing with no verdict, and
+#     the daemon, which reaches Dispatch through a proxy the driver runs and takes Dispatch's
+#     check.state_changed events off the broker, moves the issue by the states alone
+#     (check_states_live_move_test.go's header says each assertion):
+#       one-record: a pass of k1 and a fail of k2 send the issue back to implementing, whatever the
+#         summary says; a second run's passes send its issue to reviewing;
+#       daemon-records-nothing: the two runs of one-record, then no request of the daemon's through
+#         its proxy records or retracts a result, and every result Dispatch served and stores names
+#         a tester's or an implementer's session;
+#       dispatch-tells: a fail of k1 puts `workflow: a check state is held` for it in the daemon's
+#         log within 10 seconds;
+#       pass-goes-to-review, no-check: every check passing, and no before_merge check, send the
+#         issue to reviewing within 10 seconds of the completion, and the reviewer starts;
+#       fail-sends-back: the implementer's task names each check that does not pass, its state and
+#         its reason, and no check that passes;
+#       ci-terminal-late, ci-before-the-start, ci-former-head-missed: k3, whose ci_check names
+#         acme-unit, holds the move until its run's terminal event, lets it go on from a record held
+#         before Dispatch started, and sends the work back once the pull request moved from a head
+#         whose run never ends;
+#       completion-before-event: with the run's nats-server stopped (SIGSTOP), the completion waits
+#         for the fence 10 seconds and starts no worker, and the issue goes to reviewing within 10
+#         seconds of the SIGCONT;
+#       serial-less-completion: a group of three rows (check_states_live_serial_test.go): refusal, a
+#         test record with no serial refused CHECK_STATES_SERIAL_REQUIRED, recording nothing, its
+#         rewrite taken; resend, a completion the release before recorded answered
+#         HANDOFF_ALREADY_RECORDED; rollback, the way back of this release's migrations reopening a
+#         tester whose completion waits in testing. Its last row stops the daemon, so it runs last.
 # Each case prints `== <case>`, what it drove and read, and `ok <case>` or `FAIL <case>: <why>`;
 # each row of a group prints `== <row>`, what it drove and read, and `ok <row>` or
 # `FAIL <row> at <assertion>: ...`, and every row runs whatever an earlier one did. Any FAIL ends
@@ -64,10 +94,13 @@
 # and no hook touches the settler, the delivery intake or the record watch.
 #
 # Run it from a checkout on a Linux host with go, awk, python3, git and jj 0.38 or later (the
-# daemon's boot refuses to start without them), as
+# daemon's boot refuses to start without them), and, for a case of the testing move, bun and the
+# checkout's node_modules (the `dispatch` CLI and the plugins), as
 #   LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
-#     [LEGION_E2E_NATS_BIN=<nats-server>] [CHECK_STATES_E2E_CASES=<case>[,<case>...]] \
-#     bash scripts/e2e/check-states.sh
+#     [LEGION_OMP_PATH=<omp>] [LEGION_E2E_NATS_BIN=<nats-server>] \
+#     [CHECK_STATES_E2E_CASES=<case>[,<case>...]] bash scripts/e2e/check-states.sh
+# LEGION_OMP_PATH names the Oh My Pi each tester's pane runs, an absolute executable, and is
+# required by every case but ci-results-from-record: no pin is guessed for it.
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on, and on
 # which the driver makes Dispatch's database, so its role may create databases and the server
 # carries pgvector; this script starts none. That server must be this machine's: prerequisites
@@ -77,11 +110,13 @@
 # The driver builds envoy-dispatch and envoy-listener from this checkout, unless
 # CHECK_STATES_DISPATCH_BIN and CHECK_STATES_LISTENER_BIN name binaries built from it; and the
 # script builds the driver, unless CHECK_STATES_DRIVER names one built with
-# `go -C packages/daemon test -c -tags e2e ./internal/daemon`. CHECK_STATES_EVIDENCE_DIR (default a
-# fresh directory under TMPDIR, or /tmp when it is unset, kept and printed) keeps the transcript,
-# the nats-server's log, the daemon's own, Dispatch's (dispatch.log), the listener's
-# (listener.log) and the driver's output. Nothing reaches github.com or a deployed Dispatch. The
-# run around the driver is lib/live-daemon-proof.sh's.
+# `go -C packages/daemon test -c -tags e2e ./internal/daemon`; the driver builds the panes' `legion`
+# from this checkout, unless CHECK_STATES_LEGION_BIN names one built from it.
+# CHECK_STATES_EVIDENCE_DIR (default a fresh directory under TMPDIR, or /tmp when it is unset, kept
+# and printed) keeps the transcript, the nats-server's log, the daemon's own, Dispatch's
+# (dispatch.log), the listener's (listener.log), the log of the daemon's proxy to Dispatch
+# (dispatch-proxy.log), each pane's (panes/) and the driver's output. Nothing reaches github.com
+# or a deployed Dispatch. The run around the driver is lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -95,5 +130,25 @@ check_jj
 # The checkout the driver builds envoy-dispatch and envoy-listener from: the driver runs from the
 # directory this script was run in, not the package's.
 export LEGION_E2E_REPO_ROOT="$root"
+# Every case but ci-results-from-record drives a tester through the `dispatch` CLI, which runs
+# under bun out of the checkout's node_modules, and a real Oh My Pi pane.
+selected=${CHECK_STATES_E2E_CASES:-}
+others=$(tr ', ' '\n\n' <<<"$selected" | grep -vx -e '' -e ci-results-from-record || true)
+if [ -z "${selected//[, ]/}" ] || [ -n "$others" ]; then
+  require_dispatch_cli
+  if [ -z "${LEGION_OMP_PATH:-}" ] || [ ! -x "$LEGION_OMP_PATH" ]; then
+    echo "FAIL setup: LEGION_OMP_PATH (${LEGION_OMP_PATH:-unset}) names no executable; a case of the testing move runs a real Oh My Pi pane of the tester, and no build is guessed" >&2
+    exit 1
+  fi
+fi
+# completion-before-event stops the run's own broker by the pid the run started it with.
+# lib/live-daemon-proof.sh holds that pid in nats_pid; exported here, before the run assigns it, the
+# variable reaches the driver it starts. Job control puts that broker, which the run starts in the
+# background, in a process group of its own, whose parent, this shell, is in another group of the
+# session: a stopped process in a process group with no such parent (an orphaned group, as a run
+# under setsid or a build Job's entry point leaves this shell's) makes the kernel send every
+# process of that group SIGHUP, which would end this run.
+export nats_pid
+set -m
 live_daemon_proof 'check states' check-states TestCheckStatesLive \
-  "${CHECK_STATES_EVIDENCE_DIR:-}" 30m "${CHECK_STATES_DRIVER:-}"
+  "${CHECK_STATES_EVIDENCE_DIR:-}" 90m "${CHECK_STATES_DRIVER:-}"
