@@ -19,13 +19,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The harness the two readings of the priorities read share (dispatch://INFRA-5791, R1 and R3):
-// a server whose pool holds one connection, which runs every statement under a forced plan with
-// JIT off, the statements one request sent, each statement's plan on that connection under
-// EXPLAIN (ANALYZE, BUFFERS), the plans the connection ran each statement under
-// (pg_prepared_statements), and the database's own time for each (pg_stat_statements). Its
-// readers are TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan and
-// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed.
+// The harness the readings of the priorities read share (dispatch://INFRA-5791, R1 and R3;
+// dispatch://INFRA-7285, R1 and R2): a server whose pool holds one connection, which runs every
+// statement under a forced plan with JIT off, the statements one request sent, each statement's
+// plan on that connection under EXPLAIN (ANALYZE, BUFFERS), the plans the connection ran each
+// statement under (pg_prepared_statements), and the database's own time for each
+// (pg_stat_statements). Its readers are TestThePrioritiesReadAnswersWithinItsBoundOnEveryPlan,
+// TestThePrioritiesReadKeepsItsPlansWithAProjectNamed,
+// TestThePrioritiesReadCostDoesNotGrowWithTheIssues and TestThePrioritiesReadAtTenTimesTheMembers.
 
 // prioritiesReadForm is one of the read's two forms: the full read, which the priorities page,
 // a priority's own page and the issue page send, and the summary, which the sidebar sends.
@@ -86,11 +87,12 @@ type prioritiesReadServer struct {
 
 // newPrioritiesReadServer opens that server over database, whose connections run with JIT off
 // (withJITOff), and stops the test unless its connection does and runs plan's mode. The corpus ran
-// the fill of priority_members (buildPrioritiesReadCorpus), so the server reads the stored
-// membership: it reads the fill's record once and keeps the answer (priorityMembersFilled), which
-// a deployment's first read after it starts pays, and this reads it here, before the first counted
+// the three fills of priority_members (fillPriorityMembers), so the server reads the stored
+// membership, its fields and its chains: it reads each fill's record once and keeps the answer
+// (priorityMembersFilled, priorityMembersFieldsFilled, priorityMembersChainFilled), which a
+// deployment's first read after it starts pays, and this reads them here, before the first counted
 // read, so every read counted and timed is the steady state's. It stops the test unless the server
-// reads the fill done.
+// reads every fill done.
 func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritiesReadPlan) prioritiesReadServer {
 	t.Helper()
 	held := storetest.Reopened(t, database, func(config *pgxpool.Config) {
@@ -112,6 +114,9 @@ func newPrioritiesReadServer(t *testing.T, database *store.Store, plan prioritie
 		t.Fatalf("the connection of %s runs plan_cache_mode = %s, want %s", plan.called, mode, plan.mode)
 	}
 	requirePriorityMembersRead(t, server, true, true, "the corpus under "+plan.called)
+	if !server.priorityMembersChainFilled(context.Background()) {
+		t.Fatalf("the server over the corpus under %s reads the chain fill of priority_members not done, want done, so it reads the stored membership rather than walk", plan.called)
+	}
 	return prioritiesReadServer{plan: plan, handler: handler, store: served, trace: trace}
 }
 
