@@ -322,9 +322,10 @@ func (s *server) askV2Rows(ctx context.Context, q queryer, read askV2Read, page 
 // (askV2Rows): its identity event, its backlink count and its part ids (prepareAsksV2), its address
 // and its trees (finishAsksV2), its anchor's block position on the read of one ask (single) alone,
 // and the thread where include asks for it, read with the rows' texts through one reader, so the
-// texts are one query and one store.
-func (s *server) completeAsksV2(ctx context.Context, r *http.Request, rows []askV2, thread, single bool) error {
-	who := s.requestReader(r)
+// texts are one query and one store. It reads them as who, the caller's credential as a read of
+// the graph takes it (actingReader, requestReader), which the route resolves rather than this: a
+// route that resolved its caller at its gate passes that caller, so it looks the caller up once.
+func (s *server) completeAsksV2(ctx context.Context, r *http.Request, who model.Actor, rows []askV2, thread, single bool) error {
 	if err := s.prepareAsksV2(ctx, who, rows, single); err != nil {
 		return err
 	}
@@ -470,7 +471,7 @@ func (s *server) readAskV2(ctx context.Context, r *http.Request, id string, incl
 	if err != nil {
 		return askV2{}, err
 	}
-	if err := s.completeAsksV2(ctx, r, rows, include.thread, true); err != nil {
+	if err := s.completeAsksV2(ctx, r, s.requestReader(r), rows, include.thread, true); err != nil {
 		return askV2{}, err
 	}
 	return rows[0], nil
@@ -632,6 +633,9 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthenticationError(w, r, err)
 		return
 	}
+	// The caller as every read of the graph below takes it: the question map's and the rows'
+	// (completeAsksV2), resolved this once.
+	who := actor.Recorded()
 	query := v2Query[askListV2Query](r)
 	include, ok := s.askIncludeOf(w, r, query.Include)
 	if !ok {
@@ -646,7 +650,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		answer, ok := s.readQuestionMap(w, r, actor.Recorded(), kind, id, human)
+		answer, ok := s.readQuestionMap(w, r, who, kind, id, human)
 		if !ok {
 			return
 		}
@@ -726,7 +730,7 @@ func (s *server) listAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -1002,7 +1006,8 @@ func (s *server) unfollowAskV2(w http.ResponseWriter, r *http.Request) {
 // listIssueAsksV2 answers GET /api/v2/issues/{key}/asks: an issue's asks, oldest first, one page
 // of them.
 func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
+	who, ok := s.actingReader(w, r)
+	if !ok {
 		return
 	}
 	key := r.PathValue("key")
@@ -1030,7 +1035,7 @@ func (s *server) listIssueAsksV2(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	if err := s.completeAsksV2(r.Context(), r, rows, include.thread, false); err != nil {
+	if err := s.completeAsksV2(r.Context(), r, who, rows, include.thread, false); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
