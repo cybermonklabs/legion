@@ -2814,7 +2814,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		whole, sweptVectors map[string]string
 		cuts                []time.Time
 		atCuts              []string
-		narrowed            []keywordKey
+		narrowed            []string
 		artifact, markdown  string
 		number              int
 		gone                []string
@@ -2830,8 +2830,8 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 			t.Fatalf("the sweep did %+v, %v; want rows narrowed and rows kept whole", swept, err)
 		}
 		requireIssueVersionsAtCuts(t, database, cuts, atCuts, "after the sweep")
-		narrowed = keywordMarked(t, database, "version")
-		kept := keywordMarked(t, database, "row")
+		narrowed = textversionstest.MarkedKeys(t, database, "version")
+		kept := textversionstest.MarkedKeys(t, database, "row")
 		if len(narrowed) != swept.Narrowed || len(kept) != swept.KeptWhole {
 			t.Fatalf("the sweep narrowed %d rows and kept %d whole; the table holds %d marked 'version' and %d marked 'row'",
 				swept.Narrowed, swept.KeptWhole, len(narrowed), len(kept))
@@ -2872,7 +2872,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 			t.Fatalf("keyword-versions-restore beside a live process of this build: exit %d, want exit 1 naming %s (commit %s) and writing nothing:\n%s",
 				code, registration.ID, commit, out)
 		}
-		if !maps.Equal(textversionstest.RowVectors(t, database), sweptVectors) || !slices.Equal(keywordMarked(t, database, "version"), narrowed) {
+		if !maps.Equal(textversionstest.RowVectors(t, database), sweptVectors) || !slices.Equal(textversionstest.MarkedKeys(t, database, "version"), narrowed) {
 			t.Fatalf("keyword-versions-restore wrote while it refused:\n%s", out)
 		}
 		t.Logf("the refused run printed:\n%s", out)
@@ -2894,7 +2894,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if err := database.Pool.QueryRow(ctx, `
 			select v.spec_artifact_id::text, v.spec_version, av.markdown
 			  from search_text_versions v join artifact_versions av on av.artifact_id = v.spec_artifact_id and av.number = v.spec_version
-			 where v.kind = 'issue' and v.id = $1 and v.event_seq = $2`, middle.id, middle.seq).Scan(&artifact, &number, &markdown); err != nil {
+			 where v.kind = 'issue' and v.id || '/' || v.event_seq = $1`, middle).Scan(&artifact, &number, &markdown); err != nil {
 			t.Fatalf("read the spec version %s names: %v", middle, err)
 		}
 		if err := database.Pool.QueryRow(ctx, `
@@ -2915,31 +2915,30 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 			t.Fatalf("keyword-versions-restore with spec version %d of %s gone: exit %d, want exit 1 and the line %q:\n%s", number, artifact, code, want, out)
 		}
 		left := textversionstest.MarkedKeys(t, database, "version")
-		if !slices.Equal(left, gone) || len(keywordMarked(t, database, "row")) != 0 {
+		if !slices.Equal(left, gone) || len(textversionstest.MarkedKeys(t, database, "row")) != 0 {
 			t.Fatalf("after the restore the table holds the 'version' marks %v and %d 'row' marks; want the marks of %v alone",
-				left, len(keywordMarked(t, database, "row")), gone)
+				left, len(textversionstest.MarkedKeys(t, database, "row")), gone)
 		}
 		t.Logf("the run with a spec vector gone printed:\n%s", out)
 
 		// The rows it wrote, all in the one transaction of its one batch: the fixture's narrowed
 		// rows fit one batch of the restore's default bounds (textversions' newFiller).
-		var ids []string
-		var seqs []int32
+		var written []string
 		for _, key := range narrowed {
-			if !slices.Contains(left, key.String()) {
-				ids, seqs = append(ids, key.id), append(seqs, key.seq)
+			if !slices.Contains(left, key) {
+				written = append(written, key)
 			}
 		}
 		var transactions int
 		if err := database.Pool.QueryRow(ctx, `
 			select count(distinct v.xmin::text)
 			  from search_text_versions v
-			  join unnest($1::text[], $2::integer[]) as r (id, event_seq) on v.kind = 'issue' and v.id = r.id and v.event_seq = r.event_seq`,
-			ids, seqs).Scan(&transactions); err != nil {
+			 where v.kind = 'issue' and v.id || '/' || v.event_seq = any($1::text[])`,
+			written).Scan(&transactions); err != nil {
 			t.Fatalf("read the transactions that wrote the restored rows: %v", err)
 		}
 		if transactions != 1 {
-			t.Errorf("the restore wrote %d rows in %d transactions; want one, since they fit one batch of the restore's default bounds", len(ids), transactions)
+			t.Errorf("the restore wrote %d rows in %d transactions; want one, since they fit one batch of the restore's default bounds", len(written), transactions)
 		}
 	}) {
 		return
@@ -2958,7 +2957,7 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		if code, out := runKeywordVersionsRestore(t, database); code != 0 || !strings.Contains(out, "keyword-versions-restore: written=0 failed=0 stale=0\n") {
 			t.Fatalf("keyword-versions-restore over a table with no mark: exit %d, want exit 0 writing nothing:\n%s", code, out)
 		}
-		if marks := len(keywordMarked(t, database, "version")) + len(keywordMarked(t, database, "row")); marks != 0 {
+		if marks := len(textversionstest.MarkedKeys(t, database, "version")) + len(textversionstest.MarkedKeys(t, database, "row")); marks != 0 {
 			t.Fatalf("after the restore the table holds %d marks; want none", marks)
 		}
 		restored := textversionstest.RowVectors(t, database)
@@ -2987,36 +2986,6 @@ func TestKeywordVersionsRestoreWritesEachWholeVectorBack(t *testing.T) {
 		t.Logf("once the vector was back the restore wrote %d rows; each row, by kind %v, holds its vector from before the sweep; %d cuts compared",
 			len(gone), kinds, len(cuts))
 	})
-}
-
-// keywordKey is a row of the keyword table's issue kind, by its key: the issue's and its version's
-// event_seq.
-type keywordKey struct {
-	id  string
-	seq int32
-}
-
-// String is the key as the restore's line names it: "<key>/<event_seq>".
-func (k keywordKey) String() string { return fmt.Sprintf("%s/%d", k.id, k.seq) }
-
-// keywordMarked is the rows search_text_versions_spec marks specVector ('version' or 'row'), in
-// its primary key's order.
-func keywordMarked(t *testing.T, database *store.Store, specVector string) []keywordKey {
-	t.Helper()
-	rows, err := database.Pool.Query(t.Context(), `
-		select id, event_seq from search_text_versions_spec where spec_vector = $1 order by id, event_seq`, specVector)
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (keywordKey, error) {
-		var key keywordKey
-		err := row.Scan(&key.id, &key.seq)
-		return key, err
-	})
-	if err != nil {
-		t.Fatalf("read the marks %q: %v", specVector, err)
-	}
-	return keys
 }
 
 // keywordSpecVersionMarks is the mark search_text_versions_spec holds for each issue row of the

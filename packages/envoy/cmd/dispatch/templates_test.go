@@ -28,15 +28,15 @@ var restoreTemplate = storetest.Filled{Key: "the restore test's short specs of e
 // it.
 var restoreKinds textversionstest.VersionKinds
 
-// fillRestoreTemplate is restoreTemplate's Fill. Its writers fail through a templateFailer
-// (writeTemplate), and take no connection they do not give back: textversionstest's writers run
-// each statement on database's pool and each transaction through textversionstest.Commit, which
-// rolls it back on every way out, its failer's panic included. The broker and the horizon hold no
-// connection of their own between their reads, so there is nothing to close. It keeps what the
-// writer answered in restoreKinds once the fill has returned.
+// fillRestoreTemplate is restoreTemplate's Fill. Its writers fail through
+// textversionstest.WriteFixture, and take no connection they do not give back: textversionstest's
+// writers run each statement on database's pool and each transaction through
+// textversionstest.Commit, which rolls it back on every way out, its failer's panic included. The
+// broker and the horizon hold no connection of their own between their reads, so there is nothing
+// to close. It keeps what the writer answered in restoreKinds once the fill has returned.
 func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	var kinds textversionstest.VersionKinds
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		textversionstest.SeedProject(t, database)
 		kinds = textversionstest.WriteVersionKinds(t, database, events.NewBroker())
 	}); err != nil {
@@ -48,39 +48,3 @@ func fillRestoreTemplate(ctx context.Context, database *store.Store) error {
 	restoreKinds = kinds
 	return nil
 }
-
-// writeTemplate runs write, a template's writes of its fixture, through a templateFailer on ctx,
-// and answers the error that failer's Fatalf panicked with, nil where write returned. Any other
-// panic goes on.
-func writeTemplate(ctx context.Context, write func(t textversionstest.Failer)) (err error) {
-	defer func() {
-		recovered := recover()
-		if recovered == nil {
-			return
-		}
-		failure, ok := recovered.(templateFailure)
-		if !ok {
-			panic(recovered)
-		}
-		err = failure.err
-	}()
-	write(templateFailer{ctx: ctx})
-	return nil
-}
-
-// templateFailer is the textversionstest.Failer a template's Fill writes its fixture through, since
-// a Fill has a context and a store and no test: its Context is the Fill's, and its Fatalf panics
-// with a templateFailure, which writeTemplate recovers and answers as the Fill's error, so the
-// write stops at its first failure as a test's Fatalf stops it.
-type templateFailer struct{ ctx context.Context }
-
-func (templateFailer) Helper() {}
-
-func (f templateFailer) Context() context.Context { return f.ctx }
-
-func (templateFailer) Fatalf(format string, args ...any) {
-	panic(templateFailure{err: fmt.Errorf(format, args...)})
-}
-
-// templateFailure is the panic of templateFailer's Fatalf.
-type templateFailure struct{ err error }

@@ -83,15 +83,15 @@ var sweptSizeTemplate = storetest.Filled{Key: "the size test's production shape,
 // reads what the Fill set. No test changes it.
 var sizeSwept SpecVectorSweep
 
-// fillKindsTemplate is kindsTemplate's Fill. Its writers fail through a templateFailer
-// (writeTemplate), and take no connection they do not give back: textversionstest's writers run
-// each statement on database's pool and each transaction through textversionstest.Commit, which
-// rolls it back on every way out, its failer's panic included. The broker and the horizon hold no
-// connection of their own between their reads, so there is nothing to close. It keeps what the
-// writer answered in kindsWritten once the fill has returned.
+// fillKindsTemplate is kindsTemplate's Fill. Its writers fail through
+// textversionstest.WriteFixture, and take no connection they do not give back: textversionstest's
+// writers run each statement on database's pool and each transaction through
+// textversionstest.Commit, which rolls it back on every way out, its failer's panic included. The
+// broker and the horizon hold no connection of their own between their reads, so there is nothing
+// to close. It keeps what the writer answered in kindsWritten once the fill has returned.
 func fillKindsTemplate(ctx context.Context, database *store.Store) error {
 	var kinds textversionstest.VersionKinds
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		textversionstest.SeedProject(t, database)
 		kinds = textversionstest.WriteVersionKinds(t, database, events.NewBroker())
 	}); err != nil {
@@ -110,7 +110,7 @@ func fillKindsTemplate(ctx context.Context, database *store.Store) error {
 // it (issueRowsUnderTheRule), and keeps them and what the two writers answered in sweepWritten.
 func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 	written := sweepVersions{kinds: kindsWritten}
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		written.halved = textversionstest.WriteHalvedVersion(t, database, events.NewBroker(), len(written.kinds.Issues)+1)
 	}); err != nil {
 		return fmt.Errorf("write the halved spec: %w", err)
@@ -141,7 +141,7 @@ func fillSweepTemplate(ctx context.Context, database *store.Store) error {
 // fillSizeTemplate is sizeTemplate's Fill, which writes and fills as fillKindsTemplate does.
 func fillSizeTemplate(ctx context.Context, database *store.Store) error {
 	var shape textversionstest.ProductionShape
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		textversionstest.SeedProject(t, database)
 		shape = textversionstest.WriteProductionShape(t, database, events.NewBroker(), sizeScale)
 	}); err != nil {
@@ -233,7 +233,7 @@ var keptRoundIssue textversionstest.WrittenIssue
 // nothing. It keeps what the writer answered in issuesWritten once it has returned.
 func fillIssuesTemplate(ctx context.Context, database *store.Store) error {
 	var written []textversionstest.Written
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		textversionstest.SeedProject(t, database)
 		broker := events.NewBroker()
 		for n := 1; n <= 3; n++ {
@@ -285,7 +285,7 @@ func fillTemplateEvents(ctx context.Context, database *store.Store) error {
 // they do not give back, as fillKindsTemplate's do; the searches' transaction rolls back on every
 // way out.
 func fillStaleTemplate(ctx context.Context, database *store.Store) error {
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) { writeStaleIssues(t, database) }); err != nil {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) { writeStaleIssues(t, database) }); err != nil {
 		return fmt.Errorf("write the issues: %w", err)
 	}
 	if err := fillTemplateEvents(ctx, database); err != nil {
@@ -323,7 +323,7 @@ func fillStaleTemplate(ctx context.Context, database *store.Store) error {
 	if err := database.Pool.QueryRow(ctx, `select token::text from search_text_versions_fill where id = 1`).Scan(&before); err != nil {
 		return fmt.Errorf("read the cursor row's token: %w", err)
 	}
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		for _, d := range written {
 			textversionstest.WriteDifferingSpecVector(t, database.Pool, d.version)
 		}
@@ -492,7 +492,7 @@ func readStaleRelation(ctx context.Context, database *store.Store, dropped []str
 // fills nothing. It keeps the issue it wrote in keptRoundIssue once it has returned.
 func fillKeptRoundTemplate(ctx context.Context, database *store.Store) error {
 	var issue textversionstest.WrittenIssue
-	if err := writeTemplate(ctx, func(t textversionstest.Failer) {
+	if err := textversionstest.WriteFixture(ctx, func(t textversionstest.Failer) {
 		textversionstest.SeedProject(t, database)
 		issue = writeKeptRound(t, database)
 	}); err != nil {
@@ -544,39 +544,3 @@ func writeKeptRound(t textversionstest.Failer, database *store.Store) textversio
 	})
 	return issue
 }
-
-// writeTemplate runs write, a template's writes of its fixture, through a templateFailer on ctx,
-// and answers the error that failer's Fatalf panicked with, nil where write returned. Any other
-// panic goes on.
-func writeTemplate(ctx context.Context, write func(t textversionstest.Failer)) (err error) {
-	defer func() {
-		recovered := recover()
-		if recovered == nil {
-			return
-		}
-		failure, ok := recovered.(templateFailure)
-		if !ok {
-			panic(recovered)
-		}
-		err = failure.err
-	}()
-	write(templateFailer{ctx: ctx})
-	return nil
-}
-
-// templateFailer is the textversionstest.Failer a template's Fill writes its fixture through, since
-// a Fill has a context and a store and no test: its Context is the Fill's, and its Fatalf panics
-// with a templateFailure, which writeTemplate recovers and answers as the Fill's error, so the
-// write stops at its first failure as a test's Fatalf stops it.
-type templateFailer struct{ ctx context.Context }
-
-func (templateFailer) Helper() {}
-
-func (f templateFailer) Context() context.Context { return f.ctx }
-
-func (templateFailer) Fatalf(format string, args ...any) {
-	panic(templateFailure{err: fmt.Errorf(format, args...)})
-}
-
-// templateFailure is the panic of templateFailer's Fatalf.
-type templateFailure struct{ err error }

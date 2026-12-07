@@ -8,7 +8,8 @@
 // (WriteProductionShape), a fixture of short specs that holds each kind of spec version the
 // keyword table's pass must handle (WriteVersionKinds, WriteHalvedVersion), and a spec version's
 // document vector that differs from its markdown's (WriteDifferingSpecVector), with what those
-// writers fail through (Failer), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
+// writers fail through (Failer) and the run of them a filled template's Fill makes
+// (WriteFixture), the rows the fill wrote for given events (RowsOf, RequireRowsOf,
 // RequireOnlyRowsOf, AwaitRowsUntil, AwaitRows), each row's stored vector and the rows the pass
 // marks (RowVectors, MarkedKeys), the fill's cursor (Cursor), the fill run as a serving process
 // runs it (StartFill), and the switch that holds the fill's spec-vector pass (HoldSpecVectors). A
@@ -47,15 +48,53 @@ const Issue = Project + "-1"
 var author = model.Actor{Kind: "user", ID: "alice"}
 
 // Failer is what the helpers that write a fixture fail through and take their context from: a
-// test's t, which *testing.T and *testing.B satisfy, or a failer of its own where a filled
-// template's Fill (storetest.Filled) writes the fixture, since a Fill is given a context and a
-// store and no test. testing.TB cannot be implemented outside package testing, and those helpers
-// call nothing of it but these three methods, so they take a Failer.
+// test's t, which *testing.T and *testing.B satisfy, or the failer WriteFixture runs a filled
+// template's writes through (storetest.Filled), since a Fill is given a context and a store and
+// no test. testing.TB cannot be implemented outside package testing, and those helpers call
+// nothing of it but these three methods, so they take a Failer.
 type Failer interface {
 	Helper()
 	Fatalf(format string, args ...any)
 	Context() context.Context
 }
+
+// WriteFixture runs write, a filled template's writes of its fixture (storetest.Filled), through
+// a Failer whose Context is ctx, the Fill's, and answers the error the write failed with, nil
+// where write returned. A template's Fill runs outside any test, before the tests or inside the
+// one run that every test cloning the template waits on, so no test's t can fail the write, and
+// the Fill must answer its failure as an error for storetest to fail each of those tests with.
+// The Failer's Fatalf therefore panics, and WriteFixture recovers that panic and answers it, so
+// the write stops at its first failure as a test's Fatalf stops it. Any other panic goes on.
+func WriteFixture(ctx context.Context, write func(Failer)) (err error) {
+	defer func() {
+		recovered := recover()
+		if recovered == nil {
+			return
+		}
+		failure, ok := recovered.(fixtureFailure)
+		if !ok {
+			panic(recovered)
+		}
+		err = failure.err
+	}()
+	write(fixtureFailer{ctx: ctx})
+	return nil
+}
+
+// fixtureFailer is the Failer WriteFixture runs its write through: its Context is the Fill's, and
+// its Fatalf panics with a fixtureFailure, which WriteFixture recovers.
+type fixtureFailer struct{ ctx context.Context }
+
+func (fixtureFailer) Helper() {}
+
+func (f fixtureFailer) Context() context.Context { return f.ctx }
+
+func (fixtureFailer) Fatalf(format string, args ...any) {
+	panic(fixtureFailure{err: fmt.Errorf(format, args...)})
+}
+
+// fixtureFailure is the panic of fixtureFailer's Fatalf.
+type fixtureFailure struct{ err error }
 
 // SeedProject writes project ACME.
 func SeedProject(t Failer, database *store.Store) {
