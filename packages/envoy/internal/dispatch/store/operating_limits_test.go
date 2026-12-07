@@ -8,6 +8,7 @@ import (
 )
 
 func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
+	t.Parallel()
 	rows := storeLimitValues()
 	readCount := func(name string) int {
 		value, ok := rows[name]
@@ -35,6 +36,7 @@ func TestThePoolRowsSumToConnectionsPerProcess(t *testing.T) {
 }
 
 func TestOperatingLimitsMatchesEachOwningConstant(t *testing.T) {
+	t.Parallel()
 	want := map[string]int{
 		"sharedPoolSize":            sharedPoolSize,
 		"RoomsPoolSize":             RoomsPoolSize,
