@@ -7,4 +7,4 @@ body: |-
   their shapes. No server answers the tree at a version yet.
 time: 2026-12-07T12:33:51Z
 custom:
-    Issue: historical-tree-contract
+    Issue: pr7759
