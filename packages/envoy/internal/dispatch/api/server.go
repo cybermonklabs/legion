@@ -96,6 +96,11 @@ type AgentPublisher interface {
 	PublishReportingDuplicateWithin(context.Context, contracts.Envelope) (bool, error)
 }
 
+// CIRecords is delivery.CIRecords, the read of the listener's CI record bucket that
+// Deps.CIRecords and DepsInput.CIRecords hold, named in this package for package routes, which
+// builds DepsInput: routes names the type here, and imports neither delivery nor cistore.
+type CIRecords = delivery.CIRecords
+
 // Deps are the API's application dependencies.
 type Deps struct {
 	Store       *store.Store
