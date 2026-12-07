@@ -67,12 +67,70 @@ type Member struct {
 	Rank   mergewindow.DeliveryRank
 }
 
-// LeftOut is one pull request of the window's admission list that a Group does not hold, and the
-// reason, in the words the bot's record gives it.
+// LeftOut is one pull request of the window's admission list that a Group does not hold: its
+// delivery rank as the window read it at that pass, which tells a read whether its caller may see
+// the pull request's issue, and why the group leaves it out, as a code (Reason). Check is the name
+// of the check that has not passed for LeftOutCheckNotPassed, Behind the lower pull request it
+// waits for for LeftOutWaitsForLayer, and Fact the fact not read for LeftOutFactNotRead (one of
+// the LeftOutFact names); each is empty, or zero, for every other reason.
 type LeftOut struct {
 	Number int
-	Reason string
+	Rank   mergewindow.DeliveryRank
+	Reason LeftOutReason
+	Check  string
+	Behind int
+	Fact   string
 }
+
+// LeftOutReason is why a Group leaves out one pull request, a code and never free text: a reason
+// in words could carry an issue's key, a rank's text or a result's output, which a reader who may
+// not see the issue's project must not read.
+type LeftOutReason string
+
+// The reasons a Group leaves out a pull request of the window's admission list.
+const (
+	// LeftOutNotApproved is a pull request with no approval standing at its head.
+	LeftOutNotApproved LeftOutReason = "not_approved"
+	// LeftOutCIOKNotPassed is a head at which ci-ok has not passed: it failed, runs, or is missing.
+	LeftOutCIOKNotPassed LeftOutReason = "ci_ok_not_passed"
+	// LeftOutCheckNotPassed is a head at which a check the repository requires, named in
+	// LeftOut.Check, has not passed.
+	LeftOutCheckNotPassed LeftOutReason = "check_not_passed"
+	// LeftOutNotMergeable is a head GitHub does not answer MERGEABLE: CONFLICTING, or UNKNOWN.
+	LeftOutNotMergeable LeftOutReason = "not_mergeable"
+	// LeftOutHeld is a pull request the merge window holds.
+	LeftOutHeld LeftOutReason = "held"
+	// LeftOutDraft is a pull request its tree turned back to a draft.
+	LeftOutDraft LeftOutReason = "draft"
+	// LeftOutIssueResultsNotPassed is a pull request whose Dispatch issue's acceptance or
+	// before_merge results have not passed at its head.
+	LeftOutIssueResultsNotPassed LeftOutReason = "issue_results_not_passed"
+	// LeftOutBeyondSize is a ready pull request after the first Size ready ones: the group is full.
+	LeftOutBeyondSize LeftOutReason = "beyond_size"
+	// LeftOutWaitsForLayer is a pull request stacked on a lower one, LeftOut.Behind, that the group
+	// does not hold.
+	LeftOutWaitsForLayer LeftOutReason = "waits_for_layer"
+	// LeftOutWaitsForCap is a pull request the window's queue cap leaves out of the queue.
+	LeftOutWaitsForCap LeftOutReason = "waits_for_cap"
+	// LeftOutNotJudged is a pull request the window's pass did not judge.
+	LeftOutNotJudged LeftOutReason = "not_judged"
+	// LeftOutFactNotRead is a pull request one of whose facts, LeftOut.Fact, the window's last read
+	// left unread.
+	LeftOutFactNotRead LeftOutReason = "fact_not_read"
+)
+
+// The facts a LeftOutFactNotRead names in LeftOut.Fact: each fact of a pull request the merge
+// window can leave unread (its Unread names), and the pull request's delivery rank, whose issue
+// could not be read.
+const (
+	LeftOutFactState         = mergewindow.UnreadState
+	LeftOutFactReviews       = mergewindow.UnreadReviews
+	LeftOutFactChecks        = mergewindow.UnreadChecks
+	LeftOutFactStack         = mergewindow.UnreadStack
+	LeftOutFactQueue         = mergewindow.UnreadQueue
+	LeftOutFactApprovalCarry = mergewindow.UnreadCarry
+	LeftOutFactRank          = "rank"
+)
 
 // Outcome is how one pull-request head ended, recorded once when it ends: when it merged or left
 // the merge queue. A run that was cancelled ends no head, so it records none. Kind is OutcomeLanded,

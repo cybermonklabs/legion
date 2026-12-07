@@ -171,7 +171,7 @@ func mergeBotGroupV2Of(group mergebot.Group) mergeBotGroupV2 {
 	}
 	leftOut := make([]mergeBotLeftOutV2, 0, len(group.LeftOut))
 	for _, left := range group.LeftOut {
-		leftOut = append(leftOut, mergeBotLeftOutV2{Number: left.Number, Reason: left.Reason})
+		leftOut = append(leftOut, mergeBotLeftOutV2{Number: left.Number, Reason: string(left.Reason)})
 	}
 	return mergeBotGroupV2{
 		ID: group.ID.String(), PassAt: group.PassAt.UTC(), BaseSHA: group.BaseSHA, Members: members, Size: group.Size,
