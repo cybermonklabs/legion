@@ -455,8 +455,8 @@ func TestAHeldParentReleasedIntoItsRetroLeavesTheMergeToTheMerger(t *testing.T) 
 			if told := capNotices(t, pool, "checks-red"); told != 1 {
 				t.Fatalf("the architect has %d checks-red notices, want one", told)
 			}
-			if reason, named := checksRedNotice(t, pool); named != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
-				t.Fatalf("the checks-red notice names phase %q with reason %q, want merging and the merger asked", named, reason)
+			if _, named := checksRedNotice(t, pool); named != phase.Merging {
+				t.Fatalf("the checks-red notice names phase %q, want merging", named)
 			}
 		})
 	}

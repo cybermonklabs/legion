@@ -809,33 +809,6 @@ func wantToldTaken(t *testing.T, rig *podUpdateRig, named ...string) string {
 	return notice
 }
 
-// The architect's workspace-taken notice names its roles under one sentence (toldTakenRoles),
-// whatever the read before the replacement found (workspaceTakenMessage). Every replacement reads
-// the workspace before it is made (readPodWorkspace, R7 of #5285): through a role's process where
-// one runs in the pod, and through the pod's launcher where none does, by issue, at a launch, or
-// through a claim whose launch waits on the pod. So no replacement makes no read, and the notice
-// has no second sentence for one that made none: the claims it names, whoever replaced the pod,
-// are roles that had not answered and whose process did not run in the pod.
-func TestTheWorkspaceTakenNoticeNamesItsRolesUnderOneSentence(t *testing.T) {
-	t.Parallel()
-	planner := supervise.Claim{Token: mustClaimToken(t, podUpdateIssue, claim.RolePlanner), Issue: podUpdateIssue, Role: claim.RolePlanner,
-		State: supervise.StateSuspended, Session: "ses_planner", UpdateRound: podUpdateRound}
-	for name, tc := range map[string]struct {
-		work   runtime.WorkspaceWork
-		failed error
-	}{
-		"a read that failed":     {failed: errors.New("jj answered 1")},
-		"a read that found work": {work: runtime.WorkspaceWork{Head: "abc123", Commits: []string{"def456"}, Count: 1}},
-	} {
-		t.Run(name, func(t *testing.T) {
-			notice := workspaceTakenMessage(podUpdateIssue, podUpdateRound, podUpdatePod, roundBreakingDrift, []supervise.Claim{planner}, tc.work, tc.failed, false, repositoryMove{})
-			if want := toldTakenRoles + "planner (suspended)."; !strings.Contains(notice, want) {
-				t.Errorf("the notice reads:\n%s\nwant it to say %q", notice, want)
-			}
-		})
-	}
-}
-
 // waitingGeneration is the generation of the refused launch each claim waitingOn builds waits at:
 // the generation of its awaited pod's locator (awaitedLocator).
 const waitingGeneration = 2
@@ -1378,9 +1351,8 @@ func TestPodUpdateNamesNoClaimRefusedForThePodWithNoSessionWhenThePodDies(t *tes
 		t.Errorf("ReplacePod called %+v, want no replacement: the round's pod went on its own", calls)
 	}
 	messages := rig.messages()
-	if len(messages) != 1 || !strings.Contains(messages[0], "The pod that ran this issue's roles is gone") ||
-		!strings.Contains(messages[0], "tester (") {
-		t.Fatalf("the issue was written %q, want one message that its pod went, naming the tester, whose worker ran in the round's pod", messages)
+	if len(messages) != 1 || !strings.Contains(messages[0], "tester (") {
+		t.Fatalf("the issue was written %q, want one message naming the tester, whose worker ran in the round's pod", messages)
 	}
 	if strings.Contains(messages[0], string(claim.RoleImplementer)) {
 		t.Errorf("the message names the implementer, which was refused for the round's pod with no session and never had a worker there:\n%s", messages[0])

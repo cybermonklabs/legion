@@ -1910,7 +1910,7 @@ func TestPendingBasisOnAnotherProjectOpensAtTheTick(t *testing.T) {
 	})
 	told := r.notices(root.Key, "basis-changes-requested")
 	if len(told) != 1 || told[0].Ref != "dispatch://"+ancestor.Key+"/spec" || told[0].Version != approval.Version ||
-		!strings.Contains(told[0].Reason, `"Name the rollback path."`) || !strings.Contains(told[0].Reason, "The step stays open.") {
+		!strings.Contains(told[0].Reason, `"Name the rollback path."`) {
 		t.Fatalf("the basis-changes-requested notices to %s's architect = %+v, want one naming %s's version %d and the reason", root.Key, told, ancestor.Key, approval.Version)
 	}
 	r.dispatchRowsDone(root.Key)

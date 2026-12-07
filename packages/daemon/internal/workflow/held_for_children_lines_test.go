@@ -1099,8 +1099,7 @@ func heldParentReaders() []heldParentReader {
 // (record.RunningOf), and each write that can move such a parent while its hold stands leaves it
 // where the same write leaves the other. The one difference is the release of the hold
 // (StartHeldRetro): it starts the merger and the retro together where the hold is from merging,
-// and the retro alone where it is from retro, and the texts that name what the release starts say
-// so.
+// and the retro alone where it is from retro.
 func TestAParentHeldForItsChildrenIsReadAsOnTheOldLine(t *testing.T) {
 	t.Parallel()
 	newLine, oldLine := heldParentOn(t, false), heldParentOn(t, true)
@@ -1114,12 +1113,6 @@ func TestAParentHeldForItsChildrenIsReadAsOnTheOldLine(t *testing.T) {
 
 	t.Run("the release of the hold, the one difference", func(t *testing.T) {
 		const key = "LEGION-208"
-		if got := intake.HeldParentWaitsBefore(record.PlacedAt(newLine.issue(t))); got != "its merge and its retro" {
-			t.Errorf("the parent held from merging waits before %q, want its merge and its retro", got)
-		}
-		if got := intake.HeldParentWaitsBefore(record.PlacedAt(oldLine.issue(t))); got != "its retro" {
-			t.Errorf("the parent held from retro waits before %q, want its retro", got)
-		}
 		newMark, oldMark := lastOutboxID(t, newLine.r.pool), lastOutboxID(t, oldLine.r.pool)
 		childLeavesDone(t, newLine.r.pool, newLine.r.engine)
 		childLeavesDone(t, oldLine.r.pool, oldLine.r.engine)

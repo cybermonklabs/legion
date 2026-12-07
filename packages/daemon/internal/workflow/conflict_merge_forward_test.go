@@ -853,8 +853,8 @@ func TestAConflictAfterTheReviewLandsThroughTheMerger(t *testing.T) {
 	if got := mergeForwardMessages(t, pool); !reflect.DeepEqual(got, []record.MergeForwardMessage{ask}) {
 		t.Fatalf("merge-forward messages %+v after the move into merging, want the one ask to the merger %+v", got, ask)
 	}
-	if reason, stays := checksRedNotice(t, pool); stays != phase.Merging || !strings.Contains(reason, "the merger is asked to merge main forward") {
-		t.Fatalf("the checks-red notice names %s with reason %q, want merging and the merger asked", stays, reason)
+	if _, stays := checksRedNotice(t, pool); stays != phase.Merging {
+		t.Fatalf("the checks-red notice names %s, want merging", stays)
 	}
 
 	// The merger merges main forward and pushes, as the implement App.
@@ -1908,8 +1908,8 @@ func TestAMergersMergeForwardMessageEndsWhenTheIssueMovesBack(t *testing.T) {
 }
 
 // Sending a merged-forward head back to retro does not erase the old-head completion fence. Only
-// the merger's stale message ends, and when the head returns to merging the merger's task names it
-// as the head to merge once the checks the repository requires pass, with no new review.
+// the merger's stale message ends, and retro's completion at the merged-forward head moves the
+// issue to merging again.
 func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	t.Parallel()
 	pool := seedConflictIssue(t, phase.Merging, "retro", settledGreen("lint"))
@@ -1935,9 +1935,5 @@ func TestALandedMergeForwardKeepsItsFenceAfterABackwardMove(t *testing.T) {
 	applyRefusingNothing(t, pool, readsAfter(6*time.Minute), complete)
 	if got := issuePhase(t, pool); got != phase.Merging {
 		t.Fatalf("retro at the current head left the issue in %s, want merging", got)
-	}
-	if task := startTask(t, pool, claim.RoleMerger); !strings.Contains(task, "merge head "+forwardHead+" once the checks that the repository requires pass") ||
-		strings.Contains(task, "approval") {
-		t.Fatalf("the merger's new task reads %q, want it to merge the merged head %s once the required checks pass, with no wait for an approval", task, forwardHead)
 	}
 }

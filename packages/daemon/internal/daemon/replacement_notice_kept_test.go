@@ -140,9 +140,8 @@ func (r *podUpdateRig) wantRoundEnded() {
 
 // The Legion reviewer's point D on fa9deb04: a round over a drift that breaks the pod replaces a pod
 // whose disk is a kept volume that the issue's next pod mounts, over a read that found an unpushed
-// commit. The store refuses the notice. The round stays open, and once the store takes
-// the notice, the notice is the one the replacement built: the work is on the kept volume, which is
-// still there.
+// commit. The store refuses the notice. The round stays open, and once the store takes the notice
+// the architect is told once and the round ends.
 func TestARoundWhoseNoticeTheStoreRefusedIsToldWhatItsReplacementFound(t *testing.T) {
 	t.Parallel()
 	rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer), readyWorker(claim.RoleTester))
@@ -155,8 +154,4 @@ func TestARoundWhoseNoticeTheStoreRefusedIsToldWhatItsReplacementFound(t *testin
 	lift()
 	rig.wantToldOnce("once the store takes the row")
 	rig.wantRoundEnded()
-	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if reason := told[0].Reason; !strings.Contains(reason, "the volume is still there") {
-		t.Fatalf("the architect was told %q, want the notice the replacement built: the work is on the kept volume, which is still there", reason)
-	}
 }

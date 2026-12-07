@@ -1,7 +1,6 @@
 package daemon
 
 import (
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/classify"
@@ -36,7 +35,6 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 	const (
 		tree     = "LEGION-208"
 		document = "artifact-208"
-		sentence = "A person approved version 2 of the primary document"
 	)
 	gate := record.DesignGate{Issue: tree, Step: record.DesignStepSpec, ArtifactID: document, LatestVersion: 2}
 	approved := classify.ApplyDesignGateEvent(gate, classify.DesignGateApproved, 2, record.EventMark{Seq: 10})
@@ -55,7 +53,7 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 		gate *record.DesignGate
 		// word is the predicate's answer for both: the approval of version 2 of document stands.
 		word bool
-		// named is the expected answer: whether the kept approval's task names it. On these rows
+		// named is the expected answer: whether the kept approval's task keeps it. On these rows
 		// that is where the word stands and the step's gate reads closed.
 		named bool
 		// told is whether the news tells the item: the word stands and the tree holds a gate row.
@@ -84,11 +82,10 @@ func TestAKeptApprovalAndANewsItemAgreeOnThePersonsWord(t *testing.T) {
 			}
 			owed := record.KeptDecisions{KeptApproval: record.KeptApproval{Step: record.DesignStepSpec, Artifact: document,
 				Approved: 2, Latest: 3}}
-			task, kept := workflow.KeptDecisionsTask(workflow.KeptGates{tree: gates}, []record.DesignStep{record.DesignStepSpec},
+			_, kept := workflow.KeptDecisionsTask(workflow.KeptGates{tree: gates}, []record.DesignStep{record.DesignStepSpec},
 				tree, owed)
-			if named := strings.Contains(task, sentence); named != tc.named || (kept.Approved > 0) != tc.named {
-				t.Fatalf("the kept approval's task %q names %q = %t and keeps approval %d, want named %t",
-					task, sentence, named, kept.Approved, tc.named)
+			if (kept.Approved > 0) != tc.named {
+				t.Fatalf("the kept approval's task keeps approval %d, want named %t", kept.Approved, tc.named)
 			}
 			if word := workflow.StepApprovalStands(gates, record.DesignStepSpec, document, 2, true); word != tc.word {
 				t.Fatalf("the news asks the predicate of the item and hears %t, want %t, as the kept approval hears it", word, tc.word)

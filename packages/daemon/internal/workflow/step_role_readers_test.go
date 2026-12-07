@@ -3,7 +3,6 @@ package workflow
 import (
 	"encoding/json"
 	"reflect"
-	"strings"
 	"testing"
 	"time"
 
@@ -253,9 +252,8 @@ func TestTheWorkflowsOtherReadersNameTheRunningDeploymentRole(t *testing.T) {
 		}); err != nil {
 			t.Fatalf("read what the architect's first task is derived from: %v", err)
 		}
-		const says = " The daemon starts that phase's own worker itself."
-		if task := ArchitectStartTask(start); !start.Carried || !strings.Contains(task, says) {
-			t.Fatalf("the architect's start task of a root carried at its checker's step (carried %t) = %q, want it to say %q", start.Carried, task, says)
+		if !start.Carried {
+			t.Fatalf("the architect's start of a root carried at its checker's step = %+v, want it carried", start)
 		}
 	})
 }

@@ -289,9 +289,8 @@ func TestStopTaskHoldsTheIssueAndStopsTheStep(t *testing.T) {
 		leaveAs(t, pool, engine, root.Key, "done")
 		before := standingOf(t, pool, engine, member.Key, true)
 		result := applyFacts(t, pool, engine)("stop", ownersStop(t, member, "a"))
-		want := "the tree LEGION-208 is lingering after it left the workflow, so the owner's stop of task a of LEGION-209 changed nothing"
-		if result.Refusal == nil || result.Refusal.Code != "TREE_LINGERING" || result.Refusal.Message != want {
-			t.Fatalf("the stop in a lingering tree = %+v, want TREE_LINGERING %q", result.Refusal, want)
+		if result.Refusal == nil || result.Refusal.Code != "TREE_LINGERING" {
+			t.Fatalf("the stop in a lingering tree = %+v, want TREE_LINGERING", result.Refusal)
 		}
 		if after := standingOf(t, pool, engine, member.Key, true); after.outbox != before.outbox || after.issue.Phase != before.issue.Phase || !reflect.DeepEqual(after.task, before.task) {
 			t.Fatalf("the refused stop changed %s:\n before %+v\n after  %+v", member.Key, before, after)

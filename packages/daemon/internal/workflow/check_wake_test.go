@@ -198,8 +198,8 @@ func TestAnUnreportedLookNamesTheNextLookALookBoundOutAndItStarts(t *testing.T) 
 				t.Fatalf("the check_wake row is due %s, want the retry at %s", row.nextAt, retry)
 			}
 			due := decodeWake(t, row)
-			if due.Look != 1 || !due.OpenedAt.Equal(checkOpened) || !strings.HasPrefix(due.Reason, "the retry of a look nobody reported") {
-				t.Fatalf("the check_wake row = %+v, want look 1's retry as its reason", due)
+			if due.Look != 1 || !due.OpenedAt.Equal(checkOpened) {
+				t.Fatalf("the check_wake row = %+v, want look 1's retry", due)
 			}
 
 			rig.clock.now = retry

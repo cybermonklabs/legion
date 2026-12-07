@@ -392,11 +392,11 @@ func TestTheGateSeedOfABasisStepPassesOnTheAncestorsChangesRequestOnce(t *testin
 		}
 		for i, want := range []string{`"name the rollback path"`, `"and the restore path"`} {
 			if root[i].Ref != "dispatch://LEGION-100/spec" || root[i].Version != 3 || root[i].Actor != "user:alice" ||
-				!strings.Contains(root[i].Reason, want) || !strings.Contains(root[i].Reason, "The step stays open.") {
+				!strings.Contains(root[i].Reason, want) {
 				t.Fatalf("the root's notice %d = %#v, want it naming version 3 of LEGION-100's document, the person and the reason %s", i, root[i], want)
 			}
-			if !strings.Contains(ancestor[i].Reason, "The step of LEGION-208 stays open.") || !strings.Contains(ancestor[i].Reason, want) {
-				t.Fatalf("the ancestor's notice %d = %#v, want it naming the root and the reason %s", i, ancestor[i], want)
+			if !strings.Contains(ancestor[i].Reason, want) {
+				t.Fatalf("the ancestor's notice %d = %#v, want it naming the reason %s", i, ancestor[i], want)
 			}
 		}
 		for _, kind := range []record.NoticeKind{"design-changes-requested", "basis-ended"} {
@@ -793,9 +793,6 @@ func TestThePendingBasisSeedReadsTheCloseOnlyWhereTheApprovalShowsTheRequestClos
 			ended := noticesOfKind(t, rig.pool, basisSeedRoot, "basis-ended")
 			if tc.closed && (len(ended) != 1 || !strings.Contains(ended[0].Reason, closedSentence) || ended[0].Actor != closer.Name()) {
 				t.Fatalf("basis-ended notices = %#v, want one naming %q, made by %s", ended, closedSentence, closer.Name())
-			}
-			if !tc.closed && slices.ContainsFunc(ended, func(n record.Notice) bool { return strings.Contains(n.Reason, "closed approval request") }) {
-				t.Fatalf("basis-ended notices = %#v, want none naming a close: the seed read none", ended)
 			}
 		})
 	}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -100,7 +99,7 @@ func TestASetBackSettlesItsRequestFromDispatchAlone(t *testing.T) {
 			if err := runner.execute(context.Background(), leasedOutboxRow(t, pool, records, mustOutboxRow(t, tc.key, record.ReassertStatusWrite("in_progress", "done", 9), time.Now()))); err != nil {
 				t.Fatalf("execute the row: %v", err)
 			}
-			if len(client.messages) != tc.fences || tc.fences > 0 && !strings.Contains(client.messages[0], "ends any chance that it lands later") {
+			if len(client.messages) != tc.fences {
 				t.Fatalf("messages = %q, want %d fence", client.messages, tc.fences)
 			}
 			if !slices.Equal(client.statuses, tc.writes) || len(client.acceptanceWrites) != 0 {

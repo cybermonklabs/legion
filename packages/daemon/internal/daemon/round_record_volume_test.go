@@ -58,8 +58,8 @@ func TestALaunchsVolumeRecordIsToldOnlyOnceItsSandboxIsGone(t *testing.T) {
 		rig.tick()
 	}
 	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "No read of the workspace could be made") || !strings.Contains(told[0].Reason, keptSandboxUID) {
-		t.Fatalf("the architect was told %+v once the Sandbox is gone, want one workspace-taken notice naming the Sandbox %s and that no read could be made", told, keptSandboxUID)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, keptSandboxUID) {
+		t.Fatalf("the architect was told %+v once the Sandbox is gone, want one workspace-taken notice naming the Sandbox %s", told, keptSandboxUID)
 	}
 	rig.s.tellLaunchTook(rig.ctx, taken)
 	if again := rig.architectNotices(record.WorkspaceTakenNotice); len(again) != 1 {

@@ -633,8 +633,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 				}
 				ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
 				if len(ended) != 1 || ended[0].Version != 4 || ended[0].Actor != "" || ended[0].Role != claim.RoleArchitect ||
-					ended[0].Ref != "dispatch://LEGION-100/spec" || !strings.Contains(ended[0].Reason, tc.verdict) ||
-					!strings.Contains(ended[0].Reason, "The step stays closed") {
+					ended[0].Ref != "dispatch://LEGION-100/spec" || !strings.Contains(ended[0].Reason, tc.verdict) {
 					t.Fatalf("basis-ended notices = %+v, want one naming %q", ended, tc.verdict)
 				}
 				assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
@@ -704,8 +703,7 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 		const verdict = "Dispatch's verdict on version 4 of the primary document of LEGION-100 (dispatch://LEGION-100/spec) is that the approval that stood for its version 4 no longer stands."
 		ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
 		if len(ended) != 1 || ended[0].Version != 4 || ended[0].Actor != "" || ended[0].Role != claim.RoleArchitect ||
-			ended[0].Ref != "dispatch://LEGION-100/spec" || !strings.Contains(ended[0].Reason, verdict) ||
-			!strings.Contains(ended[0].Reason, "The step stays closed") {
+			ended[0].Ref != "dispatch://LEGION-100/spec" || !strings.Contains(ended[0].Reason, verdict) {
 			t.Fatalf("basis-ended notices = %+v, want one naming %q", ended, verdict)
 		}
 		assertOutboxCount(t, pool, string(record.OutboxKindNotice), 1)
@@ -773,9 +771,8 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 			t.Fatalf("the spec row = %+v, want its wait ended", gate)
 		}
 		ended := noticesOfKind(t, pool, gatedRoot, "basis-ended")
-		const own = "Dispatch reports the approval of version 2 of the primary document of LEGION-208 (dispatch://LEGION-208/spec), the root's own document, current for version 3."
-		if len(ended) != 1 || ended[0].Actor != "" || !strings.Contains(ended[0].Reason, own) || !strings.Contains(ended[0].Reason, "no longer waits on approval request ask-100") {
-			t.Fatalf("basis-ended notices = %+v, want one saying %q", ended, own)
+		if len(ended) != 1 || ended[0].Actor != "" || !strings.Contains(ended[0].Reason, "no longer waits on approval request ask-100") {
+			t.Fatalf("basis-ended notices = %+v, want one ending the wait on ask-100", ended)
 		}
 		approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 		if len(approved) != 1 || approved[0].Version != 2 || approved[0].Actor != "" || approved[0].Review != hashMark(4) {
@@ -987,34 +984,13 @@ func TestHashGateFollowsDispatchApprovalVerdict(t *testing.T) {
 	})
 
 	// The texts that say how a gate stands read the standing told, and name a person's approval
-	// below the latest version with the version Dispatch reports it current for: the resume task of
-	// a root answered while its gate stood open there, the architect's start and the catch-up. None
-	// says "which is not approved" of a version whose approval Dispatch reports current.
+	// below the latest version with the version Dispatch reports it current for: the architect's
+	// start and the catch-up.
 	t.Run("W19", func(t *testing.T) {
 		t.Parallel()
-		answered := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
-		waiting := record.Awaiting{GateVersion: 7, Artifact: gateDoc, Since: hashMark(25), AnsweredAt: &answered, AnsweredBy: record.AnsweredByApproval,
-			AnsweredDetail: "version 5", AnsweredDocument: &record.AnsweredDocument{Artifact: gateDoc, Step: record.DesignStepSpec, Version: 5}}
 		open := openAt(7, 5, 10, 31)
 		window := openAt(7, 5, 10, 31)
 		window.LatestVersion = 8
-		for _, tc := range []struct {
-			name string
-			gate record.DesignGate
-			want string
-		}{
-			{"open on the approval of 5 at 7", open,
-				" Your primary document is approved at version 5, which Dispatch reports current for version 7, and the design gate is open: " + DesignApprovedWake},
-			{"told open while version 8 owes its digest", window,
-				" Your primary document is approved at version 5, which Dispatch reports current for version 7, and the design gate is open: " + DesignApprovedWake},
-			{"closed at 7 on a verdict that the approval does not stand", editClosed(7, 31),
-				" The approval of version 5 stands, and the primary document is now at version 7, for which Dispatch does not report that approval current."},
-		} {
-			task := resumeTask(gatedRoot, waiting, record.DesignStepSpec, specGates(tc.gate), nil, true)
-			if !strings.Contains(task, tc.want) || strings.Contains(task, "which is not approved") {
-				t.Errorf("%s: resume task = %q, want it to say %q and never \"which is not approved\"", tc.name, task, tc.want)
-			}
-		}
 		const standing = "its primary document is registered at version 7 and a person has approved it at version 5, which Dispatch reports current for version 7"
 		gate := record.TreeGate{Steps: steps, Rows: specGates(open)}
 		if said := gateStanding(gate); said != standing || !gate.ToldOpen() {

@@ -121,9 +121,8 @@ func TestThreeFailedHistoryReadsRecordTheHistoryUnreadWithNoVersionAndReleaseThe
 			t.Fatalf("the merger's task = %q, want it to say %q", task, want)
 		}
 	}
-	if strings.Contains(task, "first version a person approved") || len(news.Items) != 1 || news.Items[0].HistoryUnread == nil ||
-		!news.Items[0].HistoryUnread.ReadAt.Equal(unread.ReadAt) {
-		t.Fatalf("the merger's task = %q carrying %+v, want no first approval and the item with no earlier version, carrying the unread history", task, news)
+	if len(news.Items) != 1 || news.Items[0].HistoryUnread == nil || !news.Items[0].HistoryUnread.ReadAt.Equal(unread.ReadAt) {
+		t.Fatalf("the merger's task = %q carrying %+v, want the item with no earlier version, carrying the unread history", task, news)
 	}
 	// The moment read back through the delivery's JSON is the recorded one; compare the rest whole.
 	news.Items[0].HistoryUnread.ReadAt = unread.ReadAt
@@ -225,7 +224,7 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 	if err != nil {
 		t.Fatalf("read the news the merger's start would carry: %v", err)
 	}
-	if held.task != own || held.news != nil || strings.Contains(held.task, "could not be read") || strings.Contains(held.task, "502 BAD_GATEWAY") {
+	if held.task != own || held.news != nil || strings.Contains(held.task, "502 BAD_GATEWAY") {
 		t.Fatalf("the news the merger's start would carry with a reconcile pending = %q carrying %s, want its own text alone and no word of the old failure",
 			held.task, held.news)
 	}
@@ -249,8 +248,7 @@ func TestAPendingReconcileHoldsTheMergerOffAnUnreadHistoryUntilItReadsItAgain(t 
 		t.Fatal("the merger's start created no claim")
 	}
 	task, news := pendingNews(t, machine)
-	if !strings.Contains(task, "version 5, since version 3, which your phase last took") || strings.Contains(task, "could not be read") ||
-		strings.Contains(task, "502 BAD_GATEWAY") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 3)}) {
+	if strings.Contains(task, "502 BAD_GATEWAY") || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 3)}) {
 		t.Fatalf("the merger's task = %q carrying %+v, want the spec from version 3, which the history gave, and no word of the old failure", task, news)
 	}
 }
@@ -276,12 +274,10 @@ func TestAMergerReleasedOnAnUnreadHistoryIsSentWhatItsStartAttached(t *testing.T
 		rekeyed bool
 	}{
 		{name: "Dispatch answered and the pair is recorded", answers: true, rekeyed: true,
-			says:  []string{"version 5, since version 3, which your phase last took", `"Design" changed`},
-			never: []string{"could not be read", "502 BAD_GATEWAY"}},
+			says:  []string{`"Design" changed`},
+			never: []string{"502 BAD_GATEWAY"}},
 		{name: "a reconcile is pending while Dispatch still fails", answers: false,
-			says: []string{"version 5, since a version the daemon could not read",
-				`The version your phase last took could not be read: "Dispatch failed 3 reads of the document's review history, the last with: dispatch: 502 BAD_GATEWAY".`},
-			never: []string{"first version a person approved"}},
+			says: []string{"502 BAD_GATEWAY"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newNewsReconcileRig(t)

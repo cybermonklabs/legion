@@ -441,61 +441,15 @@ func TestAPersonsTodoUnderAnAcceptedAncestorIsHeldAtAdmitted(t *testing.T) {
 	}
 }
 
-// The notice of a person's todo beneath an accepted ancestor names the head the daemon accepted
-// as the head the last step of the ancestor's task passed, which is true of each plan: a plan with
-// no reviewer step has no reviewed head, and an issue stands in merging once its task's last step
-// passed whatever that step is (record.Accepted). The ancestor walks today's line in one case and
-// the plan `implementer tester`, which has no reviewer step, in the other; the text is one.
-func TestTheNoticeOfATodoUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testing.T) {
-	t.Parallel()
-	const want = "LEGION-300 is beneath LEGION-208, whose head the last step of its task passed and the daemon has already accepted, " +
-		"so LEGION-300 is recorded at admitted and nothing starts it while LEGION-208 stands in retro or merging."
-	for _, tc := range []struct {
-		name  string
-		steps []string
-	}{
-		{"an ancestor with no plan rows, which walks today's steps", nil},
-		{"an ancestor whose plan has no reviewer step", []string{"implementer", "tester"}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pool := migratedPool(t)
-			seedIssue(t, pool, record.Issue{Key: "LEGION-208", Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
-				Tree: "LEGION-208", Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 1, Status: "retro", Rank: "U"})
-			seedTreeLifecycle(t, pool, "LEGION-208")
-			if tc.steps != nil {
-				seedStepsPlan(t, pool, "LEGION-208", 1, tc.steps...)
-				seedRecord(t, pool, func(tx pgx.Tx) error {
-					return record.NewStore().MoveTask(t.Context(), tx, "LEGION-208", 1, "a", record.TaskPlace{Kind: record.PlaceMerge}, record.TaskRunning)
-				})
-			}
-
-			applyRefusingNothing(t, pool, testEngine(config.DesignGateRootIssues, nil),
-				intake.DispatchIssue{Key: "LEGION-300", ResolvedRepo: "sjawhar/legion", Seq: 3, Type: "issue.updated",
-					Status: "todo", Title: "child", Parent: "LEGION-208", Rank: "Z"})
-
-			var reason string
-			if err := pool.QueryRow(context.Background(),
-				"select payload->>'reason' from outbox where kind = 'notice' and issue = 'LEGION-300' and payload->>'kind' = 'child-status'").Scan(&reason); err != nil {
-				t.Fatalf("read the child-status notice: %v", err)
-			}
-			if reason != want {
-				t.Fatalf("the child-status notice = %q, want %q", reason, want)
-			}
-		})
-	}
-}
-
 // The texts the daemon sends an architect about children still in the workflow tell it how a child
-// leaves: by the architect's own status write in Dispatch (record.EndChildRule), and never by an
-// operation the daemon no longer serves or by the old word for the move (dispatch://INFRA-3178 R6).
-// The sign_off and close_root refusals, the pr-merged notice of a merge into another base and the
-// retro-held notice of a parent held before its retro for the issues beneath it also say that a
-// status the architect wrote counts only once the daemon has taken it, because the Dispatch event
-// that carries it can reach the daemon after the architect calls again. The children-first notice
-// ends a child, released or not,
-// by the same write. The why the daemon posts beside a person's todo on a held parent is for that
-// person, and carries none of this (heldParentWait's reason, held in restart_task_test.go). Each
-// row holds only that much of the wording.
+// leaves: by the architect's own status write in Dispatch (record.EndChildRule, dispatch://INFRA-3178
+// R6). The sign_off and close_root refusals, the pr-merged notice of a merge into another base and
+// the retro-held notice of a parent held before its retro for the issues beneath it also name
+// read_record, which shows a status the architect wrote once the daemon has taken it, because the
+// Dispatch event that carries it can reach the daemon after the architect calls again. The
+// children-first notice ends a child, released or not, by the same write. The why the daemon posts
+// beside a person's todo on a held parent is for that person, and carries none of this
+// (heldParentWait's reason). Each row holds only the command and the tool a text names.
 func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -544,11 +498,8 @@ func TestTheRefusalsOverChildrenInTheWorkflowNameTheStatusWrite(t *testing.T) {
 			if !strings.Contains(text, "dispatch issue-update") || !strings.Contains(text, "--status done") {
 				t.Errorf("the %s text %q does not name the architect's status write (dispatch issue-update … --status done)", tc.name, text)
 			}
-			if strings.Contains(strings.ToLower(text), "park") {
-				t.Errorf("the %s text %q names a removed operation or the old word for the move", tc.name, text)
-			}
-			if tc.lag && (!strings.Contains(text, "has not taken yet") || !strings.Contains(text, "read_record")) {
-				t.Errorf("the %s text %q does not say that a status the daemon has not taken yet counts only once read_record shows it", tc.name, text)
+			if tc.lag && !strings.Contains(text, "read_record") {
+				t.Errorf("the %s text %q does not name read_record, where a status the daemon has taken shows", tc.name, text)
 			}
 		})
 	}

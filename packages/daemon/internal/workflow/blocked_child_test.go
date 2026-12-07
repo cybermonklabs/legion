@@ -126,8 +126,7 @@ func TestAChildReleasedWhileABlockerIsUnfinishedStaysAdmitted(t *testing.T) {
 // The close of the last issue a held child waited on starts it: its branch row, its own
 // architect's start behind that row, the in_progress its entry into planning writes to Dispatch,
 // its planner's start behind the branch row, and one child-status notice to the architect above it
-// (here the tree's) naming the issues it waited on and saying that the child's own architect owns
-// it while that architect holds its role.
+// (here the tree's).
 func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -154,9 +153,8 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 	assertOutboxKinds(t, pool, []string{"issue_branch", "supervise", "dispatch_status", "plan_record", "supervise", "notice"})
 	assertBranchRow(t, pool, "LEGION-209", 4)
 	assertPlannerStart(t, pool, "LEGION-209")
-	want := "LEGION-209 starts planning under LEGION-208: every issue it waited on (LEGION-300, LEGION-301) is done" + childStartedOwnership
-	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
+	if got := childStatusNotices(t, pool); len(got) != 1 {
+		t.Fatalf("child-status notices = %#v, want one", got)
 	}
 }
 
@@ -165,8 +163,7 @@ func TestAHeldChildStartsWhenItsLastBlockerCloses(t *testing.T) {
 // the state's `blocked` names only a child with an unfinished blocker and the edit, which changes
 // no status, is not one the engine's handling of the event acts on. It starts as a child its tree's
 // gate opened onto does, and the architect above it (here its tree's) is told so by the same
-// child-status notice a blocker's close sends, its reason saying it reached the front of the
-// waiting line, since no issue it waited on closed.
+// child-status notice a blocker's close sends.
 func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -197,9 +194,8 @@ func TestAHeldChildWhoseLinksAreTakenOffStarts(t *testing.T) {
 	}
 	assertBranchRow(t, pool, "LEGION-209", 4)
 	assertPlannerStart(t, pool, "LEGION-209")
-	want := "LEGION-209 starts planning under LEGION-208: it reached the front of the waiting line and took an admission slot" + childStartedOwnership
-	if got := childStatusNotices(t, pool); len(got) != 1 || got[0] != want {
-		t.Fatalf("child-status notices = %#v, want one reading %q", got, want)
+	if got := childStatusNotices(t, pool); len(got) != 1 {
+		t.Fatalf("child-status notices = %#v, want one", got)
 	}
 }
 

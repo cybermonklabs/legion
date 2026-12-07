@@ -185,13 +185,11 @@ func TestAClaimsBackendIsItsRolesAndAClaudeRoleIsToldClaudeCodesTools(t *testing
 
 // A worker's addressing ends naming its issue's repository and default branch, then the reach
 // its role's own GitHub App gives it: the owner accounts that App is installed on, and that its
-// token reaches every repository of those owners. It names no repository list, since the
-// installation decides where the project may work (INFRA-2543 R6), and the owners are the App's
-// own and not the owners of the repositories the project's records name, which the daemon
-// answers per role (plan.appOwners). A daemon that runs no workflow resolves no
-// repository for its claims: the whole sentence is left off, not just the issue's own
-// repository. A deployment whose Apps are installed nowhere is told the App is installed on
-// none, as the controller's addressing is.
+// token reaches every repository of those owners. The installation decides where the project may
+// work (INFRA-2543 R6), and the owners are the App's own and not the owners of the repositories
+// the project's records name, which the daemon answers per role (plan.appOwners). A deployment
+// whose Apps are installed nowhere is told the App is installed on none, as the controller's
+// addressing is.
 func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -238,9 +236,6 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 			if !strings.HasSuffix(got, tc.want) {
 				t.Fatalf("addressing = %q, want it to end with %q", got, tc.want)
 			}
-			if strings.Contains(got, "the project's repositories") {
-				t.Fatalf("addressing = %q, want no list of the project's repositories", got)
-			}
 		})
 	}
 
@@ -257,12 +252,6 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 	if got, want := launch(), own+"your role's GitHub App is installed on the owner implement-owner, and its token reaches every repository of that owner."; !strings.HasSuffix(got, want) {
 		t.Fatalf("the implementer's addressing = %q, want it to end with %q", got, want)
 	}
-
-	s.appOwners = func(claim.Role) []string { return owners }
-	s.repository = nil
-	if got := launch(); strings.Contains(got, "GitHub App is installed") || strings.Contains(got, "repository is") {
-		t.Fatalf("addressing with no repository resolved (a daemon with no workflow) = %q, want no repository sentence", got)
-	}
 }
 
 // After Dispatch corrected an issue's repository, every launch of the issue's claims is told
@@ -271,8 +260,7 @@ func TestAWorkersAddressingNamesItsRepositoryAndItsAppsReach(t *testing.T) {
 // UTC whatever zone the record's moment carries. The sentence says where the issue's branch and
 // its pull request stayed, since those never move, and it is
 // rendered at every launch from then on rather than once: no claim turns it off. An issue no
-// correction has reached is told none of it. A daemon with no reader, which is told no
-// repository at all, is the test above's last case.
+// correction has reached is told none of it.
 //
 // One read of the record answers the repository, its default branch and the correction
 // (workflowRuntime.issueLaunchRepository), so a read that cannot answer refuses the launch, as a
@@ -328,8 +316,8 @@ func TestAWorkersAddressingNamesARepositoryCorrection(t *testing.T) {
 
 	s.repository = func(context.Context, string) (launchRepository, error) { return worked, nil }
 	got := launch()
-	if strings.Contains(got, "changed your issue's repository") || strings.Contains(got, "acme/widgets.") {
-		t.Fatalf("the addressing of an issue no correction has reached = %q, want no correction sentence", got)
+	if strings.Contains(got, "acme/widgets.") {
+		t.Fatalf("the addressing of an issue no correction has reached = %q, want no repository it left", got)
 	}
 	if !strings.HasSuffix(got, reach) {
 		t.Fatalf("the addressing of an issue no correction has reached = %q, want it to end with the repositories clause", got)

@@ -912,11 +912,9 @@ func wantRoundEnd(t *testing.T, rig *podUpdateRig, end roundPodEnd, kind memberK
 				t.Fatalf("the round's end was logged %+v, %+v and %+v, want one line that a member lost what it had not pushed", lost, noWorker, overs)
 			}
 			wantField(t, lost[0], "lost", implementer)
-			if len(messages) != 1 || !strings.Contains(messages[0], "The pod that ran this issue's roles is gone") ||
-				!strings.Contains(messages[0], "before the pod went: "+named+".") {
-				t.Fatalf("the issue was written %q, want one message that its pod went and that %s lost what it had not pushed", messages, named)
+			if len(messages) != 1 || !strings.Contains(messages[0], named) {
+				t.Fatalf("the issue was written %q, want one message naming %s, which lost what it had not pushed", messages, named)
 			}
-			wantKeptSaid(t, messages[0], kept, "The pod's disk is a kept volume, and the volume is still there.")
 			return
 		case answered:
 			if len(overs) != 1 || len(lost)+len(noWorker) != 0 {

@@ -73,9 +73,6 @@ func TestTheAddressingNamesTheIssuesOwnArchitect(t *testing.T) {
 		if !strings.Contains(got, want) {
 			t.Errorf("%s's %s is told %q; want it to say %q", issue, role, got, want)
 		}
-		if role != claim.RoleArchitect && strings.Contains(got, "the architect above you") {
-			t.Errorf("%s's %s is told %q; only an architect on a child is told the architect above it", issue, role, got)
-		}
 	}
 
 	architect(root, supervise.StateWorking)

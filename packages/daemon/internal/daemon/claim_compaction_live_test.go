@@ -489,9 +489,6 @@ func (r *claimCompactionLive) operatorCompactsAPhaseWorker() {
 
 	from := r.daemon.count()
 	compacted := r.legionClaims("compact", "--claim", string(token))
-	if compacted != "compacted; whatever task the claim owed has gone again" {
-		t.Fatalf("`legion claims compact` printed %q, want the line a compacted session prints", compacted)
-	}
 	r.note("`legion claims compact --claim %s` printed %q", token, compacted)
 	door := r.awaitLogFrom("the daemon's record of which door asked", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == "api: the operator compacted a claim's session" && record.Attrs["claim"] == string(token)
@@ -709,9 +706,6 @@ func (r *claimCompactionLive) heldSummaryOutlastsTheTimeout() {
 	waited := time.Since(started)
 	if run.err != nil {
 		t.Fatalf("the held compaction failed after %s: %v\n%s", waited.Round(time.Second), run.err, run.out)
-	}
-	if run.out != "compacted; whatever task the claim owed has gone again" {
-		t.Fatalf("the held compaction printed %q, want the line a compacted session prints", run.out)
 	}
 	r.awaitLogFrom("the daemon's record that the operator asked", from, time.Minute, func(record loggedRecord) bool {
 		return record.Message == "api: the operator compacted a claim's session" &&

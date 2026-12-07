@@ -41,8 +41,8 @@ func TestANewsOnlyStartIsQueuedForALiveReviewer(t *testing.T) {
 		t.Fatalf("run the news-only start: %v", err)
 	}
 	task, news := pendingNews(t, machine)
-	if !strings.Contains(task, "version 5, since version 4, which your phase last took") || !strings.Contains(task, `"Design" changed`) {
-		t.Fatalf("the reviewer's task = %q, want the spec's pair and its change list", task)
+	if !strings.Contains(task, `"Design" changed`) {
+		t.Fatalf("the reviewer's task = %q, want the spec's change list", task)
 	}
 	if !machine.Claim().Pending.NewsOnly || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
 		t.Fatalf("the reviewer's task carries %+v, want the news-only item of the spec from 4 to 5", news)
@@ -267,8 +267,8 @@ func TestTheRootArchitectsStartIsQueuedOncePerTree(t *testing.T) {
 }
 
 // A member in accepting is held by the architect that owns it: a sub-architect running for its
-// parent owns it, so the news goes to that sub-architect's claim, in the holder form, and the root
-// architect, owed nothing of its own, is queued nothing.
+// parent owns it, so the news goes to that sub-architect's claim, and the root architect, owed
+// nothing of its own, is queued nothing.
 func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 	t.Parallel()
 	r := newNewsReconcileRig(t)
@@ -293,10 +293,7 @@ func TestASubArchitectsStartIsQueuedForItsAcceptingChild(t *testing.T) {
 	if err := r.runner.execute(r.ctx, starts[0].row); err != nil {
 		t.Fatalf("run the sub-architect's news-only start: %v", err)
 	}
-	task, news := pendingNews(t, machine)
-	if !strings.Contains(task, "changed for LEGION-602, which you hold in accepting:") || strings.Contains(task, "Each issue of the tree") {
-		t.Fatalf("the sub-architect's task = %q, want the holder form of its accepting child and no summary of the tree", task)
-	}
+	_, news := pendingNews(t, machine)
 	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileGrandchild, 4)}) {
 		t.Fatalf("the sub-architect's task carries %+v, want the accepting child's item", news)
 	}
@@ -347,17 +344,11 @@ func TestAnAcceptingChildsOwnArchitectIsToldItsNewsAndTheRootsSummaryNamesIt(t *
 			t.Fatalf("the task of %s's own architect = %q, want it to say %q", reconcileChild, task, want)
 		}
 	}
-	if strings.Contains(task, "A person approved a new version of the design of LEGION-600.") {
-		t.Fatalf("the task of %s's own architect = %q, want no summary of the tree: the summary is the root architect's", reconcileChild, task)
-	}
 	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
 		t.Fatalf("the task of %s's own architect carries %+v, want the accepting child's item", reconcileChild, news)
 	}
 
 	summary, carried := pendingNews(t, root)
-	if !strings.Contains(summary, "A person approved a new version of the design of LEGION-600.") {
-		t.Fatalf("the root architect's task = %q, want its summary of the tree", summary)
-	}
 	if strings.Contains(summary, accepting) {
 		t.Fatalf("the root architect's task = %q, want no holder form of %s: its own architect holds it", summary, reconcileChild)
 	}

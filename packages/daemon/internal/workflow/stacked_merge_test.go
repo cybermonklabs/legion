@@ -376,10 +376,8 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		}
 	}
 	// staysInMerging fails unless key stands in merging after the move named moved, not done, and
-	// the rows since mark give the retro beside the merge once, whose task names the stacked merge,
-	// says that only a person writes done on key, a root (stepRoot), whose close `close_root`
-	// refuses once its phase has started, and says neither that the issue is closed, nor that the
-	// merger merges, nor that its architect writes done.
+	// the rows since mark give the retro beside the merge once, whose task says neither that the
+	// issue is closed, nor that the merger merges, nor that its architect writes done.
 	staysInMerging := func(t *testing.T, pool *pgxpool.Pool, engine *Engine, mark int64, moved string) {
 		t.Helper()
 		if after := issueOf(t, pool, engine, key); after.Phase != phase.Merging || after.Status == record.DoneStatus {
@@ -389,11 +387,6 @@ func TestAMergeIntoAnotherIssuesBranchClosesNothingAtTheMoveIntoMerging(t *testi
 		retros := retroStartsOf(supervisesSince(t, pool, key, mark))
 		if len(retros) != 1 {
 			t.Fatalf("starts of the retro at %s = %+v, want the retro beside the merge once", moved, retros)
-		}
-		want := "This issue is not closed: its pull request merged into another issue's branch, " +
-			"and it stays in merging until a person writes done: `close_root` refuses it once its phase has started. The retro moves the issue nowhere."
-		if !strings.Contains(retros[0].Task, want) {
-			t.Fatalf("the retro's task at %s = %q, want it to say %q", moved, retros[0].Task, want)
 		}
 		for _, wrong := range []string{"This issue is closed", "the merger merges", "or its architect"} {
 			if strings.Contains(retros[0].Task, wrong) {

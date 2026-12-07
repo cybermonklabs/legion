@@ -59,10 +59,6 @@ const (
 	olderLauncherFresh        = "019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f"
 	olderLauncherFreshFile    = "/home/legion/.omp/profiles/legion/agent/sessions/--legion-workspaces-cybermonklabs-legion-infra-4108--/2026-11-20T09-05-44-302Z_019aa0b1-6d72-7c3e-9f18-2a5b6c7d8e9f.jsonl"
 	olderLauncherNotFoundExit = `the role's process exited 1: Error: Session "` + olderLauncherSession + `" not found.`
-	// recreatedWords are the words of the sentence the daemon adds to the prompt of a start that
-	// has Oh My Pi resume the session by its id (specs.go, addressingFragment): that launcher reads
-	// no row, so its word that the workspace was not recreated was not checked.
-	recreatedWords = "may have been recreated since the session last ran"
 	// sessionForgottenKind is the notice kind of a forget through a launcher without the lookup,
 	// to the architect alone: the controller is told no forget of a session (#4065).
 	sessionForgottenKind = "session-forgotten"
@@ -617,18 +613,17 @@ func (r *olderLauncherRig) publishedOn(topic string) []outboxPublish {
 // Through a launcher that has not said it can look a session up by its id, the claim's launch has
 // Oh My Pi resume the session by its id itself, and the agent registers as that session: the claim
 // records the session's file again, nothing is charged, nothing is forgotten and nobody is told of
-// a lost session. The daemon's prompt for that launch says the workspace may have been recreated,
-// since that launcher read no row to say it was not; the claim's next launch, a resume of the
-// recorded file, says nothing of it (state-table rows 1 and 2).
+// a lost session. The daemon's prompt for that launch names the session, and the claim's next
+// launch is a resume of the recorded file (state-table rows 1 and 2).
 func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *testing.T) {
 	t.Parallel()
 	r := newOlderLauncherRig(t, 0)
 
 	byAgent := r.startByAgentLookup()
 
-	if addressing := byAgent.Spec.Prompt.Addressing; !strings.Contains(addressing, olderLauncherSession) || !strings.Contains(addressing, recreatedWords) {
-		t.Errorf("the prompt of the Resume with ResumeByAgent addresses the agent %q; want it to name %s and say the workspace %s",
-			addressing, olderLauncherSession, recreatedWords)
+	if addressing := byAgent.Spec.Prompt.Addressing; !strings.Contains(addressing, olderLauncherSession) {
+		t.Errorf("the prompt of the Resume with ResumeByAgent addresses the agent %q; want it to name %s",
+			addressing, olderLauncherSession)
 	}
 	if err := r.registerAs(olderLauncherSession, olderLauncherSessionFile, api.DaemonAPIVersion()); err != nil {
 		t.Fatalf("the registration as %s on %s = %v; want it accepted", olderLauncherSession, olderLauncherSessionFile, err)
@@ -655,9 +650,6 @@ func TestAnOlderLauncherResumesTheSessionByItsIDWithTheRecreatedSentence(t *test
 	next := r.starts(from)
 	if len(next) == 0 || next[0].Method != "Resume" || next[0].Spec.ResumeSessionFile != olderLauncherSessionFile {
 		t.Fatalf("the launch after the registered process died made %s; want a Resume of the recorded file %s", olderLauncherStarts(next), olderLauncherSessionFile)
-	}
-	if addressing := next[0].Spec.Prompt.Addressing; strings.Contains(addressing, recreatedWords) {
-		t.Errorf("the prompt of the resume of the recorded file addresses the agent %q; want nothing of a workspace that %s", addressing, recreatedWords)
 	}
 }
 

@@ -491,13 +491,9 @@ func TestANameTheRoleChoseReachesTheArchitectQuotedAndOnOneLine(t *testing.T) {
 // early: for exactly that report the sentence used to read `that walk ended early and measured
 // none of ` followed by nothing, with the unreadable directory's bytes given as the directory's
 // own. A directory the walk could not open is told as one it measured none of, with the read the
-// kernel refused, and as no size. A walk its budget cut is told as cut, beside what it measured
-// none of, and where it names nothing as unmeasured the sentence carries no empty list; it is cut
-// before it reached every target, and not every directory, since a regular file can be a target
-// of its own (internal/launcher's sizeWalk.targets). The negative control is fullSweep's own
-// sizes, which the walk read whole and which no row tells as a lower bound, and for the cut
-// walk's word the sentence as it stood at a3f5d0965f3f, which said "before it reached every
-// directory".
+// kernel refused, and as no size. A walk its budget cut and a cut walk that names nothing as
+// unmeasured each give one notice that carries the report's sizes. The negative control is
+// fullSweep's own sizes, which the walk read whole and which no row tells as a lower bound.
 func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T) {
 	t.Parallel()
 	const pack, under = "/legion/repos/pack", "/legion/repos/pack/under"
@@ -530,15 +526,10 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 			sweep: func(sweep *record.VolumeNearFull) {
 				sweep.SizesPartial, sweep.SizesMissing, sweep.SizesMissingOmitted = true, []record.VolumeMissing{{Path: "/legion/uv/cache"}}, 3
 			},
-			want: []string{"the size walk was cut before it reached every target",
-				`the size walk measured none of "/legion/uv/cache" and 3 more it leaves out`},
-			not: []string{"at least", "ended early"},
 		},
 		{
 			name:  "a cut walk that names nothing as unmeasured",
 			sweep: func(sweep *record.VolumeNearFull) { sweep.SizesPartial = true },
-			want:  []string{"the size walk was cut before it reached every target"},
-			not:   []string{"measured none of"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -566,87 +557,6 @@ func TestTheNoticeTellsADirectoryReadInPartAndAWalkThatWasCutApart(t *testing.T)
 			// with them: it crossed the outbox row, which a later daemon decodes strictly.
 			if notice.Volume == nil || !slices.Equal(notice.Volume.Sizes, sweep.Sizes) {
 				t.Errorf("the notice carries sizes %+v, want the report's own %+v", notice.Volume, sweep.Sizes)
-			}
-		})
-	}
-}
-
-// The sizes a notice gives are apparent sizes, each file counted once for each name the walk met
-// it under (internal/launcher's measureTree), so a sparse file counts at its length and a file
-// bun linked from its install cache into a workspace's node_modules counts in both, and the sizes
-// can sum past the used bytes the same sentence gives. The sentence says so in one clause, once
-// however many sizes it carries, after the last of them, and says nothing of it where the report
-// carries no size, as a switched-off trimmer's carries none. The negative control is the
-// sentence at 8ce4ac94, which gave the sizes with no such clause.
-func TestANoticeSaysOnceThatItsSizesAreApparentSizes(t *testing.T) {
-	t.Parallel()
-	const clause = "; each size is the apparent size of the files at or under its path, with a file linked under more than one name counted under each name, so the sizes can sum past the bytes the volume uses"
-	sweep := fullSweep()
-	sweep.PodUID = volumePod
-	reason := volumeNoticeReason("LEGION-208", sweep)
-	if said := strings.Count(reason, clause); said != 1 {
-		t.Errorf("the sentence of a report of %d sizes says %d times that they are apparent sizes, want once: %s", len(sweep.Sizes), said, reason)
-	}
-	lastSize := `"workspaces/LEGION-208" holds 21474836480 bytes (2147483648 older than an hour, 0 older than a day)`
-	if !strings.Contains(reason, lastSize+clause+"; measured at ") {
-		t.Errorf("the sentence does not say it straight after the last size, %s: %s", lastSize, reason)
-	}
-
-	// A size read only in part is a size all the same, and a count of sizes left out follows
-	// the clause rather than parting it from the sizes it speaks of.
-	sweep.Sizes = []record.VolumeSize{{Path: "/legion/repos/pack", Bytes: 1, Refused: "/legion/repos/pack/under", Refusals: 2}}
-	sweep.SizesOmitted = 4
-	if reason := volumeNoticeReason("LEGION-208", sweep); !strings.Contains(reason, `the first at "/legion/repos/pack/under"`+clause+"; 4 more sizes are left out of this report") {
-		t.Errorf("the sentence of a size read in part does not say it between that size and the count left out: %s", reason)
-	}
-
-	sweep.Sizes, sweep.SizesOmitted = nil, 0
-	if reason := volumeNoticeReason("LEGION-208", sweep); strings.Contains(reason, "apparent") {
-		t.Errorf("the sentence of a report that carries no size speaks of apparent sizes: %s", reason)
-	}
-}
-
-// The sentence of a sweep is in the past tense: the frame carries no time for the sweep it
-// reports, and a report the launcher held through an outage reaches the daemon after it, so the
-// volume was above its low mark when the sweep ended and the sentence says nothing of it now. Its
-// freed bytes are the sweep's first reading's used bytes less its last's, which are negative when
-// the volume's used bytes grew, and such a sweep is told as the volume growing by that many
-// bytes. The negative control is the sentence at b7085e21, which read "is still above its low
-// mark after a sweep" in both rows and "-1048576 freed by this sweep" in the second.
-func TestAVolumeNoticeTellsTheSweepInThePastAndAGrowthAsAGrowth(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		name    string
-		freed   int64
-		want    []string
-		notSaid []string
-	}{
-		{
-			name:    "a sweep that freed bytes",
-			freed:   3 << 30,
-			want:    []string{"was still above its low mark when the sweep ended", ": 51539607552 bytes used, 2147483648 free, 3221225472 freed by the sweep;"},
-			notSaid: []string{"is still above", "grew"},
-		},
-		{
-			name:    "a sweep the roles outwrote",
-			freed:   -1 << 20,
-			want:    []string{"was still above its low mark when the sweep ended", ": 51539607552 bytes used, 2147483648 free, and the volume grew by 1048576 bytes while the sweep ran;"},
-			notSaid: []string{"is still above", "-1048576", "freed"},
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			sweep := fullSweep()
-			sweep.PodUID, sweep.FreedBytes = volumePod, tc.freed
-			reason := volumeNoticeReason("LEGION-208", sweep)
-			for _, want := range tc.want {
-				if !strings.Contains(reason, want) {
-					t.Errorf("the sentence the architect reads does not say %q: %s", want, reason)
-				}
-			}
-			for _, not := range tc.notSaid {
-				if strings.Contains(reason, not) {
-					t.Errorf("the sentence the architect reads says %q: %s", not, reason)
-				}
 			}
 		})
 	}

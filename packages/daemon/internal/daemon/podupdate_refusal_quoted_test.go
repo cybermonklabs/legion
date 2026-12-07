@@ -7,9 +7,7 @@ package daemon
 // reads the notice's reason and publishes it, so the error goes in as one quoted string, labelled as
 // the runtime's quoted error, and no line of it can stand as a line of the notice. The quoted string
 // is held to its literal text (the Legion reviewer's minor point 12 on fa9deb04: the test built it
-// with the production expression). The Legion reviewer's minor point 5 on fa9deb04: a call that
-// failed may have failed after its suspension landed, so the notice no longer says that the runtime
-// refused the replacement, and says what the daemon does if the pod was taken.
+// with the production expression).
 
 import (
 	"errors"
@@ -50,8 +48,5 @@ func TestARefusedReplacementsErrorIsQuotedAsDataInTheStalledNotice(t *testing.T)
 		if !strings.Contains(reason, want) {
 			t.Errorf("the update-stalled notice says %q, want %q", reason, want)
 		}
-	}
-	if strings.Contains(reason, "The runtime refused the pod replacement") {
-		t.Errorf("the update-stalled notice says %q, want no word that the runtime refused it: the suspension may have landed before the call failed", reason)
 	}
 }

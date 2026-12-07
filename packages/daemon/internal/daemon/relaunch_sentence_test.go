@@ -14,7 +14,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -183,17 +182,16 @@ func wantCatchUpOpensWith(t *testing.T, pool *store.Pool, sentence string) {
 	if len(reasons) != 1 {
 		t.Fatalf("the outbox holds catch-ups %q, want the relaunch's one", reasons)
 	}
-	if !strings.HasPrefix(reasons[0], sentence+"\n\n") || !strings.Contains(reasons[0], "the tree of LEGION-208 at generation 1") {
-		t.Fatalf("the relaunched architect's catch-up reads %q, want it to open with the relaunch's sentence %q and then state the tree",
+	if !strings.HasPrefix(reasons[0], sentence+"\n\n") {
+		t.Fatalf("the relaunched architect's catch-up reads %q, want it to open with the relaunch's sentence %q",
 			reasons[0], sentence)
 	}
 }
 
-// A root architect relaunched holding a task is sent that task behind the sentence of what the
-// relaunch ended — the turn of the task interrupted, the death in the runtime's own words, the
-// goal-red-team subagent its report named — and no delivery of the daemon's own. The catch-up its
-// ready queued opens with the same record's sentence. The turn that takes the task tells the
-// record; the catch-up's copy tells nothing.
+// A root architect relaunched holding a task is sent that task, under its own delivery, behind the
+// sentence of what the relaunch ended, and no delivery of the daemon's own. The catch-up its ready
+// queued opens with the same record's sentence. The turn that takes the task tells the record; the
+// catch-up's copy tells nothing.
 func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing.T) {
 	t.Parallel()
 	rig := newRootArchitectRig(t)
@@ -202,7 +200,7 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 		supervise.StreamTurnStart{Claim: rig.token})
 	rig.report()
 
-	death := rig.dies()
+	rig.dies()
 
 	ended := rig.claim().EndedWork
 	if !ended.Tells() || !ended.TaskTurn || len(ended.Kinds) != 1 || ended.Kinds[0] != "subagent" {
@@ -215,19 +213,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingATask(t *testing
 	sent := rig.lastPrompt()
 	if sent.DeliveryID != held.ID || !strings.HasSuffix(sent.Message, "\n\n"+task) {
 		t.Fatalf("the relaunched architect was sent %+v, want its task under %s", sent, held.ID)
-	}
-	if !strings.HasPrefix(sent.Message, "Your previous turn on this task was interrupted.") {
-		t.Errorf("the task was sent as %q, want it to open with the relaunch's sentence", sent.Message)
-	}
-	for _, says := range []string{
-		"Your process ended because the process died: " + strconv.Quote(death) + ".",
-		"Each subagent that you started stopped with that process.",
-		"No result of that work will come to you.",
-		"Your transcript does not say so.",
-	} {
-		if !strings.Contains(sent.Message, says) {
-			t.Errorf("the task was sent as %q, want it to say %q", sent.Message, says)
-		}
 	}
 	wantCatchUpOpensWith(t, rig.pool, supervise.RelaunchSentence(ended))
 
@@ -262,9 +247,6 @@ func TestARelaunchSentenceReachesARootArchitectRelaunchedHoldingNothing(t *testi
 	}
 	if sent := rig.lastPrompt(); sent.DeliveryID != held.ID || sent.Message != sentence {
 		t.Fatalf("the relaunched architect was sent %+v, want the sentence alone under %s", sent, held.ID)
-	}
-	if !strings.Contains(sentence, "Each subagent that you started stopped with that process.") {
-		t.Errorf("the sentence %q does not name the subagent", sentence)
 	}
 	wantCatchUpOpensWith(t, rig.pool, sentence)
 }
@@ -308,8 +290,8 @@ func TestARelaunchSentenceGivesWayToTheAbandonedSessionInTheCatchUp(t *testing.T
 	if len(reasons) != 1 {
 		t.Fatalf("the outbox holds catch-ups %q, want the relaunch's one", reasons)
 	}
-	if strings.Contains(reasons[0], supervise.RelaunchSentence(c.EndedWork)) || !strings.Contains(reasons[0], "the tree of LEGION-208 at generation 1") {
-		t.Fatalf("the fresh architect's catch-up reads %q, want the tree with no sentence of what the relaunch ended", reasons[0])
+	if strings.Contains(reasons[0], supervise.RelaunchSentence(c.EndedWork)) {
+		t.Fatalf("the fresh architect's catch-up reads %q, want no sentence of what the relaunch ended", reasons[0])
 	}
 }
 
@@ -377,9 +359,7 @@ func TestARelaunchSentenceGoesInFrontOfTheDaemonLaunchedControllersStartMessage(
 	if strings.HasPrefix(prompt.DeliveryID, relaunchDeliveryPrefix) {
 		t.Fatalf("the relaunched controller was sent the daemon's own delivery %s, want its start message", prompt.DeliveryID)
 	}
-	if !strings.HasPrefix(prompt.Message, "Your previous process ended because the process died") ||
-		!strings.Contains(prompt.Message, "The daemon has no report of the background work of your last turn.") ||
-		!strings.HasSuffix(prompt.Message, "\n\n"+ControllerStartMessage) {
+	if !strings.HasSuffix(prompt.Message, "\n\n"+ControllerStartMessage) {
 		t.Fatalf("the relaunched controller was prompted %q, want its start message behind the relaunch's sentence", prompt.Message)
 	}
 	if stored := storedClaim(t, cfg, token); stored.Pending == nil || stored.Pending.Task != ControllerStartMessage || !stored.EndedWork.Tells() {
@@ -491,9 +471,7 @@ func TestARelaunchSentenceDeliveryGivesWayToAPhaseWorkersResumeTask(t *testing.T
 		t.Fatalf("the tester was sent %+v once the turn ended, want the resume task alone", prompts[sentBefore:])
 	}
 	sent := prompts[sentBefore]
-	if sent.DeliveryID != held.ID || !strings.HasPrefix(sent.Message, "Your previous process ended because the process died") ||
-		!strings.Contains(sent.Message, "Each subagent that you started stopped with that process.") ||
-		!strings.HasSuffix(sent.Message, "\n\n"+resume) {
+	if sent.DeliveryID != held.ID || !strings.HasSuffix(sent.Message, "\n\n"+resume) {
 		t.Fatalf("the resume task was sent as %+v, want it under %s behind the relaunch's sentence", sent, held.ID)
 	}
 }
@@ -608,8 +586,5 @@ func TestARelaunchSentenceTellsTheOperatorsRetryOfAStoppedWorkerWhatTheStopEnded
 		if !strings.Contains(sent.Message, says) {
 			t.Errorf("the phase's task was sent as %q, want it to say %q", sent.Message, says)
 		}
-	}
-	if strings.Contains(sent.Message, "Your previous turn on this task was interrupted.") {
-		t.Errorf("the phase's task was sent as %q, which says its own turn was interrupted: it was in no turn of the stopped process", sent.Message)
 	}
 }

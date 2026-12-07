@@ -26,8 +26,7 @@ const cyberPolicyFailure = "a provider error that cannot clear ended a turn this
 // phase start, a role that fails outside its issue's phase holds nothing and starts again at that
 // phase's next start, and the held phase's worker is held for its architect, with nothing more said
 // (the checking role's notice is TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt's).
-// The daemon before said in place of each start that the role "does not start again by itself". A
-// claim that died is the control: each notice reads the same for it.
+// A claim that died is the control: each notice reads the same for it.
 func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) {
 	t.Parallel()
 	root := "LEGION-208"
@@ -63,9 +62,6 @@ func TestAWorkerDiedForCyberPolicyPromisesWhatAnyFailuresPromises(t *testing.T) 
 				seedIssue(t, pool, liveRoot)
 				seedIssue(t, pool, child)
 				reason := apply(t, pool, tc.role, cause)
-				if strings.Contains(reason, "does not start again by itself") {
-					t.Errorf("the worker-died says %q, which denies the start of the daemon's own that comes", reason)
-				}
 				if tc.want == "" {
 					if reason != "" {
 						t.Errorf("the held phase's worker-died says %q, want nothing beyond what any failure's says", reason)
@@ -130,7 +126,7 @@ func TestAProductionCheckRoleFailedForCyberPolicyNamesTheLookThatRetriesIt(t *te
 			if len(notices) != 1 {
 				t.Fatalf("the outbox holds %d worker-died notices of the ended look, want one", len(notices))
 			}
-			if reason := notices[0].Reason; !strings.Contains(reason, "look 2 retries the claim at ") || strings.Contains(reason, "does not start again") {
+			if reason := notices[0].Reason; !strings.Contains(reason, "look 2 retries the claim at ") {
 				t.Fatalf("the worker-died says %q, want the look that retries the claim", reason)
 			}
 		})

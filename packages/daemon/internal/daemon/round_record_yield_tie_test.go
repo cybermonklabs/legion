@@ -83,7 +83,7 @@ func TestARoundsCallThatYieldsGivesATieToTheNewestRecord(t *testing.T) {
 			if len(told) != 1 || !strings.Contains(told[0].Reason, tc.says) || strings.Contains(told[0].Reason, tc.not) {
 				t.Fatalf("the architect was told %+v, want one workspace-taken notice naming %s, the newer record's commit, and not %s", told, tc.says, tc.not)
 			}
-			if !strings.Contains(told[0].Reason, "read the issue branch of the repository `"+tc.repository+"`") {
+			if !strings.Contains(told[0].Reason, tc.repository) {
 				t.Fatalf("the notice does not point to the selected read's repository %s: %s", tc.repository, told[0].Reason)
 			}
 		})

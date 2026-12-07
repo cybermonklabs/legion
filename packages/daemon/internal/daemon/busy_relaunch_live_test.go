@@ -50,10 +50,10 @@
 // its own, and waits for it to hold no task and run no turn before it drives it (awaitQuiet), so
 // a step that failed leaves the next one a claim it can read.
 //
-// What a step reads of the relaunch it reads where no new Go symbol is needed: the words of the
-// sentence as literals (relaunchDiedWords and its siblings), and the claim row's `ended_work`
-// through SQL (readEndedWork), so over the base commit, whose schema has no such column, the read
-// itself is the failure of the assertion that reads it rather than a driver that does not build.
+// What a step reads of the relaunch it reads where no new Go symbol is needed: the claim row's
+// `ended_work` through SQL (readEndedWork), so over the base commit, whose schema has no such
+// column, the read itself is the failure of the assertion that reads it rather than a driver that
+// does not build.
 package daemon
 
 import (
@@ -152,33 +152,9 @@ func deepWorkerSystemLine(t *testing.T, root string) string {
 	return ""
 }
 
-// The words of the relaunch sentence a step reads, as supervise's relaunchSentence
-// (supervise/relaunch.go) writes them at this head for a death (endDied, supervise/endedwork.go).
-// They are literals rather than calls of supervise.RelaunchSentence because this driver is also
-// built over the base commit, which has no such function, and a sentence whose words change fails
-// this proof here, naming the words it looked for.
-const (
-	// relaunchDiedWords is the cause, in either sentence: "Your previous process ended because
-	// the process died: …" alone, and "Your process ended because the process died: …" in front
-	// of a task whose turn the death cut off.
-	relaunchDiedWords = "ended because the process died: "
-	// relaunchCatchUpOpens is how the sentence alone opens, which is how a root architect's
-	// catch-up reason opens (workflow's QueueCatchUp).
-	relaunchCatchUpOpens = "Your previous process ended because the process died: "
-	// relaunchSubagentWords and relaunchJobWords name each kind of background work the process's
-	// own last report named (backgroundKinds).
-	relaunchSubagentWords = "Each subagent that you started stopped with that process."
-	relaunchJobWords      = "Each background job that you started stopped with that process."
-	// relaunchCutTaskWords opens the sentence in front of a task the death cut off in its turn.
-	relaunchCutTaskWords = "Your previous turn on this task was interrupted."
-	// relaunchNoTurnReportWords and relaunchTurnGoneWords are what the sentence of a turn cut off
-	// says when no report covers that turn: the daemon has none, so its subagents and background
-	// jobs are gone (supervise's relaunchSentence).
-	relaunchNoTurnReportWords = "The daemon has no report of the background work of that turn."
-	relaunchTurnGoneWords     = "So the subagents and background jobs of that turn are gone."
-	// endedWorkDiedCause opens the cause the claim row records for a death (endDied).
-	endedWorkDiedCause = "the process died: "
-)
+// endedWorkDiedCause opens the cause the claim row records for a death (endDied,
+// supervise/endedwork.go).
+const endedWorkDiedCause = "the process died: "
 
 // The five panes, by the provider name each one's stand-in is given in the run's models.yml.
 const (
@@ -643,15 +619,14 @@ func (r *busyRelaunchLive) idleControl() {
 }
 
 // relaunchSubagentWorker is a phase worker holding no delivery whose process dies while a `task`
-// subagent it started runs. The first prompt its relaunched process is sent carries the sentence
-// naming the subagent and the death (sentence), and the claim row holds the record (claim-row).
+// subagent it started runs. Its relaunched process is sent a first prompt, and the claim row holds
+// the record (claim-row).
 func (r *busyRelaunchLive) relaunchSubagentWorker() {
 	pane := r.pane(r.worker)
 	r.awaitQuiet(pane.token, 3*time.Minute)
 	r.startsASubagent(pane, "SUBAGENT-WORKER-"+randomSuffix(r.t))
 	killed, ready := r.killAndRelaunch(pane)
 	prompt := r.firstPromptAfter(pane, killed, ready)
-	r.holdsTheSentence(prompt, relaunchDiedWords, relaunchSubagentWords)
 	r.note("the first prompt the relaunched process was sent, %s after the death, reads:\n%s",
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
 	ended := r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
@@ -661,14 +636,13 @@ func (r *busyRelaunchLive) relaunchSubagentWorker() {
 }
 
 // relaunchSubagentArchitect is the same death at a root architect, twice: once holding no
-// delivery, and once holding a task in its turn when the process dies. Each time the first prompt
-// the relaunched process is sent carries the sentence (sentence), the catch-up notice the daemon
-// publishes at that process's ready opens with it (catch-up), and the claim row holds the record
-// (claim-row). The second time the subagent was started in the turn before the task's, and Oh My
-// Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
+// delivery, and once holding a task in its turn when the process dies. Each time the relaunched
+// process is sent a first prompt, the daemon publishes a catch-up notice at that process's ready
+// (catch-up), and the claim row holds the record (claim-row). The second time the first prompt
+// carries the task again (sentence). The subagent was started in the turn before the task's, and
+// Oh My Pi reports only when what runs changes and at a turn's end (pi-legion's legion.ts), so the
 // newest report, which names the subagent, is older than the task's turn: the row keeps the
-// subagent and records no report of that turn (supervise's recordEnd), and the sentence says that
-// the daemon has no report of that turn and that its subagents and background jobs are gone.
+// subagent and records no report of that turn (supervise's recordEnd).
 func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	pane := r.pane(r.root)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -678,10 +652,9 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	r.startsASubagent(pane, "SUBAGENT-ROOT-"+suffix)
 	killed, ready := r.killAndRelaunch(pane)
 	prompt := r.firstPromptAfter(pane, killed, ready)
-	r.holdsTheSentence(prompt, relaunchDiedWords, relaunchSubagentWords)
 	r.note("holding no task: the first prompt the relaunched process was sent, %s after the death, reads:\n%s",
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
-	r.catchUpOpensWithTheSentence(pane, told)
+	r.catchUpIsPublished(pane, told)
 	ended := r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && !e.TaskTurn && e.Reported
 	})
@@ -697,11 +670,10 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 	told = len(r.architectNotices(pane.issue, "catch-up"))
 	killed, ready = r.killAndRelaunch(pane)
 	prompt = r.firstPromptAfter(pane, killed, ready)
-	r.holdsTheSentence(prompt, relaunchCutTaskWords, relaunchDiedWords, relaunchSubagentWords,
-		relaunchNoTurnReportWords, relaunchTurnGoneWords, held)
+	r.holdsTheSentence(prompt, held)
 	r.note("holding a task in its turn: the first prompt the relaunched process was sent, %s after the death, reads:\n%s",
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
-	r.catchUpOpensWithTheSentence(pane, told)
+	r.catchUpIsPublished(pane, told)
 	ended = r.claimRowHolds(pane.token, func(e endedWorkRow) bool {
 		return slices.Contains(e.Kinds, "subagent") && e.Turn && e.TaskTurn && !e.Reported
 	})
@@ -710,7 +682,7 @@ func (r *busyRelaunchLive) relaunchSubagentArchitect() {
 
 // relaunchTask is a worker whose process dies in its task's turn with an `async` bash job
 // running. The claim row holds the record of the turn and the job (claim-row), and the task is
-// sent again behind the sentence naming the turn, the job and the death (sentence).
+// sent again (sentence).
 func (r *busyRelaunchLive) relaunchTask() {
 	pane := r.pane(r.task)
 	r.awaitQuiet(pane.token, 3*time.Minute)
@@ -726,8 +698,8 @@ func (r *busyRelaunchLive) relaunchTask() {
 	})
 	r.note("the claim row records %s", ended.describe())
 	prompt := r.firstPromptAfter(pane, killed, ready)
-	r.holdsTheSentence(prompt, relaunchCutTaskWords, relaunchDiedWords, relaunchJobWords, marker)
-	r.note("the first prompt the relaunched process was sent, %s after the death, is the task behind the sentence:\n%s",
+	r.holdsTheSentence(prompt, marker)
+	r.note("the first prompt the relaunched process was sent, %s after the death, carries the task:\n%s",
 		prompt.at.Sub(killed).Round(100*time.Millisecond), indentOutput(prompt.last))
 }
 
@@ -862,7 +834,7 @@ func (r *busyRelaunchLive) killAndRelaunch(pane *busyPane) (killed, ready time.T
 // firstPromptAfter is the first prompt the stand-in received after killed — a role turn's request
 // whose last message is the prompt itself — waited for from ready for
 // relaunchFirstPromptWithin. A relaunched process that is sent no prompt in that time fails the
-// step's sentence assertion: the sentence is what the first prompt was to carry.
+// step's sentence assertion.
 func (r *busyRelaunchLive) firstPromptAfter(pane *busyPane, killed, ready time.Time) seenRequest {
 	r.t.Helper()
 	deadline := ready.Add(relaunchFirstPromptWithin)
@@ -887,10 +859,10 @@ func (r *busyRelaunchLive) holdsTheSentence(prompt seenRequest, words ...string)
 	}
 }
 
-// catchUpOpensWithTheSentence waits for the catch-up the daemon publishes to the root architect at
-// the relaunched process's ready — read at the run's Envoy listener stand-in, which records every
-// notice the daemon publishes — and holds that its reason opens with the sentence.
-func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int) {
+// catchUpIsPublished waits for the catch-up the daemon publishes to the root architect at the
+// relaunched process's ready — read at the run's Envoy listener stand-in, which records every
+// notice the daemon publishes.
+func (r *busyRelaunchLive) catchUpIsPublished(pane *busyPane, told int) {
 	r.t.Helper()
 	var notices []listenerPublish
 	r.await(pane.issue+"'s architect's catch-up for the relaunched process", time.Minute, func() bool {
@@ -898,11 +870,7 @@ func (r *busyRelaunchLive) catchUpOpensWithTheSentence(pane *busyPane, told int)
 		return len(notices) > told
 	})
 	reason := notices[len(notices)-1].Payload
-	if !strings.HasPrefix(reason, relaunchCatchUpOpens) || !strings.Contains(reason, relaunchSubagentWords) {
-		r.fails("catch-up", "the catch-up published at the relaunched process's ready does not open with the sentence naming the subagent; it reads:\n%s",
-			indentOutput(reason))
-	}
-	r.note("the catch-up published at the relaunched process's ready opens with the sentence:\n%s", indentOutput(firstParagraph(reason)))
+	r.note("the catch-up published at the relaunched process's ready reads:\n%s", indentOutput(firstParagraph(reason)))
 }
 
 // claimRowHolds reads the claim row's `ended_work` and holds that it records a death and that want

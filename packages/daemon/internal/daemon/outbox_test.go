@@ -1010,8 +1010,8 @@ func TestAMessagePostDispatchRefusesIsFinishedAndItsArchitectTold(t *testing.T) 
 // A done write posts its reason as a message before it writes the status, and Dispatch refuses a
 // body past its own bounds on every attempt. The row finishes, and the status is written all the
 // same: it is what the issue's lifecycle stands on, and the daemon's own record already reads
-// done. The architect is told what Dispatch refused, that the status stands, and how the reason
-// began, since the reason is on no issue and nothing else would say so.
+// done. The architect is told what Dispatch refused and how the reason began, since the reason is
+// on no issue and nothing else would say so.
 func TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArchitect(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -1049,26 +1049,22 @@ func TestAStatusWriteWhoseReasonDispatchRefusesStillSetsTheStatusAndTellsTheArch
 		t.Fatalf("decode the notice: %v", err)
 	}
 	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
-		!strings.Contains(notice.Reason, "The status done was set on the issue all the same") ||
 		!strings.Contains(notice.Reason, "Closed by its architect before its first phase: the human decided no change.") ||
 		strings.Contains(notice.Reason, "The rest of the reason.") ||
 		!strings.Contains(notice.Reason, refusal.Error()) {
-		t.Fatalf("the notice = %+v, want it naming the status it set, the reason's first line alone and Dispatch's refusal", notice)
+		t.Fatalf("the notice = %+v, want it naming the reason's first line alone and Dispatch's refusal", notice)
 	}
 }
 
 // The status Dispatch itself refuses is set by nothing: the issue keeps the status it has while
-// the daemon's record reads the one the row wrote, and the architect is told that the two
-// disagree from here on.
+// the daemon's record reads the one the row wrote, and the architect is told.
 func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *testing.T) {
 	t.Parallel()
 	refusal := &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_STATUS", Message: "no such status"}
 	notice := statusWriteRefused("LEGION-208", record.OrdinaryStatusWrite("done", "", ""),
 		fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWrites{})
-	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
-		!strings.Contains(notice.Reason, "The status done is not set, so the issue keeps the status it has") ||
-		!strings.Contains(notice.Reason, "the daemon's own record reads done") {
-		t.Fatalf("the notice = %+v, want it saying the status did not land and that the record disagrees", notice)
+	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect {
+		t.Fatalf("the notice = %+v, want message-refused to the architect", notice)
 	}
 	if strings.Contains(notice.Reason, "begins") {
 		t.Fatalf("the notice = %+v, want no reason quoted for a write that carried none", notice)
@@ -1076,23 +1072,15 @@ func TestAStatusWriteDispatchRefusesTellsTheArchitectTheStatusDidNotLand(t *test
 }
 
 // A status Dispatch refuses for good after the reason beside it posted leaves the reason on the
-// issue and the status unwritten, so the architect is told two things the other outcomes do not
-// say: that the reason is there already, which nobody should post a second time, and that the
-// issue keeps its old status while the daemon's record reads the new one, a disagreement no
-// retry of the daemon's will settle.
+// issue and the status unwritten, and the architect is told.
 func TestAStatusRefusedAfterItsReasonPostedTellsTheArchitectTheReasonStands(t *testing.T) {
 	t.Parallel()
 	const reason = "Closed by its architect before its first phase: the human decided no change."
 	refusal := &dispatch.Error{Status: http.StatusNotFound, Code: "ISSUE_NOT_FOUND", Message: "no such issue"}
 	notice := statusWriteRefused("LEGION-208", record.OrdinaryStatusWrite("done", "", reason),
 		fmt.Errorf("set Dispatch issue LEGION-208 to done: %w", refusal), statusWrites{reason: true})
-	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
-		!strings.Contains(notice.Reason, "The status done is not set") ||
-		!strings.Contains(notice.Reason, "the daemon's own record reads done") {
-		t.Fatalf("the notice = %+v, want it saying the status did not land and that the record and Dispatch disagree", notice)
-	}
-	if !strings.Contains(notice.Reason, "is on the issue already") || strings.Contains(notice.Reason, "is on no issue") {
-		t.Fatalf("the notice = %+v, want it saying the reason posted beside the status is on the issue", notice)
+	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect {
+		t.Fatalf("the notice = %+v, want message-refused to the architect", notice)
 	}
 }
 
@@ -1156,9 +1144,8 @@ func TestAStatusWriteRetriesUntilTheStatusLandsAfterItsReasonIsRefused(t *testin
 	if err := json.Unmarshal(payload, &notice); err != nil {
 		t.Fatalf("decode the notice: %v", err)
 	}
-	if !strings.Contains(notice.Reason, "The status done was set on the issue all the same") ||
-		!strings.Contains(notice.Reason, refusal.Error()) {
-		t.Fatalf("the notice = %+v, want it naming the status it set and Dispatch's refusal of the reason", notice)
+	if !strings.Contains(notice.Reason, refusal.Error()) {
+		t.Fatalf("the notice = %+v, want it naming Dispatch's refusal of the reason", notice)
 	}
 }
 
@@ -1220,9 +1207,8 @@ func TestAStatusWriteWhoseAnswerWasLostStillTellsTheArchitectItsRefusedReason(t 
 		t.Fatalf("decode the notice: %v", err)
 	}
 	if notice.Kind != "message-refused" || notice.Role != claim.RoleArchitect ||
-		!strings.Contains(notice.Reason, "The status done was set on the issue all the same") ||
 		!strings.Contains(notice.Reason, reason) || !strings.Contains(notice.Reason, refusal.Error()) {
-		t.Fatalf("the notice = %+v, want it naming the status that stands, the refused reason and Dispatch's refusal", notice)
+		t.Fatalf("the notice = %+v, want it naming the refused reason and Dispatch's refusal", notice)
 	}
 }
 

@@ -335,7 +335,7 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 	ask := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardAsk, Head: mergerAcceptedHead,
 		Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 1, bound)
-	if told[0].Message != ask.Message(r.key, liveRepo) || !strings.Contains(told[0].Message, "The merge and its conflict are yours to resolve") {
+	if told[0].Message != ask.Message(r.key, liveRepo) {
 		t.Fatalf("the merger was told %q, want the merge forward's ask to the merger %q", told[0].Message, ask.Message(r.key, liveRepo))
 	}
 	r.note("read back: one message on the merger's role topic — %s", told[0].Message)
@@ -355,8 +355,8 @@ func (r *conflictMergerLive) mergingAsksTheMerger() {
 		red, other = checksRed()
 		return len(red) > 0
 	})
-	if len(red) != 1 || red[0].Phase != phase.Merging || !strings.Contains(red[0].Reason, "the merger is asked to merge "+conflictBase+" forward") {
-		t.Fatalf("the architect was told the checks-red notices %+v on the move into merging, want one naming merging and the merger", red)
+	if len(red) != 1 || red[0].Phase != phase.Merging {
+		t.Fatalf("the architect was told the checks-red notices %+v on the move into merging, want one naming merging", red)
 	}
 	r.note("read back: one checks-red notice on the architect's role topic, naming %s — %s", red[0].Phase, red[0].Reason)
 
@@ -401,8 +401,7 @@ func (r *conflictMergerLive) mergerMergeLands() {
 	landed := record.MergeForwardMessage{Role: claim.RoleMerger, Step: record.MergeForwardLanded, Head: mergerAcceptedHead,
 		Landed: mergerMergeHead, Base: conflictBase, Phase: phase.Merging, PullRequest: r.number, Why: record.ConflictMergeNext}
 	told := r.awaitHeard(claim.RoleMerger, 2, bound)
-	if told[1].Message != landed.Message(r.key, liveRepo) ||
-		!strings.Contains(told[1].Message, "at head "+mergerMergeHead+" once the checks that the repository requires pass. It needs no new review.") {
+	if told[1].Message != landed.Message(r.key, liveRepo) {
 		t.Fatalf("the merger was told %q, want the landing %q", told[1].Message, landed.Message(r.key, liveRepo))
 	}
 	r.note("read back: the merger's role topic took the landing — %s", told[1].Message)

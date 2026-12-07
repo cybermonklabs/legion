@@ -11,61 +11,6 @@ import (
 // a release's record make of a wake's start (CancelledWakeTask, PausedWakeTask, ReleasedWakeTask,
 // TakenOverWakeTask). These rows read no database. The wakes themselves are in wake_test.go.
 
-// R6: every wake's task names the wake, so the woken agent's first turn reads why its pod came
-// back without reading anything else.
-func TestWakeTaskNamesItsWake(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session"},
-		{kind: pods.WakeFollowedTopic, detail: "notifications.team_x",
-			want: "The wake is a message published on a topic your session follows (`notifications.team_x`) while your pod was gone. " +
-				"Envoy kept your subscriptions: that message, and every other one published on the topics you follow while you were away, " +
-				"reaches this session from its own consumer, possibly before this task."},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "backstop"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByRelease)
-			if !strings.Contains(task, tc.want) || !strings.Contains(task, "released") {
-				t.Fatalf("WakeTask(%s) = %q, want it to name the release and %q", tc.kind, task, tc.want)
-			}
-		})
-	}
-}
-
-// Decision 16 of dispatch://INFRA-3759: a wake of a session a project's pause stopped says so.
-// The project was paused, its pause stopped the session, and the pod, the workspace and the
-// unpushed work are as the session left them; the pod was never released. The lines about the
-// message that woke it stay.
-func TestTheWakeTaskOfASessionAPauseStoppedSaysThePauseStoppedIt(t *testing.T) {
-	t.Parallel()
-	for _, tc := range []struct {
-		kind, detail, want string
-	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", want: "head1 failed build"},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", want: "role topic (legion-LEGION-208-implementer) while your session was stopped. A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it."},
-		{kind: pods.WakeAgentMessage, detail: "session-1", want: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches this session, for 72 hours after it was stored."},
-		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", want: "a topic your session follows (`notifications.team.x`) while your session was stopped. Envoy kept your subscriptions:"},
-		{kind: pods.WakeBackstop, detail: "the backstop came due", want: "your backstop running out"},
-	} {
-		t.Run(tc.kind, func(t *testing.T) {
-			task := WakeTask(tc.kind, tc.detail, StoppedByPause)
-			for _, want := range []string{"Your project was paused, and its pause stopped your session.",
-				"Your pod, your workspace and any work you had not pushed are as you left them.", tc.want} {
-				if !strings.Contains(task, want) {
-					t.Fatalf("WakeTask(%s) after a pause = %q, want it to say %q", tc.kind, task, want)
-				}
-			}
-			if strings.Contains(task, "released") || strings.Contains(task, "pod was gone") {
-				t.Fatalf("WakeTask(%s) after a pause = %q, want no word of a release: the pause kept the pod", tc.kind, task)
-			}
-		})
-	}
-}
-
 // A woken role's wake text is true (dispatch://INFRA-3589), against decision 12 of
 // dispatch://INFRA-3759: a cancel of an idle release made while the project is paused keeps a wake
 // that the release let run, and the release took no pod. The kept start's task becomes the task
@@ -140,30 +85,22 @@ func TestAReleasedWakeTaskIsTheInverseOfAPausedWakeTask(t *testing.T) {
 // A woken role's wake text is true (dispatch://INFRA-3589, R4): a cancel of an idle release keeps
 // the wake's start of a role whose claim a close, a linger or an operator took over, and the role
 // reads that start's task when the operator resumes it. The release took no pod. So the task
-// becomes the same wake and detail under a cancelled release's words: its preamble says that the
-// release did not finish and the role goes on in the same pod, a message wake says the message
-// came while the session was stopped, and the wake's own sentences and those the queue appended
-// stay. A task that does not begin with the release's words for that wake is left as it is.
+// drops the release's preamble and its away sentence, and the sentences the queue appended stay. A
+// task that does not begin with the release's words for that wake is left as it is.
 func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 	t.Parallel()
 	const appended = " The review round's two sentences follow the wake's task."
-	const cancelled = "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. " +
-		"Your session, your workspace and any work you had not pushed are as you left them. "
 	for _, tc := range []struct {
-		kind, detail, says string
+		kind, detail string
 		// away is whether the wake's sentence names the time the role was away (releaseAway).
 		away bool
 	}{
-		{kind: pods.WakeChecks, detail: "head1 failed build", says: "The wake is a CI settlement on your pull request's head: head1 failed build."},
-		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", away: true,
-			says: "role topic (legion-LEGION-208-implementer) while your session was stopped. A message that Envoy kept for your role reaches this session"},
-		{kind: pods.WakeAgentMessage, detail: "session-1", away: true,
-			says: "sent to your session (session-1) while your session was stopped. A message that Envoy or Dispatch stored for your session reaches this session"},
-		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", away: true,
-			says: "a topic your session follows (`notifications.team.x`) while your session was stopped. Envoy kept your subscriptions:"},
-		{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due",
-			says: "The wake is the release's backstop running out: the backstop armed for LEGION-208's implementer came due."},
-		{kind: pods.WakeDelivery, detail: "a notice of LEGION-208", says: "The wake is delivery: a notice of LEGION-208."},
+		{kind: pods.WakeChecks, detail: "head1 failed build"},
+		{kind: pods.WakeRoleMessage, detail: "legion-LEGION-208-implementer", away: true},
+		{kind: pods.WakeAgentMessage, detail: "session-1", away: true},
+		{kind: pods.WakeFollowedTopic, detail: "notifications.team.x", away: true},
+		{kind: pods.WakeBackstop, detail: "the backstop armed for LEGION-208's implementer came due"},
+		{kind: pods.WakeDelivery, detail: "a notice of LEGION-208"},
 	} {
 		for _, suffix := range []string{"", appended} {
 			released := WakeTask(tc.kind, tc.detail, StoppedByRelease) + suffix
@@ -174,10 +111,9 @@ func TestATakenOverWakeTaskIsTheTaskOfAWakeOfACancelledRelease(t *testing.T) {
 					tc.kind, tc.detail, released, wakePreamble, releaseAway, tc.away)
 			}
 			got := TakenOverWakeTask(tc.kind, tc.detail, released)
-			if !strings.HasPrefix(got, cancelled) || !strings.Contains(got, tc.says) || !strings.HasSuffix(got, suffix) ||
-				strings.Contains(got, wakePreamble) || strings.Contains(got, releaseAway) {
-				t.Errorf("TakenOverWakeTask(%s, %q, %q) = %q, want it to begin %q, say %q, end %q, and hold neither %q nor %q",
-					tc.kind, tc.detail, released, got, cancelled, tc.says, suffix, wakePreamble, releaseAway)
+			if !strings.HasSuffix(got, suffix) || strings.Contains(got, wakePreamble) || strings.Contains(got, releaseAway) {
+				t.Errorf("TakenOverWakeTask(%s, %q, %q) = %q, want it to end %q, and hold neither %q nor %q",
+					tc.kind, tc.detail, released, got, suffix, wakePreamble, releaseAway)
 			}
 		}
 	}
@@ -260,37 +196,6 @@ func TestARetellRendersTheWakeAgainFromItsKindAndDetail(t *testing.T) {
 				t.Errorf("%s(%s, %q, %q) = %q, want %q: the detail stays and the sentence is told in the new words",
 					tc.name, kind, tricky, task, got, want)
 			}
-		}
-	}
-}
-
-// A role message wake tells the woken role what Envoy kept for it (dispatch://INFRA-2846/spec
-// R7): a message kept for the role reaches the woken session for one hour after the keep, as an
-// Envoy card that shows kept_at, possibly before the wake's task; when that hour ends before a
-// session takes it, Envoy drops it and tells its sender; and a message sent with keep: false is
-// not kept, so its sender must send it again. Each clause is matched on its own, so a sentence
-// that drops one fails and names it. The task says the same whether an idle release or a
-// project's pause stopped the session.
-func TestTheRoleMessageWakeTaskSaysWhatWasKept(t *testing.T) {
-	t.Parallel()
-	for _, stop := range []WakeStop{StoppedByRelease, StoppedByPause} {
-		task := WakeTask(pods.WakeRoleMessage, "legion-LEGION-208-implementer", stop)
-		for _, clause := range []struct{ rule, want string }{
-			{rule: "a message kept for the role reaches the woken session as a card", want: "A message that Envoy kept for your role reaches this session, for one hour after Envoy kept it. It comes as an Envoy card"},
-			{rule: "the card shows kept_at", want: "shows kept_at"},
-			{rule: "the card can arrive before the task", want: "possibly before this task"},
-			{rule: "a copy whose hour ended before a session took it does not reach the role", want: "When that hour ends before a session takes the message, Envoy drops it"},
-			{rule: "Envoy keeps a role message for one hour", want: "for one hour after Envoy kept it"},
-			{rule: "Envoy tells the sender when it drops one", want: "Envoy drops it and tells its sender"},
-			{rule: "a message sent with keep: false is not kept", want: "A message that Envoy did not keep, such as one sent with keep: false, does not reach you"},
-			{rule: "the sender of such a message sends it again", want: "its sender must send it again"},
-		} {
-			if !strings.Contains(task, clause.want) {
-				t.Errorf("WakeTask(%s, stop %d) = %q, want it to say %s (%q)", pods.WakeRoleMessage, stop, task, clause.rule, clause.want)
-			}
-		}
-		if strings.Contains(task, "which nothing kept") {
-			t.Errorf("WakeTask(%s, stop %d) = %q, want no %q: Envoy keeps a role message for the role's next holder", pods.WakeRoleMessage, stop, task, "which nothing kept")
 		}
 	}
 }

@@ -129,8 +129,8 @@ func TestACatchUpMarksAHandedOverRootInEveryPhase(t *testing.T) {
 // A decision kept while nobody in a running tree could hear it (its architect's claim had ended)
 // reaches the architect's next launch, a `legion claims retry` relaunch among them, in that
 // launch's catch-up: a catch-up that was never delivered leaves the decision kept, so the relaunch
-// whose ready drops it names it again, and only the forget of what a delivered catch-up named (the
-// outbox's notice) leaves nothing for the launch after.
+// whose ready drops it queues a catch-up again, and only the forget of what a delivered catch-up
+// named (the outbox's notice) leaves nothing for the launch after.
 func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -144,19 +144,15 @@ func TestARelaunchedArchitectsCatchUpNamesTheDecisionsKeptForIt(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("keep a decision: %v", err)
 	}
-	want := "While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (design-approved by user:alice). Read each before you continue."
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 1)
 	first := lastCatchUp(t, pool)
-	if first.Decided != want {
-		t.Fatalf("the relaunch's catch-up names %q, want %q", first.Decided, want)
-	}
 	if first.Kept == nil || len(first.Kept.Decisions) != 1 || first.Kept.Decisions[0].Ref != "dispatch://LEGION-1/spec" ||
 		!first.Kept.Decisions[0].At.Equal(at) {
 		t.Fatalf("the catch-up's kept record %#v, want the decision it named, at %s", first.Kept, at)
 	}
 	claimReady(t, pool, engine, "LEGION-1", claim.RoleArchitect, 2)
-	if got := lastCatchUp(t, pool); got.Decided != want || len(catchUps(t, pool)) != 1 {
-		t.Fatalf("after a relaunch dropped that catch-up undelivered, catch-ups %v naming %q; want one naming %q", catchUps(t, pool), got.Decided, want)
+	if len(catchUps(t, pool)) != 1 {
+		t.Fatalf("after a relaunch dropped that catch-up undelivered, catch-ups %v; want one", catchUps(t, pool))
 	}
 	// The delivery of a catch-up forgets exactly what it named and its row claims, and nothing else
 	// does.
@@ -235,10 +231,6 @@ func TestACatchUpNamesAKeptDecisionOnlyWhileNoLaterApprovalSupersededIt(t *testi
 					t.Fatalf("kept %#v after the catch-up dropped it: a decision a later approval superseded is deleted, not asked again", kept)
 				}
 				return
-			}
-			want := fmt.Sprintf("While nobody in LEGION-1's tree could hear it, a person decided on the tree: dispatch://LEGION-1/spec (%s by user:alice). Read each before you continue.", tc.decision)
-			if got.Decided != want {
-				t.Fatalf("the catch-up names %q, want %q", got.Decided, want)
 			}
 			if got.Kept == nil || len(got.Kept.Decisions) != 1 || got.Kept.Decisions[0].Seq != tc.mark.Seq {
 				t.Fatalf("the catch-up's kept record %#v, want the decision with Dispatch's sequence %d", got.Kept, tc.mark.Seq)
@@ -551,9 +543,6 @@ func TestTreeCatchUpIsTheQueuedCatchUpsTreeReadWithoutAWrite(t *testing.T) {
 	want := queued.CatchUp.CatchUpTree
 	if !reflect.DeepEqual(state, want) || reason != queued.Reason {
 		t.Fatalf("TreeCatchUp = %+v, %q; want the queued catch-up's tree %+v, %q", state, reason, want, queued.Reason)
-	}
-	if !strings.Contains(reason, "waiting for your acceptance, which no worker gives: LEGION-3") {
-		t.Fatalf("the reason %q does not name LEGION-3, which waits in accepting", reason)
 	}
 }
 

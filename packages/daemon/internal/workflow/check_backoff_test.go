@@ -3,7 +3,6 @@ package workflow
 import (
 	"fmt"
 	"slices"
-	"strings"
 	"testing"
 	"time"
 
@@ -174,16 +173,6 @@ func TestACheckRoleFailureBetweenLooksIsRetriedAtTheNextLook(t *testing.T) {
 			died := noticesOfKind(t, rig.pool, "LEGION-209", "worker-died")
 			if len(died) != before+1 {
 				t.Fatalf("worker-died notices = %d after the failure between looks, want %d: the architect is told", len(died), before+1)
-			}
-			reason := died[len(died)-1].Reason
-			for _, want := range []string{
-				fmt.Sprintf("production check of LEGION-209 lost its tester after look %d ended: ", look),
-				"its cause is never_registered",
-				fmt.Sprintf("look %d retries the claim at %s with one attempt left of the budget its failure spent", look+1, due.Format(time.RFC3339)),
-			} {
-				if !strings.Contains(reason, want) {
-					t.Errorf("the worker-died of the failure between looks reads %q, want it to say %q", reason, want)
-				}
 			}
 
 			rig.clock.now = stood

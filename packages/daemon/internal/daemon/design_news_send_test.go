@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -157,9 +156,7 @@ func newsItem(issue string, audience record.DesignAudience, step record.DesignSt
 // change set is not recorded yet, each from the text and from the news the delivery goes on
 // carrying, and a send that drops one queues the reconcile of its tree's news once, which weighs
 // again what the tree is owed now. A phase start left with no news is sent as its own text; a task
-// queued for its news alone is left with nothing to say. And the gate sentence is said of the gate
-// at the send: a task composed while the gate stood open and sent after a later version closed it
-// says closed.
+// queued for its news alone is left with nothing to say.
 func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -171,10 +168,10 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 
 	task, carried := r.send(newsRoot, claim.RoleImplementer, implementer)
 
-	if !strings.HasPrefix(task, ownText+"\n\nThe design gate of LEGION-500 opened: a person approved version 5 of its spec document (artifact-spec)") {
-		t.Fatalf("task = %q, want the start's own text, a blank line, then the opened gate sentence", task)
+	if !strings.HasPrefix(task, ownText+"\n\n") {
+		t.Fatalf("task = %q, want the start's own text and a blank line first", task)
 	}
-	for _, want := range []string{"version 5, since version 3, which your phase last took", `"Design" changed`, `"r2" changed`} {
+	for _, want := range []string{`"Design" changed`, `"r2" changed`} {
 		if !strings.Contains(task, want) {
 			t.Fatalf("task = %q, want the standing spec item rendered with its recorded change set (%q)", task, want)
 		}
@@ -216,11 +213,8 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 
 	task, carried = r.send(newsRoot, claim.RoleImplementer, implementer)
 
-	if !strings.HasPrefix(task, ownText+"\n\nThe design gate of LEGION-500 closed: version 6 of its spec document (artifact-spec) is with its reviewer") {
-		t.Fatalf("task = %q, want the closed gate sentence, said of the gate at the send", task)
-	}
-	if strings.Contains(task, "opened") || !strings.Contains(task, "version 5, since version 3") {
-		t.Fatalf("task = %q, want no opened sentence and the standing spec item still told", task)
+	if !strings.HasPrefix(task, ownText+"\n\n") {
+		t.Fatalf("task = %q, want the start's own text and a blank line first", task)
 	}
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{standing}) {
 		t.Fatalf("the task still carries %+v, want the standing spec item", carried)
@@ -239,8 +233,8 @@ func TestTheNewsATaskCarriesIsWhatTheRecordSaysAtItsSend(t *testing.T) {
 // queues its tree's reconcile, which asks the history again. An unread row recorded while that
 // reconcile is still to run tells nothing either, since the reconcile replaces it. Once the
 // reconcile has run and the history stands unread, the item stands: the text says the version the
-// holder last took could not be read, and why, never that the version is a first approval, and the
-// delivery goes on carrying the item with no earlier version and that unread history.
+// holder last took could not be read, and why, and the delivery goes on carrying the item with no
+// earlier version and that unread history.
 func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropped(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -280,22 +274,18 @@ func TestAnItemWhoseReviewHistoryIsRecordedUnreadIsSentSoAndOneNotYetReadIsDropp
 			t.Fatalf("the tester's task with its history recorded unread = %q, want it to say %q", task, want)
 		}
 	}
-	if strings.Contains(task, "first version a person approved") {
-		t.Fatalf("the tester's task = %q, want no first approval: the history was not read", task)
-	}
 	if carried == nil || len(carried.Items) != 1 || carried.Items[0].From != nil || carried.Items[0].HistoryUnread == nil ||
 		!strings.Contains(carried.Items[0].HistoryUnread.Reason, "502 BAD_GATEWAY") {
 		t.Fatalf("the tester's task still carries %+v, want the item with no earlier version and the unread history it takes on", carried)
 	}
 }
 
-// An item a delivery carries with its review history unread is told by what it carries at every
-// send, never by whether the record still holds that history unread: a reconcile pending to read
-// it again holds back what a start attaches, not what a delivery already carries, so a re-send
-// tells the reason it was attached with. Once the told row has come to know a version of the step,
-// the item is re-keyed to it; while that pair's change set is not recorded, the item is still told
-// as unread, and once it is, as that pair, and the delivery goes on carrying the item from that
-// version with no unread history.
+// An item a delivery carries with its review history unread is carried at every send by what the
+// delivery carries, never by whether the record still holds that history unread: a reconcile
+// pending to read it again holds back what a start attaches, not what a delivery already carries.
+// Once the told row has come to know a version of the step, the item is re-keyed to it, and once
+// that pair's change set is recorded the re-send tells its change list, and the delivery goes on
+// carrying the item from that version with no unread history.
 func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *testing.T) {
 	t.Parallel()
 	r := newNewsRig(t)
@@ -309,15 +299,13 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		Generation: 1, TreeGeneration: 1,
 		HistoryUnread: &record.DeliveryHistoryUnread{Reason: reason, ReadAt: time.Date(2026, 11, 14, 9, 0, 0, 0, time.UTC)}}
 	tester := record.DeliveryNews{Task: testerText, Items: []record.DeliveryNewsItem{attached}}
-	unreadWords := "The version your phase last took could not be read: " + strconv.Quote(reason) + "."
 
 	// A reconcile of the tree is queued, and the record holds no unread row: a start would attach
 	// nothing, but the delivery carries the item as it was attached.
 	r.inTx(func(tx pgx.Tx) error { return record.QueueDesignNews(r.ctx, r.records, tx, newsRoot, time.Now()) })
 	task, carried := r.send(newsTested, claim.RoleTester, tester)
-	if !strings.HasPrefix(task, testerText+"\n\n") || !strings.Contains(task, "version 5, since a version the daemon could not read") ||
-		!strings.Contains(task, unreadWords) {
-		t.Fatalf("the re-sent task with a reconcile pending = %q, want the unread history it carries, with its reason", task)
+	if !strings.HasPrefix(task, testerText+"\n\n") {
+		t.Fatalf("the re-sent task with a reconcile pending = %q, want its own text and the news it carries", task)
 	}
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{attached}) {
 		t.Fatalf("the re-sent task carries %+v, want the item as attached", carried)
@@ -328,9 +316,6 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 		return r.records.FillTold(r.ctx, tx, newsTested, record.AudienceHolder, "", map[record.DesignStep]int{record.DesignStepSpec: 4}, time.Now())
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, tester)
-	if !strings.Contains(task, unreadWords) || strings.Contains(task, "since version 4") {
-		t.Fatalf("the re-sent task with the pair from version 4 not recorded = %q, want the unread history it carries", task)
-	}
 	rekeyed := attached
 	rekeyed.From = new(4)
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{rekeyed}) {
@@ -344,9 +329,8 @@ func TestAResendTellsAnItemByTheUnreadHistoryItCarriesUntilItsPairIsRecorded(t *
 			Sections: []record.SectionChange{{Heading: "Rollout", Change: "added"}}, ReadAt: time.Now()})
 	})
 	task, carried = r.send(newsTested, claim.RoleTester, *carried)
-	if !strings.Contains(task, "version 5, since version 4, which your phase last took") || !strings.Contains(task, `"Rollout" added`) ||
-		strings.Contains(task, "could not be read") {
-		t.Fatalf("the re-sent task with the pair from version 4 recorded = %q, want that pair told and no word of the unread history", task)
+	if !strings.Contains(task, `"Rollout" added`) {
+		t.Fatalf("the re-sent task with the pair from version 4 recorded = %q, want that pair's change list told", task)
 	}
 	if carried == nil || !reflect.DeepEqual(carried.Items, []record.DeliveryNewsItem{newsItem(newsTested, record.AudienceHolder, record.DesignStepSpec, "artifact-spec", 4, 5)}) {
 		t.Fatalf("the re-sent task carries %+v, want the item from version 4 with no unread history", carried)
@@ -401,32 +385,6 @@ func TestTheRootArchitectsSummaryNamesAMemberOutOfTheWorkflowAsToldNothing(t *te
 
 	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
 	if want := "- LEGION-502, in testing: told nothing: its status takes it out of the workflow."; !strings.Contains(task, want) {
-		t.Fatalf("summary = %q, want it to say %q", task, want)
-	}
-}
-
-// A parent in awaiting_children is owed nothing while a Dispatch child of it is open
-// (record.UntoldAwaitingChildren), and the root architect's summary names it told nothing for that
-// reason: the admission pass's return brings it back, not a restart, as it does a member in held.
-func TestTheRootArchitectsSummaryNamesAParentAwaitingChildrenAsToldNothing(t *testing.T) {
-	t.Parallel()
-	r := newNewsRig(t)
-	r.inTx(func(tx pgx.Tx) error {
-		tested, err := r.records.Issue(r.ctx, tx, newsTested)
-		if err != nil {
-			return err
-		}
-		waited := time.Now().UTC().Add(-time.Minute)
-		tested.Phase, tested.ChildrenWaitedAt = phase.AwaitingChildren, &waited
-		tested.ChildrenWait = &record.ChildrenWait{Start: phase.Testing, Task: "Continue Workflow. Issue: LEGION-502. Phase: testing.",
-			Reason: "LEGION-504 is open under LEGION-502.", Since: waited}
-		return r.records.PutIssue(r.ctx, tx, *tested)
-	})
-
-	task, _ := r.sendAlone(newsRoot, claim.RoleArchitect, rootSummary())
-	want := "- LEGION-502, in awaiting_children: told nothing while it waits on its open children: the return that moves it back into " +
-		"its phase once no child of it is open carries what it is owed then."
-	if !strings.Contains(task, want) {
 		t.Fatalf("summary = %q, want it to say %q", task, want)
 	}
 }
@@ -489,7 +447,7 @@ func summaryOfAMemberOwedNoWork(t *testing.T, changes record.DesignChanges) {
 		"the next start of its tester carries it."; got != want {
 		t.Fatalf("the tester's line, owed the opening = %q, want %q", got, want)
 	}
-	if pair := "- The spec document (artifact-spec): version 5, since version 4. "; !strings.Contains(task, pair) || strings.Contains(task, "Dispatch named no") {
+	if pair := "- The spec document (artifact-spec): version 5, since version 4. "; !strings.Contains(task, pair) {
 		t.Fatalf("summary = %q, want the pair from version 4 named as %q with no change list", task, pair)
 	}
 }

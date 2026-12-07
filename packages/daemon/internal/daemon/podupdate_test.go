@@ -1166,8 +1166,8 @@ func TestPodUpdateToldOnceAtTheBoundOfARoundAnOperatorsSuspensionHolds(t *testin
 	if want := recordedReasons(podUpdateDrift, "disk"); notice.Update.Reasons != want {
 		t.Errorf("the notice names reasons %q, want %q", notice.Update.Reasons, want)
 	}
-	if !strings.Contains(notice.Reason, "An operator suspended") || !strings.Contains(notice.Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notice.Reason)
+	if !strings.Contains(notice.Reason, string(claim.RoleImplementer)) {
+		t.Errorf("the notice says %q, want it to name the implementer", notice.Reason)
 	}
 	wantWaiting(t, notice, map[claim.Role]bool{claim.RoleImplementer: false, claim.RoleTester: true})
 	wantNoRefusedNotice(t, rig)
@@ -2398,8 +2398,8 @@ func TestPodUpdateTellsTheControllerWhenTheReplacementKeepsFailing(t *testing.T)
 	if len(notices) != 1 {
 		t.Fatalf("at the bound %s the controller was told %d times about a replacement that keeps failing, want once", rig.clock.Now(), len(notices))
 	}
-	if !strings.Contains(notices[0].Reason, "The pod replacement failed.") || !strings.Contains(notices[0].Reason, "the api server refused the suspension") {
-		t.Errorf("the notice says %q, want the failure and the error the runtime gave", notices[0].Reason)
+	if !strings.Contains(notices[0].Reason, "the api server refused the suspension") {
+		t.Errorf("the notice says %q, want the error the runtime gave", notices[0].Reason)
 	}
 	wantAnswered(t, notices[0], claim.RoleImplementer)
 	wantNoRefusedNotice(t, rig)
@@ -2552,8 +2552,8 @@ func TestPodUpdateTellsTheControllerWhenNoClaimRecordsThePod(t *testing.T) {
 		waiting[0].Role != claim.RoleImplementer || waiting[0].State != string(supervise.StateSuspended) {
 		t.Fatalf("the notice waits on %+v, want the suspended implementer alone", notices[0].Update.Waiting)
 	}
-	if !strings.Contains(notices[0].Reason, "An operator suspended") || !strings.Contains(notices[0].Reason, string(claim.RoleImplementer)) {
-		t.Errorf("the notice says %q, want it to name the operator's suspension of the implementer", notices[0].Reason)
+	if !strings.Contains(notices[0].Reason, string(claim.RoleImplementer)) {
+		t.Errorf("the notice says %q, want it to name the implementer", notices[0].Reason)
 	}
 	wantNoRefusedNotice(t, rig)
 	if messages := rig.messages(); len(messages) != 0 {

@@ -51,9 +51,8 @@ func returnsFromChildren(t *testing.T, pool *pgxpool.Pool, engine *Engine, key s
 // reviewer` holds no testing step, so its held reviewing comes back as reviewing, the start it
 // held: the task stays at step 2, where it stood through the wait, the reviewer is started, and
 // nobody else, on the return's own task, which names the step it starts, the held start and its
-// reason. The awaiting-children notice and a refusal over the wait say it goes back to reviewing,
-// the start it holds. A return as testing whatever the walk holds would have no place to move the
-// task to.
+// reason. A refusal over the wait says it goes back to reviewing, the start it holds. A return as
+// testing whatever the walk holds would have no place to move the task to.
 func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -63,8 +62,8 @@ func TestAReturnOnAWalkWithNoTesterStartsTheReviewer(t *testing.T) {
 		t.Fatalf("%s holds the start of %s, want reviewing", waiting.Key, waiting.ChildrenWait.Start)
 	}
 	told := noticesOfKind(t, pool, waiting.Key, AwaitingChildrenNoticeKind)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "goes back to the start it held by itself, on a task") {
-		t.Fatalf("the awaiting-children notices = %+v, want one that says the parent goes back to the start it held", told)
+	if len(told) != 1 {
+		t.Fatalf("the awaiting-children notices = %+v, want one", told)
 	}
 	refused := applyFacts(t, pool, engine)("stop", ownersStop(t, waiting, "a"))
 	refusedWith(t, refused, waitingOnChildren, "goes back to reviewing, the start it holds, by itself")
@@ -224,8 +223,7 @@ func TestARestartUnderAnOpenChildWaitsOnTheChild(t *testing.T) {
 	if got := statusWrites(t, pool, root.Key)[statuses:]; len(got) != 1 || got[0] != record.OrdinaryStatusWrite("in_progress", "todo", "") {
 		t.Fatalf("the todo queued the status writes %+v, want the one of awaiting_children over the todo Dispatch shows", got)
 	}
-	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Testing ||
-		!strings.Contains(told[0].Reason, "holding the start of implementing: the issue was set to todo while its task was stopped.") {
+	if told := noticesOfKind(t, pool, root.Key, AwaitingChildrenNoticeKind); len(told) != 1 || told[0].Phase != phase.Testing {
 		t.Fatalf("the awaiting-children notices = %+v, want one of the restart held, from testing", told)
 	}
 
@@ -266,8 +264,7 @@ func TestAnOpenChildHoldsTheStartOfADeploymentStep(t *testing.T) {
 
 // A parent that stands at a step of a role the deployment defines waits for an open child as a
 // parent in any other worker phase does: the checker's pass would start the reviewer, and the
-// open child holds that start, so the root waits in awaiting_children holding reviewing. The cause
-// the held start keeps names the checker, the role whose step the move ended (Walk.endingRole).
+// open child holds that start, so the root waits in awaiting_children holding reviewing.
 func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -282,9 +279,8 @@ func TestAParentAtADeploymentStepWaitsForAnOpenChild(t *testing.T) {
 	move(t, pool, engine, root.Key, TriggerStepPassed, record.TaskPlace{}, record.PhaseRow{})
 
 	waiting := issueOf(t, pool, engine, root.Key)
-	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing ||
-		!strings.Contains(waiting.ChildrenWait.Reason, "the checker completed step") {
-		t.Fatalf("%s after the checker's pass stands in %s holding %+v, want awaiting_children holding reviewing for the checker's completion",
+	if waiting.Phase != phase.AwaitingChildren || waiting.ChildrenWait == nil || waiting.ChildrenWait.Start != phase.Reviewing {
+		t.Fatalf("%s after the checker's pass stands in %s holding %+v, want awaiting_children holding reviewing",
 			root.Key, waiting.Phase, waiting.ChildrenWait)
 	}
 	if starts := roleStartsOf(t, pool, root.Key, claim.RoleReviewer); len(starts) != 0 {

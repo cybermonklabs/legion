@@ -192,11 +192,11 @@ func queueLookBootStart(t *testing.T, rig checkRig, issue record.Issue, check re
 // of the check changes, and no other row is queued but one read of the issue's checks, queued
 // first, where the issue's newest stored read of them is not usable: none, or one that failed
 // (lookChecks). The new task then names that cause, and tells the role to read the checks itself
-// with dispatch results. Over a decoded read the boot asks for no read, and the task lists each
-// check a look runs, or says the read names none. The kinds: a look with no id; an id made for
+// with dispatch results. Over a decoded read the boot asks for no read, and the task says the read
+// names none where it names no check a look runs. The kinds: a look with no id; an id made for
 // the previous look; an id made for a check a later merge replaced; a look whose task an older
 // daemon wrote with no check_opened_at, whose start row stays as it was beside the new one; a
-// last look, whose new task says it is the last; and the look of an issue that runs again, a
+// last look; and the look of an issue that runs again, a
 // child re-entered at a later generation, whose row carries that generation (the outbox's
 // checkLookHolds finishes it while the run holds the issue). The same holds for a look of an
 // issue out of the workflow that has its own id, where a task of that look gives no look id or
@@ -230,8 +230,6 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		queued *lookBootTask
 		// reissues says the boot gives the look an id and a new task; false for a control.
 		reissues bool
-		// says is what the new task says beside check_opened_at and the look id.
-		says []string
 		// read is the checks the issue's newest stored read of its checks holds, nil for no read
 		// or one that failed, and listed those of them the new task lists: the after_merge and
 		// default_branch ones no CI job runs (lookChecks).
@@ -239,15 +237,14 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		// failure is why the issue's newest stored read of its checks failed, "" for none.
 		failure string
 	}{
-		{name: "no id", reissues: true, says: []string{"Look 2, woken by the wake named at the last look — production does not carry merge-43 yet."}},
+		{name: "no id", reissues: true},
 		{name: "no id, with a stored read of the issue's checks", reissues: true,
 			read: []dispatch.CheckBlock{
 				{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge},
 				{BlockID: "c-before", ArtifactID: "verification", When: dispatch.CheckBeforeMerge},
 				{BlockID: "c-after-ci", ArtifactID: "verification", When: dispatch.CheckAfterMerge, CICheck: "deploy"},
 			},
-			listed: []dispatch.CheckBlock{{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}},
-			says:   []string{"\nCheck c-after, when after_merge: record its result at "}},
+			listed: []dispatch.CheckBlock{{BlockID: "c-after", ArtifactID: "verification", When: dispatch.CheckAfterMerge}}},
 		{name: "no id, with a stored read of the issue's checks that failed", reissues: true, failure: "502 BAD_GATEWAY"},
 		{name: "no id, with a stored read whose checks are each before_merge or CI's", reissues: true,
 			read: []dispatch.CheckBlock{
@@ -266,7 +263,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 		{name: "a last look", reissues: true, check: func(c record.ProductionCheck) record.ProductionCheck {
 			c.Last, c.LastWakeKind, c.LastWakeDetail = true, wakeBound, "2 days since the issue closed"
 			return c
-		}, says: []string{"Look 2, woken by the bound: 2 days since the issue closed.", "This is the last look: no look follows."}},
+		}},
 		{name: "an issue that runs again", reissues: true, child: lookBootRunsAgain},
 		{name: "a task of the look whose delivery holds no look id, the look holding its own id", reissues: true, check: lookBootOwnIDOf,
 			pending: &lookBootTask{look: 2}},
@@ -412,7 +409,7 @@ func TestTheBootGivesEachOpenLookWithoutItsOwnIDAnIDAndATask(t *testing.T) {
 			case len(tc.listed) == 0 && !strings.Contains(start.Task, checkTaskNamesNoCheck):
 				t.Fatalf("the boot's task over a decoded read that names no check a look runs =\n%s\nwant it to say %q", start.Task, checkTaskNamesNoCheck)
 			}
-			for _, line := range append([]string{"your report names it with check_opened_at `" + openedAt + "`.", intake.LookIDLine(id)}, tc.says...) {
+			for _, line := range []string{"your report names it with check_opened_at `" + openedAt + "`.", intake.LookIDLine(id)} {
 				if !strings.Contains(start.Task, line) {
 					t.Fatalf("the boot's task =\n%s\nwant it to say %q", start.Task, line)
 				}

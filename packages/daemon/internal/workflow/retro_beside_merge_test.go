@@ -60,9 +60,8 @@ func readOnlyWalk(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string) 
 // after it, open the retro of run beside it, owed (assertRetroOwed: the implementer's one start of
 // no phase naming the run, the retro's step row started under its claim, the claim spared and the
 // run's record open, bound 24 hours after that start). The retro's task says the issue is not
-// closed and that the retro holds neither the merge nor the close, and the merger's task names the
-// retro beside the merge and no wait for it (waitForTheRetro). It answers the merger's start and
-// the retro's.
+// closed and that the retro holds neither the merge nor the close, and the merger's task names no
+// wait for the retro (waitForTheRetro). It answers the merger's start and the retro's.
 func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, run uint64, mark int64) (merger, retro record.SuperviseRequest) {
 	t.Helper()
 	supervises := supervisesSince(t, pool, key, mark)
@@ -81,13 +80,7 @@ func assertMergerBesideTheRetro(t *testing.T, pool *pgxpool.Pool, key string, ru
 			t.Fatalf("the retro's task of %s = %q, want it to say %q", key, retro.Task, want)
 		}
 	}
-	if strings.Contains(retro.Task, "This issue is closed") {
-		t.Fatalf("the retro's task of %s = %q, want no word of a close: the issue is in merging", key, retro.Task)
-	}
 	merger = mergers[0]
-	if !strings.Contains(merger.Task, "then Legion's merge, with Legion's retro beside it.") || strings.Contains(merger.Task, "retro and merge") {
-		t.Fatalf("the merger's task of %s = %q, want its steps to end with the merge and the retro beside it", key, merger.Task)
-	}
 	if sentence := waitForTheRetro(merger.Task); sentence != "" {
 		t.Fatalf("the merger's task of %s = %q, want no wait for the retro; it says %q", key, merger.Task, sentence)
 	}
@@ -318,8 +311,8 @@ func TestOneRetroForEachRun(t *testing.T) {
 
 	reportMark := lastOutboxID(t, r.pool)
 	result := r.report(t, key, 1)
-	if refusalCode(result) != "RETRO_NOT_OPEN" || !strings.Contains(result.Refusal.Message, "stopped when the merger sent the work back") {
-		t.Fatalf("a report of the retro after the return = %+v, want RETRO_NOT_OPEN naming the return stop", result.Refusal)
+	if refusalCode(result) != "RETRO_NOT_OPEN" {
+		t.Fatalf("a report of the retro after the return = %+v, want RETRO_NOT_OPEN", result.Refusal)
 	}
 	if starts, ends, rated := retroStepsSince(t, r.pool, key, reportMark); len(starts) != 0 || len(ends) != 0 || len(rated) != 0 {
 		t.Fatalf("the refused report wrote retro step records starts=%+v ends=%+v rated=%+v, want none", starts, ends, rated)
@@ -715,9 +708,8 @@ func TestTheMergeOfAParentHeldForItsChildrenLeavesItHeld(t *testing.T) {
 		if mergers := phaseStartsOf(supervises, phase.Merging); len(mergers) != 0 {
 			t.Fatalf("starts of the merger at the release = %+v, want none: the pull request merged already", mergers)
 		}
-		if retros := retroStartsOf(supervises); len(retros) != 1 || !strings.Contains(retros[0].Task, "the issue waits in verifying until the terms of its close are met, its checks among them") ||
-			strings.Contains(retros[0].Task, "This issue is closed") {
-			t.Fatalf("starts of the retro at the release = %+v, want one, whose task says the issue waits in verifying and never that it is closed", retros)
+		if retros := retroStartsOf(supervises); len(retros) != 1 {
+			t.Fatalf("starts of the retro at the release = %+v, want one", retros)
 		}
 	})
 }

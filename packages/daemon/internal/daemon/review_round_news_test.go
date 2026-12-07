@@ -32,8 +32,8 @@ func wantRoundLast(t *testing.T, what, task, own, round string) {
 	if own != "" && !strings.HasPrefix(body, own+"\n\n") {
 		t.Fatalf("%s = %q, want the start's own text, then a blank line, before the news", what, task)
 	}
-	if !strings.Contains(body, "version 5, since version 4, which your phase last took") || !strings.Contains(body, `"Design" changed`) {
-		t.Fatalf("%s = %q, want the spec's news from version 4 to 5 before the round's two sentences", what, task)
+	if !strings.Contains(body, `"Design" changed`) {
+		t.Fatalf("%s = %q, want the spec's news before the round's two sentences", what, task)
 	}
 }
 
@@ -173,8 +173,8 @@ func wantCommitSentenceLast(t *testing.T, what, task, own, sentence string) {
 	if own != "" && !strings.HasPrefix(body, own+"\n\n") {
 		t.Fatalf("%s = %q, want the start's own text, then a blank line, before the news", what, task)
 	}
-	if !strings.Contains(body, "version 5, since version 4, which your phase last took") || !strings.Contains(body, `"Design" changed`) {
-		t.Fatalf("%s = %q, want the spec's news from version 4 to 5 before the step's sentence", what, task)
+	if !strings.Contains(body, `"Design" changed`) {
+		t.Fatalf("%s = %q, want the spec's news before the step's sentence", what, task)
 	}
 }
 

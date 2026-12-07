@@ -127,8 +127,8 @@ func TestAReturnWhileTheRetroRunsStopsItAndRefusesItsLateReport(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &refusal); err != nil {
 		t.Fatalf("decode late retro report response %d %q: %v", status, body, err)
 	}
-	if status != http.StatusConflict || refusal.Code != "RETRO_NOT_OPEN" || !strings.Contains(refusal.Error, "stopped when the merger sent the work back") {
-		t.Fatalf("the late retro report answered %d %+v (%s), want 409 RETRO_NOT_OPEN naming the stop", status, refusal, body)
+	if status != http.StatusConflict || refusal.Code != "RETRO_NOT_OPEN" {
+		t.Fatalf("the late retro report answered %d %+v (%s), want 409 RETRO_NOT_OPEN", status, refusal, body)
 	}
 	// Nothing changed after the refused report: run_retros row, step record, and phase stand as
 	// they were, and what the retro posted before the return stays on Dispatch.

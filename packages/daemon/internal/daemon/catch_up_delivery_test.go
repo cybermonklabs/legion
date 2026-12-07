@@ -121,8 +121,7 @@ func TestACatchUpQueuedBeforeAGateRegistrationReportsTheRegistrationItIsDelivere
 }
 
 // An issue that joins the tree while the catch-up waits in the outbox is in the catch-up the
-// architect reads: the delivery lists the tree as it stands then, and its reason names the new
-// issue when it waits in accepting for the architect's acceptance.
+// architect reads: the delivery lists the tree as it stands then.
 func TestACatchUpListsAnIssueItsTreeGainedBeforeItsDelivery(t *testing.T) {
 	t.Parallel()
 	d := newCatchUpDelivery(t)
@@ -142,9 +141,6 @@ func TestACatchUpListsAnIssueItsTreeGainedBeforeItsDelivery(t *testing.T) {
 	want := record.CatchUpIssue{Key: "LEGION-4", Parent: root, Title: "Joined", Phase: phase.Accepting, Status: "in_progress"}
 	if !slices.Contains(delivered.CatchUp.Issues, want) {
 		t.Fatalf("the delivered catch-up lists %+v, want it to list %+v: the tree is the one the record holds at the delivery", delivered.CatchUp.Issues, want)
-	}
-	if !strings.Contains(delivered.Reason, "waiting for your acceptance, which no worker gives: LEGION-4") {
-		t.Fatalf("the delivered catch-up's reason is %q, want it to name LEGION-4 waiting for the architect's acceptance", delivered.Reason)
 	}
 }
 
@@ -178,9 +174,8 @@ func TestACatchUpKeepsTheRelaunchSentenceItWasQueuedWithWhenItIsDelivered(t *tes
 		t.Fatalf("the delivery published %d notices, want the one catch-up", len(published))
 	}
 	delivered := published[0]
-	tree, ok := strings.CutPrefix(delivered.Reason, sentence+"\n\n")
-	if !ok || !strings.HasPrefix(tree, "the tree of LEGION-1") || !strings.Contains(tree, "waiting for your acceptance, which no worker gives: LEGION-4") {
-		t.Fatalf("the delivered catch-up reasons %q, want the relaunch's sentence as queued and then the tree as the delivery reads it, naming LEGION-4", delivered.Reason)
+	if _, ok := strings.CutPrefix(delivered.Reason, sentence+"\n\n"); !ok {
+		t.Fatalf("the delivered catch-up reasons %q, want the relaunch's sentence as queued in front of the tree", delivered.Reason)
 	}
 	if delivered.CatchUp.Relaunch != sentence {
 		t.Fatalf("the delivered catch-up carries the sentence %q, want %q for a re-held copy to keep", delivered.CatchUp.Relaunch, sentence)

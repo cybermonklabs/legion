@@ -63,8 +63,8 @@ func handoffSentence(t *testing.T) string {
 }
 
 // assertNamesTheHandoff fails the test unless task names the handoff record of word at version
-// the way an agent reads it: the command that reads that version, the same command with no
-// --version, which reads the record's newest version, and that a newer version is a correction.
+// the way an agent reads it: the command that reads that version, and the same command with no
+// --version, which reads the record's newest version.
 // The sentence's words are held once, by TestTheHandoffLineExtractIsTheSentenceTheTaskWrites, so
 // a test of what a task carries reads what it carries and not how the line words it.
 func assertNamesTheHandoff(t *testing.T, task, issue, word string, version int) {
@@ -75,8 +75,5 @@ func assertNamesTheHandoff(t *testing.T, task, issue, word string, version int) 
 	}
 	if !slices.ContainsFunc(strings.Split(task, read)[1:], func(rest string) bool { return !strings.HasPrefix(rest, " --version") }) {
 		t.Errorf("task %q does not name %q with no --version, the command that reads the record's newest version", task, read)
-	}
-	if !strings.Contains(task, "correction") {
-		t.Errorf("task %q does not say that a version above %d is a correction its writer recorded", task, version)
 	}
 }

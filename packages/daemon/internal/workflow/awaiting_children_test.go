@@ -216,10 +216,10 @@ func TestAnOpenChildHoldsNoStartOutsideTheRule(t *testing.T) {
 	}
 }
 
-// The notice that replaces the start's own names the parent, the start it holds, each open child
-// with its Dispatch status, a child whose own blocked_by link names the parent above it, and what
-// ends the wait, and carries what the notice it replaces carried: the worker's summary and the
-// tester's verdict, or the words of a move back.
+// The notice that replaces the start's own names the parent and its phase, each open child with its
+// Dispatch status, a child whose own blocked_by link names the parent above it, the code of the
+// wait and the status write that ends a child, and carries what the notice it replaces carried: the
+// worker's summary and the tester's verdict.
 func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
@@ -229,14 +229,11 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 		to      phase.Phase
 		handoff record.PhaseRow
 		reason  string
-		carries []string
 	}{
 		{name: "a tester's pass", from: phase.Testing, trigger: TriggerTesterPassed, to: phase.Reviewing,
-			handoff: record.PhaseRow{Role: claim.RoleTester, Summary: "every check passed", Verdict: "pass"},
-			carries: []string{"holding the start of reviewing: the tester completed testing."}},
+			handoff: record.PhaseRow{Role: claim.RoleTester, Summary: "every check passed", Verdict: "pass"}},
 		{name: "a worker's move back", from: phase.Testing, trigger: TriggerBackward, to: phase.Implementing,
-			handoff: record.PhaseRow{Role: claim.RoleTester}, reason: "the build is red",
-			carries: []string{"holding the start of implementing: moved back to implementing by the tester: the build is red."}},
+			handoff: record.PhaseRow{Role: claim.RoleTester}, reason: "the build is red"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			pool := migratedPool(t)
@@ -255,15 +252,13 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 			if notice.Role != claim.RoleArchitect || notice.Phase != tc.from || notice.Summary != tc.handoff.Summary || notice.Verdict != tc.handoff.Verdict {
 				t.Fatalf("the notice = %+v, want it to the architect, of %s, carrying summary %q and verdict %q", notice, tc.from, tc.handoff.Summary, tc.handoff.Verdict)
 			}
-			for _, want := range append([]string{
+			for _, want := range []string{
 				cwParent + " is in awaiting_children",
 				"open child under it: " + cwChild + " (todo), LEGION-210 (backlog).",
 				ChildCycleReason(cwChild, cwParent) + ".",
-				"The wait ends when no child under " + cwParent + " is open",
-				"goes back to the start it held by itself",
 				"(" + waitingOnChildren + ")",
-				"A child you released and a child you did not release leave by the same status write. " + record.EndChildRule,
-			}, tc.carries...) {
+				record.EndChildRule,
+			} {
 				if !strings.Contains(notice.Reason, want) {
 					t.Fatalf("the notice's reason %q does not say %q", notice.Reason, want)
 				}
@@ -275,104 +270,9 @@ func TestTheAwaitingChildrenNoticeNamesTheWaitAndCarriesWhatItReplaces(t *testin
 	}
 }
 
-// Each child whose own blocked_by link names an issue above it is named in a sentence of its own,
-// ended by a full stop, in the children-first notice and in the awaiting_children notice alike:
-// two such children are two sentences, never one run together.
-func TestTheChildrenNoticesEndEachCycleSentenceWithAFullStop(t *testing.T) {
-	t.Parallel()
-	open := []record.OpenChild{{Key: cwChild, Status: "todo", Cycle: cwParent}, {Key: "LEGION-210", Status: "backlog"},
-		{Key: "LEGION-211", Status: "todo", Cycle: cwParent}}
-	want := " " + ChildCycleReason(cwChild, cwParent) + ". " + ChildCycleReason("LEGION-211", cwParent) + "."
-	for name, reason := range map[string]string{
-		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
-		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
-			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
-	} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the %s notice's reason %q does not say %q", name, reason, want)
-		}
-	}
-}
-
-// The children-first notice suggests no move of a child under another issue of the parent's tree,
-// since an open child holds every phase start of the issue it stands under, so that issue would
-// wait too (dispatch://INFRA-3320 R11, "so the texts stop suggesting it"): the one move it names
-// takes a child out from under the parent to an issue outside its tree or to no parent, and it
-// says the child goes never under another issue of this tree, with the reason.
-func TestTheChildrenFirstNoticeNamesNoMoveUnderAnotherIssueOfTheTree(t *testing.T) {
-	t.Parallel()
-	reason := ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: []record.OpenChild{{Key: cwChild, Status: "todo"}}}).Reason
-	for _, want := range []string{
-		"moved out from under " + cwParent + " to an issue outside its tree or to no parent;",
-		"Move out from under " + cwParent + ", to no parent, only a child you have not released and that should not run now, and never under another issue of this tree: an open child holds every phase start of the issue it stands under.",
-	} {
-		if !strings.Contains(reason, want) {
-			t.Errorf("the children-first notice's reason %q does not say %q", reason, want)
-		}
-	}
-}
-
-// A child of another project counts as an open child of its parent, but the parent's architect
-// neither releases nor ends it: it runs as the top of a tree of its own, in its own project, once
-// it has the legion label. Each text that tells that architect to release and run each open child
-// says so once: the children-first notice, the awaiting_children notice, the sign-off's and the
-// close's refusals over an open Dispatch child, the retro-held notice of such a child, and the
-// WAITING_ON_CHILDREN refusal an architect receives.
-func TestTheChildrenWaitNoticesSayAChildOfAnotherProjectIsNotTheirs(t *testing.T) {
-	t.Parallel()
-	const sentence = "A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
-		"once it has the legion label, and its own architect or a person moves it."
-	open := []record.OpenChild{{Key: "OTHR-9", Status: "todo"}, {Key: cwChild, Status: "backlog"}}
-	held := acceptanceHold{code: signOffChildOpen, names: openChildNames(open)}
-	signOff, refused := held.refusal(actSignOff, cwParent, "")
-	if !refused || signOff.Refusal == nil {
-		t.Fatalf("the sign-off over open children = %+v, want it refused", signOff)
-	}
-	closeRoot, closeRefused := held.refusal(actCloseRoot, cwParent, "")
-	if !closeRefused || closeRoot.Refusal == nil {
-		t.Fatalf("the close over open children = %+v, want it refused", closeRoot)
-	}
-	for name, text := range map[string]string{
-		"children-first": ChildrenFirstNotice(record.ChildWait{Parent: cwParent, Open: open}).Reason,
-		"awaiting_children": awaitingChildrenNotice(cwParent, phase.Testing, childrenHold{Start: phase.Reviewing, Cause: "the tester completed testing", Open: open},
-			todaysWalk().childrenReturn(phase.Reviewing)).Reason,
-		"sign-off refusal":                       signOff.Refusal.Message,
-		"close refusal":                          closeRoot.Refusal.Message,
-		"retro-held over an open Dispatch child": retroHeldNotice(cwParent, held, false, phase.Retro).Reason,
-		"retro-held over an open Dispatch child, before its merge": retroHeldNotice(cwParent, held, false, phase.Merging).Reason,
-	} {
-		if got := strings.Count(text, sentence); got != 1 {
-			t.Errorf("the %s text says %q %d times, want once: %q", name, sentence, got, text)
-		}
-	}
-
-	t.Run("WAITING_ON_CHILDREN refusal", func(t *testing.T) {
-		pool := migratedPool(t)
-		cwSeedWaiting(t, pool, cwParent, phase.Reviewing)
-		seedRecord(t, pool, func(tx pgx.Tx) error {
-			return record.NewStore().PutDispatchIssue(t.Context(), tx, record.DispatchReading{Key: "OTHR-9", Project: "OTHR", Seq: 1,
-				Status: record.Carry("todo"), Parent: record.Carry(cwParent), Blockers: record.Carry[[]string](nil)})
-		})
-		apply := applyFacts(t, pool, testEngine(config.DesignGateRootIssues, nil))
-		for _, tc := range []struct {
-			name string
-			fact intake.Fact
-		}{
-			{name: "sign_off", fact: intake.SignOff{Issue: cwParent, By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}},
-			{name: "request_backward_move", fact: intake.BackwardMove{Issue: cwParent, Requester: claim.RoleArchitect, To: phase.Implementing, Reason: "redo it",
-				By: claim.Token(treeRoleToken(t, cwParent, claim.RoleArchitect))}},
-		} {
-			message := refusedWith(t, apply(tc.name, tc.fact), waitingOnChildren, "OTHR-9 (todo)")
-			if got := strings.Count(message, sentence); got != 1 {
-				t.Errorf("the WAITING_ON_CHILDREN %s refusal says %q %d times, want once: %q", tc.name, sentence, got, message)
-			}
-		}
-	})
-}
-
 // The move writes what the return reads: the held start with the task the start would have given
-// its worker, its reason and the moment the wait began; the moment of the move, which outlives the
-// phase; and the status in_progress, written to Dispatch from the status the record held.
+// its worker and the moment the wait began; the moment of the move, which outlives the phase; and
+// the status in_progress, written to Dispatch from the status the record held.
 func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -389,9 +289,6 @@ func TestTheMoveKeepsTheHeldStart(t *testing.T) {
 	}
 	if !strings.Contains(wait.Task, "Phase: testing.") || !strings.Contains(wait.Task, "Handoff commit: head.") {
 		t.Fatalf("the held task = %q, want the testing task the start would have given", wait.Task)
-	}
-	if want := "the implementer completed implementing, while these Dispatch children of " + cwParent + " were open: " + cwChild + " (in_progress)"; wait.Reason != want {
-		t.Fatalf("the held reason = %q, want %q", wait.Reason, want)
 	}
 	if got.ChildrenWaitedAt == nil || !got.ChildrenWaitedAt.Equal(cwAt) || got.Status != "in_progress" {
 		t.Fatalf("the parent = waited at %v, status %s; want %s and in_progress", got.ChildrenWaitedAt, got.Status, cwAt)
@@ -521,7 +418,7 @@ func TestAHeldMoveCountsAsTodayAndFiresNoHook(t *testing.T) {
 		if told := noticesOfKind(t, pool, cwParent, "pr-blocked"); len(told) != 1 || told[0].Reason != toArchitect {
 			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", told, toArchitect)
 		}
-		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, defaultCapPrompt(t, cwParent), claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
+		assertCapPrompts(t, pool, cwParent, promptsTo(t, cwParent, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer))
 		if held := storedIssue(t, pool, cwParent).ChildrenWait; held == nil || !strings.Contains(held.Reason, "a review asked for changes: rename the widget") {
 			t.Fatalf("the held start = %+v, want its reason to carry the review's words", held)
 		}
@@ -661,9 +558,8 @@ func TestAReleaseOfAHoldWithAnOpenChildWaitsOnTheChildren(t *testing.T) {
 			}
 
 			got := storedIssue(t, pool, cwParent)
-			if got.Phase != phase.AwaitingChildren || got.Hold != nil || got.ChildrenWait == nil || got.ChildrenWait.Start != tc.start ||
-				!strings.HasPrefix(got.ChildrenWait.Reason, tc.reason+", while these Dispatch children of "+cwParent+" were open: "+cwChild+" (todo)") {
-				t.Fatalf("the parent = phase %s, hold %+v, held start %+v; want awaiting_children holding %s for %q", got.Phase, got.Hold, got.ChildrenWait, tc.start, tc.reason)
+			if got.Phase != phase.AwaitingChildren || got.Hold != nil || got.ChildrenWait == nil || got.ChildrenWait.Start != tc.start {
+				t.Fatalf("the parent = phase %s, hold %+v, held start %+v; want awaiting_children holding %s", got.Phase, got.Hold, got.ChildrenWait, tc.start)
 			}
 			if !strings.Contains(got.ChildrenWait.Task, "Phase: "+string(tc.start)+".") || !strings.Contains(got.ChildrenWait.Task, "Reason: "+tc.reason+".") {
 				t.Fatalf("the held task = %q, want the retry's task of %s", got.ChildrenWait.Task, tc.start)

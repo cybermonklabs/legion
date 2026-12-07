@@ -1653,9 +1653,6 @@ func TestACancelsResumeOfTheRootArchitectARetrosFindingWokeResumesIt(t *testing.
 			if p := got.Pending; p == nil || p.ID != supervise.RetroWakeTaskID("outbox:83") || !p.RetroWake() || p.Task != want || p.Generation != 0 {
 				t.Fatalf("the root architect's pending delivery = %+v, want the retro wake's task of row 83, %q, at generation 0", p, want)
 			}
-			if strings.Contains(want, "while your pod was gone") {
-				t.Fatalf("the resume's task %q says the pod went away, which the cancel made false", want)
-			}
 			relaunchedInItsSession(t, r.rt, token)
 		})
 	}

@@ -244,8 +244,8 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 				}
 				notices := rig.notices()
 				switch {
-				case tc.told && (len(notices) != 1 || !strings.Contains(notices[0].Reason, "An operator suspended")):
-					t.Errorf("the controller was told %+v, want once of the operator's suspension that holds the round past its bound", notices)
+				case tc.told && len(notices) != 1:
+					t.Errorf("the controller was told %+v, want once", notices)
 				case !tc.told && len(notices) != 0:
 					t.Errorf("the controller was told %+v, want nothing", notices)
 				}

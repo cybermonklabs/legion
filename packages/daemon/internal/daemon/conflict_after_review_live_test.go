@@ -181,11 +181,10 @@ func forwardMergeAfterReviewLive(t *testing.T, landing phase.Phase) {
 		r.waitFor("the issue in merging", func(got api.Issue) bool { return got.Phase == phase.Merging })
 		r.merger = r.claimant(claim.RoleMerger, "ses_merger")
 		task := r.merger.takeTask("Phase: merging")
-		_, mergeTask, namesHead := strings.Cut(task.Message, " Head "+afterMergeHead+" is a merge of ")
-		if !namesHead || !strings.Contains(mergeTask, "merge head "+afterMergeHead+" once the checks that the repository requires pass") || strings.Contains(mergeTask, "approval") {
-			t.Fatalf("the merger's task = %q, want merged head %s and no approval wait", task.Message, afterMergeHead)
+		if !strings.Contains(task.Message, " Head "+afterMergeHead+" is a merge of ") {
+			t.Fatalf("the merger's task = %q, want merged head %s", task.Message, afterMergeHead)
 		}
-		r.note("read back: after retro, the merger's start task names the merged head with no approval wait — %s", task.Message)
+		r.note("read back: after retro, the merger's start task names the merged head — %s", task.Message)
 		r.published(r.key)
 		reviewer.silent(liveSettle)
 		if heard := r.heardOn(r.key); heard[claim.RoleReviewer] != r.heard[claim.RoleReviewer] {

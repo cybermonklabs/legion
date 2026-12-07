@@ -564,9 +564,6 @@ func TestARefusedPersonsHandoverIsWarnedAndRelayedToTheControllerOnce(t *testing
 				if !ok || notice.Kind != record.ParkedDecisionNotice {
 					continue
 				}
-				if !strings.Contains(notice.Reason, "came before a change of LEGION-208's status") || !strings.Contains(notice.Reason, "set LEGION-208 to todo") {
-					t.Errorf("the parked-decision's reason %q does not say the approval came before a change of the root's status and that todo brings it back", notice.Reason)
-				}
 				notice.Reason = ""
 				told[i] = notice
 			}

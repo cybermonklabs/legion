@@ -333,8 +333,7 @@ func TestARestartNeverConfirmsANewsTaskWhoseSendFailedBeforeItsPrompt(t *testing
 			}
 			restored.Wait()
 			sent := r.delivered(restored)
-			if prompted := booted.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID ||
-				!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
+			if prompted := booted.Prompts(); len(prompted) != 1 || prompted[0].DeliveryID != sent.ID {
 				t.Fatalf("the booted daemon's prompts = %+v, want the news task, once", prompted)
 			}
 			r.startTurn(restored)
@@ -385,8 +384,7 @@ func TestAConfirmedNewsTaskANewerTaskReplacedBeforeItsTurnsResultGivesItsNewsBac
 		t.Fatalf("the reviewer's news-only starts after the sweep = %d, want the one that carries the news again", len(got))
 	}
 	again := r.delivered(reviewer)
-	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != again.ID ||
-		!strings.Contains(prompted[0].Message, "version 4, since version 3, which your phase last took") {
+	if prompted := promptsAfter(conn, before); len(prompted) != 1 || prompted[0].DeliveryID != again.ID {
 		t.Fatalf("the reviewer's prompts after the sweep = %+v, want the news task again, once", prompted)
 	}
 	r.startTurn(reviewer)

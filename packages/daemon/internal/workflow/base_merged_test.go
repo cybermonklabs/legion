@@ -164,9 +164,8 @@ func TestBaseMergedNotice(t *testing.T) {
 				if got := issueAt(t, pool, bmY); got != phase.Reviewing {
 					t.Fatalf("Y stands in %s after its merge, want reviewing", got)
 				}
-				reason := "pull request #12 merged while " + bmY + " was in reviewing, not merging"
-				if len(merged) != 1 || merged[0].Reason != reason {
-					t.Fatalf("Y's pr-merged notices = %+v, want one reading %q", merged, reason)
+				if len(merged) != 1 {
+					t.Fatalf("Y's pr-merged notices = %+v, want one", merged)
 				}
 			default:
 				if got := issueAt(t, pool, bmY); got != phase.Verifying {

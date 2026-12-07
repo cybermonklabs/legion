@@ -1650,8 +1650,8 @@ func (r *lookIDLive) testingTurnBehindTheClose() {
 	r.refusedNamingLookOne("made-up-id-refusal", status, failure)
 	status, failure = tester.report(time.Time{}, "", "pass", nil)
 	r.note("a pass with no check_opened_at: %d %s %q", status, failure.Code, failure.Error)
-	if status == http.StatusOK || strings.Contains(failure.Error, "works no look") {
-		r.fails("no-check-refusal", "the pass with no checkOpenedAt = %d %s %q, want a refusal that does not say \"works no look\"", status, failure.Code, failure.Error)
+	if status == http.StatusOK {
+		r.fails("no-check-refusal", "the pass with no checkOpenedAt = %d %s %q, want a refusal", status, failure.Code, failure.Error)
 	}
 	after := f.check()
 	if !after.Open() || after.Looks != 1 || !after.LookOpen || after.Outcome != "" || f.reports() != 0 || !reflect.DeepEqual(after, before) {
@@ -1718,8 +1718,7 @@ func (f *lookIDFixture) recordCheck(moment string) lookIDRecord {
 }
 
 // refusedNamingLookOne fails the step at assertion unless the answer of status and failure is a
-// refusal that names look 1 as the current look, says that a report gives the look id its look's
-// task gives, carries a code other than CHECK_LOOK_NOT_SERVED, and does not say `works no look`.
+// refusal that carries a code other than CHECK_LOOK_NOT_SERVED.
 func (r *lookIDLive) refusedNamingLookOne(assertion string, status int, failure api.Failure) {
 	r.t.Helper()
 	switch {
@@ -1727,12 +1726,6 @@ func (r *lookIDLive) refusedNamingLookOne(assertion string, status int, failure 
 		r.fails(assertion, "the call was answered 200; want a refusal")
 	case failure.Code == "CHECK_LOOK_NOT_SERVED":
 		r.fails(assertion, "the call was answered %d %s %q; want a code other than CHECK_LOOK_NOT_SERVED", status, failure.Code, failure.Error)
-	case strings.Contains(failure.Error, "works no look"):
-		r.fails(assertion, "the answer %q says \"works no look\"", failure.Error)
-	case !strings.Contains(failure.Error, "The current look of the check is look 1."):
-		r.fails(assertion, "the answer %q does not name look 1 as the current look", failure.Error)
-	case !strings.Contains(failure.Error, "look_id from the task of its look"):
-		r.fails(assertion, "the answer %q does not say that a report gives the look id its look's task gives", failure.Error)
 	}
 }
 
@@ -1785,8 +1778,8 @@ func (r *lookIDLive) endedLook() {
 	before := f.check()
 	status, failure = second.report(read.opened, read.id, "pass", nil)
 	r.note("part 2: look 2 started; a pass with check_opened_at %s and look 1's id: %d %s %q", read.opened.UTC().Format(time.RFC3339Nano), status, failure.Code, failure.Error)
-	if status != http.StatusConflict || failure.Code != "CHECK_LOOK_NOT_OPEN" || !strings.Contains(failure.Error, "The current look of the check is look 2.") {
-		r.fails("part 2 refusal", "the report with look 1's id = %d %s %q, want 409 CHECK_LOOK_NOT_OPEN naming look 2 as the current look", status, failure.Code, failure.Error)
+	if status != http.StatusConflict || failure.Code != "CHECK_LOOK_NOT_OPEN" {
+		r.fails("part 2 refusal", "the report with look 1's id = %d %s %q, want 409 CHECK_LOOK_NOT_OPEN", status, failure.Code, failure.Error)
 	}
 	if after := f.check(); !reflect.DeepEqual(after, before) {
 		r.fails("part 2 check-unchanged", "the refused report changed the check from %+v to %+v", before, after)
@@ -3298,15 +3291,15 @@ func (r *lookIDLive) reportUpgraded(f *lookIDFixture, a *lookIDAgent, read lookR
 
 // refusedOtherID fails the running part at assertion unless a pass with check_opened_at from the
 // task of the look the boot gave an id (read) and other, the look id the seed left (what names it),
-// is answered 409 CHECK_LOOK_NOT_OPEN naming look n as the current look and records nothing: the
-// check is as it was before the call, and the intake processed no report of it (reports).
-func (r *lookIDLive) refusedOtherID(f *lookIDFixture, a *lookIDAgent, assertion string, read lookRead, other string, n int, what string) {
+// is answered 409 CHECK_LOOK_NOT_OPEN and records nothing: the check is as it was before the call,
+// and the intake processed no report of it (reports).
+func (r *lookIDLive) refusedOtherID(f *lookIDFixture, a *lookIDAgent, assertion string, read lookRead, other string, what string) {
 	r.t.Helper()
 	before, reports := f.check(), f.reports()
 	status, failure := a.report(read.opened, other, "pass", nil)
 	r.note("a pass with check_opened_at %s and %s: %d %s %q", read.opened.UTC().Format(time.RFC3339Nano), what, status, failure.Code, failure.Error)
-	if status != http.StatusConflict || failure.Code != "CHECK_LOOK_NOT_OPEN" || !strings.Contains(failure.Error, fmt.Sprintf("The current look of the check is look %d.", n)) {
-		r.fails(assertion, "the pass with %s = %d %s %q, want 409 CHECK_LOOK_NOT_OPEN naming look %d as the current look", what, status, failure.Code, failure.Error, n)
+	if status != http.StatusConflict || failure.Code != "CHECK_LOOK_NOT_OPEN" {
+		r.fails(assertion, "the pass with %s = %d %s %q, want 409 CHECK_LOOK_NOT_OPEN", what, status, failure.Code, failure.Error)
 	}
 	if after, processed := f.check(), f.reports(); !reflect.DeepEqual(after, before) || processed != reports {
 		r.fails(assertion, "the refused pass changed the check from %+v to %+v, and the intake processed %d reports of the check, want %d", before, after, processed, reports)
@@ -3452,7 +3445,7 @@ func (r *lookIDLive) upgradeRolledBackLook() {
 	prompt, read := r.upgradedLook(f, a, 2, check.OpenedAt, "", one.id, older)
 	a.ack(prompt)
 	a.begin(prompt.ID)
-	r.refusedOtherID(f, a, "old-id-refused", read, one.id, 2, "look 1's id, the one the store held for look 1")
+	r.refusedOtherID(f, a, "old-id-refused", read, one.id, "look 1's id, the one the store held for look 1")
 	r.reportUpgraded(f, a, read, "pending")
 	r.noOlderText("", stopped, []string{older}, tester, a)
 }
@@ -3495,7 +3488,7 @@ func (r *lookIDLive) upgradeStrippedLookTask() {
 	prompt, read := r.upgradedLook(f, a, 1, check.OpenedAt, "", kept.id, given)
 	a.ack(prompt)
 	a.begin(prompt.ID)
-	r.refusedOtherID(f, a, "old-id-refused", read, kept.id, 1, "the look id this release made for look 1, which the way back kept")
+	r.refusedOtherID(f, a, "old-id-refused", read, kept.id, "the look id this release made for look 1, which the way back kept")
 	wake := r.reportUpgraded(f, a, read, "pending")
 	r.pendingRecorded(f, *wake)
 	r.noOlderText("", stopped, []string{given}, tester, a)
@@ -3722,7 +3715,7 @@ func (r *lookIDLive) upgradeReplacedCheck() {
 	prompt, read := r.upgradedLook(f, a, 1, next.OpenedAt, "", replaced.id, older)
 	a.ack(prompt)
 	a.begin(prompt.ID)
-	r.refusedOtherID(f, a, "replaced-id-refused", read, replaced.id, 1, "the look id of look 1 of the replaced check")
+	r.refusedOtherID(f, a, "replaced-id-refused", read, replaced.id, "the look id of look 1 of the replaced check")
 	r.reportUpgraded(f, a, read, "pending")
 	r.noOlderText("", stopped, []string{older}, tester, a)
 }

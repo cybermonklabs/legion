@@ -5,8 +5,8 @@ package daemon
 // replacement is about to take before it acts (sandbox.Options.LaunchTakes) and what it took once
 // it has acted (sandbox.Options.LaunchTook, runtime.TakenPod; internal/runtime/sandbox's
 // launch_took_test.go holds each kind of replacement to the hand-off), and the daemon tells the
-// issue's architect once, by a workspace-taken notice that names each commit the read found, or
-// says that no read could be made. A read that found nothing tells nobody and records nothing. The
+// issue's architect once, by a workspace-taken notice that names the pod and each commit the read
+// found, also where no read could be made. A read that found nothing tells nobody and records nothing. The
 // hand-off here goes through a holder bound as the boot binds plan.launchRounds (daemon.run), to
 // the same hooks of the supervision; the record between the two hooks is the replacement's row
 // (pod_replacements), gone once the notice is queued.
@@ -31,8 +31,7 @@ func TestALaunchsOwnReplacementTellsTheArchitectWhatItTook(t *testing.T) {
 		notes int
 	}{
 		{name: "a_read_that_found_a_commit", work: roundUnpushed, says: passedOverCommit, notes: 1},
-		{name: "no_read_could_be_made", err: errors.New("the pod's launchers are not bound to it, so no launcher of the pod can read the workspace"),
-			says: "No read of the workspace could be made", notes: 1},
+		{name: "no_read_could_be_made", err: errors.New("the pod's launchers are not bound to it, so no launcher of the pod can read the workspace"), notes: 1},
 		{name: "control:_a_read_that_found_nothing", work: roundClean, notes: 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

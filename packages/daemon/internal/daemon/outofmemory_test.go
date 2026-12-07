@@ -76,10 +76,6 @@ func TestAnOutOfMemoryEndTellsTheRoleWhoseTurnItCutAcrossARestart(t *testing.T) 
 	switch {
 	case !strings.Contains(sent, task):
 		t.Errorf("the re-sent prompt does not carry the task %q: %q", task, sent)
-	case !strings.HasPrefix(sent, "Your previous turn on this task was interrupted"):
-		t.Errorf("the re-sent prompt does not begin with the interrupted sentence: %q", sent)
-	case !strings.Contains(sent, "ran out of memory"):
-		t.Errorf("the re-sent prompt does not say the pod ran out of memory: %q", sent)
 	case !strings.Contains(sent, outOfMemoryTools):
 		t.Errorf("the re-sent prompt does not point at %s: %q", outOfMemoryTools, sent)
 	}

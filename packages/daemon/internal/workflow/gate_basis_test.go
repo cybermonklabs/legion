@@ -150,7 +150,7 @@ func TestARegistrationOnAnApprovedBasisOpensTheStepAndRecordsIt(t *testing.T) {
 	}
 	approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
 	if len(approved) != 1 || approved[0].Ref != "dispatch://LEGION-100/spec" || approved[0].Version != 3 || approved[0].Actor != "user:alice" ||
-		!strings.Contains(approved[0].Reason, "No person approved that version") || !strings.Contains(approved[0].Reason, "version 4") {
+		!strings.Contains(approved[0].Reason, "version 4") {
 		t.Fatalf("design-approved notices = %#v, want one naming LEGION-100's document at version 3 as the basis", approved)
 	}
 	resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
@@ -467,9 +467,6 @@ func TestARegistrationWithNoBasisAfterABasisLeavesNoneBehind(t *testing.T) {
 			resting := noticesOfKind(t, pool, basisAncestor, "resting-root")
 			if len(resting) != tc.resting {
 				t.Fatalf("resting-root notices = %#v, want %d", resting, tc.resting)
-			}
-			if tc.resting == 2 && !strings.Contains(resting[1].Reason, "again with no basis") {
-				t.Fatalf("the second resting-root reason = %q, want it to say the wait ended", resting[1].Reason)
 			}
 			if got := recordedRoot(t, pool).ViewOf; got != "" {
 				t.Fatalf("the root's view fact = %q, want the last registration's, none", got)

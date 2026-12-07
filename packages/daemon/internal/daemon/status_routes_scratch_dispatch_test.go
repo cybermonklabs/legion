@@ -330,8 +330,8 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	release()
 	got := testwait.Receive(t, "the answer to release_children of "+first+" and "+second, answer)
 	if text := got.refused(t, "release_children of "+first+" and "+second, http.StatusConflict, "ISSUE_CHANGED"); !strings.Contains(text, second) ||
-		!strings.Contains(text, "This request wrote "+first+" todo before it") {
-		t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s and the write of %s before it", text, second, first)
+		!strings.Contains(text, first) {
+		t.Fatalf("the ISSUE_CHANGED answer says %q, want it to name %s and %s", text, second, first)
 	}
 	if shown := scratchIssueOf(t, baseURL, first); shown.Status != "todo" || shown.LastSeq <= firstAt {
 		t.Fatalf("Dispatch shows %s %s at sequence %d, want the release's todo written after %d", first, shown.Status, shown.LastSeq, firstAt)

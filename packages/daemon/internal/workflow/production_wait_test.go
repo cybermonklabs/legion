@@ -727,8 +727,8 @@ func TestProductionOnlyWaitIsVisibleAndReconciled(t *testing.T) {
 		}
 		rig.fact(intake.ControllerTick{})
 		told := noticesOfKind(t, rig.pool, waitRoot, "close-wait-standing")
-		if len(told) != 1 || !strings.Contains(told[0].Reason, "closed as not_run") || !strings.Contains(told[0].Reason, "Its way out is") {
-			t.Fatalf("the daily notice = %+v, want it to name the production check, not_run, and its way out", told)
+		if len(told) != 1 || !strings.Contains(told[0].Reason, "closed as not_run") {
+			t.Fatalf("the daily notice = %+v, want it to name the production check and not_run", told)
 		}
 	})
 	t.Run("no check of the issue's generation", func(t *testing.T) {

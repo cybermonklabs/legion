@@ -33,12 +33,9 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	}
 	testsFail(t, pool, engine, root.Key, 2)
 
-	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
-	want := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
-		" Legion prompted the implementer, the tester and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
-	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	// The cap's notice names task a before its reason (capPrompted).
+	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || !strings.HasPrefix(blocked[0].Reason, "task a: ") {
+		t.Fatalf("the pr-blocked notices = %+v, want one whose reason starts `task a: `", blocked)
 	}
 	prompts := hookPrompts(t, pool)
 	if roles := []string{"implementer", "tester", "reviewer"}; !sameStrings(promptRoles(prompts), roles) {

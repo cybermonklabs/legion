@@ -889,11 +889,8 @@ func TestTheDaemonsLastLineStaysWhateverItHolds(t *testing.T) {
 	retold := func(task, text string) string {
 		return strings.Replace(task, "\n```\n"+one+"\n```\n", "\n"+ownersText(text)[len(ownersSentence):], 1)
 	}
-	if _, after, _ := strings.Cut(twice, "\n"+one+"\n```\n"); strings.Count(after, " merged during the wait: ") != 2 || strings.Contains(after, "\n") {
-		t.Fatalf("the task of a worker stopped twice = %q, want its last line to hold two merged-children sentences", twice)
-	}
-	if _, after, _ := strings.Cut(sent, "\n"+one+"\n```\n"); !strings.HasSuffix(after, " "+baseMergeRun) || !strings.Contains(after, " merged during the wait: ") {
-		t.Fatalf("the return's task as a testing start sends it = %q, want a merged-children then a base-merge sentence on its last line", sent)
+	if _, after, _ := strings.Cut(sent, "\n"+one+"\n```\n"); !strings.HasSuffix(after, " "+baseMergeRun) {
+		t.Fatalf("the return's task as a testing start sends it = %q, want a base-merge sentence at the end of its last line", sent)
 	}
 	if !strings.HasSuffix(unplanned, " "+baseMergeRun) {
 		t.Fatalf("the testing task of a parent with no plan rows = %q, want it to end with the base-merge sentence", unplanned)

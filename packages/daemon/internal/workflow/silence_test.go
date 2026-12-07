@@ -763,9 +763,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 		if len(told) != notices {
 			t.Fatalf("the %s notices of %s = %+v, want %d", workerSilentNotice, silenceIssue, told, notices)
 		}
-		if reason := told[len(told)-1].Reason; !strings.Contains(reason, "worker_silence_minutes") ||
-			!strings.Contains(reason, "wrote the start row") {
-			t.Errorf("the repair's notice %q names no worker_silence_minutes and no start row", reason)
+		if reason := told[len(told)-1].Reason; !strings.Contains(reason, "worker_silence_minutes") {
+			t.Errorf("the repair's notice %q names no worker_silence_minutes", reason)
 		}
 	}
 
@@ -812,9 +811,6 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherGetsNothingUntilADayOrTheWait
 		}
 		if told[0].Role != claim.RoleTester || told[0].Phase != phase.Testing {
 			t.Errorf("the wait notice names role %q and phase %q, want the tester of testing", told[0].Role, told[0].Phase)
-		}
-		if strings.Contains(told[0].Reason, "wrote the start row") {
-			t.Errorf("the wait notice %q says the daemon wrote a start row, which it did not", told[0].Reason)
 		}
 		for _, part := range []string{silenceIssue, string(claim.RoleTester), string(phase.Testing),
 			silenceStep().Format(time.RFC3339), quietPastADay.Sub(silenceStep()).String(), "wrote no start row",

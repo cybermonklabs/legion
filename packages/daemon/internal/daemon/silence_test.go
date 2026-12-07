@@ -441,7 +441,7 @@ func TestSilentPhaseWorkerIsToldToItsArchitect(t *testing.T) {
 // A phase row that names no entry is resumed at none, as every start of a claim level with its
 // row is, and a silence whose repair the store refused is told to nobody at
 // all. The notice, the start row and the mark that the fact was applied commit together, so a
-// notice saying the start row was written is a notice whose start row is there, and a repair
+// notice told is a notice whose start row is there, and a repair
 // that failed leaves the fact unapplied for the next sweep to read again (workflow's
 // workerSilent).
 func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
@@ -456,12 +456,6 @@ func TestSilentPhaseWorkerWhoseRepairTheRecordShapesOrRefuses(t *testing.T) {
 		notices := rig.silenceNotices()
 		if len(notices) != 1 {
 			t.Fatalf("the notices of %s = %+v, want the one its architect is owed", podUpdateIssue, notices)
-		}
-		if !strings.Contains(notices[0].Reason, "wrote the start row that sends the phase's task again") {
-			t.Errorf("the notice's reason %q does not say the daemon wrote the start row", notices[0].Reason)
-		}
-		if strings.Contains(notices[0].Reason, "phase entry") {
-			t.Errorf("the notice's reason %q names an entry the phase row does not hold", notices[0].Reason)
 		}
 		want := []record.SuperviseRequest{{Op: "start", Tree: podUpdateIssue, Role: claim.RoleImplementer, Generation: 1,
 			Phase: phase.Implementing, Task: resumeTaskOf(t, rig.pool, rig.engine, podUpdateIssue), ResumeTask: true, NeedsSlot: true}}

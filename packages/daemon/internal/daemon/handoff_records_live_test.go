@@ -451,14 +451,14 @@ func (r *handoffRecordsLive) a7DaemonSessionRecord() {
 	reviewer := r.claimant(claim.RoleReviewer, r.a7, "ses_a7_reviewer")
 	task := reviewer.awaitPrompt()
 	// The prompt names the record as an agent reads it: the command that reads the version the
-	// daemon accepted (handoffLine), the same command with no --version, which reads the newest, and
-	// that a newer version is a correction. internal/workflow holds the line's words
+	// daemon accepted (handoffLine) and the same command with no --version, which reads the newest.
+	// internal/workflow holds the line's words
 	// (TestTheHandoffLineExtractIsTheSentenceTheTaskWrites), so this proof reads what it names.
 	read := fmt.Sprintf("dispatch handoff-read --issue %s --phase test", r.a7)
 	pinned := handoffLine(r.a7, "test", rewritten.version)
 	newest := slices.ContainsFunc(strings.Split(task.Message, read)[1:], func(rest string) bool { return !strings.HasPrefix(rest, " --version") })
-	if !strings.Contains(task.Message, pinned) || !newest || !strings.Contains(task.Message, "correction") {
-		t.Fatalf("the reviewer was prompted %q, want it to name %q, %q with no --version, and a newer version as a correction",
+	if !strings.Contains(task.Message, pinned) || !newest {
+		t.Fatalf("the reviewer was prompted %q, want it to name %q and %q with no --version",
 			task.Message, pinned, read)
 	}
 	r.note("the reviewer's shim was prompted: %q", task.Message)

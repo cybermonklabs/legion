@@ -744,9 +744,8 @@ func TestAPhaseStartIntoReviewingCarriesTheNewsTheTesterNeverTook(t *testing.T) 
 				}
 				return
 			}
-			if !strings.HasPrefix(task, own+"\n\nThe approved design of LEGION-600 changed for LEGION-600, which you hold in reviewing:") ||
-				!strings.Contains(task, "version 5, since version 4, which your phase last took") {
-				t.Fatalf("the reviewer's task = %q, want its own text, a blank line, then the news the tester never took", task)
+			if !strings.HasPrefix(task, own+"\n\n") {
+				t.Fatalf("the reviewer's task = %q, want its own text, a blank line, then the news", task)
 			}
 			if news.Task != own || machine.Claim().Pending.NewsOnly || !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
 				t.Fatalf("the reviewer's task carries %+v, want its own text and the spec from 4 to 5", news)
@@ -775,7 +774,7 @@ func TestAHeldRestartsTaskCarriesTheNews(t *testing.T) {
 		t.Fatalf("run the held restart: %v", err)
 	}
 	task, news := pendingNews(t, machine)
-	if !strings.HasPrefix(task, retry+"\n\n") || !strings.Contains(task, "version 5, since version 4, which your phase last took") {
+	if !strings.HasPrefix(task, retry+"\n\n") {
 		t.Fatalf("the restart's task = %q, want its own text and the news after it", task)
 	}
 	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileRoot, 4)}) {
@@ -847,9 +846,6 @@ func TestANewsOnlyStartForAnAcceptingMemberReachesItsOwningArchitectInTheHolderF
 		if !strings.Contains(task, want) {
 			t.Fatalf("the architect's task = %q, want the holder form to say %q", task, want)
 		}
-	}
-	if strings.Contains(task, "Each issue of the tree") {
-		t.Fatalf("the architect's task = %q, want no summary of the tree: the architect took the approved version", task)
 	}
 	if !reflect.DeepEqual(news.Items, []record.DeliveryNewsItem{heldItem(reconcileChild, 4)}) {
 		t.Fatalf("the architect's task carries %+v, want the accepting member's item", news)

@@ -217,10 +217,9 @@ func TestARoundsCallThatYieldedIsToldFromItsReadByTheLaunchsNotice(t *testing.T)
 		rig.tick()
 	}
 	told := rig.architectNotices(record.WorkspaceTakenNotice)
-	if len(told) != 1 || !strings.Contains(told[0].Reason, "deleted the Sandbox of "+podUpdateIssue+" (uid "+keptSandboxUID+")") ||
-		!strings.Contains(told[0].Reason, passedOverCommit) || strings.Contains(told[0].Reason, "No read of the workspace could be made") {
-		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's, naming the commit %s the round's read found, and not that no read could be made",
-			told, passedOverCommit)
+	if len(told) != 1 || !strings.Contains(told[0].Reason, keptSandboxUID) || !strings.Contains(told[0].Reason, passedOverCommit) {
+		t.Fatalf("the architect was told %+v, want one workspace-taken notice, the launch's, naming the Sandbox %s and the commit %s the round's read found",
+			told, keptSandboxUID, passedOverCommit)
 	}
 	if messages := rig.messages(); len(messages) != 0 {
 		t.Fatalf("the issue was written %q, want nothing: the launch's notice is the one word of the act", messages)

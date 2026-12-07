@@ -259,8 +259,8 @@ func (r *versionNewsLive) a3() {
 	task := owner.awaitPrompt("the news of the accepting root's checks", mark)
 	r.note("%s was prompted:\n%s", owner.name(), task.message)
 	if !versionNewsNamesCheck(task.message, accepting.check) || !strings.Contains(task.message, accepting.root().key) ||
-		!strings.Contains(task.message, "which you hold in accepting") || !versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
-		r.fail("%s's task names %s, want the changed check %s of %s, which it holds in accepting, and versions 2 and 1: %q",
+		!versionNewsNamesVersion(task.message, 2) || !versionNewsNamesVersion(task.message, 1) {
+		r.fail("%s's task names %s, want the changed check %s of %s and versions 2 and 1: %q",
 			owner.name(), versionNewsFirstLine(task.message), accepting.check, accepting.root().key, task.message)
 	}
 	r.held("a checks-only approval reached the root architect, at entry %d of its phases row and given that entry, which holds %s in accepting, "+

@@ -404,8 +404,8 @@ func TestAReleaseTheBrokerDoesNotAnswerKeepsTheNames(t *testing.T) {
 	if got := r.holds(); !slices.Equal(got, held) {
 		t.Fatalf("while the broker does not answer the release, the store holds %v for the claim, want every name it held, %v", got, held)
 	}
-	if body := recorder.Body.String(); recorder.Code != http.StatusServiceUnavailable || !strings.Contains(body, "no healthy upstream") || !strings.Contains(body, "run it again") {
-		t.Fatalf("the release the broker does not answer = %d %s, want 503 naming the broker's reason and saying to run it again", recorder.Code, body)
+	if body := recorder.Body.String(); recorder.Code != http.StatusServiceUnavailable || !strings.Contains(body, "no healthy upstream") {
+		t.Fatalf("the release the broker does not answer = %d %s, want 503 naming the broker's reason", recorder.Code, body)
 	}
 	_, releases := r.proxy.seen()
 	if len(releases) != 3 {

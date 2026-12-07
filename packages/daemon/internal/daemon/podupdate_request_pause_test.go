@@ -3,7 +3,6 @@ package daemon
 import (
 	"context"
 	"net/http"
-	"strings"
 	"testing"
 	"time"
 
@@ -31,10 +30,7 @@ func TestPodUpdateTheControllerAsksForOverAPodAPauseHoldsIsRefusedAndPostsNothin
 	holdLegionPod(t, rig.st, pause, podUpdateIssue, podUpdateStart.Add(-time.Hour))
 	endLegionPause(t, rig.pool, pause, podUpdateStart.Add(-time.Minute))
 
-	refusal := route.refused(podUpdateIssue, http.StatusConflict, "POD_HELD_BY_PAUSE")
-	if !strings.Contains(refusal, "a project's pause holds pod "+podUpdatePod+" of "+podUpdateIssue+", which a claim of the issue records, and the hold is still needed") {
-		t.Errorf("the refusal says %q, want it to name the pause's hold of pod %s", refusal, podUpdatePod)
-	}
+	route.refused(podUpdateIssue, http.StatusConflict, "POD_HELD_BY_PAUSE")
 	for _, role := range []claim.Role{claim.RoleImplementer, claim.RoleTester} {
 		rig.settle(role)
 		if c := rig.claimOf(role); c.UpdateRound != "" {

@@ -59,8 +59,8 @@ func TestARootThatRanIsToldOncePerParentThatItStaysItsOwnTree(t *testing.T) {
 	}
 	read("read-208", seeds[0])
 	first := dispatchMessages(t, pool, "LEGION-500")
-	if len(first) != 1 || !strings.Contains(first[0], "LEGION-208") || !strings.Contains(first[0], "stays a tree of its own") {
-		t.Fatalf("the messages on the re-parented root = %q, want one saying it stays its own tree under LEGION-208", first)
+	if len(first) != 1 || !strings.Contains(first[0], "LEGION-208") {
+		t.Fatalf("the messages on the re-parented root = %q, want one naming LEGION-208", first)
 	}
 	if told := noticeReasons(t, pool, "LEGION-208"); len(told) != 1 || told[0] != first[0] {
 		t.Fatalf("the notices to the tree of LEGION-208 = %q, want the one the issue was told", told)

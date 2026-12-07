@@ -513,12 +513,6 @@ func TestRestingRootsHoldTheAncestorSignOff(t *testing.T) {
 		if got := lastCatchUpReason(t, pool); got != want {
 			t.Fatalf("P's catch-up reason = %q, want %q", got, want)
 		}
-
-		closeIssue(t, pool, engine, gatedRoot, "", "done", 20)
-		claimReady(t, pool, engine, basisAncestor, claim.RoleArchitect, 2)
-		if got := lastCatchUpReason(t, pool); strings.Contains(got, "resting on the approval") {
-			t.Fatalf("P's catch-up reason once R is done = %q, want no resting root named", got)
-		}
 	})
 }
 

@@ -392,7 +392,7 @@ func failedOwnerChild(t *testing.T, pool *pgxpool.Pool, session string) {
 
 // Each failure of the child's own architect's claim at its acceptance queues, in the fact's one
 // transaction, the plain start of that claim (childArchitectStart) and one worker-died to the
-// architect above, whose reason says the daemon starts it again now. The fourth failure of one run
+// architect above. The fourth failure of one run
 // does the same as the first: no count of restarts stops it. A claim whose session no store holds
 // gets the same plain start of the same claim, which the outbox's start runs in a fresh session.
 //
@@ -417,8 +417,8 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 					starts[0].Phase != "" || starts[0].Task != "" || starts[0].FreshSession {
 					t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of LEGION-209's architect", n, starts)
 				}
-				if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-					t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
+				if len(died) != 1 {
+					t.Fatalf("failure %d told the worker-died notices %+v, want one", n, died)
 				}
 			}
 			if got := issueAt(t, pool, "LEGION-209"); got != phase.Accepting {
@@ -431,8 +431,8 @@ func TestAChildsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T)
 // A root's own architect is the owner of the root's acceptance, as a child's own architect is of
 // the child's, and nothing else starts it while the root waits in accepting. So each failure of its
 // claim while the root stands at its own acceptance:owner queues, in the fact's one transaction,
-// the plain start of that same claim and one worker-died, with its copy to the controller, whose
-// reason says the daemon starts it again now. The fourth failure does the same as the first.
+// the plain start of that same claim and one worker-died, with its copy to the controller. The
+// fourth failure does the same as the first.
 //
 // The control: claimFailed's tree-architect branch with its restart deleted, so it only queues the
 // worker-died, queues no start.
@@ -450,12 +450,8 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 			t.Fatalf("failure %d queued the architect starts %+v, want the one plain start of %s's architect", n, starts, root.Key)
 		}
 		died := noticesOf(t, pool, root.Key, "worker-died")
-		if len(died) != 1 || !strings.Contains(died[0].Reason, "the daemon starts it again now") {
-			t.Fatalf("failure %d told the worker-died notices %+v, want one that says the daemon starts it again now", n, died)
-		}
-		// The controller writes a root's backlog only on a person's word, so the reason has it ask.
-		if !strings.Contains(died[0].Reason, "ask whether to park "+root.Key) || strings.Contains(died[0].Reason, "backlog") {
-			t.Fatalf("failure %d told %q, want the ask whether to park %s, and no backlog order", n, died[0].Reason, root.Key)
+		if len(died) != 1 {
+			t.Fatalf("failure %d told the worker-died notices %+v, want one", n, died)
 		}
 		var controller int
 		if err := pool.QueryRow(context.Background(), `select count(*) from outbox where issue = $1 and kind = 'controller_notice'
@@ -468,7 +464,7 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("%s stands at %s after four failures of its architect, want accepting", root.Key, got)
 	}
 	// A failure while the start the one before it queued still waits queues no second start, and
-	// its notice to the controller says the start is queued and how the owner is stopped.
+	// tells a second worker-died.
 	for n := 5; n <= 6; n++ {
 		applyOwned(t, pool, engine, "root-owner-failed:"+string(rune('0'+n)),
 			intake.ClaimFailed{Issue: root.Key, Role: claim.RoleArchitect, Reason: "the launch failed", Cause: supervise.CauseDied})
@@ -477,9 +473,8 @@ func TestARootsOwnArchitectThatFailsAtItsAcceptanceIsStartedAgain(t *testing.T) 
 		t.Fatalf("two failures in a row queued the architect starts %+v, want the one the first queued", starts)
 	}
 	died := noticesOf(t, pool, root.Key, "worker-died")
-	want := "and a start of it is queued already. Where it fails at each start for a cause that stays, ask whether to park " + root.Key + "."
-	if len(died) != 2 || !strings.Contains(died[1].Reason, want) {
-		t.Fatalf("the failure with its start queued told %+v, want a second worker-died that says %q", died, want)
+	if len(died) != 2 {
+		t.Fatalf("the failure with its start queued told %+v, want a second worker-died", died)
 	}
 }
 

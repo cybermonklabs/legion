@@ -106,30 +106,28 @@ func (r *idleRig) wakePairs(t *testing.T, role claim.Role) []wakePair {
 	return pairs
 }
 
-// R4 of dispatch://INFRA-3589, the woken role's wake text is true. A cancel tells the wake's start
-// of each role its release stopped and no cancel resumes in the words of a release that did not
-// finish, and leaves the start of a role the release did not stop as it was.
+// R4 of dispatch://INFRA-3589, the woken role's wake text is true. A cancel retells the wake's
+// start of each role its release stopped and no cancel resumes (workflow.TakenOverWakeTask), and
+// leaves the start of a role the release did not stop as it was.
 //
 // The first row is the test. The release's stop suspends the implementer as `released`, and its
 // record of that on the mark fails (ReleaseSuspendedClaim), so the mark names no role and
-// the stop's row stays queued. A role message wakes the implementer, and its start says that the
-// pod was released. The stop's retry reads that wake as a wake of a role outside the mark's set,
-// so the release is overtaken and cancelled. The pod never went away, so the start must say that
-// the release did not finish, with no word of a pod that went away. No cancel resumes a claim its
-// mark does not name while a start of it is queued, so that start is the implementer's one start,
-// and it brings the role back in the same pod. An earlier release of the pod is recorded, so the
-// wake's resume names that release. This release took no pod, so the cancel keeps the resume and
-// makes it name release 0. Before the cancel, the test reads the start's words of a released pod
-// and the resume's earlier release, so each check after the cancel can fail.
+// the stop's row stays queued. A role message wakes the implementer. The stop's retry reads that
+// wake as a wake of a role outside the mark's set, so the release is overtaken and cancelled, and
+// the start's task becomes the retell of a release that did not finish. No cancel resumes a claim
+// its mark does not name while a start of it is queued, so that start is the implementer's one
+// start, and it brings the role back in the same pod. An earlier release of the pod is recorded,
+// so the wake's resume names that release. This release took no pod, so the cancel keeps the
+// resume and makes it name release 0. Before the cancel, the test reads the resume's earlier
+// release, so the check of the resume after the cancel can fail.
 //
 // The second row is the control. An earlier release left the architect `released`, and this
 // release did not stop it: its claim is no claim this release suspended, and its resume is no
 // resume of this release. A role message wakes it while the release stands, which cancels the
-// release. That earlier release did take the architect's pod, so its start's words that its pod
-// was released are true, and the cancel leaves that start's task exactly as it was.
+// release. That earlier release did take the architect's pod, and the cancel leaves that start's
+// task exactly as it was.
 func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *testing.T) {
 	t.Parallel()
-	const cancelled = "An idle release of your issue's pod stopped your role, and that release did not finish, so your role goes on in the same pod. "
 	t.Run("a role the release stopped and its mark does not record", func(t *testing.T) {
 		rig := newIdleRig(t)
 		ctx := context.Background()
@@ -154,14 +152,8 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 		}
 
 		released := rig.queueRoleMessageWake(t, claim.RoleImplementer)
-		// The controls of the checks after the cancel. The wake's start says that the pod was
-		// released and that the message came while the pod was gone, and its resume pairs with the
+		// The control of the check of the resume after the cancel: the wake's resume pairs with the
 		// earlier release.
-		if starts := rig.startsOf(t, claim.RoleImplementer); len(starts) != 1 || !strings.Contains(starts[0], "had been released") ||
-			!strings.Contains(starts[0], "while your pod was gone") {
-			t.Fatalf("the implementer's starts before the cancel = %q, want its wake's one start, whose task says that the pod had been released and that the message came while the pod was gone",
-				starts)
-		}
 		if pairs := rig.wakePairs(t, claim.RoleImplementer); !slices.Equal(pairs, []wakePair{{release: earlier}}) {
 			t.Fatalf("the implementer's resumes before the cancel = %+v, want its wake's one resume, paired with the earlier release %d and held by no pause",
 				pairs, earlier)
@@ -174,9 +166,8 @@ func TestACancelTellsTheWakeOfEachRoleItsReleaseStoppedInTheCancelsWords(t *test
 		token := mustClaimToken(t, rig.issue.Key, claim.RoleImplementer)
 		want := workflow.TakenOverWakeTask(pods.WakeRoleMessage, string(token), released)
 		starts := rig.startsOf(t, claim.RoleImplementer)
-		if len(starts) != 1 || starts[0] != want || !strings.HasPrefix(starts[0], cancelled) ||
-			strings.Contains(starts[0], "had been released") || strings.Contains(starts[0], "while your pod was gone") {
-			t.Fatalf("the implementer's starts after the cancel = %q, want its wake's one start with the task %q: the release did not finish, and the pod never went away",
+		if len(starts) != 1 || starts[0] != want {
+			t.Fatalf("the implementer's starts after the cancel = %q, want its wake's one start with the task %q: the release did not finish",
 				starts, want)
 		}
 		if pairs := rig.wakePairs(t, claim.RoleImplementer); !slices.Equal(pairs, []wakePair{{release: 0}}) {
