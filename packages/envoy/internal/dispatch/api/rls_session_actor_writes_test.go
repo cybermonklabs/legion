@@ -22,6 +22,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -283,13 +284,16 @@ type sessionActorWrite struct {
 	// is no 2xx, and why its answer is that status; zero and empty for a route that writes. A route
 	// that needs a scope refuses the shared token before it reads anything (gateRouteScopes); a
 	// route that needs none refuses it only by a rule of its own, whose code is code, which its
-	// answer must carry.
+	// answer must carry: a code main gives on the same route for the same credential, as main's
+	// maySettle refuses the shared token's settle 403 SETTLE_NOT_PERMITTED.
 	refused int
 	why     string
 	code    string
 	// stored, where it is set, reads what the write stored once it answered the status it must,
 	// where that status does not show it - a membership row a removal takes out, an attempt that
-	// settled sent, the node of the session it reached - and fails t for what is not so.
+	// settled sent, the node of the session it reached, the author's node and authored_by a
+	// reasoning write states (actorSweep.authored), a settled node's state tuple - and fails t for
+	// what is not so.
 	stored func(t *testing.T, sweep *actorSweep, sent sweepSent)
 }
 
@@ -327,7 +331,12 @@ func titledActor(session string) map[string]any {
 // the sweep adds the actor, and, where the write must be made by a session of its own, that
 // session. file, where it is set, sends the body as a multipart upload of a text file of that name,
 // each member a field and the actor its JSON, as an agent uploads a file. made is what the setup
-// made that the request does not name, by what it is, for the write's stored check.
+// made that the request does not name, by what it is, for the write's stored check. as, where it
+// is set, is the credential TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic sends
+// the request under in place of the shared token: one a route's own rule passes where it refuses
+// that token (settleCases). The tests that send each write under their own caller's credential
+// (TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller and
+// TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing) make no write that sets it.
 type actorRequest struct {
 	path    map[string]string
 	query   url.Values
@@ -335,6 +344,7 @@ type actorRequest struct {
 	session string
 	file    string
 	made    map[string]string
+	as      tourCaller
 }
 
 // sent is request's body as the sweep sends it, its actor named session.
@@ -659,6 +669,43 @@ func (s *actorSweep) recorded(t *testing.T, session string) {
 	}
 }
 
+// authored fails t unless the store holds, read as the owner, the node of the author a reasoning
+// write of the sweep states, made as session, and one authored_by tuple from each of nodes to that
+// author (graphstore.AuthorFacts). The author is session, which a write under a bearer records,
+// and whose node and facts writeReasoningNodes states as the owner (graphstore.PlanAuthored), since
+// graph_nodes' and graph_tuples' policies refuse a session no viewer but its own sees while a
+// project is private; and it is the person at the browser where the sweep writes as one
+// (TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller), whose write records the person.
+func (s *actorSweep) authored(t *testing.T, session string, nodes ...storedEnd) {
+	t.Helper()
+	kind, id := graphstore.KindSession, session
+	if s.caller.login != "" {
+		kind, id = graphstore.KindPerson, model.CanonicalLogin(s.caller.login)
+	}
+	if len(nodes) == 0 {
+		t.Errorf("the write answered no node it made, so no authored_by to %s %s is read", kind, id)
+	}
+	count := func(what, sql string, args ...any) int {
+		t.Helper()
+		var counted int
+		if err := s.database.Pool.QueryRow(t.Context(), sql, args...).Scan(&counted); err != nil {
+			t.Fatalf("count %s: %v", what, err)
+		}
+		return counted
+	}
+	if held := count("the author's node", `select count(*) from graph_nodes where kind = $1 and id = $2`, kind, id); held != 1 {
+		t.Errorf("the store holds %d nodes of %s %s, the write's author, want 1", held, kind, id)
+	}
+	for _, node := range nodes {
+		if stated := count("an authored_by", `
+			select count(*) from graph_tuples
+			where from_kind = $1 and from_id = $2 and kind = $3 and to_kind = $4 and to_id = $5 and asserted
+		`, node.kind, node.id, graphstore.TupleAuthoredBy, kind, id); stated != 1 {
+			t.Errorf("%s %s holds %d authored_by tuples to %s %s, want 1", node.kind, node.id, stated, kind, id)
+		}
+	}
+}
+
 // takesSessionActor reports whether request, the zero value of one Go type a route's body may be
 // decoded into (routeRequestTypes), carries the `actor` member a bearer names its session in: a
 // model.Actor, or a pointer to one, at the top of the body or promoted from a struct it embeds.
@@ -723,8 +770,13 @@ func carriesActor(request reflect.Type) bool {
 // The cases of sessionActorCases are made the same way, each at both versions of its route, and
 // logged with their two answers as a route is: a delivery to a session that has no graph node and
 // no project tie (heldSession), which settles sent or which that session answers after its send
-// failed, and a session's change of its own group membership. Where a write's status does not show
-// what it stored, the write reads it (sessionActorWrite.stored).
+// failed, and a session's change of its own group membership. So are the cases of settleCases, at
+// the one version of settle: each settles a proposal under a credential of its own that maySettle
+// passes (actorRequest.as), where it refuses the shared token - a person's token, and the
+// proposal's own session through a broker token that proves it. Where a write's status does not
+// show what it stored, the write reads it (sessionActorWrite.stored): among them the author's node
+// and authored_by of each write that makes a reasoning node, which a session's write states as the
+// owner (actorSweep.authored), and the state tuple of each settle.
 func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T) {
 	t.Parallel()
 	refused := &refusedStatements{}
@@ -750,7 +802,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 		}
 	}
 	writes := sessionActorWrites()
-	cases := sessionActorCases()
+	cases := append(sessionActorCases(), settleCases()...)
 	var unwritten, unrouted, unexplained []string
 	for _, name := range slices.Sorted(maps.Keys(routes)) {
 		write, named := writes[name]
@@ -814,7 +866,7 @@ func TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic(t *testing.T
 					session = request.session
 				}
 				before := refused.count()
-				response := sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: tourBearer("agent-token")}, "")
+				response := sweep.send(t, row.route, tourRequest{Path: request.path, Query: request.query, Body: request.sent(t, session), As: cmp.Or(request.as, tourBearer("agent-token"))}, "")
 				answers[index][phase] = response.Code
 				if want := sweepWant(row.write.refused, response.Code); response.Code != want {
 					t.Errorf("answered %d %s, want %d; refused:\n\t%s", response.Code, cutBody(response.Body.String()), want, refused.since(before))
@@ -1203,19 +1255,59 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	// invoked before it, her lens marked overtaken, the settle of her proposal, and the conversion
 	// of a pre-mortem document of one risk into a lens and that risk. The shared token proves no
 	// author (graphstore.ProvesAuthor), so each node the session writes is its project's, and its
-	// authored_by names the session.
-	v1(http.MethodPost, "/issues/{key}/lenses", onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
+	// authored_by names the session. Each write that makes a node - the lens, the constraint, the
+	// risk, the finding and the conversion - reads back its author's node and the authored_by to it
+	// of each node it made (authors), which writeReasoningNodes states as the owner for a session,
+	// so its private phase shows they land while a project is private.
+	//
+	// authors is write with its stored check (actorSweep.authored) of the nodes made reads off the
+	// write's answer.
+	authors := func(write sessionActorWrite, made func(t *testing.T, response *httptest.ResponseRecorder) []storedEnd) sessionActorWrite {
+		write.stored = func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+			sweep.authored(t, sent.session, made(t, sent.response)...)
+		}
+		return write
+	}
+	// madeOne is the one node of kind a write answers by its id: a lens, a constraint, a risk, or a
+	// finding, which the store holds as a block (newFinding).
+	madeOne := func(kind string) func(t *testing.T, response *httptest.ResponseRecorder) []storedEnd {
+		return func(t *testing.T, response *httptest.ResponseRecorder) []storedEnd {
+			return []storedEnd{{kind: kind, id: idOf(t, "the "+kind+" the write made", response)}}
+		}
+	}
+	// converted is the lens and each risk a conversion answers, by their addresses.
+	converted := func(t *testing.T, response *httptest.ResponseRecorder) []storedEnd {
+		t.Helper()
+		report := decodeBody[PremortemReport](t, response)
+		addresses := []*string{report.Lens.Address}
+		for _, risk := range report.Risks {
+			addresses = append(addresses, risk.Address)
+		}
+		nodes := make([]storedEnd, 0, len(addresses))
+		for _, address := range addresses {
+			if address == nil {
+				t.Fatalf("the conversion answered a node it made with no address: %s", response.Body.String())
+			}
+			kind, id, ok := decodeNodeAddress(*address)
+			if !ok {
+				t.Fatalf("decode the node address %s", *address)
+			}
+			nodes = append(nodes, storedEnd{kind: kind, id: id}.stored())
+		}
+		return nodes
+	}
+	v1(http.MethodPost, "/issues/{key}/lenses", authors(onIssue(func(_ *testing.T, _ *actorSweep, issue tourIssue, _ string) map[string]any {
 		return map[string]any{"on": "dispatch://" + issue.Key + "/spec", "kind": "trade-off"}
-	}))
-	v1(http.MethodPost, "/issues/{key}/constraints", onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
+	}), madeOne(graphstore.KindLens)))
+	v1(http.MethodPost, "/issues/{key}/constraints", authors(onIssue(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
 		return map[string]any{"standard": "RFC 9110", "reference": "section 9.2.2"}
-	}))
-	v1(http.MethodPost, "/issues/{key}/risks", onIssue(func(t *testing.T, sweep *actorSweep, issue tourIssue, _ string) map[string]any {
+	}), madeOne(graphstore.KindConstraint)))
+	v1(http.MethodPost, "/issues/{key}/risks", authors(onIssue(func(t *testing.T, sweep *actorSweep, issue tourIssue, _ string) map[string]any {
 		return map[string]any{
 			"lens": sweep.aliceLens(t, issue, graphstore.LensKindPreMortem), "heading": "The sweep outgrows its bound.",
 			"early_warning": "The check runs long.", "prevention": "Each route is written once.",
 		}
-	}))
+	}), madeOne(graphstore.KindRisk)))
 	// onLens is a write on a trade-off lens alice invoked on the issue's spec, which {id} names by
 	// its address; body is the write's body, made once the lens is.
 	onLens := func(body func(t *testing.T, sweep *actorSweep, issue tourIssue, lens string) map[string]any) sessionActorWrite {
@@ -1225,9 +1317,9 @@ func sessionActorWrites() map[string]sessionActorWrite {
 			return actorRequest{path: map[string]string{"key": issue.Key, "id": lens}, body: body(t, sweep, issue, lens)}
 		}}
 	}
-	v1(http.MethodPost, "/issues/{key}/nodes/{id}/findings", onLens(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
+	v1(http.MethodPost, "/issues/{key}/nodes/{id}/findings", authors(onLens(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
 		return map[string]any{"text": "A finding the sweep's session adds."}
-	}))
+	}), madeOne(refs.BlockNodeKind)))
 	v1(http.MethodPost, "/issues/{key}/nodes/{id}/state", onLens(func(*testing.T, *actorSweep, tourIssue, string) map[string]any {
 		return map[string]any{"state": graphstore.StateOvertaken}
 	}))
@@ -1242,8 +1334,11 @@ func sessionActorWrites() map[string]sessionActorWrite {
 		}
 	}})
 	// A person settles any proposal, and any other caller only one whose author its credential
-	// proves. The shared token proves none, so the route refuses its settle of alice's proposal by
-	// that rule of its own, and a person's settles it.
+	// proves (maySettle). The shared token proves none, so maySettle refuses its settle of alice's
+	// proposal 403 SETTLE_NOT_PERMITTED, as main's maySettle refuses the same credential on this
+	// route: the sweep takes a refusal by its code (sessionActorWrite.code) only where main gives
+	// that code on the same route for the same credential. settleCases settle with credentials
+	// maySettle passes, and read back what each settle writes.
 	settle := onLens(func(t *testing.T, sweep *actorSweep, issue tourIssue, lens string) map[string]any {
 		if proposed := writeStateAs(t, sweep.handler, issue.Key, lens, graphstore.StateProposed, "alice"); proposed.Code != http.StatusOK {
 			t.Fatalf("alice proposes %s: %d %s", lens, proposed.Code, proposed.Body.String())
@@ -1253,13 +1348,13 @@ func sessionActorWrites() map[string]sessionActorWrite {
 	settle.refused, settle.code = http.StatusForbidden, "SETTLE_NOT_PERMITTED"
 	settle.why = "a caller that is no person settles only a proposal whose author its credential proves, and the shared token proves none (graphstore.ProvesAuthor): maySettle refuses it 403 SETTLE_NOT_PERMITTED"
 	v1(http.MethodPost, "/issues/{key}/nodes/{id}/settle", settle)
-	v1(http.MethodPost, "/issues/{key}/artifacts/{slug}/premortem-convert", sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+	v1(http.MethodPost, "/issues/{key}/artifacts/{slug}/premortem-convert", authors(sessionActorWrite{setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
 		issue := sweep.issue(t)
 		document := sweep.issueDocument(t, issue.Key, "premortem.md", sweepPremortem)
 		return actorRequest{path: map[string]string{"key": issue.Key, "slug": sweep.slugOf(t, document.ID)}, body: map[string]any{
 			"prevented_by": []map[string]any{{"risk": 0, "checks": []string{}, "reason": "No check of the sweep covers it."}},
 		}}
-	}})
+	}}, converted))
 
 	// The records the issue's Legion daemon writes: its role holders, one session per role and
 	// by session, a run's plan, and a run's end, rating, experiment and commits once its start is
@@ -1340,7 +1435,7 @@ func sessionActorWrites() map[string]sessionActorWrite {
 }
 
 // sessionActorCases is every case of TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic
-// beyond its routes' own writes, each at both versions of its route.
+// beyond its routes' own writes and settleCases, each at both versions of its route.
 //
 // The deliveries are to a session the tour's listener holds that has no graph node and no project
 // tie (heldSession), which no viewer but its own sees while a project is private: a message the
@@ -1511,4 +1606,99 @@ func sessionActorCases() []sessionActorCase {
 		},
 	})
 	return cases
+}
+
+// settleCases are the cases of TestEverySessionActorWriteRouteAnswersAsWithEveryProjectPublic that
+// settle a proposal on an issue of the phase's public project with a credential maySettle passes,
+// where it refuses the route's own write under the shared token (sessionActorWrites), each body
+// naming the session as every write of the sweep names it: a person's token, alice's personal token
+// holding the person scope (routeTour.personToken), settling alice's proposal; and the proposal's
+// own session, through a broker token that proves it and names no person - a job's token naming
+// the phase's project, which the case makes, since the sweep's world holds no such credential -
+// whose author the proposal's made_by and the credential prove alike (graphstore.SameAuthor). Each
+// carries its credential on its request (actorRequest.as), and each answers 200 in both phases.
+//
+// A settle writes the node's state and one state tuple at settled, and no author's node
+// (graphstore.WriteState), so each case reads that, as the owner: the node's row at settled, and
+// its newest state tuple at settled, signed by the actor the route recorded - alice for her token,
+// as the person it acts for (writeNodeStateAs, actingPerson), whatever session the body names; and
+// the session for the broker token (bearerSessionActor), for the job the token names - proven.
+//
+// TestEveryWriteRouteAnswersAsWithEveryProjectPublicForEachCaller and
+// TestASessionOfAHiddenProjectNamedInTheBodyAnswersAsMissing send every write under their own
+// caller's credential, so neither makes these cases.
+func settleCases() []sessionActorCase {
+	const route = http.MethodPost + " /api/v1/issues/{key}/nodes/{id}/settle"
+	// proposed is the settle's path of lens on issue, once alice, a person, has moved it into
+	// proposed.
+	proposed := func(t *testing.T, sweep *actorSweep, issue tourIssue, lens string) map[string]string {
+		t.Helper()
+		if moved := writeStateAs(t, sweep.handler, issue.Key, lens, graphstore.StateProposed, "alice"); moved.Code != http.StatusOK {
+			t.Fatalf("alice proposes %s: %d %s", lens, moved.Code, moved.Body.String())
+		}
+		return map[string]string{"key": issue.Key, "id": lens}
+	}
+	// settled fails t unless the settle answered 200, its node settled from proposed, and the store
+	// holds, read as the owner, the node's row at settled and its newest state tuple at settled,
+	// signed by writer, proven.
+	settled := func(t *testing.T, sweep *actorSweep, sent sweepSent, writer model.Actor) {
+		t.Helper()
+		address := sent.request.path["id"]
+		if sent.response.Code != http.StatusOK {
+			t.Errorf("the settle of %s answered %d %s, want 200", address, sent.response.Code, cutBody(sent.response.Body.String()))
+		}
+		if answered := decodeBody[nodeStateWritten](t, sent.response); answered.Node.State != graphstore.StateSettled ||
+			answered.Previous != graphstore.StateProposed {
+			t.Errorf("the settle of %s answered it %s from %s, want settled from proposed", address, answered.Node.State, answered.Previous)
+		}
+		node := storedNodeOf(t, sweep.database, address)
+		if node.State != graphstore.StateSettled {
+			t.Errorf("the store holds %s at %s, want settled", address, node.State)
+		}
+		if newest := newestStateTuple(t, sweep.database, node.Kind, node.ID); newest.ToID != graphstore.StateSettled ||
+			!newest.Who.SameCredential(writer) || !newest.Who.Proven {
+			t.Errorf("%s's newest state tuple is %s signed by %+v, want settled signed by %+v, proven", address, newest.ToID, newest.Who, writer)
+		}
+	}
+	// job is the session a job's broker token proves, as the route records it: that session, for
+	// the job, and for no person.
+	job := func(session string) model.Actor {
+		service := brokerTestJob
+		return model.Actor{Kind: "session", ID: session, Service: &service}
+	}
+	return []sessionActorCase{{
+		name: "a person's token settles alice's proposal, its body naming the session", route: route,
+		write: sessionActorWrite{
+			setup: func(t *testing.T, sweep *actorSweep, _ string) actorRequest {
+				issue := sweep.issue(t)
+				return actorRequest{path: proposed(t, sweep, issue, sweep.aliceLens(t, issue, "trade-off")), as: tourBearer(sweep.personToken)}
+			},
+			stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) {
+				settled(t, sweep, sent, model.Actor{Kind: "user", ID: "alice"})
+			},
+		},
+	}, {
+		name: "the proposal's own session settles it through a broker token that proves it", route: route,
+		write: sessionActorWrite{
+			setup: func(t *testing.T, sweep *actorSweep, session string) actorRequest {
+				issue, caller, token := sweep.issue(t), newBrokerCaller(t), "a-sweep-token-of-"+session
+				answer := liveJobNamedToken(caller.jkt)
+				answer.Session, answer.Projects = session, []string{sweep.project}
+				sweep.brokerTokens.Says(token, answer)
+				invoked := sweep.serve(caller.presenting(t, http.MethodPost, "/api/v1/issues/"+issue.Key+"/lenses", token, map[string]any{
+					"on": "dispatch://" + issue.Key + "/spec", "kind": "trade-off",
+				}))
+				if invoked.Code != http.StatusCreated {
+					t.Fatalf("%s's lens on %s: %d %s", session, issue.Key, invoked.Code, invoked.Body.String())
+				}
+				lens := decodeBody[lensInvoked](t, invoked).Address
+				// The case's premise: the proposal is the session's own, which its credential proved.
+				if made := storedNodeOf(t, sweep.database, lens).MadeBy; !made.SameCredential(job(session)) || !made.Proven {
+					t.Fatalf("%s is made by %+v, want %+v, proven: the proposal must be the session's own", lens, made, job(session))
+				}
+				return actorRequest{path: proposed(t, sweep, issue, lens), session: session, as: tourCaller{Token: token, Broker: caller}}
+			},
+			stored: func(t *testing.T, sweep *actorSweep, sent sweepSent) { settled(t, sweep, sent, job(sent.session)) },
+		},
+	}}
 }
