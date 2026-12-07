@@ -301,15 +301,32 @@ func joinKeywordSearchArms(kinds searchKinds, arms [len(searchIndexedKinds)]stri
 // (updated_since), and /api/v2 its start and its end (from, to); the end is read under
 // searchUntil alone, so a statement that binds none is the text it was measured as.
 func searchRowFilters(status, author, written string, window searchWindow) string {
-	filters := `
-     and (q.status_filter = '' or ` + status + ` = q.status_filter)
-     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)
+	return searchStatusFilter(status) + searchAuthorFilter(author) + searchWrittenFilter(written, window)
+}
+
+// searchStatusFilter, searchAuthorFilter and searchWrittenFilter are searchRowFilters' three
+// filters one at a time, for a statement that makes them at different places: the ask and message
+// arms at a cut test the author in their item map and the status and the date for each window
+// (searchAsOfPostWindows). Each opens with its own test that the search does not narrow by it, so
+// with that value empty it reads none of its expressions.
+func searchStatusFilter(status string) string {
+	return `
+     and (q.status_filter = '' or ` + status + ` = q.status_filter)`
+}
+
+func searchAuthorFilter(author string) string {
+	return `
+     and (q.author_filter = '' or ` + author + `->>'id' = q.author_filter)`
+}
+
+func searchWrittenFilter(written string, window searchWindow) string {
+	filter := `
      and (q.updated_since is null or ` + written + ` >= q.updated_since)`
 	if window == searchUntil {
-		filters += `
+		filter += `
      and (q.updated_to is null or ` + written + ` < q.updated_to)`
 	}
-	return filters
+	return filter
 }
 
 // searchDocumentKeywordLeg is searchKeywordLegs' document arm, written apart from the four arms
@@ -2683,13 +2700,11 @@ func meaningStatementForSeveral(statements *searchStatements, filled, filtered b
 // candidate limit (searchMeaningCommentArm), where one author's nearer windows can fill that
 // limit. No arm at a cut does that: in both statements each walk's test applies the project and
 // the three filters to each window before the arm's limit counts it (searchAsOfWindows), and the
-// walk's project predicate leaves out only windows that test refuses, but for one shape of ask:
-// an ask whose issue is of another project and does not exist at the cut, and whose block is in a
-// document of the project searched. Its windows carry its issue's project (the ask_part rule of
-// migration 20261109120000), so the scoped walk leaves them out, while searchAsOfMeaningQuery
-// keeps the ask by its document, as main's two statements also do (searchAsOfAskWindowProject).
-// No route writes that shape; cmd/dispatch-seed does. For every other window the scoped statement
-// keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered search too.
+// walk's project predicate leaves out only windows that test refuses, but for one shape of ask
+// that cmd/dispatch-seed writes and no route does, which searchAsOfMeaningQuery keeps and the
+// scoped walk does not read (searchAsOfAskWindowProject). For every other window the scoped
+// statement keeps the windows, in the order, that searchAsOfMeaningQuery keeps for a filtered
+// search too.
 //
 // A search of several projects (searchSeveralProjects) is not answered at a cut: only /api/v1's
 // search routes (GET /api/v1/search and GET /api/v1/search/results) read at one, GET
@@ -2843,8 +2858,7 @@ func scanSearchRows(rows pgx.Rows, q string, limit, offset int, trees bool) (mod
 			// A hit at a cut can name an issue that the issues shadow does not hold then: a row
 			// with no whole-issue event whose updated_at is after the cut (asof.IssueUnchangedAfter),
 			// as cmd/dispatch-seed writes. The ask, comment and document arms keep such a hit with
-			// a null title and status, as main's statement does; it answers them empty, where a
-			// dereference of the null took the handler down.
+			// a null title and status, and the hit answers them empty.
 			result.Owner = model.SearchOwner{Kind: *ownerKind, Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 			result.Issue = &model.SearchIssue{Key: *ownerKey, Title: deref(ownerTitle), Status: deref(ownerStatus)}
 		} else {

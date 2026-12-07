@@ -214,7 +214,7 @@ func issuesShadow(cut string) string {
 // payload's own, is the row's, which is the greatest of the same writes. The shadow reads one
 // input more, the primary document's version at the cut, for search and title_lexemes alone; a
 // reader that takes columns of the present row in place of the shadow's takes neither of those
-// (api's searchAsOfRowThen).
+// (api's searchAsOfIssueThen).
 func IssueUnchangedAfter(issue, cut string) string {
 	return `(` + issue + `.updated_at <= ` + cut + `)`
 }
@@ -222,12 +222,12 @@ func IssueUnchangedAfter(issue, cut string) string {
 // IssueAtCut is the SQL test that a read at the cut cut (a timestamptz literal) holds the issue
 // whose key the text expression key gives, where that read takes the issue's present row while
 // IssueUnchangedAfter holds of it and the issues shadow's row where it does not, as api's
-// searchAsOfRowThen does: a whole-issue event of the issue is at or before the cut, or the issue's
-// present row is unchanged after the cut. It is false for a key that names no issue, a null key
-// included. The test names key twice, so key is an expression that is cheap to read again, such
-// as a column or a member of a jsonb value; the second time is inside the read of the present
-// row, aliased present_issue as api's reads of a present issue row are, so key names no alias
-// present_issue of the statement around it.
+// searchAsOfIssueThen does: a whole-issue event of the issue is at or before the cut, or the
+// issue's present row is unchanged after the cut. It is false for a key that names no issue, a
+// null key included. The test names key twice, so key is an expression that is cheap to read
+// again, such as a column or a member of a jsonb value; the second time is inside the read of the
+// present row, aliased present_issue as api's reads of a present issue row are, so key names no
+// alias present_issue of the statement around it.
 //
 // The first half is the shadow's own rule. issuesShadow holds an issue of public.issues where
 // issueStateAt, the read of the issue's newest event of issueStateTypes at or before the cut,
@@ -240,7 +240,7 @@ func IssueUnchangedAfter(issue, cut string) string {
 // events.issue_key references issues(key) (0001_init), so the present row exists wherever such
 // an event does. The second half is the present row's read: it holds at each cut at or after the
 // row's updated_at, of a row with a whole-issue event or without one (IssueUnchangedAfter names
-// the writers that leave a row with none). So the test holds exactly where searchAsOfRowThen
+// the writers that leave a row with none). So the test holds exactly where searchAsOfIssueThen
 // gives the issue a row. The first half comes first because it holds for every issue that a
 // route created before the cut, so such an issue costs one probe of events_issue_state and no
 // read of its row.

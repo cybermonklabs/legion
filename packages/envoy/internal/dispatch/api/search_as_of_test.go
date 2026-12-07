@@ -20,7 +20,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -451,15 +450,16 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 }
 
 // TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee holds the comment, message,
-// document and issue arms of a meaning search at a past time to the test each makes of its windows'
-// items against the set of the hidden nodes of their kind (searchAsOfVisibleItem). In each arm one
-// item is reserved for its author, alice (reserveForItsAuthor): a private item, which a search of
-// hers finds, and a hidden item to bob, who may not see it, which no search of his finds. The
-// kinds the arms meet in bind the reader's visibility predicate over every hit as well
+// ask, document and issue arms of a meaning search at a past time to the test each makes of its
+// windows' items against the set of the hidden nodes of their kind (searchAsOfVisibleItem), which
+// the ask and message arms make twice, in their walk before its sort and in their item map. In
+// each arm one item is reserved for its author, alice (reserveForItsAuthor): a private item, which
+// a search of hers finds, and a hidden item to bob, who may not see it, which no search of his
+// finds. The kinds the arms meet in bind the reader's visibility predicate over every hit as well
 // (searchKindsCTE), so what the arm's own test adds is that a hidden item takes no place of the
 // arm's window limit, however many of its windows come before the next item the reader may see.
 //
-// So in the comment, message and document arms a filler item's windows take every place of the
+// So in the comment, message, ask and document arms a filler item's windows take every place of the
 // limit but reservedNearest ahead of the reserved item's reservedNearest+reservedPast windows, and a
 // target item lies past those: alice fills her limit with the reserved item's windows and does not
 // find the target, and bob, past every hidden window, does. The issue arm keeps one window of each
@@ -470,11 +470,11 @@ func TestAPastTimeMeaningSearchSkipsAnItemChangedSinceTheCut(t *testing.T) {
 // alice's limit, and bob's holds the target.
 //
 // Each case has its control on that statement, run as bob with the set of each arm's kind made
-// empty by a test no node passes: the reserved item's windows then take their places, and bob
-// finds no target, so a set that refused nothing would fail each case. Last, the test holds each
-// arm's read of its set, in the statement of a search of every project and of one, to
-// graph_nodes_hidden (cutHiddenSetReads), with main's statement, whose arms probe graph_nodes by
-// its primary key (refs.VisibleKind), as the control.
+// empty by a test no node passes, every test of it in an arm that makes two: the reserved item's
+// windows then take their places, and bob finds no target, so a set that refused nothing would
+// fail each case. Last, the test holds each arm's read of its set, in the statement of a search of
+// every project and of one, to graph_nodes_hidden (cutHiddenSetReads), with main's statement, whose
+// arms probe graph_nodes by its primary key (refs.VisibleKind), as the control.
 func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing.T) {
 	t.Parallel()
 	const project = "ASVI"
@@ -502,6 +502,8 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 	arms := []arm{
 		{"comment", w.comment(t, "The deck needs scrubbing."), w.comment(t, "The mast needs new rope."), w.comment(t, "The keel needs fresh varnish.")},
 		{"message", w.message(t, "The hold is dry."), w.message(t, "The anchor chain is rusted."), w.message(t, "The sails are mended.")},
+		{"ask", createSearchAsk(t, w.handler, w.issue, "Is the bilge pumped?"), createSearchAsk(t, w.handler, w.issue, "Is the rudder sound?"),
+			createSearchAsk(t, w.handler, w.issue, "Is the bowsprit braced?")},
 		{"document", document("deck.md", "The deck plan."), document("mast.md", "The mast plan."), document("keel.md", "The keel plan.")},
 		{"issue", "", issue("Caulk the hull", "The caulking plan."), issue("Tar the shrouds", "The tarring plan.")},
 	}
@@ -529,12 +531,8 @@ func TestAMeaningSearchAtACutCountsNoWindowOfAnItemItsReaderMayNotSee(t *testing
 		kind, id := node(items.kind, items.reserved)
 		reserveForItsAuthor(t, w.database, kind, id)
 		crowd := func(item string, rows int, similarity float64) {
-			vector := angledVector(similarity, 1+20*index)
-			if items.kind == "document" {
-				crowdOneDocumentsWindows(t, w.database, w.embedder, item, project, rows, vector)
-			} else {
-				crowdOnePostsWindows(t, w.database, w.embedder, items.kind, item, project, rows, vector)
-			}
+			crowdOneItemsWindows(t, w.database, w.embedder, items.kind, cutItem{kind: items.kind, id: item}.owner(), project, rows,
+				angledVector(similarity, 1+20*index))
 		}
 		if items.filler != "" {
 			crowd(items.filler, searchWindowCandidates-reservedNearest, 0.95)
@@ -695,22 +693,6 @@ func cutHiddenSetReads(t *testing.T, database *store.Store, statement explaintes
 		}
 	}
 	return plan, problems
-}
-
-// crowdOneDocumentsWindows is crowdOnePostsWindows for a document: rows windows of the document
-// id, all embedded at vector, of the window kind the document arm reads, under ids of the shape a
-// document's window carries, "<document id>#c<n>", which avoids the "#b<n>" windows the block
-// index writes for that document.
-func crowdOneDocumentsWindows(t *testing.T, database *store.Store, embedder *fakeEmbedder, id, project string, rows int, vector []float32) {
-	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `
-		insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
-		select 'document_block', $5 || '#c' || n, 'another window of one document',
-		       md5(n::text), md5(n::text), $1, $2::vector, now(), array['b1'], $3
-		from generate_series(1, $4) n
-	`, embedder.Identity(), embed.Literal(vector), project, rows, id); err != nil {
-		t.Fatalf("write %d windows of document %s: %v", rows, id, err)
-	}
 }
 
 // TestASearchAtACutTheFillHasNotReachedIsRefused (decision 7): a search at a cut the keyword
