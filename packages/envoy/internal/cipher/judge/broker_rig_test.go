@@ -65,7 +65,7 @@ func newBrokerRig(t *testing.T, st *store.Store, local *memory.Store, cur *polic
 		Replay: service.Replay, Subjects: ciphertest.Identities(t), Log: slog.New(slog.DiscardHandler),
 	}
 	m.Chain = requests.NewChainVerifier(st, server.URL, time.Minute, cur)
-	m.Judge = func(requests.PendingRequest) {}
+	m.JudgeRemote = true
 	api.Register(mux, api.Deps{
 		PublicURL:   server.URL,
 		APIAccounts: map[identity.Account]api.Account{ciphertest.ClusterAccount(t, rigJudgeAccount): ciphertest.Caller(t, "judge")},

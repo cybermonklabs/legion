@@ -546,7 +546,7 @@ func TestAJudgedGroupGrantStaysOnAMembersListWhileTheGroupIsStale(t *testing.T) 
 	policytest.JudgeTags(t, f.m.Secrets.(*memory.Store), f.m.Policy, "TEAM_KEY", 900, "")
 	f.m.Chain = NewChainVerifier(f.m.Store, testAudience, time.Minute, f.m.Policy)
 	f.m.Chain.Groups = f.directory
-	f.m.Judge = func(PendingRequest) {}
+	f.m.JudgeRemote = true
 	req := pendingJudgeable(t, f.m, f.asker, f.askerKey, "ACME-12 needs the team key", 600, "TEAM_KEY")
 	dec, err := f.m.ApplyJudgeDecision(ctx, *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, f.m.scopeForDecision(ctx, *req.RecordID))
 	if err != nil || dec.GrantID == "" {

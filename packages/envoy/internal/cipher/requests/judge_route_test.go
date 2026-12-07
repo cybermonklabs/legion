@@ -15,11 +15,11 @@ import (
 
 // TestARequestWithAPersonKeyGoesWholeToThePerson: a judge key beside a key that has no judge tag,
 // beside an administrator's key, or beside an Anthropic federation key, makes a request that is
-// never held for the judge and never handed to it. It is its person's from the start, whole: its
+// never held for the judge and is in no held answer. It is its person's from the start, whole: its
 // record names every key it asked for, it waits on that person, and their list shows it. The
-// control, the judge key alone, is held and handed to the judge once, with the hold the database
-// wrote (PendingRequest.HoldEnds, the row's own judge_until), which is what the judge reads the
-// time its hold has left from.
+// control, the judge key alone, is held and in the held answer once, with the hold the database
+// wrote (hold_ends, the row's own judge_until), which is what the judge reads the time its hold
+// has left from.
 func TestARequestWithAPersonKeyGoesWholeToThePerson(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -36,7 +36,6 @@ func TestARequestWithAPersonKeyGoesWholeToThePerson(t *testing.T) {
 			t.Parallel()
 			m, enr, key := newJudgeFixture(t)
 			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"), adminSecret(), federationSecret())
-			watched := watchJudge(m)
 			req := pendingJudgeable(t, m, enr, key, "post the release notes for INFRA-1353", 600, c.names...)
 
 			asked := make([]string, 0, len(req.Secrets))
@@ -58,16 +57,17 @@ func TestARequestWithAPersonKeyGoesWholeToThePerson(t *testing.T) {
 				t.Errorf("the person's list shows the record: %v; want %v", listed, !c.held)
 			}
 			if !c.held {
-				if len(watched.handed) != 0 || req.JudgeDeciding || until != nil {
-					t.Fatalf("a request with a key its person decides was handed to the judge %d times, judge deciding %v, judge_until %v; want it its person's whole, with no hold", len(watched.handed), req.JudgeDeciding, until)
+				if held := heldRecords(t, m); len(held) != 0 || req.JudgeDeciding || until != nil {
+					t.Fatalf("a request with a key its person decides is held for the judge as %+v, judge deciding %v, judge_until %v; want it its person's whole, with no hold", held, req.JudgeDeciding, until)
 				}
 				return
 			}
-			if len(watched.handed) != 1 || until == nil {
-				t.Fatalf("the judge key alone was handed to the judge %d times with judge_until %v; want once, held", len(watched.handed), until)
+			held := heldRecords(t, m)
+			if len(held) != 1 || until == nil {
+				t.Fatalf("the judge key alone is in the held answer %d times with judge_until %v; want once, held", len(held), until)
 			}
-			if got := watched.handed[0].HoldEnds; !got.Equal(*until) {
-				t.Errorf("the judge was handed the hold end %s; want the row's own judge_until, %s", got, *until)
+			if got := held[0].HoldEnds; !got.Equal(*until) {
+				t.Errorf("the held answer names the hold end %s; want the row's own judge_until, %s", got, *until)
 			}
 		})
 	}

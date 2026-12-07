@@ -936,7 +936,7 @@ func TestTheJudgeSettlesNoProfileOfAWithheldSource(t *testing.T) {
 	t.Parallel()
 	m, enr, key := sourceFixture(t)
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "APP_KEY", 900, "")
-	m.Judge = func(PendingRequest) {}
+	m.JudgeRemote = true
 	source, err := m.Create(t.Context(), enr, signRequest(t, m, key, "the source's own name", "APP_KEY"), "")
 	if err != nil || source.GrantID == nil {
 		t.Fatalf("Create(APP_KEY) = %+v, %v; want an automatic grant", source, err)

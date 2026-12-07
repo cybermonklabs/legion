@@ -6,9 +6,9 @@
 // reaches them is the judgesRequests power, which the caller judge alone holds and which reaches
 // nothing else.
 //
-// The request machine holds a request for the judge only while its Judge hook is set, so each
-// rig sets the hook that does nothing (withJudge); the hook gives way to the switch a judge entry
-// of BROKER_API_ACCOUNTS sets once cipherd stops running a judge of its own.
+// The request machine holds a request for the judge only on a broker beside which the judge runs
+// (requests.Machine.JudgeRemote, which a judge entry of BROKER_API_ACCOUNTS sets in cipherd), so
+// each rig sets that switch (withJudge).
 package api_test
 
 import (
@@ -51,7 +51,7 @@ const (
 // promptDigest is a prompt digest of the form a verdict carries.
 var promptDigest = requests.GuidanceDigest("the judge's prompt")
 
-// judgeRig is the test server with the judge's tags and hook (withJudge) and four listed callers:
+// judgeRig is the test server with the judge's tags and switch (withJudge) and four listed callers:
 // Dispatch's server, the judge, the access review and the Envoy listener, each with its own
 // projected token.
 type judgeRig struct {

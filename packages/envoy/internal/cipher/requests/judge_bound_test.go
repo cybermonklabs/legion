@@ -223,7 +223,7 @@ func judgeHeldTeamRequest(t *testing.T) (m *Machine, enrollmentID string, req Re
 	rules := bound(rule("TEAM_HUMAN", "example"))
 	m, enrollmentID, key, _ := newProjectFixture(t, rules, publicTeam)
 	retag(t, m, policytest.Judged(taggedSecret("TEAM_HUMAN", fixtureOperator, policy.TierHuman, teamProject, "team-human-v1"), 900, ""))
-	m.Judge = func(PendingRequest) {}
+	m.JudgeRemote = true
 	return m, enrollmentID, pendingJudgeable(t, m, enrollmentID, key, teamJudgeReason, 600, "TEAM_HUMAN")
 }
 

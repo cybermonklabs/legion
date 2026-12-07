@@ -220,12 +220,14 @@ func TestTheWaitLimitEndsInsideTheRequestDeadline(t *testing.T) {
 	}
 }
 
-// airlockTestSettings is the eighteen test-only settings of the broker's local stack: the
-// airlock's eleven, the result grant's one, the time unit's one, project access's one, the proxy
-// chain's three and the judge's one, each as a Config the refusal below reads and as the
-// environment a real broker is started with, with what else that environment needs for the setting
-// to load at all (with). One row per setting: the refusal has to name whichever one it found,
-// since an operator reads from it which setting to take out.
+// airlockTestSettings is the seventeen test-only settings of the broker's local stack: the
+// airlock's eleven, the result grant's one, the time unit's one, project access's one and the
+// proxy chain's three, each as a Config the refusal below reads and as the environment a real
+// broker is started with, with what else that environment needs for the setting to load at all
+// (with). One row per setting: the refusal has to name whichever one it found, since an operator
+// reads from it which setting to take out. The judge's skip-checks switch is cipher-judge's
+// (judgeconfig, honoured only beside a held answer's test_store), and the broker refuses it
+// outright (TestTheBrokerRefusesAModelSetting).
 func airlockTestSettings() []struct {
 	name string
 	cfg  func(*config.Config)
@@ -259,14 +261,13 @@ func airlockTestSettings() []struct {
 		{"BROKER_PROXY_TEST_CA_URL", func(c *config.Config) { c.ProxyTestCAURL = "http://127.0.0.1:18082" }, "http://127.0.0.1:18082", pool},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", func(c *config.Config) { c.ProxyTestClockOffsetFile = "/run/stack/clock-offset" }, "/run/stack/clock-offset", nil},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", func(c *config.Config) { c.ProxyTestRenewalMargin = &margin }, "0s", pool},
-		{"BROKER_JUDGE_TEST_SKIP_CHECKS", func(c *config.Config) { c.JudgeTestSkipChecks = true }, "true", nil},
 	}
 }
 
-// TestEachAirlockTestSettingIsRefusedInProduction: every one of the eighteen points the broker at
-// a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
-// cache below what production gives it, moves its clock, or turns a check off, so each on its own
-// refuses a start that is not a local run, naming itself.
+// TestEachAirlockTestSettingIsRefusedInProduction: every one of the seventeen points the broker
+// at a stand-in, lets it dial what no production proxy may, shortens a grant, time unit or failure
+// cache below what production gives it, or moves its clock, so each on its own refuses a start
+// that is not a local run, naming itself.
 func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	t.Parallel()
 	for _, setting := range airlockTestSettings() {
@@ -283,7 +284,7 @@ func TestEachAirlockTestSettingIsRefusedInProduction(t *testing.T) {
 	}
 }
 
-// TestEveryAirlockTestSettingIsFineForALocalRun: all eighteen at once, on the development store
+// TestEveryAirlockTestSettingIsFineForALocalRun: all seventeen at once, on the development store
 // that makes a start a local run, are accepted - and a production start naming none of them is
 // accepted too, since this refusal must not stand in the way of an ordinary boot.
 func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
@@ -293,7 +294,7 @@ func TestEveryAirlockTestSettingIsFineForALocalRun(t *testing.T) {
 		setting.cfg(&cfg)
 	}
 	if err := refuseAirlockTestSettingsInProduction(cfg, localStore); err != nil {
-		t.Fatalf("all eighteen on the memory store: want nil, got %v", err)
+		t.Fatalf("all seventeen on the memory store: want nil, got %v", err)
 	}
 	if err := refuseAirlockTestSettingsInProduction(config.Config{}, productionStore); err != nil {
 		t.Fatalf("a production start naming none of them: want nil, got %v", err)
@@ -319,7 +320,7 @@ func awsSecretsConfig(t *testing.T, prefix string) secretstore.Config {
 }
 
 // TestMainRefusesAnAirlockTestSettingInProduction drives the REAL compiled binary with each of
-// the eighteen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
+// the seventeen, as the port-0 row above drives it: the helper's rows prove it is correct, and this
 // proves the broker runs it at boot, before it migrates the database or binds a socket. The
 // database it is given is unreachable, so a broker that read these settings later would fail on
 // the host instead of on the setting.

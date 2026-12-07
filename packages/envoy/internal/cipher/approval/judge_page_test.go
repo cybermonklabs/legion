@@ -25,15 +25,15 @@ import (
 const judgeModel = "claude-opus-4-6"
 
 // judgeable tags TEST_SECRET, ada's own human-tier secret, with a judge of 900 seconds and its
-// guidance, as its owner's retag writes them, and wires a judge, a hook that does nothing, so a
-// request for TEST_SECRET is held for the judge from the moment it is written. The chain verifier
-// reads the same live policy (requests.NewChainVerifier), so it holds the judge's approvals to
-// that tag.
+// guidance, as its owner's retag writes them, and runs the judge beside the broker
+// (requests.Machine.JudgeRemote), so a request for TEST_SECRET is held for the judge from the
+// moment it is written. The chain verifier reads the same live policy (requests.NewChainVerifier),
+// so it holds the judge's approvals to that tag.
 func judgeable(t *testing.T, r *rig) {
 	t.Helper()
 	local := r.machine.Secrets.(*memory.Store)
 	policytest.JudgeTags(t, local, r.machine.Policy, "TEST_SECRET", 900, "grant for the billing job")
-	r.machine.Judge = func(requests.PendingRequest) {}
+	r.machine.JudgeRemote = true
 }
 
 // TestThePageNamesTheModelJudgeAsTheDecider: the judge's approval carries no login at all — the
@@ -122,12 +122,12 @@ func TestThePageOffersNoDecisionWhileTheJudgeHolds(t *testing.T) {
 	r := newRig(t)
 	judgeable(t, r)
 	lifetime := 600
-	// The card ada decides: written by a broker that runs no judge, so it was hers from the
-	// start.
-	r.machine.Judge = nil
+	// The card ada decides: written by a broker beside which no judge runs, so it was hers from
+	// the start.
+	r.machine.JudgeRemote = false
 	otherEnrollment, otherKey := r.benSession(t, "ben-other-box")
 	other := r.request(t, otherEnrollment, otherKey, "the billing job needs the key", &lifetime, "", "TEST_SECRET")
-	r.machine.Judge = func(requests.PendingRequest) {}
+	r.machine.JudgeRemote = true
 	enrollmentID, key := r.benSession(t, "ben-box")
 	p := r.request(t, enrollmentID, key, "the billing job needs the key", &lifetime, "", "TEST_SECRET")
 

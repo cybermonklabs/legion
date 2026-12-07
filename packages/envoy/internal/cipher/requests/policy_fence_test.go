@@ -59,7 +59,7 @@ func replicaOf(m *Machine, cur *policy.Current) *Machine {
 		Clock: m.Clock, Log: m.Log, ServicesByAccount: m.ServicesByAccount, ServiceEnrollers: m.ServiceEnrollers,
 		PodOperators: m.PodOperators, Subjects: m.Subjects, Assignees: m.Assignees,
 		Minters: m.Minters, GiveBacks: m.GiveBacks, AirlockProxyURL: m.AirlockProxyURL, ProxyRoots: m.ProxyRoots,
-		Judge: m.Judge, Projects: m.Projects, Exchange: m.Exchange, SignInOff: m.SignInOff,
+		JudgeRemote: m.JudgeRemote, DevelopmentStore: m.DevelopmentStore, Projects: m.Projects, Exchange: m.Exchange, SignInOff: m.SignInOff,
 		GitHubAppFieldOff: m.GitHubAppFieldOff, GitHubAppFieldRequesters: m.GitHubAppFieldRequesters,
 		GitHubAppFieldSecrets: m.GitHubAppFieldSecrets, Groups: m.Groups,
 	}

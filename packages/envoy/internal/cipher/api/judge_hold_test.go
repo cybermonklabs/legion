@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/cipher/secretstore/memory"
 )
 
@@ -37,11 +36,12 @@ func judgeTags(t *testing.T, d *api.Deps) {
 	tagJudge(t, d, "SHARED_KEY", 300, "")
 }
 
-// withJudge wires a judge to the server's machine, with the tags judgeTags writes.
+// withJudge runs the judge beside the server's machine (requests.Machine.JudgeRemote), with the
+// tags judgeTags writes.
 func withJudge(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		judgeTags(t, d)
-		d.Machine.Judge = func(requests.PendingRequest) {}
+		d.Machine.JudgeRemote = true
 	}
 }
 

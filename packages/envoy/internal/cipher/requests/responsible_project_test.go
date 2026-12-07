@@ -481,7 +481,7 @@ func TestTheJudgesRefusalReadsNothingOfDispatch(t *testing.T) {
 		t.Helper()
 		m, enr, key, _ := newProjectFixture(t, rules, publicTeam)
 		policytest.JudgeTags(t, fixtureStore(m), m.Policy, "SHARED_KEY", 900, "")
-		m.Judge = func(PendingRequest) {}
+		m.JudgeRemote = true
 		req := pendingJudgeable(t, m, enr, key, reason, 600, "SHARED_KEY")
 		if _, ok := judgeHold(t, m, req.ID); !ok {
 			t.Fatalf("request %s is not held for the judge", req.ID)

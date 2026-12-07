@@ -5,10 +5,12 @@
 // https://cybermonklabs.github.io/legion/broker/reference/api/. The broker opens no Dispatch ask
 // and issues nothing in Dispatch: Dispatch's server lists pending requests and links each to the
 // broker's page, and relays a machine login's decision with its typed code. The broker reads
-// Dispatch in two places, each with its own projected ServiceAccount token: its model judge,
-// whether an issue is open (BROKER_JUDGE_DISPATCH_URL), and its project reads, whether a person
-// may see the projects a token names and which repositories a project's issues resolve to, which
-// it relays to an edge listener (BROKER_PROJECT_ACCESS_URL).
+// Dispatch in two places, each with its own projected ServiceAccount token: whom a Legion pod's
+// issue is assigned to (BROKER_JUDGE_DISPATCH_URL), and its project reads, whether a person may
+// see the projects a token names and which repositories a project's issues resolve to, which it
+// relays to an edge listener (BROKER_PROJECT_ACCESS_URL). It runs no model judge and links none of
+// its code: the judge is cipher-judge, a program of its own, which reads the requests it holds and
+// posts its verdicts through the broker's API as the caller judge.
 package main
 
 import (
@@ -41,6 +43,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/answer"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
+	"github.com/sjawhar/envoy/internal/cipher/assignees"
 	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
@@ -48,7 +51,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/hold"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	identityboot "github.com/sjawhar/envoy/internal/cipher/identity/boot"
-	"github.com/sjawhar/envoy/internal/cipher/judge"
 	"github.com/sjawhar/envoy/internal/cipher/leasetime"
 	"github.com/sjawhar/envoy/internal/cipher/logmask"
 	"github.com/sjawhar/envoy/internal/cipher/machine"
@@ -84,7 +86,7 @@ import (
 // and refuses anything but a full commit sha), as it stamps cmd/dispatch's.
 var buildCommit string
 
-// buildRelease is the build the broker's Dispatch reads name themselves by (judge.Dispatch,
+// buildRelease is the build the broker's Dispatch reads name themselves by (assignees.Reader's,
 // projectaccess.Client's and projectrepos.Client's Commit): the stamped buildCommit, else the
 // vcs.revision Go records in a build from a checkout (scripts/dev-broker.sh builds with no
 // -ldflags), else empty, which a reader names `(devel)`. The Envoy image is released as a
@@ -560,11 +562,13 @@ func main() {
 	// A machine login the edge opened is signed for BROKER_EDGE_URL, and the launcher credential
 	// its approval mints authenticates through this chain as any other does.
 	enr.Chain.EdgeAudience = cfg.EdgeURL
-	// The broker's one read of Dispatch, where BROKER_JUDGE_DISPATCH_URL names one: the request
-	// machine reads a Legion pod's issue's assignee with it.
-	dispatch := judgeDispatch(cfg)
-	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), dispatch, groupReader)
+	// The broker's read of a Legion pod's issue's assignee, where BROKER_JUDGE_DISPATCH_URL names
+	// a Dispatch.
+	reqMachine := newRequestMachine(cfg, st, current, secretStore, enr.Replay, airlockCA, secrets.NewRetry(registry), assigneesReader(cfg), groupReader)
 	reqMachine.Projects, reqMachine.Exchange, reqMachine.Subjects = projectAccess, exchangePolicy, identities.Registry
+	// The held answer says test_store where the store is a development store, the one store beside
+	// which cipher-judge honours BROKER_JUDGE_TEST_SKIP_CHECKS (requests.Machine.DevelopmentStore).
+	reqMachine.DevelopmentStore = storeBackend.Development()
 	logJudge(cfg)
 	credentialLifetime := time.Duration(cfg.LauncherCredentialSeconds) * time.Second
 	oauthStore := oauthstore.New(st.Pool)
@@ -1224,15 +1228,14 @@ func newServingClock(cfg config.Config, enr *enroll.Service, onReplicas func(int
 
 // refuseAirlockTestSettingsInProduction refuses every setting of the airlock's local stand-ins:
 // the eleven BROKER_AIRLOCK_TEST_* ones, the result grant's one, the time unit's one, project
-// access's one, the proxy chain's three and the judge's one, unless the store is a development
-// store and so this is a local run, as the port-0 refusal above does and for the same reason: each
-// points the broker at a stand-in, lets it dial an address no production proxy may dial, shortens
-// a grant, time unit or failure cache below what production gives it, moves its clock, or turns
-// off a check the proxy or the judge is made of. One reaching a real deployment must fail loudly
-// at boot rather than quietly serve a broker that is not the one the operator configured. The
-// refusal names the variable it found, since an operator reads which of its settings it has to
-// take out. Extracted from main so a test can drive it directly instead of through fatal, which
-// calls os.Exit.
+// access's one and the proxy chain's three, unless the store is a development store and so this
+// is a local run, as the port-0 refusal above does and for the same reason: each points the broker
+// at a stand-in, lets it dial an address no production proxy may dial, shortens a grant, time unit
+// or failure cache below what production gives it, moves its clock, or turns off a check the proxy
+// is made of. One reaching a real deployment must fail loudly at boot rather than quietly serve a
+// broker that is not the one the operator configured. The refusal names the variable it found,
+// since an operator reads which of its settings it has to take out. Extracted from main so a test
+// can drive it directly instead of through fatal, which calls os.Exit.
 func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.Backend) error {
 	if store.Development() {
 		return nil
@@ -1258,7 +1261,6 @@ func refuseAirlockTestSettingsInProduction(cfg config.Config, store secretstore.
 		{"BROKER_PROXY_TEST_CA_URL", cfg.ProxyTestCAURL != ""},
 		{"BROKER_PROXY_TEST_CLOCK_OFFSET_FILE", cfg.ProxyTestClockOffsetFile != ""},
 		{"BROKER_PROXY_TEST_RENEWAL_MARGIN", cfg.ProxyTestRenewalMargin != nil},
-		{"BROKER_JUDGE_TEST_SKIP_CHECKS", cfg.JudgeTestSkipChecks},
 	} {
 		if setting.set {
 			return fmt.Errorf("%s is for the broker's local stack alone and is set on a production start (BROKER_SECRETS_STORE=%s is no development store); take it out", setting.name, store.Name())
@@ -1582,12 +1584,13 @@ func metricsHandler(registry *metrics.Registry, callout *atomic.Pointer[natscall
 // process-wide retry budget of the three minters that call an upstream over HTTP (main's is
 // secrets.NewRetry on the process's registry, which broker_mint_attempts_total is counted on), so
 // a GitHub brownout that spends the budget leaves a Google mint's failure unretried too: each
-// holds the one pointer, which typeMinters' copies keep. dispatch is the broker's one read of
-// Dispatch (judgeDispatch), nil where BROKER_JUDGE_DISPATCH_URL is unset; where it is set it also
-// names a Legion pod's issue's assignee, whose Inbox lists that pod's request for a shared secret.
-// groupReader is the broker's one reader of group members (newGroupReader), which the machine's
-// decisions, revokes and lists and its chain check ask who is a member of a group.
-func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, dispatch *judge.Dispatch, groupReader record.Directory) *requests.Machine {
+// holds the one pointer, which typeMinters' copies keep. assigneeReader is the broker's read of a
+// Legion pod's issue's assignee (assigneesReader), nil where BROKER_JUDGE_DISPATCH_URL is unset,
+// whose person's Inbox lists that pod's request for a shared secret. groupReader is the broker's
+// one reader of group members (newGroupReader), which the machine's decisions, revokes and lists
+// and its chain check ask who is a member of a group. The machine holds a request for the model
+// judge only where BROKER_API_ACCOUNTS names the caller judge (config.Config.JudgeRemote).
+func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Current, secretStore secretstore.Store, replay func(context.Context, string, time.Time) (bool, error), ca *proxy.Authority, retry *secrets.Retry, assigneeReader *assignees.Reader, groupReader record.Directory) *requests.Machine {
 	githubApp := secrets.GitHubApp{Base: cfg.AirlockTestGitHubAPIBase, Retry: retry}
 	// The grant re-checks compare a frozen source under the two prefixes in the store's own source
 	// form (secretstore.Config.SourcePrefixes), the second one a store move leaves or reaches
@@ -1651,11 +1654,14 @@ func newRequestMachine(cfg config.Config, st *store.Store, current *policy.Curre
 		// it answers the field for no secret at all.
 		GitHubAppFieldSecrets: cfg.GitHubAppFieldSecrets,
 		Groups:                groupReader,
+		// The model judge, cipher-judge, runs beside this broker where BROKER_API_ACCOUNTS names
+		// its account as the caller judge: Create then holds a request the judge decides for it.
+		JudgeRemote: cfg.JudgeRemote(),
 	}
 	m.Chain = requests.NewChainVerifier(st, cfg.PublicURL, time.Duration(cfg.ProofSkewSeconds)*time.Second, m.Policy)
 	m.Chain.Groups = groupReader
-	if dispatch != nil {
-		m.Assignees = dispatch
+	if assigneeReader != nil {
+		m.Assignees = assigneeReader
 	}
 	return m
 }
@@ -1760,39 +1766,39 @@ func loadFirstPolicy(serving context.Context, loader policy.Loader, groupReader 
 	return current, nil
 }
 
-// judgeDispatch is the broker's one read of Dispatch, at BROKER_JUDGE_DISPATCH_URL under the token
-// BROKER_JUDGE_DISPATCH_TOKEN_FILE holds, and nil where that URL is unset: the request machine
-// reads a Legion pod's issue's assignee with it.
-func judgeDispatch(cfg config.Config) *judge.Dispatch {
+// assigneesReader is the broker's read of a Legion pod's issue's assignee, at
+// BROKER_JUDGE_DISPATCH_URL under the token BROKER_JUDGE_DISPATCH_TOKEN_FILE holds, and nil where
+// that URL is unset (config.Load holds the two to both or neither).
+func assigneesReader(cfg config.Config) *assignees.Reader {
 	if cfg.JudgeDispatchURL == "" {
 		return nil
 	}
-	return &judge.Dispatch{
+	return &assignees.Reader{
 		BaseURL: cfg.JudgeDispatchURL,
 		Account: ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", cfg.JudgeDispatchTokenFile),
-		HTTP:    &http.Client{Timeout: judgeDispatchTimeout},
+		HTTP:    &http.Client{Timeout: assigneeReadTimeout},
 		Commit:  buildRelease(),
 	}
 }
 
-// judgeDispatchTimeout bounds each of the broker's Dispatch GETs. Ten seconds is wake.Envoy's own
+// assigneeReadTimeout bounds each of the broker's assignee reads. Ten seconds is wake.Envoy's own
 // bound for the same kind of call, an authorized GET against a service inside the cluster. The
-// request machine's assignee read holds itself to a shorter bound of its own (requests'
-// assigneeBound).
-const judgeDispatchTimeout = 10 * time.Second
+// request machine holds its read to a shorter bound of its own (requests' assigneeBound).
+const assigneeReadTimeout = 10 * time.Second
 
-// logJudge logs, in one line at boot, that this broker runs no model judge: the judge runs as
-// cipher-judge, a program of its own (R1), and this broker holds no request for it, so every
-// request a person would decide waits for that person.
+// logJudge logs, in one line at boot, whether the model judge runs beside this broker: remote
+// where BROKER_API_ACCOUNTS names the caller judge, whose program, cipher-judge, reads the requests
+// the broker holds for it and posts its verdicts, and off where it names none, so every request a
+// person would decide waits for that person.
 func logJudge(cfg config.Config) {
-	detail := "none of " + strings.Join(config.JudgeSettings, ", ") + " is set, so every human-tier request waits for the person who decides it today"
 	switch {
+	case cfg.JudgeRemote():
+		slog.Info("model judge", "state", "remote", "detail", "BROKER_API_ACCOUNTS names the caller judge, so cipher-judge, a program of its own, decides each request whose every key needing a decision is a judge key, and the broker holds such a request for it")
 	case cfg.SignInOff:
-		detail = "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide"
-	case cfg.JudgeModelURL != "":
-		detail = "the model judge runs as cipher-judge, a program of its own, which this broker does not start, so every human-tier request waits for the person who decides it today"
+		slog.Info("model judge", "state", "off", "detail", "BROKER_SIGNIN=off: no request waits for a person, since every one a person would decide is denied at once, so there is nothing for a judge to decide")
+	default:
+		slog.Info("model judge", "state", "off", "detail", "BROKER_API_ACCOUNTS names no caller judge, so every human-tier request waits for the person who decides it today")
 	}
-	slog.Info("model judge", "state", "off", "detail", detail)
 }
 
 // logPodRegistrars logs, once at boot, what POST /v1/oauth/exchange/pod-sessions admits: how

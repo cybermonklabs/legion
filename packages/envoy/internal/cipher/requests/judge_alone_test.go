@@ -138,11 +138,11 @@ func handOver(t *testing.T, m *Machine, recordID string) {
 
 // TestWhoDecidesIsTheKeysSetting: the broker reads who decides from the request's keys when it
 // writes the request. A request whose every key that needs a decision is a judge key is held for
-// the judge and handed to it, naming those keys as the ones it decides — a key the session gets
-// at once beside them needs no decision and is no key the judge decides; a request with any key
-// a person decides — one with no judge tag, an administrator's — is that person's from the
-// start and never handed to the judge; and on a broker that runs no judge, a judge key's request
-// is the person's too. No reason cites anything in any row.
+// the judge and is in its held answer, naming those keys as the ones it decides — a key the
+// session gets at once beside them needs no decision and is no key the judge decides; a request
+// with any key a person decides — one with no judge tag, an administrator's — is that person's
+// from the start and in no held answer; and on a broker beside which no judge runs, a judge key's
+// request is the person's too. No reason cites anything in any row.
 func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -150,7 +150,7 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 		names   []string
 		noJudge bool
 		held    bool
-		decided []string // the keys the judge is handed as the ones it decides
+		decided []string // the keys the held answer names as the ones the judge decides
 		viewer  string
 	}{
 		{name: "a judge key", names: []string{"DEEL_API_KEY"}, held: true, decided: []string{"DEEL_API_KEY"}, viewer: fixtureOperator},
@@ -166,11 +166,7 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"), adminSecret(),
 				policytest.Judged(policytest.Secret("DEEL_OTHER_KEY", fixtureOperator, policy.TierHuman, "other-v1"), 900, "grant for the release job"),
 				policytest.Secret("AGENT_KEY", fixtureOperator, policy.TierAgent, "agent-v1"))
-			var handed []PendingRequest
-			m.Judge = func(p PendingRequest) { handed = append(handed, p) }
-			if c.noJudge {
-				m.Judge = nil
-			}
+			m.JudgeRemote = !c.noJudge
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, c.names...)
 
 			if req.JudgeDeciding != c.held {
@@ -183,10 +179,11 @@ func TestWhoDecidesIsTheKeysSetting(t *testing.T) {
 			if holds != c.held || (c.held && (hold < JudgeHold-time.Second || hold > JudgeHold+time.Second)) {
 				t.Errorf("the judge's hold is %s (set %v); want %v and, when set, %s", hold, holds, c.held, JudgeHold)
 			}
-			if want := map[bool]int{true: 1, false: 0}[c.held]; len(handed) != want {
-				t.Errorf("the request was handed to the judge %d times; want %d", len(handed), want)
-			} else if c.held && !slices.Equal(handed[0].Decided, c.decided) {
-				t.Errorf("the judge was handed %v as the keys it decides; want %v", handed[0].Decided, c.decided)
+			switch held := heldRecords(t, m); {
+			case len(held) != map[bool]int{true: 1, false: 0}[c.held]:
+				t.Errorf("the held answer names %d requests; want %d", len(held), map[bool]int{true: 1, false: 0}[c.held])
+			case c.held && !slices.Equal(decidedOf(held[0]), c.decided):
+				t.Errorf("the held answer names %v as the keys the judge decides; want %v", decidedOf(held[0]), c.decided)
 			}
 			if listed := slices.Contains(listedFor(t, m, c.viewer), *req.RecordID); listed == c.held {
 				t.Errorf("GET /v1/pending for %s lists the record: %v; want %v", c.viewer, listed, !c.held)
@@ -217,13 +214,11 @@ func TestTheJudgesGrantBesideAKeyGrantedAtOnceReleasesBoth(t *testing.T) {
 // TestAJudgeKeysLifetimeIsItsJudgeSeconds: a key with a judge tag grants at most the tag's
 // seconds. A request that names no lifetime gets them, and one that asks for longer is refused
 // when it is written, as a max-grant tag refuses one, naming the --ttl that would do; nothing is
-// written for it and the judge is never asked.
+// written for it and the judge holds nothing more.
 func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 300, "")
-	handed := 0
-	m.Judge = func(PendingRequest) { handed++ }
 
 	compact, err := record.Sign(key, m.Audience, []record.AuthorizationDetail{{Type: record.KindAgentSecret, Identifier: "DEEL_API_KEY", Actions: []string{"inject"}}},
 		"post the release notes", "", nil, time.Now())
@@ -236,8 +231,8 @@ func TestAJudgeKeysLifetimeIsItsJudgeSeconds(t *testing.T) {
 	}
 
 	_, err = m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, "DEEL_API_KEY"), "")
-	if !errors.Is(err, ErrGrantRequiresLifetime) || handed != 1 {
-		t.Fatalf("a request for 600 seconds of a key whose judge grants 300 = %v, handed %d times; want ErrGrantRequiresLifetime and no second judge run", err, handed)
+	if held := heldRecords(t, m); !errors.Is(err, ErrGrantRequiresLifetime) || len(held) != 1 || held[0].RequestID != req.ID {
+		t.Fatalf("a request for 600 seconds of a key whose judge grants 300 = %v, the judge holding %+v; want ErrGrantRequiresLifetime and the first request alone held", err, held)
 	}
 }
 
@@ -291,9 +286,9 @@ func TestTheJudgeSecondsAreTheDecidedKeysAndComeBeforeMaxGrant(t *testing.T) {
 
 // TestJudgeSecondsBoundOnlyARequestTheJudgeHolds: a key's judge seconds are the judge's bound,
 // so they hold a request only when the judge decides it. A judge key beside a key with no judge
-// tag is its person's request whole, and so is a judge key on a broker that runs no judge: each
-// may ask for longer than the judge seconds, is written pending for its person with the lifetime
-// it asked for, and is never handed to the judge.
+// tag is its person's request whole, and so is a judge key on a broker beside which no judge runs:
+// each may ask for longer than the judge seconds, is written pending for its person with the
+// lifetime it asked for, and is in no held answer.
 func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -308,17 +303,13 @@ func TestJudgeSecondsBoundOnlyARequestTheJudgeHolds(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 300, "")
 			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"))
-			handed := 0
-			m.Judge = func(PendingRequest) { handed++ }
-			if c.noJudge {
-				m.Judge = nil
-			}
+			m.JudgeRemote = !c.noJudge
 			req, err := m.Create(t.Context(), enr, signJudgeable(t, m, key, "post the release notes", 600, c.names...), "")
 			if err != nil || req.State != "pending" || req.JudgeDeciding || req.LifetimeSeconds == nil || *req.LifetimeSeconds != 600 {
 				t.Fatalf("a person's request for 600 seconds beside a judge key whose judge grants 300 = %+v, %v; want it written pending for its person, for 600 seconds", req, err)
 			}
-			if handed != 0 {
-				t.Errorf("the request was handed to the judge %d times; want none", handed)
+			if held := heldRecords(t, m); len(held) != 0 {
+				t.Errorf("the held answer names %+v; want nothing", held)
 			}
 			if !slices.Contains(listedFor(t, m, fixtureOperator), *req.RecordID) {
 				t.Errorf("GET /v1/pending for %s does not list the record; want its person's card", fixtureOperator)
@@ -426,8 +417,8 @@ func TestTheJudgeRefusesARequestItHolds(t *testing.T) {
 }
 
 // TestTheJudgeDeniesNothingAPersonDecides: a refusal from the judge is for a request it holds and
-// for no other. A key with no judge tag, and a judge key on a broker that ran no judge, are a
-// person's to decide; the judge's verdict on them is never their end.
+// for no other. A key with no judge tag, and a judge key on a broker beside which no judge ran,
+// are a person's to decide; the judge's verdict on them is never their end.
 func TestTheJudgeDeniesNothingAPersonDecides(t *testing.T) {
 	t.Parallel()
 	for _, c := range []struct {
@@ -441,9 +432,7 @@ func TestTheJudgeDeniesNothingAPersonDecides(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			m, enr, key := newJudgeFixture(t)
 			retag(t, m, policytest.Secret("UNJUDGED_KEY", fixtureOperator, policy.TierHuman, "unjudged-v1"))
-			if c.noJudge {
-				m.Judge = nil
-			}
+			m.JudgeRemote = !c.noJudge
 			req := pendingJudgeable(t, m, enr, key, "post the release notes", 600, c.secret)
 			if _, err := m.DenyJudged(t.Context(), *req.RecordID, judgeModel, nil, "refused", m.scopeForDecision(t.Context(), *req.RecordID)); !errors.Is(err, ErrJudgeHoldEnded) {
 				t.Fatalf("DenyJudged = %v; want ErrJudgeHoldEnded", err)

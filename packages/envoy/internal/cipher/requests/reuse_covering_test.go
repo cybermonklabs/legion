@@ -16,7 +16,6 @@ import (
 	"crypto/ecdsa"
 	"errors"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -60,9 +59,9 @@ func signAsk(t *testing.T, m *Machine, key *ecdsa.PrivateKey, lifetime *int, loc
 	return compact
 }
 
-// coverScene is one live grant a session holds: the machine it was made on, the session and the
-// key it signs with, the person whose Inbox lists what that session's asks wait on, the calls the
-// fake judge was handed, the request the grant rests on, the grant, and the covering ask: the
+// coverScene is one live grant a session holds: the machine it was made on, beside a judge
+// (besideAJudge), the session and the key it signs with, the person whose Inbox lists what that
+// session's asks wait on, the request the grant rests on, the grant, and the covering ask: the
 // grant's names, target and narrowing, in a request that names no lifetime, whose default the
 // grant covers.
 type coverScene struct {
@@ -70,17 +69,16 @@ type coverScene struct {
 	enr      string
 	key      *ecdsa.PrivateKey
 	approver string
-	judged   *atomic.Int32
 	request  string
 	grant    string
 	ask      func(t *testing.T) (Request, error)
 }
 
-// fakeJudge wires a model judge on m that only counts the requests Create hands it.
-func fakeJudge(m *Machine) *atomic.Int32 {
-	var calls atomic.Int32
-	m.Judge = func(PendingRequest) { calls.Add(1) }
-	return &calls
+// besideAJudge is m on a broker beside which the model judge runs (JudgeRemote), so a request the
+// judge would decide is held for it and is in its held answer, which each row reads empty.
+func besideAJudge(m *Machine) *Machine {
+	m.JudgeRemote = true
+	return m
 }
 
 // asking is a Create on the scene's session for names, signed for lifetime (nil: none) and
@@ -98,7 +96,7 @@ func (s *coverScene) asking(lifetime *int, locations []string, names ...string) 
 // record. The covering ask is the same names and target, naming no lifetime.
 func personGrant(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, approver string, lifetime *int, locations []string, names ...string) *coverScene {
 	t.Helper()
-	s := &coverScene{m: m, enr: enr, key: key, approver: approver, judged: fakeJudge(m)}
+	s := &coverScene{m: besideAJudge(m), enr: enr, key: key, approver: approver}
 	req, err := s.asking(lifetime, locations, names...)(t)
 	if err != nil || req.State != "pending" || req.RecordID == nil {
 		t.Fatalf("Create(%v) = %+v, %v; want it pending on %s", names, req, err, approver)
@@ -116,7 +114,7 @@ func personGrant(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, ap
 // for lifetime. The covering ask is the same names and target, naming no lifetime.
 func automaticGrant(t *testing.T, m *Machine, enr string, key *ecdsa.PrivateKey, lifetime *int, locations []string, names ...string) *coverScene {
 	t.Helper()
-	s := &coverScene{m: m, enr: enr, key: key, judged: fakeJudge(m)}
+	s := &coverScene{m: besideAJudge(m), enr: enr, key: key}
 	req, err := s.asking(lifetime, locations, names...)(t)
 	if err != nil || req.State != "granted" || req.GrantID == nil || req.RecordID != nil {
 		t.Fatalf("Create(%v) = %+v, %v; want a grant at once", names, req, err)
@@ -338,7 +336,7 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			scene: func(t *testing.T) *coverScene {
 				m, enr, key := targetFixture(t, policy.TierAgent, "")
 				m.GitHubAppFieldSecrets = "APP_KEY"
-				s := &coverScene{m: m, enr: enr, key: key, approver: fixtureOperator, judged: fakeJudge(m)}
+				s := &coverScene{m: besideAJudge(m), enr: enr, key: key, approver: fixtureOperator}
 				req, err := m.CreateNarrowed(t.Context(), enr, signAsk(t, m, key, new(oneDay), nil, "APP_KEY"), "", GitHubAppNarrowing{Owner: "ada", ReadOnly: true})
 				if err != nil || req.State != "granted" || req.GrantID == nil {
 					t.Fatalf("CreateNarrowed(APP_KEY, ada, read-only) = %+v, %v; want a grant at once", req, err)
@@ -391,8 +389,8 @@ func TestALiveGrantThatCoversTheAskedLifetimeAnswersIt(t *testing.T) {
 			if revoked || (expires == nil) != (after == nil) || (expires != nil && !expires.Equal(*after)) {
 				t.Fatalf("the live grant %s now expires %v (revoked %v); want it live with its own expiry %v", s.grant, after, revoked, expires)
 			}
-			if calls := s.judged.Load(); calls != 0 {
-				t.Fatalf("the fake judge was handed %d requests; want none", calls)
+			if held := heldRecords(t, s.m); len(held) != 0 {
+				t.Fatalf("the judge holds %+v; want nothing", held)
 			}
 			waiting := inbox(t, s.m, s.approver)
 			if row.state == "" {
@@ -731,7 +729,7 @@ func TestEveryCoveringReuseRetainsTheExistingChecks(t *testing.T) {
 			name: "judge_tag_under_the_grants_lifetime",
 			set: func(t *testing.T) (*coverScene, func(*testing.T)) {
 				m, enr, key := newJudgeFixture(t)
-				s := &coverScene{m: m, enr: enr, key: key, judged: new(atomic.Int32)}
+				s := &coverScene{m: m, enr: enr, key: key}
 				s.grant = judgedGrant(t, m, enr, key, 900, "DEEL_API_KEY")
 				if err := m.Store.Pool.QueryRow(t.Context(), `select request_id::text from grants where id=$1`, s.grant).Scan(&s.request); err != nil {
 					t.Fatalf("read the judged grant's request: %v", err)

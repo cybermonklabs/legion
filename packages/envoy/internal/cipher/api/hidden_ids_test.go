@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/record"
-	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/clock"
 )
 
@@ -72,14 +71,15 @@ func hiddenServerOn(t *testing.T, clk clock.Clock, adjust ...func(*api.Deps)) (*
 	}), access
 }
 
-// sharedKeyJudged wires a judge to the server's machine and tags SHARED_KEY alone with a judge of
-// sharedKeyJudgeSeconds, as withJudge does without DEEL_API_KEY, which stays testApprover's to
-// approve. Its hook does nothing, so a request for SHARED_KEY is held for the test to decide as the
-// judge (requests.Machine.ApplyJudgeDecision).
+// sharedKeyJudged runs the judge beside the server's machine (requests.Machine.JudgeRemote) and
+// tags SHARED_KEY alone with a judge of sharedKeyJudgeSeconds, as withJudge does without
+// DEEL_API_KEY, which stays testApprover's to approve. No judge reads the held answer, so a
+// request for SHARED_KEY is held for the test to decide as the judge
+// (requests.Machine.ApplyJudgeDecision).
 func sharedKeyJudged(t *testing.T) func(*api.Deps) {
 	return func(d *api.Deps) {
 		tagJudge(t, d, "SHARED_KEY", sharedKeyJudgeSeconds, "")
-		d.Machine.Judge = func(requests.PendingRequest) {}
+		d.Machine.JudgeRemote = true
 	}
 }
 

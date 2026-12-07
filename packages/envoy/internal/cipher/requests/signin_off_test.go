@@ -24,7 +24,8 @@ const otherPersonsSecret = "OTHER_PERSON_KEY"
 // person's approval — the secret's own human tier, another person's agent-tier secret, a shared
 // human-tier secret, a name the session's operator withheld from it — is denied at once on a
 // broker that signs nobody in, with a reason or without one: no record for anyone's page, no
-// grant, no hand-over to the judge, and a detail naming the secret and the setting, so the
+// grant, nothing held for the judge, though it runs beside the broker, and a detail naming the
+// secret and the setting, so the
 // session is not told to ask again with a reason that would change nothing. The same request on
 // a broker that signs people in waits for its approver, which is what makes the denial the
 // switch's doing and not the name's.
@@ -47,8 +48,7 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 			if tc.withheld {
 				withholdFromSession(t, m, enr, key, tc.secret)
 			}
-			var judged []PendingRequest
-			m.Judge = func(p PendingRequest) { judged = append(judged, p) }
+			m.JudgeRemote = true
 			m.SignInOff = true
 
 			req, err := m.Create(ctx, enr, signRequest(t, m, key, tc.reason, tc.secret), "")
@@ -65,8 +65,8 @@ func TestASignInOffBrokerDeniesAtOnceEveryNameThatWouldWait(t *testing.T) {
 			if rows := recordRows(t, m); rows != 0 {
 				t.Fatalf("credential_requests rows = %d, want 0: a broker nobody signs in to opens no card", rows)
 			}
-			if len(judged) != 0 {
-				t.Fatalf("the judge was handed %+v; want nothing, since nothing waits", judged)
+			if held := heldRecords(t, m); len(held) != 0 {
+				t.Fatalf("the judge holds %+v; want nothing, since nothing waits", held)
 			}
 			if state, _, _ := createdAudit(t, m, req.ID); state != "denied" {
 				t.Fatalf("request.created audit state = %q, want denied", state)

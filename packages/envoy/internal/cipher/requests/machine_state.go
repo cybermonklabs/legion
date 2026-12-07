@@ -326,40 +326,6 @@ type Minter func(ctx context.Context, req secrets.MintRequest) (secrets.Minted, 
 // the release answers depends on it.
 type GiveBack func(ctx context.Context, name, value, form string)
 
-// PendingRequest is one credential request Create has just written pending, as it hands it to
-// Machine.Judge: what the broker's model judge reads of a request, and nothing else.
-//
-// It is declared here, in the package that writes it, and the judge takes it as it stands
-// (judge.Runner.Consider): the import runs one way, since Machine.Judge is a func field the
-// broker's main wires up and never a call this package makes into that one, so the judge names
-// this machine's type and this package names no judge.
-type PendingRequest struct {
-	// RecordID is the credential-request record a decision is written against, and
-	// RequestID the request row it belongs to.
-	RecordID, RequestID string
-	// EnrollmentID is the enrollment that asked, which the policy is re-read for, and
-	// SessionID the Envoy session that enrollment recorded, empty for one that names none.
-	EnrollmentID, SessionID string
-	// Secrets are the names the request asks for, in the request's own name order, and
-	// Decided those of them that need a decision: the judge keys the judge decides. The rest
-	// are keys the session gets at once, which the grant releases beside them.
-	Secrets, Decided []string
-	// LifetimeSeconds is the grant's lifetime as the record holds it: the one the requester
-	// signed, else the broker's default for its names (defaultLifetime), and nil for a grant
-	// that lasts until its session ends. An unbounded grant is what the judge's seconds are
-	// there to bound, so the judge decides none.
-	LifetimeSeconds *int
-	// Reason is the requester's own signed reason, which names the Dispatch issue, and
-	// Approver the record's approver: the secret's owner, or record.AnyoneApprover for a
-	// shared one. The judge decides in that approver's place and names it in its log line.
-	Reason, Approver string
-	// HoldEnds is the request's judge_until as insertRequest wrote it, JudgeHold after the
-	// database's own now(): the judge reads how much of its hold is left from it, so the time a
-	// run needs (judge.runBudget) is measured against the hold the database holds, and not against
-	// a moment the judge's own clock chose.
-	HoldEnds time.Time
-}
-
 type Machine struct {
 	Store      *store.Store
 	Policy     *policy.Current
@@ -476,18 +442,14 @@ type Machine struct {
 	Minted       []MintedKind
 	MintedTokens MintedTokens
 	MintedKey    string
-	// Judge, when set, is handed every request Create has just written pending, once that
-	// transaction has committed and the request's grant-log line is out: the broker's model
-	// judge, which may approve such a request in its approver's place (cmd/cipherd wires it to
-	// judge.Runner.Consider, and nothing else ever sets it). A nil field is no judge at all,
-	// which is every test and every deployment that configures none; a human-tier request
-	// then waits for the person who decides it today.
-	//
-	// It is called for a request this Create wrote pending and never for one it coalesced
-	// onto a pending request already there, so one record is never judged twice. Nothing a
-	// judge does belongs on the requester's path, so the hook must return at once: Consider
-	// starts a goroutine of its own and does.
-	Judge func(PendingRequest)
+	// JudgeRemote is whether the model judge runs beside this broker: BROKER_API_ACCOUNTS names
+	// an account of the caller judge, cipher-judge's (config.Config.JudgeRemote), which reads the
+	// requests the judge holds at GET /v1/judge/held (JudgeHeld) and posts one verdict for each.
+	// With it set, Create holds for the judge a request whose every key needing a decision is a
+	// judge key, writing its judge_until; false, the zero value, is a broker beside which no
+	// judge runs, and then every human-tier request waits from the start for the person who
+	// decides it.
+	JudgeRemote bool
 	// DevelopmentStore is whether the broker's secret store is a development store
 	// (secretstore.Backend.Development: the memory store), which GET /v1/judge/held answers as
 	// test_store (JudgeHeld): cipher-judge honours BROKER_JUDGE_TEST_SKIP_CHECKS only beside one.
@@ -509,9 +471,9 @@ type Machine struct {
 	// SignInOff is BROKER_SIGNIN=off: the broker signs nobody in and serves no approval page, so
 	// no person can ever decide a request. Create then denies at once every name whose answer
 	// would be an approval, policy.ReasonSignInOff, and writes no pending request, no record and
-	// nothing for Judge (config.Load refuses a judge beside it), and the sweep denies what a
-	// broker with sign-in on left or leaves pending (denyUndecidable); every name the policy
-	// grants at once is granted as ever.
+	// nothing for the judge (config.Load refuses a judge caller beside it), and the sweep denies
+	// what a broker with sign-in on left or leaves pending (denyUndecidable); every name the
+	// policy grants at once is granted as ever.
 	SignInOff bool
 	// GitHubAppFieldOff is BROKER_GITHUB_APP_FIELD=off: the github_app field of an earlier
 	// agent-secrets is refused (ErrGitHubAppFieldRefused) rather than answered (github_app.go).
@@ -880,9 +842,9 @@ func (m *Machine) restrictedOperator(ctx context.Context, e enrollmentRow) (bool
 // do so for the locks to cross.
 // An end that finds the request decided meanwhile ends nothing and leaves that decision as it is.
 //
-// A request it writes pending that the judge holds (judgeHolds) is handed to Machine.Judge once
-// the transaction has committed; one a person decides, and one it coalesced onto a pending
-// request, is not, so the model judge sees each record it holds once.
+// A request it writes pending that the judge holds (judgeHolds) carries its judge_until, so it is
+// in GET /v1/judge/held from its commit on; one a person decides, and one it coalesced onto a
+// pending request, holds none, so the model judge sees each record it holds once.
 //
 // A request the policy would send to a person that names a GitHub profile gets the check mint of
 // each such profile first (checkProfiles, profile_check.go), for the scope in effect, so a profile
@@ -1039,7 +1001,7 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		answer.FromContext(ctx).NoteSecrets(chosen)
 	}
 	judgeBounded := false
-	if m.Judge != nil && m.namesAJudgeKey(set, names) {
+	if m.JudgeRemote && m.namesAJudgeKey(set, names) {
 		requester, err := m.requester(ctx, m.Store.Pool, enr, facts)
 		if err != nil {
 			return Request{}, err
@@ -1137,12 +1099,12 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 		e.decisions[i].Target = target
 	}
 	// Who decides is the keys' setting, read now and kept on the row: the judge holds a request
-	// whose every key needing a decision is a judge key, on a broker that runs a judge; every
-	// other pending request is a person's from the start. judgeBounded is the same answer read
-	// before the transaction, which bounded the lifetime by the judge seconds: a request the
-	// withheld names moved into the judge's class in between was never bounded, so it is its
-	// person's.
-	judgeHolds := e.state == "pending" && m.Judge != nil && m.judgeDecides(set, e.decisions) && judgeBounded
+	// whose every key needing a decision is a judge key, on a broker beside which the judge runs
+	// (JudgeRemote); every other pending request is a person's from the start. judgeBounded is the
+	// same answer read before the transaction, which bounded the lifetime by the judge seconds: a
+	// request the withheld names moved into the judge's class in between was never bounded, so it
+	// is its person's.
+	judgeHolds := e.state == "pending" && m.JudgeRemote && m.judgeDecides(set, e.decisions) && judgeBounded
 	// The ends run here, whatever the evaluation decided the request to, pending, granted or
 	// denied, and only once it has answered, so an ask it refuses ends nothing. ended is every
 	// request this call ended because its record is signed for another broker address, logged
@@ -1212,12 +1174,9 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 	// Both branches end the same way — commit, then the one grant-log line for the request.created
 	// audit row insertRequest wrote — so only how req is produced differs between them.
 	var req Request
-	// holdEnds is the judge_until insertRequest wrote for a request the judge holds, zero for
-	// every other.
-	var holdEnds time.Time
 	if e.state != "pending" {
 		req = Request{ID: r.id, State: r.state, Secrets: r.decisions, LifetimeSeconds: r.lifetime, Detail: nullable(r.decisionDetail())}
-		if _, err := m.insertRequest(ctx, tx, r, created); err != nil {
+		if err := m.insertRequest(ctx, tx, r, created); err != nil {
 			return Request{}, err
 		}
 		if r.state == "granted" {
@@ -1228,31 +1187,18 @@ func (m *Machine) createChecked(ctx context.Context, enr enrollmentRow, enrollme
 			req.GrantID = &grantID
 		}
 	} else {
-		pending, until, err := m.createPending(ctx, tx, enr, r, obj, created)
+		pending, err := m.createPending(ctx, tx, enr, r, obj, created)
 		if err != nil {
 			return Request{}, err
 		}
 		pending.JudgeDeciding = judgeHolds
-		req, holdEnds = pending, until
+		req = pending
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return Request{}, err
 	}
 	m.logBrokerMoved(ended, r.id, enrollmentID)
 	store.LogGrantEvent(m.logger(), r.createdRequestLogEvent(enr, created))
-	// The model judge, for a request this call has just written pending and held for it. It is
-	// called here, past the commit and past the grant-log line, so the judge's own reads find the
-	// request and the record that are now there and nothing it does runs inside the transaction.
-	// The coalescing branch above returns before this point, so a request that joined a pending
-	// one is never handed over a second time and one record is never judged twice. A request a
-	// person decides is never handed to the judge at all.
-	if judgeHolds {
-		m.Judge(PendingRequest{
-			RecordID: deref(req.RecordID), RequestID: r.id, EnrollmentID: enrollmentID,
-			SessionID: enr.SessionID, Secrets: r.names(), Decided: decidedNames(r.decisions), LifetimeSeconds: r.lifetime,
-			Reason: r.reason, Approver: deref(req.Approver), HoldEnds: holdEnds,
-		})
-	}
 	return req, nil
 }
 
@@ -1750,10 +1696,10 @@ func (r newRequest) createdRequestLogEvent(enr enrollmentRow, created auditDetai
 }
 
 // insertRequest writes the request row, its per-secret decisions, and its request.created audit
-// row, whose detail is created (auditDetail), and answers the judge_until it wrote: JudgeHold
-// after the database's own now() for a request the judge holds, zero for every other. A pending
-// row's record_id is filled in by createPending in the same transaction.
-func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, created auditDetail) (time.Time, error) {
+// row, whose detail is created (auditDetail), with its judge_until JudgeHold after the database's
+// own now() for a request the judge holds and null for every other. A pending row's record_id is
+// filled in by createPending in the same transaction.
+func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, created auditDetail) error {
 	var pendingExpires *time.Time
 	var holdSeconds *int
 	if r.state == "pending" {
@@ -1765,34 +1711,24 @@ func (m *Machine) insertRequest(ctx context.Context, tx pgx.Tx, r newRequest, cr
 		}
 	}
 	detail := r.decisionDetail()
-	var holdEnds *time.Time
-	if err := tx.QueryRow(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
-		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)
-		returning judge_until`,
-		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullableRevision(r.policyRevision)).
-		Scan(&holdEnds); err != nil {
-		return time.Time{}, err
+	if _, err := tx.Exec(ctx, `insert into requests (id, enrollment_id, reason, state, allowed_approver, rules_version, lifetime_seconds, pending_expires_at, session_id, record_id, decided_at, decision_detail, judge_until, policy_revision)
+		values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10, case when $4 in ('granted','denied') then now() end, $11, now() + $12::int * interval '1 second', $13)`,
+		r.id, r.enrollmentID, r.reason, r.state, nullable(r.approver), r.rulesVersion, r.lifetime, pendingExpires, nullable(r.sessionID), nullable(r.recordID), nullable(detail), holdSeconds, nullableRevision(r.policyRevision)); err != nil {
+		return err
 	}
 	for _, d := range r.decisions {
 		if _, err := tx.Exec(ctx, `insert into request_secrets (request_id, name, decision, source, airlock_digest, airlock_kind, target_account, target_repositories, github_app_field, github_app_read_only) values ($1,$2,$3,$4,$5,$6::jsonb,$7,$8,$9,$10)`,
 			r.id, d.Name, d.Decision, d.Source, d.ProfileDigest, d.Kind.column(), nullable(d.Target.Account), d.Target.Repositories, r.narrowing != nil, r.gitHubAppReadOnly()); err != nil {
-			return time.Time{}, err
+			return err
 		}
 	}
-	if err := audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, created); err != nil {
-		return time.Time{}, err
-	}
-	if holdEnds == nil {
-		return time.Time{}, nil
-	}
-	return *holdEnds, nil
+	return audit(ctx, tx, "request.created", r.enrollmentID, r.id, nil, "session:"+r.enrollmentID, created)
 }
 
 // createPending writes, in Create's transaction, a pending request and its credential-request
 // record, with the person the record is listed for (r.notify, NULL for everyone), and its
-// request.created audit row, whose detail is created, and answers the judge_until insertRequest
-// wrote for it.
-func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject, created auditDetail) (Request, time.Time, error) {
+// request.created audit row, whose detail is created.
+func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRow, r newRequest, obj record.RequestObject, created auditDetail) (Request, error) {
 	body := record.Body{
 		Request:         obj.Compact,
 		Approver:        r.approver,
@@ -1804,14 +1740,13 @@ func (m *Machine) createPending(ctx context.Context, tx pgx.Tx, enr enrollmentRo
 	recordID := body.ID()
 	if _, err := tx.Exec(ctx, `insert into credential_requests (id, body, kind, approver, enrollment_id, expires_at, notify) values ($1,$2,'agent_secret',$3,$4,$5,$6)`,
 		recordID, body.Canonical(), body.Approver, r.enrollmentID, body.ExpiresAt, nullable(r.notify)); err != nil {
-		return Request{}, time.Time{}, err
+		return Request{}, err
 	}
 	r.recordID = recordID
-	holdEnds, err := m.insertRequest(ctx, tx, r, created)
-	if err != nil {
-		return Request{}, time.Time{}, err
+	if err := m.insertRequest(ctx, tx, r, created); err != nil {
+		return Request{}, err
 	}
-	return Request{ID: r.id, State: "pending", Secrets: r.decisions, RecordID: &recordID, Approver: &body.Approver, LifetimeSeconds: r.lifetime}, holdEnds, nil
+	return Request{ID: r.id, State: "pending", Secrets: r.decisions, RecordID: &recordID, Approver: &body.Approver, LifetimeSeconds: r.lifetime}, nil
 }
 
 // lockPendingNames takes one advisory lock for each requested secret in this enrollment, in sorted

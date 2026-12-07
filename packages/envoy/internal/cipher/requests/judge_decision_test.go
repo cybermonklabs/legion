@@ -54,14 +54,14 @@ func federationSecret() memory.Secret {
 // judge tag of their own, the tags no owner must be able to write past, since a secret whose
 // release a person approves (policy.Secret.PersonApprovesEveryRelease) does not answer to its
 // judge tag. The chain verifier reads the same live policy (record.ChainVerifier.JudgeSeconds). A
-// judge is wired, a hook that does nothing, so a request for a judge key is held for it; a test of
-// a broker that runs no judge sets m.Judge to nil.
+// judge runs beside the broker (JudgeRemote), so a request for a judge key is held for it; a test
+// of a broker beside which no judge runs sets m.JudgeRemote to false.
 func newJudgeFixture(t *testing.T) (*Machine, string, *ecdsa.PrivateKey) {
 	t.Helper()
 	m, enrollmentID, key, _ := newFixture(t)
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "DEEL_API_KEY", 900, "")
 	policytest.JudgeTags(t, fixtureStore(m), m.Policy, "SHARED_KEY", 900, "")
-	m.Judge = func(PendingRequest) {}
+	m.JudgeRemote = true
 	return m, enrollmentID, key
 }
 
@@ -533,8 +533,9 @@ func TestTheJudgeSettlesNoAdminSecret(t *testing.T) {
 // TestTheJudgeDecidesNoFederationSecret: an Anthropic federation secret's token can be an
 // organization administrator's, so a person approves every release of one, as of an admin secret,
 // whatever seconds its judge tag gives the judge — and this fixture's tag gives it 900. The
-// judge does not hold a request for it, the hook is not called, and the judge's approval is refused
-// and leaves the request pending with no request.judged row; the owner's approval grants it.
+// judge does not hold a request for it, the held answer does not name it, and the judge's
+// approval is refused and leaves the request pending with no request.judged row; the owner's
+// approval grants it.
 func TestTheJudgeDecidesNoFederationSecret(t *testing.T) {
 	t.Parallel()
 	m, enr, key := newJudgeFixture(t)
@@ -542,10 +543,9 @@ func TestTheJudgeDecidesNoFederationSecret(t *testing.T) {
 	if _, decided := m.judgeKey(m.Policy.Get(), federationSecretName); decided {
 		t.Fatalf("judgeKey(%s) = true under a 900-second rules entry; want the judge to decide no federation key", federationSecretName)
 	}
-	watched := watchJudge(m)
 	req := pendingJudgeable(t, m, enr, key, "ACME-1353 wants the Anthropic admin key", 600, federationSecretName)
-	if len(watched.handed) != 0 || req.JudgeDeciding {
-		t.Fatalf("a federation key's request was held for the judge: handed %+v, judge deciding %v", watched.handed, req.JudgeDeciding)
+	if held := heldRecords(t, m); len(held) != 0 || req.JudgeDeciding {
+		t.Fatalf("a federation key's request was held for the judge: held %+v, judge deciding %v", held, req.JudgeDeciding)
 	}
 
 	dec, err := m.ApplyJudgeDecision(t.Context(), *req.RecordID, judgeModel, map[string]any{"verdict": "grant"}, m.scopeForDecision(t.Context(), *req.RecordID))

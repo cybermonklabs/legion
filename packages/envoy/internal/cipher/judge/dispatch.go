@@ -35,8 +35,8 @@ var ErrNoAsk = errors.New("dispatch holds no ask with this id")
 // in memory.
 const maxDispatchAnswer = 1 << 20
 
-// Dispatch is the broker's read of Dispatch, and it is a read alone. Issue makes four GETs, and
-// one more for each further page of the issue's asks, Ask one and Assignee one, and this type
+// Dispatch is the judge's read of Dispatch, and it is a read alone. Issue makes four GETs, and
+// one more for each further page of the issue's asks, and Ask one, and this type
 // has no other method, no other verb and no body to send: nothing here writes an ask, a comment,
 // a label or a status, and nothing reads a person's own data. Every route they read is authAny
 // (each route's file in internal/dispatch/api), and the projected ServiceAccount token Account
@@ -45,18 +45,18 @@ const maxDispatchAnswer = 1 << 20
 type Dispatch struct {
 	// BaseURL is the root Dispatch's /api/v1 and /api/v2 paths hang off.
 	BaseURL string
-	// Account is the broker's own projected ServiceAccount token for Dispatch, read at call
+	// Account is the judge's own projected ServiceAccount token for Dispatch, read at call
 	// time rather than once at boot: the kubelet rewrites such a file in place, and a reader
 	// that caches for ciphertoken.AccountTokenCacheTTL picks a rotation up within 30 seconds,
 	// so a rotated token reaches the judge with no restart. It is the interface rather than
-	// the reader so a test can stand in for it; cmd/cipherd wires
+	// the reader so a test can stand in for it; cmd/cipher-judge wires
 	// ciphertoken.NewAccountToken("BROKER_JUDGE_DISPATCH_TOKEN_FILE", the file that setting names).
 	Account ciphertoken.Account
 	// HTTP is the client every call is made with; a nil client is http.DefaultClient.
 	HTTP *http.Client
-	// Commit is the commit the broker was built from (cmd/cipherd's buildRelease), which every
-	// read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log tells
-	// the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
+	// Commit is the commit the judge was built from (cmd/cipher-judge's buildRelease), which
+	// every read names in its User-Agent, `envoy-broker-judge/<commit>`, so Dispatch's access log
+	// tells the judge's reads from other callers'; empty names `(devel)`, a build that holds none.
 	Commit string
 }
 
@@ -166,16 +166,20 @@ func (d Dispatch) Issue(ctx context.Context, key string) (Issue, error) {
 		return Issue{}, err
 	}
 	// Only these three fields of the issue read are decoded. The route answers the whole
-	// issue with its artifacts, children and open asks (api.issueDetail), and the judge reads
-	// none of that, nor the assignee, which Assignee decodes on its own so the shape of one
-	// cannot break the other's read.
+	// issue with its artifacts, children, open asks and assignee (api.issueDetail), and the
+	// judge reads none of that.
 	var row struct {
 		Key    string `json:"key"`
 		Title  string `json:"title"`
 		Status string `json:"status"`
 	}
-	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), token, key, &row); err != nil {
+	switch status, err := d.get(ctx, issueURL(d.BaseURL, key), token, &row); {
+	case err != nil:
 		return Issue{}, err
+	case status == http.StatusNotFound:
+		return Issue{}, fmt.Errorf("%w: %s", ErrNoIssue, key)
+	case status != http.StatusOK:
+		return Issue{}, fmt.Errorf("dispatch answered %d for issue %s", status, key)
 	}
 	issue := Issue{Key: row.Key, Title: row.Title, Status: row.Status}
 
@@ -350,42 +354,9 @@ func (d Dispatch) answeredAsks(ctx context.Context, token, key string) ([]Approv
 	return answered, nil
 }
 
-// Assignee is the person the issue key names is assigned to, "" for an issue nobody is: the
-// broker lists a Legion pod's request for a shared secret in that person's Inbox, the pod's claim
-// naming the issue (requests.Machine.Assignees). It reads the issue alone, one GET under the
-// token Account reads, decodes its assignee and nothing else, and answers ErrNoIssue and every
-// other failure as Issue does. A null assignee decodes as "".
-func (d Dispatch) Assignee(ctx context.Context, key string) (string, error) {
-	token, err := d.Account.Read()
-	if err != nil {
-		return "", err
-	}
-	var row struct {
-		Assignee string `json:"assignee"`
-	}
-	if err := d.readIssue(ctx, issueURL(d.BaseURL, key), token, key, &row); err != nil {
-		return "", err
-	}
-	return row.Assignee, nil
-}
-
 // issueURL is the address of the issue key names under baseURL.
 func issueURL(baseURL, key string) string {
 	return strings.TrimSuffix(baseURL, "/") + "/api/v1/issues/" + url.PathEscape(key)
-}
-
-// readIssue makes the one issue GET Issue and Assignee share, decoding into what each of them
-// reads of it: a 404 is ErrNoIssue and every other answer that is not 200 an error.
-func (d Dispatch) readIssue(ctx context.Context, endpoint, token, key string, into any) error {
-	switch status, err := d.get(ctx, endpoint, token, into); {
-	case err != nil:
-		return err
-	case status == http.StatusNotFound:
-		return fmt.Errorf("%w: %s", ErrNoIssue, key)
-	case status != http.StatusOK:
-		return fmt.Errorf("dispatch answered %d for issue %s", status, key)
-	}
-	return nil
 }
 
 // Ask is what the judge reads of one ask: which issue it belongs to, whether it is answered,
