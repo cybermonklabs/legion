@@ -8,7 +8,7 @@ const output = resolve(import.meta.dir, "../../envoy/internal/contracts/generate
 const envelopeOutput = resolve(import.meta.dir, "../../envoy/listenerwire/envelope_generated.go");
 const dispatchToolsOutput = resolve(
   import.meta.dir,
-  "../../envoy/internal/contracts/dispatch_tools_generated.go"
+  "../../envoy/internal/dispatch/toolspec/dispatch_tools_generated.go"
 );
 const blockSchemaOutput = resolve(
   import.meta.dir,

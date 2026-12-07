@@ -204,7 +204,7 @@ func (p *liveIssueProof) push(from, to, subject string) {
 
 // pushAs is push made by sender, the GitHub account that pushed: the push names it as its pusher
 // and its sender, and the synchronize names it as its sender with the head it moved from, as
-// Envoy's relay of the two webhooks names them (packages/envoy/internal/contracts/normalize.go).
+// Envoy's relay of the two webhooks names them (packages/envoy/internal/normalize/normalize.go).
 // The daemon takes the move's push by that sender (classify's arrivalPushes). An empty sender is
 // push's envelopes.
 func (p *liveIssueProof) pushAs(from, to, subject, sender string) {

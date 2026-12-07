@@ -3145,7 +3145,7 @@ func (f *mergedPullRequestFake) handled() map[int][]pullRequestHandling {
 // a server a harness may keep between runs.
 //
 // The payload carries what Envoy's normalizer puts in a `pull_request` envelope
-// (contracts/normalize.go), head_repo above all: a merge whose head is named is a complete read
+// (normalize/normalize.go), head_repo above all: a merge whose head is named is a complete read
 // of the pull request's attribution, so the head row it writes is stamped read and judged by
 // this build's rule, and the delivery reconcile's merged arm never offers it again
 // (delivery.ListStalePullRequestHeads). A reconcile pass that did read one of these pull

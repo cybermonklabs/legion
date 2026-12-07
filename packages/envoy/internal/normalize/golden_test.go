@@ -104,7 +104,7 @@ func TestGithubEnvelopeGoldens(t *testing.T) {
 				t.Fatalf("normalized envelope mismatch\ngot:  %#v\nwant: %#v", got, want)
 			}
 			if string(goldenBytes) != string(encoded) {
-				t.Fatalf("%s holds the envelope but not the bytes -update writes (json.MarshalIndent and a newline); write it again with `go test -run TestGithubEnvelopeGoldens ./internal/contracts/ -update`", goldenPath)
+				t.Fatalf("%s holds the envelope but not the bytes -update writes (json.MarshalIndent and a newline); write it again with `go test -run TestGithubEnvelopeGoldens ./internal/normalize/ -update`", goldenPath)
 			}
 		})
 	}

@@ -75,7 +75,7 @@ const dequeueRetry = 20 * time.Millisecond
 // the NATS server testnats names (LEGION_TEST_NATS_URL and LEGION_TEST_NATS_MONITOR_URL, in a pod
 // with no Docker). The event enters as production's does: an Envoy envelope of GitHub's
 // pull_request action `dequeued` on notifications.github.acme.widgets.pr.<number>, with the keys
-// the listener publishes for every pull_request action (packages/envoy/internal/contracts/
+// the listener publishes for every pull_request action (packages/envoy/internal/normalize/
 // normalize.go), GitHub's reason for the removal not among them. GitHub is dequeueGitHub, which
 // answers GET /pulls/<number> as each case sets it and counts every read. Envoy's listener is
 // dequeueListener, which answers that no live session holds a merger's topic (the 404 notify

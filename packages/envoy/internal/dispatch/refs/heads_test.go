@@ -81,7 +81,7 @@ func TestEveryHeadCutOfDispatchTextIsListed(t *testing.T) {
 	}
 	plain := map[string]map[string]bool{
 		"text":      {"HeadRunes": true, "HeadWords": true},
-		"contracts": {"OneLineSummary": true},
+		"normalize": {"OneLineSummary": true},
 	}
 	// names is the name of every cut in plain, which a file must hold to be parsed.
 	var names [][]byte

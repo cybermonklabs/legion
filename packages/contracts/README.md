@@ -22,7 +22,7 @@ Change the source and regenerate; never edit these by hand.
 
 - `scripts/gen-go.ts` writes, in `packages/envoy`, `listenerwire/envelope_generated.go` (the
   envelope), `internal/contracts/generated.go` (its aliases and every shared constant),
-  `internal/contracts/dispatch_tools_generated.go` (from `src/dispatch-tools.ts`),
+  `internal/dispatch/toolspec/dispatch_tools_generated.go` (from `src/dispatch-tools.ts`),
   `internal/dispatch/pmdoc/schema_generated.go` (from `schemas/block-schema.schema.json`) and
   `internal/dispatch/text/dashboard-pages.json` (a copy of `src/dashboard-pages.json`, which the
   server embeds), and here `src/block-schema.generated.ts`.

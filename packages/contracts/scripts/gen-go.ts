@@ -1802,7 +1802,10 @@ const outputs = [
     language: "go",
   },
   {
-    path: resolve(import.meta.dir, "../../envoy/internal/contracts/dispatch_tools_generated.go"),
+    path: resolve(
+      import.meta.dir,
+      "../../envoy/internal/dispatch/toolspec/dispatch_tools_generated.go"
+    ),
     rendered: renderDispatchTools(),
     language: "go",
   },

@@ -905,7 +905,7 @@ interface StoredMessage {
  * stored it on. A card is the listener's forward of a role-lane message to the session's agent
  * subject; a notice is what a daemon of an earlier release posts on the controller topic, in the
  * envelope the listener's publish route builds (`MessageEnvelope`,
- * packages/envoy/internal/contracts/message_envelope.go), and only a session holding that
+ * packages/envoy/internal/normalize/message_envelope.go), and only a session holding that
  * project's controller role registers that topic, so only its consumer carries a notice (a current
  * daemon's controller-notice executor, packages/daemon/internal/daemon/outbox.go
  * `controllerNotice`, posts it on the controller's role topic instead); a mention is what Envoy's

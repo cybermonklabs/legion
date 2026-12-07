@@ -1409,7 +1409,7 @@ func (PullRequestClosed) namedIssue() (string, bool) { return "", false }
 
 // PullRequestDequeued is GitHub's pull_request action `dequeued`: the pull request left the merge
 // queue, and HeadSHA is the head it left the queue at. GitHub's payload names why it left (its
-// `reason`), but the listener drops that field (packages/envoy/internal/contracts/normalize.go,
+// `reason`), but the listener drops that field (packages/envoy/internal/normalize/normalize.go,
 // the pull_request payload), so the fact carries no reason.
 type PullRequestDequeued struct {
 	Repo    string

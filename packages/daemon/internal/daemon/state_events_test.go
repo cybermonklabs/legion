@@ -856,7 +856,7 @@ func TestTheAdmissionEventCarriesTheBlockTheStateServes(t *testing.T) {
 }
 
 // listenerEnvelope is the envelope the Envoy listener's publish route stores for one publish
-// (normalize.MessageEnvelope, packages/envoy/internal/contracts/message_envelope.go, whose fields
+// (normalize.MessageEnvelope, packages/envoy/internal/normalize/message_envelope.go, whose fields
 // are contracts.Envelope's under its JSON names): the daemon's publish names no source, so the
 // route writes agent, and no session; its message is one line, so the summary is that line whole;
 // its payload rides as the string the daemon sent; and the three ids the route mints are 32 hex
