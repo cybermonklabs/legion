@@ -576,12 +576,12 @@ func (r *stepRecordsRig) rollBackClaimStartingSince() {
 // them and deletes its version row. So the witness the step records' way back keeps is read by the
 // step records' release's own step_run_witness, as the guide's order gives it. The daemon migrated
 // the store through 20261207090000_request_asker too, the newest migration, whose way back an
-// operator runs first of all, before the production check of each merge's
-// (docs/rollbacks/20261207090000_request_asker.md). This rollback leaves it recorded with its
-// column and its table: that way back touches only defects, own_write_askers, the queued merge
-// reads and the queued merge-unread notices, which no way back here reads or writes, and the newer
-// image the roll forward boots reads the column and the table it left, so that roll forward
-// applies nothing of it again.
+// operator runs first of all, before 20261203182606_release_suspends_claims', the newest way back
+// to reach main before it (docs/rollbacks/20261207090000_request_asker.md). This rollback leaves
+// it recorded with its column and its table: that way back touches only defects,
+// own_write_askers, the queued merge reads and the queued merge-unread notices, which no way back
+// here reads or writes, and the newer image the roll forward boots reads the column and the table
+// it left, so that roll forward applies nothing of it again.
 func (r *stepRecordsRig) rollBackStackedSnapshotsAndTreeRun() {
 	r.t.Helper()
 	for _, suffix := range []string{"_stacked_merge_snapshots.up.sql", "_tree_run.up.sql"} {

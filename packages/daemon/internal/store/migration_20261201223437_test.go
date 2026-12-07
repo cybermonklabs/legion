@@ -360,7 +360,7 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // 20261207001429_production_check_of_each_merge, so it holds all of them but
 // 20261207090000_request_asker, the newest to reach main, whose own way back would run before
 // theirs, and a rollback to a release before this one runs their ways back first, as the guide
-// orders them: the three whose releases reached main last first of all,
+// orders them: of those it holds, the three whose releases reached main last first of all,
 // 20261203182606_release_suspends_claims, then
 // 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
 // (runTheClaimTokenWaysBack), then the production check of each merge's,

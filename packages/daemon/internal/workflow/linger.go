@@ -265,17 +265,21 @@ func (e *Engine) leave(ctx context.Context, tx pgx.Tx, issue record.Issue, statu
 	}
 	// A park of a merged child keeps a check that still runs: it spares the checking role's claim
 	// and the pod only while a check of the issue is open, whatever the recorded merges say. It
-	// reads no path the check takes (checkPathAtClose), so it follows no stacked merge.
+	// reads no path the check takes (checkPathAtClose), so it follows no stacked merge. As at a
+	// close, only a checking claim holds the pod: an issue whose key names no claim has no step
+	// worker (stepWorker), so nothing of it is spared.
 	if merged && !closing && e.checkRole() != "" {
 		open, err := e.store.NewestOpenProductionCheck(ctx, tx, issue.Key)
 		if err != nil {
 			return err
 		}
 		if open != nil {
-			podFree = false
-			checking, err := e.workerClaim(ctx, tx, issue, e.checkRole())
+			checking, err := e.stepWorker(ctx, tx, issue, e.checkRole(), nil)
 			if err != nil {
 				return err
+			}
+			if checking != "" {
+				podFree = false
 			}
 			spared = spareClaim(spared, checking)
 		}

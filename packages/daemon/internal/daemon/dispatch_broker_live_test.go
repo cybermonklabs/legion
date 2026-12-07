@@ -1828,9 +1828,11 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
-// daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
-// scripts' documents are, so each run's upload is a first upload, which names no token.
+// internal/dispatch's HTTPClient, its sixteen writes and every read, Whoami among them, on the
+// daemon's issue of P. SetStatusAtKeyed writes the status SetStatusAt wrote again, under a key of
+// its own at the sequence of the read after that write, as a route's own status write is sent
+// (internal/api's ownWriteKey). The document UploadArtifact writes is named for the run, as the
+// role scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
 // UploadArtifactOver writes the document again over that token, as the close_wait_publish row
 // writes close-wait.md (outbox_close_wait.go). The step record PutStep writes is a fresh one at
@@ -1876,6 +1878,11 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 		return err
 	})
 	call("SetStatusAt", false, func() error { _, err := client.SetStatusAt(ctx, issue, "in_progress"); return err })
+	call("IssueRow", true, readIssue)
+	call("SetStatusAtKeyed", false, func() error {
+		_, err := client.SetStatusAtKeyed(ctx, issue, "in_progress", "legion:set_status:"+issueKey+":"+uuid.NewString())
+		return err
+	})
 	call("IssueRow", true, readIssue)
 	call("HandOver", false, func() error { return client.HandOver(ctx, issue, "todo") })
 	call("PostMessage", false, func() error { return client.PostMessage(ctx, issueKey, "The daemon's notice on its own issue.") })
