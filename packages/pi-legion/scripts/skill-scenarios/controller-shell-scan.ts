@@ -5,10 +5,17 @@ export const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*\+?=/;
 export interface ShellWord {
   value: string;
   raw: string;
+  // Where raw starts in the scanned source. A word the scanner did not read has none.
+  start?: number;
   // The original spelling, with ANSI-C escapes and pre-expanded text restored.
   rawForMention?: () => string;
   dynamic?: true;
   glob?: true;
+  // The shell may make the word other than exactly one argument: an unquoted expansion it splits,
+  // an unquoted glob or brace, a list (`$@`, `${A[@]}`) or an indirect expansion (`${!x}`, whose x
+  // may name a list) in quotes or not, an expansion read in another scan, an open quote or the
+  // nesting cutoff.
+  split?: true;
   alternatives?: readonly WordAlternative[];
   expansions?: readonly ShellExpansion[];
 }
@@ -22,6 +29,10 @@ interface WordAlternative {
 interface Substitution {
   script: ShellScript;
   process?: "input" | "output";
+  // Where the spelling starts and ends in the scanned source: `$(`, `<(`, `>(` or a backtick
+  // through its close.
+  start: number;
+  end: number;
 }
 
 interface SpellingSpan {
@@ -92,6 +103,11 @@ const OPERATOR = /(?:&&|\|\||\|&|;;&|;;|;&|[;&|()\n])/y;
 const WORD_END = /[ \t\r\n;&|()<>]/;
 const EXPANSION_CHAR = /[\w#?*!@$-]/;
 const PARAMETER_ARM = /(?:[a-zA-Z_]\w*|[0-9]+|[@*#?$!_-])(:?[-=+?]|\/[/#%]?)/y;
+// A parameter whose expansion may be a word per element, in quotes too: `@`, `A[@]`, and each one
+// that starts with `!`, as an indirect `!x` whose x may name a list (`x='A[@]'`) and `!prefix@`
+// do. The scanner reads no value, so it takes every `!` form, `${!}` too, and a transformation
+// such as `x@Q` for one.
+const LIST_PARAMETER = /!|#?(?:@|[A-Za-z_]\w*(?:\[@\]|@))/y;
 const GLOB_CHAR = /[*?[]/;
 // A single unquoted character keeps the repeated alternatives unambiguous.
 const PLAIN_WORD = /^(?:[^\s'"`$\\*?[\]{}~]|'[^']*'|"[^"$`\\]*")+$/;
@@ -271,15 +287,22 @@ class Scanner {
     let quoted = false;
     let dynamic = false;
     let glob = false;
+    let split = false;
     let alternatives: WordAlternative[] | undefined;
     let expansions: ShellExpansion[] | undefined;
     const parameterArm = end === "}" || end === "/";
     const readExpansions = script !== undefined && !delimiter;
+    // Nothing quotes this place: no quote, and no double quote around the parameter arm. An
+    // expansion here is field split, and a glob or a brace here expands.
+    const fieldSplit = () => quote === undefined && !globQuoted;
     const substitute = (close: ")" | "`", start: number, process?: Substitution["process"]) => {
       const from = this.#spellingSpans?.length ?? 0;
+      // The object reads #at for its end after this.read has moved it past the close.
       const substitution: Substitution = {
         script: this.read(depth + 1, close),
         ...(process !== undefined && { process }),
+        start,
+        end: this.#at,
       };
       expansions ??= [];
       expansions.push({
@@ -288,6 +311,7 @@ class Scanner {
         substitution,
       });
       dynamic = true;
+      split ||= process === undefined && fieldSplit();
       value += UNKNOWN_WORD;
     };
     while (this.#at < source.length) {
@@ -313,6 +337,7 @@ class Scanner {
           expansions ??= [];
           expansions.push(projectExpansion(expansion, value.length));
           dynamic = true;
+          split = true;
         }
         if (!delimiter && arms !== undefined) {
           alternatives ??= [];
@@ -364,6 +389,7 @@ class Scanner {
             restored.push(segment, expansion.spelling);
             offset = i + 1;
             dynamic = true;
+            split = true;
           }
         }
         const tail = ansiText(raw.slice(offset));
@@ -392,9 +418,12 @@ class Scanner {
         if (depth >= MAX_NESTING) {
           script.opaque.push(source.slice(this.#at));
           this.#at = source.length;
+          split = true;
           break;
         }
+        const list = this.#operator(LIST_PARAMETER) !== undefined;
         const arms = this.#parameter(script, depth + 1, globQuoted || quote === '"', value.length);
+        split ||= list || fieldSplit() || arms.some(({ word }) => word.split === true);
         alternatives ??= [];
         alternatives.push(...arms);
         expansions ??= [];
@@ -419,11 +448,13 @@ class Scanner {
         expansions ??= [];
         expansions.push({ at: value.length, spelling: raw });
         dynamic = true;
+        split ||= next === "@" || fieldSplit();
         value += UNKNOWN_WORD;
       } else {
-        if (!delimiter && quote === undefined && !globQuoted && /[*?[{}~]/.test(char)) {
+        if (!delimiter && fieldSplit() && /[*?[{}~]/.test(char)) {
           dynamic = true;
           glob ||= GLOB_CHAR.test(char);
+          split ||= char !== "~";
         }
         value += char;
       }
@@ -432,8 +463,10 @@ class Scanner {
     const word: ShellWord & { delimiterQuoted?: boolean } = {
       value,
       raw,
+      start,
       ...((dynamic || quote !== undefined || value.includes(UNKNOWN_WORD)) && { dynamic: true }),
       ...(glob && { glob: true }),
+      ...((split || quote !== undefined) && { split: true }),
       ...(expansions !== undefined && { expansions }),
       ...(delimiter && quoted && { delimiterQuoted: true }),
       ...(alternatives !== undefined && { alternatives }),
@@ -688,7 +721,12 @@ class Scanner {
       if ((char === "$" && next === "(") || char === "`") {
         const from = this.#spellingSpans?.length ?? 0;
         if (char === "$") this.#at++;
-        const substitution = { script: this.read(depth + 1, char === "$" ? ")" : "`") };
+        // The object reads #at for its end after this.read has moved it past the close.
+        const substitution = {
+          script: this.read(depth + 1, char === "$" ? ")" : "`"),
+          start,
+          end: this.#at,
+        };
         expansions.push({
           at: text.length,
           spelling: this.#spelling(start, this.#at, from),
