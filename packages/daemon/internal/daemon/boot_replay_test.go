@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 )
 
@@ -369,11 +370,22 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		said.Wait()
 		close(hello)
 	}()
+	// The daemon builds its worker stream and answers each hello as its boot runs, which takes what
+	// the machine's load makes it take, so no wait here has a span of its own; their bounds are read
+	// here, on the test's goroutine. The shims wait for the stream's address until testwait.Context
+	// ends, where a fixed 60 s gave up on a stream built late and left them unstarted, the boot went
+	// on without their hellos, and the test waited for their answers for ever. Each shim reads its
+	// hello's answer until answerBy, its share of the test binary's deadline (testwait.Remaining),
+	// where a fixed 45 s read a late hello_ack as one that never comes; an answer that never comes
+	// fails the test with the shim's own error. The test waits for the shims' answers with
+	// testwait.Receive, which gives up only at its margin before the deadline, after answerBy, so a
+	// shim that never started fails the test by that wait's name.
+	booting, answerBy := testwait.Context(t), time.Now().Add(testwait.Remaining(t))
 	go func() {
 		var address string
-		for deadline := time.Now().Add(60 * time.Second); address == ""; time.Sleep(5 * time.Millisecond) {
-			if time.Now().After(deadline) {
-				// The daemon never built its runtime; startDaemonLogging fails the test.
+		for ; address == ""; time.Sleep(5 * time.Millisecond) {
+			if booting.Err() != nil {
+				// The daemon never built its stream; the wait for the shims' answers fails the test.
 				return
 			}
 			record.mu.Lock()
@@ -382,7 +394,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 		}
 		for _, bootToken := range bootTokens {
 			go func() {
-				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events)
+				conn, applied, err := helloCountingApplied(address, bootToken, &said, reader, events, answerBy)
 				results <- acked{conn: conn, applied: applied, err: err}
 			}()
 		}
@@ -398,7 +410,7 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 	})
 	var early []int
 	for range n {
-		got := <-results
+		got := testwait.Receive(t, "a shim's hello answered", results)
 		if got.conn != nil {
 			conns = append(conns, got.conn)
 		}
@@ -416,9 +428,9 @@ func TestABootReplaysEveryTerminalFactBeforeItAdmitsAnyHello(t *testing.T) {
 }
 
 // helloCountingApplied dials the worker stream at address as a shim does, says hello with
-// bootToken, marks said, and waits for the daemon's hello_ack; then it counts how many of events
-// the store holds as applied at that moment.
-func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string) (net.Conn, int, error) {
+// bootToken, marks said, and waits for the daemon's hello_ack until answerBy; then it counts how
+// many of events the store holds as applied at that moment.
+func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reader *pgxpool.Pool, events []string, answerBy time.Time) (net.Conn, int, error) {
 	conn, err := net.Dial("unix", strings.TrimPrefix(address, "unix://"))
 	if err != nil {
 		said.Done()
@@ -429,7 +441,7 @@ func helloCountingApplied(address, bootToken string, said *sync.WaitGroup, reade
 	if err != nil {
 		return conn, 0, fmt.Errorf("say hello: %w", err)
 	}
-	if err := conn.SetReadDeadline(time.Now().Add(45 * time.Second)); err != nil {
+	if err := conn.SetReadDeadline(answerBy); err != nil {
 		return conn, 0, err
 	}
 	line, err := bufio.NewReader(conn).ReadBytes('\n')

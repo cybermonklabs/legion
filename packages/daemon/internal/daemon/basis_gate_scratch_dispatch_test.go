@@ -1558,9 +1558,11 @@ func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
 
 	// The act runs on the sign-off route's goroutine (afterSignOffStatusWrite), where t.Fatalf
 	// would end that goroutine and not the test (the file's linkAcross rule), so it fails nothing
-	// itself: it answers what went wrong, which the test reports on its own goroutine.
+	// itself: it answers what went wrong, which the test reports on its own goroutine. Its waits end
+	// where testwait.Remaining, read here on the test's goroutine, says the test's waits end.
+	until := time.Now().Add(testwait.Remaining(t))
 	written.arm(parent.Key, func() seamAnswer {
-		return seamAnswer{err: repairTickInsideSignOff(other, ticks, parent.Key)}
+		return seamAnswer{err: repairTickInsideSignOff(other, ticks, parent.Key, until)}
 	})
 	if status, refusal := other.architectCall("/legion/v1/signoff", map[string]any{"grantId": parentGrant(), "issue": parent.Key}); status != http.StatusOK {
 		t.Fatalf("the sign-off of %s = %d %+v, want 200", parent.Key, status, refusal)
@@ -1614,12 +1616,13 @@ func TestARepairTickDuringASignOffWritesNothingOverItsAcceptance(t *testing.T) {
 // hold that write's event while key stands in accepting, runs one controller tick through ticks
 // and waits until the daemon applied it, and answers an error naming what failed where the tick
 // queued a status write of key off retro or Dispatch no longer shows retro. It reads and waits
-// with no testing.T, since it runs on the route's goroutine.
-func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+// with no testing.T, since it runs on the route's goroutine, and each of its waits and reads ends
+// at until, the moment the test's own waits give up at.
+func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key string, until time.Time) error {
+	ctx, cancel := context.WithDeadline(context.Background(), until)
 	defer cancel()
 	var readErr error
-	held := testwait.Holds(time.Minute, testwait.Poll, func() bool {
+	held := testwait.Holds(time.Until(until), testwait.Poll, func() bool {
 		var shown *record.Issue
 		readErr = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 			var err error
@@ -1649,7 +1652,7 @@ func repairTickInsideSignOff(r *personHandoverRig, ticks chan<- time.Time, key s
 	case <-ctx.Done():
 		return fmt.Errorf("hand OTHR's daemon the controller tick: %w", ctx.Err())
 	}
-	if !testwait.Holds(time.Minute, testwait.Poll, func() bool {
+	if !testwait.Holds(time.Until(until), testwait.Poll, func() bool {
 		now, err := ticked()
 		readErr = err
 		return err == nil && now > applied

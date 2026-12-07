@@ -788,7 +788,7 @@ func (c *versionNewsClaimant) startTurn() {
 // waits for the daemon to record the claim out of the turn.
 func (c *versionNewsClaimant) endTurn() {
 	c.r.t.Helper()
-	if err := c.reportActivity(context.Background(), c.r.d); err != nil {
+	if err := c.reportActivity(c.r.d.requestContext(), c.r.d); err != nil {
 		c.r.fail("%s could not report turn-end activity: %v", c.name(), err)
 	}
 	c.mu.Lock()

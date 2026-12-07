@@ -1373,10 +1373,11 @@ type daemon struct {
 	transport *http.Transport
 	client    *http.Client
 	base      string
-	// ctx, where it is set, is the context of every request (request): the idle rig's
-	// (idleRigRequestContext), which ends idleRigRequestSpare before the test binary's deadline,
-	// or when the test ends, rather than at a timeout of the client's own (idleWakeRig.boot).
-	// Where it is unset, a request is bounded by the client's Timeout alone.
+	// ctx is the context of every request the test sends the daemon (requestContext):
+	// replyContext's for a daemon startDaemonLoggingFor boots, the idle rig's
+	// (idleRigRequestContext) for its own, each ending before the test binary's deadline, or when
+	// the test ends, rather than at a timeout of the client's own. Where it is unset, as in a daemon
+	// a test builds by hand, a request is bounded by the client's Timeout alone.
 	ctx context.Context
 	// stopped is set once the test has begun stopping this run, before the run closes anything:
 	// a goroutine that answers the daemon over a worker stream reads it (stepClaimant.serve) to
@@ -1436,12 +1437,14 @@ func startDaemonLoggingFor(t, fail *testing.T, cfg config.Config, o overrides, l
 	ctx, cancel := context.WithCancel(context.Background())
 	// One transport for every request, so the test can close its own connections before it asks
 	// the daemon to stop: net/http gives an idle connection five seconds before a Shutdown may
-	// close it, and a connection this client dialled is this client's to clean up.
+	// close it, and a connection this client dialled is this client's to clean up. The client sets
+	// no timeout of its own: each request waits for its reply under ctx (replyContext), or under a
+	// bound its caller sets where the reply's time is the test's subject.
 	transport := &http.Transport{}
 	d := &daemon{
 		t: t, cfg: cfg, cancel: cancel, done: make(chan error, 1), transport: transport,
-		client: &http.Client{Transport: transport, Timeout: 10 * time.Second},
-		base:   "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
+		client: &http.Client{Transport: transport}, ctx: replyContext(t),
+		base: "http://127.0.0.1:" + strconv.Itoa(cfg.Port),
 	}
 	serving := make(chan struct{})
 	held := o.beforeServingLatched
@@ -1539,7 +1542,52 @@ func (d *daemon) stop() {
 	}
 }
 
-// request sends one request; a nil body sends none. It returns the status and the body.
+// replySpare is how long before the test binary's deadline a request a test sends to a server it
+// started (a daemon, a scratch Dispatch) stops waiting for its reply: half of testwait's 30 s
+// margin, as idleRigRequestSpare is for the idle rig. Every wait of a test gives up at its share of
+// the deadline, no later than that margin, and asks its question once more as it does, so a
+// question that is a request is still answered then and the wait fails with its own line rather
+// than the request's error; a reply that never comes still fails its test by name, with time left
+// for the failure and the cleanups before Go's alarm.
+const replySpare = 15 * time.Second
+
+// replyContext is the context a request a test sends to a server it started waits for its reply
+// under, in idleRigRequestContext's shape: cancelled when t ends, and ending replySpare before the
+// test binary's deadline, after every wait of the test has given up. It sets no span of its own,
+// since how long a reply takes is no subject of the tests that send them, where a client timeout
+// of 10 s read a reply the machine's load made slow as a failed request. It fails nothing itself.
+// Under -timeout 0 it has no deadline.
+func replyContext(t *testing.T) context.Context {
+	deadline, bounded := t.Deadline()
+	if !bounded {
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		return ctx
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline.Add(-replySpare))
+	t.Cleanup(cancel)
+	return ctx
+}
+
+// replyClient sends the requests a test makes of a scratch Dispatch it started under replyContext
+// (messageCreatedEvent, createScratchDispatchIssue, the hand-over test's own): no Timeout, the
+// reply's bound being replyContext, and a transport of its own, since another test's
+// httptest.Server.Close closes http.DefaultTransport's idle connections under the requests beside
+// it (docs/testing/a-request-on-httpdefaulttransport-beside-other-tests-servers.md). The
+// initializer runs before any test.
+var replyClient = &http.Client{Transport: http.DefaultTransport.(*http.Transport).Clone()}
+
+// requestContext is the context a request to the daemon waits for its reply under: ctx, or
+// context.Background where it is unset and the client's Timeout bounds the request.
+func (d *daemon) requestContext() context.Context {
+	if d.ctx == nil {
+		return context.Background()
+	}
+	return d.ctx
+}
+
+// request sends one request; a nil body sends none. It returns the status and the body. The reply
+// is waited for under requestContext.
 func (d *daemon) request(method, path string, body any, operator bool) (int, []byte) {
 	d.t.Helper()
 	var reader io.Reader
@@ -1550,11 +1598,7 @@ func (d *daemon) request(method, path string, body any, operator bool) (int, []b
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	ctx := d.ctx
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, d.base+path, reader)
+	req, err := http.NewRequestWithContext(d.requestContext(), method, d.base+path, reader)
 	if err != nil {
 		d.t.Fatalf("build the request: %v", err)
 	}
@@ -1587,7 +1631,12 @@ func (d *daemon) reportActivity(token claim.Token, session, secret string, backg
 	if err != nil {
 		return fmt.Errorf("encode the turn's report of %s: %w", token, err)
 	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(d.requestContext(), http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
+	if err != nil {
+		return fmt.Errorf("build the turn's report of %s: %w", token, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(request)
 	if err != nil {
 		return fmt.Errorf("post the turn's report of %s: %w", token, err)
 	}

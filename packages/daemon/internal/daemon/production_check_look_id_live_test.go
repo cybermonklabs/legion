@@ -1181,7 +1181,12 @@ func (a *lookIDAgent) finish() {
 	if err != nil {
 		a.f.t.Fatalf("encode the turn's report of %s: %v", a.token, err)
 	}
-	response, err := d.client.Post(d.base+"/legion/v1/claims/activity", "application/json", bytes.NewReader(encoded))
+	request, err := http.NewRequestWithContext(d.requestContext(), http.MethodPost, d.base+"/legion/v1/claims/activity", bytes.NewReader(encoded))
+	if err != nil {
+		a.f.t.Fatalf("build the turn's report of %s: %v", a.token, err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := d.client.Do(request)
 	if err != nil {
 		a.f.t.Logf("the turn's report of %s was not sent: %v", a.token, err)
 	} else {
