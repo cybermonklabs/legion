@@ -968,8 +968,8 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 
 	t.Run("render refusals", func(t *testing.T) {
 		t.Parallel()
-		paragraph := func(id, text string) *Node {
-			node := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text}}}
+		paragraph := func(id, text string, marks ...Mark) *Node {
+			node := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: text, Marks: marks}}}
 			if id != "" {
 				node.Attrs = Attrs{BlockID: Some(id)}
 			}
@@ -990,11 +990,14 @@ func TestExchangeRenderParseRenderIsByteStable(t *testing.T) {
 			{"a base holding U+0000", smallExchangeDoc(), ExchangeHeader{Base: "tx\x00-41", Document: exchangeTestHeader.Document}, ErrExchange},
 			{"a document holding U+0000", smallExchangeDoc(), ExchangeHeader{Base: exchangeTestHeader.Base, Document: exchangeTestHeader.Document + "\x00"}, ErrExchange},
 			{"a tree outside the schema", &Node{Type: "doc", Children: []*Node{{Type: "bullet_list", Attrs: Attrs{BlockID: Some("l")}, Children: []*Node{paragraph("p", "a")}}}}, exchangeTestHeader, ErrSchema},
-			// A typed block holds no such object: Validate refuses an attribute its type does not
-			// declare, and a declared one of another kind, before the exchange reads either.
-			{"a written mark's attribute holding U+0000 in a Y.Text attribute object", &Node{Type: "doc", Children: []*Node{{Type: "paragraph", Attrs: Attrs{BlockID: Some("p")}, Children: []*Node{{Type: "text", Text: "a", Marks: []Mark{{
+			// Validate refuses such an object on a typed block, as an attribute its type does not
+			// declare or a declared one of another kind, but not under a blockId key of its Block
+			// map, which undeclaredAttributes passes and validateAttributeValue holds to no kind. No
+			// writer outside tests builds that key (decodeBlockValues skips it), so the row puts the
+			// object on a mark.
+			{"a written mark's attribute holding U+0000 in a Y.Text attribute object", &Node{Type: "doc", Children: []*Node{paragraph("p", "a", Mark{
 				Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com")}, carried: carriedAttrs{"extra": crdt.Attributes{"note": "a\x00b"}}},
-			}}}}}}}, exchangeTestHeader, ErrSchema},
+			})}}, exchangeTestHeader, ErrSchema},
 		} {
 			if _, err := RenderExchange(row.doc, row.header, exchangeRevisionOf); !errors.Is(err, row.want) {
 				t.Errorf("%s: RenderExchange = %v, want a refusal that is %v", row.name, err, row.want)
@@ -1387,6 +1390,16 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 	}
 }
 
+// withCore is a setter of a node's core attributes of type T: set changes a copy of them, which
+// the node then holds.
+func withCore[T CoreAttrs](set func(*T)) func(*Node) {
+	return func(node *Node) {
+		core := attrsOf[T](node.Attrs.Core)
+		set(&core)
+		node.Attrs.Core = core
+	}
+}
+
 // A built-in block's attributes are held to the names and shapes its writers give them
 // (exchangeBuiltInAttributes). Values only the browser editor writes, an ordered item's label and
 // type, a heading's slug and a column's width, read back as the exchange holds them; every other
@@ -1395,9 +1408,9 @@ func TestExchangeReadsInlineContentBackAsItsCanonicalProjection(t *testing.T) {
 // exchange its import refuses. The first row is a level a heading's typed field does not hold
 // (coreHeadingLevel), which the tree carries as written and the rendering reads as 1, and the
 // second a value whose rendering would write blocks the tree does not hold. A value Go code sets
-// on a typed field itself, as SetHeadingLevel sets a level, which no decode leaves there, reaches
-// that field's own rule in RenderExchange (the level, order, width and span rules), which refuses
-// it, naming the block and the value.
+// on a typed field itself, as SetHeadingLevel sets a level, reaches that field's own rule in
+// RenderExchange (the level, order, width and span rules), which refuses it, naming the block and
+// the value. No decode leaves such a level or order there (coreHeadingLevel, coreListOrder).
 func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	t.Parallel()
 	paragraph := func(id, text string) *Node {
@@ -1421,6 +1434,22 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 	}}
 	exchange, _ := roundTripExchange(t, "the editor's attribute values", doc)
 	lines := strings.Split(exchange, "\n")
+	// refusedStored fails t unless RenderExchange refuses doc with set applied to block id
+	// (ErrSchema), naming the block and holding words.
+	refusedStored := func(name, id string, set func(*Node), words string) {
+		t.Helper()
+		stored := cloneNode(doc)
+		Walk(stored, func(node *Node) bool {
+			if node.ID() == id {
+				set(node)
+			}
+			return true
+		})
+		_, err := RenderExchange(stored, exchangeTestHeader, exchangeRevisionOf)
+		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprintf("block %q: ", id)) || !strings.Contains(err.Error(), words) {
+			t.Errorf("%s: RenderExchange of a stored tree holding it = %v, want ErrSchema naming block %q with %q", name, err, id, words)
+		}
+	}
 	for _, row := range []struct {
 		name, id, old, with string
 	}{
@@ -1472,81 +1501,42 @@ func TestExchangeHoldsEachBuiltInBlockAttributeToItsShape(t *testing.T) {
 			t.Errorf("%s: a refused exchange returns a tree", row.name)
 		}
 		// The stored tree holding the value, as the typed attributes hold it once decoded as its JSON
-		// form is (decodeNodeAttrs with live false, FromJSON's decode, the inverse of Node.JSON):
-		// RenderExchange refuses it, naming the block, before it writes anything.
+		// form is, as open decodes it: RenderExchange refuses it, naming the block, before it writes
+		// anything.
 		_, value, _ := strings.Cut(changed[opening], exchangeNodeMarker+" ")
 		var header exchangeEnvelopeHeader
 		if err := json.Unmarshal([]byte(value), &header); err != nil {
 			t.Fatalf("%s: the changed header is no JSON: %v", row.name, err)
 		}
-		stored := cloneNode(doc)
-		Walk(stored, func(node *Node) bool {
-			if node.ID() == row.id {
-				node.Attrs = decodeNodeAttrs(node.Type, header.Attributes, false, false)
-				node.SetID(row.id)
-			}
-			return true
-		})
-		if _, err := RenderExchange(stored, exchangeTestHeader, exchangeRevisionOf); !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprintf("block %q", row.id)) {
-			t.Errorf("%s: RenderExchange of a stored tree holding it = %v, want ErrSchema naming block %q", row.name, err, row.id)
-		}
-	}
-	level := func(level float64) func(*Node) {
-		return func(node *Node) {
-			core := attrsOf[HeadingAttrs](node.Attrs.Core)
-			core.Level = Some(level)
-			node.Attrs.Core = core
-		}
-	}
-	order := func(order float64) func(*Node) {
-		return func(node *Node) {
-			core := attrsOf[OrderedListAttrs](node.Attrs.Core)
-			core.Order = Some(order)
-			node.Attrs.Core = core
-		}
-	}
-	cell := func(set func(*TableCellAttrs)) func(*Node) {
-		return func(node *Node) {
-			core := attrsOf[TableCellAttrs](node.Attrs.Core)
-			set(&core)
-			node.Attrs.Core = core
-		}
+		refusedStored(row.name, row.id, func(node *Node) {
+			node.Attrs = decodeNodeAttrs(node.Type, header.Attributes, false, false)
+			node.SetID(row.id)
+		}, "")
 	}
 	for _, row := range []struct {
 		name, id string
 		set      func(*Node)
 		words    string
 	}{
-		{"a typed heading level of 7", "h", level(7), `holds 7 as its "level", which is a whole number from 1 to 6`},
-		{"a typed heading level of 0", "h", level(0), `holds 0 as its "level", which is a whole number from 1 to 6`},
-		{"a typed heading level of 2.5", "h", level(2.5), `holds 2.5 as its "level", which is a whole number from 1 to 6`},
-		{"a typed first number past nine digits", "o", order(1e9), `holds 1000000000 as its "order", which is a whole number from 0 to 999999999`},
-		{"a typed negative first number", "o", order(-1), `holds -1 as its "order", which is a whole number from 0 to 999999999`},
-		{"a typed column width that is NaN", "th", cell(func(c *TableCellAttrs) { c.Colwidth = Some([]float64{math.NaN()}) }), `holds [NaN] as its "colwidth", which is null or a list of numbers`},
-		{"a typed column width that is infinite", "th", cell(func(c *TableCellAttrs) { c.Colwidth = Some([]float64{math.Inf(1)}) }), `holds [+Inf] as its "colwidth", which is null or a list of numbers`},
-		{"a typed column span that is infinite", "td", cell(func(c *TableCellAttrs) { c.Colspan = Some(math.Inf(1)) }), `holds +Inf as its "colspan", which is a whole number of 1 or more`},
+		{"a typed heading level of 7", "h", withCore(func(h *HeadingAttrs) { h.Level = Some(7.0) }), `holds 7 as its "level", which is a whole number from 1 to 6`},
+		{"a typed heading level of 0", "h", withCore(func(h *HeadingAttrs) { h.Level = Some(0.0) }), `holds 0 as its "level", which is a whole number from 1 to 6`},
+		{"a typed heading level of 2.5", "h", withCore(func(h *HeadingAttrs) { h.Level = Some(2.5) }), `holds 2.5 as its "level", which is a whole number from 1 to 6`},
+		{"a typed first number past nine digits", "o", withCore(func(o *OrderedListAttrs) { o.Order = Some(1e9) }), `holds 1000000000 as its "order", which is a whole number from 0 to 999999999`},
+		{"a typed negative first number", "o", withCore(func(o *OrderedListAttrs) { o.Order = Some(-1.0) }), `holds -1 as its "order", which is a whole number from 0 to 999999999`},
+		{"a typed column width that is NaN", "th", withCore(func(c *TableCellAttrs) { c.Colwidth = Some([]float64{math.NaN()}) }), `holds [NaN] as its "colwidth", which is null or a list of numbers`},
+		{"a typed column width that is infinite", "th", withCore(func(c *TableCellAttrs) { c.Colwidth = Some([]float64{math.Inf(1)}) }), `holds [+Inf] as its "colwidth", which is null or a list of numbers`},
+		{"a typed column span that is infinite", "td", withCore(func(c *TableCellAttrs) { c.Colspan = Some(math.Inf(1)) }), `holds +Inf as its "colspan", which is a whole number of 1 or more`},
 	} {
-		stored := cloneNode(doc)
-		Walk(stored, func(node *Node) bool {
-			if node.ID() == row.id {
-				row.set(node)
-			}
-			return true
-		})
-		_, err := RenderExchange(stored, exchangeTestHeader, exchangeRevisionOf)
-		if !errors.Is(err, ErrSchema) || !strings.Contains(err.Error(), fmt.Sprintf("block %q: ", row.id)) || !strings.Contains(err.Error(), row.words) {
-			t.Errorf("%s: RenderExchange = %v, want ErrSchema naming block %q and the words %q", row.name, err, row.id, row.words)
-		}
+		refusedStored(row.name, row.id, row.set, row.words)
 	}
 }
 
 // exchangeAttributeFault names the first faulty attribute in byte order, whatever order the map
 // gives the attributes in: the empty name, which sorts first and which no block holds, before any
 // other, and otherwise the least of several faults, of a name or of a shape. Each row's attributes
-// are decoded into the typed attributes as their JSON form is (decodeNodeAttrs with live false,
-// FromJSON's decode, the inverse of Node.JSON), which carries a value its typed field does not
-// hold, a level of 7 or an id of 1, as written. Each refusal is held to naming that attribute and
-// no other the block holds, whatever its wording.
+// are decoded into the typed attributes as their JSON form is, as open decodes them, which carries
+// a value its typed field does not hold, a level of 7 or an id of 1, as written. Each refusal is
+// held to naming that attribute and no other the block holds, whatever its wording.
 func TestExchangeNamesTheFirstFaultyAttributeInByteOrder(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

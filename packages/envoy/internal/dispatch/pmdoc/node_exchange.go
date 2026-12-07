@@ -924,9 +924,8 @@ func exchangeAttributesFault(entries []attrEntry) bool {
 	return false
 }
 
-// exchangeValueFault reports whether value, or a string, key or item inside it (a list, an object
-// or a Y.Text's attributes, crdt.Attributes), holds U+0000 or a byte that is not UTF-8
-// (exchangeTextFault).
+// exchangeValueFault reports whether value, or a string, key or item inside it, holds U+0000 or a
+// byte that is not UTF-8 (exchangeTextFault).
 func exchangeValueFault(value any) bool {
 	switch current := value.(type) {
 	case string:
