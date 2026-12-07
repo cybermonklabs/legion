@@ -10,6 +10,9 @@ body: |-
   also runs out on its way is still `503 BROKER_UNAVAILABLE`, after that one more introspection
   and no third. A token used once per `valid_for`, as at ten times the projected load, found its
   cached answer at its deadline and was refused this way; the second introspection now serves it.
+  A cached answer whose deadline passes while its request waits on the answer cache's lock is
+  taken as a miss, so that request introspects once more rather than being refused as one that
+  ran out.
   Every admission still comes before its own answer's send plus `valid_for`, so the revocation
   bound is unchanged.
 time: 2026-12-07T12:16:36Z

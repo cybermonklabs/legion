@@ -39,12 +39,27 @@ import (
 type monotonic struct {
 	mu sync.Mutex
 	at time.Duration
+	// next runs once, after the next reading is taken (afterNextReading).
+	next func()
 }
 
 func (m *monotonic) elapsed() time.Duration {
 	m.mu.Lock()
+	at, next := m.at, m.next
+	m.next = nil
+	m.mu.Unlock()
+	if next != nil {
+		next()
+	}
+	return at
+}
+
+// afterNextReading has run run once the clock's next reading is taken, before that reading is
+// returned: what happens between a reading and the code's next step.
+func (m *monotonic) afterNextReading(run func()) {
+	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.at
+	m.next = run
 }
 
 func (m *monotonic) advance(d time.Duration) {
@@ -145,6 +160,9 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 //   - The initial caller is admitted by an answer that arrived a second into its three, and a
 //     cached caller a nanosecond before the send plus three seconds; at that moment the next request
 //     introspects again, so the answer's arrival restarted nothing.
+//   - A cached answer whose deadline passes while its request's lookup waits on the cache's lock,
+//     after the request's first reading, is a miss: that request introspects once more and is
+//     admitted, and is not refused as an answer that ran out.
 //   - A waiter that joined the flight two seconds after its send is held to the opener's deadline:
 //     an answer that arrives a nanosecond before it admits both, one that arrives after it admits
 //     neither, and neither request introspects again; one introspection served both.
@@ -180,7 +198,9 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 // again; checking the proof again on the fresh answer refuses the fresh caller as a replay; not
 // comparing the fresh answer's key admits the other key; asking a third time costs the slow fresh
 // flight a third introspection; deriving the deadline from Options.Now in place of the elapsed
-// clock ends the answer at the wall clock's step forward.
+// clock ends the answer at the wall clock's step forward; serving a hit with the reading taken
+// after its lookup, whatever its deadline, refuses the request whose lookup waited
+// ErrBrokerUnreachable, its answer ran out, after one introspection.
 func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 	t.Run("the initial caller and a cached caller", func(t *testing.T) {
 		r := newDeadlineRig(t)
@@ -198,6 +218,34 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 		r.mono.advance(time.Nanosecond)
 		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil || r.broker.Count() != 2 {
 			t.Fatalf("a caller at the send plus three seconds = %v after %d introspections, want a fresh introspection's answer and 2: the answer's arrival starts no deadline", err, r.broker.Count())
+		}
+	})
+
+	t.Run("a cached answer that runs out while its lookup waits on the cache's lock", func(t *testing.T) {
+		r := newDeadlineRig(t)
+		caller := newSigner(t)
+		const token = "a-token-whose-cached-answer-runs-out-in-the-lookup"
+		r.broker.Says(token, answerFor(caller.jkt, 3))
+		if _, err := r.verifier.Verify(t.Context(), caller.at(resourcePath, token)); err != nil {
+			t.Fatalf("the request that introspects: %v", err)
+		}
+		// The next request takes its first reading a nanosecond before the answer's deadline,
+		// then waits on the cache's lock, which the test holds until that deadline has passed.
+		r.mono.advance(3*time.Second - time.Nanosecond)
+		unlock := ciphertoken.LockCache(r.verifier)
+		read := make(chan struct{})
+		r.mono.afterNextReading(func() { close(read) })
+		request := caller.at(resourcePath, token)
+		decided := make(chan error, 1)
+		go func() {
+			_, err := r.verifier.Verify(context.Background(), request)
+			decided <- err
+		}()
+		<-read
+		r.mono.advance(time.Nanosecond)
+		unlock()
+		if err := <-decided; err != nil || r.broker.Count() != 2 {
+			t.Fatalf("a cached answer whose deadline passed while its lookup waited = %v after %d introspections, want a fresh introspection's answer and 2: a hit that ran out in its lookup is a miss", err, r.broker.Count())
 		}
 	})
 

@@ -582,11 +582,13 @@ func (v *Verifier) LiveUntil(ctx context.Context, r *http.Request) (Caller, time
 // in the cache, it is held to the one deadline the flight's send set, which neither the answer's
 // arrival nor the request's own arrival moves. It is checked at the reading known took after the
 // answer reached this request (read): after the cache lookup, which may wait on the cache's lock,
-// or after this request resumed from the flight. Only this package's own reading of the answer
-// runs between that reading and the check, and it waits on nothing. An answer that ran out here
-// is never asked for again within the request (Exhausted). Verify alone calls live a second time
-// in a request, once, for an answer that passed this check and ran out while its proof was
-// checked; that second answer is held to this same check.
+// or after this request resumed from the flight. A cached answer always passes it, since known
+// serves no hit that ran out during the lookup and takes the flight path for it instead. Only this
+// package's own reading of the answer runs between that reading and the check, and it waits on
+// nothing. A flight's answer that ran out here, one that took longer than its validity to reach
+// this request, is never asked for again within the request (Exhausted). Verify alone calls live a
+// second time in a request, once, for an answer that passed this check and ran out while its proof
+// was checked; that second answer is held to this same check.
 func (v *Verifier) live(ctx context.Context, r *http.Request, spend bool) (string, timedAnswer, Caller, error) {
 	token, ok := Presented(r)
 	if !ok {
@@ -708,8 +710,11 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 
 // known is the broker's answer about token with its deadline: the one remembered for it while that
 // deadline has not come, or a fresh introspection's, and the elapsed reading the answer reached
-// this request at, which live checks the deadline against: after the cache lookup, or
-// after the flight ended for this request.
+// this request at, which live checks the deadline against: after the cache lookup, or after the
+// flight ended for this request. A hit is served only while its deadline is after the reading
+// taken once the lookup returned. A hit that ran out while the lookup waited on the cache's lock
+// reached this request already spent, so known takes it for a miss and joins the flight: a request
+// is never refused because its cached answer ran out during the lookup.
 //
 // The cache is read first, because an answer served from it reaches no broker and so spends
 // nothing of the budget the bucket guards. A miss joins the single flight for that token, and the
@@ -756,9 +761,14 @@ func sessionCaller(answer Introspection, servesReadOnly, servesResults, servesAp
 // back, which is what every other lost answer does.
 func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spend bool) (timedAnswer, time.Duration, error) {
 	key := sha256.Sum256([]byte(token))
-	read := v.elapsed()
-	if kept, ok := v.cache.lookup(key, read); ok {
-		return kept, v.elapsed(), nil
+	if kept, ok := v.cache.lookup(key, v.elapsed()); ok {
+		// The lookup drops what ended by the reading taken before it, and it can wait on the
+		// cache's lock past a hit's deadline. Such a hit ran out before it reached this request
+		// and is no answer for it: the request takes the flight path, as for a miss, and the
+		// flight's own look at the cache drops the ended entry.
+		if read := v.elapsed(); read < kept.deadline {
+			return kept, read, nil
+		}
 	}
 	shared, err, _ := v.flight.Do(string(key[:]), func() (any, error) {
 		// The flight's own look at the cache: a request that waited for this flight's

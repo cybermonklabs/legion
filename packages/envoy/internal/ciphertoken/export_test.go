@@ -16,3 +16,10 @@ func SetCacheCapacity(v *Verifier, capacity int) { v.cache = newAnswerCache(capa
 
 // RetainedAnswers is how many answers v's cache retains now.
 func RetainedAnswers(v *Verifier) int { return v.cache.retainedAnswers() }
+
+// LockCache holds v's cache's lock until the unlock it returns is called, for a test whose request
+// has to wait on that lock in its cache lookup, as a lookup does among many at once.
+func LockCache(v *Verifier) (unlock func()) {
+	v.cache.mu.Lock()
+	return v.cache.mu.Unlock
+}
