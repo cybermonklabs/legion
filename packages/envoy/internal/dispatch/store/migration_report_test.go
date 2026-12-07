@@ -82,7 +82,7 @@ func TestApplyMigrationReportsTheOneMigrationItApplies(t *testing.T) {
 		if got := observedRuns(t, database)(); len(got) != 0 {
 			t.Errorf("an observer set after the migration was given %+v, want nothing", got)
 		}
-		if got := recordedVersions(t, store); !slices.Equal(got, []int64{int64(first.Version)}) {
+		if got := appliedVersions(t, store); !slices.Equal(got, []int64{int64(first.Version)}) {
 			t.Errorf("schema_migrations records %v with no observer, want %d alone", got, first.Version)
 		}
 	})
@@ -143,8 +143,9 @@ func countedStore(t *testing.T, base *Store) (*Store, *statementCounter) {
 	return &Store{Pool: NewPool(pool)}, counter
 }
 
-// recordedVersions is each version schema_migrations records, in the order they were applied.
-func recordedVersions(t *testing.T, store *Store) []int64 {
+// appliedVersions is each version schema_migrations records, in the order they were applied.
+// store_test.go's recordedVersions reads them in version order, as ints.
+func appliedVersions(t *testing.T, store *Store) []int64 {
 	t.Helper()
 	rows, err := store.Pool.Query(context.Background(), `select version::bigint from schema_migrations order by applied_at, version`)
 	if err != nil {
@@ -202,7 +203,7 @@ func TestApplyMigrationDoesTheSameWorkWhetherObservedOrNot(t *testing.T) {
 		}
 		done.failedStatements = counter.sent() - before - done.statements
 		done.failure = err.Error()
-		done.versions = recordedVersions(t, store)
+		done.versions = appliedVersions(t, store)
 		if observe {
 			got := runs()
 			if len(got) != len(set) || !got[len(got)-1].Failed || got[len(got)-1].Version != int64(planted.Version) {

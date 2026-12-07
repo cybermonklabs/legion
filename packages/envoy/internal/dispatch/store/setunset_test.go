@@ -15,15 +15,17 @@ import (
 // The store package's own test helpers, whose only change is testdbcost's measurement, do the same
 // database work with the recorder set and unset (packages/envoy/testdbcost/setunset): the same
 // values and errors, and the same statements in the same order. In each copy of the binary the
-// scenario builds a version template (migratedTemplate) and copies it (openDatabaseCopy), moves the
-// copy forward (migrateThrough) and applies the next migration file by hand (applyMigrationFile),
-// migrates a database through version 1 (migratedThrough), makes a database of a locale
-// (localeDatabase), opens each migrated store a helper of the package opens (migratedEmptyStore,
-// openFillTestStore, openFleetStore, openLabelTestStore, openMigratedProjectStore), runs the
-// spec-check down migration on one (runRunReadsDown), and drops a test database and the role a test
-// made in it (dropRoleAfterTestDatabase). Each step's databases are dropped by its own cleanups, one
-// step after another, and the version template by TestMain. It prints each database's migrations,
-// what each helper answered, and whether the database and role remain after their cleanups.
+// scenario builds a version template on the package's ladder (migratedTemplates.template) and
+// copies it (openDatabaseCopy, which copyOfTemplate makes), moves the copy forward (migrateThrough)
+// and applies the next migration file by hand (applyMigrationFile), opens another copy of that
+// template (openMigratedTestStore), makes a database of a locale (localeDatabase), opens a copy of
+// the newest template (openTestStore) and each migrated store a helper of the package opens
+// (openFillTestStore, openFleetStore, openLabelTestStore), runs the spec-check down migration on
+// one (runRunReadsDown), and drops a test database and the role a test made in it
+// (dropRoleAfterTestDatabase). Each step's databases are dropped by its own cleanups, one step
+// after another, and the ladder's templates by TestMain (dropAll). It prints each database's
+// migrations, what each helper answered, and whether the database and role remain after their
+// cleanups.
 // runSessionTitlesBootScale is not here: its CHECKPOINT needs pg_checkpoint, which the issue pod's
 // test login lacks.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
@@ -32,11 +34,9 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 		Variables: []string{"DISPATCH_TEST_DATABASE_URL"},
 		Spans: []string{
 			"migrate direct", "migrate store.migrateThrough",
-			"create store.migratedTemplate", "migrate store.migratedTemplate",
-			"create store.openDatabaseCopy", "drop store.openDatabaseCopy", "drop store.TestMain",
+			"create store.templateLadder", "migrate store.templateLadder", "drop store.templateLadder",
+			"create store.copyOfTemplate", "drop store.copyOfTemplate",
 			"drop store.dropRoleAfterTestDatabase", "create store.localeDatabase", "drop store.localeDatabase",
-			"migrate store.migratedThrough", "migrate store.migratedEmptyStore", "migrate store.openFillTestStore",
-			"migrate store.openFleetStore", "migrate store.openLabelTestStore", "migrate store.openMigratedProjectStore",
 			"drop store.setunsetCleanup",
 		},
 		Run: func(t *testing.T) {
@@ -53,9 +53,9 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 			}
 			t.Run("templates and direct migrations", func(t *testing.T) {
 				admin := adminDatabaseURL(t)
-				template := migratedTemplate(t, admin, 1)
-				setunset.Value(t, "migratedTemplate: %s", setunset.Normalize(template))
-				setunset.Value(t, "migratedTemplate again: %t", migratedTemplate(t, admin, 1) == template)
+				template := migratedTemplates.template(t, admin, 1)
+				setunset.Value(t, "migratedTemplates.template: %s", setunset.Normalize(template))
+				setunset.Value(t, "migratedTemplates.template again: %t", migratedTemplates.template(t, admin, 1) == template)
 				database := openDatabaseCopy(t, admin, "dispatch_setunset_"+randomDatabaseSuffix(t), template)
 				describe(t, "openDatabaseCopy", database)
 				migrateThrough(t, database, 2)
@@ -69,7 +69,7 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 					t.Fatal(err)
 				}
 			})
-			t.Run("migratedThrough", func(t *testing.T) { describe(t, "migratedThrough", migratedThrough(t, 1)) })
+			t.Run("openMigratedTestStore", func(t *testing.T) { describe(t, "openMigratedTestStore", openMigratedTestStore(t, 1)) })
 			t.Run("localeDatabase", func(t *testing.T) {
 				database, name := localeDatabase(t, "encoding 'UTF8' locale 'C'")
 				var encoding, locale string
@@ -79,9 +79,9 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 					t.Fatal(err)
 				}
 			})
-			t.Run("migratedEmptyStore and runRunReadsDown", func(t *testing.T) {
-				database := migratedEmptyStore(t)
-				describe(t, "migratedEmptyStore", database)
+			t.Run("openTestStore and runRunReadsDown", func(t *testing.T) {
+				database := openTestStore(t)
+				describe(t, "openTestStore", database)
 				setunset.Value(t, "runRunReadsDown: %v", runRunReadsDown(t, database))
 				setunset.Value(t, "runRunReadsDown left its table: %t", tableExists(t, database, "spec_check_run_reads"))
 			})
@@ -113,7 +113,6 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 					t.Fatal(err)
 				}
 			})
-			t.Run("openMigratedProjectStore", func(t *testing.T) { describe(t, "openMigratedProjectStore", openMigratedProjectStore(t)) })
 			adminURL := adminDatabaseURL(t)
 			admin, err := pgx.Connect(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_setunset_admin"))
 			if err != nil {

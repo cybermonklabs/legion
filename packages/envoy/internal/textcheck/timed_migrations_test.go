@@ -20,13 +20,12 @@ var migrationReadersExempt = map[string]string{
 	"internal/dispatch/store/btree_gin_migration_test.go TestTheBtreeGinMigrationIsOneCreateExtensionStatement":    "splits the migration's text into its statements (pgmigrate.Statements) and runs none",
 	"internal/dispatch/store/census_test.go TestCensusPassesAFreshDatabase":                                        "hands the embedded set to census, which reads the catalog, counts the rows of each pending migration and applies none",
 	"internal/dispatch/store/census_test.go TestTheAnswersAndBacklogIndexMigrationsCreateNoExtension":              "reads two migrations' text (MigrationText) for their words, and runs neither",
+	"internal/dispatch/store/census_test.go pendingEntry":                                                          "hands the set migrationsThrough answers to census, which applies none",
 	"internal/dispatch/store/document_search_migrations_test.go TestTheTriggerMigrationsTouchOnlyWhatTheyMustLock": "reads each file's text for the tables pgmigrate.TouchedTables finds in it, and runs none",
 	"internal/dispatch/store/dsn_refusal_test.go TestTheStorePrintsNoPartOfTheDatabasePassword": "hands the embedded set to census over a DSN whose password no error may print; " +
 		"the census applies nothing",
 	"internal/dispatch/store/embedded_migrations_test.go TestTheEmbeddedMigrationsPassEveryCheckLoadMakes": "loads the embedded set to hold it to Load's checks, and runs none",
-	"internal/dispatch/store/identity_test.go TestTheShippedSetMatchesADatabaseAnEarlierRunnerMigrated": "loads the set only to count it; " +
-		"its migrations run through the store's Migrate, which pgmigratetest.CheckVersionsOfAnEarlierRunner calls and which reports each",
-	"internal/dispatch/store/issues_last_event_at_census_test.go migrationBefore": "lists the embedded files' names for the version below one, and reads no file's text",
+	"internal/dispatch/store/issues_last_event_at_census_test.go migrationBefore":                          "lists the embedded files' names for the version below one, and reads no file's text",
 	"internal/dispatch/store/issues_search_fastupdate_migrations_test.go TestTheIssuesSearchFastupdateMigrationTouchesOnlyIssues": "reads the migration's text for the tables " +
 		"TouchedTables and CensusTables find in it, and runs none of it",
 	"internal/dispatch/store/issues_search_spec_migrations_test.go TestTheIssuesSearchSpecMigrationsTouchOnlyWhatTheyMustLock":       "reads each file's text for the tables pgmigrate.TouchedTables finds in it, and runs none",

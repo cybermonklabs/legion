@@ -12,8 +12,7 @@ import (
 func openLabelTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
-	database := openEmptyTestStore(t)
-	migrateTimed(t, "store.openLabelTestStore", database)
+	database := openMigratedTestStore(t, latestVersion)
 	for _, statement := range []struct {
 		why string
 		sql string

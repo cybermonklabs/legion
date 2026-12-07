@@ -69,6 +69,7 @@ func assertOwedIn(t *testing.T, store *Store, queue string, want ...owedSource) 
 // (the reading changes no `#id`), and the live queue, which only the relay and the insert triggers
 // write, holds nothing the seed wrote.
 func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, beforeRefsDecisionsForms)
@@ -92,6 +93,7 @@ func TestTheRefsDecisionsFormsSeedOwesTextStoredBeforeItInItsOwnQueue(t *testing
 // the seed read, is in both queues. A complete index of the source clears each
 // (refs.queueSettleSourceOwed).
 func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, lastRefsDecisionsFormsTrigger)
@@ -127,6 +129,7 @@ func TestTheRefsDecisionsFormsSeedLeavesWhatTheRelayAlreadyOwed(t *testing.T) {
 // live queue made these two writes wait for its commit and left a cycle of 40P01 where a writer
 // relayed two sources in the reverse of the seed's order.
 func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	migrateThrough(t, store, lastRefsDecisionsFormsTrigger)
@@ -190,6 +193,7 @@ func TestAWriteOfTheReleaseBeforeNeverWaitsForTheSeed(t *testing.T) {
 // leave a write between the seed's read and the trigger's commit unowed. Four insert triggers and
 // the relay are the triggers there are.
 func TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue(t *testing.T) {
+	t.Parallel()
 	var seed int
 	triggers := map[string]int{}
 	for _, migration := range shippedMigrations(t) {
@@ -217,6 +221,7 @@ func TestTheRefsDecisionsFormsSeedRunsAfterEveryTriggerOfTheQueue(t *testing.T) 
 // source that still exists is relayed, an issue message needs its issue, a delete that removes
 // nothing relays nothing, and a row already owed keeps its enqueued_at.
 func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
@@ -285,6 +290,7 @@ func TestTheRefsFormsDeleteRelaysToTheDecisionsQueue(t *testing.T) {
 // sibling data-modifying common table expression of the same statement, the clear runs before
 // the relay and the relay then writes the row again, for good.
 func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
@@ -323,6 +329,7 @@ func TestAClearOfTheRelayedRowBesideItsDeleteLeavesTheRowOwed(t *testing.T) {
 // statement owes each owner once, an issue message is owed and a direct message is not, and a
 // row already owed keeps its enqueued_at.
 func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
@@ -418,6 +425,7 @@ func TestABlockTablesInsertOfTheRetiredDocumentsEdgeOwesItsOwner(t *testing.T) {
 // as the forms queue's do (TestTheRefsFormsDrainReadsItsIndexInOrder): no sort, and the read past
 // a cursor bounds that index scan with the cursor.
 func TestTheRefsDecisionsFormsDrainReadsItsIndexesInOrder(t *testing.T) {
+	t.Parallel()
 	ctx := context.Background()
 	store := openEmptyTestStore(t)
 	if err := store.Migrate(ctx); err != nil {
