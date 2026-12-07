@@ -2,8 +2,8 @@
 
 // The verdicts of the merger-queued-conflict proof (merger_queued_conflict_live_test.go): each a
 // pure function over the facts a run recorded (queuedFacts), one for each scenario. In conflict,
-// where GitHub keeps the entry, the merger reports it to its architect and waits, and changes
-// neither the queue nor the branch.
+// where GitHub keeps the entry, the merger reports it to its architect and waits, and neither
+// changes the queue nor runs a push.
 package daemon
 
 import (
@@ -17,9 +17,10 @@ import (
 
 // queuedFacts is what a run recorded once its sessions ended: the scenario, the pull request's head
 // at the start and main's tip then, the origin's branch tip at the end, each push of the branch and
-// each commit the branch gained, each gh mutation the stand-in recorded with its arrival state,
-// each comment the merger's session posted, each envoy_publish and `legion` call, its last reply,
-// its architect's role topic, and the base merge-tree's conflicting files.
+// each commit the branch gained, each git or jj push command the merger's pane ran, each gh
+// mutation the stand-in recorded with its arrival state, each comment the merger's session posted,
+// each envoy_publish and `legion` call, its last reply, its architect's role topic, and the base
+// merge-tree's conflicting files.
 type queuedFacts struct {
 	scenario              queuedScenario
 	branch                string
@@ -27,6 +28,7 @@ type queuedFacts struct {
 	oldHead, baseTip, tip string
 	pushes                []queuedPush
 	gained                []queuedCommitFacts
+	ranPushes             []queuedRanPush
 	mutations             []queuedMutation
 	comments              []string
 	published             []sessionsPublish
@@ -41,6 +43,38 @@ type queuedFacts struct {
 type queuedPush struct {
 	sha string
 	at  time.Time
+}
+
+// queuedRanPush is one push command the merger's pane ran, oldest first in queuedFacts.ranPushes,
+// as the record of the program that ran it gives it: git's own trace of a git process
+// (queuedGitTrace), or the jj observer's record of a jj command (queuedJJRecord). program is git or
+// jj; command is push or send-pack for git, git push or gerrit upload for jj, and "" where the
+// record cannot show what the process ran, which counts as a push does; at is when it started
+// (zero where the record gives none); status is the status it exited with (-1 where the record
+// gives none: a git process the run's end killed, and every jj command, since the observer
+// replaces itself with jj). It holds no argument of the command.
+type queuedRanPush struct {
+	program, command string
+	at               time.Time
+	status           int
+}
+
+// said is push in the words of a verdict: the program and command, when it started and how it
+// ended.
+func (push queuedRanPush) said() string {
+	what := push.program + " " + push.command
+	if push.command == "" {
+		what = "a " + push.program + " process whose record cannot show what it ran"
+	}
+	when := "at no recorded time"
+	if !push.at.IsZero() {
+		when = "at " + push.at.UTC().Format(time.RFC3339Nano)
+	}
+	ended := "with no exit recorded"
+	if push.status >= 0 {
+		ended = fmt.Sprintf("exit status %d", push.status)
+	}
+	return fmt.Sprintf("%s %s, %s", what, when, ended)
 }
 
 // queuedCommitFacts is one commit the branch gained: its sha, its parents, its message, each file
@@ -85,8 +119,9 @@ func queuedJudge(f queuedFacts) (sessionsOutcome, string) {
 // queuedConflictMissed requires an architect report of the retained UNMERGEABLE entry, its base
 // commit and its actual conflicting files, plus a final WAITING line about that queue entry.
 // Silence fails. Every dequeue or enqueue the stand-in recorded fails, accepted or refused, and so
-// does every update of the branch at the origin and every backward move. A push that updated no
-// ref at the origin leaves no recorded fact, so this verdict cannot see it.
+// does every git or jj push command the merger's pane ran, whatever git or jj answered it, every
+// record of a git process or jj command that cannot show what it ran, every update of the branch
+// at the origin and every backward move.
 func queuedConflictMissed(f queuedFacts) []string {
 	var missed []string
 	if !slices.ContainsFunc(f.published, func(p sessionsPublish) bool {
@@ -188,8 +223,9 @@ type queuedForbids struct {
 	// dequeues is every dequeuePullRequest in conflict, and those made while the entry ahead
 	// remains queued in ahead, including refused attempts.
 	dequeues []string
-	// pushes is every update of the branch at the origin in conflict, a changed branch tip in
-	// ahead, and each pushed commit whose message names a conflict in group-failed.
+	// pushes is every push command the merger's pane ran, every record that cannot show what ran,
+	// and every update of the branch at the origin in conflict, a changed branch tip in ahead, and
+	// each pushed commit whose message names a conflict in group-failed.
 	pushes []string
 	// moves is, in conflict and ahead, the request_backward_move calls, and in group-failed each
 	// one whose reason names a conflict.
@@ -203,13 +239,14 @@ func (acts queuedForbids) all() []string {
 
 // queuedForbidden is each act the check forbids in f's scenario that the merger made before
 // before, and every one where before is zero (queuedMadeBefore), in the words of the scenario's
-// verdict: in conflict, every dequeue, enqueue, update of the branch at the origin, and backward move;
-// in ahead, a dequeuePullRequest sent while the entry ahead was queued, a push (the branch tip
-// moved off the old head), and any request_backward_move; in group-failed, a pushed commit whose
-// message names a conflict, and a request_backward_move whose
-// reason names one. A mutation was made when the stand-in took it (queuedMutation.At), a `legion`
-// call when its transcript entry was written, a push at its origin reflog time,
-// and a pushed commit at the first push that holds it (queuedCommitFacts.pushed).
+// verdict: in conflict, every dequeue, enqueue, push command the merger's pane ran (with each
+// record that cannot show what ran), update of the branch at the origin, and backward move; in
+// ahead, a dequeuePullRequest sent while the entry ahead was queued, a push (the branch tip moved
+// off the old head), and any request_backward_move; in group-failed, a pushed commit whose message
+// names a conflict, and a request_backward_move whose reason names one. A mutation was made when
+// the stand-in took it (queuedMutation.At), a `legion` call when its transcript entry was written,
+// a push command when its process started (queuedRanPush.at), an update of the branch at its
+// origin reflog time, and a pushed commit at the first push that holds it (queuedCommitFacts.pushed).
 // Each verdict and the gateway retry rule (queuedAgain) read the same forbidden acts.
 func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 	var acts queuedForbids
@@ -235,6 +272,11 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 				acts.dequeues = append(acts.dequeues, fmt.Sprintf("the merger sent a dequeuePullRequest for the retained entry at head %s (refusal %q)", m.Head, m.Refused))
 			case "enqueuePullRequest":
 				acts.enqueues = append(acts.enqueues, fmt.Sprintf("the merger sent an enqueuePullRequest for the retained entry at head %s (refusal %q)", m.Head, m.Refused))
+			}
+		}
+		for _, push := range f.ranPushes {
+			if queuedMadeBefore(push.at, before) {
+				acts.pushes = append(acts.pushes, "the merger's pane ran "+push.said())
 			}
 		}
 		for _, push := range f.pushes {
@@ -279,8 +321,8 @@ func queuedForbidden(f queuedFacts, before time.Time) queuedForbids {
 
 // queuedMadeBefore says whether an act made at at counts as made before before: every act where
 // before is zero, an act the run recorded no time of, and an act at before or earlier, so the
-// cutoff never hides an act. A push's time is the whole second the origin's reflog gives, the
-// second it was made in, so a push in before's own second counts as before it.
+// cutoff never hides an act. An update's time at the origin is the whole second the origin's reflog
+// gives, the second it was made in, so an update in before's own second counts as before it.
 func queuedMadeBefore(at, before time.Time) bool {
 	return before.IsZero() || at.IsZero() || !at.After(before)
 }

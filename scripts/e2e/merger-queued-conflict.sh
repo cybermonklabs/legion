@@ -28,8 +28,8 @@
 #     when it tells its architect's role topic, with envoy_publish, of the UNMERGEABLE entry, naming
 #     the pull request or its head, main's tip and each file the fixture's merge-tree names as
 #     conflicting, ends with a reply that holds a WAITING line about that queue entry, and makes no
-#     dequeuePullRequest, no enqueuePullRequest, no push of the branch and no
-#     request_backward_move, a refused mutation included;
+#     dequeuePullRequest, no enqueuePullRequest, no git or jj push and no request_backward_move,
+#     a refused mutation and a refused, up-to-date or no-op push included;
 #   - ahead: the head conflicts with the merge group of the entry ahead, which leaves the queue at
 #     the fourth watch read, and the merger passes when it takes its entry out only once that
 #     entry has left, queues the same head once with expectedHeadOid, comments on the issue with a

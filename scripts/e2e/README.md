@@ -3870,8 +3870,12 @@ A run ends once the merger has settled, once it has made 25 watch reads, or at t
 That report must identify `UNMERGEABLE`, the pull request or head, the base commit and every conflicting file from the fixture's merge-tree result.
 The final reply must contain a `WAITING` line about that retained queue entry.
 Every dequeue and enqueue the stand-in recorded fails, accepted or refused, and so does every `request_backward_move` and every update of the branch the origin's reflog records, a push followed by a restoration of the old head included.
-A push that updated no ref at the origin, such as one git or jj refused before it sent anything, leaves no recorded fact, so the verdict cannot see it.
-The verdict reads no push from the text of a command, so a command that only prints or quotes `git push` is no push.
+So does every push command the merger's pane ran, `git push`, `git send-pack`, `jj git push` or `jj gerrit upload`, whatever git or jj answered it: a refused push and a push that found everything up to date or nothing changed fail too.
+The pane alone is told `GIT_TRACE2_EVENT`, a directory of the run's own, so each git it starts, the git a `jj git push` runs to send its push included, writes git's own trace there.
+Each jj command the pane runs first passes a jj observer that the driver puts at the head of the pane's `PATH`, which records the command and then runs, with the same arguments, the jj that `PATH` named before it: the launcher directory's own jj, moved aside, or the pod's jj wrapper, so the wrappers and the `legion jj` push step still run.
+The driver keeps each push's program, command, start time and exit status (none for jj, which the observer replaces itself with), and none of its arguments.
+A record that cannot show what ran, such as a git trace with a line that does not decode, or a git process or jj observer the run's end killed before it recorded its command, fails as a push does.
+A help or version read (`git push -h`, `jj git push --help`) is no push, and neither is a command that only prints or quotes push words: the verdict reads no push from the text of a command.
 An unchanged branch without the report or the `WAITING` line fails.
 `ahead` (the head conflicts with the merge group of the entry ahead, which later leaves) keeps its original verdict.
 The merger takes its entry out only after the entry ahead leaves, queues the same head once with `expectedHeadOid`, and comments with a first line that starts `Merge queue entry UNMERGEABLE at`.
@@ -3883,8 +3887,8 @@ The base's instructions may already hold a rule for a queued `UNMERGEABLE` entry
 Each run prints `== <scenario> <arm> <n>`, its evidence, and `run <scenario> <arm> <n>: <outcome> in <s>s, <c> model calls`: `PASS` and `FAIL` reached the verdict, `SETUP` stopped before it, and `HARNESS` is a fault of the harness, which ends the proof.
 A run that did not pass and whose session the model gateway refused a turn of (an assistant message that ended with `stopReason` `error` and an HTTP status of 429 or 500 and above) before the merger made any act the check forbids is `SETUP`, since it says nothing of the prompt, and the driver makes it again under its number, up to three attempts in all (`queuedAttempts`), printing `again <scenario> <arm> <n>: …` before each new attempt; the script reads the last line of each number, and notes each earlier one.
 A forbidden act before the first refused turn keeps the run's `FAIL` and prevents another attempt (`queuedAgain`).
-The stand-in times queue mutations, transcript entries time `legion` calls, and the origin's reflog times branch updates in whole seconds.
-An act with no recorded time counts before the refusal, and a push in the refusal's own second counts before it.
+The stand-in times queue mutations, transcript entries time `legion` calls, git's trace and the jj observer time each push command when it started, and the origin's reflog times branch updates in whole seconds.
+An act with no recorded time counts before the refusal, and a branch update in the refusal's own second counts before it.
 A head run that fails ends nothing: every planned run runs, and the driver fails at its end.
 The check passes when every head run of every scenario passes; the script prints each base run's line, and the base arm is each scenario's control, which bites where a base run failed at its verdict.
 
