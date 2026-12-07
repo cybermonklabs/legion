@@ -68,7 +68,7 @@ var (
 	// ghJournalUnitID is a unit ID: a name, never a path, that starts with a letter or a digit.
 	ghJournalUnitID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 	// ghJournalSubjectForm is one pull request: <owner>/<repo>#<number>, in GitHub's own name rules.
-	ghJournalSubjectForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$`)
+	ghJournalSubjectForm = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,38}/[A-Za-z0-9._-]{1,100}#[1-9][0-9]{0,9}$`)
 	ghJournalTriggers    = []string{"startup", "tick", "event"}
 
 	errGhJournalState   = errors.New("the unit's sequence file is not a private regular file holding a count")
@@ -521,29 +521,26 @@ func ghJournalObservations(unit string, data []byte) (map[string][]byte, error) 
 	return observations, nil
 }
 
-// ghJournalArray is the RFC 8785 array of observations, ordered by observation_id in UTF-8 byte
-// order: what the close's digest is taken of.
-func ghJournalArray(observations map[string][]byte) []byte {
+// ghJournalDigest is the close's observation_digest: the lowercase hexadecimal SHA-256 of the
+// RFC 8785 array of observations, ordered by observation_id in UTF-8 byte order.
+func ghJournalDigest(observations map[string][]byte) string {
 	ids := make([]string, 0, len(observations))
 	for id := range observations {
 		ids = append(ids, id)
 	}
 	slices.Sort(ids)
-	array := []byte{'['}
+	digest := sha256.New()
+	delimiters := [...]byte{'[', ',', ']'}
+	_, _ = digest.Write(delimiters[:1])
 	for i, id := range ids {
 		if i > 0 {
-			array = append(array, ',')
+			_, _ = digest.Write(delimiters[1:2])
 		}
-		array = append(array, observations[id]...)
+		_, _ = digest.Write(observations[id])
 	}
-	return append(array, ']')
-}
-
-// ghJournalDigest is the close's observation_digest: the lowercase hexadecimal SHA-256 of
-// ghJournalArray.
-func ghJournalDigest(observations map[string][]byte) string {
-	sum := sha256.Sum256(ghJournalArray(observations))
-	return hex.EncodeToString(sum[:])
+	_, _ = digest.Write(delimiters[2:])
+	var sum [sha256.Size]byte
+	return hex.EncodeToString(digest.Sum(sum[:0]))
 }
 
 // close appends the unit's close: the requests its sequence numbered, the responses the journal

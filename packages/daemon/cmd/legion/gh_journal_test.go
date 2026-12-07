@@ -263,6 +263,10 @@ func TestGhJournalOpenRegistersTheUnit(t *testing.T) {
 	if event := ghJournalRead(t, env, "event-7520-1"); event[0]["subject"] != "cybermonklabs/legion#7520" || event[0]["trigger"] != "event" || event[0]["reconcile_unit"] != nil {
 		t.Errorf("the event unit's registration names subject %v, trigger %v and reconcile %v", event[0]["subject"], event[0]["trigger"], event[0]["reconcile_unit"])
 	}
+	ghJournalOpenUnit(t, env, "event-managed-1", "--trigger", "event", "--subject", "mona-cat_octo/legion#7520")
+	if managed := ghJournalRead(t, env, "event-managed-1"); len(managed) != 1 || managed[0]["kind"] != "unit_open" || managed[0]["subject"] != "mona-cat_octo/legion#7520" || managed[0]["trigger"] != "event" {
+		t.Errorf("the managed owner's durable registration = %v, want one event unit_open for mona-cat_octo/legion#7520", managed)
+	}
 	ghJournalOpenUnit(t, env, "reconcile-20261207T040000Z-7520", "--subject", "cybermonklabs/legion#7520", "--reconcile", "reconcile-20261207T040000Z")
 	if worked := ghJournalRead(t, env, "reconcile-20261207T040000Z-7520"); worked[0]["subject"] != "cybermonklabs/legion#7520" || worked[0]["reconcile_unit"] != "reconcile-20261207T040000Z" || worked[0]["trigger"] != "tick" {
 		t.Errorf("the reconcile's unit of one pull request names subject %v, reconcile %v and trigger %v", worked[0]["subject"], worked[0]["reconcile_unit"], worked[0]["trigger"])
@@ -292,6 +296,9 @@ func TestGhJournalOpenRegistersTheUnit(t *testing.T) {
 		{"another trigger", map[string]string{"--trigger": "cron"}, "none of startup, tick and event"},
 		{"a subject with no number", map[string]string{"--subject": "cybermonklabs/legion"}, "no pull request"},
 		{"a subject numbered 0", map[string]string{"--subject": "cybermonklabs/legion#0"}, "no pull request"},
+		{"a subject whose owner starts with an underscore", map[string]string{"--subject": "_octo/legion#7520"}, "no pull request"},
+		{"a subject whose owner starts with a hyphen", map[string]string{"--subject": "-octo/legion#7520"}, "no pull request"},
+		{"a subject whose owner exceeds 39 characters", map[string]string{"--subject": strings.Repeat("a", 40) + "/legion#7520"}, "no pull request"},
 		{"no session", map[string]string{"--session": ""}, "--session needs"},
 		{"a producer with a control character", map[string]string{"--producer": "rev\n2"}, "--producer needs"},
 		{"a reconcile with no subject", map[string]string{"--reconcile": "reconcile-20261207T040000Z"}, "--reconcile needs --subject"},
@@ -321,8 +328,8 @@ func TestGhJournalOpenRegistersTheUnit(t *testing.T) {
 	for _, entry := range entries {
 		names = append(names, entry.Name())
 	}
-	if !slices.Equal(names, []string{"event-7520-1", "reconcile-20261207T040000Z", "reconcile-20261207T040000Z-7520"}) {
-		t.Errorf("the journal directory holds %q after the refusals, want the three registered units alone", names)
+	if !slices.Equal(names, []string{"event-7520-1", "event-managed-1", "reconcile-20261207T040000Z", "reconcile-20261207T040000Z-7520"}) {
+		t.Errorf("the journal directory holds %q after the refusals, want the four registered units alone", names)
 	}
 	if code, _, stderr := legionIn(t, t.TempDir(), map[string]string{}, "", "gh-journal", "open", "--unit", "u", "--session", "s", "--trigger", "tick", "--producer", "p"); code != 1 || !strings.Contains(stderr, "no state directory") {
 		t.Errorf("open with neither XDG_STATE_HOME nor HOME = exit %d, stderr %q; want exit 1 naming no state directory", code, stderr)
@@ -640,8 +647,8 @@ func ghJournalSeedOracle(t *testing.T, env map[string]string, journal []byte, un
 }
 
 // JR7: `close` records the requests numbered, the responses, the last sequence number, the digest
-// and the unacknowledged IDs. The recorder's RFC 8785 array of the prior observations, deduplicated
-// and in observation_id's UTF-8 byte order, and its digest are byte for byte what the independent
+// and the unacknowledged IDs. The recorder's digest of the RFC 8785 array of prior observations,
+// deduplicated and in observation_id's UTF-8 byte order, is byte for byte what the independent
 // oracle computed (testdata/gh-journal/README.md). A lost start stays listed, so the unit stays
 // incomplete, whether the unacknowledged file names it or only the sequence's gap shows it. A
 // changed record under one ID is refused, a mutated prior array no longer matches the close, and
@@ -652,19 +659,12 @@ func TestGhJournalCloseMatchesTheIndependentOracle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	oracle, err := os.ReadFile(filepath.Join("testdata", "gh-journal", "oracle-canonical.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
 	observations, err := ghJournalObservations("jr7-oracle", journal)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(observations) != ghJournalOracleCount {
 		t.Errorf("the fixture's %d lines read as %d observations, want the oracle's %d", strings.Count(string(journal), "\n"), len(observations), ghJournalOracleCount)
-	}
-	if array := ghJournalArray(observations); string(array) != string(oracle) {
-		t.Errorf("the recorder's canonical array differs from the oracle's:\n got %s\nwant %s", array, oracle)
 	}
 	if digest := ghJournalDigest(observations); digest != ghJournalOracleDigest {
 		t.Errorf("the recorder's digest = %s, want the oracle's %s", digest, ghJournalOracleDigest)

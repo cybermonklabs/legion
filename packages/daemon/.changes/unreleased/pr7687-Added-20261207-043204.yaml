@@ -2,6 +2,7 @@ kind: Added
 body: |-
   `legion gh-journal`, which the controller runs, journals every GitHub request of one reconciliation unit, so a reading can count the controller's use and see a missing observation.
   `open` registers the unit (its session, trigger, producer revision, observed start and, for a unit of one pull request, `--subject` and `--reconcile`) under `$XDG_STATE_HOME/legion-gh-journal/<unit>` and prints its ID; `path` prints its journal's path; `curl` runs one curl with a header file of its own and records its request and answer; and `close` records the unit's request and response counts, last sequence number, observation digest and unacknowledged IDs.
+  A pull request's subject accepts managed-account owners with an underscore, such as `mona-cat_octo`.
   Every record is one line of RFC 8785 canonical JSON, each integer a decimal string and each time UTC with six fractional digits, and the observation digest is the lowercase hexadecimal SHA-256 of the RFC 8785 array of every record before the close, deduplicated by `observation_id` and ordered by it in UTF-8 byte order.
   With `LEGION_GH_JOURNAL_UNIT` naming a registered unit, `legion gh`'s relay records a start before each upstream attempt and a response with its status, `x-github-request-id` and `x-ratelimit-*` headers; a 304 is recorded as the 304 GitHub sent, and gh's own `--cache` records nothing.
   One lock per unit keeps the sequence atomic across processes, a record that cannot be written never changes the request, and no record holds a token or a body.
