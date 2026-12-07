@@ -124,7 +124,7 @@ interface Projection {
   /** Ends the wait of a read's first answer for the view's snapshot when a refusal makes the route
    *  its answer. */
   refusal: { readonly promise: Promise<void>; readonly resolve: () => void };
-  /** Why the view failed after it had answered - a retired build: the read's answer until the
+  /** Why the view failed after it had answered - a retired build, say: the read's answer until the
    *  view's next frame or a refusal that makes the route its answer. */
   failure: Error | undefined;
   /** A refusal of a view Dispatch serves, which no timer answers: from it until the view's next
@@ -197,8 +197,9 @@ export function useLiveAnswered(queryKey: QueryKey | undefined): boolean {
  *  page's one live socket, which writes the snapshot and every later frame into the cache and
  *  hands each to the projection. A page holds the view while it observes this query (`LIVE`:
  *  `gcTime` 0 lets the view go with its last observer). A first load Dispatch refused is not asked
- *  again, on a timer or as another observer mounts: the socket sends the view again on its next
- *  socket, whose snapshot answers it. */
+ *  again, on a timer or as another observer mounts: one refused for another reason than its scope
+ *  is sent again by the next socket, whose snapshot answers it, and one refused for its scope is
+ *  not sent again (`LiveSocket.subscribeList`). */
 export function listViewQuery<L extends LiveListName, R>(list: LiveList<L, R>) {
   return queryOptions({
     ...LIVE,
@@ -477,8 +478,9 @@ function projectionOf<L extends LiveListName, R>(
  *  holds, one a render built and `gcTime` 0 collected before its observer took the query built
  *  in its place (`LiveSocket`'s cache watch says so too): while the cache holds a body under the
  *  key, the view is held, and that removal lets nothing go. A view that has answered and then
- *  fails - a retired build, keeping its body - fails the read with that failure until its next
- *  frame (`answer`). A refusal of a view Dispatch serves reaches the read through `onRefused`. */
+ *  fails - a retired build, say, keeping its body - fails the read with that failure until its
+ *  next frame (`answer`). A refusal of a view Dispatch serves reaches the read through
+ *  `onRefused`. */
 function viewChanged<L extends LiveListName, R>(
   client: QueryClient,
   list: LiveList<L, R>,

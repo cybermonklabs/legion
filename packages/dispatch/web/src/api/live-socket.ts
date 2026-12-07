@@ -676,7 +676,8 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
       return;
     }
     // A subscription that already answered fails as a failed refetch does, keeping its data. It
-    // stays subscribed: Dispatch answers it again once it can (a configuration saved, say).
+    // stays held here until Dispatch answers it again: a delivery view once Dispatch can (a
+    // configuration saved, say), a list view once a later socket or the tab's resume sends it.
     const query = cache.find({ exact: true, queryKey: sub.queryKey });
     query?.setState({
       ...query.state,
@@ -735,9 +736,9 @@ export function createLiveSocket(queryClient: QueryClient): LiveSocket {
           // Dispatch serves the view but could not answer it, and holds nothing of it. Its kind
           // reads the route once, and the rows stay failed, not current, until a frame serves the
           // view again (`onRefused`, told first so that the body's failure is the refusal's and
-          // answers no hold of its own). No timer sends it: the next socket does, a reconnect or
-          // the shown tab's resume, so a refused view repeats no request until a snapshot
-          // restores it. The socket and every other view on it stay.
+          // answers no hold of its own). No timer sends it: a new socket does, or the tab's resume
+          // once it shows after letting its views go, so a refused view repeats no request until a
+          // frame restores it. The socket and every other view on it stay.
           sub.handlers.onRefused(refusal(frame));
           failView(sub, frame);
         }

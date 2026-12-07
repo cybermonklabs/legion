@@ -282,7 +282,7 @@ test("a refusal of a view that has answered reads its route once and fails its r
   expect(failed.data, "the route's rows").toEqual(route);
   expect(routeReads(), "reads of the route the view replaces").toBe(1);
 
-  // The view's next frame: the next socket's snapshot.
+  // The view's next frame.
   socket.receive({ ...snapshotFrame, sub });
   await settle();
   const answered = read.getCurrentResult();

@@ -877,7 +877,8 @@ func (r *eventStreamRelay) readAhead(ctx context.Context, g *relayGeneration, sa
 	case above == maxEventReplay:
 		signal(g.wake)
 	case above == room:
-		// It took all the room the bound left, less than a page: the bound ended it, not the log.
+		// It took all the room the bound left, less than a page: the bound may have ended it
+		// before the log did.
 		counters.readAheadHeld.Add(1)
 	}
 }

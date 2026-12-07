@@ -467,10 +467,10 @@ func TestAGapPastTheLimitIsMarkedWhenTheHorizonPassesIt(t *testing.T) {
 }
 
 // awaitMarkingTurnEnd waits for the end of the relay turn whose read ahead handed out the mark the
-// test took last, so that every mark of that turn is in the feed: it drops the reads reported
-// before that mark came, and the next report is that turn's or a later one's, since run reports a
-// read once its read ahead has returned (eventStreamRelay.afterRead). While the horizon is held
-// below an id the relay observed, its re-reads keep reporting.
+// test took last, so that every mark of that turn is in the feed: it drops every read reported so
+// far, and the next report is that turn's or a later one's, since run reports a read once its read
+// ahead has returned (eventStreamRelay.afterRead). While the horizon is held below an id the relay
+// observed, its re-reads keep reporting.
 func awaitMarkingTurnEnd(t *testing.T, reads <-chan relayRead, turn string) {
 	t.Helper()
 	drainRelayReads(reads)
