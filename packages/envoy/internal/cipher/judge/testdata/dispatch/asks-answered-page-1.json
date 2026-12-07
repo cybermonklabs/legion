@@ -70,18 +70,13 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Request changes"
-        ],
+        "selected": ["Request changes"],
         "text": "Yes, as the plan says.",
         "at": "2026-12-01T08:27:23.816701Z",
         "act": {
           "token_id": "00000000-0000-4000-8000-000000000006",
           "token_name": "approver-token",
-          "scopes": [
-            "person",
-            "approve"
-          ]
+          "scopes": ["person", "approve"]
         }
       },
       "opened_event_id": 1696471,
@@ -177,18 +172,13 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Approve"
-        ],
+        "selected": ["Approve"],
         "text": "Yes, as the plan says.",
         "at": "2026-12-01T09:07:25.918047Z",
         "act": {
           "token_id": "00000000-0000-4000-8000-000000000006",
           "token_name": "approver-token",
-          "scopes": [
-            "person",
-            "approve"
-          ]
+          "scopes": ["person", "approve"]
         }
       },
       "opened_event_id": 1701211,

@@ -70,18 +70,13 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Request changes"
-        ],
+        "selected": ["Request changes"],
         "text": "Yes, as the plan says.",
         "at": "2026-12-01T08:27:23.816701Z",
         "act": {
           "token_id": "00000000-0000-4000-8000-000000000011",
           "token_name": "approver-token",
-          "scopes": [
-            "person",
-            "approve"
-          ]
+          "scopes": ["person", "approve"]
         }
       },
       "opened_event_id": 1696471,
@@ -146,10 +141,7 @@
             "act": {
               "token_id": "00000000-0000-4000-8000-000000000011",
               "token_name": "approver-token",
-              "scopes": [
-                "person",
-                "approve"
-              ]
+              "scopes": ["person", "approve"]
             },
             "proven": true
           }
@@ -194,9 +186,7 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Approve"
-        ],
+        "selected": ["Approve"],
         "text": null,
         "at": "2026-12-01T23:17:35.430748Z"
       },
@@ -290,20 +280,14 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Approve"
-        ],
+        "selected": ["Approve"],
         "text": "Yes, as the plan says.",
         "at": "2026-12-05T20:49:17.084399Z",
         "act": {
           "session": "00000000-0000-4000-8000-000000000001",
           "token_id": "00000000-0000-4000-8000-000000000004",
           "token_name": "approver-token",
-          "scopes": [
-            "person",
-            "approve",
-            "p0"
-          ]
+          "scopes": ["person", "approve", "p0"]
         }
       },
       "opened_event_id": 2245002,
@@ -361,9 +345,7 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Done"
-        ],
+        "selected": ["Done"],
         "text": "Yes, as the plan says.",
         "at": "2026-12-06T16:43:01.227587Z"
       },

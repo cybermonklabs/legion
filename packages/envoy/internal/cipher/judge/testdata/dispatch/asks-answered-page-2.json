@@ -39,10 +39,7 @@
             "act": {
               "token_id": "00000000-0000-4000-8000-000000000006",
               "token_name": "approver-token",
-              "scopes": [
-                "person",
-                "approve"
-              ]
+              "scopes": ["person", "approve"]
             },
             "proven": true
           }
@@ -87,9 +84,7 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Approve"
-        ],
+        "selected": ["Approve"],
         "text": null,
         "at": "2026-12-01T23:17:35.430748Z"
       },
@@ -183,9 +178,7 @@
       "answer": {
         "id": "b4",
         "user": "person@example.com",
-        "selected": [
-          "Request changes"
-        ],
+        "selected": ["Request changes"],
         "text": "Yes, as the plan says.",
         "at": "2026-12-05T18:12:38.53845Z"
       },
