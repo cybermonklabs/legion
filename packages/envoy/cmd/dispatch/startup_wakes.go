@@ -1,0 +1,124 @@
+package main
+
+import (
+	"context"
+
+	"github.com/jackc/pgx/v5"
+	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
+	"github.com/sjawhar/envoy/internal/dispatch/embedqueue"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/legion"
+	"github.com/sjawhar/envoy/internal/dispatch/legionfacts"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc/schemanodes"
+	"github.com/sjawhar/envoy/internal/pglisten"
+)
+
+func (startup *startupState) configureWakes() {
+	database, documentService := startup.database, startup.documentService
+	embedder, natsClient, appCtx := startup.embedder, startup.natsClient, startup.appCtx
+	appCfg, mergeWindow, boot, runner := startup.appCfg, startup.mergeWindow, startup.boot, &startup.runner
+	// This process's one shared LISTEN connection. Its name is what makes this process a member:
+	// the other envoy-dispatch processes read it in pg_stat_activity (docs/room_sync.go), and only
+	// one connection per process can answer for that, so the woken loops' wakes and the document
+	// rooms' room sync are registered on the one hub. The delivery hub and the event stream relay
+	// still open listener connections of their own when subscribed (store.Pool.Dedicated).
+	//
+	// A wake is registered only for a loop that will read it: with no embedder embedqueue.Run
+	// returns at once, without NATS or the GitHub App no delivery intake starts to route by the
+	// delivery settings, without NATS no Legion state intake starts to read a project's daemon on
+	// a write of its Legion setting, and without the GitHub App this process keeps no copy of the
+	// GitHub reads' record (startGitHubLoops), so none of those channels is LISTENed on.
+	listenerHub := &pglisten.Hub{
+		Owner: "dispatch",
+		Dial: func(ctx context.Context) (*pgx.Conn, error) {
+			return database.Pool.Dedicated(ctx, docs.ListenerApplicationPrefix+documentService.ProcessID())
+		},
+	}
+	wakeFor := func(id jobID, channel string) <-chan struct{} {
+		if runner.allows(id) {
+			return listenerHub.Wake(channel)
+		}
+		return nil
+	}
+	var embeddingsWake, settingsWake, legionSettingsWake, gitHubReadsWake <-chan struct{}
+	if embedder != nil {
+		embeddingsWake = wakeFor(jobEmbeddingQueue, embedqueue.WakeChannel)
+	}
+	excerptsWake := wakeFor(jobReferenceExcerptReconciliation, docs.ExcerptsOwedChannel)
+	editNoticesWake := wakeFor(jobEditNotices, docs.EditNoticesChannel)
+	eventsWake := wakeFor(jobSuggestionOutcomeSweep, api.EventsChannel)
+	// The Legion facts consumer reads three feeds, so it registers a wake of its own on each:
+	// the events it recomputes an issue from, the Legion state intake's records of a daemon's
+	// state (each batch of state events it applied and each whole read, legion.StateChannel), and
+	// the delivery changes that carry a pull request's merge time (legionfacts.Run). It reads a
+	// fourth and a fifth input with no cursor, an issue's plans and its runs: a plan write signals
+	// its issue's key on workflowstore.PlansChannel and a run write on workflowstore.RunsChannel,
+	// which the consumer's workflow feed takes, and each connection of this hub owes the feed the
+	// compare that finds a signal sent while it had none (legionfacts.ListenForWorkflow).
+	factsEventsWake := wakeFor(jobLegionFacts, api.EventsChannel)
+	factsStateWake := wakeFor(jobLegionFacts, legion.StateChannel)
+	factsChangesWake := wakeFor(jobLegionFacts, delivery.ChangesChannel)
+	var factsWorkflow *legionfacts.WorkflowSignals
+	if runner.allows(jobLegionFacts) {
+		factsWorkflow = legionfacts.ListenForWorkflow(listenerHub)
+	}
+	// The block schema's own wake. It is a Wake and not a Handle because the reinstall reads
+	// the store, which a handler on Run's goroutine must not do (schemanodes.Installer).
+	var schemaWake <-chan struct{}
+	if runner.allows(jobSchemaInstaller) {
+		schemaWake = schemanodes.RegisterWake(listenerHub)
+	}
+	if natsClient != nil && appCtx.GitHub() != nil {
+		settingsWake = wakeFor(jobDeliveryIntakes, delivery.SettingsChannel)
+	}
+	if natsClient != nil {
+		legionSettingsWake = wakeFor(jobLegionIntake, legion.SettingsChannel)
+	}
+	if appCfg != nil {
+		gitHubReadsWake = wakeFor(jobGitHubReadsCopy, githubreads.Channel)
+	}
+	var windowRefreshWake <-chan struct{}
+	var mergeWindowWakes []<-chan struct{}
+	if len(mergeWindow) > 0 {
+		windowRefreshWake = wakeFor(jobMergeWindowReconcile, delivery.MergeWindowRefreshChannel)
+		// The evaluator wakes on writes of window facts and on events, which carry priority,
+		// board rank or issue link changes.
+		if runner.allows(jobMergeWindow) {
+			mergeWindowWakes = []<-chan struct{}{listenerHub.Wake(mergewindow.MergeWindowChannel), listenerHub.Wake(api.EventsChannel)}
+		}
+	}
+	deployFanOutWake := wakeFor(jobDeployFanOut, delivery.DeployFanOutChannel)
+	// The keyword fill's own wakes (textversions.Run): a commit that wrote an event wakes its
+	// holder's next pass, and a hold's release its standby's next try for the hold. A Wake is a
+	// channel of its own with one buffered signal, which one reader takes, so the fill registers
+	// its own on api.EventsChannel rather than reading the suggestion sweep's eventsWake.
+	var textVersionsEventsWake, textVersionsReleasedWake <-chan struct{}
+	if !boot.SearchFillOff {
+		textVersionsEventsWake = wakeFor(jobKeywordFill, api.EventsChannel)
+		textVersionsReleasedWake = wakeFor(jobKeywordFill, duty.HoldReleasedChannel)
+	}
+	startup.listenerHub = listenerHub
+	startup.wakes = startupWakes{
+		embeddings:           embeddingsWake,
+		settings:             settingsWake,
+		legionSettings:       legionSettingsWake,
+		gitHubReads:          gitHubReadsWake,
+		excerpts:             excerptsWake,
+		editNotices:          editNoticesWake,
+		events:               eventsWake,
+		factsEvents:          factsEventsWake,
+		factsState:           factsStateWake,
+		factsChanges:         factsChangesWake,
+		factsWorkflow:        factsWorkflow,
+		schema:               schemaWake,
+		windowRefresh:        windowRefreshWake,
+		mergeWindow:          mergeWindowWakes,
+		deployFanOut:         deployFanOutWake,
+		textVersionsEvents:   textVersionsEventsWake,
+		textVersionsReleased: textVersionsReleasedWake,
+	}
+}
