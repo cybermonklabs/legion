@@ -30,7 +30,6 @@ type observedBound struct {
 	Bound
 	started       time.Time
 	startedFailed bool
-	site          string
 }
 
 func (b observedBound) String() string {
@@ -38,7 +37,7 @@ func (b observedBound) String() string {
 		return fmt.Sprintf("testwait.%s gave an already-spent bound at %s", b.Function, clockOf(b.End))
 	}
 	return fmt.Sprintf("the bound of %s testwait.%s gave at %s at %s, which ends at %s",
-		b.End.Sub(b.started).Round(time.Millisecond), b.Function, b.site, clockOf(b.started), clockOf(b.End))
+		b.End.Sub(b.started).Round(time.Millisecond), b.Function, b.Site, clockOf(b.started), clockOf(b.End))
 }
 
 // ownWait is what the wait that took b waited for, as a give-up names it.
@@ -50,28 +49,33 @@ func (b observedBound) ownWait() string { return "a wait of its own until the en
 // is its test's, for a give-up of another test to name a bound of this one (endedBounds).
 // afterBody says it was made once its test's body had ended, during the test's cleanups or after
 // its end, when testing has already canceled the test's Context: a goroutine the test left behind
-// can take a bound then, and its cleanup, registered after the end, never runs.
+// can take a bound then, and its cleanup, registered after the end, never runs. deadlineEnds holds
+// the end of each deadline bound in bounds. A later deadline bound with the same end is never
+// chosen: latest keeps the first of equal ends, and endedBound the first of equal waits, and a
+// bound taken later to the same end waits no longer.
 type watcher struct {
-	mu        sync.Mutex
-	name      string
-	afterBody bool
-	bounds    []observedBound
-	explicit  bool
-	ended     bool
+	mu           sync.Mutex
+	name         string
+	afterBody    bool
+	bounds       []observedBound
+	deadlineEnds map[time.Time]bool
+	explicit     bool
+	ended        bool
 }
 
 var watchers sync.Map
 
-// Watch records a bound handed to a wait. A passing test has no stack read: only its cleanup, when
-// failed, selects the latest bound that ended. A span taken after t.Error is skipped, so an earlier
-// assertion cannot label a later held negative check as the cause. A deadline bound that ends while
-// its test runs is a completed wait from its end on, which a spent give-up of another test names
-// (endedBounds) and its test's cleanup records, whether the test failed or not.
+// Watch records a bound handed to a wait, and skips a deadline bound with the end of one it holds
+// (deadlineEnds). A passing test has no stack read: only its cleanup, when failed, selects the
+// latest bound that ended. A span taken after t.Error is skipped, so an earlier assertion cannot
+// label a later held negative check as the cause. A deadline bound that ends while its test runs
+// is a completed wait from its end on, which a spent give-up of another test names (endedBounds)
+// and its test's cleanup records, whether the test failed or not.
 func Watch(t testing.TB, bound Bound) {
 	key := watcherKey(t)
 	value, loaded := watchers.Load(key)
 	if !loaded {
-		value, loaded = watchers.LoadOrStore(key, &watcher{name: t.Name(), afterBody: t.Context().Err() != nil})
+		value, loaded = watchers.LoadOrStore(key, &watcher{name: t.Name(), afterBody: t.Context().Err() != nil, deadlineEnds: map[time.Time]bool{}})
 	}
 	w := value.(*watcher)
 	if !loaded {
@@ -82,16 +86,20 @@ func Watch(t testing.TB, bound Bound) {
 	if w.ended {
 		return
 	}
+	if !bound.Span {
+		if w.deadlineEnds[bound.End] {
+			return
+		}
+		w.deadlineEnds[bound.End] = true
+	}
 	started := time.Now()
-	site := bound.Site
-	if site == "" {
-		site = callSite()
+	if bound.Site == "" {
+		bound.Site = callSite()
 	}
 	w.bounds = append(w.bounds, observedBound{
 		Bound:         bound,
 		started:       started,
 		startedFailed: t.Failed(),
-		site:          site,
 	})
 }
 
@@ -121,14 +129,20 @@ func (w *watcher) endedBound(now time.Time) *waited {
 	if w.afterBody {
 		return nil
 	}
-	var longest *waited
-	for _, b := range w.bounds {
+	var longest *observedBound
+	for i := range w.bounds {
+		b := &w.bounds[i]
 		if b.Span || !b.started.Before(b.End) || now.Before(b.End) {
 			continue
 		}
-		longest = longer(longest, &waited{test: w.name, what: b.ownWait(), duration: b.End.Sub(b.started)})
+		if longest == nil || b.End.Sub(b.started) > longest.End.Sub(longest.started) {
+			longest = b
+		}
 	}
-	return longest
+	if longest == nil {
+		return nil
+	}
+	return &waited{test: w.name, what: longest.ownWait(), duration: longest.End.Sub(longest.started)}
 }
 
 // MarkExplicit tells t's watch that an Until, Receive or Remaining failure will print its own
