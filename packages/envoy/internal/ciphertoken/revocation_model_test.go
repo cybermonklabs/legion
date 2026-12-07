@@ -1,4 +1,4 @@
-// revocation_model_test.go holds R7 of INFRA-7125 (c-revocation-model): revocation.qnt, a bounded
+// revocation_model_test.go checks revocation.qnt, a bounded
 // Quint simulation of the revocation bound, run through modelreplay's pinned Quint and replayed
 // against the actual verifier. It is bounded simulation over fixed seeds and bounds, not
 // exhaustive verification: it checks every state of the traces the runs export, and nothing it
@@ -55,7 +55,7 @@ var (
 	breaksBound = modelreplay.RunOptions{Main: revocationModel, Module: "countFromAnswer", Seed: "0x7125", Traces: 48, Samples: 48, Steps: 40}
 )
 
-// TestTheRevocationModelHoldsItsBound (R7): every state of every trace of the model of the holders
+// TestTheRevocationModelHoldsItsBound: every state of every trace of the model of the holders
 // as built keeps the bound, checked here on the state itself: no holder admits the revoked token
 // more than 10 s after the revocation's commit, the airlock admits no request of the revoked grant
 // after it, and an introspection sent after the commit is answered not live. Each state's seconds
@@ -98,7 +98,7 @@ func TestTheRevocationModelHoldsItsBound(t *testing.T) {
 	seen.require(t)
 }
 
-// TestAModelCountingFromTheAnswerBreaksTheBound (R7): the mutant whose holders count an answer's
+// TestAModelCountingFromTheAnswerBreaksTheBound: the mutant whose holders count an answer's
 // validity from its arrival breaks the bound in a trace of its run. The test requires a concrete
 // witness, a state in which Dispatch's or the listener's verifier admits the revoked token more
 // than 10 s after the commit, and fails when no trace holds one: a run that finds no late

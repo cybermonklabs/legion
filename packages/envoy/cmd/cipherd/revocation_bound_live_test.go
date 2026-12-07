@@ -1,11 +1,11 @@
 // cmd/cipherd/revocation_bound_live_test.go
-// R7 of INFRA-7125 (c-every-holder), against the REAL compiled broker on a test Postgres: one
+// Against the compiled broker on a test Postgres: one
 // revocation of an access token and of an airlock grant stops every independent holder within ten
 // seconds of its commit. The holders are a real ciphertoken.Verifier, a batch renewer of POST
 // /v1/oauth/introspect/batch, and the broker's own airlock, each probed every 100 ms on the
 // revoked credential and on one the revocation leaves alone. revocation.qnt in
-// internal/ciphertoken states the same bound as a bounded Quint simulation. INFRA-8199 adds the
-// NATS hub's row.
+// internal/ciphertoken states the same bound as a bounded Quint simulation. The NATS hub is not
+// covered here.
 package main
 
 //ci:reads packages/envoy/internal/cipher/api/routes_table.go TestEveryIndependentHolderHasARevocationRow parses it for the routes whose handler needs readsTokensBack
@@ -41,7 +41,7 @@ import (
 )
 
 const (
-	// revocationBound is the bound of spec R7: a holder admits a revoked credential at most this
+	// revocationBound is the revocation bound: a holder admits a revoked credential at most this
 	// long after the revocation's commit. The test measures it from the moment it sent the
 	// revocation, which comes before the commit, so a measured span is never shorter than the
 	// span from the commit.
@@ -56,7 +56,7 @@ const (
 	// Options.HTTP is nil (introspectTimeout), kept on the client the test gives the verifier.
 	verifierIntrospectWindow = 5 * time.Second
 	// batchRenewEvery is the batch renewer's period: one call for all its tokens every 4 s, as an
-	// edge renewer makes it (spec R1).
+	// edge renewer makes it.
 	batchRenewEvery = 4 * time.Second
 	// stalledRenewalUntil is how long after the revocation was sent the renewal after the held one
 	// reaches the renewer. It is past revocationBound, so until then only the deadline of the
@@ -75,7 +75,7 @@ const (
 	renewerHolder  = "batch renewer"
 	airlockHolder  = "airlock request"
 
-	// batchIntrospectPath is the broker's batch introspection route (spec R3).
+	// batchIntrospectPath is the broker's batch introspection route.
 	batchIntrospectPath = "/v1/oauth/introspect/batch"
 	// holdersBoundHost is the host the airlock's kind binds in this test, which resolves to the
 	// stand-in service.
@@ -98,7 +98,7 @@ const (
 var holderCredentials = []string{revokedCredential, keptCredential}
 
 // independentHolder is one holder Cipher builds that stops admitting a revoked credential by its
-// own rule, with no sweep or kick: a row of the spec's ten-second table (R7). route is the broker
+// own rule, with no sweep or kick, within ten seconds of revocation. route is the broker
 // route it reads its answers from, and "" for the airlock's request, which reads its grant on the
 // primary. row builds the holder's decision for TestARevocationStopsEveryHolderWithinTenSeconds.
 type independentHolder struct {
@@ -107,7 +107,7 @@ type independentHolder struct {
 	row   func(r *holdersRig) holderDecide
 }
 
-// independentHolders is every independent holder of R7. INFRA-8199 adds the NATS hub's row.
+// independentHolders lists the independent holders tested here; it excludes the NATS hub.
 var independentHolders = []independentHolder{
 	{name: verifierHolder, route: http.MethodPost + " " + ciphertoken.IntrospectPath, row: verifierRow},
 	{name: renewerHolder, route: http.MethodPost + " " + batchIntrospectPath, row: batchRow},
@@ -325,7 +325,7 @@ type renewedAnswer struct {
 // batchRenewer renews its tokens through POST /v1/oauth/introspect/batch, one call for all of
 // them, as the listed dispatch caller. It keeps each live answer until its own send of that call
 // plus the answer's valid_for (ciphertoken.ValidFor), on its monotonic clock, which is the rule an
-// edge renewer is held to (spec R1 and R3). A position's refusal drops its token at once. An
+// edge renewer follows. A position's refusal drops its token at once. An
 // error at a position, or a failed call, keeps what the renewer holds until its own deadline.
 type batchRenewer struct {
 	base, bearer string
@@ -515,7 +515,7 @@ func introspectionOf(token string) func([]byte) bool {
 // anyCall matches every request body.
 func anyCall([]byte) bool { return true }
 
-// TestARevocationStopsEveryHolderWithinTenSeconds (R7): the compiled broker, on a test Postgres,
+// TestARevocationStopsEveryHolderWithinTenSeconds: the compiled broker, on a test Postgres,
 // serves the token exchange and the airlock. A pod's session holds two access tokens, and the
 // airlock's pod two grants. Three holders are probed every 100 ms on one token or grant that is
 // revoked and one that is not: a real ciphertoken.Verifier, deciding each request with Verify and a
@@ -671,8 +671,8 @@ func requireLiveBatch(t *testing.T, body []byte) {
 // routesTable is the broker's route table, from this package's directory.
 var routesTable = filepath.Join("..", "..", "internal", "cipher", "api", "routes_table.go")
 
-// TestEveryIndependentHolderHasARevocationRow (R7): every independent holder of the spec's
-// ten-second table has a row that TestARevocationStopsEveryHolderWithinTenSeconds starts and holds
+// TestEveryIndependentHolderHasARevocationRow: every independent holder of a token or grant
+// has a row that TestARevocationStopsEveryHolderWithinTenSeconds starts and holds
 // to the bound: the verifier, the batch renewer and the airlock's request. A holder reads a
 // token's answer from a route whose handler needs readsTokensBack, and those routes are read from
 // the broker's own route table, so a new route of that power fails this test until a holder reads

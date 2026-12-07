@@ -13,4 +13,4 @@ body: |-
   No result echoes a token, and the batch never tries refresh-token storage.
 time: 2026-12-06T19:55:42Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

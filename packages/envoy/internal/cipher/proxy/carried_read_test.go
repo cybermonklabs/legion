@@ -985,19 +985,18 @@ func exchange(t *testing.T, conn *websocket.Conn, kind int, message string) {
 	}
 }
 
-// carriedCloseBound is how long after its grant's revocation commits spec R11 lets an open call
-// run, and carriedReadBudget the part of it that the watch read after the revocation, its hold
-// check, any values it reads and the cut may take from that read's start (the parent's ruling,
-// dispatch://INFRA-7125/comment/775cf115-e357-49f0-bfb4-320b7f1f3157). So that read must begin
-// within carriedCloseBound less carriedReadBudget of the revocation, thirteen seconds, whatever
-// moment of the interval the revocation commits at.
+// carriedCloseBound is how long an open call may run after its grant's revocation commits, and
+// carriedReadBudget the part of it that the watch read after the revocation, its hold check, any
+// values it reads and the cut may take from that read's start. So that read must begin within
+// carriedCloseBound less carriedReadBudget of the revocation, thirteen seconds, whatever moment
+// of the interval the revocation commits at.
 const (
 	carriedCloseBound = 15 * time.Second
 	carriedReadBudget = 2 * time.Second
 )
 
 // revokedAfterRead is how long after a watch read the WebSocket row revokes the grant: just after
-// the read, the worst case R11 names, since the next read is then nearly a whole interval away.
+// the read, the worst case, since the next read is then nearly a whole interval away.
 const revokedAfterRead = 300 * time.Millisecond
 
 // TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds: a real RFC 6455 WebSocket through the
@@ -1009,7 +1008,7 @@ const revokedAfterRead = 300 * time.Millisecond
 // carried to the service and answered, and the call then leaves the watch. A grant revoked just
 // after a watch read that found it live ends its open WebSocket at the watch's next read, with the
 // proxy's clock moved no further than that read: thirteen seconds at most after the revocation, so
-// two of R11's fifteen are left for the read and the cut. The command's read ends with no close
+// two of the fifteen seconds are left for the read and the cut. The command's read ends with no close
 // frame, the service's ends too, the close's line names the grant's end, and the grant's values
 // leave the pod.
 func TestARevokedGrantsOpenWebSocketEndsWithinFifteenSeconds(t *testing.T) {

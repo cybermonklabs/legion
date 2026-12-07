@@ -33,7 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules/proxyrulestest"
 )
 
-// airlockRows is every row airlock mode reports, c-runtime-airlock's rows.
+// airlockRows is every row airlock mode reports.
 var airlockRows = []string{
 	"airlock.mint.approved-creation",
 	"airlock.mint.approved-release",
@@ -66,10 +66,10 @@ const (
 	githubOwner     = "acme-org"
 	githubInstalled = 7
 	githubAppID     = "123456"
-	// carriedBound is how long after a grant's revocation its open call may still run (spec
-	// R11): the bound on the WebSocket's end and the eviction's 407.
+	// carriedBound is how long after a grant's revocation its open call may still run:
+	// the bound on the WebSocket's end and the eviction's 407.
 	carriedBound = 15 * time.Second
-	// removedHeader is the count of value cache entries a 407 reports it removed (spec R12).
+	// removedHeader is the count of value cache entries a 407 reports it removed.
 	removedHeader = "Cipher-Proxy-Values-Removed"
 	// socketAValue and socketBValue are the stand-in values grants A and B hold for the socket
 	// host; the upgrade must reach the service carrying one of them, never a placeholder.
@@ -458,7 +458,7 @@ func (c call) String() string {
 	return fmt.Sprintf("%d %s forwarded=%q code=%q removed=%v", c.status, c.proto, c.forwarded, c.code, c.removed)
 }
 
-// --- One mint per grant (R10) ----------------------------------------------------------------------
+// --- One mint per grant ---------------------------------------------------------------------------
 
 // mints is the token requests and revokes the GitHub stand-in has been sent so far.
 func (w *airlockWorld) mints() (tokens, revokes int) {
@@ -634,19 +634,19 @@ func (w *airlockWorld) moveAppValue() error {
 	return nil
 }
 
-// --- A revoked grant's open WebSocket (R11) --------------------------------------------------------
+// --- A revoked grant's open WebSocket --------------------------------------------------------------
 
-// How the socket rows phase a revocation on the watch's grid (c-runtime-airlock). A socket's
+// How the socket rows phase a revocation on the watch's grid. A socket's
 // upgrade makes its grant's watch entry, whose grid of reads starts between the upgrade request
 // and the 101, so a row reads that window on the probe's monotonic clock and opens the socket
 // again while the window is longer than upgradeWindowBound, up to upgradeTries upgrades. The k-th
 // watch read of the grant then begins k watch intervals (options.watchInterval) after the window's
 // start at the earliest and after its end at the latest. A row sends the revocation
 // revokeAfterRead after the first read's latest moment, so the revocation commits just after a
-// read, the case R11 names, and the next read is nearly a whole interval away. readDelay is how
+// read and the next read is nearly a whole interval away. readDelay is how
 // long the delayed-read row holds the read after the revocation, and lockLead how long before
 // that read's earliest moment a row takes the lock it holds it with. readBudget is the 2 s of the
-// 15 s bound that R11 leaves the read after the revocation, its hold check, any values it reads
+// 15 s bound left for the read after the revocation, its hold check, any values it reads
 // and the cut, from that read's start: the failed-read row's next read must have ended the socket
 // within it.
 const (
@@ -1207,7 +1207,7 @@ func (w *airlockWorld) protocolRows(ctx context.Context, revoked proxied, kept [
 		strings.Join(seen, "; ")+" "+errText(err), nil)
 }
 
-// --- Ended grants leave the value cache (R12) -------------------------------------------------------
+// --- Ended grants leave the value cache ------------------------------------------------------------
 
 // entries is broker_airlock_value_entries on the broker's metrics port.
 func (w *airlockWorld) entries(ctx context.Context) (float64, error) {
@@ -1317,7 +1317,7 @@ func (w *airlockWorld) outsideProfileRow(ctx context.Context) {
 		expected, fmt.Sprintf("POST /v1/write %s; GET /v2/outside %s; the upstream received %d writes and %d reads", write, read, writes, reads), nil)
 }
 
-// --- Grant-isolated conditional GETs and the repeat counter (R15) ----------------------------------
+// --- Grant-isolated conditional GETs and the repeat counter -----------------------------------------
 
 func (w *airlockWorld) etagRows(ctx context.Context) {
 	expected := "two grants of one installation token share no validator: each grant's first GET carries none, each second GET carries its own grant's, and after GitHub's 304 each grant receives its own stored body"

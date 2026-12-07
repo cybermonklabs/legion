@@ -1,4 +1,4 @@
-// The revocation bound (INFRA-7125 R7) as a bounded Quint simulation, not an exhaustive proof.
+// The revocation bound as a bounded Quint simulation, not an exhaustive proof.
 //
 // Three holders keep a broker answer about one access token, and the airlock serves one grant.
 // One step is one second of the commit clock, the broker's and the primary database's time. In

@@ -1,7 +1,6 @@
 // Command revocation-probe is the compiled probe scripts/revocation-check.sh builds from this
-// checkout and runs for each of its three modes (tokens, airlock and tenfold), the runtime
-// scenarios of INFRA-7125's checks c-runtime-tokens, c-runtime-airlock and c-tenfold-validity. It
-// lives under scripts/testdata so that no CI inventory lists it (go list ./... skips testdata);
+// checkout and runs for each of its three modes (tokens, airlock and tenfold).
+// It lives under scripts/testdata so that no CI inventory lists it (go list ./... skips testdata);
 // the script is its one builder.
 //
 // It drives the brokers the script started over HTTP alone. The token holder is
@@ -45,7 +44,7 @@ import (
 )
 
 // renewerValidity is when the probe's batch renewer counts an answer's validity from: "send",
-// its own send of the call, as the spec's holders do. scripts/revocation-check.sh builds the
+// its own send of the call. scripts/revocation-check.sh builds the
 // receipt-validity control with -ldflags "-X main.renewerValidity=receipt", which counts it from
 // the answer's arrival instead, beside the same change to ciphertoken's Verifier.
 var renewerValidity = "send"

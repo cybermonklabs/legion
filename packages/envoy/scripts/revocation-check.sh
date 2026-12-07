@@ -2,12 +2,12 @@
 # shellcheck disable=SC2317,SC2329 # cleanup and stop_child are invoked by the traps
 # packages/envoy/scripts/revocation-check.sh
 #
-# The runtime scenarios of INFRA-7125's checks, one mode each, against real cipherd processes on a
-# test Postgres:
+# Token-revocation, airlock and tenfold-load scenarios, one mode each, against real cipherd
+# processes on a test Postgres:
 #
-#   bash scripts/revocation-check.sh tokens    # c-runtime-tokens
-#   bash scripts/revocation-check.sh airlock   # c-runtime-airlock
-#   bash scripts/revocation-check.sh tenfold   # c-tenfold-validity
+#   bash scripts/revocation-check.sh tokens
+#   bash scripts/revocation-check.sh airlock
+#   bash scripts/revocation-check.sh tenfold
 #
 # Run it from packages/envoy on CI or an authorized build machine, never in a shared issue pod: it
 # builds Go, and tenfold mode runs 2,712.5 validations a second for over two minutes.

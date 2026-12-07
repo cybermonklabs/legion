@@ -254,7 +254,7 @@
       "id": "revocation",
       "kind": "quint",
       "protocol": "The revocation bound: each holder of a broker answer counts its validity from its own send of the introspection, so it admits a revoked token at most 10 seconds after the revocation commits.",
-      "owner": "INFRA-7125",
+      "owner": "ACME-1",
       "dir": "packages/envoy/internal/ciphertoken",
       "code": [
         "packages/envoy/internal/ciphertoken/brokertoken.go",

@@ -21,4 +21,4 @@ body: |-
   serving broker runs this build, and roll back only to a build that reads the ring.
 time: 2026-12-06T23:30:39Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

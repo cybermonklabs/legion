@@ -256,8 +256,7 @@ func TestEveryClaimRoundTripsThroughTheStore(t *testing.T) {
 	}
 }
 
-// existingShape is stored claims as the broker before the typed boundary stored them, at commit
-// 9f543eb54d3f8ee5312033788be182005023f584: written by oauth.Provider.decide and writeProjectScope
+// existingShape is the stored claims form written by oauth.Provider.decide and writeProjectScope
 // (session, person and service always, the machine only beside an actor, project_scope, projects
 // as their joined string and a named token's one project under project), personSignIn and
 // approverAccount (the account, and the credential's creation time as Unix seconds),
@@ -326,7 +325,7 @@ func existingShapes() []existingShape {
 //     token with no projects claim among them.
 //   - A row the one writer stores is the existing shape itself, compared as jsonb, with projects a
 //     JSON string: a broker already deployed reads its projects only as their string
-//     (9f543eb's introspectionAnswer refuses any other type ErrStoredClaimMalformed), so this is
+//     (introspectionAnswer refuses any other type as ErrStoredClaimMalformed), so this is
 //     what keeps a rolling update readable on both sides.
 //   - The SQL that reads a stored claim by its path reads the writer's rows: KeyHoldsReadToken
 //     finds a read entry's token by its project_scope, the sign-in revoke (endSignInTokensSQL,

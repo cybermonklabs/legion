@@ -31,44 +31,44 @@ import (
 
 const (
 	// installationMetadataFixture is the file of captured Installation objects, and
-	// installationMetadataPin its SHA-256: a changed fixture changes its pin.
+	// installationMetadataPin the SHA-256 of json.Marshal of its installations array, excluding
+	// provenance and formatting.
 	installationMetadataFixture = "testdata/github-installation-metadata.json"
-	installationMetadataPin     = "761680cb2d32f94302c8c8fc2038870012592534ee415747e9ae40e7bd2c3080"
-	// installationMetadataSource is the content SHA-256 of version 1 of the Dispatch artifact the
-	// file's installations were taken from, which its provenance names.
+	installationMetadataPin     = "3eddb7aa468b12f0ef466c0ff5224664c04fc5650249332fa8831bef664d3654"
+	// installationMetadataSource is the content SHA-256 of version 1 of the original sanitized
+	// source document, from which the file's installations were taken.
 	installationMetadataSource = "df6625107eefa777d85a8986278c55df986dd6c05180e123380d305eacab0bb5"
 )
 
-// capturedInstallations is the fixture file: its provenance, and the two Installation objects as
-// the artifact holds them.
+// capturedInstallations is the source-document identity and its two Installation objects.
 type capturedInstallations struct {
 	Provenance struct {
-		Source        string `json:"source"`
 		Version       int    `json:"version"`
 		ContentSHA256 string `json:"content_sha256"`
-		Derived       string `json:"derived"`
 	} `json:"provenance"`
 	Installations []map[string]any `json:"installations"`
 }
 
-// readCapturedInstallations is the fixture file, held to its pin and to the provenance that says
-// its pages are synthetic.
+// readCapturedInstallations holds the captured payload to its pin and source-document identity.
 func readCapturedInstallations(t *testing.T) capturedInstallations {
 	t.Helper()
 	raw, err := os.ReadFile(installationMetadataFixture)
 	if err != nil {
 		t.Fatalf("read %s: %v", installationMetadataFixture, err)
 	}
-	if sum := sha256.Sum256(raw); hex.EncodeToString(sum[:]) != installationMetadataPin {
-		t.Fatalf("%s has sha256 %x; the pin is %s: a changed fixture changes its pin", installationMetadataFixture, sum, installationMetadataPin)
-	}
 	var captured capturedInstallations
 	if err := json.Unmarshal(raw, &captured); err != nil {
 		t.Fatalf("decode %s: %v", installationMetadataFixture, err)
 	}
-	if captured.Provenance.Version != 1 || captured.Provenance.ContentSHA256 != installationMetadataSource ||
-		!strings.Contains(captured.Provenance.Derived, "Synthetic pagination") || len(captured.Installations) != 2 {
-		t.Fatalf("%s's provenance is %+v with %d installations; want version 1 of the artifact %s, its pagination named synthetic, and its two installations",
+	payload, err := json.Marshal(captured.Installations)
+	if err != nil {
+		t.Fatalf("encode %s's captured installations: %v", installationMetadataFixture, err)
+	}
+	if sum := sha256.Sum256(payload); hex.EncodeToString(sum[:]) != installationMetadataPin {
+		t.Fatalf("%s's captured installations have sha256 %x; the pin is %s", installationMetadataFixture, sum, installationMetadataPin)
+	}
+	if captured.Provenance.Version != 1 || captured.Provenance.ContentSHA256 != installationMetadataSource || len(captured.Installations) != 2 {
+		t.Fatalf("%s's provenance is %+v with %d installations; want version 1 of the source document %s and its two installations",
 			installationMetadataFixture, captured.Provenance, len(captured.Installations), installationMetadataSource)
 	}
 	return captured

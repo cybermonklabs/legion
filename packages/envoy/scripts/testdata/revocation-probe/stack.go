@@ -112,7 +112,7 @@ func standUp(dir string) (*issuer, string, error) {
 // member who sees every project and is not held until an hour after the answer's as_of
 // (not_held_until). A person marked undeadlined is answered not held with no deadline, which a
 // broker under BROKER_HOLD_REQUIRES_DEADLINE holds uncheckable (internal/cipher/hold, notHeld,
-// errNoDeadline), as R3's in-process batch test sets its uncheckable person up
+// errNoDeadline), as the in-process batch test sets its uncheckable person up
 // (internal/cipher/api, newBatchBroker with requireDeadline). It holds every caller to its one
 // bearer.
 type dispatchStand struct {

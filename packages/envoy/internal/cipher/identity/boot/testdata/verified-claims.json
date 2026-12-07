@@ -1,14 +1,29 @@
 {
   "about": "The verified claim maps each identity provider consumes, one per captured source shape. Every value is a neutral example; every JSON type is the captured one. TestEveryIdentityProviderHasATypedClaimsFixture reads them. The GitHub workflow shape is not here: it is internal/cipherclient/testdata/github-actions-token.json's jwt.claims, the one corpus, read in place.",
   "provenance": {
-    "driver": "internal/cipher/identity/cmd/captureclaims at commit 8b6dd2f8a4851cf759c4165c68b67872dbe1d55e, which verifies each token (oidc.Verifier.VerifyClaims) before it saves a sanitized payload",
+    "driver": "internal/cipher/identity/cmd/captureclaims verifies each token with oidc.Verifier.VerifyClaims before checking its provider shape and saving a sanitized payload",
     "sources": {
-      "kubernetes-pod": "dispatch://INFRA-7125/artifact/captured-kubernetes-pod-json v1: a pod-bound mounted projection",
-      "google-compute": "dispatch://INFRA-7125/artifact/google-compute-json v1: a real Compute Engine VM's metadata identity, format=full",
-      "google-noncompute": "dispatch://INFRA-7125/artifact/captured-google-noncompute-json v1: an IAM-minted identity token with includeEmail",
-      "google-person": "dispatch://INFRA-7125/artifact/google-person-json v1: the consented person's device-flow ID token"
+      "kubernetes-pod": "A pod-bound service-account projection read from its existing mount inside a running Kubernetes pod",
+      "google-compute": "A real Compute Engine VM's metadata identity, format=full, with the metadata-host override removed",
+      "google-noncompute": "An IAM-minted service-account identity token with includeEmail, obtained through authorized per-command impersonation, not from Compute metadata",
+      "google-person": "The consenting person's Google work-account device-flow ID token, acquired by SignInFlow.DeviceFlow"
     },
-    "private": "The exact source identities, commands and hashes are in dispatch://INFRA-7125/artifact/capture-source-evidence-json v6, not here."
+    "commands": {
+      "kubernetes-pod": "\"$CIPHER_CLAIMS_CAPTURE_BINARY\" kubernetes --token-file \"$CIPHER_CAPTURE_POD_TOKEN_FILE\" --issuer \"$CIPHER_CAPTURE_KUBE_ISSUER\" --audience \"$CIPHER_CAPTURE_KUBE_AUDIENCE\" --out \"$CIPHER_CAPTURE_DIR/kubernetes-pod.json\"",
+      "google-compute": "env -u GCE_METADATA_HOST \"$CIPHER_CLAIMS_CAPTURE_BINARY\" google-compute --issuer https://accounts.google.com --audience \"$CIPHER_CAPTURE_MACHINE_AUDIENCE\" --out \"$CIPHER_CAPTURE_DIR/google-compute.json\"",
+      "google-noncompute": "( set -o pipefail; gcloud auth print-identity-token --impersonate-service-account=\"$CIPHER_CAPTURE_READER_ACCOUNT\" --audiences=\"$CIPHER_CAPTURE_MACHINE_AUDIENCE\" --include-email | \"$CIPHER_CLAIMS_CAPTURE_BINARY\" google-iam --stdin-token --issuer https://accounts.google.com --audience \"$CIPHER_CAPTURE_MACHINE_AUDIENCE\" --out \"$CIPHER_CAPTURE_DIR/google-noncompute.json\" )",
+      "google-person": "\"$CIPHER_CLAIMS_CAPTURE_BINARY\" google-person --out \"$CIPHER_CAPTURE_DIR/google-person.json\""
+    },
+    "commands_about": "The executed commands with source-specific inputs and scratch paths replaced by the neutral variables documented in internal/cipher/identity/README.md. Person mode reads the configured sign-in issuer and registered client ID through SignInFlow.",
+    "capture_sha256": {
+      "kubernetes-pod": "0525885e2476d402e8688a6dfaef8fd6dfed247c688794c9276f9a1673384deb",
+      "google-compute": "71cbbd20d7fafe45085cd3c17c67de031ad9a1694089a9ad7b30a64e0ec70f7d",
+      "google-noncompute": "2ab67158f8eb8d05db4a1a8ab9e0ccea38017b305f1a496d0d6d15bcba97a92a",
+      "google-person": "6f22b39258a36646b9bde8ed9b9810dd2a2d1410850d708ec6e8bef1d59fcf55"
+    },
+    "capture_sha256_about": "SHA-256 of each original sanitized capture document, including its acquisition and sanitization report, not of the neutral claim maps below.",
+    "verification": "Each capture verified the signature, configured issuer, audience and token lifetime before checking the required provider shape. An unbound Kubernetes token or a Compute identity without google.compute_engine was not accepted as that source shape.",
+    "sanitization": "captureclaims kept allowlisted fields and their JSON types, replaced identity strings with neutral examples or pointer placeholders, masked non-time numeric identifiers, and recorded each retained or substituted leaf. The claim maps below retain those observed field types but use neutral example values, including example timestamps; those substitutions are derived, not observed identities. No raw token or private source identity is retained here."
   },
   "shapes": {
     "kubernetes-pod": {

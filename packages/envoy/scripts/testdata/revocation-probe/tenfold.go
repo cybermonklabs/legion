@@ -23,7 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// The tenfold schedule of spec R1 and c-tenfold-validity: 21,700 distinct live tokens, each
+// The tenfold schedule: 21,700 distinct live tokens, each
 // validated once every 8 s, staggered, over two broker processes (2,712.5 a second); one 8 s
 // warm-up cycle; then 64 steady seconds with two batch renewers of 10,850 tokens each calling
 // every 4 s, then 64 more with one renewer holding all 21,700 and the other stopped; and one
@@ -41,7 +41,7 @@ const (
 	// installed every fourth unaffected renewal's answer is held until, once the broker has
 	// answered it, and never past that point; a call whose round trip alone has passed it is held
 	// 0. A four-second renewer cannot promise continuity for an answer delayed past its previous
-	// installed deadline (plan v21, tenfold), so the unaffected batch renewal's holds end below
+	// installed deadline, so the unaffected batch renewal's holds end below
 	// it, and the deliberate late arrivals are the revocation samples' and the negative controls'.
 	tenfoldHoldBelow = 2 * time.Second
 	// tenfoldLag is the most a scheduled validation may be issued after its moment before the
@@ -56,7 +56,7 @@ const (
 	tenfoldStalled  = 12 * time.Second
 )
 
-// The figures of c-tenfold-validity that tenfold.report holds the run's measured facts to: the
+// The figures that tenfold.report holds the run's measured facts to: the
 // registered population, the scheduled rate in validations a second, and the least steady
 // interval of each phase. They repeat the schedule's constants above on purpose: the report
 // judges what the run measured against the check, never against the constants the run was built
@@ -888,8 +888,8 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 // answer about it held on its way, the sample revoked at the broker, and the held answer released
 // tenfoldInFlight after the revocation answered. The batch sample's next call is held as well
 // until tenfoldStalled after its revocation was sent, so only the deadline its held answer
-// installed ends its admission, as in R7's test. The probes run until 13 s after the batch
-// sample's revocation was sent.
+// installed ends its admission, as in TestARevocationStopsEveryHolderWithinTenSeconds. The probes
+// run until 13 s after the batch sample's revocation was sent.
 func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseStats, batchTransport *holderTransport) [2]*sample {
 	scalar := &sample{token: w.samples[2*p], transport: w.transports[0]}
 	scalar.probe = verifierProbe(w.verifiers[0], w.key, scalar.token)

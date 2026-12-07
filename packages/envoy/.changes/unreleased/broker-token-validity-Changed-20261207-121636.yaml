@@ -17,4 +17,4 @@ body: |-
   bound is unchanged.
 time: 2026-12-07T12:16:36Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

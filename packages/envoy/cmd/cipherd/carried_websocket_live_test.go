@@ -26,11 +26,11 @@ import (
 )
 
 // carriedWatchInterval is the airlock proxy's watch interval (proxy's watchInterval), thirteen
-// seconds (spec R11): the grant's watch reads it again at most this long after its revocation
+// seconds: the grant's watch reads it again at most this long after its revocation
 // commits, even when the revocation commits just after a read.
 const carriedWatchInterval = 13 * time.Second
 
-// carriedCloseBound is how long after its grant's revocation R11 lets an open call run: the next
+// carriedCloseBound is how long an open call may run after its grant's revocation: the next
 // watch read, at most carriedWatchInterval after the commit, and two seconds for that read, its
 // hold check, any values it reads and the cut.
 const carriedCloseBound = 15 * time.Second
@@ -39,12 +39,12 @@ const carriedCloseBound = 15 * time.Second
 // socket's upgrade made the grant's watch entry, so the entry's grid starts between the upgrade
 // request and the 101, and its first read begins one watch interval after that, one interval
 // after the 101 at the latest. Sent carriedPhase after that moment, the revocation commits just
-// after the read, the case R11 names: the next read is then nearly a whole interval away.
+// after the read: the next read is then nearly a whole interval away.
 const carriedPhase = 300 * time.Millisecond
 
 // carriedUpgradeWindow is the longest upgrade window the row phases its revocation on, and
 // carriedUpgradeTries how many times it opens the socket for one that short: the wider the window,
-// the less the revocation's phase on the grid is known (c-runtime-airlock).
+// the less the revocation's phase on the grid is known.
 const (
 	carriedUpgradeWindow = 100 * time.Millisecond
 	carriedUpgradeTries  = 10

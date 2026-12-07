@@ -1,4 +1,4 @@
-// revocation_bound_test.go holds R1 of INFRA-7125 against the real broker (c-token-validity): a
+// revocation_bound_test.go checks the revocation bound against the real broker: a
 // token a person revokes is accepted by a holder that checks it every 100 ms for at most ten
 // seconds after the revocation commits, with Cipher's clock a second ahead of the holder's, and
 // introspection reads token state and a person's kept standing from the one database every broker
@@ -132,7 +132,7 @@ type presentation struct {
 	err error
 }
 
-// TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead (R1): a holder that
+// TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead: a holder that
 // checks a session's token every 100 ms through the verifier Dispatch and the Envoy listener mount
 // (ciphertoken) accepts it for at most ten seconds after a person's revocation commits, and refuses
 // it as not live after that. The token is exchanged from the person's machine login and ended by
@@ -276,7 +276,7 @@ func TestARevokedTokenIsLastAcceptedWithinTenSecondsWithCipherOneSecondAhead(t *
 	}
 }
 
-// TestIntrospectionReadsThePrimaryIncludingHolds (R1): every broker process reads token state and a
+// TestIntrospectionReadsThePrimaryIncludingHolds: every broker process reads token state and a
 // person's kept standing from the one database the deployment configures, so a second broker
 // process (replica) answers what the first committed. Its hold gate cannot ask Dispatch at all,
 // and answers from the standing the first broker's gate kept in person_standing: ada not held, and

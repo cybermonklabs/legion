@@ -16,4 +16,4 @@ body: |-
   grants those calls depend on.
 time: 2026-12-07T01:48:09Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

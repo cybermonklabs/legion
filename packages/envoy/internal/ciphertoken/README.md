@@ -5,7 +5,7 @@ Its directory also holds `revocation.qnt`, the revocation model that `tests/mode
 
 ## The revocation model
 
-`revocation.qnt` states the revocation bound of INFRA-7125 R7: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
+`revocation.qnt` states the revocation bound: a holder of a broker answer admits a revoked token at most 10 seconds after the revocation commits.
 It is a bounded Quint simulation, not an exhaustive proof.
 
 ### What it models
@@ -73,7 +73,6 @@ go -C packages/envoy test -count=1 -run '^(TestTheRevocationModelHoldsItsBound|T
 - The broker reads the primary at the moment of the send.
   A later read only shortens what a live answer covers, because its deadline stays the send plus its validity.
 - An open airlock call, which ends within 15 seconds, the NATS auth service and the hub are not modelled.
-  INFRA-8199 adds the hub's row.
   The reconciler stands for a sweep that no holder needs, and the model says nothing about a NATS kick, which is not built.
 - The batch renewer and the airlock's request are held to the bound and not replayed.
   `TestARevocationStopsEveryHolderWithinTenSeconds` in `cmd/cipherd` drives both, with a verifier, on the compiled broker.

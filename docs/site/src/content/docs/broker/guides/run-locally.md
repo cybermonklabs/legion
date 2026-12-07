@@ -501,12 +501,17 @@ trade again on, since a pod's trade can reach the broker before its registration
 {"error":"invalid_grant","error_description":"pod_session_not_registered: No registration says this pod may write under the session name 'other-session'. A pod writes under a session name its deployment registered for it.","answer_id":"ff2fd8523c22d74ed9dffcb333ea004a"}
 ```
 
-Either listed caller reads a minted token back (`POST /v1/oauth/introspect` with the token in the
-form, sent the same way). Here the `listener` token, which may do that and nothing else:
+Either listed caller reads a minted token back: `POST /v1/oauth/introspect` with the token in the
+form, sent the same way, or `POST /v1/oauth/introspect/batch` with a JSON body `{"tokens": [...]}`
+naming up to 50,000 tokens, each answered at its position as the scalar route answers it. Here the
+`listener` token, which may use those two routes and nothing else. The answer below is an
+illustrative example, not a captured one. An active answer carries `valid_for`: the whole seconds
+a reader may act on it, counted from its own send of the introspection, at most 8, and fewer when
+the token's `exp` or the person's `not_held_until` comes sooner:
 
 ```console
 $ printf 'token=%s' "<access token>" | curl -s -H @<(printf 'Authorization: Bearer %s' "$(cat "$DEV_BROKER_DIR/listener-token")") --data @- "$AGENT_SECRETS_URL/v1/oauth/introspect"
-{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
+{"active":true,"session":"example-worker-session","person":"ada@example.com","project_scope":"named","projects":["EXAMPLE"],"exp":1793320811,"valid_for":8,"client_id":"dispatch-token-exchange","jkt":"oufCNV-MCX2NLGXXB5yj7Pdnwumhbp1dGcxoxpSTyWk"}
 ```
 
 `POST /v1/oauth/revoke` (RFC 7009) ends one before its expiry, and is the only thing that can: an

@@ -35,7 +35,6 @@ type SessionPrincipal struct {
 func (p SessionPrincipal) Actor() string { return sessionActor(p.Enrollment) }
 
 // sessionActor is the one spelling of a session's stored actor: session: and its enrollment's id.
-// The audit record's redesign is INFRA-7123's; until then this form stays as it is stored.
 func sessionActor(enrollmentID string) string { return "session:" + enrollmentID }
 
 // principalOf is e normalized as the policy reads it: the one place a session's person, service,

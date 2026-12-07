@@ -21,4 +21,4 @@ body: |-
   `envoy_listener_broker_token_cache_capacity`).
 time: 2026-12-06T19:55:42Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

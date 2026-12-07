@@ -652,7 +652,7 @@ func TestTheConnectErrorNamesTheHubsByCount(t *testing.T) {
 // life, and their rows fail.
 func TestEveryAdmittedUserExpiresWithin900Seconds(t *testing.T) {
 	t.Parallel()
-	// limit is R5's bound, written out rather than read from userLife, so a change of that constant
+	// limit is the user-lifetime bound, written out rather than read from userLife, so a change of that constant
 	// fails this test.
 	const limit = 900 * time.Second
 	// longest is the longest life the service admits a service's platform token with

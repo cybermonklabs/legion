@@ -15,4 +15,4 @@ body: |-
   a placeholder, a grant id or a URL.
 time: 2026-12-07T09:01:05Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

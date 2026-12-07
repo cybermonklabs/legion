@@ -29,7 +29,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// tokensRows is every row tokens mode reports, c-runtime-tokens' rows.
+// tokensRows is every row tokens mode reports.
 var tokensRows = []string{
 	"tokens.issuer-keys.add",
 	"tokens.issuer-keys.eligibility",
@@ -72,7 +72,7 @@ const (
 	// continuityAfter is how long after activation the old key's access token and pending user
 	// code are used: past the refresh-only cutoff, activation plus the refresh lifetime.
 	continuityAfter = 120 * time.Second
-	// revocationBound is spec R1's and R7's bound: a holder admits a revoked credential at most
+	// revocationBound is the bound: a holder admits a revoked credential at most
 	// this long after the revocation was sent, which is before its commit.
 	revocationBound = 10 * time.Second
 	// windowSlack is the work a verifier does after its deadline check and before the decision
@@ -159,7 +159,7 @@ func runTokens(ctx context.Context, rep *report, o options) error {
 		adaUID: newPodUID("ada-worker"), leeUID: newPodUID("lee-worker"), jobUID: newPodUID("job"),
 		adaSession: "revocation-ada-session", leeSession: "revocation-lee-session",
 	}
-	// The broker's clock one second ahead of every holder's, for the whole run (spec R1).
+	// The broker's clock one second ahead of every holder's, for the whole run.
 	if err := setClockOffset(w.clockFile, "1s"); err != nil {
 		return err
 	}
@@ -221,7 +221,7 @@ func (w *tokensWorld) adaToken(ctx context.Context) (string, error) {
 	return w.candidate.exchange(ctx, w.key, exchangeForm(w.iss.mint(adaPodAccount, exchangeAudience, w.adaUID), w.adaSession), "")
 }
 
-// --- Issuer keys (R4) ---------------------------------------------------------------------
+// --- Issuer keys --------------------------------------------------------------------------
 
 // issuerKey is one key as issuer-keys list prints it.
 type issuerKey struct {
@@ -350,7 +350,7 @@ func (w *tokensWorld) rotation(ctx context.Context, id string, stagedAt time.Tim
 
 	// Right after activation an old-key issuance either committed before it or is refused 500
 	// server_error uncommitted by the store's generation fence, which reloads the ring on that
-	// refusal (spec R4, oauth.issuerRefusal); a client sends a new request with a new proof.
+	// refusal (oauth.issuerRefusal); a client sends a new request with a new proof.
 	renewed, renewal := "", issuance{err: errRefresh, started: time.Now()}
 	if errRefresh == nil {
 		renewal = sendIssuance(ctx, func() error {
@@ -537,7 +537,7 @@ func (w *tokensWorld) crossRows(ctx context.Context) {
 		map[string]any{"holder_commit": out.Commit, "holder_version": out.Version, "outcome": outcome})
 }
 
-// --- Compact proofs only (R8), at a route Cipher's shared JWS routine reads first -------------------
+// --- Compact proofs only, at a route Cipher's shared JWS routine reads first ------------------------
 
 // jsonSerializations is a compact JWS's two JSON forms, each carrying exactly its three segments,
 // as internal/cipher/jws/jwstest builds them.
@@ -643,7 +643,7 @@ func (w *tokensWorld) proofRows(ctx context.Context) {
 		fmt.Sprintf("it answered %s, naming its own pod enrollment: %t; %s", answers["compact"], accepted, errText(err)), nil)
 }
 
-// --- Typed principals (R9): a person's pod and a service's pod, through the real flows ---------------
+// --- Typed principals: a person's pod and a service's pod, through the real flows --------------------
 
 // principalOutcomes is each request's state and each pod's operator, as one broker answers them.
 func (w *tokensWorld) principalOutcomes(ctx context.Context, b *broker) (map[string]string, error) {
@@ -718,7 +718,7 @@ func (w *tokensWorld) principalRows(ctx context.Context) {
 		fmt.Sprintf("%d outcomes compared, differing: [%s] %s", len(candidate), strings.Join(sortStrings(differ), "; "), errText(errBaseline)), nil)
 }
 
-// --- Send-time validity (R1) --------------------------------------------------------------------------
+// --- Send-time validity ------------------------------------------------------------------------------
 
 // validityRow revokes a token while a verifier admits it every 100 ms, each answer delayed by
 // delay after the broker gave it and one live answer held in flight until the revocation has
@@ -916,7 +916,7 @@ func (w *tokensWorld) cacheExpiryRow(ctx context.Context) {
 		map[string]any{"probes": len(decisions), "introspections": len(flights)})
 }
 
-// --- Introspection's own bucket (R2) -------------------------------------------------------------
+// --- Introspection's own bucket ------------------------------------------------------------------
 
 func (w *tokensWorld) bucketRows(ctx context.Context) {
 	b := w.candidate
@@ -999,7 +999,7 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 		fmt.Sprintf("GET /signin/status from %s answered %d", drainAddress, signin), nil)
 }
 
-// --- The batch route (R3) ------------------------------------------------------------------------
+// --- The batch route -----------------------------------------------------------------------------
 
 func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
 	b := w.candidate

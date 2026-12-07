@@ -1,4 +1,4 @@
-// deadline_test.go holds R1 of INFRA-7125 (c-token-validity): a live answer admits a request only
+// deadline_test.go checks that a live answer admits a request only
 // before its deadline, the moment the verifier sent the introspection that produced it plus the
 // validity the answer names (Introspection.ValidFor), measured on the verifier's own monotonic
 // clock. The deadline is checked for the request that opened the introspection, for each request
@@ -153,7 +153,7 @@ func (s slowReplay) CheckAndSetDPoPProofUsed(ctx context.Context, jti, jkt, nonc
 	return s.DPoPReplayStorage.CheckAndSetDPoPProofUsed(ctx, jti, jkt, nonce, htm, htu, exp)
 }
 
-// TestAnAnswerIsKeptUntilItsSendTimePlusValidFor (R1): a live answer admits a request only before
+// TestAnAnswerIsKeptUntilItsSendTimePlusValidFor: a live answer admits a request only before
 // the send of its introspection plus its validity, on the verifier's monotonic clock, and admits
 // nobody, not even once, at or after it.
 //
@@ -586,7 +586,7 @@ func TestAnAnswerIsKeptUntilItsSendTimePlusValidFor(t *testing.T) {
 	}
 }
 
-// TestOneIntrospectionIsInFlightForEachToken (R1): requests arriving at once with one cold token
+// TestOneIntrospectionIsInFlightForEachToken: requests arriving at once with one cold token
 // share one introspection, Verify's, Live's and LiveUntil's alike, and two tokens have one flight
 // each, both on their way at once. Six requests a token, two of each check, all arrive while their
 // tokens' introspections are on their way: two introspections serve the twelve, and the requests
@@ -692,7 +692,7 @@ func (l liveForEveryToken) RoundTrip(request *http.Request) (*http.Response, err
 	}, nil
 }
 
-// TestTheCacheHoldsFortyFourThousandAnswers (R1): the cache retains CacheCapacity answers, which is
+// TestTheCacheHoldsFortyFourThousandAnswers: the cache retains CacheCapacity answers, which is
 // 44,000, twice the 21,700 distinct live tokens one process meets at ten times the projected
 // load. 44,000 distinct live tokens cost an introspection each, are each served from the cache
 // the next time, and one token more is answered every time and retained never, while still
@@ -740,7 +740,7 @@ func TestTheCacheHoldsFortyFourThousandAnswers(t *testing.T) {
 	}
 }
 
-// TestTheVerifierExportsItsPeakOfLiveTokens (R1): the verifier's peak of live tokens counts every
+// TestTheVerifierExportsItsPeakOfLiveTokens: the verifier's peak of live tokens counts every
 // distinct token admitted within its answer's validity, whether or not the cache retained the
 // answer, so it is never capped at the cache's occupancy. With a cache of two, five live tokens are
 // a peak of five while the cache retains two; a token presented again is still one; an answer that
@@ -796,8 +796,8 @@ func TestTheVerifierExportsItsPeakOfLiveTokens(t *testing.T) {
 	peakIs(6, "with six live at once")
 }
 
-// TestOldAndNewIntrospectionAnswersRollOutInEitherOrder (R1): the broker that writes valid_for
-// (INFRA-8209) deploys first, and this strict holder after it. Whichever order a rollout or a
+// TestOldAndNewIntrospectionAnswersRollOutInEitherOrder: the broker that writes valid_for
+// deploys first, and this strict holder after it. Whichever order a rollout or a
 // rollback takes, the holder admits nobody on an answer without valid_for, an older broker's, and
 // answers it unavailable every time, the first request included: no one-request grace, and no
 // such answer kept. In order, the new broker's answer admits and still carries the absolute exp a

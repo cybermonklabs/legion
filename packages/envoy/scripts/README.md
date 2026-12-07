@@ -1941,8 +1941,8 @@ rm -rf -- "$mutant" "$released"
 
 ## revocation-check.sh
 
-Runs the runtime scenarios of INFRA-7125's checks c-runtime-tokens, c-runtime-airlock and
-c-tenfold-validity, one mode each, against real `cmd/cipherd` processes on a test Postgres.
+Runs token-revocation, airlock and tenfold-load scenarios, one mode each, against real
+`cmd/cipherd` processes on a test Postgres.
 Run it from `packages/envoy` on CI or an authorized build machine or Job, never in a shared issue
 pod: it builds Go, and tenfold mode offers 2,712.5 validations a second for over two minutes.
 
@@ -2038,13 +2038,13 @@ The script exits 0 when every row passed, 1 when any row failed, and 2 when it r
 No line holds a credential. Tokens, proofs and stand-in secrets stay in files under the work
 directory that only their owner can read, and in the probe's memory.
 
-### Tokens rows (c-runtime-tokens)
+### Tokens rows
 
 The candidate runs refresh60/access900/device900, with its introspection clock 1 s ahead.
 It asks the probe's Dispatch stand-in about holds with `BROKER_HOLD_REQUIRES_DEADLINE=true`, as an
 IAP deployment's broker does. The stand-in answers every person not held until an hour after the
 answer's `as_of`, except lee, whom it answers not held with no deadline once lee's token is
-issued, so the gate holds lee uncheckable. R3's in-process batch test sets up its uncheckable
+issued, so the gate holds lee uncheckable. The in-process batch test sets up its uncheckable
 person the same way.
 
 | Row | Passes when |
@@ -2052,7 +2052,7 @@ person the same way.
 | `tokens.issuer-keys.add` | `issuer-keys add` stages a key, and `list` reads it as staged beside the active key. |
 | `tokens.issuer-keys.eligibility` | The staged key is eligible 2 minutes after it was created, and `activate` refuses it before then. |
 | `tokens.issuer-keys.activate` | `activate` makes it the signer. The key it replaces verifies until the latest end of the credentials it signed, which includes the old access token's `exp`. |
-| `tokens.continuity.refresh-while-live` | The old key's refresh token, used right after activation, renews into a live access token. An answer of 500 `server_error` is the generation fence's retryable refusal (spec R4, `oauth.issuerRefusal`), so the row sends a new request with a new proof, a second apart, up to 10 requests. The observation names the first answer and the number of requests. |
+| `tokens.continuity.refresh-while-live` | The old key's refresh token, used right after activation, renews into a live access token. An answer of 500 `server_error` is the generation fence's retryable refusal (`oauth.issuerRefusal`), so the row sends a new request with a new proof, a second apart, up to 10 requests. The observation names the first answer and the number of requests. |
 | `tokens.continuity.approved-code-redeemed` | A device code approved before activation redeems after it into a live access token, with the same retries on 500 `server_error`, which are recorded the same way. |
 | `tokens.continuity.access-at-120s` | The old key's pod access token is live and admitted 120 s after activation. |
 | `tokens.continuity.pending-code-at-120s` | The old key's pending user code, approved 120 s after activation through the real routes, redeems. |
@@ -2075,9 +2075,9 @@ person the same way.
 | `tokens.batch.oversize` | A batch of 50,001 tokens is refused whole, 400. |
 | `tokens.batch.whole-query-failure` | While the database takes no connections, a batch is refused whole, 503 `DATABASE_UNAVAILABLE`, with no partial result, and it is answered 200 again afterward. |
 
-### Airlock rows (c-runtime-airlock)
+### Airlock rows
 
-The WebSocket rows phase each revocation on the watch's grid, as `c-runtime-airlock` says.
+The WebSocket rows phase each revocation on the watch's grid.
 Each socket's grant has no other open call, so the socket's upgrade makes the grant's watch entry,
 and `broker_airlock_carried_grants` must rise by one across it.
 The entry's grid starts between the upgrade request and the 101.
@@ -2129,7 +2129,7 @@ answers an error that says nothing of the grant, and then lets the lock go.
 | `airlock.etag.grant-isolation` | Two grants of one installation token share no validator: each grant's second GET carries its own grant's ETag. After GitHub's 304 each grant receives the body GitHub stored under its own ETag, which the row compares. |
 | `airlock.etag.repeats` | `broker_airlock_github_calls_total` counts the four GETs of `GITHUB_READ` on installation 7 as two repeats and two first calls. |
 
-### Tenfold rows (c-tenfold-validity)
+### Tenfold rows
 
 Two candidate processes share one database.
 The probe registers 21,700 distinct unaffected tokens and validates each once every 8 s, staggered
@@ -2149,7 +2149,7 @@ Every fourth renewal's answer is held, once the broker has answered it, until 2 
 earliest deadline its positions' previous answers installed, and never past that point.
 A call whose round trip alone has passed that point is held 0 and counted as such.
 A renewer that calls every 4 s cannot promise continuity for an answer held past the deadline its
-previous answer installed, so the unaffected renewals' holds end below it (plan v21, tenfold).
+previous answer installed, so the unaffected renewals' holds end below it.
 The answers that arrive late on purpose are the revocation samples' and the negative controls'.
 Each phase's renewals row judges only its own phase.
 A lapse is a position that arrives at or after the deadline its token's previous answer installed.

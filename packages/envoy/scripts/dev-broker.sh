@@ -1046,8 +1046,9 @@ dev-broker: ready.
 
   The broker lists two callers (BROKER_API_ACCOUNTS) and trusts dev-oidc-issuer's ServiceAccount
   tokens (BROKER_K8S_OIDC_ISSUER); the issuer rewrites each token file before its token lapses.
-  The caller "dispatch" reaches every named-caller route; the caller "listener" reaches
-  POST /v1/oauth/introspect alone, so the listener token on an approval or revocation route is
+  The caller "dispatch" reaches every named-caller route; the caller "listener" reaches only the
+  two routes that read tokens back, POST /v1/oauth/introspect and POST
+  /v1/oauth/introspect/batch, so the listener token on an approval or revocation route is
   403 ACCOUNT_LACKS_POWER naming that caller and that route. agent-secrets-devrelay presents the
   caller token (AGENT_SECRETS_ACCOUNT_TOKEN_FILE) to approve or deny a machine login by its code
   (machine-approve) as Dispatch's server does. The RFC 8693 token exchange (POST

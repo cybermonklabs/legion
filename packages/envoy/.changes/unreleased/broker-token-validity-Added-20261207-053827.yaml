@@ -13,4 +13,4 @@ body: |-
   the pinned Quint in leg 2, which runs that replay, as well as leg 5.
 time: 2026-12-07T05:38:27Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

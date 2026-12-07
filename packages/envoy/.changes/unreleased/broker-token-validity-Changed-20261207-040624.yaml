@@ -15,4 +15,4 @@ body: |-
   line names the GitHub installation whose token it swapped in (`installation`).
 time: 2026-12-07T04:06:24Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

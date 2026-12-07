@@ -14,4 +14,4 @@ body: |-
   `BROKER_PROXY_TEST_CLOCK_OFFSET_FILE` is.
 time: 2026-12-07T10:28:58Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity

@@ -635,7 +635,7 @@ func (l *ledger) unheld(tokens []string, at time.Time) int {
 // renewer renews its tokens through POST /v1/oauth/introspect/batch as the listed dispatch caller,
 // one call for all of them, and keeps each live answer in its ledger until its own send of that
 // call plus the answer's valid_for (ciphertoken.ValidFor), on its monotonic clock: the rule an
-// edge renewer is held to (spec R1 and R3). A position's refusal drops its token at once; an
+// edge renewer follows. A position's refusal drops its token at once; an
 // error at a position, or a failed call, keeps what it holds until its own deadline.
 type renewer struct {
 	base, bearer string

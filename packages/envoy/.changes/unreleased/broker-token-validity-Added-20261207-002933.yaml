@@ -17,4 +17,4 @@ body: |-
   exports `broker_airlock_value_entries`, the grant entries it holds.
 time: 2026-12-07T00:29:33Z
 custom:
-    Issue: INFRA-7125
+    Issue: broker-token-validity
