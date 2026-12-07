@@ -128,6 +128,7 @@ runs:
       shell: bash
       env:
         WORD: ${{ inputs.word }}
+        TOKEN: ${{ github.token }}
       run: |
         test "$WORD" = 'override=kept'
         test '${{ inputs.flag }}' = false
@@ -135,7 +136,7 @@ runs:
         test '${{ github.job }}' = fixture
         test '${{ github.ref }}' = refs/heads/fixture
         test '${{ github.repository }}' = example/fixture
-        test '${{ github.token }}' = ''
+        test "$TOKEN" = ''
         test '${{ github.event.pull_request.head.repo.full_name }}' = ''
         test '${{ runner.os }}' = Linux
         test '${{ runner.temp }}' = "$RUNNER_TEMP"
