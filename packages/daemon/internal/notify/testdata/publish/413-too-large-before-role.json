@@ -1,0 +1,26 @@
+{
+  "answer": "413-too-large-before-role",
+  "listener": "43f31250427b7084ac960d97b0d37d2947e3cfbb",
+  "base": "e8b15df21a4ed7b1621f1e9c43db8008614813a8",
+  "command": "capture.sh 43f31250427b7084ac960d97b0d37d2947e3cfbb 413-too-large-before-role 413-forward-too-large",
+  "run": "job/<capture-job>",
+  "request": {
+    "method": "POST",
+    "path": "/v1/messages/publish",
+    "headers": {
+      "Authorization": "Bearer <redacted>",
+      "Content-Type": "application/json",
+      "Host": "127.0.0.1:19020"
+    },
+    "body_gzip": "413-too-large-before-role.request.json.gz",
+    "body_sha256": "5834a5a2447fd95c8c48a4ad5fc69373d4065052f6beca403e578a44d04ba18b"
+  },
+  "response": {
+    "status": 413,
+    "headers": {
+      "Content-Length": "140",
+      "Content-Type": "application/json"
+    },
+    "body": "{\"error\":\"too large to publish whole: a message of 1573372 bytes, its headers included, against the server's max payload of 1048576 bytes\"}\n"
+  }
+}
