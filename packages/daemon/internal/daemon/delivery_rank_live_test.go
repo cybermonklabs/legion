@@ -68,16 +68,20 @@ func TestDeliveryRankLive(t *testing.T) {
 		p.dispatchLog = evidenceFile(t, filepath.Join(filepath.Dir(log), "dispatch.log"))
 	}
 	steps := []rankStep{
-		// c-one-order: one board order across projects orders the line, not priority.
+		// c-one-order: one board order across projects orders the line and the merge window, not priority.
 		{"c-one-order-admission", false, true, (*deliveryRankProof).oneOrderAdmission},
+		{"c-one-order-window", false, false, (*deliveryRankProof).oneOrderWindow},
 		// c-returned: the work that came back goes first, oldest first.
 		{"c-returned-new-work", false, true, (*deliveryRankProof).returnedNewWork},
 		{"c-returned-oldest-first", false, true, (*deliveryRankProof).returnedOldestFirst},
-		// c-own-place: a new start ranks by its own place, never its tree root's.
+		// c-own-place: a new start and a pull request rank by their own place, never their tree root's.
 		{"c-own-place-admission", false, false, (*deliveryRankProof).ownPlaceAdmission},
+		{"c-own-place-window", false, false, (*deliveryRankProof).ownPlaceWindow},
 		// c-dependencies: an unfinished start prerequisite inherits the rank of each issue it blocks.
 		{"c-dependencies-chain", false, false, (*deliveryRankProof).chain},
 		{"c-dependencies-other-project", false, false, (*deliveryRankProof).prerequisiteInOtherProject},
+		{"c-dependencies-window", false, false, (*deliveryRankProof).dependenciesWindow},
+		{"c-dependencies-stack", false, false, (*deliveryRankProof).dependenciesStack},
 		{"c-dependencies-holders", false, true, (*deliveryRankProof).orderHolders},
 		{"c-dependencies-p0", false, false, (*deliveryRankProof).p0},
 		// c-across: Dispatch's answer for issues of any projects.
@@ -85,6 +89,8 @@ func TestDeliveryRankLive(t *testing.T) {
 		{"c-across-tie", false, false, (*deliveryRankProof).acrossTie},
 		{"c-across-inheritance", false, false, (*deliveryRankProof).acrossInheritance},
 		{"c-across-scope", false, false, (*deliveryRankProof).acrossScope},
+		// c-unread: a rank the merge window cannot read frees nothing.
+		{"c-unread-window", false, false, (*deliveryRankProof).unreadWindow},
 		// The reader release's own checks (INFRA-7240), on the one order.
 		{"c-event-upgrade", true, false, (*deliveryRankProof).upgrade},
 		{"c-unread-refusal", false, true, (*deliveryRankProof).refusal},

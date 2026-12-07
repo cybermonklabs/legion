@@ -676,8 +676,8 @@ Each item below names a script, then what it proves.
 
 - `delivery-rank.sh`
 
-  Dispatch ranks every issue by one board order across projects, with no priority term and no project setting, and the daemon's waiting line follows it, including returns, prerequisites in any project and inputs the caller cannot see.
-  The proof places issues through Dispatch's own moves, reads Dispatch's answer for issues of any projects, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
+  Dispatch ranks every issue by one board order across projects, with no priority term and no project setting, and the daemon's waiting line and Dispatch's merge window follow it, including returns, prerequisites in any project, the layers of a stack and inputs the caller cannot see.
+  The proof places issues through Dispatch's own moves, reads Dispatch's answer for issues of any projects and the merge window's verdicts over a fake GitHub and the branch's conflict worker, holds and refuses rank reads, and checks mixed releases and `legion rank-readers`.
   No Docker, model, GitHub App or deployed Dispatch.
 
   See [delivery-rank.sh](#delivery-ranksh).
@@ -4519,7 +4519,7 @@ LEGION_TEST_PG_DSN='<loopback PostgreSQL with pgvector>' bash scripts/e2e/delive
 ```
 
 This proof drives Dispatch and the whole daemon through real API calls and JetStream events.
-It holds the `api` checks of dispatch://INFRA-6648's Verification document: Dispatch ranks every issue by one board order across all projects — board rank compared as bytes, then creation time, then key — with no priority term and no project setting, an unfinished start prerequisite inherits the rank of each issue it blocks, and the daemon's waiting line is one band, the work that came back first and oldest first, then the new starts in Dispatch's order.
+It holds the `api` checks of dispatch://INFRA-6648's Verification document: Dispatch ranks every issue by one board order across all projects — board rank compared as bytes, then creation time, then key — with no priority term and no project setting, an unfinished start prerequisite inherits the rank of each issue it blocks, the daemon's waiting line is one band, the work that came back first and oldest first, then the new starts in Dispatch's order, and the merge window holds a ready pull request for a conflicting one of higher rank alone, a lower layer of a stack at the rank of each ready upper layer that needs it, and frees nothing on a rank it cannot read.
 It also keeps the checks of the reader release (dispatch://INFRA-7240) that still hold on the one order: the stale answers the daemon discards, refused and missing reads, the pre-reader daemon and Dispatch beside this build, scoped and hidden inputs, and `legion rank-readers`.
 Each step starts a Dispatch of its own from the checkout, on a database of its own, with fresh projects and one daemon, on a database of its own, for each project the step names.
 The daemon runs with a fake claim runtime, or with the OMP stand-in when the proof starts the archived `legion` executable.
@@ -4544,23 +4544,36 @@ Dispatch moves an issue only among the issues of its own project: a neighbour of
 So a step that orders issues of two projects (`order`) moves each in turn to the end of its own project's board (`rank: {}`), and where that end would not rank below the issue placed before it, it first files a spacer at the end of that project, an issue that stays in triage with no `legion` label, so no daemon reads it.
 Dispatch gives the first issue of every project the same board rank string, so `c-across-tie` makes its two issues of one string as the first issue of each of two new projects, the one it creates first in the project whose key sorts last.
 
+A step that reads the merge window (`*-window`, `c-dependencies-stack`) runs the window of its own Dispatch, built from the branch, over `acme/widgets`, the default repository of every project of the proof, and reads the window's verdict for each ready pull request from the `merge-window` check run that Dispatch's evaluator posts (`internal/daemon/delivery_rank_window_live_test.go`).
+Its Dispatch's GitHub App reads a fake GitHub of the step's own, which holds the step's pull requests: each open, its head branch `legion/<issue>` and its title naming the issue, as a Legion pull request's do, and approved at its head by an account that can write to the repository.
+The fake answers the App's installation and token mint, the reconcile's merge queue (empty), open pull request list and direct reads, the branch rules (one required check, `ci-ok`), the pull request reads Dispatch's attribution makes, and the evaluator's reads, creates and patches of its own check runs; every other path answers 404.
+The window's evaluator asks the conflict worker the branch builds (`cmd/merge-window`), which fetches the step's commits from a git origin of the step's own, a bare repository served as a `file://` origin with partial clones and fetches by SHA allowed, so two pull requests conflict when their commits edit one line.
+The step writes the listener's CI record of each head (`ci-ok` passed) into the `envoy_ci_state` bucket on the proof's broker, which the window's reconcile reads.
+The window's reconcile reads GitHub whole when the window starts and once in each five minutes after, a period it records, so the step starts its Dispatch with the window off, places its issues, puts its pull requests on the fake GitHub, and then starts its Dispatch again on the same database with `DISPATCH_MERGE_WINDOW_REPOS=acme/widgets` and `DISPATCH_MERGE_WINDOW_WORKER_URL`, whose first reconcile reads them all.
+Dispatch's intake, reconcile, attribution, rank read and evaluator are the branch's own; nothing of Dispatch is stood in for.
+
 Each step's name starts with the id of the check it serves.
 The steps of INFRA-6648's checks, each a paragraph of its check block:
 
 | step | driven by | read back as |
 | :--- | :--- | :--- |
 | `c-one-order-admission` | project A, cap 1, a holder in its one slot, new roots N1 (P1) and N2 (P3) with N2 placed above N1; the holder moved to `backlog` | `legion state --json` and `legion state` show N2 first in a current decision that says board rank alone, and no waiting reason names a priority band (`P0` to `P3` or "no priority"); N2 takes the freed slot, `legion state --json` lists it under `admission.active`, and Dispatch shows it `in_progress` |
+| `c-one-order-window` | W1 of A (P1, place 40) and W2 of B (P3, place 30), their pull requests editing one line | W1's run is `failure` `Held by #2`, naming W2's pull request, and W2's is `success`, held by nothing |
 | `c-returned-new-work` | returned R3 (P3), sent back from `accepting` by its architect's own `request_backward_move`, and new root N1 (P1) placed above it, with one slot freed | R3 takes the slot ahead of N1, `legion state --json` lists it under `admission.active`, and its implementer's start is delivered |
 | `c-returned-oldest-first` | R90 returns first and R10, placed above it, returns after it, both by their architects' `request_backward_move`; one slot freed | R90 takes the slot ahead of R10, as above |
 | `c-own-place-admission` | root T1 (place 10), its child C (place 90) released by T1's architect, root T2 (place 50); one slot freed | T2 takes the slot ahead of C, and C stays in the line |
+| `c-own-place-window` | child C2 at place 90 under a root at place 10, and unrelated U at place 50, their pull requests editing one line | C2's run is `failure` `Held by #2`, naming U's, and U's is `success` |
 | `c-dependencies-chain` | new root D (place 10) blocked by B (place 90), B blocked by C (place 95), new root X (place 50); one slot freed, then C done, then B done | C takes the first slot while D and B stay held, B the second ahead of X, D the third |
 | `c-dependencies-other-project` | D2 of project P (place 15), blocked by B2 of project Q (place 90), and X2 of Q (place 50), each project with its own daemon; Q's slot freed | P's daemon holds D2 on B2, and B2 takes Q's slot ahead of X2 |
+| `c-dependencies-window` | L (place 90), blocked on by D (place 10), and unrelated K (place 50), the pull requests of L and K editing one line | K's run is `failure` `Held by #1`, naming L's, and L's is `success`, at D's rank |
+| `c-dependencies-stack` | lower layer L3 (place 90), its upper layer V (place 10), whose pull request is based on L3's branch in GitHub stack 1 onto `main`, and K3 (place 50), whose pull request edits the line L3's edits | L3's run, a request for L3 alone, is `success`, and K3's is `failure` `Held by #1, #2`, naming both layers of the stack |
 | `c-dependencies-holders` | holders H and G, P0 Z blocked by H and W waiting first, placed Z, W, H, G | `legion state` counts one holder below W, and Dispatch's decision puts G below W and H, which inherits Z's place, not below it; no holder counts as P0 |
 | `c-dependencies-p0` | B, blocked on by P0 issue Q placed above it, and unblocked P0 Q2 | Q2 starts outside the cap; B stands first after Q in the line with no slot and no priority band, and takes the slot only when the holder's frees |
 | `c-across-order` | a1 of A placed between b1 and b2 of B, each priority against the order; `POST /api/v1/delivery-rank` for a1, b1, b2 | b1, a1, b2, none inheriting |
 | `c-across-tie` | b3 of B created before a2 of A, both of one board rank string, a2's key first | b3 before a2 |
 | `c-across-inheritance` | b0 of B, above b1, blocked by a1 of A, which stands between b1 and b2 | a1, b1, b2, with a1 inheriting from b0 |
 | `c-across-scope` | private project H (its visibility set in the isolated database), whose issue, above every other, is blocked by b2; a credential that names B alone | H's issue alone is answered unread, as a key no issue holds is; the answer for a1, b1, b2 lists b2 first, inheriting from no issue it names, sets `hidden_inputs`, and neither answer holds the hidden issue's key, title or sequence or H's key |
+| `c-unread-window` | W3 of A and W4 of B, W4 placed above W3, their pull requests editing one line; then, for one evaluation, a cycle of `blocked_by` links through W4's issue and another issue of B, which Dispatch's routes refuse (`DEPENDENCY_CYCLE`) and the step writes in the isolated database alone, the one fixture of this step, and the window's notification to wake its evaluator; then the cycle taken away | W3's run is `failure` `Held by #2`; with W4's rank unread it is `failure` `Not judged: the delivery rank of <W4>, the Dispatch issue of #2 (the delivery rank dependency closure contains a cycle)`, and no run at W3's head after the first is a `success`; with the cycle gone it is `Held by #2` again |
 
 The reader release's steps, on the one order:
 `c-event-upgrade` (a pre-reader daemon's durable consumer is kept by the branch daemon, which adds the project subject);
@@ -4570,13 +4583,14 @@ The reader release's steps, on the one order:
 and `c-release-read-mixed`, `c-release-read-omitted`, `c-release-read-stale`, `c-release-read-clear` and `c-release-read-no-list` (`legion rank-readers`).
 Each per-setting step of the reader release is one step now, and the steps whose whole point was a project's setting (`c-event-own-project`, `c-event-lender`, `c-event-lender-during-read`) are gone with the setting.
 
-Measured in a Legion issue pod (2 CPUs, `GOFLAGS=-p=1`) at `01c76c13`:
-`DELIVERY_RANK_STEPS=c-one-order,c-returned,c-own-place,c-dependencies,c-across` passed in 155 s with a warm build cache, its twelve steps taking 138 s, 8 s to 20 s each;
-`DELIVERY_RANK_STEPS=c-event,c-unread,c-compat,c-scope,c-release` passed in 732 s, of which 180 s built the driver and 550 s ran its nineteen steps, those 550 s holding the archived base's two builds (114 s) and `c-scope-expiry`'s timed reread (85 s).
+Measured in a Legion issue pod (2 CPUs, `GOFLAGS=-p=1`, and `GOGC=50`, which keeps the driver's compile under the pod's memory guard):
+`DELIVERY_RANK_STEPS=c-one-order,c-returned,c-own-place,c-dependencies,c-across,c-unread-window`, the seventeen steps of INFRA-6648's checks, passed in 229 s with a warm build cache, its steps taking 215 s, 8 s to 19 s each, and the five merge window steps 10 s to 19 s of it;
+at `01c76c13`, before the window steps, `DELIVERY_RANK_STEPS=c-event,c-unread,c-compat,c-scope,c-release`, the reader release's nineteen steps, passed in 732 s, of which 180 s built the driver and 550 s ran the steps, those 550 s holding the archived base's two builds (114 s) and `c-scope-expiry`'s timed reread (85 s).
 
 Set `DELIVERY_RANK_STEPS` to a comma-separated list of check IDs or exact step names.
 For example, `DELIVERY_RANK_STEPS=c-returned,c-dependencies-chain` selects both returned steps and the chain.
 `DELIVERY_RANK_STEPS=c-across` selects the four answers across projects.
+`DELIVERY_RANK_STEPS=c-one-order-window,c-own-place-window,c-dependencies-window,c-dependencies-stack,c-unread-window` selects the five merge window steps.
 `DELIVERY_RANK_STEPS=c-one-order-admission,c-own-place-admission,c-dependencies-other-project` selects the admission paragraphs of c-one-order and c-own-place and the prerequisite in another project.
 `DELIVERY_RANK_STEPS=c-unread-link,c-scope-expiry` selects the link added during a read and the timed reread for hidden inputs.
 The script stops at the first failure.
@@ -4599,6 +4613,19 @@ The first run built the driver in the copy (75 s); each later run of a change to
 | order across projects by project, then place (c-across) | `BuildAcross` sorts the order by project first | `c-across-order` (44 s): `the answer across projects lists [A2A8FD67F-1 B4D096357-1 B4D096357-2] (unread <nil>), want [B4D096357-1 A2A8FD67F-1 B4D096357-2]` |
 | equal board ranks by key alone (c-across) | `Compare` (`rank.go`) skips the creation time | `c-across-tie` (57 s), after `c-across-order` passed: `the answer across projects lists [A114C809D-1 BB7716868-1] (unread <nil>), want [BB7716868-1 A114C809D-1]`, a2 before b3 |
 | the hidden issue's key in the answer (c-across) | `BuildAcross` names every rank source, whatever the caller can read | `c-across-scope` (71 s), after the other three passed: `the answer across projects says B20B82334-2 inherits true from "HCE0BEAA0-1", want true from ""`, the hidden issue's key as b2's rank source |
+
+The merge window controls were run the same way over `c35f26c3` with the window steps this section describes, each failing the window step its check's control names.
+Where the change also fails the check's admission step, which a row above shows, the run selected the window step alone; the others selected the check, and every step of it before the window step passed.
+Each window step that fails waits its bound (90 s) for the verdicts it wants and then prints the verdicts the window posted; the run of the unread control fails at once, on the success.
+
+| control | change in the copy | the run fails at, as the driver printed it |
+| :--- | :--- | :--- |
+| priority first (c-one-order) | the `rankInputs` read of the first row | `c-one-order-window` (183 s, the copy's first run, which built the driver in 72 s): `waited 1m30s for W1 held by W2, and W2 not held by W1: the window posted #1 success "No ready pull request of higher delivery rank conflicts with #1"; #2 failure "Held by #1"`, W2 held by W1 |
+| two projects' issues of no order (c-one-order) | `CompareRank` (`internal/dispatch/mergewindow/rank.go`) answers `Equal` for issues of two projects, as it does on `main` | `c-one-order-window` (157 s), after `c-one-order-admission` passed: `... the window posted #1 success "No ready pull request of higher delivery rank conflicts with #1"; #2 success "No ready pull request of higher delivery rank conflicts with #2"`, neither held |
+| rank C2 by its tree root's place (c-own-place) | the `rankInputs` read of the parent's board rank above | `c-own-place-window` (120 s): `... the window posted #1 success "No ready pull request of higher delivery rank conflicts with #1"; #2 failure "Held by #1"`, U held by C2 |
+| no inheritance of start prerequisites (c-dependencies) | the `readInputs` of no lender above | `c-dependencies-window` (120 s): `... the window posted #1 failure "Held by #2"; #2 success "No ready pull request of higher delivery rank conflicts with #2"`, K holding L's pull request |
+| discard the lower layer's inherited rank (c-dependencies) | `lend` (`internal/dispatch/mergewindow/window.go`) lends no layer a rank | `c-dependencies-stack` (176 s), after `c-dependencies-chain`, `c-dependencies-other-project` and `c-dependencies-window` passed: `... the window posted #1 failure "Held by #3"; #2 success "No ready pull request of higher delivery rank conflicts with #2"; #3 failure "Held by #2"`, K3 holding the request for L3 |
+| an unread rank read as the lowest (c-unread) | `counts` (`window.go`) counts no holder whose rank is unread, as if it were the lowest | `c-unread-window` (51 s), after W3 was held by W4: `W3 gets a new success while W4's rank is unreadable: "No ready pull request of higher delivery rank conflicts with #1"` |
 
 ## experiment.sh
 
