@@ -1324,13 +1324,6 @@ const (
 	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
 	// architect, and Reason the daemon's own sentence built from the report's typed fields.
 	StallStoppedNotice NoticeKind = "stall-stopped"
-	// IssueAcceptedNotice tells a project's controller under `role_profile: rebuilt` that an
-	// architect's sign_off moved an issue into its retro or its merge (workflow's tellAccepted):
-	// Role is the architect, and Reason the daemon's sentence naming the issue, the phase and its
-	// pull request, so the controller keeps the top P0's approved pull request at the front of the
-	// merge queue. A legacy project's controller is told none. No release before #7332 decodes it,
-	// so its way back deletes the unsent rows (docs/rollbacks/20261205230000_launch_profile.md).
-	IssueAcceptedNotice NoticeKind = "issue-accepted"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -4838,11 +4831,9 @@ const (
 // after an issue closed by its checks, which the controller routes as it routes any defect
 // (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), an issue whose next changes
 // reached a multiple of the round cap, where the controller decides whether the work goes on
-// (`next-change-count`, workflow's tellChangeCount), and an architect's sign_off that moved an
-// issue into its retro or its merge under `role_profile: rebuilt`, where the controller keeps the
-// top P0's pull request at the front of the merge queue (IssueAcceptedNotice). An escalation is an
-// architect's hand-off: the escalated hold (`held`, workflow's retryOrEscalate) and the
-// architect's own escalation (ArchitectEscalationNotice). An alert is a fault of the deployment
+// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
+// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
+// (ArchitectEscalationNotice). An alert is a fault of the deployment
 // that the controller's job does not act on: a refused claim write, a session store that does not
 // answer, a tree root architect's stall whose stop the runtime did not confirm
 // (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
@@ -4867,7 +4858,6 @@ var controllerNoticeClasses = map[NoticeKind]NoticeClass{
 	ProviderErrorsNotice:      ClassWake,
 	ClosedCheckFailedNotice:   ClassWake,
 	"next-change-count":       ClassWake,
-	IssueAcceptedNotice:       ClassWake,
 	"held":                    ClassEscalation,
 	ArchitectEscalationNotice: ClassEscalation,
 	ClaimWriteRefusedNotice:   ClassAlert,
