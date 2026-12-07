@@ -239,8 +239,10 @@ type runningAtRelease struct {
 // works it, the issue with no plan rows has a plan of one task, default, of today's steps
 // (todaysSteps), not the project's two, and each issue goes on: its step's completion ends its
 // backfilled run, and the step it starts runs on the claim of its role, on the issue's branch and
-// its pull request. The held issue's retry starts its tester's step again at the count after its
-// backfilled run. The issue with no plan rows starts its tester's step, the next of today's line,
+// its pull request. The held issue's retry releases its hold and relaunches its tester on the run
+// the migration backfilled, which goes on as it stood, as a retry of a held step starts no run of
+// it (restart); its tester's pass then ends that run and starts its reviewer's step. The issue
+// with no plan rows starts its tester's step, the next of today's line,
 // not its reviewer's, the next of the project's steps. The merging issue's merge, a run of the
 // merger's own claim, is read and not driven: its completion is GitHub's merge, which starts no
 // step.
@@ -271,7 +273,7 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			complete: TriggerRetroCompleted, next: "a/merge/0/1", nextRole: claim.RoleMerger},
 		{key: "LEGION-307", at: phase.Merging, place: record.TaskPlace{Kind: record.PlaceMerge}, planned: true, runs: claim.RoleMerger},
 		{key: "LEGION-308", at: phase.Testing, place: step(3), planned: true, held: true, noAgent: true, runs: claim.RoleTester,
-			next: "a/step/3/2", nextRole: claim.RoleTester},
+			complete: TriggerTesterPassed, next: "a/step/4/1", nextRole: claim.RoleReviewer},
 		{key: "LEGION-309", at: phase.Implementing, place: step(2), runs: claim.RoleImplementer, complete: TriggerImplementationReady,
 			next: "default/step/3/1", nextRole: claim.RoleTester},
 	}
@@ -369,9 +371,15 @@ func TestTheStepRunMigrationDrivesEachRunningStepOn(t *testing.T) {
 			if result := applyFacts(t, pool, engine)("retry-"+issue.key, intake.RetryOrEscalate{Issue: issue.key, Decision: intake.RetryDecision}); result.Refusal != nil {
 				t.Fatalf("the retry of %s was refused: %+v", issue.key, result.Refusal)
 			}
-		} else {
-			move(t, pool, engine, issue.key, issue.complete, record.TaskPlace{}, record.PhaseRow{})
+			if got := issueAt(t, pool, issue.key); got != issue.at {
+				t.Fatalf("%s stands in %s after the retry of its hold, want %s, the phase its hold was from", issue.key, got, issue.at)
+			}
+			if retried := runRows(t, pool, issue.key); !slices.Equal(retried, before) {
+				t.Fatalf("the retry of %s left the runs\n%+v\nwant them as they stood\n%+v\nthe retry relaunches its tester on the run its step holds",
+					issue.key, retried, before)
+			}
 		}
+		move(t, pool, engine, issue.key, issue.complete, record.TaskPlace{}, record.PhaseRow{})
 		after := runRows(t, pool, issue.key)
 		if ended, _ := runOfKey(after, ran); ended.run != string(record.RunEnded) || ended.claim != backfilled.claim {
 			t.Fatalf("the backfilled run %s of %s after its step went on = %+v, want it ended on its claim %s", ran, issue.key, ended, backfilled.claim)
