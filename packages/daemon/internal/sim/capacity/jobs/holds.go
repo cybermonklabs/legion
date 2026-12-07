@@ -118,7 +118,7 @@ func verdictOf(in *instance) Outcome {
 // its group is the front or has left, and otherwise waits, with its age limit on the clock; the
 // large pull request's hold makes its first read.
 func (m *Model) holdBegin(in *instance) {
-	if in.state != stateRunning {
+	if in.state != stateRunning || in.cancelClass != "" {
 		return
 	}
 	h := in.hold
@@ -213,6 +213,8 @@ func (m *Model) holdLimit(in *instance) {
 			m.emitWait(in, holdJobTimeout, false, 0)
 		}
 		in.outcome = Outcome{Conclusion: "cancelled", Fit: fmt.Sprintf("the job's timeout-minutes, %d, cut it off", int(approvalTimeout/time.Minute))}
+		// The timeout stops the job before any cancel requested of its run takes effect.
+		in.cancelClass = ""
 		m.end(in)
 	}
 }

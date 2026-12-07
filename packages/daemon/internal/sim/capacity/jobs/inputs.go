@@ -14,11 +14,13 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 )
 
-// Run is one workflow run an event starts: a group's merge_group event, or a copy's own event
-// (Trigger). It holds the workflow's path, the revision the run's mode chose for it and that
-// revision's status (selection.WorkloadFor), the event's name, the recorded run whose template it
-// follows (0 for none), and each job its selection at that revision gives it, in the selection's
-// order.
+// Run is one workflow run an event starts: a group's merge_group event, a copy's own event or an
+// event source's (Trigger), the push to the base after a group's merge, or its parent's completion.
+// It holds the workflow's path, the revision the run's mode chose for it and that revision's status
+// (selection.WorkloadFor), the event's name, the recorded run whose template it follows (0 for
+// none), each job its selection at that revision gives it, in the selection's order, the
+// concurrency group its workflow puts it in (nil for none), which the model runs GitHub's rule on,
+// and the workflow_run runs its completion starts, once.
 type Run struct {
 	Workflow       string
 	Revision       string
@@ -26,6 +28,8 @@ type Run struct {
 	Event          string
 	SourceRun      int64
 	Jobs           []Job
+	Concurrency    *selection.Group
+	Chained        []Run
 }
 
 // Job is one job of a run's selection, with the two facts of its steps the model plays: the check
@@ -55,12 +59,13 @@ const (
 	earlyPostContext = "ci-ok"
 )
 
-// PlanRun is the run sel gives for event, each of its jobs with the early post and the wait step
-// its definition holds: workflows holds the parsed file of each workflow a job of sel is of
-// (JobSelection.Workflow), the run's own and each it calls, at the revision sel read them. A job of
-// sel whose definition workflows does not hold is an error, which names it.
+// PlanRun is the run sel gives for event, in the concurrency group sel evaluated, each of its jobs
+// with the early post and the wait step its definition holds: workflows holds the parsed file of
+// each workflow a job of sel is of (JobSelection.Workflow), the run's own and each it calls, at the
+// revision sel read them. A job of sel whose definition workflows does not hold is an error, which
+// names it.
 func PlanRun(sel selection.Selection, status, event string, sourceRun int64, workflows map[string]*selection.Workflow) (Run, error) {
-	run := Run{Workflow: sel.Workflow, Revision: sel.Revision, RevisionStatus: status, Event: event, SourceRun: sourceRun}
+	run := Run{Workflow: sel.Workflow, Revision: sel.Revision, RevisionStatus: status, Event: event, SourceRun: sourceRun, Concurrency: sel.Concurrency}
 	for _, job := range sel.Jobs {
 		key := lastKey(job.Key)
 		w := workflows[job.Workflow]
@@ -87,15 +92,20 @@ func lastKey(key string) string {
 	return key[strings.LastIndex(key, "/")+1:]
 }
 
-// Trigger is a copy's own event that starts runs at a moment of the run's clock, apart from every
-// group: its moment, the repository and copy it is of, its identity (which keys its jobs' draws
-// in place of a group's), and the runs it starts.
+// Trigger is an event that starts runs at a moment of the run's clock, apart from every group: a
+// copy's own event, or an event source's (a schedule, an independent push, a bounded class). It
+// holds its moment, the recorded moment of the event it copies (zero for none), the repository and
+// copy it is of ("" for none), its identity (which keys its jobs' draws in place of a group's),
+// the pull-request event of the copy's source it plays, where it is one (the model records it as
+// pr_event at its moment), and the runs it starts.
 type Trigger struct {
-	At   time.Time
-	Repo string
-	Copy string
-	ID   string
-	Runs []Run
+	At         time.Time
+	RecordedAt time.Time
+	Repo       string
+	Copy       string
+	ID         string
+	Event      *sim.PRRecord
+	Runs       []Run
 }
 
 // Pool is one runner pool a capacity run's jobs run in, as its runner policy declares it, and each
@@ -274,17 +284,21 @@ func (o FittedOutcomes) Outcome(job JobRef, clock sim.JobClock) (Outcome, error)
 }
 
 // Config is what a job model takes: the run's mode, the required-check course (nil where it was
-// not collected), the declared runner pools, the runs a group's merge_group event starts, the
-// sources of each instance's intrinsic work and its outcome, and the runs a copy's own events
-// start, apart from every group.
+// not collected), the declared runner pools, the runs a group's merge_group event starts, the runs
+// the push to the base after a group's merge starts (nil for none), the sources of each instance's
+// intrinsic work and its outcome, the runs the copies' own events and the event sources start,
+// apart from every group, and the cancellation policy of the run's workload (nil where none was
+// read: a replaced or removed group's runs then run on to their ends, and the run is incomplete).
 type Config struct {
-	Mode      sim.CapacityMode
-	Course    *capacity.RequiredCheckCourse
-	Pools     []Pool
-	Runs      func(group sim.JobGroup) ([]Run, error)
-	Durations DurationSource
-	Outcomes  OutcomeSource
-	Triggered []Trigger
+	Mode         sim.CapacityMode
+	Course       *capacity.RequiredCheckCourse
+	Pools        []Pool
+	Runs         func(group sim.JobGroup) ([]Run, error)
+	Merged       func(group sim.JobGroup) ([]Run, error)
+	Durations    DurationSource
+	Outcomes     OutcomeSource
+	Triggered    []Trigger
+	Cancellation *capacity.CancellationPolicy
 }
 
 // validate refuses a config the model cannot run: a mode that plays no simulated job, a missing

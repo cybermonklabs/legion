@@ -28,13 +28,16 @@ const actionsApp int64 = 15368
 
 // Model is a capacity run's job model. New makes one from its inputs; the run drives it.
 type Model struct {
-	cfg    Config
-	clock  sim.JobClock
-	pools  []*pool
-	decls  []capacity.PoolDeclaration
-	groups map[string]*group
-	queue  timeline
-	seq    uint64
+	cfg         Config
+	clock       sim.JobClock
+	pools       []*pool
+	decls       []capacity.PoolDeclaration
+	groups      map[string]*group
+	runs        []*run
+	occupants   []*occupant
+	concurrency map[string]*concurrency
+	queue       timeline
+	seq         uint64
 }
 
 // New is the job model of cfg, which it refuses where the model cannot run it.
@@ -45,7 +48,7 @@ func New(cfg Config) (*Model, error) {
 	if err := knownRules(); err != nil {
 		return nil, err
 	}
-	m := &Model{cfg: cfg, groups: map[string]*group{}}
+	m := &Model{cfg: cfg, groups: map[string]*group{}, concurrency: map[string]*concurrency{}}
 	for _, p := range cfg.Pools {
 		m.pools = append(m.pools, &pool{decl: p.PoolDeclaration, busy: make([]bool, p.Capacity), free: p.Capacity, occupied: p.Occupied})
 		m.decls = append(m.decls, p.PoolDeclaration)
@@ -78,8 +81,10 @@ type group struct {
 }
 
 // run is one workflow run the model started: its identity and its attempt's, its plan, the group
-// whose event started it (nil for a copy's own event), its repository and copy, the identity its
-// jobs' keys carry in place of a group's, its job instances, and whether it has completed.
+// whose event started it (nil for any other event), its repository and copy, the identity its
+// jobs' keys carry in place of a group's, its job instances, the concurrency group it is in ("" for
+// none), whether it waits pending behind a run of that group, whether its cancel was requested, and
+// whether it has completed.
 type run struct {
 	id, attempt string
 	plan        Run
@@ -87,6 +92,9 @@ type run struct {
 	repo, copy  string
 	keyGroup    string
 	instances   []*instance
+	concurrency string
+	pending     bool
+	cancelled   bool
 	completed   bool
 }
 
@@ -112,29 +120,30 @@ const (
 // those that need it, why it has no attempt ("" where it has one), whether its selection skipped
 // it, its work and outcome, its runner label and pool, its state and moments, its slot, the
 // generation of its scheduled end (a later move of the end makes the earlier one stale), its role,
-// its hold, and the required checks it reports.
+// its hold, the required checks it reports, and, once a cancel stops it, the class of that cancel.
 type instance struct {
-	id         string
-	key        sim.JobKey
-	run        *run
-	job        Job
-	needs      []*instance
-	dependents []*instance
-	missing    string
-	skipped    bool
-	work       Work
-	outcome    Outcome
-	label      string
-	pool       *pool
-	state      int
-	readyAt    time.Time
-	startedAt  time.Time
-	endAt      time.Time
-	slot       int
-	gen        uint64
-	role       int
-	hold       *hold
-	checks     []*check
+	id          string
+	key         sim.JobKey
+	run         *run
+	job         Job
+	needs       []*instance
+	dependents  []*instance
+	missing     string
+	skipped     bool
+	work        Work
+	outcome     Outcome
+	label       string
+	pool        *pool
+	state       int
+	readyAt     time.Time
+	startedAt   time.Time
+	endAt       time.Time
+	slot        int
+	gen         uint64
+	role        int
+	hold        *hold
+	checks      []*check
+	cancelClass string
 }
 
 // failing says whether a conclusion fails a required check: anything but success, a skip or
@@ -158,7 +167,9 @@ func (m *Model) Begin(clock sim.JobClock) {
 				continue
 			}
 			asks := maxTime(o.Start, now)
-			m.push(&action{at: asks, kind: actOccupantReady, occupant: &occupant{o: o, pool: p, asks: asks}})
+			held := &occupant{o: o, pool: p, asks: asks, slot: -1}
+			m.occupants = append(m.occupants, held)
+			m.push(&action{at: asks, kind: actOccupantReady, occupant: held})
 		}
 	}
 	for i := range m.cfg.Triggered {
@@ -212,8 +223,10 @@ func (m *Model) GroupAtFront(id string, clock sim.JobClock) {
 }
 
 // GroupEnded marks the group ended: each hold of its verdict ends now, as the group's branch is
-// gone. Its jobs run on to their effective ends.
-func (m *Model) GroupEnded(id string, _ string, clock sim.JobClock) {
+// gone. A group the queue replaced or removed has its unfinished runs cancelled by the
+// cancellation policy (cancelGroup); a merged group's push to the base starts the runs its push
+// event gives (Config.Merged), at once. The other jobs run on to their effective ends.
+func (m *Model) GroupEnded(id string, reason string, clock sim.JobClock) {
 	m.clock = clock
 	g := m.groups[id]
 	if g == nil || g.ended {
@@ -221,6 +234,22 @@ func (m *Model) GroupEnded(id string, _ string, clock sim.JobClock) {
 	}
 	g.ended = true
 	m.endFrontHolds(g, holdGroupLeft)
+	switch sim.CapacityEventKind(reason) {
+	case sim.EventGroupReplaced, sim.EventGroupRemoved:
+		m.cancelGroup(g, sim.CapacityEventKind(reason))
+	case sim.EventGroupMerged:
+		if m.cfg.Merged == nil {
+			break
+		}
+		plans, err := m.cfg.Merged(g.job)
+		if err != nil {
+			clock.Incomplete(fmt.Sprintf("group %s: the runs of the push to the base after its merge: %v", id, err))
+		}
+		if len(plans) > 0 {
+			now := clock.Now()
+			m.push(&action{at: now, kind: actTrigger, trigger: &Trigger{At: now, Repo: g.job.Repo, Copy: g.job.Copy, ID: id + "|push", Runs: plans}})
+		}
+	}
 }
 
 // Wake runs everything that falls due at the clock's moment, then starts each ready job a pool has
@@ -251,21 +280,16 @@ func (m *Model) Deadline(id string, clock sim.JobClock) {
 	m.resolve(g, false, true, -1)
 }
 
-// startRun starts one run of plan: its creation and its attempt's start, and its job instances,
-// each prepared, with the instances each needs. A job no instance needs is waiting until its run's
-// start makes it ready.
+// startRun starts one run of plan: its creation, its job instances, each prepared, with the
+// instances each needs, and, unless its concurrency group holds it pending behind a run in
+// progress (enterConcurrency), its attempt's start. A job no instance needs is waiting until its
+// run's start makes it ready.
 func (m *Model) startRun(plan Run, g *group, repo, copyID, keyGroup string) *run {
 	r := &run{id: keyGroup + "|" + plan.Workflow, plan: plan, group: g, repo: repo, copy: copyID, keyGroup: keyGroup}
 	r.attempt = r.id + "|1"
-	groupID := ""
-	if g != nil {
-		groupID = g.job.ID
-	}
-	record := sim.RunRecord{Run: r.id, Attempt: r.attempt, Number: 1, Group: groupID, Event: plan.Event, Workflow: plan.Workflow,
-		Revision: plan.Revision, RevisionStatus: plan.RevisionStatus, SourceRun: plan.SourceRun}
-	created, started := record, record
+	m.runs = append(m.runs, r)
+	created := r.record("")
 	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventWorkflowCreated, Repo: repo, Copy: copyID, Run: &created})
-	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventAttemptStarted, Repo: repo, Copy: copyID, Run: &started})
 	names := map[string]int{}
 	for _, job := range plan.Jobs {
 		if job.Calls != "" {
@@ -314,7 +338,27 @@ func (m *Model) startRun(plan Run, g *group, repo, copyID, keyGroup string) *run
 			}
 		}
 	}
+	m.enterConcurrency(r)
+	if !r.pending {
+		m.attemptStarted(r)
+	}
 	return r
+}
+
+// record is the run's record, with the outcome given ("" before it completes).
+func (r *run) record(outcome string) sim.RunRecord {
+	groupID := ""
+	if r.group != nil {
+		groupID = r.group.job.ID
+	}
+	return sim.RunRecord{Run: r.id, Attempt: r.attempt, Number: 1, Group: groupID, Event: r.plan.Event, Workflow: r.plan.Workflow,
+		Revision: r.plan.Revision, RevisionStatus: r.plan.RevisionStatus, SourceRun: r.plan.SourceRun, Outcome: outcome}
+}
+
+// attemptStarted records the start of the run's attempt now.
+func (m *Model) attemptStarted(r *run) {
+	started := r.record("")
+	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventAttemptStarted, Repo: r.repo, Copy: r.copy, Run: &started})
 }
 
 // prepare gives a selected instance its role, its work, its pool and, for a job whose own work
@@ -375,9 +419,10 @@ func (m *Model) poolFor(repo string, labels []string) (*pool, string) {
 
 // readyIfDue makes a waiting instance ready once every job it needs has ended: a skipped job ends
 // there with no runner, a job with an attempt asks its pool for a slot, and one with no attempt
-// never becomes ready, so the jobs that need it wait for good.
+// never becomes ready, so the jobs that need it wait for good. No job of a run that waits pending
+// in its concurrency group, or whose cancel was requested, becomes ready.
 func (m *Model) readyIfDue(in *instance) {
-	if in.state != stateWaiting || in.missing != "" {
+	if in.state != stateWaiting || in.missing != "" || in.run.pending || in.run.cancelled {
 		return
 	}
 	for _, need := range in.needs {
@@ -449,9 +494,11 @@ func (m *Model) end(in *instance) {
 
 // completeIfDone completes a run whose every job has ended, with the outcome of its jobs: failure
 // where one failed, cancelled where one was cancelled, and success otherwise. A run with a job that
-// has no attempt never completes.
+// has no attempt never completes, nor does a run that waits pending. A completed run frees its
+// concurrency group for the run pending behind it (leaveConcurrency), and starts each workflow_run
+// run its completion starts, once.
 func (m *Model) completeIfDone(r *run) {
-	if r.completed || slices.ContainsFunc(r.instances, func(in *instance) bool { return in.state != stateEnded }) {
+	if r.completed || r.pending || slices.ContainsFunc(r.instances, func(in *instance) bool { return in.state != stateEnded }) {
 		return
 	}
 	r.completed = true
@@ -464,14 +511,16 @@ func (m *Model) completeIfDone(r *run) {
 			outcome = "failure"
 		}
 	}
-	groupID := ""
-	if r.group != nil {
-		groupID = r.group.job.ID
+	completed := r.record(outcome)
+	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventRunCompleted, Repo: r.repo, Copy: r.copy, Run: &completed})
+	m.leaveConcurrency(r)
+	for _, plan := range r.plan.Chained {
+		child := m.startRun(plan, nil, r.repo, r.copy, r.id)
+		for _, in := range child.instances {
+			m.readyIfDue(in)
+		}
+		m.completeIfDone(child)
 	}
-	m.clock.Emit(sim.CapacityEvent{Kind: sim.EventRunCompleted, Repo: r.repo, Copy: r.copy, Run: &sim.RunRecord{
-		Run: r.id, Attempt: r.attempt, Number: 1, Group: groupID, Event: r.plan.Event, Workflow: r.plan.Workflow,
-		Revision: r.plan.Revision, RevisionStatus: r.plan.RevisionStatus, SourceRun: r.plan.SourceRun, Outcome: outcome,
-	}})
 }
 
 // emitJob records the instance's job_ready, job_started or job_ended.
@@ -500,15 +549,15 @@ func (m *Model) emitJob(kind sim.CapacityEventKind, in *instance) {
 		if failing(in.outcome.Conclusion) {
 			record.FailureCauses = []string{in.outcome.Fit}
 		}
-		if in.outcome.Conclusion == "cancelled" {
+		switch {
+		case in.cancelClass != "":
+			record.CancelClass = in.cancelClass
+		case in.outcome.Conclusion == "cancelled":
 			record.CancelClass = cancelIndependent
 		}
 	}
 	m.clock.Emit(sim.CapacityEvent{Kind: kind, Repo: in.run.repo, Copy: in.run.copy, Job: record})
 }
-
-// cancelIndependent is the class of a job's own cancel, which no replacement or removal made.
-const cancelIndependent = "independent"
 
 // stepFrom is where the step named begins on the instance's intrinsic time, its whole intrinsic
 // time where its template holds no step of that name.
@@ -540,7 +589,8 @@ func maxTime(a, b time.Time) time.Time {
 	return b
 }
 
-// The kinds of the model's own moments.
+// The kinds of the model's own moments. actDispatch does nothing but wake the model, so a slot a
+// change the run made outside a wake freed, or a job it made ready, is taken at once.
 const (
 	actGroupStart = iota
 	actTrigger
@@ -551,6 +601,7 @@ const (
 	actHoldLimit
 	actOccupantReady
 	actOccupantEnd
+	actDispatch
 )
 
 // action is one moment the model put on the clock: when, the order it was put there in (the last
@@ -600,6 +651,11 @@ func (m *Model) do(a *action) {
 	case actGroupStart:
 		m.groupStart(a.group)
 	case actTrigger:
+		if pr := a.trigger.Event; pr != nil {
+			record := *pr
+			m.clock.Emit(sim.CapacityEvent{Kind: sim.EventPREvent, RecordedAt: a.trigger.RecordedAt, Provenance: sim.ProvenanceRecorded,
+				Repo: a.trigger.Repo, Copy: a.trigger.Copy, PR: &record})
+		}
 		for _, plan := range a.trigger.Runs {
 			r := m.startRun(plan, nil, a.trigger.Repo, a.trigger.Copy, a.trigger.ID)
 			for _, in := range r.instances {

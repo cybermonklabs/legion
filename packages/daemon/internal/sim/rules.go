@@ -450,6 +450,9 @@ const (
 	// its intrinsic duration from, among the recorded jobs of its workflow, event, job, matrix leg
 	// and workload revision.
 	DrawJobTemplate DrawKind = "job-template"
+	// DrawCancelDelay is a capacity run's draw of the measured request-to-stop delay a cancelled
+	// job instance takes, among the observations of the cancelling act that stops it.
+	DrawCancelDelay DrawKind = "cancel-delay"
 )
 
 // streams is the stream each kind of draw reads, the letters of the word that names it, so no
@@ -473,6 +476,7 @@ var streams = map[DrawKind]uint64{
 	DrawHeldoutDuration:   0x686f647572, // "hodur"
 	DrawHeldoutOutcome:    0x686f6f7574, // "hoout"
 	DrawJobTemplate:       0x6a6f627470, // "jobtp"
+	DrawCancelDelay:       0x636e636c64, // "cncld"
 }
 
 // draws is a run's sources, one for each kind of draw.

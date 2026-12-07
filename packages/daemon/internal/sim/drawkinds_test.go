@@ -9,9 +9,9 @@ import (
 )
 
 // newDrawKinds are the kinds the flake and held-out models and the capacity job model's choice of a
-// template draw, registered after the kinds a run already drew.
+// template and of a cancelled job's stop delay draw, registered after the kinds a run already drew.
 var newDrawKinds = []DrawKind{DrawFlakeIntroduction, DrawFlakePlacement, DrawFlakeLifetime, DrawFlakeFailure,
-	DrawHeldoutDuration, DrawHeldoutOutcome, DrawJobTemplate}
+	DrawHeldoutDuration, DrawHeldoutOutcome, DrawJobTemplate, DrawCancelDelay}
 
 // oldDrawKinds are the kinds a run drew before the new ones were registered.
 var oldDrawKinds = []DrawKind{DrawAdmission, DrawMerge, DrawConflict, DrawScenario, DrawLoop, DrawSegment,

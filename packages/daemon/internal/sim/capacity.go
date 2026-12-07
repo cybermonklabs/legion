@@ -78,7 +78,9 @@ type CapacityArrival struct {
 // repository's original re-entry waits (FitReEntry), Conflicts the fitted conflict model a
 // question the record holds no verdict of is drawn from, and Jobs the model of the jobs whose
 // reports end each group the queue builds. A recorded_schedule run plays the record's own stays
-// and groups, so it reads neither Conflicts nor Jobs.
+// and groups, so it reads no Conflicts, and its Jobs, where given, is the playback of the record's
+// own runs and jobs, told of no group. Coverage is each competitor whose contribution must span
+// the run's whole execution span [Window.From, Window.End).
 type CapacityOptions struct {
 	Mode      CapacityMode
 	Arrivals  []CapacityArrival
@@ -86,7 +88,39 @@ type CapacityOptions struct {
 	ReEntry   ReEntryFits
 	Conflicts *ConflictModel
 	Jobs      JobModel
+	Coverage  []CompetitorCoverage
 }
+
+// CompetitorCoverage is one competitor of a capacity run's runners or budgets whose record the run
+// reads over its execution span: its identity, its kind (occupancy, schedule, background caller or
+// another project's queue entries), the span [From, End) its record covers, From and End both zero
+// where it covers none, and the explicit conservative bound its source supplies for what its record
+// leaves uncovered, nil where it supplies none. A part of the span the record leaves uncovered is an
+// unknown contribution, which makes the result incomplete, unless the bound covers it.
+type CompetitorCoverage struct {
+	Competitor string
+	Kind       string
+	From, End  time.Time
+	Bound      *ContributionBound
+}
+
+// ContributionBound is an explicit conservative bound of a competitor's contribution over an
+// interval its record leaves uncovered: at most Value of Unit (runner slots held, runs, requests)
+// over the interval, with its justification.
+type ContributionBound struct {
+	Value         int
+	Unit          string
+	Justification string
+}
+
+// The kinds of a competitor (CompetitorCoverage.Kind), as the event contract names the coverage
+// the whole execution span needs.
+const (
+	CompetitorOccupancy    = "occupancy"
+	CompetitorSchedule     = "schedule"
+	CompetitorBackground   = "background_caller"
+	CompetitorQueueEntries = "queue_entries"
+)
 
 // reEntryFloor is the fewest original waits of one removal class a source class's fit draws
 // from; a class with fewer draws from the pool of its source class.
@@ -166,9 +200,10 @@ type JobModel interface {
 	// clock's moment: no group stands ahead of it, so the queue's branch is at the group's base.
 	// A group stays the front until the queue ends it.
 	GroupAtFront(group string, clock JobClock)
-	// GroupEnded tells the model the queue ended the group at the clock's moment, with why: it
-	// merged, the queue replaced it, or its entry left the queue. The model applies its
-	// cancellation policy to the work still running.
+	// GroupEnded tells the model the queue ended the group at the clock's moment, with why, the
+	// kind of the queue's change: it merged (EventGroupMerged), the queue replaced it
+	// (EventGroupReplaced), or its entry left the queue (EventGroupRemoved). The model applies
+	// its cancellation policy to the work still running.
 	GroupEnded(group string, reason string, clock JobClock)
 	// Wake runs the model at a moment it asked for.
 	Wake(clock JobClock)
@@ -177,6 +212,33 @@ type JobModel interface {
 	// instant is read before the deadline decides anything; a group the queue replaced or removed
 	// since, or resolved, gets no deadline.
 	Deadline(group string, clock JobClock)
+}
+
+// JobBoundary is a job model that names the work it holds open at the run's end, which the run's
+// boundary snapshot keeps instead of inferring its completion: each workflow attempt not
+// completed, and each job instance not ended, with the bound of what it still holds.
+type JobBoundary interface {
+	Open(end time.Time) OpenWork
+}
+
+// OpenWork is the work a job model holds open at the run's end.
+type OpenWork struct {
+	Attempts []string
+	Jobs     []OpenJob
+}
+
+// OpenJob is one job instance open at the run's end: its identity, its state (waiting for its
+// needs, ready for a slot, or running), the pool and slot it holds, the moment its run's clock has
+// it end at, the zero time where that moment is not set yet, and the bound of the runner time it
+// still takes after the end: the rest of its intrinsic work and the limit of each wait it still
+// stands in.
+type OpenJob struct {
+	Instance  string
+	State     string
+	Pool      string
+	Slot      string
+	Until     time.Time
+	Remaining time.Duration
 }
 
 // JobClock is the run as a job model reads and moves it at one moment.
@@ -214,15 +276,16 @@ type JobKey struct {
 
 // JobGroup is one group a capacity run's queue created: its identity, its repository, the copy it
 // was built for and that copy's stay, its members in order (the entries ahead, then its own copy),
-// the moment it was created and the queue settings in force then.
+// the moment it was created, and the queue settings in force then with that version's identity.
 type JobGroup struct {
-	ID       string
-	Repo     string
-	Copy     string
-	Stay     string
-	Members  []string
-	Created  time.Time
-	Settings window.QueueParams
+	ID              string
+	Repo            string
+	Copy            string
+	Stay            string
+	Members         []string
+	Created         time.Time
+	Settings        window.QueueParams
+	SettingsVersion string
 }
 
 // GroupChecks is a group's required checks as the job model froze them at its creation: the
@@ -275,13 +338,15 @@ type GroupResolution struct {
 
 // QueueCapacity is what a merge rule reads of a queue under capacity mode beside the queue's own
 // facts: the mode, each copy a source push or a source's recorded dequeue removes since the
-// rule's last step, each group resolution the job model gave since then, and the run's answer to
-// each conflict question of a copy.
+// rule's last step, each group resolution the job model gave since then, whether the queue's
+// settings changed since then (its next decision reads the settings in force after the change at
+// once), and the run's answer to each conflict question of a copy.
 type QueueCapacity struct {
-	Mode        CapacityMode
-	Removals    []CopyRemoval
-	Resolutions []GroupResolved
-	Conflicts   CopyConflicts
+	Mode            CapacityMode
+	Removals        []CopyRemoval
+	Resolutions     []GroupResolved
+	SettingsChanged bool
+	Conflicts       CopyConflicts
 }
 
 // CopyRemoval is one removal of a copy the run's clock brings to its queue: the copy's handle
@@ -391,6 +456,36 @@ const (
 	EventJobEnded             CapacityEventKind = "job_ended"
 	EventJobWaitChanged       CapacityEventKind = "job_wait_changed"
 	EventCheckReported        CapacityEventKind = "check_reported"
+	EventPREvent              CapacityEventKind = "pr_event"
+	EventSettingsChanged      CapacityEventKind = "settings_changed"
+	EventRunCancelRequested   CapacityEventKind = "run_cancel_requested"
+	EventJobCancelRequested   CapacityEventKind = "job_cancel_requested"
+	EventBoundarySnapshot     CapacityEventKind = "boundary_snapshot"
+)
+
+// The reasons a run's cancel is requested (CancelRecord.Reason): the queue replaced the group whose
+// event started it, the group's entry left the queue, or a newer run of its concurrency group
+// cancels it.
+const (
+	CancelGroupReplaced = "group_replaced"
+	CancelGroupRemoved  = "group_removed"
+	CancelConcurrency   = "concurrency"
+)
+
+// The states of a competitor's contribution over an interval its record leaves uncovered
+// (Contribution.Status): bounded by its source's explicit bound, or unknown.
+const (
+	ContributionBounded = "bounded"
+	ContributionUnknown = "unknown"
+)
+
+// The timing qualities of a settings change (SettingsRecord.TimingQuality), as the event contract
+// names them.
+const (
+	TimingExact         = "exact"
+	TimingInterval      = "interval"
+	TimingWindowAssumed = "window_assumed"
+	TimingUnknown       = "unknown"
 )
 
 // The provenance of a record: a fact of the record, a transition the run made, or the state at a
@@ -423,6 +518,80 @@ type CapacityEvent struct {
 	Job        *JobRecord
 	Wait       *WaitRecord
 	Check      *CheckRecord
+	PR         *PRRecord
+	Settings   *SettingsRecord
+	Cancel     *CancelRecord
+	Boundary   *BoundaryRecord
+}
+
+// PRRecord is one event of a copy's source pull request played on the copy's clock (pr_event): the
+// source pull request, the event's name and the activity type the record gives it ("" where it
+// gives none), the head the source stood on, the event source whose rule played it, and the
+// recorded run it copies.
+type PRRecord struct {
+	SourcePR   string
+	Event      string
+	Action     string
+	SourceHead string
+	Rule       string
+	SourceRun  int64
+}
+
+// SettingsRecord is one change of a queue's settings (settings_changed): the base branch, the
+// identity of the version that comes into force, the settings in force before it and after it,
+// whole, each nil where none are (a version with no parameters clears them), the moment the run
+// applies it, how precisely its historical moment is known, the interval that moment is known to
+// fall in (both zero where none is known), and the read, unchanged-since moment and source the
+// record gives it.
+type SettingsRecord struct {
+	BaseBranch     string
+	Version        string
+	Old, New       *window.QueueParams
+	AppliedAt      time.Time
+	TimingQuality  string
+	KnownFrom      time.Time
+	KnownTo        time.Time
+	SourceReadAt   time.Time
+	UnchangedSince time.Time
+	Source         string
+}
+
+// CancelRecord is one cancel request: of a workflow attempt (run_cancel_requested), with why, the
+// group whose change made it ("" for a concurrency cancel of a run no group started) and the
+// cancelling act of the cancellation policy that makes it; or of one job instance of that attempt
+// (job_cancel_requested), with its cause. RequestAt is the request's moment, and StopAt the
+// effective stop it gives a job that runs, the zero time for a job it stops before it starts.
+type CancelRecord struct {
+	Attempt   string
+	Instance  string
+	Reason    string
+	Group     string
+	Rule      string
+	RequestAt time.Time
+	StopAt    time.Time
+}
+
+// BoundaryRecord is what stands open at the run's end (boundary_snapshot): each copy with no
+// terminal outcome, each queue stay and group still standing, each workflow attempt not completed
+// and job instance not ended with the bound of what it still holds, and each competitor's
+// contribution over a part of the span its record leaves uncovered.
+type BoundaryRecord struct {
+	Copies        []string
+	Stays         []string
+	Groups        []string
+	Attempts      []string
+	Jobs          []OpenJob
+	Contributions []Contribution
+}
+
+// Contribution is one competitor's contribution over an interval [From, To) of the span its
+// record leaves uncovered: bounded by the explicit bound its source supplies, or unknown.
+type Contribution struct {
+	Competitor string
+	Kind       string
+	Status     string
+	From, To   time.Time
+	Bound      *ContributionBound
 }
 
 // RunRecord is one workflow run a capacity run's job model started, as it was created
@@ -610,32 +779,34 @@ type OutcomeRecord struct {
 
 // GroupRecord is one change of a group of a copy: its identity, the copy and stay it was built
 // for, its members in order, the group it replaces or the one that replaced it, why it was
-// replaced or removed, the settings frozen at its creation, its outcome and whether a timeout gave
-// it, the copies it merged and the branch, and, for a group of the record, the timing quality of
-// its recorded start. A simulated group's creation and its checks' completion also carry its
-// required checks as the job model froze them (GroupChecks): the course's version and digest,
-// each check with its mapping and, at the completion, its observed state, the check response
-// timeout and the deadline it gives, and, at the completion, the place of the check_reported
-// record that resolved the group, -1 where its creation or its deadline did.
+// replaced or removed, the settings frozen at its creation with the identity of their version, its
+// outcome and whether a timeout gave it, the copies it merged and the branch, and, for a group of
+// the record, the timing quality of its recorded start. A simulated group's creation and its
+// checks' completion also carry its required checks as the job model froze them (GroupChecks):
+// the course's version and digest, each check with its mapping and, at the completion, its
+// observed state, the check response timeout and the deadline it gives, and, at the completion,
+// the place of the check_reported record that resolved the group, -1 where its creation or its
+// deadline did.
 type GroupRecord struct {
-	Group          string
-	Stay           string
-	Members        []string
-	Replaces       string
-	Replacement    string
-	Reason         string
-	Settings       window.QueueParams
-	Outcome        string
-	TimedOut       bool
-	Merged         []string
-	TargetBranch   string
-	Timing         string
-	ChecksVersion  string
-	ChecksDigest   string
-	Checks         []RequiredCheckState
-	TimeoutMinutes int
-	CheckDeadline  time.Time
-	ResolvingEvent int
+	Group           string
+	Stay            string
+	Members         []string
+	Replaces        string
+	Replacement     string
+	Reason          string
+	Settings        window.QueueParams
+	SettingsVersion string
+	Outcome         string
+	TimedOut        bool
+	Merged          []string
+	TargetBranch    string
+	Timing          string
+	ChecksVersion   string
+	ChecksDigest    string
+	Checks          []RequiredCheckState
+	TimeoutMinutes  int
+	CheckDeadline   time.Time
+	ResolvingEvent  int
 }
 
 // JumpRecord is one jump: the copy's stay, the jump's source (inferred, where the record's exit
@@ -686,15 +857,17 @@ const (
 
 // CapacityReport is what a capacity run answers beside its issues: its mode and copy scenario,
 // whether it read jumps from the record and why not, the predecessor links its copies dropped,
-// each recorded stay outside its copies it kept in a queue, its records in order, the counts of
-// its conflict questions and re-entries, its timeouts, the resolutions it took as stale, each
-// input it lacked, and the distributions it drew from.
+// each recorded stay outside its copies it kept in a queue, each copy whose ready second falls at
+// or after the run's end and so outside its span, its records in order, the counts of its conflict
+// questions and re-entries, its timeouts, the resolutions it took as stale, each input it lacked,
+// and the distributions it drew from.
 type CapacityReport struct {
 	Mode                    CapacityMode
 	Scenario                CopyScenario
 	JumpInference           JumpInference
 	DroppedPredecessorLinks int
 	RetainedStays           []RetainedStay
+	OutsideSpan             []string
 	Events                  []CapacityEvent
 	Conflicts               CopyConflictCounts
 	ReEntry                 ReEntryCounts

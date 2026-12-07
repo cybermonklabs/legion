@@ -222,11 +222,12 @@ const passFiling PassKind = "filing"
 // arrival, a capacity run's three after the ready marks and before the merge queue's own facts —
 // first its recorded facts (passCapacity), then the job model's wakes (passJobs), the work's own
 // ends and check reports, then its groups' check deadlines (passCheckDeadline), so a check that
-// concludes at a deadline's instant is read before the deadline decides — and passTurn's after
-// them all, then passMeasure's and passPod's. The kinds of PassKinds stand four places apart so
-// the three fit between two of them.
+// concludes at a deadline's instant is read before the deadline decides — then, right after the
+// merge queue's own facts, a capacity run's inferred jumps (passJump), so a jump stands after
+// every recorded stay event of its instant, and passTurn's after them all, then passMeasure's and
+// passPod's. The kinds of PassKinds stand four places apart so the three fit between two of them.
 var kindOrder = func() map[PassKind]int {
-	order := make(map[PassKind]int, len(PassKinds)+8)
+	order := make(map[PassKind]int, len(PassKinds)+9)
 	for place, kind := range PassKinds {
 		order[kind] = 4 * place
 	}
@@ -235,6 +236,7 @@ var kindOrder = func() map[PassKind]int {
 	order[passCapacity] = order[PassMerge] - 3
 	order[passJobs] = order[PassMerge] - 2
 	order[passCheckDeadline] = order[PassMerge] - 1
+	order[passJump] = order[PassMerge] + 1
 	order[passTurn] = 4 * len(PassKinds)
 	order[passMeasure] = 4*len(PassKinds) + 1
 	order[passPod] = 4*len(PassKinds) + 2
@@ -1119,7 +1121,7 @@ func (r *run) loop() {
 // wakes the pass.
 func (r *run) apply(ev event) bool {
 	switch ev.kind {
-	case passCapacity, passJobs, passCheckDeadline:
+	case passCapacity, passJobs, passCheckDeadline, passJump:
 		return r.applyCapacity(ev)
 	case passMeasure:
 		r.record()

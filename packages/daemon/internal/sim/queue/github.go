@@ -703,7 +703,9 @@ func (s *state) start(in *inputs, e *entry, chain []int, at time.Time) {
 // capacityInputs takes in what the run's clock brought the queue since its last step under
 // capacity mode: each copy a source push or a source's recorded dequeue removes leaves with that
 // cause, and each group the job model resolved passes or fails. A resolution of a group the queue
-// has since replaced or removed is stale and changes nothing.
+// has since replaced or removed is stale and changes nothing. A change of the queue's settings
+// makes the queue's next decision at once, under the settings in force after it: it tries to
+// build at the change's instant, and sets its merge again by the new limits.
 func (s *state) capacityInputs(in *inputs, at time.Time) {
 	moved := false
 	for _, removal := range in.capacity.Removals {
@@ -729,6 +731,13 @@ func (s *state) capacityInputs(in *inputs, at time.Time) {
 				s.seal(e)
 			}
 		}
+		moved = true
+	}
+	if in.capacity.SettingsChanged {
+		if s.build.IsZero() || at.Before(s.build) {
+			s.build = at
+		}
+		s.mergeAt = time.Time{}
 		moved = true
 	}
 	if moved {

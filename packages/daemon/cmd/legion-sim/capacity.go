@@ -1,20 +1,25 @@
 package main
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/sjawhar/legion/daemon/internal/sim"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity"
+	"github.com/sjawhar/legion/daemon/internal/sim/capacity/jobs"
 	"github.com/sjawhar/legion/daemon/internal/sim/capacity/selection"
 	"github.com/sjawhar/legion/daemon/internal/sim/collect"
 	"github.com/sjawhar/legion/daemon/internal/sim/raw"
@@ -110,7 +115,8 @@ func newCapacityCommand(stdout io.Writer) *cobra.Command {
 	inputs.Flags().StringVar(&out, "out", "", "the gzip JSON capacity input file to write atomically")
 	inputs.Flags().StringVar(&selectionInput, "selection-input", "", "the selection input a source-(4) candidate's generator capture is read from (optional)")
 	return group(&cobra.Command{Use: "capacity", Short: "prepare recorded capacity replay inputs"}, inputs, newManifestCommand(stdout),
-		newSelectionInputCommand(stdout), newSelectCommand(stdout), newPoliciesCommand(stdout), newSourcesCommand(stdout))
+		newSelectionInputCommand(stdout), newSelectCommand(stdout), newPoliciesCommand(stdout), newSourcesCommand(stdout),
+		newCapacityRunCommand(stdout))
 }
 
 // newPoliciesCommand is `legion-sim capacity policies --capacity-input <file> --workload
@@ -415,4 +421,361 @@ func newSelectCommand(stdout io.Writer) *cobra.Command {
 	cmd.Flags().StringVar(&workload, "workload", "", "historical, or the candidate's final head commit")
 	cmd.Flags().StringVar(&out, "out", "", "the selection document to write atomically")
 	return cmd
+}
+
+// The rules a capacity run runs under: the simulator's own defaults for a window whose issues the
+// run does not touch. A copy is no issue of the window, so the admission rule (the daemon's own,
+// record.MainRule) and the priority rule (the line by rank) read only the window's own issues,
+// and the merge rule is GitHub's merge queue, the one rule a capacity run plays.
+const (
+	capacityAdmission = "main"
+	capacityMerge     = "github-queue"
+	capacityPriority  = "rank"
+)
+
+// The values of `capacity run --multiplicity`: each source's first copy alone, the recorded load,
+// or every copy the arrival manifest holds.
+const (
+	multiplicityOne      = "one"
+	multiplicityManifest = "manifest"
+)
+
+// shownReasons is how many of a run's reasons for an incomplete result the summary prints, after
+// their count; the rest are counted on the line that follows.
+const shownReasons = 20
+
+// newCapacityRunCommand is `legion-sim capacity run --window <file> --capacity-input <file>
+// --manifest <file> --sources <file> --selection-input <file> --runner-policy <file>
+// --cancellation-policy <file> --mode <recorded_schedule|simulated_historical|candidate>
+// --multiplicity <one|manifest> --workload <historical|sha> --seeds <list> --scenarios <list>`:
+// it reads each input strictly and holds them to one another (they name one window, one capacity
+// input and one workload), selects each recorded event's runs (selection.SelectRecorded; a
+// repository whose prepared selection facts the input lacks has its runs incomplete, named),
+// runs the capacity run in memory once for each seed and scenario, each with a job model of its
+// own, and prints a short summary of each: its runs, its jobs, the peak occupancy of each pool,
+// and its verdict, incomplete with each reason where it is. It writes no stream file and no
+// report, and reads no network.
+func newCapacityRunCommand(stdout io.Writer) *cobra.Command {
+	var f capacityRunFlags
+	cmd := &cobra.Command{
+		Use:   "run",
+		Short: "run the capacity replay of a window in memory for each seed and scenario, and summarize each run, without network reads",
+		Long: "Run the capacity replay of a window: the arrival manifest's copies through GitHub's merge queue on the\n" +
+			"simulator's clock, with the recorded event sources, the selection of each event's runs, the runner pools and\n" +
+			"the cancellation policy of the workload. recorded_schedule plays the record's runs and jobs at their recorded\n" +
+			"times, each checked against its proven workflow revision, and fails where one would not have started;\n" +
+			"simulated_historical and candidate run the simulated queue and jobs. Each seed and scenario is one run, with\n" +
+			"a job model of its own. The run reads the window's own issues under the simulator's defaults for a run\n" +
+			"that touches no issue: the daemon's admission rule `main` and the priority rule `rank`, with GitHub's merge\n" +
+			"queue, `github-queue`. It prints each run's runs, jobs, peak occupancy of each pool and verdict, with\n" +
+			"each reason a result is incomplete; it writes no stream file and no report.",
+		Args: noArguments,
+		RunE: func(*cobra.Command, []string) error { return f.run(stdout) },
+	}
+	flags := cmd.Flags()
+	flags.StringVar(&f.window, "window", "", "the window of the replay span")
+	flags.StringVar(&f.capacityInput, "capacity-input", "", "the capacity input that capacity inputs wrote from the window")
+	flags.StringVar(&f.manifest, "manifest", "", "the arrival manifest that capacity manifest drew over the window")
+	flags.StringVar(&f.sources, "sources", "", "the event-source manifest that capacity sources wrote")
+	flags.StringVar(&f.selectionInput, "selection-input", "", "the selection input that capacity selection-input wrote")
+	flags.StringVar(&f.runnerPolicy, "runner-policy", "", "the runner policy that capacity policies wrote for the workload")
+	flags.StringVar(&f.cancellationPolicy, "cancellation-policy", "", "the cancellation policy that capacity policies wrote for the workload")
+	flags.StringVar(&f.mode, "mode", "", "recorded_schedule, simulated_historical or candidate")
+	flags.StringVar(&f.multiplicity, "multiplicity", "", "one, each source's first copy, or manifest, every copy the arrival manifest holds")
+	flags.StringVar(&f.workload, "workload", "", "historical, for the two historical modes, or the candidate's final head commit")
+	flags.StringVar(&f.seeds, "seeds", "", "the seeds, a whole number, a range <from>-<to>, or a list of either separated by commas")
+	flags.StringVar(&f.scenarios, "scenarios", "", "the copy conflict scenarios, a list of fitted, all_conflict and no_conflict separated by commas")
+	return cmd
+}
+
+// capacityRunFlags is what `capacity run` was given.
+type capacityRunFlags struct {
+	window, capacityInput, manifest, sources, selectionInput, runnerPolicy, cancellationPolicy string
+	mode, multiplicity, workload, seeds, scenarios                                             string
+}
+
+// capacityRunInputs is what every run of one `capacity run` reads: the window, the capacity input,
+// the arrival copies, the event sources, the selection document, the two policies, the competing
+// coverage, the recorded play of recorded-schedule mode, and each fact the inputs lack.
+type capacityRunInputs struct {
+	mode         sim.CapacityMode
+	w            window.Window
+	in           capacity.Inputs
+	arrivals     []sim.CapacityArrival
+	sources      capacity.EventSources
+	doc          selection.Document
+	runner       capacity.RunnerPolicy
+	cancellation capacity.CancellationPolicy
+	coverage     []sim.CompetitorCoverage
+	play         capacity.RecordedPlay
+	multiplicity bool
+	gaps         []string
+}
+
+func (f capacityRunFlags) run(stdout io.Writer) error {
+	for _, field := range []struct{ flag, value string }{{"--window", f.window}, {"--capacity-input", f.capacityInput}, {"--manifest", f.manifest},
+		{"--sources", f.sources}, {"--selection-input", f.selectionInput}, {"--runner-policy", f.runnerPolicy},
+		{"--cancellation-policy", f.cancellationPolicy}, {"--mode", f.mode}, {"--multiplicity", f.multiplicity}, {"--workload", f.workload},
+		{"--seeds", f.seeds}, {"--scenarios", f.scenarios}} {
+		if field.value == "" {
+			return usageError{fmt.Errorf("%s is required", field.flag)}
+		}
+	}
+	word, err := capacity.ParseMode(f.mode)
+	if err != nil {
+		return usageError{fmt.Errorf("--mode: %w", err)}
+	}
+	mode := sim.CapacityMode(word)
+	historical := mode != sim.ModeCandidate
+	switch {
+	case f.multiplicity != multiplicityOne && f.multiplicity != multiplicityManifest:
+		return usageError{fmt.Errorf("--multiplicity %q is neither %s nor %s", f.multiplicity, multiplicityOne, multiplicityManifest)}
+	case historical && f.workload != selection.WorkloadHistorical:
+		return usageError{fmt.Errorf("--workload %q: a %s run plays the historical workflows, --workload %s", f.workload, mode, selection.WorkloadHistorical)}
+	case !historical && f.workload == selection.WorkloadHistorical:
+		return usageError{fmt.Errorf("--workload: a %s run plays the candidate's final head, which --workload names", mode)}
+	}
+	seeds, err := seedsNamed(f.seeds, 0)
+	if err != nil {
+		return usageError{err}
+	}
+	scenarios, err := scenariosNamed(f.scenarios)
+	if err != nil {
+		return usageError{err}
+	}
+	inputs, err := f.read(mode)
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(stdout, "mode: %s\nworkload: %s\nmultiplicity: %s, %d arrivals\nspan: %s to %s\nrules: %s, %s, %s\n", mode, f.workload, f.multiplicity,
+		len(inputs.arrivals), inputs.w.From.UTC().Format(time.RFC3339), inputs.w.End().UTC().Format(time.RFC3339), capacityAdmission, capacityMerge, capacityPriority)
+	for _, seed := range seeds {
+		for _, scenario := range scenarios {
+			report, err := inputs.runOnce(seed, scenario)
+			if err != nil {
+				return err
+			}
+			printCapacityRun(stdout, seed, scenario, report, inputs.gaps)
+		}
+	}
+	return nil
+}
+
+// scenariosNamed is the copy conflict scenarios a comma list names, each once.
+func scenariosNamed(text string) ([]sim.CopyScenario, error) {
+	known := []sim.CopyScenario{sim.CopyScenarioFitted, sim.CopyScenarioAllConflict, sim.CopyScenarioNoConflict}
+	var out []sim.CopyScenario
+	for part := range strings.SplitSeq(text, ",") {
+		scenario := sim.CopyScenario(strings.TrimSpace(part))
+		switch {
+		case !slices.Contains(known, scenario):
+			return nil, fmt.Errorf("--scenarios %q: %q is none of %s, %s and %s", text, part, known[0], known[1], known[2])
+		case slices.Contains(out, scenario):
+			return nil, fmt.Errorf("--scenarios %q names %s twice", text, scenario)
+		}
+		out = append(out, scenario)
+	}
+	return out, nil
+}
+
+// read reads each input strictly, holds them to one another, and prepares what every run reads.
+func (f capacityRunFlags) read(mode sim.CapacityMode) (capacityRunInputs, error) {
+	out := capacityRunInputs{mode: mode, multiplicity: f.multiplicity == multiplicityManifest}
+	w, windowDigest, err := window.Read(f.window, "")
+	if err != nil {
+		return out, err
+	}
+	in, inputDigest, err := capacity.ReadInputs(f.capacityInput, "")
+	if err != nil {
+		return out, err
+	}
+	m, _, err := capacity.ReadManifest(f.manifest)
+	if err != nil {
+		return out, err
+	}
+	sources, _, err := capacity.ReadEventSources(f.sources)
+	if err != nil {
+		return out, err
+	}
+	filters, _, err := selection.ReadSelectionInput(f.selectionInput)
+	if err != nil {
+		return out, err
+	}
+	runner, _, err := capacity.ReadRunnerPolicy(f.runnerPolicy)
+	if err != nil {
+		return out, err
+	}
+	cancellation, _, err := capacity.ReadCancellationPolicy(f.cancellationPolicy)
+	if err != nil {
+		return out, err
+	}
+	switch {
+	case in.WindowDigest != windowDigest:
+		return out, fmt.Errorf("the capacity input was built from the window %s, not this one (%s)", in.WindowDigest, windowDigest)
+	case m.WindowDigest != windowDigest:
+		return out, fmt.Errorf("the arrival manifest was drawn over the window %s, not this one (%s)", m.WindowDigest, windowDigest)
+	case runner.CapacityInputDigest != inputDigest || runner.Workload != f.workload:
+		return out, fmt.Errorf("the runner policy is of the capacity input %s and the workload %q, not of this input (%s) and %q", runner.CapacityInputDigest, runner.Workload, inputDigest, f.workload)
+	case cancellation.CapacityInputDigest != inputDigest || cancellation.Workload != f.workload:
+		return out, fmt.Errorf("the cancellation policy is of the capacity input %s and the workload %q, not of this input (%s) and %q", cancellation.CapacityInputDigest, cancellation.Workload, inputDigest, f.workload)
+	}
+	if err := sources.AccountsFor(w, windowDigest, in, inputDigest); err != nil {
+		return out, err
+	}
+	doc, gaps, err := selectionDocument(in, filters, f.workload)
+	if err != nil {
+		return out, err
+	}
+	out.w, out.in, out.sources, out.doc, out.runner, out.cancellation = w, in, sources, doc, runner, cancellation
+	out.arrivals = jobs.ArrivalsOf(m, out.multiplicity)
+	out.gaps = gaps
+	for _, gap := range sources.Gaps() {
+		out.gaps = append(out.gaps, "event sources: "+gap.Repository+" "+gap.Subject+": "+gap.Reason)
+	}
+	for _, gap := range runner.Incomplete {
+		out.gaps = append(out.gaps, "runner policy: "+gap.Repository+" "+gap.Subject+": "+gap.Reason)
+	}
+	for _, gap := range cancellation.Incomplete {
+		out.gaps = append(out.gaps, "cancellation policy: "+gap.Repository+" "+gap.Subject+": "+gap.Reason)
+	}
+	out.coverage = jobs.CoverageOf(runner)
+	for _, src := range sources.Sources {
+		if src.SourceKind == nil || *src.SourceKind != capacity.SourceSchedule {
+			continue
+		}
+		// A schedule's record is the capacity input's runs, read over the input's reach, where the
+		// source holds every event of the class; else its record covers no part of the span.
+		coverage := sim.CompetitorCoverage{Competitor: src.SourceID, Kind: sim.CompetitorSchedule}
+		if src.CoverageComplete {
+			coverage.From, coverage.End = in.From, in.End
+		}
+		out.coverage = append(out.coverage, coverage)
+	}
+	if mode == sim.ModeRecordedSchedule {
+		if out.play, err = capacity.RecordedSchedule(in, doc, w.From, w.End()); err != nil {
+			return out, err
+		}
+	}
+	return out, nil
+}
+
+// selectionDocument is the selection of each recorded event of in under workload: the
+// repositories whose prepared selection facts the input holds are selected as `capacity select`
+// selects them (selection.SelectRecorded), and each recorded run of a project repository whose
+// facts it lacks is incomplete, which names it, never selected from a guess; such a repository is
+// named among the gaps.
+func selectionDocument(in capacity.Inputs, filters selection.SelectionInput, workload string) (selection.Document, []string, error) {
+	prepared := map[string]*raw.CapacityRepository{}
+	var gaps []string
+	var unselected []selection.EventSelection
+	for _, repo := range slices.Sorted(maps.Keys(in.Repositories)) {
+		r := in.Repositories[repo]
+		if r == nil || r.Coverage == nil || r.Coverage.OccupancyOnly {
+			continue
+		}
+		if in.Selection[repo] != nil {
+			prepared[repo] = r
+			continue
+		}
+		reason := "the capacity input holds no prepared selection facts of " + repo + " (capacity inputs with its clone prepares them), so its runs' selection is incomplete"
+		gaps = append(gaps, reason)
+		for _, run := range r.Runs {
+			unselected = append(unselected, selection.EventSelection{Repository: repo, Event: run.Event, HeadSHA: run.HeadSHA, HeadBranch: run.HeadBranch,
+				Created: run.Created.Truncate(time.Second), Status: selection.StatusIncomplete,
+				Runs: []selection.RunSelection{{Run: run.ID, Attempt: run.Attempt, Workflow: run.Path, Status: selection.StatusIncomplete, Reason: reason}}})
+		}
+	}
+	doc, err := selection.SelectRecorded(prepared, in.Selection, filters, workload)
+	if err != nil {
+		return selection.Document{}, nil, err
+	}
+	doc.Events = append(doc.Events, unselected...)
+	return doc, gaps, nil
+}
+
+// runOnce is one capacity run of the inputs at seed under scenario, with a job model of its own:
+// recorded-schedule mode's playback of the recorded play, or a simulated mode's job model over the
+// templates, outcome fits, pools and bound event sources of the inputs.
+func (c capacityRunInputs) runOnce(seed uint64, scenario sim.CopyScenario) (*sim.CapacityReport, error) {
+	opts := sim.Options{Admission: capacityAdmission, Merge: capacityMerge, Priority: capacityPriority, Seed: seed,
+		Capacity: &sim.CapacityOptions{Mode: c.mode, Arrivals: c.arrivals, Scenario: scenario, ReEntry: sim.FitReEntry(c.w), Coverage: c.coverage}}
+	var extra []string
+	if c.mode == sim.ModeRecordedSchedule {
+		opts.Capacity.Jobs = jobs.NewRecorded(c.play)
+	} else {
+		templates, gaps, err := capacity.JobTemplates(c.in)
+		if err != nil {
+			return nil, err
+		}
+		pools, poolGaps := jobs.PoolsOf(c.runner, c.in)
+		bound, err := jobs.Binding{Mode: c.mode, Inputs: c.in, Sources: c.sources, Document: c.doc, Arrivals: c.arrivals, Pools: pools,
+			From: c.w.From, End: c.w.End(), Multiplicity: c.multiplicity}.Bind()
+		if err != nil {
+			return nil, err
+		}
+		cancellation := c.cancellation
+		model, err := jobs.New(jobs.Config{Mode: c.mode, Pools: bound.Pools, Runs: bound.Runs, Merged: bound.Merged,
+			Durations: jobs.RecordedDurations(templates), Outcomes: jobs.NewFittedOutcomes(capacity.OutcomeCounts(c.in, c.cancellation)),
+			Triggered: bound.Triggered, Cancellation: &cancellation})
+		if err != nil {
+			return nil, err
+		}
+		conflicts := sim.FitConflicts(sim.WindowStretches(c.w))
+		opts.Capacity.Jobs, opts.Capacity.Conflicts = model, &conflicts
+		for _, gap := range gaps {
+			extra = append(extra, "job templates: "+gap.Repository+" "+gap.Subject+": "+gap.Reason)
+		}
+		for _, gap := range poolGaps {
+			extra = append(extra, "pools: "+gap.Subject+": "+gap.Reason)
+		}
+		extra = append(extra, bound.Gaps...)
+	}
+	got, err := sim.Run(c.w, opts)
+	if err != nil {
+		return nil, err
+	}
+	got.Capacity.Incomplete = append(got.Capacity.Incomplete, extra...)
+	return got.Capacity, nil
+}
+
+// printCapacityRun writes one run's summary: its seed and scenario, the runs and job instances it
+// started (the competing repositories' recorded jobs apart), the peak occupancy of each pool, and
+// its verdict, complete, or incomplete with the count of its reasons and each of the first of
+// them, the inputs' own gaps first.
+func printCapacityRun(stdout io.Writer, seed uint64, scenario sim.CopyScenario, report *sim.CapacityReport, gaps []string) {
+	runs, started, competing := 0, 0, 0
+	running, peak := map[string]int{}, map[string]int{}
+	for _, ev := range report.Events {
+		switch {
+		case ev.Kind == sim.EventWorkflowCreated:
+			runs++
+		case ev.Kind == sim.EventJobStarted && ev.Job != nil:
+			if ev.Job.Attempt == "" {
+				competing++
+			} else {
+				started++
+			}
+			pool := cmp.Or(ev.Job.Pool, "recorded runners")
+			running[pool]++
+			peak[pool] = max(peak[pool], running[pool])
+		case ev.Kind == sim.EventJobEnded && ev.Job != nil && ev.Job.SlotReleased:
+			running[cmp.Or(ev.Job.Pool, "recorded runners")]--
+		}
+	}
+	fmt.Fprintf(stdout, "run: seed %d, scenario %s\n  runs: %d\n  jobs: %d started, %d competing recorded jobs\n", seed, scenario, runs, started, competing)
+	for _, pool := range slices.Sorted(maps.Keys(peak)) {
+		fmt.Fprintf(stdout, "  peak occupancy: %s %d\n", pool, peak[pool])
+	}
+	reasons := append(slices.Clone(gaps), report.Incomplete...)
+	if len(reasons) == 0 {
+		fmt.Fprintf(stdout, "  verdict: complete\n")
+		return
+	}
+	fmt.Fprintf(stdout, "  verdict: incomplete, %d reasons\n", len(reasons))
+	for _, reason := range reasons[:min(len(reasons), shownReasons)] {
+		fmt.Fprintf(stdout, "  reason: %s\n", reason)
+	}
+	if len(reasons) > shownReasons {
+		fmt.Fprintf(stdout, "  reasons not shown: %d more\n", len(reasons)-shownReasons)
+	}
 }

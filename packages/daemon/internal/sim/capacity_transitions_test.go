@@ -267,6 +267,16 @@ func crShow(got sim.Result) string {
 			fmt.Fprintf(&b, " question=%s point=%s reused=%t", ev.Conflict.Question, ev.Conflict.Point, ev.Conflict.Reused)
 		case ev.Stay != nil:
 			fmt.Fprintf(&b, " stay=%s reason=%s cause=%s", ev.Stay.Stay, ev.Stay.Reason, ev.Stay.RunCause)
+		case ev.Cancel != nil:
+			fmt.Fprintf(&b, " cancel=%s job=%s reason=%s rule=%s stop=%s", ev.Cancel.Attempt, ev.Cancel.Instance, ev.Cancel.Reason, ev.Cancel.Rule,
+				ev.Cancel.StopAt.UTC().Format("15:04:05.9"))
+		case ev.Settings != nil:
+			fmt.Fprintf(&b, " settings=%s old=%v new=%v", ev.Settings.Version, ev.Settings.Old, ev.Settings.New)
+		case ev.PR != nil:
+			fmt.Fprintf(&b, " pr=%s %s/%s run=%d", ev.PR.SourcePR, ev.PR.Event, ev.PR.Action, ev.PR.SourceRun)
+		case ev.Boundary != nil:
+			fmt.Fprintf(&b, " copies=%v stays=%v groups=%v attempts=%v jobs=%+v", ev.Boundary.Copies, ev.Boundary.Stays, ev.Boundary.Groups,
+				ev.Boundary.Attempts, ev.Boundary.Jobs)
 		}
 		b.WriteByte('\n')
 	}
@@ -296,15 +306,27 @@ func TestCapacityTransitions(t *testing.T) {
 		test func(t *testing.T)
 	}{
 		{1, crGroupCreatedRow},
+		{2, crReplacedBeforeEndRow},
 		{3, crConclusionAtDeadlineRow},
 		{4, crReplacedDeadlineRow},
 		{5, crMissingContextRow},
 		{6, crEarlyPostRow},
 		{7, crHoldBehindFrontRow},
+		{8, crSettingsAtStepRow},
+		{9, crSpanEdgesRow},
+		{10, crJobAtEndRow},
+		{11, crReEntryAtEndRow},
 		{12, crPoolRow},
+		{13, crChainRow},
+		{14, crScheduleRow},
+		{15, crTwoCopiesRow},
 		{16, crEarlyResolutionRow},
 		{17, crPostBeforeEndRow},
 		{18, crLengthenedHoldRow},
+		{19, crRecordedJumpRow},
+		{20, crCancelInProgressRow},
+		{21, crPendingRow},
+		{22, crSettingsClearedRow},
 		{23, crCourseRow},
 		{24, crLargePullRequestRow},
 	} {
@@ -767,6 +789,604 @@ func crLargePullRequestRow(t *testing.T) {
 			if len(reports) != 1 || !reports[0].At.Equal(crAt(t, row.job)) || reports[0].Check.Context != "ci-ok" || reports[0].Check.Conclusion != row.conclusion {
 				t.Fatalf("the run's check reports: %+v", reports)
 			}
+		})
+	}
+}
+
+// crAct is one act of a controlled cancellation policy with its one measured request-to-stop
+// delay.
+type crAct struct {
+	act   string
+	delay time.Duration
+}
+
+// crPolicy is a cancellation policy of the rows' repository and revision that holds each act
+// given, each with its one measured delay.
+func crPolicy(acts ...crAct) *capacity.CancellationPolicy {
+	p := &capacity.CancellationPolicy{Workload: "historical"}
+	at := capacity.RevisionActs{Repository: capRepo, Revision: crRev}
+	for _, a := range acts {
+		at.Acts = append(at.Acts, capacity.ActPresence{Act: a.act, Evidence: "the rows' controlled policy"})
+		p.Acts = append(p.Acts, capacity.CancelActPolicy{Act: a.act, Timing: capacity.TimingMeasured,
+			Observations: []capacity.StopObservation{{DelaySeconds: int64(a.delay / time.Second)}}})
+	}
+	p.Revisions = []capacity.RevisionActs{at}
+	return p
+}
+
+// crCancels is each cancel request of kind of the attempt named.
+func crCancels(got sim.Result, kind sim.CapacityEventKind, attempt string) []sim.CapacityEvent {
+	var out []sim.CapacityEvent
+	for _, ev := range got.Capacity.Events {
+		if ev.Kind == kind && ev.Cancel != nil && ev.Cancel.Attempt == attempt {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// crRunAt holds that the attempt named has exactly one run record of kind, at the clock given, and
+// answers it.
+func crRunAt(t *testing.T, got sim.Result, kind sim.CapacityEventKind, attempt, clock string) sim.CapacityEvent {
+	t.Helper()
+	var records []sim.CapacityEvent
+	for _, ev := range got.Capacity.Events {
+		if ev.Kind == kind && ev.Run != nil && ev.Run.Attempt == attempt {
+			records = append(records, ev)
+		}
+	}
+	if len(records) != 1 || !records[0].At.Equal(crAt(t, clock)) {
+		t.Fatalf("%s of %s: %d records at %v; want one at %s; the run's records:\n%s", kind, attempt, len(records), crMoments(records), clock, crShow(got))
+	}
+	return records[0]
+}
+
+// crAttemptJob holds that the job named of the attempt named has exactly one record of kind, at the
+// clock given, and answers it.
+func crAttemptJob(t *testing.T, got sim.Result, kind sim.CapacityEventKind, attempt, name, clock string) sim.CapacityEvent {
+	t.Helper()
+	var records []sim.CapacityEvent
+	for _, ev := range got.Capacity.Events {
+		if ev.Kind == kind && ev.Job != nil && ev.Job.Attempt == attempt && ev.Job.Name == name {
+			records = append(records, ev)
+		}
+	}
+	if len(records) != 1 || !records[0].At.Equal(crAt(t, clock)) {
+		t.Fatalf("%s of %s in %s: %d records at %v; want one at %s; the run's records:\n%s", kind, name, attempt, len(records), crMoments(records), clock, crShow(got))
+	}
+	return records[0]
+}
+
+// crBoundary is the run's one boundary snapshot, which stands at the window's end, 20:00.
+func crBoundary(t *testing.T, got sim.Result) *sim.BoundaryRecord {
+	t.Helper()
+	records := capEvents(got, sim.EventBoundarySnapshot, "")
+	if len(records) != 1 || !records[0].At.Equal(crAt(t, "20:00")) || records[0].Provenance != sim.ProvenanceBoundary {
+		t.Fatalf("the run made the boundary snapshots %v; want one at 20:00\n%s", crMoments(records), crShow(got))
+	}
+	return records[0].Boundary
+}
+
+// crTriggerAttempt is the attempt of the run of workflow the copy's event at the clock starts, as
+// the job model names it: the event's identity, the workflow and the attempt's number.
+func crTriggerAttempt(copyID, clock, workflow string) string {
+	return "pr:" + copyID + "@" + clock + "|" + workflow + "|1"
+}
+
+// crTrigger is the copy's own event at the clock that starts the runs given.
+func crTrigger(t *testing.T, copyID, clock string, runs ...jobs.Run) jobs.Trigger {
+	t.Helper()
+	return jobs.Trigger{At: crAt(t, clock), Repo: capRepo, Copy: copyID, ID: "pr:" + copyID + "@" + clock, Runs: runs}
+}
+
+// Row (2). The pool has one slot. Copies of #10 and #20 enter at 10:00, and both groups are
+// created at 10:00:10, #20's on #10's. #10's `build` takes the slot there and fails at 10:05:10,
+// which fails its group at the front; #20's `build`, ready since 10:00:10, takes the freed slot at
+// once, and the queue's step then removes #10 and replaces #20's group. The replacement requests
+// the cancel of #20's run (run_cancel_requested, reason group_replaced) and of its running `build`
+// (job_cancel_requested) at 10:05:10, by the started act, whose one measured delay is 40 s: the
+// job ends cancelled at its effective stop, 10:05:50, and holds its slot until then. The
+// replacement group, created 20 s after the replacement, at 10:05:30, has its `build` ready then,
+// and that job takes the freed slot at 10:05:50.
+func crReplacedBeforeEndRow(t *testing.T) {
+	world := newCRWorld()
+	a := world.run(crCI, "merge_group", crJob{key: "build", work: 5 * time.Minute, outcome: "failure"})
+	b := world.run(crQuick, "merge_group", crJob{key: "build", work: 30 * time.Minute, outcome: "success"})
+	got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10"), capPull(t, 20, "h20")), world, jobs.Config{
+		Course: crCourse(t, "build"), Pools: []jobs.Pool{crPool(1)}, Cancellation: crPolicy(crAct{raw.StartedAct.Name, 40 * time.Second}),
+		Runs: crByCopy(map[string][]jobs.Run{capID(10, 1): {a}, capID(20, 1): {b}}),
+	}, capCopy(t, 10, 1, "h10", "10:00"), capCopy(t, 20, 1, "h20", "10:00"))
+	replaced, replacement := crGroup(20, 1, 1), crGroup(20, 1, 2)
+	group := crOne(t, got, sim.EventGroupReplaced, replaced, "10:05:10")
+	started := crJobAt(t, got, sim.EventJobStarted, replaced, "build", "10:05:10")
+	runCancel := crCancels(got, sim.EventRunCancelRequested, started.Job.Attempt)
+	jobCancel := crCancels(got, sim.EventJobCancelRequested, started.Job.Attempt)
+	if len(runCancel) != 1 || !runCancel[0].At.Equal(crAt(t, "10:05:10")) || runCancel[0].Cancel.Reason != sim.CancelGroupReplaced ||
+		runCancel[0].Cancel.Group != replaced || runCancel[0].Cancel.Rule != raw.StartedAct.Name ||
+		len(jobCancel) != 1 || !jobCancel[0].At.Equal(crAt(t, "10:05:10")) || jobCancel[0].Cancel.Instance != started.Job.Instance ||
+		!jobCancel[0].Cancel.StopAt.Equal(crAt(t, "10:05:50")) {
+		t.Fatalf("the replacement's cancel requests: %+v and %+v\n%s", runCancel, jobCancel, crShow(got))
+	}
+	ended := crJobAt(t, got, sim.EventJobEnded, replaced, "build", "10:05:50")
+	if e := ended.Job; e.Outcome != "cancelled" || e.CancelClass != "group_replacement" || !e.SlotReleased || e.Slot != started.Job.Slot {
+		t.Fatalf("the cancelled build ended as %+v", *e)
+	}
+	next := crJobAt(t, got, sim.EventJobStarted, replacement, "build", "10:05:50")
+	if !next.Job.ReadyAt.Equal(crAt(t, "10:05:30")) || next.Job.Slot != started.Job.Slot {
+		t.Fatalf("the replacement's build started as %+v", *next.Job)
+	}
+	if crPlace(got, group) >= crPlace(got, runCancel[0]) || crPlace(got, runCancel[0]) >= crPlace(got, jobCancel[0]) {
+		t.Fatalf("the replacement, the run's cancel and the job's cancel stand out of order\n%s", crShow(got))
+	}
+}
+
+// crSettingsWindow is the window of the settings rows: the copies' pull requests, the settings in
+// force from midnight, and each later version given at its moment, from the queue's history.
+func crSettingsWindow(t *testing.T, first window.QueueParams, later ...window.QueueSettings) window.Window {
+	t.Helper()
+	w := capWindow(t, capPull(t, 10, "h10"), capPull(t, 20, "h20"))
+	w.Repositories[capRepo].QueueSettings = append([]window.QueueSettings{{From: crAt(t, "00:00"), Params: &first, Source: "history"}}, later...)
+	return w
+}
+
+// crSettingsChanges is each settings_changed record of the run.
+func crSettingsChanges(got sim.Result) []sim.CapacityEvent {
+	return capEvents(got, sim.EventSettingsChanged, "")
+}
+
+// Row (8). The queue's settings from midnight build one group at a time with a 60 minute check
+// response timeout; its history changes them at 10:00:10 to two at a time with a 30 minute
+// timeout, and at 10:20 to a 90 minute timeout. Copies of #10 and #20 enter at 10:00, and the
+// queue's step of 10:00:10, 10 s after the entries, falls at the first change's instant: the
+// change is recorded first, with the old settings and the new whole, and the step reads the new
+// ones, so both groups are created at 10:00:10, of the version of 10:00:10, each with its deadline
+// 30 minutes on, 10:30:10. The change of 10:20 moves neither: each group keeps the settings of
+// its creation. `build` runs an hour, so at 10:30:10 #10's group times out at the front, the queue
+// removes #10 and replaces #20's group, and the replacement, created 20 s later, at 10:30:30, is
+// of the version of 10:20, its deadline 90 minutes on, at 12:00:30.
+func crSettingsAtStepRow(t *testing.T) {
+	world := newCRWorld()
+	run := world.run(crCI, "merge_group", crJob{key: "build", work: time.Hour, outcome: "success"})
+	first := window.QueueParams{MaxEntriesToBuild: 1, MaxEntriesToMerge: 1, MinEntriesToMerge: 1, CheckResponseTimeoutMinutes: 60}
+	second, third := first, first
+	second.MaxEntriesToBuild, second.CheckResponseTimeoutMinutes = 2, 30
+	third.MaxEntriesToBuild, third.CheckResponseTimeoutMinutes = 2, 90
+	w := crSettingsWindow(t, first,
+		window.QueueSettings{From: crAt(t, "10:00:10"), Params: &second, Source: "history"},
+		window.QueueSettings{From: crAt(t, "10:20"), Params: &third, Source: "history"})
+	got, _ := crPlay(t, w, world, jobs.Config{
+		Course: crCourse(t, "build"), Pools: []jobs.Pool{crPool(4)},
+		Runs: crByCopy(map[string][]jobs.Run{capID(10, 1): {run}, capID(20, 1): {run}}),
+	}, capCopy(t, 10, 1, "h10", "10:00"), capCopy(t, 20, 1, "h20", "10:00"))
+	changes := crSettingsChanges(got)
+	if len(changes) != 2 || !changes[0].At.Equal(crAt(t, "10:00:10")) || !changes[1].At.Equal(crAt(t, "10:20")) ||
+		changes[0].Settings.Old == nil || *changes[0].Settings.Old != first || changes[0].Settings.New == nil || *changes[0].Settings.New != second ||
+		changes[1].Settings.Old == nil || *changes[1].Settings.Old != second || *changes[1].Settings.New != third ||
+		changes[0].Settings.Version != capRepo+":main@2001-03-05T10:00:10Z" || changes[0].Settings.TimingQuality != sim.TimingExact {
+		t.Fatalf("the settings changes: %+v\n%s", changes, crShow(got))
+	}
+	for _, copyNumber := range []int{10, 20} {
+		created := crOne(t, got, sim.EventGroupCreated, crGroup(copyNumber, 1, 1), "10:00:10")
+		if c := created.Group; c.Settings != second || c.SettingsVersion != changes[0].Settings.Version || c.TimeoutMinutes != 30 ||
+			!c.CheckDeadline.Equal(crAt(t, "10:30:10")) || crPlace(got, created) <= crPlace(got, changes[0]) {
+			t.Fatalf("the group of #%d was created as %+v", copyNumber, *c)
+		}
+	}
+	completed := crOne(t, got, sim.EventGroupChecksCompleted, crGroup(10, 1, 1), "10:30:10")
+	replacement := crOne(t, got, sim.EventGroupCreated, crGroup(20, 1, 2), "10:30:30")
+	if !completed.Group.TimedOut || replacement.Group.SettingsVersion != capRepo+":main@2001-03-05T10:20:00Z" ||
+		replacement.Group.Settings != third || !replacement.Group.CheckDeadline.Equal(crAt(t, "12:00:30")) {
+		t.Fatalf("#10's group completed as %+v; #20's replacement was created as %+v", *completed.Group, *replacement.Group)
+	}
+}
+
+// Row (22). The queue's settings from midnight build one group at a time with a 60 minute check
+// response timeout, and its history clears them at 10:00:10: the ruleset holds no merge queue rule
+// from then on. Copies of #10 and #20 enter at 10:00, and the queue's step of 10:00:10 falls at
+// the clear's instant: the clear is recorded first, its old settings whole and its new ones null,
+// and the step reads no settings, as the run's clear of a version with no parameters does, so the
+// queue builds as many groups as GitHub's default lets it, and both are created at 10:00:10 with no
+// settings and no check response timeout, so with no deadline, which the run names incomplete.
+func crSettingsClearedRow(t *testing.T) {
+	world := newCRWorld()
+	run := world.run(crCI, "merge_group", crJob{key: "build", work: 10 * time.Minute, outcome: "success"})
+	first := window.QueueParams{MaxEntriesToBuild: 1, MaxEntriesToMerge: 1, MinEntriesToMerge: 1, CheckResponseTimeoutMinutes: 60}
+	w := crSettingsWindow(t, first, window.QueueSettings{From: crAt(t, "10:00:10"), Source: "history"})
+	got, _ := crPlay(t, w, world, jobs.Config{
+		Course: crCourse(t, "build"), Pools: []jobs.Pool{crPool(4)},
+		Runs: crByCopy(map[string][]jobs.Run{capID(10, 1): {run}, capID(20, 1): {run}}),
+	}, capCopy(t, 10, 1, "h10", "10:00"), capCopy(t, 20, 1, "h20", "10:00"))
+	changes := crSettingsChanges(got)
+	if len(changes) != 1 || !changes[0].At.Equal(crAt(t, "10:00:10")) || changes[0].Settings.Old == nil || *changes[0].Settings.Old != first ||
+		changes[0].Settings.New != nil {
+		t.Fatalf("the settings changes: %+v\n%s", changes, crShow(got))
+	}
+	for _, copyNumber := range []int{10, 20} {
+		g := crGroup(copyNumber, 1, 1)
+		created := crOne(t, got, sim.EventGroupCreated, g, "10:00:10")
+		if c := created.Group; c.Settings != (window.QueueParams{}) || c.SettingsVersion != capRepo+":main@2001-03-05T10:00:10Z" ||
+			c.TimeoutMinutes != 0 || !c.CheckDeadline.IsZero() || crPlace(got, created) <= crPlace(got, changes[0]) {
+			t.Fatalf("the group of #%d was created as %+v", copyNumber, *c)
+		}
+		if !slices.ContainsFunc(got.Capacity.Incomplete, func(s string) bool { return strings.Contains(s, g) && strings.Contains(s, "no check deadline") }) {
+			t.Fatalf("the run's incomplete inputs %v do not name %s's missing deadline", got.Capacity.Incomplete, g)
+		}
+	}
+}
+
+// Row (9). The window's span is [08:00, 20:00). The copy of #10 arrives at 08:00, its start, and
+// enters there; the copy of #20 at 19:59:59.999999999, the span's last nanosecond, and enters
+// there; the copy of #30 at 20:00, the span's end, which is outside it: it arrives at no moment of
+// the run, has no record and no outcome there, and the report names it. #20's copy is still in the
+// queue at the boundary.
+func crSpanEdgesRow(t *testing.T) {
+	world := newCRWorld()
+	got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10"), capPull(t, 20, "h20"), capPull(t, 30, "h30")), world, jobs.Config{
+		Course: crCourse(t), Pools: []jobs.Pool{crPool(1)}, Runs: crByCopy(nil),
+	}, capCopy(t, 10, 1, "h10", "08:00"), capCopy(t, 20, 1, "h20", "19:59:59.999999999"), capCopy(t, 30, 1, "h30", "20:00"))
+	for _, entered := range []struct {
+		number int
+		at     string
+	}{{10, "08:00"}, {20, "19:59:59.999999999"}} {
+		arrivals := capEvents(got, sim.EventReadyArrival, capID(entered.number, 1))
+		stay := capStayRecord(t, got, sim.EventQueueEntered, capID(entered.number, 1)+"/s1")
+		if len(arrivals) != 1 || !arrivals[0].At.Equal(crAt(t, entered.at)) || !stay.At.Equal(crAt(t, entered.at)) {
+			t.Fatalf("#%d arrived at %v and entered at %s; want both at %s", entered.number, crMoments(arrivals), stay.At, entered.at)
+		}
+	}
+	for _, ev := range got.Capacity.Events {
+		if ev.Copy == capID(30, 1) {
+			t.Fatalf("the copy outside the span has the record %+v", ev)
+		}
+	}
+	if !slices.Equal(got.Capacity.OutsideSpan, []string{capID(30, 1)}) {
+		t.Fatalf("the report names %v outside the span", got.Capacity.OutsideSpan)
+	}
+	if boundary := crBoundary(t, got); !slices.Equal(boundary.Copies, []string{capID(20, 1)}) || !slices.Equal(boundary.Stays, []string{capID(20, 1) + "/s1"}) {
+		t.Fatalf("the boundary snapshot holds %+v", *boundary)
+	}
+}
+
+// Row (10). The copy of #10 arrives at 19:00 and its group is created at 19:00:10, whose `build`,
+// two hours long, takes the pool's one slot there and would end at 21:00:10. At the span's end,
+// 20:00, it has no job_ended: the boundary snapshot holds it running on its slot, to 21:00:10, an
+// hour and 10 s after the end, with its attempt and its group open.
+func crJobAtEndRow(t *testing.T) {
+	world := newCRWorld()
+	run := world.run(crCI, "merge_group", crJob{key: "build", work: 2 * time.Hour, outcome: "success"})
+	got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10")), world, jobs.Config{
+		Course: crCourse(t, "build"), Pools: []jobs.Pool{crPool(1)}, Runs: crByCopy(map[string][]jobs.Run{capID(10, 1): {run}}),
+	}, capCopy(t, 10, 1, "h10", "19:00"))
+	g := crGroup(10, 1, 1)
+	started := crJobAt(t, got, sim.EventJobStarted, g, "build", "19:00:10")
+	if ended := crJobs(got, sim.EventJobEnded, g, "build"); len(ended) != 0 {
+		t.Fatalf("the running build ended at %v", crMoments(ended))
+	}
+	boundary := crBoundary(t, got)
+	want := sim.OpenJob{Instance: started.Job.Instance, State: "running", Pool: crPoolID, Slot: started.Job.Slot,
+		Until: crAt(t, "21:00:10"), Remaining: time.Hour + 10*time.Second}
+	if len(boundary.Jobs) != 1 || boundary.Jobs[0] != want || !slices.Equal(boundary.Attempts, []string{started.Job.Attempt}) ||
+		!slices.Equal(boundary.Groups, []string{g}) {
+		t.Fatalf("the boundary snapshot holds %+v; want the job %+v", *boundary, want)
+	}
+}
+
+// Row (11). The source of #10 was removed for failed checks at 10:02 and entered again at
+// 19:56:50, 9 h 54 min 50 s later. Its copy arrives at 10:00, its group is created at 10:00:10, and
+// its `build` fails at 10:05:10, which removes it there for failed checks: that removal matches
+// the source's, so the copy re-enters after the recorded gap, at 20:00, the span's end, which no
+// moment of the run reaches. The copy has no second stay, and its outcome at the boundary is
+// open_at_boundary.
+func crReEntryAtEndRow(t *testing.T) {
+	world := newCRWorld()
+	run := world.run(crCI, "merge_group", crJob{key: "build", work: 5 * time.Minute, outcome: "failure"})
+	source := capPull(t, 10, "h10", capStay(t, "10:01", "10:02", "failed-checks"), capStay(t, "19:56:50", "", ""))
+	got, _ := crPlay(t, crWindow(t, 180, source), world, jobs.Config{
+		Course: crCourse(t, "build"), Pools: []jobs.Pool{crPool(1)}, Runs: crByCopy(map[string][]jobs.Run{capID(10, 1): {run}}),
+	}, capCopy(t, 10, 1, "h10", "10:00"))
+	left := capStayRecord(t, got, sim.EventQueueStayEnded, capID(10, 1)+"/s1")
+	if s := left.Stay; !left.At.Equal(crAt(t, "10:05:10")) || s.RunCause != raw.RemovalFailedChecks || !s.Matched || s.ReEntryOrigin != sim.ReEntryRecorded ||
+		s.ReEntryDelay != 9*time.Hour+54*time.Minute+50*time.Second || !s.ReEntryAllowed || s.ReplacementStay != "" {
+		t.Fatalf("the stay ended at %s as %+v", left.At, *s)
+	}
+	if entered := capEvents(got, sim.EventQueueEntered, capID(10, 1)); len(entered) != 1 {
+		t.Fatalf("the copy entered at %v; want its first stay alone", crMoments(entered))
+	}
+	outcomes := capEvents(got, sim.EventCopyOutcome, capID(10, 1))
+	if len(outcomes) != 1 || !outcomes[0].At.Equal(crAt(t, "20:00")) || outcomes[0].Outcome.Outcome != sim.OutcomeOpen || outcomes[0].Provenance != sim.ProvenanceBoundary {
+		t.Fatalf("the copy's outcomes: %+v", outcomes)
+	}
+	if boundary := crBoundary(t, got); !slices.Equal(boundary.Copies, []string{capID(10, 1)}) || len(boundary.Stays) != 0 {
+		t.Fatalf("the boundary snapshot holds %+v", *boundary)
+	}
+}
+
+// Row (13). The copy's own event at 10:00 starts a ci.yaml run of `build` (10 minutes) and `lint`
+// (5 minutes) on the pool's one slot, whose completion starts image.yaml's workflow_run run.
+// `build` runs from 10:00 to 10:10, `lint` then waits for the slot and runs to 10:15: the parent
+// completes at its replayed 10:15, and the chain starts there once, not at `build`'s or `lint`'s
+// own ends; its `publish` (3 minutes) takes the slot at 10:15 and ends at 10:18.
+func crChainRow(t *testing.T) {
+	world := newCRWorld()
+	const image = ".github/workflows/image.yaml"
+	parent := world.run(crCI, "pull_request", crJob{key: "build", work: 10 * time.Minute, outcome: "success"},
+		crJob{key: "lint", work: 5 * time.Minute, outcome: "success"})
+	parent.Chained = []jobs.Run{world.run(image, "workflow_run", crJob{key: "publish", work: 3 * time.Minute, outcome: "success"})}
+	copyID := capID(10, 1)
+	got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10")), world, jobs.Config{
+		Course: crCourse(t), Pools: []jobs.Pool{crPool(1)}, Runs: crByCopy(nil),
+		Triggered: []jobs.Trigger{crTrigger(t, copyID, "10:00", parent)},
+	}, capCopy(t, 10, 1, "h10", "10:00"))
+	attempt := crTriggerAttempt(copyID, "10:00", crCI)
+	crAttemptJob(t, got, sim.EventJobEnded, attempt, "build", "10:10")
+	crAttemptJob(t, got, sim.EventJobEnded, attempt, "lint", "10:15")
+	completed := crRunAt(t, got, sim.EventRunCompleted, attempt, "10:15")
+	chain := strings.TrimSuffix(attempt, "|1") + "|" + image + "|1"
+	created := crRunAt(t, got, sim.EventWorkflowCreated, chain, "10:15")
+	if created.Run.Event != "workflow_run" || crPlace(got, created) <= crPlace(got, completed) {
+		t.Fatalf("the chain was created as %+v\n%s", *created.Run, crShow(got))
+	}
+	crAttemptJob(t, got, sim.EventJobStarted, chain, "publish", "10:15")
+	crAttemptJob(t, got, sim.EventJobEnded, chain, "publish", "10:18")
+}
+
+// Row (14). A schedule whose cron is `0,30 10-11 * * *` fires at 10:00, 10:30, 11:00 and 11:30 of
+// the span, its calendar times in UTC, whatever the arrivals: with one copy of #10 arriving at
+// 10:00, and with copies of #10 and #20 arriving at 10:29, its run is created at exactly those
+// four moments. In candidate mode the event-source manifest's schedule class plays through the
+// binding (jobs.Binding) at the crons the final head's workflow holds for it, not at its one
+// recorded run's moment, 09:00: the same four moments, under each of the two arrivals.
+func crScheduleRow(t *testing.T) {
+	const nightly = ".github/workflows/nightly.yaml"
+	want := []string{"10:00", "10:30", "11:00", "11:30"}
+	for _, row := range []struct {
+		name     string
+		arrivals []sim.CapacityArrival
+	}{
+		{"one copy", []sim.CapacityArrival{capCopy(t, 10, 1, "h10", "10:00")}},
+		{"two copies at 10:29", []sim.CapacityArrival{capCopy(t, 10, 1, "h10", "10:29"), capCopy(t, 20, 1, "h20", "10:29")}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			world := newCRWorld()
+			w := crWindow(t, 180, capPull(t, 10, "h10"), capPull(t, 20, "h20"))
+			times, err := capacity.CronTimes("0,30 10-11 * * *", w.From, w.End())
+			if err != nil || len(times) != len(want) {
+				t.Fatalf("the cron's times %v, %v; want %v", times, err, want)
+			}
+			var triggers []jobs.Trigger
+			for i, at := range times {
+				if !at.Equal(crAt(t, want[i])) {
+					t.Fatalf("the cron's time %d is %s; want %s", i, at, want[i])
+				}
+				triggers = append(triggers, jobs.Trigger{At: at, Repo: capRepo, ID: "schedule@" + want[i],
+					Runs: []jobs.Run{world.run(nightly, "schedule", crJob{key: "nightly", work: 5 * time.Minute, outcome: "success"})}})
+			}
+			got, _ := crPlay(t, w, world, jobs.Config{Course: crCourse(t), Pools: []jobs.Pool{crPool(3)}, Runs: crByCopy(nil), Triggered: triggers},
+				row.arrivals...)
+			var created []string
+			for _, ev := range capEvents(got, sim.EventWorkflowCreated, "") {
+				if ev.Run.Workflow == nightly {
+					created = append(created, ev.At.UTC().Format("15:04"))
+				}
+			}
+			if !slices.Equal(created, want) {
+				t.Fatalf("the schedule's runs were created at %v; want %v", created, want)
+			}
+		})
+	}
+	for _, row := range []struct {
+		name     string
+		arrivals []sim.CapacityArrival
+	}{
+		{"the final head's crons, one copy", []sim.CapacityArrival{capCopy(t, 10, 1, "h10", "10:00")}},
+		{"the final head's crons, two copies at 10:29", []sim.CapacityArrival{capCopy(t, 10, 1, "h10", "10:29"), capCopy(t, 20, 1, "h20", "10:29")}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			if created := crBoundSchedule(t, nightly, row.arrivals); !slices.Equal(created, want) {
+				t.Fatalf("the schedule's runs were created at %v; want %v", created, want)
+			}
+		})
+	}
+}
+
+// crBoundSchedule runs the copies given in candidate mode, the final head crRev, with one event
+// source: the schedule class of nightly, whose one recorded run was created at 09:00 and whose
+// trigger at the final head holds the cron `0,30 10-11 * * *`, the final head's selection of that
+// delivery being its one job `nightly`. It answers the moments each run of nightly was created at.
+func crBoundSchedule(t *testing.T, nightly string, arrivals []sim.CapacityArrival) []string {
+	t.Helper()
+	const cron = "0,30 10-11 * * *"
+	content := "on:\n  schedule:\n    - cron: '" + cron + "'\njobs:\n  nightly:\n    runs-on: " + crLabel + "\n    steps:\n      - run: echo nightly\n"
+	recorded := raw.Run{ID: 600, Event: "schedule", Path: nightly, HeadBranch: "main", HeadSHA: strings.Repeat("a", 40), Status: "completed",
+		Conclusion: "success", Attempt: 1, Created: crAt(t, "09:00")}
+	in := capacity.Inputs{Repositories: map[string]*raw.CapacityRepository{capRepo: {Coverage: &raw.CapacityCoverage{Repository: capRepo},
+		DefaultBranch: "main", Runs: []raw.Run{recorded}, Sources: []raw.SourceFile{{Repository: capRepo, Revision: crRev, Path: nightly, Content: &content}}}}}
+	kind := capacity.SourceSchedule
+	source := capacity.EventSource{SourceID: capRepo + ":" + nightly + "#schedule:schedule:once_at_recorded_time", SourceKind: &kind,
+		ScalingRule: capacity.ScaleOnceAtRecordedTime, EventName: "schedule", SourceEventIDs: []string{"600"}, RecordedCount: 1, WorkflowPaths: []string{nightly},
+		RuleParameters: capacity.RuleParameters{Repository: capRepo, Triggers: []capacity.TriggerAt{
+			{Candidate: true, Revision: crRev, Status: capacity.TriggerHeld, Crons: []string{cron}}}}}
+	doc := selection.Document{Workload: crRev, Events: []selection.EventSelection{{Repository: capRepo, Event: "schedule", HeadSHA: recorded.HeadSHA,
+		HeadBranch: "main", Created: recorded.Created, Status: selection.StatusRun, Runs: []selection.RunSelection{{Workflow: nightly, Status: selection.StatusRun,
+			Selection: &selection.Selection{Workflow: nightly, Revision: crRev, Status: selection.StatusRun,
+				Jobs: []selection.JobSelection{{Key: "nightly", Name: "nightly", Workflow: nightly, Revision: crRev, Status: selection.JobSelected}}}}}}}}
+	w := crWindow(t, 180, capPull(t, 10, "h10"), capPull(t, 20, "h20"))
+	bound, err := jobs.Binding{Mode: sim.ModeCandidate, Inputs: in, Sources: capacity.EventSources{Sources: []capacity.EventSource{source}}, Document: doc,
+		Arrivals: arrivals, Pools: []jobs.Pool{crPool(3)}, From: w.From, End: w.End()}.Bind()
+	if err != nil {
+		t.Fatal(err)
+	}
+	world := newCRWorld()
+	world.run(nightly, "schedule", crJob{key: "nightly", work: 5 * time.Minute, outcome: "success"})
+	model, err := jobs.New(jobs.Config{Mode: sim.ModeCandidate, Course: crCourse(t), Pools: bound.Pools, Runs: bound.Runs, Triggered: bound.Triggered,
+		Durations: world.templates, Outcomes: world.outcomes})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := capRun(t, w, sim.Options{Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
+		Capacity: &sim.CapacityOptions{Mode: sim.ModeCandidate, Arrivals: arrivals, Scenario: sim.CopyScenarioFitted, Conflicts: capModel(0), Jobs: model}})
+	var created []string
+	for _, ev := range capEvents(got, sim.EventWorkflowCreated, "") {
+		if ev.Run.Workflow == nightly {
+			created = append(created, ev.At.UTC().Format("15:04"))
+		}
+	}
+	return created
+}
+
+// Row (15). Three copies of #10 — its first, second and tenth — arrive at one second, 10:00: three
+// arrivals, each entering the queue with a stay of its own, in the order of their ordinals, the
+// tenth after the second.
+func crTwoCopiesRow(t *testing.T) {
+	world := newCRWorld()
+	got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10")), world, jobs.Config{Course: crCourse(t), Pools: []jobs.Pool{crPool(1)}, Runs: crByCopy(nil)},
+		capCopy(t, 10, 10, "h10", "10:00"), capCopy(t, 10, 2, "h10", "10:00"), capCopy(t, 10, 1, "h10", "10:00"))
+	want := []string{capID(10, 1), capID(10, 2), capID(10, 10)}
+	for _, kind := range []sim.CapacityEventKind{sim.EventReadyArrival, sim.EventQueueEntered} {
+		var order []string
+		for _, ev := range capEvents(got, kind, "") {
+			if !ev.At.Equal(crAt(t, "10:00")) {
+				t.Fatalf("%s of %s at %s; want 10:00", kind, ev.Copy, ev.At)
+			}
+			order = append(order, ev.Copy)
+			if ev.Stay != nil && ev.Stay.Stay != ev.Copy+"/s1" {
+				t.Fatalf("%s entered as the stay %s", ev.Copy, ev.Stay.Stay)
+			}
+		}
+		if !slices.Equal(order, want) {
+			t.Fatalf("the %s records stand in the order %v; want %v", kind, order, want)
+		}
+	}
+}
+
+// Row (19). Recorded-schedule mode plays the record's stays: #30's from 09:30 to its dequeue at
+// 10:10, #10's from 10:00 to 11:00 and #20's from 10:10 to 10:30. #20 enters at 10:10 ahead of #10,
+// which entered before it and left after it: an inferred jump. In the second of 10:10 #20's stay
+// begins and #30's ends, and the jump and its wake stand at 10:10, its application time, after both
+// of those recorded stay events; the wake changes nothing, since that mode makes no queue decision:
+// no record of the run follows it in that second.
+func crRecordedJumpRow(t *testing.T) {
+	w := capWindow(t,
+		capPull(t, 10, "h10", capStay(t, "10:00", "11:00", "merged")),
+		capPull(t, 20, "h20", capStay(t, "10:10", "10:30", "merged")),
+		capPull(t, 30, "h30", capStay(t, "09:30", "10:10", "dequeued")))
+	got := capRun(t, w, sim.Options{
+		Admission: "main+cap=2", Merge: "github-queue", Priority: "rank", Seed: 1,
+		Capacity: &sim.CapacityOptions{Mode: sim.ModeRecordedSchedule, Scenario: sim.CopyScenarioFitted,
+			Arrivals: []sim.CapacityArrival{capCopy(t, 10, 1, "h10", "10:00"), capCopy(t, 20, 1, "h20", "10:10"), capCopy(t, 30, 1, "h30", "09:30")}},
+	})
+	jumps := capEvents(got, sim.EventJump, "")
+	if len(jumps) != 1 || jumps[0].Copy != capID(20, 1) || !jumps[0].At.Equal(crAt(t, "10:10")) {
+		t.Fatalf("the run's jumps: %+v\n%s", jumps, crShow(got))
+	}
+	place := crPlace(got, jumps[0])
+	entered := capStayRecord(t, got, sim.EventQueueEntered, capID(20, 1)+"/s1")
+	left := capStayRecord(t, got, sim.EventQueueStayEnded, capID(30, 1)+"/s1")
+	if !entered.At.Equal(crAt(t, "10:10")) || !left.At.Equal(crAt(t, "10:10")) || crPlace(got, entered) >= place || crPlace(got, left) >= place {
+		t.Fatalf("the jump stands at %d, #20's entry at %s and #30's exit at %s\n%s", place, entered.At, left.At, crShow(got))
+	}
+	for _, ev := range got.Capacity.Events[place+1:] {
+		if ev.At.Equal(crAt(t, "10:10")) {
+			t.Fatalf("the jump's wake made the record %s at 10:10\n%s", ev.Kind, crShow(got))
+		}
+	}
+}
+
+// Row (20). The copy's own events at 10:00 and 10:05 each start a pull_request run of ci.yaml in
+// one concurrency group that cancels runs in progress, each of `build` and `lint`, 20 minutes
+// each, on a pool of three slots. The second run's creation at 10:05 requests the cancel of the
+// first (run_cancel_requested, reason concurrency) and of its two running jobs there, by GitHub's
+// concurrency act, whose one measured delay is 15 s: each ends cancelled at 10:05:15, its
+// measured stop, and frees its slot then; the first run completes cancelled there, and the second,
+// pending behind it until then, starts its attempt at 10:05:15, its jobs taking the freed slots.
+func crCancelInProgressRow(t *testing.T) {
+	world := newCRWorld()
+	group := &selection.Group{Group: "ci-pr-10", CancelInProgress: true}
+	run := func() jobs.Run {
+		r := world.run(crCI, "pull_request", crJob{key: "build", work: 20 * time.Minute, outcome: "success"},
+			crJob{key: "lint", work: 20 * time.Minute, outcome: "success"})
+		r.Concurrency = group
+		return r
+	}
+	copyID := capID(10, 1)
+	got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10")), world, jobs.Config{
+		Course: crCourse(t), Pools: []jobs.Pool{crPool(3)}, Runs: crByCopy(nil),
+		Cancellation: crPolicy(crAct{capacity.ActConcurrency, 15 * time.Second}),
+		Triggered:    []jobs.Trigger{crTrigger(t, copyID, "10:00", run()), crTrigger(t, copyID, "10:05", run())},
+	}, capCopy(t, 10, 1, "h10", "10:00"))
+	first, second := crTriggerAttempt(copyID, "10:00", crCI), crTriggerAttempt(copyID, "10:05", crCI)
+	created := crRunAt(t, got, sim.EventWorkflowCreated, second, "10:05")
+	cancels := crCancels(got, sim.EventRunCancelRequested, first)
+	if len(cancels) != 1 || !cancels[0].At.Equal(crAt(t, "10:05")) || cancels[0].Cancel.Reason != sim.CancelConcurrency ||
+		cancels[0].Cancel.Rule != capacity.ActConcurrency || crPlace(got, cancels[0]) <= crPlace(got, created) {
+		t.Fatalf("the first run's cancel requests: %+v\n%s", cancels, crShow(got))
+	}
+	for _, name := range []string{"build", "lint"} {
+		started := crAttemptJob(t, got, sim.EventJobStarted, first, name, "10:00")
+		ended := crAttemptJob(t, got, sim.EventJobEnded, first, name, "10:05:15")
+		if e := ended.Job; e.Outcome != "cancelled" || e.CancelClass != "concurrency" || !e.SlotReleased || e.Slot != started.Job.Slot {
+			t.Fatalf("%s of the first run ended as %+v", name, *e)
+		}
+		crAttemptJob(t, got, sim.EventJobStarted, second, name, "10:05:15")
+	}
+	if completed := crRunAt(t, got, sim.EventRunCompleted, first, "10:05:15"); completed.Run.Outcome != "cancelled" {
+		t.Fatalf("the first run completed as %+v", *completed.Run)
+	}
+	crRunAt(t, got, sim.EventAttemptStarted, second, "10:05:15")
+}
+
+// Row (21). The copy's own events start pull_request runs of ci.yaml in one concurrency group that
+// does not cancel runs in progress, each of one 20 minute `build`. With two runs, at 10:00 and
+// 10:05, the second waits pending from its creation until the first ends at 10:20, and starts its
+// attempt there. With a third at 10:10, the third's creation cancels the pending second there
+// (run_cancel_requested, reason concurrency), which completes cancelled at once, having started no
+// attempt and no job; the third waits pending in its place and starts at 10:20.
+func crPendingRow(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		events []string
+	}{
+		{"two runs", []string{"10:00", "10:05"}},
+		{"three runs", []string{"10:00", "10:05", "10:10"}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			world := newCRWorld()
+			copyID := capID(10, 1)
+			var triggers []jobs.Trigger
+			for _, at := range row.events {
+				r := world.run(crCI, "pull_request", crJob{key: "build", work: 20 * time.Minute, outcome: "success"})
+				r.Concurrency = &selection.Group{Group: "ci-pr-10"}
+				triggers = append(triggers, crTrigger(t, copyID, at, r))
+			}
+			got, _ := crPlay(t, crWindow(t, 180, capPull(t, 10, "h10")), world, jobs.Config{
+				Course: crCourse(t), Pools: []jobs.Pool{crPool(3)}, Runs: crByCopy(nil), Triggered: triggers,
+			}, capCopy(t, 10, 1, "h10", "10:00"))
+			first, second := crTriggerAttempt(copyID, "10:00", crCI), crTriggerAttempt(copyID, "10:05", crCI)
+			crRunAt(t, got, sim.EventWorkflowCreated, second, "10:05")
+			crAttemptJob(t, got, sim.EventJobEnded, first, "build", "10:20")
+			if cancels := crCancels(got, sim.EventRunCancelRequested, first); len(cancels) != 0 {
+				t.Fatalf("the run in progress was cancelled: %+v", cancels)
+			}
+			if len(row.events) == 2 {
+				crRunAt(t, got, sim.EventAttemptStarted, second, "10:20")
+				crAttemptJob(t, got, sim.EventJobStarted, second, "build", "10:20")
+				return
+			}
+			third := crTriggerAttempt(copyID, "10:10", crCI)
+			cancels := crCancels(got, sim.EventRunCancelRequested, second)
+			if len(cancels) != 1 || !cancels[0].At.Equal(crAt(t, "10:10")) || cancels[0].Cancel.Reason != sim.CancelConcurrency {
+				t.Fatalf("the pending run's cancel requests: %+v\n%s", cancels, crShow(got))
+			}
+			if completed := crRunAt(t, got, sim.EventRunCompleted, second, "10:10"); completed.Run.Outcome != "cancelled" {
+				t.Fatalf("the pending run completed as %+v", *completed.Run)
+			}
+			for _, ev := range got.Capacity.Events {
+				if ev.Kind == sim.EventAttemptStarted && ev.Run.Attempt == second || ev.Job != nil && ev.Job.Attempt == second {
+					t.Fatalf("the cancelled pending run made the record %s at %s", ev.Kind, ev.At)
+				}
+			}
+			crRunAt(t, got, sim.EventAttemptStarted, third, "10:20")
+			crAttemptJob(t, got, sim.EventJobStarted, third, "build", "10:20")
 		})
 	}
 }

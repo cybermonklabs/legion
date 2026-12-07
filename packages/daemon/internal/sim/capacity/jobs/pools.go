@@ -35,6 +35,12 @@ func (p *pool) wait(w *waiter) {
 	p.ready = slices.Insert(p.ready, at, w)
 }
 
+// drop takes a ready job instance that has not started out of the pool's ready jobs: a job
+// cancelled while queued takes no slot.
+func (p *pool) drop(in *instance) {
+	p.ready = slices.DeleteFunc(p.ready, func(w *waiter) bool { return w.instance == in })
+}
+
 // take gives the lowest free slot of the pool.
 func (p *pool) take() int {
 	slot := slices.Index(p.busy, false)
@@ -72,14 +78,17 @@ func (m *Model) dispatch() {
 }
 
 // occupant is one competing recorded job as the model runs it: its record, its pool, the moment it
-// asks for a slot (its recorded start, or the run's start for one running already there), and the
-// slot it holds and the moment it took it, once it has one.
+// asks for a slot (its recorded start, or the run's start for one running already there), the slot
+// it holds and the moment it took it, once it has one, and the moment its run's clock frees that
+// slot at, and whether it has.
 type occupant struct {
 	o       *Occupied
 	pool    *pool
 	asks    time.Time
 	slot    int
 	started time.Time
+	until   time.Time
+	ended   bool
 }
 
 // id is the competing job's identity among a pool's jobs.
@@ -91,12 +100,14 @@ func (o *occupant) id() string {
 // waited for the slot.
 func (m *Model) occupantStart(o *occupant, slot int) {
 	o.slot, o.started = slot, m.clock.Now()
+	o.until = o.o.End.Add(o.started.Sub(o.asks))
 	m.emitOccupant(sim.EventJobStarted, o, time.Time{})
-	m.push(&action{at: o.o.End.Add(o.started.Sub(o.asks)), kind: actOccupantEnd, occupant: o})
+	m.push(&action{at: o.until, kind: actOccupantEnd, occupant: o})
 }
 
 // occupantEnd frees a competing job's slot at its end.
 func (m *Model) occupantEnd(o *occupant) {
+	o.ended = true
 	o.pool.release(o.slot)
 	m.emitOccupant(sim.EventJobEnded, o, m.clock.Now())
 }

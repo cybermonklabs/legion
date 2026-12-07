@@ -706,12 +706,12 @@ The tool reaches no network, so the person or role that runs it uploads the mani
 ## Run a merge queue of arrival copies
 
 A capacity run plays the merge queue again with the copies an arrival manifest draws, under GitHub's merge queue (`github-queue`).
-No command of this build runs one yet: the simulator's Go API takes it, as the capacity field of a run's options, and refuses options that carry it beside a forecast's lengths.
+`capacity run` runs one in memory for each seed and scenario ([Run the capacity replay](#run-the-capacity-replay)); the simulator's Go API takes it as the capacity field of a run's options, and refuses options that carry it beside a forecast's lengths.
 A run given none runs no copy, and every other run keeps its behaviour.
 
 The capacity input names a mode, the copies, the scenario of a conflict between two copies of one source, and the models the run draws from:
 
-- `recorded_schedule` plays each copy's source's recorded stays and groups at the moments the record gives them, and reads jumps from the recorded exit order;
+- `recorded_schedule` plays each copy's source's recorded stays and groups at the moments the record gives them, and reads jumps from the recorded exit order; its job model is the playback of the record's own runs and jobs ([Recorded-schedule mode](#recorded-schedule-mode));
 
 - `simulated_historical` and `candidate` run the simulated queue, whose groups end only when the job model resolves them, and read no jump;
 
@@ -779,13 +779,60 @@ A job is ready when its run starts and every job it needs has ended; a job its s
   It fails at its check deadline, its creation plus the check response timeout in force then, where a check has no conclusion, counted as a timeout; a conclusion at the deadline's instant is read first, and the deadline of a group the queue replaced or removed does nothing.
   A course that was not collected resolves no group and makes the run incomplete with `required_checks_not_collected`; a course read as an empty set completes each group's checks at its creation.
 
-The cancellation of a replaced or removed group's runs by the workload's cancellation policy, GitHub's concurrency rule, the runs of the other event sources and the snapshots at the run's boundaries come next: until they do, a group's jobs run on to their own ends after the queue ends it.
+### Cancellation and concurrency
+
+A group the queue replaces or removes has its unfinished runs cancelled by the cancellation policy of the workload revision each run stands at.
+The model takes the acts in one order: Dispatch's webhook canceller where the revision holds it, then the started act of a replacement or the dequeued act of a removal, then the removal act on the deletion of the group's branch; the removal and dequeued acts cancel the group's `ci.yaml` run alone.
+The first act the revision holds with `measured` timing stops the run: `run_cancel_requested` at the queue's change, with its reason (`group_replaced` or `group_removed`), the group and the act, and `job_cancel_requested` for each running job.
+A running job ends cancelled at the request plus one of the act's measured request-to-stop delays, drawn by the job's identity on a stream of its own, where its own end does not come first, and it holds its slot until then.
+An act the revision holds with `unknown` timing gives way to the next measured act, at that act's longest delay, the later stop; where none follows, the run runs on to its own end and the run names it incomplete, never stopping it at the request.
+A job ready for a slot is cancelled while queued and takes none, and no job of a cancelled run becomes ready after the request.
+`job_ended` names the class of each cancel: `independent`, `group_replacement`, `entry_removal` or `concurrency`.
+
+GitHub's concurrency rule runs on each run's evaluated `concurrency:` group.
+A new run in a group that holds a run in progress waits pending until that run ends, and starts its attempt then; it cancels a run pending in the group at its creation, which completes cancelled having started nothing, and, where its group cancels in progress, it cancels the run in progress too, by GitHub's concurrency act's measured delays.
+
+### The event sources
+
+The event-source manifest's sources play on the run's clock as their rules say:
+
+- each pull-request event of a copy's source stands at its recorded offset from the copy's arrival, as a `pr_event` with the activity type the record gives it, and starts the event's runs;
+
+- a schedule plays its recorded runs at their recorded moments in `simulated_historical` mode, and in `candidate` mode fires at each calendar moment in the span of the crons the final head holds for it, whatever the arrivals;
+
+- an independent push plays its recorded runs at their recorded moments, and a class whose dependence on the arrivals is not known its recorded runs, or, at the manifest's multiplicity, as many times each as its explicit bound counts, each at its recorded moment;
+
+- a run carried in from before the span holds its pool's slots as its jobs' recorded occupancy;
+
+- a `workflow_run` chain starts once, at its parent run's replayed completion, and a merge's push to the base starts the runs of its push.
+
+In `simulated_historical` mode each queue-made event takes the recorded runs of its source's counterpart: a copy's n-th group its source's n-th recorded group, a merge its source's merge commit's push runs, a run's completion the `workflow_run` runs the record shows its parent making, each checked against its own proven workflow revision; a group with no counterpart starts no run and is named.
+In `candidate` mode each event takes the final head's selection of the same delivery.
+
+### Settings changes
+
+Each version of a queue's settings that the window's history brings into force inside the span is a wake of its own at that moment: `settings_changed` records the settings in force before it and after it, whole, the new ones null where the version clears them, with its timing quality and source, and the queue's next decision follows at once under the new settings.
+A change at the instant of a queue step is recorded first, and the step reads the settings in force after it; a cleared version leaves the queue GitHub's defaults, as a forecast's run reads a version with no parameters.
+A group keeps the settings version of its creation, its identity `<repository>:<branch>@<moment>`, and the check deadline that version gives.
+
+### Boundaries and coverage
+
+An arrival at the span's start enters there; one at its last nanosecond enters; one at its end is outside the span, has no record and no outcome, and the report names it.
+At the end the run records a `boundary_snapshot`: each copy with no terminal outcome and the stay it stands in, each group still standing, each workflow attempt not completed and each job not ended, with its slot, the moment the run's clock has it end at and the bound of the runner time it still takes.
+A job running there has no `job_ended`, and a re-entry that falls at the end leaves its copy `open_at_boundary`.
+Each competitor whose record must cover the whole span, oh-my-pi's occupancy as the runner policy covers it, a schedule and a background caller among them, is held to it, its run-out included: an interval its record leaves uncovered is its contribution there, `bounded` where its source supplies an explicit conservative bound, and else `unknown`, which makes the result incomplete and names the interval, a complete cohort or not.
+
+### Recorded-schedule mode
+
+`recorded_schedule` is accounting reconstruction: it plays the observed runs, attempts and jobs of every repository of the capacity input, each at its recorded creation, start and end with its observed conclusion, with no queue decision, no slot wait and no draw.
+Each run of a project repository is first checked against the workflow at its proven revision, as the historical selection document holds that check: a run that workflow would not start fails the mode, naming each such run, and a run whose revision is not proven is played and makes the mode incomplete.
+A jump the rule reads from the record's exit order stands at its application time, after the recorded stay events of its instant, and changes nothing.
 
 ### What the run answers
 
-The run keeps a record of each transition in memory, in the order it made them: each ready arrival, queue entry and stay's end with its causes and re-entry, each group created, replaced, removed, merged and resolved, each conflict question, each jump, and each copy's one terminal outcome.
-The job model's records join them: each workflow run and attempt, each job's readiness, start and end with its pool and slot, each change of a hold, and each check report.
-Its report also says whether it read jumps and why not, and counts the predecessor links dropped, the conflict questions by reason and source, the re-entries, the timeouts, the stale resolutions and the inputs it lacked.
+The run keeps a record of each transition in memory, in the order it made them: each ready arrival, queue entry and stay's end with its causes and re-entry, each group created, replaced, removed, merged and resolved, each conflict question, each jump, each settings change, and each copy's one terminal outcome.
+The job model's records join them: each pull-request event, each workflow run and attempt, each cancel request of a run and of a job, each job's readiness, start and end with its pool and slot, each change of a hold, and each check report, and the boundary snapshot closes them.
+Its report also says whether it read jumps and why not, and counts the predecessor links dropped, the conflict questions by reason and source, the re-entries, the timeouts, the stale resolutions and the inputs it lacked, and names each copy outside the span.
 
 ## Select each event's runs and jobs
 
@@ -953,6 +1000,34 @@ An added class whose runs are the candidate's selection over the span's events, 
 A manifest that leaves out a recorded run of its capacity input, a settings change or a jump of its window, a class or a source does not account for them.
 
 The fixtures under `packages/daemon/internal/sim/capacity/testdata/sources` are the runs of every event of 2026-12-06 09:58 to 10:36, outside the scored week, with a controlled window, settings change, stays and arrival manifest; their `CAPTURED.md` names each file's source.
+
+## Run the capacity replay
+
+`capacity run` runs the capacity replay of a window in memory, once for each seed and scenario, each run with a job model of its own:
+
+```sh
+"$TMPDIR/legion-sim" capacity run --window w1.json.gz --capacity-input w1.capacity.json.gz \
+  --manifest w1.manifest.json --sources w1.event-sources.json --selection-input w1.selection.json \
+  --runner-policy w1.runner-policy.json --cancellation-policy w1.cancellation-policy.json \
+  --mode simulated_historical --multiplicity manifest --workload historical --seeds 1-10 --scenarios fitted,all_conflict,no_conflict
+```
+
+It sends no request, and writes no stream file and no report.
+Each flag is required:
+
+- `--window`, `--capacity-input`, `--manifest`, `--sources`, `--selection-input`, `--runner-policy` and `--cancellation-policy` are the files the commands above write, each read as strictly as its own command writes it;
+
+- `--mode` is `recorded_schedule`, `simulated_historical` or `candidate`, and `--workload` is `historical` for the first two and the candidate's final head commit for the third;
+
+- `--multiplicity` is `one`, each source's first copy, the recorded load, or `manifest`, every copy the manifest holds;
+
+- `--seeds` is a whole number, a range `<from>-<to>` or a list of either, and `--scenarios` a list of `fitted`, `all_conflict` and `no_conflict`.
+
+It refuses files that do not belong together: an input or a manifest of another window, sources of another input or window, and policies of another input or workload.
+It selects each recorded event's runs as `capacity select` does, and a repository whose prepared selection facts the input lacks has its runs' selection incomplete, named, never guessed.
+A capacity run touches no issue of the window, so the window's own issues run under the simulator's defaults for such a run: the daemon's admission rule `main`, the priority rule `rank` and GitHub's merge queue; a combination the simulator refuses, such as a simulated mode over a window with no recorded stretch to fit the copy conflict model on, is refused with its reason.
+For each run it prints its seed and scenario, the workflow runs created, the job instances started and the competing recorded jobs apart, the peak occupancy of each pool, and its verdict: `complete`, or `incomplete` with the count of its reasons and the first twenty of them, the inputs' own gaps first, and the count of the rest.
+No required-check course is read yet, so each simulated run is incomplete with `required_checks_not_collected`.
 
 ## Read a window's own measures
 
