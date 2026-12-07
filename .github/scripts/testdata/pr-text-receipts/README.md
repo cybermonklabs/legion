@@ -1,6 +1,6 @@
 # The texts a scanned-text receipt hashes
 
-Each run of `.github/scripts/check-pr-text.sh` prints one `PR_TEXT_RECEIPT` line, and THE RECEIPT in that script says what the line holds and why.
+Each run of `.github/scripts/check-pr-text.sh` that holds the pull request's whole text prints one `PR_TEXT_RECEIPT` line before it checks that text, and a run refused before then prints none; THE RECEIPT in that script says what the line holds and why.
 Each `text-<case>.json` file here is one text such a line hashes, under `text` (a pull request's `title` and `body`), with the digest it must give, under `sha256`.
 `.github/scripts/check-private-names.test.sh` runs the script over each file's text and holds its receipt to that digest; a reader of the receipts hashes the same texts and must give the same digests.
 

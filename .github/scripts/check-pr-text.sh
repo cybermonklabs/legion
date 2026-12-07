@@ -310,9 +310,12 @@ whole() {
   done
 }
 
-if ! jq -e '(.title | type == "string") and (.headRefName | type == "string")
-    and (.updatedAt | type == "string")' "$live" > /dev/null 2>&1; then
-  echo "::error::GitHub's GraphQL API answered no title, head branch and update time for #$number" >&2
+# The answer that holds the text is whole only with its title, its body (null where the pull request
+# has none, which is checked and hashed as an empty one), its head branch and its update time: an
+# answer that lacks one is refused here, before THE RECEIPT, rather than checked and hashed in part.
+if ! jq -e '(.title | type == "string") and has("body") and (.body | type == "string" or type == "null")
+    and (.headRefName | type == "string") and (.updatedAt | type == "string")' "$live" > /dev/null 2>&1; then
+  echo "::error::GitHub's GraphQL API answered no title, body, head branch and update time for #$number" >&2
   exit 1
 fi
 # THE RECEIPT. A reading of the job logs judges, edit by edit, whether a completed run read the

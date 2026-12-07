@@ -448,12 +448,12 @@ check "a breaking change with no scope passes" "$(is "$status" 0)"
 echo "case: an edit after the event: the pull request's title and body as they are now are checked"
 # receipts: each PR_TEXT_RECEIPT line of the last run's output, its JSON alone.
 receipts() { sed -n 's/^PR_TEXT_RECEIPT //p' <<< "$out"; }
-# want_receipt <updated_at>: the receipt a run owes for the pull request as GitHub's API answers it
-# ($work/pull) at the event's head, with that update time: the SHA-256 of the bytes `jq -cj` prints
-# of its [title, body].
+# want_receipt <updated_at> [<pull>]: the receipt a run owes for the pull request as GitHub's API
+# answers it (<pull>, $work/pull unless named) at the event's head, with that update time: the
+# SHA-256 of the bytes `jq -cj` prints of its [title, body].
 want_receipt() {
   local digest
-  digest=$(jq -cj '[.title, (.body // "")]' "$work/pull" | sha256sum)
+  digest=$(jq -cj '[.title, (.body // "")]' "${2:-$work/pull}" | sha256sum)
   printf '{"v":1,"pr":7,"head":"event-head-sha","updated_at":"%s","sha256":"%s","encoding":"json-array-utf8-v1"}' \
     "$1" "${digest%% *}"
 }
@@ -556,19 +556,140 @@ check "passes" "$(is "$status" 0)"
 check "prints one receipt, of the text and update time GitHub answers and the payload's head" \
   "$(is "$(receipts)" "$(want_receipt 2026-12-01T09:00:00Z)")"
 
+# around_stand_in: makes the stand-in GitHub, $work/bin/gh, the script it reads from stdin, which
+# runs the stand-in itself as "$PR_TEXT_TEST_DIR/stand-in" and changes what GitHub answers, as
+# GitHub's own answers can differ from the stand-in's; restore_stand_in puts the stand-in back.
+around_stand_in() {
+  mv "$work/bin/gh" "$work/stand-in"
+  { echo '#!/usr/bin/env bash'; cat; } > "$work/bin/gh"
+  chmod +x "$work/bin/gh"
+}
+restore_stand_in() { mv "$work/stand-in" "$work/bin/gh"; }
+
+echo "case: receipt: a run prints its one receipt before it checks the text, whichever check fails"
+# receipt_first <run> <report>: the run printed one receipt, of the text and update time GitHub's
+# API answers ($work/pull) and the event's head, before the first line of its output that matches
+# the extended regex <report>, the report of the check that failed.
+receipt_first() {
+  check "$1: prints one receipt, of the text and update time GitHub answers" \
+    "$(is "$(receipts)" "$(want_receipt "$(jq -r '.updated_at' "$work/pull")")")"
+  check "$1: prints it before the check's report" \
+    "$(awk -v report="$2" 'index($0, "PR_TEXT_RECEIPT ") == 1 && !r { r = NR } $0 ~ report && !t { t = NR }
+      END { print (r && t && r < t) ? "true" : "false" }' <<< "$out")"
+}
+run_pr_text "Keep the inbox order" "Refs LEGION-7" "fix: keep the order"
+check "a title that is no conventional commit subject fails" "$(is "$status" 1)"
+receipt_first "the title's refusal" '^::error::PR title must be a conventional commit subject'
+run_pr_text "fix(dispatch): keep the inbox order" "$(printf 'Line one.\nAs %s Labs found.\n' "$company_proper")" \
+  "fix: keep the order"
+check "a body naming the company fails" "$(is "$status" 1)"
+receipt_first "the body's report" 'body:2: names the company'
+clean_pr
+items 101 "Looks good." 102 "$(printf 'Line one.\nAs %s Labs found.\n' "$company_proper")" > "$work/comments.1"
+run_pr_text
+check "an issue comment naming the company fails" "$(is "$status" 1)"
+receipt_first "the comment's report" 'comment:102:2: names the company'
+
+echo "case: receipt: a run whose read takes two answers prints the receipt of the one that held its text"
+# The title, the body and updatedAt come in THE READ's first answer alone: a list that spans two
+# pages takes a second answer, which holds none of them, and GitHub's text can change between the
+# two. Here the pull request is edited once the first answer is out, to a title that names a key, a
+# new body and a later update time. The run checks the text of the answer that held it, and its one
+# receipt pairs that text's digest with the same answer's updatedAt.
+clean_pr
+jq -nc --argjson author "$app" '[range(1; 101) | {id: (1000 + .), body: "fine"} + $author]' > "$work/comments.1"
+items 1101 "fine" > "$work/comments.2"
+cp "$work/pull" "$work/pull.first"
+jq --arg key "$key" '.title = "fix(dispatch): keep the inbox order (\($key)-7)" | .body = "Refs LEGION-8"
+  | .updated_at = "2026-12-01T09:05:00Z"' "$work/pull" > "$work/pull.edited"
+around_stand_in << 'GH'
+status=0
+"$PR_TEXT_TEST_DIR/stand-in" "$@" || status=$?
+if [ "$1 $2" = "api graphql" ] && [ -e "$PR_TEXT_TEST_DIR/pull.edited" ]; then
+  mv "$PR_TEXT_TEST_DIR/pull.edited" "$PR_TEXT_TEST_DIR/pull"
+fi
+exit "$status"
+GH
+run_pr_text
+restore_stand_in
+check "the run's read took two answers" "$(is "$(grep -c '^graphql PrText ' "$work/calls")" 2)"
+check "and GitHub's text changed once the first was out" \
+  "$([ ! -e "$work/pull.edited" ] && [ "$(jq -r '.title' "$work/pull")" != "$(jq -r '.title' "$work/pull.first")" ] &&
+    echo true || echo false)"
+check "passes: it checks the text of the answer that held it" "$(is "$status" 0)"
+check "prints one receipt, of that answer's text and update time" \
+  "$(is "$(receipts)" "$(want_receipt 2026-12-01T09:00:00Z "$work/pull.first")")"
+rm "$work/pull.first"
+
+echo "case: receipt: a run's log holds no copy of its title, its body or the deployment's list, pass or fail"
+# The job log is public: a run names a hit by its place, and the text by its digest, never by a copy.
+# copied <text>: whether the last run's output holds a line of <text>, as it is.
+copied() {
+  local line
+  while IFS= read -r line; do
+    if [ -n "$line" ] && grep -q -F -- "$line" <<< "$out"; then
+      echo true
+      return
+    fi
+  done <<< "$1"
+  echo false
+}
+heron_title="fix(dispatch): keep the heron's inbox order"
+heron_body=$(printf 'The quiet heron keeps the inbox order.\nIt asks for nothing more.')
+run_pr_text "$heron_title" "$heron_body" "fix: keep the order"
+check "a clean text passes" "$(is "$status" 0)"
+check "its log holds no copy of the title" "$(is "$(copied "$heron_title")" false)"
+check "nor of a line of the body" "$(is "$(copied "$heron_body")" false)"
+check "nor any spelling of a term of the list" "$(is "$(names_planted "$out")" false)"
+heron_title="Keep the heron's inbox order"
+heron_body=$(printf 'The quiet heron keeps the inbox order.\nAsk the %s team.' "$planted")
+run_pr_text "$heron_title" "$heron_body" "fix: keep the order"
+check "a title that is no conventional subject and a body naming a term of the list fail" "$(is "$status" 1)"
+check "names the body's line" "$(contains "$out" "body:2: names a term of the deployment's own list")"
+check "its log holds no copy of the title" "$(is "$(copied "$heron_title")" false)"
+check "nor of a line of the body" "$(is "$(copied "$heron_body")" false)"
+check "nor any spelling of a term of the list" "$(is "$(names_planted "$out")" false)"
+
 echo "case: receipt: a run refused before it holds the pull request's whole text prints none"
 clean_pr
 echo 1 > "$work/graphql-fails"
 run_pr_text
 check "a first read GitHub's GraphQL API does not answer is refused" "$(is "$status" 1)"
 check "and prints no receipt" "$(is "$(receipts)" "")"
+# The answer that holds the text is in by the time a list's second page is asked for; a read that
+# fails there is refused all the same.
 clean_pr
-jq 'del(.updated_at)' "$work/pull" > "$work/pull.next"
-mv "$work/pull.next" "$work/pull"
+jq -nc --argjson author "$app" '[range(1; 101) | {id: (1000 + .), body: "fine"} + $author]' > "$work/comments.1"
+items 1101 "fine" > "$work/comments.2"
+echo 2 > "$work/graphql-fails"
 run_pr_text
-check "an answer that holds no update time is refused" "$(is "$status" 1)"
+check "a read whose second answer fails, after the one that held the text, is refused" "$(is "$status" 1)"
+check "and prints no receipt" "$(is "$(receipts)" "")"
+# Each answer below lacks one part of the text: the stand-in answers null for a field the pull
+# request lacks, and a wrapped stand-in drops the body, which the stand-in always answers.
+lacks=(title 'del(.title)' "head branch" 'del(.head.ref)' "update time" 'del(.updated_at)')
+for ((i = 0; i < ${#lacks[@]}; i += 2)); do
+  clean_pr
+  jq "${lacks[i + 1]}" "$work/pull" > "$work/pull.next"
+  mv "$work/pull.next" "$work/pull"
+  run_pr_text
+  check "an answer that holds no ${lacks[i]} is refused" "$(is "$status" 1)"
+  check "names what it lacks" \
+    "$(contains "$out" "^::error::GitHub's GraphQL API answered no title, body, head branch and update time for #7\$")"
+  check "and prints no receipt" "$(is "$(receipts)" "")"
+done
+clean_pr
+around_stand_in << 'GH'
+if [ "$1 $2" != "api graphql" ]; then exec "$PR_TEXT_TEST_DIR/stand-in" "$@"; fi
+answer=$("$PR_TEXT_TEST_DIR/stand-in" "$@") || { status=$?; printf '%s\n' "$answer"; exit "$status"; }
+jq -c 'if (.data.repository.pullRequest | type) == "object" then .data.repository.pullRequest |= del(.body) else . end' \
+  <<< "$answer"
+GH
+run_pr_text
+restore_stand_in
+check "an answer that holds no body is refused, not checked and hashed as an empty one" "$(is "$status" 1)"
 check "names what it lacks" \
-  "$(contains "$out" "^::error::GitHub's GraphQL API answered no title, head branch and update time for #7\$")"
+  "$(contains "$out" "^::error::GitHub's GraphQL API answered no title, body, head branch and update time for #7\$")"
 check "and prints no receipt" "$(is "$(receipts)" "")"
 
 echo "case: the commits of the head the run checks, when a later push lands while it runs"
