@@ -61,8 +61,10 @@ func TestAV1AnswerLinksTheV2RouteThatAnswersForIt(t *testing.T) {
 // own path values, a refusal the handler writes included: the spec-form read of a document and of
 // an id no artifact holds, a person's follow and leave of a comment thread for a session, the
 // bodies of an issue's handoffs, and the results read with and without its ?commit= and the
-// write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. The
-// router adds Deprecation to each (routes/api_v1_end_test.go).
+// write's 403 RESULTS_SCOPE_REQUIRED to a credential that is no CI job's results token. GET
+// /api/v1/lenses, a row of main's #4193 that the awaiting list holds, names no Successor and links
+// GET /api/v2, its 400 INVALID_QUERY with no ?on= included (newSuccessorLink). The router adds
+// Deprecation to each (routes/api_v1_end_test.go).
 func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 	t.Parallel()
 	handler := newTestHandler(t)
@@ -92,6 +94,7 @@ func TestEachFormerAwaitingRouteLinksItsV2Route(t *testing.T) {
 		{"the results write by a person", http.MethodPost, "/api/v1/projects/FORMER/results",
 			map[string]string{"commit": commit, "check": "p-1", "verdict": "pass"}, http.StatusForbidden, "RESULTS_SCOPE_REQUIRED",
 			"/api/v2/projects/FORMER/spec-check-results"},
+		{"an awaiting row's read with no on", http.MethodGet, "/api/v1/lenses", nil, http.StatusBadRequest, "INVALID_QUERY", "/api/v2"},
 	} {
 		response := dispatchRequest(t, handler, test.method, test.target, test.body, "alice")
 		if refusal := gateRefusalOf(response); response.Code != test.status || refusal.Code != test.code {
@@ -213,10 +216,10 @@ func TestTheV1StreamFlushesThroughItsSuccessorLink(t *testing.T) {
 	if err != nil {
 		t.Fatalf("record the run: %v", err)
 	}
-	if _, err := rig.server.appendGoingEvent(ctx, run.ID, going.Text("Everybody.")); err != nil {
+	if _, err := appendGoingEvent(ctx, rig.database.Pool, run.ID, going.Text("Everybody.")); err != nil {
 		t.Fatalf("append a frame: %v", err)
 	}
-	if _, err := rig.server.endGoingRun(ctx, run.ID, going.End(1, 0)); err != nil {
+	if _, err := endGoingRun(ctx, rig.database.Pool, run.ID, going.End(1, 0)); err != nil {
 		t.Fatalf("end the run: %v", err)
 	}
 
