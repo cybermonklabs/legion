@@ -505,9 +505,10 @@ test("every committed plans/*.qnt equals the writer's output", async () => {
   const committed = (await readdir(PLANS_DIR)).filter((f) => f.endsWith(".qnt")).sort();
   expect(committed).toEqual(["ci_shape_1232_sample.qnt", "sim12.qnt"]);
   const out = await scratch();
+  const families: Readonly<Record<string, FamilySpec>> = FAMILIES;
   for (const file of committed) {
     const familyName = file.slice(0, -".qnt".length);
-    const spec = FAMILIES[familyName];
+    const spec = families[familyName];
     expect(spec).toBeDefined();
     const command = writeCommand(["write", familyName]);
     await writeFamily(familyName, spec, out, command);

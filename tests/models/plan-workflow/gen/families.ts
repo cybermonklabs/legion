@@ -95,7 +95,8 @@ const CI_SHAPE_1232: FamilySpec = {
   },
 };
 
-export const FAMILIES: Record<string, FamilySpec> = {
+/** Each named family keeps its own type, so that a sampled family's `sample` reads as a number. */
+export const FAMILIES = {
   /** The first model's bound: flat, and every graph, group, merge, key partition and attests. */
   ci_small: {
     tasks: 2,
@@ -162,7 +163,7 @@ export const FAMILIES: Record<string, FamilySpec> = {
     sample: 20,
     seed: DEFAULT_SEED,
   },
-};
+} satisfies Record<string, FamilySpec>;
 
 function parseRoleChar(ch: string): Role {
   if (ch === "I") return "Impl";
@@ -2904,7 +2905,8 @@ export async function writeShard(
 
 /** The spec of the named family `name`, refusing a name that names none. */
 function namedFamily(name: string): FamilySpec {
-  const named = FAMILIES[name];
+  const families: Readonly<Record<string, FamilySpec | undefined>> = FAMILIES;
+  const named = families[name];
   if (named === undefined) {
     throw new Error(`unknown family "${name}" (known: ${Object.keys(FAMILIES).join(", ")})`);
   }
