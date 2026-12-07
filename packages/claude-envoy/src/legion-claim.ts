@@ -40,12 +40,6 @@ export interface LegionPane {
   readonly launcherSaves: boolean
 }
 
-/**
- * The Legion pane this server runs in, or undefined when no boot token is on its environment (a
- * Claude Code session outside Legion). A set `LEGION_BOOT_TOKEN_FILE` is authoritative, as in
- * every pane, and read without holding the event loop: a missing or blank file rejects naming it.
- * A pane without `LEGION_DAEMON_URL` or `CLAUDE_CONFIG_DIR` rejects naming the variable.
- */
 export async function legionPane(env: NodeJS.ProcessEnv): Promise<LegionPane | undefined> {
   const pointer = env["LEGION_BOOT_TOKEN_FILE"]
   if (pointer === undefined && configuredValue(env["LEGION_BOOT_TOKEN"]) === undefined) {
@@ -78,7 +72,6 @@ export function paneDaemonClient(daemonUrl: string): LegionDaemonClient {
   return createLegionDaemonClient(daemonUrl, { pluginContract: PLUGIN_CONTRACT })
 }
 
-/** Writes one line to the pane's log, the server's stderr. */
 export function logLegion(line: string): void {
   process.stderr.write(`[legion] ${line}\n`)
 }
@@ -108,6 +101,12 @@ export function stopPane(
   endPane()
 }
 
+/** A wait of `ms` that an abort of `signal` ends early, rejecting: the pause between the polls of
+ * {@link waitForTranscript} and of the boot's wait for the launcher's save. */
+export type Delay = (ms: number, signal: AbortSignal) => Promise<void>
+
+const defaultDelay: Delay = (ms, signal) => delay(ms, undefined, { signal })
+
 /**
  * The transcript Claude Code writes for `sessionID`, `<configDir>/projects/<cwd>/<id>.jsonl`, once
  * it exists: the value a relaunch's `--resume` continues. A fresh session writes nothing until its
@@ -119,6 +118,7 @@ export async function waitForTranscript(
   sessionID: string,
   signal: AbortSignal,
   pollMs = 100,
+  pause: Delay = defaultDelay,
 ): Promise<string> {
   const projects = join(configDir, "projects")
   const name = `${sessionID}.jsonl`
@@ -128,7 +128,7 @@ export async function waitForTranscript(
       const file = join(projects, directory, name)
       if (await isFile(file)) return file
     }
-    await delay(pollMs, undefined, { signal })
+    await pause(pollMs, signal)
   }
 }
 
@@ -146,12 +146,13 @@ async function waitForSavedTranscript(
   transcript: string,
   signal: AbortSignal,
   pollMs = 100,
+  pause: Delay = defaultDelay,
 ): Promise<void> {
   const marker = `${transcript}${SAVED_MARKER_SUFFIX}`
   for (;;) {
     signal.throwIfAborted()
     if (await isFile(marker)) return
-    await delay(pollMs, undefined, { signal })
+    await pause(pollMs, signal)
   }
 }
 
@@ -269,6 +270,9 @@ export function startLegionClaim(deps: {
    * will not wait 30 seconds. */
   readonly env?: NodeJS.ProcessEnv
   readonly pollMs?: number
+  /** How each poll for the transcript and for the launcher's save waits `pollMs`:
+   * {@link Delay}, a timer of the real clock unless a test holds each poll itself. */
+  readonly delay?: Delay
 }): LegionClaim {
   let capability: ClaimCapability | undefined
   const { sessionID } = deps
@@ -281,9 +285,10 @@ export function startLegionClaim(deps: {
       sessionID,
       deps.signal,
       deps.pollMs,
+      deps.delay,
     )
     if (deps.pane.launcherSaves) {
-      await waitForSavedTranscript(transcript, deps.signal, deps.pollMs)
+      await waitForSavedTranscript(transcript, deps.signal, deps.pollMs, deps.delay)
     }
     return await bootLegionClaim({
       daemon: deps.daemon,

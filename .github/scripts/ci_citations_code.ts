@@ -4,14 +4,8 @@
 // regular expression literal kept as it is written; and the file's identifiers, which an
 // identifier the token names must be one of, so that no string or comment holds one.
 //
-// The comments and the identifiers are the ones TypeScript's own parser finds through the
-// scanner it drives (ts.createScanner). A scanner alone cannot tell a regular expression from a
-// division, the `}` that resumes a template from one that closes a block, or JSX text from code:
-// the parser rescans each of those from what it has already read. Every comment is trivia
-// before some token, the end-of-file token included, so the comments are the comment ranges of
-// each token's trivia, up to where that token starts: TypeScript calls the ones on the line of
-// the token before trailing and the rest leading, and both are read. JSDoc nodes are skipped, as
-// their text is the comment itself.
+// The comments and the identifiers are the ones TypeScript's own parser finds, read in one walk
+// by the shared comment walker in .github/scripts/ts_comments.ts, which says how it finds them.
 //
 // Usage: bun .github/scripts/ci_citations_code.ts < paths
 // The paths come on stdin, each ended by a NUL byte, as .github/scripts/ci_citations_code.go
@@ -20,6 +14,7 @@
 // TypeScript or JavaScript one, is named on stderr, and the exit status is then 1.
 import { readFileSync } from "node:fs";
 import ts from "typescript";
+import { commentRanges } from "./ts_comments";
 
 const KINDS: Record<string, ts.ScriptKind> = {
   ts: ts.ScriptKind.TS,
@@ -31,39 +26,15 @@ const KINDS: Record<string, ts.ScriptKind> = {
 
 function codeOf(path: string, text: string, kind: ts.ScriptKind): string {
   const file = ts.createSourceFile(path, text, ts.ScriptTarget.Latest, true, kind);
-  // Comment start to comment end: one comment is read from the trivia of one token only, but
-  // the trailing and the leading ranges of a token are read apart.
-  const comments = new Map<number, number>();
   const identifiers = new Set<string>();
-  const visit = (node: ts.Node): void => {
-    if (node.kind >= ts.SyntaxKind.FirstJSDocNode && node.kind <= ts.SyntaxKind.LastJSDocNode) {
-      return;
-    }
-    const children = node.getChildren(file);
-    if (children.length > 0) {
-      for (const child of children) {
-        visit(child);
-      }
-      return;
-    }
+  const comments = commentRanges(file, (node) => {
     if (ts.isIdentifier(node)) {
       identifiers.add(node.text);
     }
-    const start = node.getStart(file);
-    const ranges = [
-      ...(ts.getTrailingCommentRanges(text, node.pos) ?? []),
-      ...(ts.getLeadingCommentRanges(text, node.pos) ?? []),
-    ];
-    for (const range of ranges) {
-      if (range.end <= start) {
-        comments.set(range.pos, range.end);
-      }
-    }
-  };
-  visit(file);
+  });
   let code = "";
   let last = 0;
-  for (const [pos, end] of [...comments].sort((a, b) => a[0] - b[0])) {
+  for (const [pos, end] of comments) {
     code += text.slice(last, pos) + text.slice(pos, end).replace(/[^\n]/g, "");
     last = end;
   }

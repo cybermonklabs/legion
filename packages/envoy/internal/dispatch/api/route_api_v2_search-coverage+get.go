@@ -25,7 +25,12 @@ var _ = declareRow(func(s *server) routeRow {
 			"folded into the counts it answers 503 SEARCH_COVERAGE_FOLD_BEHIND. Each is to be asked again later.",
 		Handler:  s.searchCoverage,
 		Resource: "search-coverage", Kind: kindReport,
-		Shape: routeShape{Status: http.StatusOK, Response: model.SearchCoverage{}},
+		Shape: routeShape{
+			Status: http.StatusOK, Response: model.SearchCoverage{},
+			NoETag: "Its oldest_lacking_seconds, in total and in each kind, is the seconds from the oldest item that " +
+				"lacks a vector to the read's now() (embedqueue's coverageReadStatement), so it moves each second " +
+				"while any item waits.",
+		},
 		Refusals: []apicode.Refusal{undeclaredKeyRefusal, searchCoverageTimedOutRefusal,
 			searchCoverageNotFilledRefusal, searchCoverageFoldBehindRefusal},
 	}

@@ -19,6 +19,7 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { settled } from "@legion/test-fixtures/wait";
 import {
   frame,
   opens,
@@ -805,10 +806,10 @@ describe("a relay socket", () => {
     const statuses = relay.status()[Symbol.asyncIterator]();
     server.close(1012, "listener_stopping");
     const next = () =>
-      Promise.race([
-        statuses.next().then((read) => (read.done === true ? "ended" : read.value.type)),
-        Bun.sleep(5_000).then(() => "nothing within 5 s"),
-      ]);
+      settled(
+        "the relay's next status after the 1012 close",
+        statuses.next().then((read) => (read.done === true ? "ended" : read.value.type))
+      );
     const seen = [await next(), await next()];
     expect(seen).toEqual(["disconnect", "reconnect"]);
   });

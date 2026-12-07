@@ -198,13 +198,13 @@ export function endOfTask(): Promise<void> {
 /** Whether `tr` is one of this module's own writes into the editor, or the binding's: a
  *  transaction marked as `_forceRerender`'s own is, which no plugin and nothing here reads as a
  *  reader's edit. */
-function isTheDocumentsOwn(tr: Transaction): boolean {
+export function isTheDocumentsOwn(tr: Transaction): boolean {
   const meta = tr.getMeta(ySyncPluginKey) as { isChangeOrigin?: boolean } | undefined;
   return meta?.isChangeOrigin === true;
 }
 
 /** The two members of `prosemirror-view`'s `DOMObserver` that `readThePage` uses. */
-interface DOMObserver {
+export interface DOMObserver {
   /** The DOM changes the observer has taken off its `MutationObserver` and not read yet. */
   readonly queue: readonly unknown[];
   /** Reads those changes, the ones its `MutationObserver` holds and has not delivered yet, and
@@ -216,7 +216,7 @@ interface DOMObserver {
  *  each move of the selection the browser reports, and dispatches what it finds. `EditorView`
  *  keeps it in a `domObserver` field its declarations leave out, and prosemirror-view exports
  *  neither the class nor a type for it, so it is read through a cast to the members used here. */
-function domObserverOf(view: EditorView): DOMObserver {
+export function domObserverOf(view: EditorView): DOMObserver {
   const observed = view as unknown as { domObserver: DOMObserver };
   return observed.domObserver;
 }
@@ -446,7 +446,7 @@ export async function buildTheDocumentInBatches({
    *  The write carries `tr`'s own `addToHistory` as the Yjs transaction's meta, as
    *  y-prosemirror's typed path does (`sync-plugin.js`, the plugin view's `update`); the
    *  `transact` inside `updateYFragment` joins this one, so meta and origin are one transaction.
-   *  Dispatch's pending store (`pending-sync.ts`) and y-prosemirror's undo manager read that
+   *  The pending-edit store (`./pending-sync.ts`) and y-prosemirror's undo manager read that
    *  meta: without it a reader's edit made during the build reads as the editor's repair, and
    *  the pending store does not keep it. */
   const writeTheReadersEdits = (tr: Transaction): void => {

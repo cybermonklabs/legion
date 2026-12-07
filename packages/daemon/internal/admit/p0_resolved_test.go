@@ -190,7 +190,7 @@ func TestEveryPathFromDispatchStoresEachResolvedPriority(t *testing.T) {
 				p0Holder(t, pool, "LEGION-1", "A", record.P1)
 				inheritedHolder(t, pool, "LEGION-9", "C", before)
 				applyFact(t, pool, admission, "own-status-write", intake.OwnStatusWrite(dispatch.Issue{Key: "LEGION-9", Title: "LEGION-9", Status: "in_progress",
-					Rank: "C", HandedOver: true, LastSeq: 2, ResolvedRepo: "acme/widgets", Resolved: &dispatch.ResolvedPriority{Priority: level(want.Priority), From: want.From}}))
+					Rank: "C", HandedOver: true, LastSeq: 2, ResolvedRepo: "acme/widgets", Resolved: &dispatch.ResolvedPriority{Priority: level(want.Priority), From: want.From}}, "", ""))
 				check(t, pool, "the status write")
 			})
 		})
@@ -429,6 +429,12 @@ func TestAnInheritedP0StartsAndAnOwnP1UnderAP0RootDoesNot(t *testing.T) {
 	}
 	if holdsSlot(t, pool, "LEGION-B1") {
 		t.Fatal("LEGION-B1, at its own P1 under a P0 tree root, holds a slot: the tree root's P0 started it")
+	}
+	// The grant took LEGION-A1 out of the line Dispatch's decision covered, so the line waits for a
+	// decision of its own (record.OrderLine), which the next pass asks for and its answer gives.
+	tick(t, pool, admission, "tick-2")
+	if holdsSlot(t, pool, "LEGION-B1") {
+		t.Fatal("LEGION-B1 holds a slot after the decision of the line it waits in: its own P1 started it at a full cap")
 	}
 	body := stateBody(t, pool)
 	line := issueView(t, body, "LEGION-B1")["waitingLine"].(map[string]any)

@@ -100,7 +100,6 @@ const MOD_SOCKET_DIRECTORY = MOD_PLUGIN_NAME
 const MOD_HASH_PRIME_HIGH = 0x0100
 const MOD_HASH_PRIME_LOW = 0x0193
 
-/** Where the socket for `sessionId` is, or why there is none. One of the two, never both. */
 export type ModSocketResolution =
   | { readonly path: string; readonly refusal?: undefined }
   | { readonly path?: undefined; readonly refusal: string }
@@ -160,15 +159,12 @@ function isPathSegment(value: string): boolean {
   )
 }
 
-/** `base` with its trailing slashes dropped, so joining never doubles one; the root stays "". */
 function withoutTrailingSlash(base: string): string {
   let end = base.length
   while (end > 1 && base[end - 1] === "/") end -= 1
   return end === 1 ? "" : base.slice(0, end)
 }
 
-/** `value` as a base to join onto, or undefined when it names none: a variable that is unset,
- *  empty or relative names no directory this resolution can be sure of. */
 function absoluteBase(value: string | undefined): string | undefined {
   if (value === undefined || value.length === 0 || !value.startsWith("/")) return undefined
   return withoutTrailingSlash(value)
@@ -231,8 +227,6 @@ export function resolveModSocketPath(
   }
 }
 
-/** The socket path for `sessionId`, or undefined when there is none: the short view of
- *  `resolveModSocketPath`, whose `refusal` says why a caller has nothing to bind or connect to. */
 export function modSocketPath(
   sessionId: string,
   env: Readonly<Record<string, string | undefined>>,
@@ -334,12 +328,10 @@ export interface ModContentBlock {
   readonly [field: string]: unknown
 }
 
-/** One row of the conversation as `session.append` hands it (`SessionAppendMessage`). */
 export interface ModAppendMessage {
   readonly type: "user" | "assistant" | "attachment" | "system"
   /** An attachment's type or a notice's subtype; absent on user and assistant rows. */
   readonly name?: string
-  /** Under which role a request carries the row; absent when none does. */
   readonly role?: "user" | "assistant"
   /** True on a user-side row the person does not see as typed. */
   readonly isMeta?: true
@@ -357,9 +349,7 @@ export interface ModAppendOrigin {
   readonly asUser?: boolean
   /** `plugin`: the submitting plugin's name. */
   readonly name?: string
-  /** `model`: whose response it is. */
   readonly model?: string
-  /** `tool`: which tool was called. */
   readonly tool?: string
   /** `hook`: the settings hook event that produced it. */
   readonly event?: string
@@ -376,7 +366,6 @@ export type ModStepPart =
       readonly type: "tool-call"
       /** The call's `tool_use_id`. */
       readonly id: string
-      /** The tool's name (`Read`, `Bash`, `mcp__server__tool`). */
       readonly name: string
       /** The arguments as JSON text, the pieces that have arrived concatenated: partial while the
        *  block streams, whole once it closes. Text rather than a parsed object because a half
@@ -408,7 +397,6 @@ export type ModEvent =
   | {
       readonly kind: "step"
       readonly turnId: string
-      /** The step's position in the turn, from 0. */
       readonly index: number
       readonly model: string
       /** The effort the request carried: what Claude Code named for its model, with the
@@ -416,9 +404,7 @@ export type ModEvent =
        *  effort for, which takes none however the pick stands (`./mod`, `turn.step`). */
       readonly effort?: ModEffort
       readonly parts: readonly ModStepPart[]
-      /** True on the one snapshot sent after the response is whole. */
       readonly done: boolean
-      /** Why the model stopped; only on the snapshot with `done`. */
       readonly stopReason?: ModStopReason
     }
   /** The turn ended. `stopReason` is `turn.complete`'s own `reason`. */
@@ -456,7 +442,6 @@ export type ModEvent =
   /** The session's model, as the mod last read it (`$.session.model()`). */
   | { readonly kind: "model"; readonly model: string }
 
-/** A `/config` row's value (`ConfigValue`). */
 export type ModConfigValue = boolean | string | number | readonly string[]
 
 /** One `/config` row as `$.config.list()` answers it (`ConfigRow`). `provider.tier` crosses as a
@@ -465,7 +450,6 @@ export interface ModConfigRow {
   readonly key: string
   readonly label: string
   readonly description?: string
-  /** How the row takes its value (`ConfigKind`). */
   readonly kind: "boolean" | "choice" | "text" | "number"
   readonly value: ModConfigValue
   readonly options?: readonly string[]
@@ -477,7 +461,6 @@ export interface ModConfigRow {
 export interface ModCommandInfo {
   readonly name: string
   readonly description: string
-  /** Where it comes from (`CommandSource`). */
   readonly source: "builtin" | "plugin" | "user" | "mcp"
   readonly plugin?: string
 }
@@ -613,23 +596,16 @@ export interface ModCallArguments {
      * writes for itself.
      */
     readonly eventId?: string
-    /** The message as Claude Code's blocks: its words, and a picture as a block of its own. */
     readonly content: readonly ModContentBlock[]
     /** What the message is, which decides whether an idle session reads it as the person's own
      *  words (`asUser`) and how the prompt at a row no request read quotes it. */
     readonly message: ModUnreadMessage
   }
-  /** `$.command.run(args)` (`CommandRunArgs`). */
   "command.run": { readonly command: string; readonly args?: string }
-  /** `$.model.fork(request)` (`ModelForkRequest`). */
   "model.fork": { readonly prompt: string }
-  /** `$.config.set(args)` (`ConfigSetArgs`). */
   "config.set": { readonly key: string; readonly value: ModConfigValue }
-  /** `$.session.model()`. */
   "session.model": undefined
-  /** `$.config.list()`. */
   "config.list": undefined
-  /** `$.command.list()`. */
   "command.list": undefined
   /** Not a `$` call: the effort the mod puts on every later `turn.step` request that names an
    *  effort of its own, or null to stop putting one on and leave the session's own. A request
@@ -637,7 +613,6 @@ export interface ModCallArguments {
   "set-effort": { readonly effort: ModEffort | null }
 }
 
-/** What each call answers with. */
 export interface ModCallResults {
   /**
    * What the message was written as, and the row where there is one, or why nothing was
@@ -664,28 +639,21 @@ export interface ModCallResults {
     | { readonly as: "row"; readonly uuid: string; readonly deny?: undefined }
     | { readonly as: "prompt"; readonly uuid?: undefined; readonly deny?: undefined }
     | { readonly deny: string; readonly as: "row" | "prompt"; readonly uuid?: undefined }
-  /** The command's output and the notes it left the model (`CommandRunResult`). */
   "command.run": { readonly text?: string; readonly context?: readonly string[] }
-  /** The fork's reply, or why there was none (`ModelForkResult`); its usage is not relayed. */
   "model.fork":
     | { readonly isAnswered: true; readonly text: string }
     | { readonly isAnswered: false; readonly reason: string }
-  /** The value once written, or why not (`ConfigSetResult`). */
   "config.set":
     | { readonly value: ModConfigValue; readonly deny?: undefined }
     | { readonly deny: string }
-  /** The session's model id. */
   "session.model": string
   "config.list": readonly ModConfigRow[]
   "command.list": readonly ModCommandInfo[]
-  /** The effort now in force, as the mod holds it. */
   "set-effort": { readonly effort: ModEffort | null }
 }
 
-/** The name of a call the server may ask the mod to make. */
 export type ModCallName = keyof ModCallArguments
 
-/** One piece of work for the mod: its id, which call, and that call's argument. */
 export type ModRequest = {
   readonly [N in ModCallName]: {
     readonly id: string
@@ -694,10 +662,8 @@ export type ModRequest = {
   }
 }[ModCallName]
 
-/** What any call may answer with, for a reader that does not know which call it was. */
 export type ModResultValue = ModCallResults[ModCallName]
 
-/** The mod's answer to one request: the call's own value, or why it has none. */
 export type ModResult =
   | { readonly id: string; readonly ok: true; readonly value: ModResultValue }
   | { readonly id: string; readonly ok: false; readonly error: string }
