@@ -71,7 +71,7 @@ func (s *server) readPressTime(ctx context.Context, deadline time.Time) *pressTi
 	read, cancel := clock.WithDeadline(store.ForConcurrentWorker(detachedFrom(ctx)), deadline)
 	// A read worker, not detached work that shutdown waits out: it only reads, and it ends by
 	// deadline.
-	s.goReadWorker(func() {
+	s.goReadWorker(read, func() {
 		defer close(press.done)
 		defer cancel()
 		press.err = s.deps.Store.Pool.QueryRow(read, stopPressTimeQuery).Scan(&press.at)
@@ -129,7 +129,7 @@ func (s *server) createAgentInterrupt(w http.ResponseWriter, r *http.Request) {
 	var recordError bool
 	defer func() {
 		logCtx := detachedFrom(ctx)
-		s.detached.goDetached(func() {
+		s.detached.goDetached(logCtx, func() {
 			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
@@ -194,7 +194,7 @@ func (s *server) waitForAgentStop(ctx context.Context, actor model.Actor, sessio
 	// An unbuffered handoff gives the HTTP handler ownership only if it is
 	// still waiting. Otherwise the coordinator owns any withdrawal write.
 	answers := make(chan result)
-	s.detached.goDetached(func() {
+	s.detached.goDetached(reply, func() {
 		defer cancelReply()
 		var answer result
 		select {

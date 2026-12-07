@@ -15912,6 +15912,57 @@
         "x-write-scope": "deployment"
       }
     },
+    "/api/v1/statements/_test/read": {
+      "post": {
+        "description": "Test hook: {method, path, frames} serves one GET request again, alone, through every layer the server serves it through and with the caller's own credentials, and answers the SQL it sent: {method, path, status, error_code, statements, relations, reasons}. method is GET, and path a path on this server with its query. GET /ws/live opens a live socket, sends frames, each a subscribe frame's JSON text, and waits for each subscription's first answer. statements holds the text of each statement, with no argument values, including the statements of work the request left running after its answer, and none of the server's own work. status and error_code are the replayed request's own answer. relations is every relation the statements read, write or lock, with their views, functions, triggers and foreign keys; a statement that cannot be resolved selects every table, and reasons says why. Any other method or path, and this hook's own path, is 400 INVALID_BODY. An Idempotency-Key keeps nothing. Not mounted otherwise.",
+        "operationId": "postApiV1StatementsTestRead",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StatementsHookInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StatementsHookAnswer"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/users": {
       "get": {
         "description": "Everyone who has signed in, by lowercase email: the assignee picker's options. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -36742,6 +36793,82 @@
         },
         "required": [
           "state"
+        ],
+        "type": "object"
+      },
+      "StatementsHookAnswer": {
+        "properties": {
+          "error_code": {
+            "type": "string"
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "relations": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "statements": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "method",
+          "path",
+          "status",
+          "statements",
+          "relations",
+          "reasons"
+        ],
+        "type": "object"
+      },
+      "StatementsHookInput": {
+        "properties": {
+          "frames": {
+            "items": {
+              "type": "string"
+            },
+            "type": [
+              "array",
+              "null"
+            ]
+          },
+          "method": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "method",
+          "path"
         ],
         "type": "object"
       },

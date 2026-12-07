@@ -72,7 +72,7 @@ func TestDispatchQueuedPublishesStopWaitingAtExitDeadline(t *testing.T) {
 				<-settling // The detached join must still wait for work after the publish.
 			}
 			if row.detached {
-				served.detached.goDetached(run)
+				served.detached.goDetached(served.lifetime, run)
 			} else {
 				go run()
 			}

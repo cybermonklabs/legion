@@ -33,6 +33,10 @@ import (
 // Open installs it on the shared pool's configuration (withRequestTime), and every pool opened from
 // a copy of that configuration has it too (Pool.separate, processes.Register). A test pool that
 // storetest.Traced opens replaces the tracer, so its requests' lines count nothing.
+//
+// It is also where a StatementRecorder keeps what a context sent (RecordStatements): each start
+// hands the statement's text, a batch's queries or a copy's statement to the recorder its context
+// carries, which costs a context without one a third read of its values and nothing more.
 type requestTimer struct{}
 
 // withRequestTime returns tracer with requestTimer ahead of it, so a request's statement is timed
@@ -85,7 +89,10 @@ func endStatements(ctx context.Context) {
 }
 
 // TraceQueryStart implements pgx.QueryTracer: Query, QueryRow and Exec.
-func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
+func (requestTimer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	if recorder := statementRecorderOf(ctx); recorder != nil {
+		recorder.record(data.SQL)
+	}
 	return startTimed(ctx, 1)
 }
 
@@ -97,6 +104,9 @@ func (requestTimer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, data pgx.T
 	statements := 0
 	if data.Batch != nil {
 		statements = data.Batch.Len()
+		if recorder := statementRecorderOf(ctx); recorder != nil {
+			recorder.recordBatch(data.Batch)
+		}
 	}
 	return startTimed(ctx, statements)
 }
@@ -107,7 +117,10 @@ func (requestTimer) TraceBatchEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceB
 	endStatements(ctx)
 }
 
-func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceCopyFromStartData) context.Context {
+func (requestTimer) TraceCopyFromStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceCopyFromStartData) context.Context {
+	if recorder := statementRecorderOf(ctx); recorder != nil {
+		recorder.record(copyStatement(data.TableName, data.ColumnNames))
+	}
 	return startTimed(ctx, 1)
 }
 

@@ -460,6 +460,11 @@ type router struct {
 // publishes before draining HTTP. ResumeDeliveries is the delivery sweep's pass
 // the maintenance loop runs (api.RunMaintenanceSweep). The caller's address is resolved outside
 // everything else (resolveClientAddress), so no check reads a request before it.
+//
+// Under the test hooks, the API's statements hook replays a GET through the handler New answers
+// (api.Background.ReplayThrough), the one this router built and no second one, so a replay meets
+// every layer here as well as the API's, and GET /auth/whoami, which the API's table does not
+// hold, is replayed as the page sends it.
 func New(ctx *AppContext) (http.Handler, api.Background) {
 	mux := http.NewServeMux()
 	r, background := mount(ctx, mux)
@@ -470,7 +475,11 @@ func New(ctx *AppContext) (http.Handler, api.Background) {
 	if ctx.devSignInHost != "" {
 		handler = requireHost(ctx.devSignInHost, handler)
 	}
-	return r.resolveClientAddress(handler), background
+	served := r.resolveClientAddress(handler)
+	if ctx.apiDeps.TestHooksEnabled {
+		background.ReplayThrough(served)
+	}
+	return served, background
 }
 
 // mount builds New's router and mounts every route the server serves on mux, the API's table

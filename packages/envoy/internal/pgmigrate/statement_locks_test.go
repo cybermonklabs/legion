@@ -115,6 +115,8 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 		{"foreign_key", "insert into b values(1)", "a", "RowShareLock", "insert into", []string{"b"}, []string{"a"}},
 		{"foreign_key_cascade", "delete from a", "b", "RowExclusiveLock", "delete from", []string{"a", "b"}, nil},
 		{"insert_select", "insert into b select id from a", "a", "AccessShareLock", "insert into", []string{"b"}, []string{"a"}},
+		{"copy_from", `copy "a" ( "id" ) from stdin binary;`, "b", "RowExclusiveLock", "copy", []string{"a", "b"}, nil},
+		{"copy_to", "copy a to stdout", "a", "AccessShareLock", "copy", []string{}, nil},
 		{"row_locks", "select * from a join b using(id) for update of a for share of b", "a", "RowShareLock", "select", nil, []string{"a", "b"}},
 		{"aliased_row_lock", "select * from a as target for update of target", "a", "RowShareLock", "select", nil, []string{"a"}},
 		{"pending_index", "create index pending_idx on a(id); drop index pending_idx", "a", "AccessExclusiveLock", "drop index", nil, nil},

@@ -1,5 +1,7 @@
 package api
 
+import "sync/atomic"
+
 // serverRouteState holds route declarations and the catalogs derived from them at registration.
 type serverRouteState struct {
 	// approveRefusal is the message of every 403 APPROVE_ONLY_TOKEN the approve-only route check
@@ -15,4 +17,9 @@ type serverRouteState struct {
 	// own version of the table this server mounts (going_catalogue.go).
 	going   GoingCatalogue
 	goingV2 GoingCatalogue
+	// replayRouter is the whole router routes.New builds around this server, which the statements
+	// test hook replays a GET through (statements_hook.go). New sets it once, before it serves
+	// anything, through Background.ReplayThrough, and only under Deps.TestHooksEnabled; it is nil
+	// otherwise, and the hook then refuses every replay.
+	replayRouter atomic.Pointer[statementsReplayRouter]
 }

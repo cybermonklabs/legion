@@ -231,6 +231,13 @@ func rawStatementLocks(s statement) rawLockEffects {
 			add(n.GetRelation(), "RowExclusiveLock", deletesRows, false, false, false)
 		case *pg_query.MergeStmt:
 			add(n.GetRelation(), "RowExclusiveLock", insertsRows|updatesRows|deletesRows, false, false, false)
+		case *pg_query.CopyStmt:
+			// COPY ... FROM inserts rows: it takes ROW EXCLUSIVE and fires the table's insert
+			// triggers and foreign keys, as INSERT does. COPY ... TO reads, which the walk of every
+			// other relation below reads as ACCESS SHARE.
+			if n.GetIsFrom() {
+				add(n.GetRelation(), "RowExclusiveLock", insertsRows, false, false, false)
+			}
 		case *pg_query.SelectStmt:
 			if n.GetIntoClause() != nil {
 				out.created = append(out.created, relationName(n.GetIntoClause().GetRel()))

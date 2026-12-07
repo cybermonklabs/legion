@@ -240,6 +240,11 @@ type routeDecl struct {
 	// serving the database or on the one its call lands on, is its own file's to say.
 	TestHook bool
 
+	// NoRequestKey is a POST that writes nothing and whose answer an Idempotency-Key must neither
+	// keep nor replay (routeRow.NoRequestKey, keyedMethod): a repeat computes its answer again. The
+	// statements test hook states it, and v1Route copies it onto each route of a declaration.
+	NoRequestKey bool
+
 	// WriteClass is what a mutating route's write belongs to, which Register's project-scope
 	// check reads (project_scope.go). Every route whose method is not GET states one and a GET
 	// route states none: a mutating route with no class is one that check cannot decide, which
