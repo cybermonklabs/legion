@@ -461,8 +461,8 @@ func (d *intakeDelivery) handBack(msg *natsgo.Msg) {
 }
 
 // handBackOwn publishes msg's hand-back after after, the answer a handler makes of its own
-// (Intake.deliver's ErrHeadNotStored case, and legion.Intake's owed read through
-// HeldMessage.HandBackAfter): only while this delivery may answer the durable
+// (Intake.deliver's ErrHeadNotStored and errMergeGroupNotRecorded cases, and legion.Intake's owed
+// read through HeldMessage.HandBackAfter): only while this delivery may answer the durable
 // (mayAnswer), which needs !stopping. So the connected read in mayHandBack can withhold only
 // when a stop begins between the two checks. A handler makes it before or after any stop
 // begins, and the stop waits for that handler.
@@ -681,8 +681,8 @@ func (d *intakeDelivery) holdCovers() bool {
 
 // mayAnswer reports whether this delivery may answer the durable with a hand-back of its own,
 // which is the one answer no stop of this intake makes for it (handBackOwn, for
-// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored case). Two things have to hold,
-// and both are the hold's:
+// HeldMessage.HandBackAfter and Intake.deliver's ErrHeadNotStored and errMergeGroupNotRecorded
+// cases). Two things have to hold, and both are the hold's:
 //
 //   - the hold has not passed its loss deadline (holdCovers), so no other process can hold the
 //     durable yet;

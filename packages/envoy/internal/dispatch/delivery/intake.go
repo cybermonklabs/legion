@@ -550,7 +550,8 @@ func consumerGenerationMetadata() map[string]string {
 // written (errMergeGroupNotRecorded, recordMergeGroupCancel) is handed back the same way, under the
 // same bound, and logged with its delivery GUID: nothing else records it, so an acknowledged
 // envelope loses its group's cancel. A redelivery of an envelope whose record had in fact landed
-// finds the event and leaves it as it stands (cancel.RecordEvent).
+// finds the event: it leaves an open event, and one decided cancelled or kept, as it stands, and
+// opens again one decided failed or handed_off (cancel.RecordEvent).
 //
 // That hand-back is this process's own answer to the durable, and it is made only while the
 // hold still covers it (intakeDelivery.mayAnswer): a hand-back a process makes after its hold
