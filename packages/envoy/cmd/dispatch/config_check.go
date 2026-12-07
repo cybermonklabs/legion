@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/natscred"
@@ -170,7 +171,12 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 	}
 	collectServedOrigins(boot, serverURL, &problems)
 	if boot.DevSignIn && cfg != nil && !problems.has("DISPATCH_SERVER_URL", "XDG_CONFIG_HOME") {
-		problems.invalid("DISPATCH_SERVER_URL", devSignInLoadedFence(boot, serverURL, nil, appCredentialSource{}))
+		_, err := routes.DevSignInOrigin(serverURL)
+		problems.invalid("DISPATCH_SERVER_URL", err)
+	}
+	// Check the cancel key before the primary App can add its own API-base conflict.
+	if boot.DevSignIn && !problems.has("DISPATCH_GITHUB_API_BASE", "DISPATCH_CANCEL_APP_PEM_B64") {
+		problems.add("DISPATCH_CANCEL_APP_PEM_B64", "conflict", devSignInCancelAppFence(boot))
 	}
 	collectAppCredentials(boot, env, &problems)
 	if !boot.NATSDisabled {
@@ -250,7 +256,7 @@ func settingErrorPrefix(err error, lead string, names ...string) string {
 	message, ok := strings.CutPrefix(err.Error(), lead)
 	if ok {
 		for _, name := range names {
-			if suffix, ok := strings.CutPrefix(message, name); ok && (strings.HasPrefix(suffix, ":") || strings.HasPrefix(suffix, " ")) {
+			if suffix, ok := strings.CutPrefix(message, name); ok && (strings.HasPrefix(suffix, ":") || strings.HasPrefix(suffix, " ") || strings.HasPrefix(suffix, "=")) {
 				return name
 			}
 		}
