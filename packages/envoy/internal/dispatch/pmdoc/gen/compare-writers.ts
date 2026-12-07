@@ -308,6 +308,14 @@ const blankLine = /^[>\s]*$/;
 /** How far in a line's own content starts: the width of the containers and indent before it. */
 const depth = (line: string) => leadingContainers.exec(line)?.[0].length ?? 0;
 
+/** Whether `line` stands deeper than the nearest list marker line above `lines[at]`, so it opens
+ *  a sublist of that line's item; false where no list marker line stands above. */
+function deeperThanItemAbove(lines: string[], at: number, line: string): boolean {
+  let item = at - 1;
+  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
+  return item >= 0 && depth(line) > depth(lines[item]);
+}
+
 /**
  * Whether the blank line `lines[at]` is one the head's join rule adds before the shape's sub-item
  * (`nonInterruptingSublistJoin`, src/empty-list-paragraph.ts): it follows a line of an item's
@@ -327,9 +335,7 @@ function isAddedBlank(lines: string[], at: number): boolean {
     !bareMarkerLine.test(after)
   )
     return false;
-  let item = at - 1;
-  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
-  if (item < 0 || depth(after) <= depth(lines[item])) return false;
+  if (!deeperThanItemAbove(lines, at, after)) return false;
   const block = lines.slice(at + 2).find((line) => !blankLine.test(line));
   return block !== undefined && depth(block) > depth(after);
 }
@@ -360,9 +366,7 @@ function movesBlockOntoMarker(lines: string[], at: number, head: string): boolea
     !blankLine.test(block.slice(0, bare.length + 1))
   )
     return false;
-  let item = at - 1;
-  while (item >= 0 && !listMarkerLine.test(lines[item])) item--;
-  if (item < 0 || depth(bare) <= depth(lines[item])) return false;
+  if (!deeperThanItemAbove(lines, at, bare)) return false;
   const want = `${bare} ${block.slice(bare.length + 1)}`;
   const bullet = bare.length - 1;
   return (

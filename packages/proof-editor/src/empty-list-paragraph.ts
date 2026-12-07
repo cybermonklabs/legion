@@ -1,5 +1,5 @@
 import { extendListItemSchemaForTask } from "@milkdown/preset-gfm";
-import { Fragment, type Node as ProseMirrorNode } from "@milkdown/prose/model";
+import type { Node as ProseMirrorNode } from "@milkdown/prose/model";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
 
 import { withBlockIdSpec } from "./editor/schema/block-ids";
@@ -12,14 +12,23 @@ function opensWithEmptyParagraph(item: ProseMirrorNode): boolean {
   return first?.type.name === "paragraph" && first.content.size === 0;
 }
 
+/** Whether a node of type `name` is a bullet list or an ordered list. */
+function isListType(name: string | undefined): boolean {
+  return name === "bullet_list" || name === "ordered_list";
+}
+
+/** `item` without its first child, the empty paragraph it opens with. */
+function withoutEmptyParagraph(item: ProseMirrorNode): ProseMirrorNode {
+  return item.copy(item.content.cut(item.child(0).nodeSize));
+}
+
 /** Whether `item` is a task whose first child is an empty paragraph and whose second child is a
  *  bullet list or an ordered list: the shape Tab makes when it moves an item into an emptied task. */
 function isEmptiedTaskOverSublist(item: ProseMirrorNode): boolean {
-  const second = item.maybeChild(1)?.type.name;
   return (
     item.attrs.checked != null &&
     opensWithEmptyParagraph(item) &&
-    (second === "bullet_list" || second === "ordered_list")
+    isListType(item.maybeChild(1)?.type.name)
   );
 }
 
@@ -97,8 +106,7 @@ function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
     opensWithEmptyParagraph(item) &&
     second !== undefined &&
     second !== "paragraph" &&
-    second !== "bullet_list" &&
-    second !== "ordered_list"
+    !isListType(second)
   );
 }
 
@@ -117,26 +125,22 @@ function spreadAndOpensWithBlock(item: ProseMirrorNode): boolean {
  * Every other item is returned as it is.
  */
 function withSpreadSubItemsOnMarkerLine(item: ProseMirrorNode): ProseMirrorNode {
-  let changed = false;
-  const children: ProseMirrorNode[] = [];
+  let content = item.content;
   item.forEach((child, _offset, index) => {
     const before = index > 0 ? item.child(index - 1) : null;
     const first = child.firstChild;
     if (
       before?.type.name === "paragraph" &&
       before.content.size > 0 &&
-      (child.type.name === "bullet_list" || child.type.name === "ordered_list") &&
+      isListType(child.type.name) &&
       first !== null &&
       spreadAndOpensWithBlock(first)
     ) {
-      const cut = first.copy(first.content.cut(first.child(0).nodeSize));
-      children.push(child.copy(child.content.replaceChild(0, cut)));
-      changed = true;
-    } else {
-      children.push(child);
+      const sublist = child.copy(child.content.replaceChild(0, withoutEmptyParagraph(first)));
+      content = content.replaceChild(index, sublist);
     }
   });
-  return changed ? item.copy(Fragment.from(children)) : item;
+  return content === item.content ? item : item.copy(content);
 }
 
 /**
@@ -166,9 +170,7 @@ export const sublistOnMarkerLineSchema = extendListItemSchemaForTask.extendSchem
           const item = isEmptiedTaskOverSublist(node)
             ? node.type.create({ ...node.attrs, checked: null }, node.content, node.marks)
             : node;
-          const written = writesSublistOnMarkerLine(item)
-            ? item.copy(item.content.cut(item.child(0).nodeSize))
-            : item;
+          const written = writesSublistOnMarkerLine(item) ? withoutEmptyParagraph(item) : item;
           spec.toMarkdown.runner(state, withSpreadSubItemsOnMarkerLine(written));
         },
       },

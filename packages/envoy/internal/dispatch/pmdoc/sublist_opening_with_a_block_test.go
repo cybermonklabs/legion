@@ -80,14 +80,13 @@ func (layout sublistLayout) write(lines []string, next string) string {
 // which is what keeps a tight sublist's first item; a spread first item is kept without one.
 func comparedTree(t *testing.T, node *Node, withSpread bool) string {
 	t.Helper()
-	tree := cloneNode(node)
-	Walk(tree, func(n *Node) bool {
-		delete(n.Attrs, BlockIDAttr)
-		if !withSpread {
+	tree := withoutBlockIDs(node)
+	if !withSpread {
+		Walk(tree, func(n *Node) bool {
 			delete(n.Attrs, "spread")
-		}
-		return true
-	})
+			return true
+		})
+	}
 	encoded, err := json.Marshal(tree.toJSON())
 	if err != nil {
 		t.Fatalf("the JSON of a tree: %v", err)
