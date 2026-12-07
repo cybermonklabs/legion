@@ -318,6 +318,7 @@
     "@legion/test-fixtures": "workspace:*",
     "@types/bun": "latest",
     "ajv": "8.20.0",
+    "fast-check": "4.11.0",
     "typescript": "^5.3.0"
   }
 }

@@ -290,9 +290,14 @@ function runSteps(dispatch: FakeDispatchFetch) {
 }
 
 /** `dispatch steps --issue LEG-1` over a fake Dispatch whose steps route answers `answer`: the
- *  result, and each request the fake saw as `<method> <pathname>`. */
-async function readSteps(answer: IssueSteps) {
-  const dispatch = fakeDispatchFetch({ routes: { [STEPS_PATH]: answer } });
+ *  result, and each request the fake saw as `<method> <pathname>`. The fake holds a route's answer
+ *  to the /api/v1 document, which declares what this tree's Dispatch answers. An `older`
+ *  Dispatch's answer lacks a member a later release added, so the fake's handler serves it, which
+ *  holds no answer to the document. */
+async function readSteps(answer: IssueSteps, older = false) {
+  const dispatch = fakeDispatchFetch(
+    older ? { handler: () => Response.json(answer) } : { routes: { [STEPS_PATH]: answer } }
+  );
   const result = await runSteps(dispatch);
   return {
     result,
@@ -409,10 +414,10 @@ describe("dispatch steps", () => {
   test("a record that holds neither key ends set - answered unknown", async () => {
     const { set_model: _setModel, answers: _answers, ...older } = implementer;
 
-    const { result } = await readSteps({
-      issue: "LEG-1",
-      tasks: [{ task: "default", needs: null, steps: [older as StepRecord] }],
-    });
+    const { result } = await readSteps(
+      { issue: "LEG-1", tasks: [{ task: "default", needs: null, steps: [older as StepRecord] }] },
+      true
+    );
 
     expect(result.text.split("\n")[1]).toBe(
       "default 2 step implementer implementation attempt 1 legion-leg-leg-1-implementer anthropic/claude-opus-5 2026-11-16T09:00:00Z 2026-11-16T09:40:00Z passed set - answered unknown"

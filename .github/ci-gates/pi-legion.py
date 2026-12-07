@@ -42,6 +42,13 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                   "behind keyedLayer"),
     ("packages/envoy-client/test/fake-dispatch.ts", "`packages/pi-legion/src/tools.test.ts#fakeDispatchFetch` imports "
                                                      "it from @legion/envoy-client/test/fake-dispatch"),
+    ("packages/envoy-client/test/route-answers.ts", "`packages/pi-legion/src/tools.test.ts#routeAnswer` imports "
+                                                    "it from @legion/envoy-client/test/route-answers"),
+    ("packages/contracts/schemas/dispatch-openapi.json", "`packages/pi-legion/src/tools.test.ts#treeDispatch` serves its "
+                                                         "routes through fakeDispatchFetch, whose "
+                                                         "`packages/envoy-client/test/fake-dispatch.ts#dispatchDocument` reads it, "
+                                                         "and `packages/envoy-client/test/route-answers.ts#document` reads it for "
+                                                         "the routeAnswer the test imports"),
     # envoy-client's sources, and cipher-client's with them, are the shared read below.
     (CONTRACTS_SRC, f"{at('pi-legion', 'Build contracts for pi-legion')}; tsconfig paths @legion/contracts"),
     (TEST_FIXTURES_SRC, "packages/pi-legion's extensions, src and scripts/skill-scenarios tests import @legion/test-fixtures; `packages/pi-legion/scripts/skill-scenarios/test-limit.ts#fileLimit` imports its row-clock, and the temporary-directories fixture runs its remove-trees.ts as a process of its own"),
