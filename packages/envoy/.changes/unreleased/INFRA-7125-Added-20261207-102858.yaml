@@ -5,11 +5,12 @@ body: |-
   It takes the candidate and baseline binaries, each with the commit it must record, and a server
   URL. It then builds a probe from this checkout under `scripts/testdata`, so no CI inventory
   lists it, and creates and drops a database for each broker. The probe drives the brokers with
-  the module's production verifier and batch renewer and the module's own stand-ins. Each row is
-  written as a JSON line and as a PASS or FAIL line. `REVOCATION_CHECK_CONTROL` runs each check's
-  negative control. A local broker now also takes `BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE`,
-  a file holding a Go duration that is added to the clock an introspection answer's `valid_for` is
-  counted on, read again at each reading. It is refused in a cluster and on a production start, as
+  the module's production verifier, its own renewer of the batch route, the module's test
+  stand-ins and its own stand-in of Dispatch's hold answers. Each row is written as a JSON line and
+  as a PASS or FAIL line. `REVOCATION_CHECK_CONTROL` runs each check's negative control. A local
+  broker now also takes `BROKER_INTROSPECTION_TEST_CLOCK_OFFSET_FILE`, a file holding a Go
+  duration that is added to the clock an introspection answer's `valid_for` is counted on, read
+  again at each reading. It is refused in a cluster and on a production start, as
   `BROKER_PROXY_TEST_CLOCK_OFFSET_FILE` is.
 time: 2026-12-07T10:28:58Z
 custom:

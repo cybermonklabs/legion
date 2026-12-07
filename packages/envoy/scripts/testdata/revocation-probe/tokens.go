@@ -22,6 +22,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -866,11 +867,17 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 	from := http.Header{"X-Forwarded-For": {drainAddress}}
 	drainCtx, stop := context.WithTimeout(ctx, 45*time.Second)
 	defer stop()
+	// The first 429 can come no earlier than the bucket's burst less the requests in flight at
+	// once: each sender takes its number before it sends, so up to drainWorkers of them can be
+	// numbered before the request that empties the bucket is answered.
+	const drainWorkers = 64
+	burst := api.DefaultIntrospectionLimit.Burst
+	floor := burst - drainWorkers
 	var mu sync.Mutex
 	sent, first429, failures := 0, 0, 0
 	started := time.Now()
 	var workers sync.WaitGroup
-	for range 64 {
+	for range drainWorkers {
 		workers.Add(1)
 		go func() {
 			defer workers.Done()
@@ -883,7 +890,7 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 				sent++
 				n := sent
 				mu.Unlock()
-				got, err := b.postForm(drainCtx, "/v1/oauth/introspect", url.Values{"token": {"drain-" + strconv.Itoa(n)}}, w.apiToken, from)
+				got, err := b.postForm(drainCtx, ciphertoken.IntrospectPath, url.Values{"token": {"drain-" + strconv.Itoa(n)}}, w.apiToken, from)
 				mu.Lock()
 				switch {
 				case err != nil:
@@ -897,10 +904,10 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 	}
 	workers.Wait()
 	drained := time.Since(started)
-	w.rep.check("tokens.bucket.drained", first429 > 0,
-		"introspections from one source address run its bucket of their own dry (429) after its burst of 22,400",
+	w.rep.check("tokens.bucket.drained", first429 >= floor,
+		fmt.Sprintf("introspections from one source address run their own bucket dry (429) only past its burst of %d: the first 429 answers request %d or later (the burst less the %d concurrent senders)", burst, floor, drainWorkers),
 		fmt.Sprintf("%d introspections from %s in %.1f s; the first 429 answered request %d; %d failed to send", sent, drainAddress, drained.Seconds(), first429, failures),
-		map[string]any{"sent": sent, "first_429": first429})
+		map[string]any{"sent": sent, "first_429": first429, "burst": burst, "floor": floor})
 
 	noRedirect := &http.Client{Timeout: 10 * time.Second, Transport: b.client.Transport,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -1035,7 +1042,7 @@ func (w *tokensWorld) batchRows(ctx context.Context, leeToken string) {
 		oversize[i] = "x" + strconv.Itoa(i)
 	}
 	got, _, err := b.batch(ctx, oversize, w.apiToken)
-	w.rep.check("tokens.batch.oversize", err == nil && got.status == http.StatusBadRequest && got.fields["results"] == nil,
+	w.rep.check("tokens.batch.oversize", err == nil && got.status == http.StatusBadRequest && got.fields()["results"] == nil,
 		"a batch of 50,001 tokens is refused whole, 400",
 		fmt.Sprintf("50,001 tokens answered %d %s %s", got.status, got.code(), errText(err)), nil)
 }
@@ -1079,9 +1086,9 @@ func (w *tokensWorld) wholeQueryRow(ctx context.Context) {
 		return batchErr == nil && got.status == http.StatusOK
 	})
 	w.rep.check("tokens.batch.whole-query-failure",
-		err == nil && during.status == http.StatusServiceUnavailable && during.code() == "DATABASE_UNAVAILABLE" && during.fields["results"] == nil && recovered,
+		err == nil && during.status == http.StatusServiceUnavailable && during.code() == "DATABASE_UNAVAILABLE" && during.fields()["results"] == nil && recovered,
 		expected, fmt.Sprintf("the batch answered %d %s with results %t while the database took no connections; it answered 200 again after: %t %s",
-			during.status, during.code(), during.fields["results"] != nil, recovered, errText(err)), nil)
+			during.status, during.code(), during.fields()["results"] != nil, recovered, errText(err)), nil)
 }
 
 // --- Words ---------------------------------------------------------------------------------------

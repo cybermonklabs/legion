@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/http/httptrace"
@@ -66,17 +67,16 @@ func (s *spentProofs) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, _, 
 	return used, nil
 }
 
-// flight is one introspection the holder's transport carried: when it left, when the broker had
-// answered it, when the answer went on to the holder, and what the answer said.
+// flight is one introspection the holder's transport carried: when it left, when the broker's
+// whole answer had been read, and what the answer said.
 type flight struct {
-	token     [32]byte
-	sent      time.Time
-	written   time.Time
-	delivered time.Time
-	status    int
-	active    bool
-	validFor  time.Duration
-	hasValid  bool
+	token    [32]byte
+	sent     time.Time
+	written  time.Time
+	status   int
+	active   bool
+	validFor time.Duration
+	hasValid bool
 }
 
 // held is one armed hold: the next carried request whose token match accepts waits, once the
@@ -113,7 +113,6 @@ type holderTransport struct {
 	tracked map[[32]byte]bool
 	flights []flight
 	status  map[int]int
-	faulted int
 }
 
 func newHolderTransport() *holderTransport {
@@ -291,15 +290,11 @@ func (h *holderTransport) flightsOf(token string) []flight {
 	return of
 }
 
-// statuses is how many answers of each status the transport carried, and how many it faulted.
-func (h *holderTransport) statuses() (map[int]int, int) {
+// statuses is how many answers of each status the transport carried.
+func (h *holderTransport) statuses() map[int]int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	copied := make(map[int]int, len(h.status))
-	for status, n := range h.status {
-		copied[status] = n
-	}
-	return copied, h.faulted
+	return maps.Clone(h.status)
 }
 
 // tokensOf reads the tokens a request carries, restoring its body.
@@ -337,16 +332,12 @@ func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		switch h.inject(tokens) {
 		case fault503:
 			h.mu.Lock()
-			h.faulted++
 			h.status[http.StatusServiceUnavailable]++
 			h.mu.Unlock()
 			return &http.Response{StatusCode: http.StatusServiceUnavailable, Status: "503 Service Unavailable", Proto: "HTTP/1.1",
 				ProtoMajor: 1, ProtoMinor: 1, Header: http.Header{"Content-Type": {"application/json"}},
 				Body: io.NopCloser(bytes.NewReader([]byte(`{"code":"INJECTED","error":"the control's injected 503"}`))), Request: r}, nil
 		case faultHang:
-			h.mu.Lock()
-			h.faulted++
-			h.mu.Unlock()
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		}
@@ -380,7 +371,12 @@ func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		}
 	}
 	h.mu.Unlock()
-	answers := answersOf(r.URL.Path, response.StatusCode, body, len(tokens))
+	// The body is decoded only for what reads it: a tracked token's flight, an armed hold's
+	// answer, or the measure, so a renewer's batch answer is not decoded here as well as in renew.
+	var answers []*oauthwire.Introspection
+	if len(tracked) > 0 || armed != nil || h.measure != nil {
+		answers = answersOf(r.URL.Path, response.StatusCode, body, len(tokens))
+	}
 	if h.measure != nil {
 		h.measure.record(tokens, answers, sent, written, response.StatusCode)
 	}
@@ -412,16 +408,12 @@ func (h *holderTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		case <-r.Context().Done():
 		}
 	}
-	delivered := time.Now()
 	if timing != nil {
-		timing.sent, timing.written, timing.held = sent, written, delivered.Sub(written)
+		timing.sent, timing.written, timing.held = sent, written, time.Since(written)
 	}
 	if len(recorded) > 0 {
 		h.mu.Lock()
-		for _, f := range recorded {
-			f.delivered = delivered
-			h.flights = append(h.flights, f)
-		}
+		h.flights = append(h.flights, recorded...)
 		h.mu.Unlock()
 	}
 	return response, nil
@@ -485,13 +477,11 @@ type decision struct {
 	started, decided time.Time
 	admitted         bool
 	why              string
-	// answerSent is, for a batch renewer, the send of the call whose answer admitted the probe.
-	answerSent time.Time
 }
 
 // prober asks a holder to admit one credential every 100 ms and keeps each decision.
 type prober struct {
-	decide func(ctx context.Context) (bool, string, time.Time)
+	decide func(ctx context.Context) (bool, string)
 	mu     sync.Mutex
 	seen   []decision
 }
@@ -503,12 +493,12 @@ func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 	defer ticker.Stop()
 	for {
 		started := time.Now()
-		admitted, why, answerSent := p.decide(ctx)
+		admitted, why := p.decide(ctx)
 		if ctx.Err() != nil {
 			return
 		}
 		p.mu.Lock()
-		p.seen = append(p.seen, decision{started: started, decided: time.Now(), admitted: admitted, why: why, answerSent: answerSent})
+		p.seen = append(p.seen, decision{started: started, decided: time.Now(), admitted: admitted, why: why})
 		p.mu.Unlock()
 		select {
 		case <-ctx.Done():
@@ -521,23 +511,13 @@ func (p *prober) run(ctx context.Context, done *sync.WaitGroup) {
 func (p *prober) decisions() []decision {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return append([]decision(nil), p.seen...)
+	return slices.Clone(p.seen)
 }
 
 // admittedSince reports whether a probe started at or after from was admitted.
 func (p *prober) admittedSince(from time.Time) bool {
 	for _, d := range p.decisions() {
 		if d.admitted && !d.started.Before(from) {
-			return true
-		}
-	}
-	return false
-}
-
-// refusedSince reports whether a probe started at or after from was refused.
-func (p *prober) refusedSince(from time.Time) bool {
-	for _, d := range p.decisions() {
-		if !d.admitted && !d.started.Before(from) {
 			return true
 		}
 	}
@@ -558,11 +538,11 @@ func (p *prober) lastAdmission() (decision, bool) {
 
 // verifierProbe is a prober of v on token.
 func verifierProbe(v *ciphertoken.Verifier, key *ecdsa.PrivateKey, token string) *prober {
-	return &prober{decide: func(ctx context.Context) (bool, string, time.Time) {
+	return &prober{decide: func(ctx context.Context) (bool, string) {
 		if _, err := verify(ctx, v, key, token); err != nil {
-			return false, err.Error(), time.Time{}
+			return false, err.Error()
 		}
-		return true, "", time.Time{}
+		return true, ""
 	}}
 }
 
@@ -600,7 +580,7 @@ func outsideItsWindow(decisions []decision, flights []flight, slack time.Duratio
 // send of the call that answered it plus the answer's validity (or, under the receipt-validity
 // control, the answer's arrival plus it).
 type renewal struct {
-	sent, until time.Time
+	until time.Time
 }
 
 // ledger is the live answers one edge holds for its tokens, which every renewer of that edge
@@ -640,11 +620,8 @@ type renewer struct {
 	client, slow *http.Client
 	ledger       *ledger
 
-	mu      sync.Mutex
-	tokens  []string
-	calls   []time.Time
-	applied int
-	failed  int
+	mu     sync.Mutex
+	tokens []string
 }
 
 func newRenewer(base, bearer string, transport *holderTransport, tokens []string, held *ledger) *renewer {
@@ -703,14 +680,8 @@ func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 	// takes to arrive is spent from it.
 	sent := time.Now()
 	out.sent = sent
-	b.mu.Lock()
-	b.calls = append(b.calls, sent)
-	b.mu.Unlock()
 	response, err := client.Do(request)
 	if err != nil {
-		b.mu.Lock()
-		b.failed++
-		b.mu.Unlock()
 		out.err = err
 		return out
 	}
@@ -721,9 +692,6 @@ func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 	}
 	var read oauthwire.IntrospectionBatch
 	if response.StatusCode != http.StatusOK || json.NewDecoder(response.Body).Decode(&read) != nil || len(read.Results) != len(tokens) {
-		b.mu.Lock()
-		b.failed++
-		b.mu.Unlock()
 		out.err = fmt.Errorf("the batch call answered %d with %d results for %d tokens", response.StatusCode, len(read.Results), len(tokens))
 		return out
 	}
@@ -747,47 +715,33 @@ func (b *renewer) renew(ctx context.Context, slow bool) renewOutcome {
 				out.late++
 				out.lateness = max(out.lateness, arrived.Sub(previous.until))
 			}
-			b.ledger.kept[token] = renewal{sent: sent, until: from.Add(validFor)}
+			b.ledger.kept[token] = renewal{until: from.Add(validFor)}
 			out.live++
 		case item.Answer != nil:
 			delete(b.ledger.kept, token)
 		}
 	}
 	b.ledger.mu.Unlock()
-	b.mu.Lock()
-	b.applied++
-	b.mu.Unlock()
 	return out
 }
 
-// admits reports whether the renewer's ledger keeps a live answer for token now, and the send of
-// the call that answered it.
-func (b *renewer) admits(token string) (bool, string, time.Time) {
+// admits reports whether the renewer's ledger keeps a live answer for token now, and why not.
+func (b *renewer) admits(token string) (bool, string) {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
 	kept, ok := b.ledger.kept[token]
 	switch {
 	case !ok:
-		return false, "the renewer keeps no live answer", time.Time{}
+		return false, "the renewer keeps no live answer"
 	case !time.Now().Before(kept.until):
-		return false, "the renewer's answer ran out", kept.sent
+		return false, "the renewer's answer ran out"
 	}
-	return true, "", kept.sent
-}
-
-// lastCall is the send of the renewer's latest call.
-func (b *renewer) lastCall() time.Time {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	if len(b.calls) == 0 {
-		return time.Time{}
-	}
-	return b.calls[len(b.calls)-1]
+	return true, ""
 }
 
 // renewerProbe is a prober of whether b keeps a live answer for token.
 func renewerProbe(b *renewer, token string) *prober {
-	return &prober{decide: func(context.Context) (bool, string, time.Time) { return b.admits(token) }}
+	return &prober{decide: func(context.Context) (bool, string) { return b.admits(token) }}
 }
 
 // errUnreachable reports whether err is the verifier's broker-unreachable outcome.

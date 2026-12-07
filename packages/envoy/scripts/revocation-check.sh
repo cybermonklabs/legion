@@ -14,10 +14,10 @@
 #
 # The scenarios are scripts/testdata/revocation-probe, a compiled probe this script builds from this
 # checkout; it lives under testdata so that no Go-package inventory lists it. The probe serves the
-# stand-ins (the cluster's and the sign-in's OIDC issuer, a Dispatch for the hold gate, the GitHub
-# App and the airlock's upstream) from the module's own test packages, and drives the brokers over
-# HTTP with the module's production holders (ciphertoken's Verifier, a batch renewer of
-# POST /v1/oauth/introspect/batch on oauthwire's types). It re-implements no token verification and
+# stand-ins: the module's test stand-ins for the cluster's and the sign-in's OIDC issuer, the GitHub
+# App and the airlock's upstream, and its own Dispatch for the hold gate. It drives the brokers over
+# HTTP with ciphertoken's Verifier, the module's production holder, and with its own renewer of
+# POST /v1/oauth/introspect/batch on oauthwire's types. It re-implements no token verification and
 # runs no package test. Tokens mode also runs two scalar holders, cmd/cipherd/testdata/
 # released-scalar-client built from this checkout and from the baseline's own source.
 #
@@ -85,6 +85,8 @@ PROBE_SOURCE="$SCRIPT_DIR/testdata/revocation-probe"
 HOLDER_SOURCE="$ENVOY_DIR/cmd/cipherd/testdata/released-scalar-client/main.go"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/go-overlay.sh
+. "$SCRIPT_DIR/lib/go-overlay.sh"
 
 usage() {
   echo "usage: bash scripts/revocation-check.sh tokens|airlock|tenfold, with its inputs in variables (see the header)" >&2
@@ -242,18 +244,20 @@ admin_psql() { server_psql "$ADMIN_URL" -v ON_ERROR_STOP=1 -q "$@"; }
 stop_child() {
   local waited=0
   [ -n "$2" ] || return 0
+  # Each kill and the wait may fail (the process already gone, or its exit status nonzero); under
+  # set -e that would end the run before the rows after a timeout are written, so none may.
   if kill -0 "$2" 2>/dev/null; then
-    kill -TERM "$2" 2>/dev/null
+    kill -TERM "$2" 2>/dev/null || true
     while kill -0 "$2" 2>/dev/null && [ "$waited" -lt $(($3 * 10)) ]; do
       sleep 0.1
       waited=$((waited + 1))
     done
     if kill -0 "$2" 2>/dev/null; then
       echo "revocation-check: $1 (pid $2) did not stop within $3 s of its SIGTERM; killing it" >&2
-      kill -KILL "$2" 2>/dev/null
+      kill -KILL "$2" 2>/dev/null || true
     fi
   fi
-  wait "$2" 2>/dev/null
+  wait "$2" 2>/dev/null || true
   return 0
 }
 
@@ -310,27 +314,19 @@ stack_failed() {
 }
 
 # --- The builds: the probe, the holders and a control's broker. ---
-# overlay_for PATCH DIR writes the files PATCH changes, from this checkout, under DIR/tree, applies
-# PATCH to them, and writes DIR/overlay.json, which go build -overlay reads, so the checkout is never
-# written (scripts/approve-check.sh builds its controls the same way).
-overlay_for() {
-  local patch="$1" dir="$2" file replace="{}"
-  mkdir -p "$dir/tree" || return 1
-  while IFS= read -r file; do
-    mkdir -p "$dir/tree/$(dirname "$file")" || return 1
-    cp "$REPO_ROOT/$file" "$dir/tree/$file" || return 1
-    replace="$(jq -c --arg from "$REPO_ROOT/$file" --arg to "$dir/tree/$file" '. + {($from): $to}' <<<"$replace")" || return 1
-  done < <(sed -n 's|^+++ b/\([^[:space:]]*\).*|\1|p' "$patch")
-  [ "$replace" != "{}" ] || return 1
-  patch -s -p1 -d "$dir/tree" <"$patch" || return 1
-  jq -n --argjson replace "$replace" '{Replace: $replace}' >"$dir/overlay.json"
+# control_overlay NAME writes controls/NAME.patch's overlay under SRC/NAME (patch_overlay, as
+# approve-check.sh builds its controls), so the checkout is never written, and answers non-zero
+# when the patch does not apply or names no file, which would leave the control's build unchanged.
+control_overlay() {
+  patch_overlay "$REPO_ROOT" "$PROBE_SOURCE/controls/$1.patch" "$SRC/$1" &&
+    jq -e '.Replace != {}' "$SRC/$1/overlay.json" >/dev/null
 }
 
 echo "revocation-check: building the probe from this checkout..." >&2
 probe_flags=()
 probe_ldflags=""
 if [ "$CONTROL" = receipt-validity ]; then
-  overlay_for "$PROBE_SOURCE/controls/receipt-validity.patch" "$SRC/receipt-validity" ||
+  control_overlay receipt-validity ||
     stack_failed "controls/receipt-validity.patch does not apply to this checkout's internal/ciphertoken"
   probe_flags=(-overlay "$SRC/receipt-validity/overlay.json")
   probe_ldflags="-X main.renewerValidity=receipt"
@@ -366,7 +362,7 @@ CANDIDATE_ROLE_IDENTITY="$CIPHER_COMMIT"
 case "$CONTROL" in
 shared-bucket)
   echo "revocation-check: building the shared-bucket control's broker from this checkout..." >&2
-  overlay_for "$PROBE_SOURCE/controls/shared-bucket.patch" "$SRC/shared-bucket" ||
+  control_overlay shared-bucket ||
     stack_failed "controls/shared-bucket.patch does not apply to this checkout's internal/cipher/api"
   (cd "$ENVOY_DIR" && go build -overlay "$SRC/shared-bucket/overlay.json" -ldflags "-X main.buildCommit=$CIPHER_COMMIT" \
     -o "$BIN/cipherd-shared-bucket" ./cmd/cipherd) ||

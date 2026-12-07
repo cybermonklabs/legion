@@ -18,11 +18,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dpopproof"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 )
@@ -87,19 +89,36 @@ func newBroker(role brokerRole) *broker {
 		client: &http.Client{Timeout: 60 * time.Second, Transport: transport}}
 }
 
-// answer is one HTTP answer: its status, headers and body, and the body as a JSON object where
-// it is one.
+// answer is one HTTP answer: its status, headers and body, and the body as a JSON object, which
+// fields decodes on its first use: a batch's body is decoded into its own type by batch(), so the
+// 50,000-position call's timing holds no decode of it into a map.
 type answer struct {
 	status int
 	header http.Header
 	body   []byte
+	parsed *parsedBody
+}
+
+// parsedBody is an answer's body as a JSON object, decoded once, at the first read of a field.
+type parsedBody struct {
+	once   sync.Once
 	fields map[string]any
+}
+
+// fields is the body as a JSON object, nil where it is none.
+func (a answer) fields() map[string]any {
+	if a.parsed == nil {
+		return nil
+	}
+	a.parsed.once.Do(func() { _ = json.Unmarshal(a.body, &a.parsed.fields) })
+	return a.parsed.fields
 }
 
 // code is the error code an answer carries, "" for none.
 func (a answer) code() string {
+	fields := a.fields()
 	for _, name := range []string{"code", "error"} {
-		if text, ok := a.fields[name].(string); ok && text != "" {
+		if text, ok := fields[name].(string); ok && text != "" {
 			return text
 		}
 	}
@@ -108,7 +127,7 @@ func (a answer) code() string {
 
 // text is a field of the answer as a string, "" for none.
 func (a answer) text(name string) string {
-	text, _ := a.fields[name].(string)
+	text, _ := a.fields()[name].(string)
 	return text
 }
 
@@ -137,9 +156,7 @@ func (b *broker) send(ctx context.Context, method, path, contentType string, bod
 	if err != nil {
 		return answer{}, fmt.Errorf("read the answer to %s %s: %w", method, path, err)
 	}
-	got := answer{status: response.StatusCode, header: response.Header, body: raw}
-	_ = json.Unmarshal(raw, &got.fields)
-	return got, nil
+	return answer{status: response.StatusCode, header: response.Header, body: raw, parsed: &parsedBody{}}, nil
 }
 
 func (b *broker) postForm(ctx context.Context, path string, form url.Values, bearer string, header http.Header) (answer, error) {
@@ -229,7 +246,7 @@ func (b *broker) revoke(ctx context.Context, token, clientID, bearer string) err
 
 // introspect reads token back as the listed caller whose token bearer is.
 func (b *broker) introspect(ctx context.Context, token, bearer string) (int, oauthwire.Introspection, answer, error) {
-	got, err := b.postForm(ctx, "/v1/oauth/introspect", url.Values{"token": {token}}, bearer, nil)
+	got, err := b.postForm(ctx, ciphertoken.IntrospectPath, url.Values{"token": {token}}, bearer, nil)
 	if err != nil {
 		return 0, oauthwire.Introspection{}, got, err
 	}

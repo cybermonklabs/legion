@@ -94,22 +94,17 @@ echo "approve-check: work directory $WORK" >&2
 # (approve-check.test.sh drives them).
 # shellcheck source=lib/approve-check-steps.sh
 . "$SCRIPT_DIR/lib/approve-check-steps.sh"
+# patch_overlay: a patch applied to copies of the files it names, for go build -overlay.
+# shellcheck source=lib/go-overlay.sh
+. "$SCRIPT_DIR/lib/go-overlay.sh"
 
 # --- The two control builds, from this tree with one patch each, through go build's -overlay so
 # the tree is never written. ---
 build_with_patch() { # <patch> <out> <package>
-  local patch="$1" out="$2" package="$3" scratch overlay file
+  local patch="$1" out="$2" package="$3" scratch
   scratch="$(mktemp -d "$WORK/overlay.XXXXXX")"
-  overlay="$scratch/overlay.json"
-  local replace="{}"
-  while IFS= read -r file; do
-    mkdir -p "$scratch/tree/$(dirname "$file")"
-    cp "$REPO_ROOT/$file" "$scratch/tree/$file"
-    replace="$(jq -c --arg from "$REPO_ROOT/$file" --arg to "$scratch/tree/$file" '. + {($from): $to}' <<<"$replace")"
-  done < <(sed -n 's|^+++ b/\([^[:space:]]*\).*|\1|p' "$patch")
-  patch -s -p1 -d "$scratch/tree" <"$patch"
-  jq -n --argjson replace "$replace" '{Replace: $replace}' >"$overlay"
-  (cd "$ENVOY_DIR" && go build -overlay "$overlay" -o "$out" "$package")
+  patch_overlay "$REPO_ROOT" "$patch" "$scratch"
+  (cd "$ENVOY_DIR" && go build -overlay "$scratch/overlay.json" -o "$out" "$package")
 }
 echo "approve-check: building the two control builds..." >&2
 build_with_patch "$SCRIPT_DIR/approve/dispatch-without-approve-only-refusal.patch" "$WORK/control/dispatch" ./cmd/dispatch

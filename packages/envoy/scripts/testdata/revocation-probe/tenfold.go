@@ -297,6 +297,11 @@ type tenfoldWorld struct {
 	transports []*holderTransport
 	stats      []*phaseStats
 	cpu        map[string][2]map[string]any
+	// clockErr is the failure, if any, to set the broker's introspection clock 1 s ahead for the
+	// failover phase, which the phase's rows that claim that clock carry into their verdict;
+	// clockResetErr is the failure to set it back after the run.
+	clockErr      error
+	clockResetErr error
 
 	mu    sync.Mutex
 	calls []renewalCall
@@ -423,21 +428,18 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		isSample[tokenKey(token)] = true
 	}
 	var steady atomic.Bool
-	var injected atomic.Int64
-	inject := func(tokens []string) fault {
-		if !steady.Load() || len(tokens) != 1 || isSample[tokenKey(tokens[0])] {
-			return noFault
+	// Under the introspect-503 and introspect-timeout controls, every hundredth unaffected scalar
+	// introspection after the warm-up is answered with the control's fault; no other run installs
+	// it, so no other run pays its hash and count.
+	var inject func(tokens []string) fault
+	if controlFault := map[string]fault{controlIntrospect503: fault503, controlIntrospectHang: faultHang}[w.o.control]; controlFault != noFault {
+		var injected atomic.Int64
+		inject = func(tokens []string) fault {
+			if !steady.Load() || len(tokens) != 1 || isSample[tokenKey(tokens[0])] || injected.Add(1)%100 != 0 {
+				return noFault
+			}
+			return controlFault
 		}
-		if injected.Add(1)%100 != 0 {
-			return noFault
-		}
-		switch w.o.control {
-		case controlIntrospect503:
-			return fault503
-		case controlIntrospectHang:
-			return faultHang
-		}
-		return noFault
 	}
 	// Each process's scalar verifier introspects as Dispatch's and the listener's do, on a clone
 	// of http.DefaultTransport (newProductionTransport). The batch renewers keep the wide
@@ -481,6 +483,14 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		renewers[i] = newRenewer(b.base, w.apiToken, transport, tokens, edge)
 		renewers[i].slow = &http.Client{Timeout: 30 * time.Second, Transport: slow}
 	}
+	// The batch revocation samples' transports, one a phase, join w.transports here, before any
+	// goroutine reads it, so the phases' status tallies cover every caller class.
+	sampleTransports := make([]*holderTransport, len(tenfoldPhases))
+	for p := range sampleTransports {
+		sampleTransports[p] = newHolderTransport()
+		sampleTransports[p].track(w.samples[2*p+1])
+	}
+	w.transports = append(w.transports, sampleTransports...)
 
 	runCtx, stop := context.WithCancel(ctx)
 	defer stop()
@@ -489,7 +499,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	snapshot := func(name string, at int) {
 		merged := map[int]int{}
 		for _, transport := range w.transports {
-			counted, _ := transport.statuses()
+			counted := transport.statuses()
 			for status, n := range counted {
 				merged[status] += n
 			}
@@ -561,7 +571,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 		sampleRows.Add(1)
 		go func(p int) {
 			defer sampleRows.Done()
-			samples[p] = w.revokeSamples(runCtx, p, w.stats[p+1])
+			samples[p] = w.revokeSamples(runCtx, p, w.stats[p+1], sampleTransports[p])
 		}(p)
 	}
 
@@ -604,7 +614,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 			steady.Store(true)
 		}
 		if i == 2 {
-			_ = setClockOffset(w.clockFile, "1s")
+			w.clockErr = setClockOffset(w.clockFile, "1s")
 		}
 		if !pause(runCtx, time.Until(phase.end)) {
 			break
@@ -617,7 +627,7 @@ func (w *tenfoldWorld) run(ctx context.Context) error {
 	stop()
 	running.Wait()
 	sampleRows.Wait()
-	_ = setClockOffset(w.clockFile, "0s")
+	w.clockResetErr = setClockOffset(w.clockFile, "0s")
 	w.report(statuses, lapses, ended, samples, bulkStatus, bulkResults, bulkLive, bulkSession, bulkTook, bulkErr)
 	return nil
 }
@@ -634,8 +644,10 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 		}
 	}
 	phase.offered.Add(1)
-	if lag := int64(issued.Sub(at)); lag > phase.maxLag.Load() {
-		phase.maxLag.Store(lag)
+	// Concurrent validations raise the phase's largest lag by compare-and-swap, so a smaller lag
+	// never overwrites a larger one.
+	lag := int64(issued.Sub(at))
+	for old := phase.maxLag.Load(); lag > old && !phase.maxLag.CompareAndSwap(old, lag); old = phase.maxLag.Load() {
 	}
 	k := n % tenfoldPopulation
 	validateCtx, cancel := context.WithDeadline(ctx, at.Add(tenfoldValidation))
@@ -671,12 +683,9 @@ func (w *tenfoldWorld) validate(ctx context.Context, done *sync.WaitGroup, n int
 // until tenfoldStalled after its revocation was sent, so only the deadline its held answer
 // installed ends its admission, as in R7's test. The probes run until 13 s after the batch
 // sample's revocation was sent.
-func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseStats) [2]*sample {
+func (w *tenfoldWorld) revokeSamples(ctx context.Context, p int, phase *phaseStats, batchTransport *holderTransport) [2]*sample {
 	scalar := &sample{token: w.samples[2*p], transport: w.transports[0]}
-	scalar.transport.track(scalar.token)
 	scalar.probe = verifierProbe(w.verifiers[0], w.key, scalar.token)
-	batchTransport := newHolderTransport()
-	batchTransport.track(w.samples[2*p+1])
 	sampleRenewer := newRenewer(w.b.base, w.apiToken, batchTransport, []string{w.samples[2*p+1]}, newLedger())
 	batch := &sample{token: w.samples[2*p+1], transport: batchTransport}
 	batch.probe = renewerProbe(sampleRenewer, batch.token)
@@ -851,11 +860,14 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 				}
 			}
 			late := outsideItsWindow(s.probe.decisions(), s.transport.flightsOf(s.token), windowSlack)
-			clock := "as it is"
+			clock, clockOK := "as it is", true
 			if p == 1 {
 				clock = "1 s ahead"
+				if w.clockErr != nil {
+					clock, clockOK = "not moved ahead: "+w.clockErr.Error(), false
+				}
 			}
-			w.rep.check(id, s.revokeErr == nil && s.heldWritten && s.heldActive && found && took <= revocationBound && inFlight && len(late) == 0,
+			w.rep.check(id, s.revokeErr == nil && s.heldWritten && s.heldActive && found && took <= revocationBound && inFlight && len(late) == 0 && clockOK,
 				"the "+kind+" sample, probed every 100 ms beside the load, is last admitted at most 10 s after its revocation was sent, an answer written before the commit kept on its way 3 s past it, and no admission comes at or after its answer's send plus valid_for",
 				fmt.Sprintf("revocation sent %s, answered %.3f s later (%s); last admission %.3f s after the send; the held answer was live %t and admitted after the commit %t; admissions past their answer's send plus valid_for: %d; the broker's clock %s",
 					s.revokeSent.UTC().Format(time.RFC3339Nano), s.revokeAnswered.Sub(s.revokeSent).Seconds(), errText(s.revokeErr), took.Seconds(), s.heldActive, inFlight, len(late), clock),
@@ -907,5 +919,6 @@ func (w *tenfoldWorld) report(statuses map[string][2]map[int]int, lapses, ended 
 		map[string]any{"head": w.o.head, "control": w.o.control, "replicas": 2, "population": tenfoldPopulation, "cycle_seconds": tenfoldCycle.Seconds(),
 			"scheduled_per_second": float64(tenfoldPopulation) / tenfoldCycle.Seconds(), "steady_seconds": tenfoldSteadySeconds, "renew_seconds": tenfoldRenewSeconds,
 			"caller_classes": []string{"scalar verifier (two processes)", "batch renewer 1", "batch renewer 2", "50,000-position call", "scalar revocation sample", "batch revocation sample"},
-			"phases":         phaseRows, "scalar_verifiers": verifierDetail, "cpu_seconds": cpu})
+			"phases":         phaseRows, "scalar_verifiers": verifierDetail, "cpu_seconds": cpu,
+			"clock_offset": map[string]string{"failover_1s": errText(w.clockErr), "reset_0s": errText(w.clockResetErr)}})
 }

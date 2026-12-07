@@ -89,7 +89,7 @@ type upstream struct {
 	etags    int
 	bodies   map[string]string
 	etagGets []etagGet
-	sockets  []*socketSeen
+	sockets  []string
 }
 
 // etagGet is one GET of the ETag route as the upstream received it: the validator it carried, the
@@ -101,13 +101,6 @@ type etagGet struct {
 	etag          string
 }
 
-// socketSeen is one WebSocket the upstream accepted: the digest of its upgrade's Authorization,
-// and how its read ended.
-type socketSeen struct {
-	authorization string
-	ended         chan error
-}
-
 func (u *upstream) answer(w http.ResponseWriter, r *http.Request, seen proxyrulestest.Request) bool {
 	host, _, err := net.SplitHostPort(r.Host)
 	if err != nil {
@@ -115,24 +108,20 @@ func (u *upstream) answer(w http.ResponseWriter, r *http.Request, seen proxyrule
 	}
 	switch {
 	case host == socketHost && seen.Path == socketPath:
-		socket := &socketSeen{authorization: digest(seen.Header.Get("Authorization")), ended: make(chan error, 1)}
 		u.mu.Lock()
-		u.sockets = append(u.sockets, socket)
+		u.sockets = append(u.sockets, digest(seen.Header.Get("Authorization")))
 		u.mu.Unlock()
 		conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil)
 		if err != nil {
-			socket.ended <- err
 			return true
 		}
 		defer conn.Close()
 		for {
 			kind, message, err := conn.ReadMessage()
 			if err != nil {
-				socket.ended <- err
 				return true
 			}
 			if err := conn.WriteMessage(kind, append([]byte("the service read "), message...)); err != nil {
-				socket.ended <- err
 				return true
 			}
 		}
@@ -170,8 +159,16 @@ func (u *upstream) gets() []etagGet {
 	return slices.Clone(u.etagGets)
 }
 
-// socketsSeen is a copy of every WebSocket the upstream accepted so far.
-func (u *upstream) socketsSeen() []*socketSeen {
+// bodyOf is the body the ETag route stored under etag, "" for none.
+func (u *upstream) bodyOf(etag string) string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.bodies[etag]
+}
+
+// socketsSeen is the digest of each WebSocket upgrade's Authorization the upstream accepted so
+// far.
+func (u *upstream) socketsSeen() []string {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	return slices.Clone(u.sockets)
@@ -364,20 +361,21 @@ func (w *airlockWorld) tlsConfig() *tls.Config {
 	return &tls.Config{RootCAs: w.authority.Pool(), MinVersion: tls.VersionTLS12}
 }
 
-// client is g's HTTP client through the proxy, speaking HTTP/2 inside the proxy's TLS where http2
-// is set and HTTP/1.1 otherwise, on one connection it keeps. Under the header-shim control its
-// answers pass through shimmed. Go's transport offers h2 over a TLS config of the caller's only
-// where that config's NextProtos names it, so the HTTP/2 client's offers h2 then http/1.1, as the
-// proxy's own HTTP/2 tests do (internal/cipher/proxy/h2_test.go); a row that claims a version
-// still holds each answer to its Proto, since the proxy may choose either.
+// client is g's HTTP client through the proxy, on the one connection it keeps (MaxConnsPerHost 1),
+// speaking HTTP/2 inside the proxy's TLS where http2 is set and HTTP/1.1 otherwise. The proxy
+// offers http/1.1 before h2 and crypto/tls picks in the server's order, so a client offering both
+// is answered in HTTP/1.1: the HTTP/2 client offers h2 alone (http.Protocols with HTTP/2 only), as
+// the client of the proxy's own HTTP/2 rows does (internal/cipher/proxy, rig.clientAt), so a proxy
+// that does not answer h2 fails its handshake rather than falling back. Under the header-shim
+// control its answers pass through shimmed.
 func (w *airlockWorld) client(g proxied, http2 bool) *http.Client {
-	config := w.tlsConfig()
+	transport := &http.Transport{Proxy: http.ProxyURL(w.proxyURL(g)), TLSClientConfig: w.tlsConfig(), MaxConnsPerHost: 1,
+		IdleConnTimeout: time.Minute}
 	if http2 {
-		config.NextProtos = []string{"h2", "http/1.1"}
-	}
-	transport := &http.Transport{Proxy: http.ProxyURL(w.proxyURL(g)), TLSClientConfig: config, MaxConnsPerHost: 1,
-		ForceAttemptHTTP2: http2, IdleConnTimeout: time.Minute}
-	if !http2 {
+		var protocols http.Protocols
+		protocols.SetHTTP2(true)
+		transport.Protocols = &protocols
+	} else {
 		transport.TLSNextProto = map[string]func(string, *tls.Conn) http.RoundTripper{}
 	}
 	var through http.RoundTripper = transport
@@ -423,6 +421,7 @@ type call struct {
 	code      string
 	removed   []string
 	reused    bool
+	body      string
 	err       error
 }
 
@@ -439,9 +438,12 @@ func (w *airlockWorld) get(ctx context.Context, c *http.Client, g proxied, metho
 		return call{err: err}
 	}
 	defer answer.Body.Close()
-	_, _ = io.Copy(io.Discard, answer.Body)
+	body, err := io.ReadAll(io.LimitReader(answer.Body, 1<<20))
+	if err != nil {
+		return call{err: fmt.Errorf("read the answer: %w", err)}
+	}
 	return call{status: answer.StatusCode, proto: answer.Proto, forwarded: answer.Header.Get("Cipher-Proxy-Forwarded"),
-		code: answer.Header.Get("Cipher-Proxy-Code"), removed: answer.Header.Values(removedHeader), reused: reused.Load()}
+		code: answer.Header.Get("Cipher-Proxy-Code"), removed: answer.Header.Values(removedHeader), reused: reused.Load(), body: string(body)}
 }
 
 func (c call) String() string {
@@ -475,8 +477,9 @@ func (w *airlockWorld) useTwice(ctx context.Context, g proxied) (bool, string) {
 }
 
 func (w *airlockWorld) mintRows(ctx context.Context) {
-	// A request a person approves: its creation check mints and gives back, and from the approval
-	// on the grant costs one mint and no revoke (the architect's counting rule).
+	// A request a person approves is counted in two parts: its creation's provider check mints a
+	// token and gives it back (one mint, one revoke), and from the approval on, the grant's calls
+	// in one value generation cost one mint and no revoke.
 	t0, r0 := w.mints()
 	reply, err := w.b.ask(ctx, w.person, "REVOCATION_APP_APPROVED")
 	t1, r1 := w.mints()
@@ -680,15 +683,18 @@ func (w *airlockWorld) socketRows(ctx context.Context) (proxied, [2]keptConnecti
 		defer connB.Close()
 		errB = exchange(connB, "a message while grant B lives")
 	}
-	swapped := 0
-	for _, socket := range w.up.socketsSeen() {
-		if socket.authorization == digest("Bearer "+socketAValue) || socket.authorization == digest("Bearer "+socketBValue) {
-			swapped++
+	seenA, seenB := 0, 0
+	for _, authorization := range w.up.socketsSeen() {
+		switch authorization {
+		case digest("Bearer " + socketAValue):
+			seenA++
+		case digest("Bearer " + socketBValue):
+			seenB++
 		}
 	}
-	w.rep.check("airlock.ws.open-both", errA == nil && errB == nil && swapped == 2,
-		"two grants' RFC 6455 WebSockets open through the proxy, each upgrade reaching the service with its grant's real value, and each carries a message both ways",
-		fmt.Sprintf("grant A's socket: %s; grant B's: %s; upgrades that carried their real value: %d of 2", errText(errA), errText(errB), swapped), nil)
+	w.rep.check("airlock.ws.open-both", errA == nil && errB == nil && seenA == 1 && seenB == 1,
+		"two grants' RFC 6455 WebSockets open through the proxy, one upgrade reaching the service with grant A's real value and one with grant B's, and each carries a message both ways",
+		fmt.Sprintf("grant A's socket: %s; grant B's: %s; upgrades that carried A's real value: %d, B's: %d", errText(errA), errText(errB), seenA, seenB), nil)
 	if errA != nil || errB != nil {
 		return proxied{}, kept
 	}
@@ -737,18 +743,18 @@ func (w *airlockWorld) protocolRows(ctx context.Context, revoked proxied, kept [
 		refused := w.get(ctx, kept[i].client, revoked, http.MethodGet, socketHost, "/v1/probe")
 		seen = append(seen, fmt.Sprintf("%s: the kept connection opened with %s before the revocation; live %s, revoked on its kept connection (%t) %s",
 			want, warm, served, refused.reused, refused))
-		// The revoked grant's call is refused 407 on the connection it kept, or, where the proxy
-		// closed that connection, at the CONNECT of a new one, which Go's transport reports as an
-		// error naming the proxy's 407.
+		// The revoked grant's call is refused 407 on the connection it kept (the transport reused
+		// it), or, where the proxy closed that connection, at the CONNECT of a new one, which Go's
+		// transport reports as an error naming the proxy's 407; the row's words name both.
 		atConnect := refused.err != nil && strings.Contains(refused.err.Error(), "Proxy Authentication Required")
-		onKept := refused.status == http.StatusProxyAuthRequired && refused.proto == want
+		onKept := refused.status == http.StatusProxyAuthRequired && refused.proto == want && refused.reused
 		if warm.status != http.StatusOK || warm.proto != want ||
 			served.status != http.StatusOK || served.proto != want || served.forwarded != "true" || (!onKept && !atConnect) {
 			ok = false
 		}
 	}
 	w.rep.check("airlock.protocols.both-versions", ok,
-		"over HTTP/1.1 and HTTP/2 inside the proxy's TLS, each answer in its own version's Proto: the revoked grant's kept connection opened with a 200 before the revocation, the live grant's call is forwarded, and the revoked grant's next call on its kept connection is refused 407",
+		"over HTTP/1.1 and HTTP/2 inside the proxy's TLS, each answer in its own version's Proto: the revoked grant's kept connection opened with a 200 before the revocation, the live grant's call is forwarded, and the revoked grant's next call is refused 407 on its kept connection, or at the CONNECT of a new connection where the proxy closed the kept one",
 		strings.Join(seen, "; ")+" "+errText(err), nil)
 }
 
@@ -802,10 +808,11 @@ func (w *airlockWorld) evictRow(ctx context.Context, id, name string, http2 bool
 	inProto := first.proto == want && second.proto == want && third.proto == want
 	w.rep.check(id,
 		errRevoke == nil && inProto && first.status == http.StatusOK && second.status == http.StatusProxyAuthRequired && second.code == "GRANT_NOT_LIVE" &&
-			second.reused && headerSays == 1 && took <= carriedBound && gaugeMatches && third.status == http.StatusProxyAuthRequired && len(third.removed) == 0,
+			second.reused && headerSays == 1 && took <= carriedBound && gaugeMatches && third.status == http.StatusProxyAuthRequired && third.reused &&
+			len(third.removed) == 0,
 		expected,
-		fmt.Sprintf("first %s; revoked (%s), then on the same connection (%t) %s %.3f s after the revocation's send; broker_airlock_value_entries %v -> %v; then %s, the gauge %v",
-			first, errText(errRevoke), second.reused, second, took.Seconds(), before, after, third, afterThird),
+		fmt.Sprintf("first %s; revoked (%s), then on the same connection (%t) %s %.3f s after the revocation's send; broker_airlock_value_entries %v -> %v; then on the same connection (%t) %s, the gauge %v",
+			first, errText(errRevoke), second.reused, second, took.Seconds(), before, after, third.reused, third, afterThird),
 		map[string]any{"proto": want, "protos": []string{first.proto, second.proto, third.proto}, "removal_seconds": seconds(took),
 			"entries_before": before, "entries_after": after, "entries_after_third": afterThird})
 }
@@ -872,7 +879,7 @@ func (w *airlockWorld) outsideProfileRow(ctx context.Context) {
 // --- Grant-isolated conditional GETs and the repeat counter (R15) ----------------------------------
 
 func (w *airlockWorld) etagRows(ctx context.Context) {
-	expected := "two grants of one installation token share no validator: each grant's first GET carries none, each second GET carries its own grant's and gets its own stored body after GitHub's 304"
+	expected := "two grants of one installation token share no validator: each grant's first GET carries none, each second GET carries its own grant's, and after GitHub's 304 each grant receives its own stored body"
 	// A UTC hour that ends inside the four calls would make the second pair first GETs of a new
 	// hour; the rows wait out an hour's last 90 s.
 	if next := time.Now().UTC().Truncate(time.Hour).Add(time.Hour); time.Until(next) < 90*time.Second {
@@ -908,13 +915,24 @@ func (w *airlockWorld) etagRows(ctx context.Context) {
 			isolated = false
 		}
 	}
+	// Each grant's first answer is the body GitHub stored under that grant's ETag, and its second,
+	// answered from the proxy's cache after the 304, is that same body and not the other grant's.
+	ownBodies := [2]bool{}
+	if len(gets) == 4 {
+		for i := range ownBodies {
+			stored := w.up.bodyOf(gets[i].etag)
+			ownBodies[i] = stored != "" && calls[i].body == stored && calls[i+2].body == stored
+		}
+	}
+	isolated = isolated && ownBodies[0] && ownBodies[1]
 	described := make([]string, len(gets))
 	for i, get := range gets {
 		described[i] = fmt.Sprintf("validator %q -> %d %s", get.validator, get.status, get.etag)
 	}
 	w.rep.check("airlock.etag.grant-isolation", isolated, expected,
-		fmt.Sprintf("GitHub received [%s], the two grants' tokens one installation token: %t; the callers got %v", strings.Join(described, "; "),
-			len(gets) >= 2 && gets[0].authorization == gets[1].authorization, []int{calls[0].status, calls[1].status, calls[2].status, calls[3].status}), nil)
+		fmt.Sprintf("GitHub received [%s], the two grants' tokens one installation token: %t; the callers got %v; each second answer was its grant's own stored body: A %t, B %t",
+			strings.Join(described, "; "), len(gets) >= 2 && gets[0].authorization == gets[1].authorization,
+			[]int{calls[0].status, calls[1].status, calls[2].status, calls[3].status}, ownBodies[0], ownBodies[1]), nil)
 	repeats := after[labels(true)] - before[labels(true)]
 	firsts := after[labels(false)] - before[labels(false)]
 	w.rep.check("airlock.etag.repeats", errBefore == nil && errAfter == nil && repeats == 2 && firsts == 2,

@@ -4,14 +4,15 @@
 // lives under scripts/testdata so that no CI inventory lists it (go list ./... skips testdata);
 // the script is its one builder.
 //
-// It drives the brokers the script started over HTTP alone, and every holder it runs is the
-// production code of this module: the token holder is internal/ciphertoken's Verifier, the batch
-// renewer reads POST /v1/oauth/introspect/batch through oauthwire's types and ciphertoken.ValidFor,
-// a session signs with internal/cipher/proof and internal/cipher/record, and a DPoP proof is
+// It drives the brokers the script started over HTTP alone. The token holder is
+// internal/ciphertoken's Verifier, this module's production code; the batch renewer is the probe's
+// own renewer of POST /v1/oauth/introspect/batch, on oauthwire's types and ciphertoken.ValidFor; a
+// session signs with internal/cipher/proof and internal/cipher/record, and a DPoP proof is
 // internal/dpopproof's. It verifies no token itself. The stand-ins a mode needs before a broker
-// starts (the cluster's and the sign-in's OIDC issuer, a Dispatch for the hold gate, the GitHub
-// App and the airlock's upstream) are the module's own test stand-ins (internal/oidc/oidctest,
-// internal/cipher/proxyrules/proxyrulestest) served in this process.
+// starts are the module's test stand-ins for the cluster's and the sign-in's OIDC issuer
+// (internal/oidc/oidctest) and for the GitHub App and the airlock's upstream
+// (internal/cipher/proxyrules/proxyrulestest), and the probe's own Dispatch for the hold gate
+// (stack.go), all served in this process.
 //
 // One run is a handshake with the script. The probe starts its stand-ins and writes, into --dir,
 // broker-<role>.env (the settings each broker role takes from the stand-ins, one NAME=value a
