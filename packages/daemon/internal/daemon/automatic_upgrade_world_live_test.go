@@ -434,8 +434,8 @@ func workOf(output string, n int) string {
 	return ""
 }
 
-// heldIn is whether the output says the workspace holds commit.
-func heldIn(output, commit string) bool {
+// outputHolds is whether the output says the workspace holds commit.
+func outputHolds(output, commit string) bool {
 	for _, match := range upgradeHeldLine.FindAllStringSubmatch(output, -1) {
 		if match[1] == commit {
 			return match[2] == commit

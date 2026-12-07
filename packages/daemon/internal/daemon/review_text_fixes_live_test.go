@@ -985,7 +985,9 @@ func (x *rtfWorld) textFix(c *rtfCase, runCase func(string, func())) {
 
 func (x *rtfWorld) invalidated(c *rtfCase) {
 	reviewerToken, architect := c.m.token, x.token(c.m.key, claim.RoleArchitect)
-	ended := x.settled(c.impl, func(s roleSession) bool { return len(rtfSent(s.main, reviewerToken)) > 0 || len(rtfSent(s.main, architect)) > 0 })
+	ended := x.settled(c.impl, func(s roleSession) bool {
+		return len(rtfSent(s.main, reviewerToken)) > 0 || len(rtfSent(s.main, architect)) > 0
+	})
 	session := x.sessionOf(c.impl.token)
 	read := x.session(c.impl).main
 	x.end(c.impl)

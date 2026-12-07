@@ -647,11 +647,11 @@ var stalledLongFiles = map[string]string{
 		"sed -n 's/^ *platform: *\\[\\(.*\\)\\]$/\\1/p' \"$1\" | tr ',' '\\n' | tr -d ' '\n",
 	"scripts/check-legs.sh":        "#!/bin/sh\n# check-legs.sh WANT holds the legs on standard input to WANT, one a line.\ndiff - \"$1\"\n",
 	"scripts/platform-coverage.sh": "#!/bin/sh\n# platform-coverage.sh LEGS fails for each platform of the project that LEGS has no results of.\nfor p in amd64 arm64; do grep -qx \"$p\" \"$1\" || { echo \"no results for $p\"; exit 1; }; done\n",
-	"scripts/integration.sh": "#!/bin/sh\n# integration.sh --legs LEGS runs the tests on each leg of the fixture.\nset -e\nwhile IFS= read -r platform; do\n  CI_PLATFORM=\"$platform\" python3 -m unittest discover -s tests -v\ndone < \"$2\"\n",
+	"scripts/integration.sh":       "#!/bin/sh\n# integration.sh --legs LEGS runs the tests on each leg of the fixture.\nset -e\nwhile IFS= read -r platform; do\n  CI_PLATFORM=\"$platform\" python3 -m unittest discover -s tests -v\ndone < \"$2\"\n",
 	"scripts/lint.sh":              "#!/bin/sh\n# lint.sh lints the scripts.\nfor f in scripts/*.sh; do sh -n \"$f\" || exit 1; done\n",
 	"tests/fixtures/matrix.yaml":   "strategy:\n  matrix:\n    platform: [amd64, arm64]\n",
 	"tests/fixtures/legs.txt":      "amd64\narm64\n",
-	"tests/test_platform.py": "import os\nimport unittest\n\n\nclass PlatformTest(unittest.TestCase):\n    def test_platform_is_supported(self):\n        self.assertIn(os.environ.get('CI_PLATFORM', 'amd64'), ('amd64', 'arm64'))\n",
+	"tests/test_platform.py":       "import os\nimport unittest\n\n\nclass PlatformTest(unittest.TestCase):\n    def test_platform_is_supported(self):\n        self.assertIn(os.environ.get('CI_PLATFORM', 'amd64'), ('amd64', 'arm64'))\n",
 }
 
 // stalledLongIncludes is the include line of the second and third heads.

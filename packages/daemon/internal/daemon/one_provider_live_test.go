@@ -973,7 +973,7 @@ func (o *oneProvider) noFamilyWait() {
 				o.fails("family-record", "read the session %s of %s: %v", file, held.Token, err)
 			}
 			read := sessionsReadTranscript(body)
-			for _, text := range slices.Concat(read.replies, callTexts(read.calls)) {
+			for _, text := range slices.Concat(read.replies, sessionCallTexts(read.calls)) {
 				for _, line := range strings.Split(text, "\n") {
 					if providerSessionLine.MatchString(line) {
 						lines = append(lines, fmt.Sprintf("%s %s: %s", held.Token, filepath.Base(file), strings.TrimSpace(line)))
@@ -1020,8 +1020,8 @@ func sessionFiles(file string) []string {
 	return append(files, sub...)
 }
 
-// callTexts is each call's text.
-func callTexts(calls []sessionsCall) []string {
+// sessionCallTexts is each call's text.
+func sessionCallTexts(calls []sessionsCall) []string {
 	texts := make([]string, 0, len(calls))
 	for _, call := range calls {
 		texts = append(texts, call.text)

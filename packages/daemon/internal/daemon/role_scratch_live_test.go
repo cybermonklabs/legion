@@ -592,7 +592,7 @@ func (w *roleScratch) seed() {
 			if err != nil {
 				return fmt.Errorf("read the scope the %s of %s starts on: %w", m.role, m.key, err)
 			}
-			if _, err := engine.StartPromotedWorker(fact, tx, s, m.role, false); err != nil {
+			if _, err := engine.StartPromotedWorker(fact, tx, s, m.role, false, nil); err != nil {
 				return fmt.Errorf("start the %s of %s: %w", m.role, m.key, err)
 			}
 			if err := engine.SettleFact(fact, tx); err != nil {

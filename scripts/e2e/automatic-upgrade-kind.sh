@@ -244,7 +244,7 @@ run_driver() {
   local want=${control_step[$control]} got
   got=$(sed -n 's/^FAIL \([a-z0-9-]*\): .*/\1/p' "$out/proof.log" | head -n 1)
   [ "$status" -ne 0 ] || fail "the control $control ran to a pass, where it must fail at $want"
-  [ "$got" = "$want" ] || fail "the control $control failed at ${got:-no step of the driver's}, where it must fail at $want; see $out/proof.log"
+  [ "$got" = "$want" ] || fail "the control $control failed at ${got:-none of the driver steps}, where it must fail at $want; see $out/proof.log"
   note "the control $control failed at $want, where it must"
 }
 

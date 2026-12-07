@@ -789,7 +789,7 @@ func (r *upgradeRun) resumedAfterRelease(s *upgradeStep) {
 // recoveredAfterRelease reads that the new pod's workspace holds work 1, that origin does, and
 // that the task, its claim and the person's open question are as they were.
 func (r *upgradeRun) recoveredAfterRelease(s *upgradeStep) {
-	if !heldIn(r.report.Work["afterRelease"], r.work1) {
+	if !outputHolds(r.report.Work["afterRelease"], r.work1) {
 		s.fail("the pod %s built after the release does not hold work 1 in its workspace: %q", r.pod2.UID, r.report.Work["afterRelease"])
 	}
 	if len(r.origin.holds(r.work1)) == 0 {
@@ -986,7 +986,7 @@ func (r *upgradeRun) resumedAfterRound(s *upgradeStep) {
 	}
 	out := r.awaitOutput(s, turn.seq, "the read of the replacement pod's workspace")
 	r.report.Work["afterRound"] = out
-	if !heldIn(out, r.work1) || !heldIn(out, r.work2) {
+	if !outputHolds(out, r.work1) || !outputHolds(out, r.work2) {
 		s.fail("the replacement pod's workspace does not hold both works: %q", out)
 	}
 	pods := r.livePods(s)
