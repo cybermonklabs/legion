@@ -6,14 +6,21 @@
 //
 // It is public so that the Legion daemon (packages/daemon, module github.com/sjawhar/legion/daemon),
 // which Go's internal rule bars from this module's internal packages, reads the definition the
-// envoy module reads. It imports only the standard library. Its TypeScript twin, the same set, is
-// outage in @legion/contracts/http-status (packages/contracts/src/http-status.ts). Envoy's own
+// envoy module reads. It imports nothing, not even net/http, so a package that reads a status by
+// it links no HTTP client or server: the audit evidence projector's package
+// (internal/cipher/audit) must link none. Its TypeScript twin, the same set, is outage in
+// @legion/contracts/http-status (packages/contracts/src/http-status.ts). Envoy's own
 // packages import it, though it is a top-level package of the module: the listener image's build
 // and the worker image's both copy the whole module (packages/envoy/docker/Dockerfile and
 // packages/daemon/docker/worker.Dockerfile), so such an import still builds there.
 package httpoutage
 
-import "net/http"
+// The RFC 9110 status codes Is reads, spelled here so that the package imports no net/http.
+const (
+	statusRequestTimeout      = 408 // http.StatusRequestTimeout
+	statusTooManyRequests     = 429 // http.StatusTooManyRequests
+	statusInternalServerError = 500 // http.StatusInternalServerError
+)
 
 // Is reports whether status is a server that could not answer the request now: any 5xx, a 408
 // and a 429. The set is closed: every other status is the server's answer, whatever its body
@@ -22,6 +29,6 @@ import "net/http"
 // of the server sends either, and each reader's retry is bounded. A reader whose own contract
 // says otherwise for one of them says so where it reads it.
 func Is(status int) bool {
-	return status >= http.StatusInternalServerError || status == http.StatusRequestTimeout ||
-		status == http.StatusTooManyRequests
+	return status >= statusInternalServerError || status == statusRequestTimeout ||
+		status == statusTooManyRequests
 }

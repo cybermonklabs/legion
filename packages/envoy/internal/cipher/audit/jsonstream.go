@@ -28,7 +28,7 @@ func (e *JSONStreamError) Error() string {
 // Escaped unpaired surrogates, which encoding/json accepts, are accepted;
 // raw invalid UTF-8 is not. A source error is never successful end of input.
 func validateProjectionJSON(input io.Reader) error {
-	return scanProjectionJSON(input, nil)
+	return scanProjectionJSON(input, nil, nil)
 }
 
 // ProjectionRoot is the identity a projection states in its own root object: what an archive
@@ -67,13 +67,20 @@ func InspectProjectionJSON(version uint32, input io.Reader) (ProjectionRoot, err
 		return ProjectionRoot{}, &ProjectionError{Code: "version"}
 	}
 	var root rootInspector
-	if err := scanProjectionJSON(input, &root); err != nil {
+	if err := scanProjectionJSON(input, &root, nil); err != nil {
 		return ProjectionRoot{}, err
 	}
 	return root.root, nil
 }
 
-func scanProjectionJSON(input io.Reader, root *rootInspector) error {
+// scanProjectionJSON is the one scanner of a projection row and of an evidence object. root, when
+// given, holds v1's root fields and identity (InspectProjectionJSON). ev, when given, is the
+// evidence capture (InspectProjectionEvidence, decodeEvidenceObject): the scanner hands it each
+// key, value and end below root's own fields, or from the root object on where there is no root,
+// and each root field's value to read a row's header, and it keeps what its schema reads in its
+// own fixed buffer through the scanner's capture. It never fails the scan and takes no byte of
+// its own, so with ev or without it the scan accepts and refuses the same inputs at the same byte.
+func scanProjectionJSON(input io.Reader, root *rootInspector, ev *evidenceCapture) error {
 	var initialStates [64]uint8
 	s := jsonStreamScanner{input: bufio.NewReaderSize(input, 4096), stack: initialStates[:1], strict: root != nil}
 	if err := s.space(); err != nil {
@@ -96,6 +103,7 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 			return s.readError(err)
 		}
 		atRoot := root != nil && len(s.stack) == 1
+		capture := ev != nil && !atRoot
 		state := s.stack[len(s.stack)-1]
 		switch state {
 		case jsonObjectFirst, jsonObjectKey:
@@ -105,6 +113,9 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 				}
 				_, _ = s.take()
 				s.stack = s.stack[:len(s.stack)-1]
+				if ev != nil && (root == nil || len(s.stack) > 0) {
+					ev.end()
+				}
 				continue
 			}
 			if b != '"' {
@@ -112,6 +123,8 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 			}
 			if atRoot {
 				s.startCapture(root.token[:0])
+			} else if capture {
+				ev.startKey(&s)
 			}
 			if err := s.string(); err != nil {
 				return err
@@ -120,6 +133,8 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 				if err := root.key(&s); err != nil {
 					return err
 				}
+			} else if capture {
+				ev.endKey(&s)
 			}
 			s.stack[len(s.stack)-1] = jsonObjectColon
 		case jsonObjectColon:
@@ -132,6 +147,9 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 			if b == ']' && state == jsonArrayFirst {
 				_, _ = s.take()
 				s.stack = s.stack[:len(s.stack)-1]
+				if ev != nil && (root == nil || len(s.stack) > 0) {
+					ev.end()
+				}
 				continue
 			}
 			if state == jsonObjectValue {
@@ -143,14 +161,24 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 				if err := root.value(&s, b); err != nil {
 					return err
 				}
+				if ev != nil {
+					ev.rootValue(&s, root.fields-1, b)
+				}
+			} else if capture {
+				ev.startValue(&s, b)
 			}
 			if err := s.value(b); err != nil {
 				return err
 			}
 			if atRoot {
+				if ev != nil {
+					ev.rootValueDone(&s, root.fields-1)
+				}
 				if err := root.valueDone(&s); err != nil {
 					return err
 				}
+			} else if capture && b != '{' && b != '[' {
+				ev.endValue(&s)
 			}
 		case jsonObjectAfter:
 			switch b {
@@ -163,6 +191,9 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 				}
 				_, _ = s.take()
 				s.stack = s.stack[:len(s.stack)-1]
+				if ev != nil && (root == nil || len(s.stack) > 0) {
+					ev.end()
+				}
 			default:
 				return s.fail("object")
 			}
@@ -174,6 +205,9 @@ func scanProjectionJSON(input io.Reader, root *rootInspector) error {
 			case ']':
 				_, _ = s.take()
 				s.stack = s.stack[:len(s.stack)-1]
+				if ev != nil && (root == nil || len(s.stack) > 0) {
+					ev.end()
+				}
 			default:
 				return s.fail("array")
 			}

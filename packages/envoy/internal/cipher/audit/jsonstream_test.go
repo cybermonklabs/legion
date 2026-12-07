@@ -43,6 +43,9 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 					t.Fatalf("unsafe scanner diagnostic: %v", err)
 				}
 			}
+			for _, open := range []bool{true, false} {
+				sameScan(t, "the oracle fixture", err, scanWithCapture(shortJSONReader{strings.NewReader(doc), size}, open))
+			}
 		}
 	}
 	for _, doc := range valid {
@@ -50,9 +53,11 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 			prefix := doc[:cut]
 			trim := bytes.TrimSpace([]byte(prefix))
 			want := json.Valid([]byte(prefix)) && utf8.ValidString(prefix) && len(trim) > 0 && trim[0] == '{'
-			if err := validateProjectionJSON(shortJSONReader{strings.NewReader(prefix), 1}); (err == nil) != want {
+			err := validateProjectionJSON(shortJSONReader{strings.NewReader(prefix), 1})
+			if (err == nil) != want {
 				t.Fatalf("truncation oracle mismatch at %d/%d: %v", cut, len(doc), err)
 			}
+			sameScan(t, "a cut oracle fixture", err, scanWithCapture(shortJSONReader{strings.NewReader(prefix), 1}, true))
 		}
 	}
 	for _, raw := range []string{`{"x":"\ud800"}`, `{"x":"\udc00"}`} {
@@ -60,9 +65,13 @@ func TestTheStreamingVerifierRejectsMalformedOrTruncatedJSON(t *testing.T) {
 		if err := validateProjectionJSON(strings.NewReader(raw)); err != nil {
 			t.Fatal(err)
 		}
+		sameScan(t, "an unpaired surrogate", nil, scanWithCapture(strings.NewReader(raw), true))
 	}
 	if err := validateProjectionJSON(&failedJSONReader{data: []byte(`{}`)}); err == nil {
 		t.Fatal("a read error after a valid object was treated as complete EOF")
+	}
+	if err := scanWithCapture(&failedJSONReader{data: []byte(`{}`)}, true); err == nil {
+		t.Fatal("with the capture on, a read error after a valid object was treated as complete EOF")
 	}
 }
 
@@ -124,6 +133,17 @@ func TestASourceErrorIsNotTheEndOfAString(t *testing.T) {
 			if bytes.Contains(published.Bytes(), []byte("PRIVATE KEY")) || bytes.Contains(published.Bytes(), []byte("fixture-credential")) {
 				t.Fatal("credential bytes were published before the source failure")
 			}
+			// What a window published before the failure, then the failure, read as a row with the
+			// capture off and on: never a complete row, and the same error.
+			_, err = inspectBoth(t, ProjectionVersion1, func() io.Reader {
+				if failure == io.EOF {
+					return bytes.NewReader(published.Bytes())
+				}
+				return &failedJSONReader{data: bytes.Clone(published.Bytes())}
+			})
+			if err == nil || strings.Contains(err.Error(), "fixture-credential") {
+				t.Fatalf("a row whose source failed was read whole: %v", err)
+			}
 		}
 	}
 }
@@ -147,6 +167,10 @@ func TestLargeScalarsDoNotChangeAtWindowBoundaries(t *testing.T) {
 		if err := validateProjectionJSON(shortJSONReader{bytes.NewReader(got), 31}); err != nil {
 			t.Fatal(err)
 		}
+		sameScan(t, "a large scalar", nil, scanWithCapture(shortJSONReader{bytes.NewReader(got), 31}, true))
+		if _, err := inspectBoth(t, ProjectionVersion1, func() io.Reader { return shortJSONReader{bytes.NewReader(got), 31} }); err != nil {
+			t.Fatal(err)
+		}
 	}
 }
 
@@ -160,6 +184,12 @@ func TestTheStreamingVerifierHasNoInputDepthCap(t *testing.T) {
 	if err := validateProjectionJSON(shortJSONReader{strings.NewReader(mismatched), 3}); err == nil {
 		t.Fatal("a mismatched closing delimiter at depth 12,000 was accepted")
 	}
+	for _, open := range []bool{true, false} {
+		sameScan(t, "deep nesting", nil, scanWithCapture(shortJSONReader{strings.NewReader(deep), 3}, open))
+		sameScan(t, "a mismatched delimiter", validateProjectionJSON(strings.NewReader(mismatched)), scanWithCapture(shortJSONReader{strings.NewReader(mismatched), 3}, open))
+	}
+	judgeDeep := `{"judge_evidence":{"names":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `},"x":` + strings.Repeat("[", depth) + strings.Repeat("]", depth) + `}`
+	sameScan(t, "deep nesting in a member the capture reads", nil, scanWithCapture(shortJSONReader{strings.NewReader(judgeDeep), 3}, true))
 }
 
 // TestTheRootInspectorReadsTheFrozenIdentityOnce inspects the codec's own v1 output, then
@@ -173,7 +203,7 @@ func TestTheRootInspectorReadsTheFrozenIdentityOnce(t *testing.T) {
 		fields := projectionFixture(detail, json.RawMessage(`{"session":"kept"}`))
 		fields[SegmentXactID] = xact
 		got := streamFixture(t, memoryFixture(t, fields, 3, 2), Redactor{}, 4096, 0)
-		root, err := InspectProjectionJSON(ProjectionVersion1, shortJSONReader{bytes.NewReader(got), 7})
+		root, err := inspectBoth(t, ProjectionVersion1, func() io.Reader { return shortJSONReader{bytes.NewReader(got), 7} })
 		identity := fixtureIdentity()
 		want := Cursor{Generation: identity.SourceGeneration, Phase: CursorXact, XactID: 18446744073709551615, AuditID: identity.AuditID}
 		if xact == nil {
@@ -183,55 +213,60 @@ func TestTheRootInspectorReadsTheFrozenIdentityOnce(t *testing.T) {
 			t.Fatalf("root = %+v, error=%v", root, err)
 		}
 		for cut := range len(got) {
-			if _, err := InspectProjectionJSON(ProjectionVersion1, bytes.NewReader(got[:cut])); err == nil || json.Valid(got[:cut]) {
+			if _, err := inspectBoth(t, ProjectionVersion1, func() io.Reader { return bytes.NewReader(got[:cut]) }); err == nil || json.Valid(got[:cut]) {
 				t.Fatalf("a %d-byte prefix of a %d-byte row passed", cut, len(got))
 			}
 		}
 		row = got
 	}
-	if _, err := InspectProjectionJSON(ProjectionVersion1+1, bytes.NewReader(row)); err == nil {
+	if _, err := inspectBoth(t, ProjectionVersion1+1, func() io.Reader { return bytes.NewReader(row) }); err == nil {
 		t.Fatal("an unknown version was inspected")
 	}
-	if _, err := InspectProjectionJSON(ProjectionVersion1, &failedJSONReader{data: row}); err == nil {
+	if _, err := inspectBoth(t, ProjectionVersion1, func() io.Reader { return &failedJSONReader{data: row} }); err == nil {
 		t.Fatal("a source error after a complete row was its end")
 	}
-	text := string(row)
-	const id = `"audit_id":9007199254740993`
-	variants := map[string]string{
-		"repeated identity field":    strings.Replace(text, id+",", id+","+id+",", 1),
-		"identity field after facts": text[:len(text)-1] + "," + id + "}",
-		"reordered fields":           strings.Replace(text, `"enrollment_id":null,"request_id":null`, `"request_id":null,"enrollment_id":null`, 1),
-		"missing field":              strings.Replace(text, `,"grant_id":null`, "", 1),
-		"extra field":                text[:len(text)-1] + `,"extra":1}`,
-		"escaped key":                strings.Replace(text, `"audit_id"`, `"audit\u005fid"`, 1),
-		"leading whitespace":         " " + text,
-		"trailing whitespace":        text + "\n",
-		"inner whitespace":           strings.Replace(text, `,"kind"`, `, "kind"`, 1),
-		"audit_id out of range":      strings.Replace(text, id, `"audit_id":`+strings.Repeat("1", 40), 1),
-		"audit_id beyond the token":  strings.Replace(text, id, `"audit_id":`+strings.Repeat("1", 100), 1),
-		"audit_id not canonical":     strings.Replace(text, id, id+".0", 1),
-		"audit_id as a string":       strings.Replace(text, id, `"audit_id":"9007199254740993"`, 1),
-		"at not in UTC":              strings.Replace(text, `05.000006Z"`, `05.000006+00:00"`, 1),
-		"at with a trailing zero":    strings.Replace(text, `05.000006Z"`, `05.0000060Z"`, 1),
-		"uppercase generation":       strings.Replace(text, `"00000000-0000-0000-0000-000000000000"`, `"00000000-0000-0000-0000-00000000000A"`, 1),
-		"xact_id as a number":        strings.Replace(text, `"xact_id":null`, `"xact_id":7`, 1),
-		"xact_id out of range":       strings.Replace(text, `"xact_id":null`, `"xact_id":"18446744073709551616"`, 1),
-		"xact_id not canonical":      strings.Replace(text, `"xact_id":null`, `"xact_id":"07"`, 1),
-		"kind null":                  strings.Replace(text, `"kind":"legacy.kind"`, `"kind":null`, 1),
-		"actor a number":             strings.Replace(text, `"actor":"broker:test"`, `"actor":1`, 1),
-	}
-	for name, variant := range variants {
-		if variant == text {
-			t.Fatalf("%s: the variant changed nothing", name)
+	legacy := string(row)
+	// Each variant again of the same row of an evidence kind, whose capture reads its header and its
+	// detail: the capture changes no answer of the inspector.
+	for _, kind := range []string{"legacy.kind", string(KindRequestGranted)} {
+		text := strings.Replace(legacy, `"kind":"legacy.kind"`, `"kind":"`+kind+`"`, 1)
+		const id = `"audit_id":9007199254740993`
+		variants := map[string]string{
+			"repeated identity field":    strings.Replace(text, id+",", id+","+id+",", 1),
+			"identity field after facts": text[:len(text)-1] + "," + id + "}",
+			"reordered fields":           strings.Replace(text, `"enrollment_id":null,"request_id":null`, `"request_id":null,"enrollment_id":null`, 1),
+			"missing field":              strings.Replace(text, `,"grant_id":null`, "", 1),
+			"extra field":                text[:len(text)-1] + `,"extra":1}`,
+			"escaped key":                strings.Replace(text, `"audit_id"`, `"audit\u005fid"`, 1),
+			"leading whitespace":         " " + text,
+			"trailing whitespace":        text + "\n",
+			"inner whitespace":           strings.Replace(text, `,"kind"`, `, "kind"`, 1),
+			"audit_id out of range":      strings.Replace(text, id, `"audit_id":`+strings.Repeat("1", 40), 1),
+			"audit_id beyond the token":  strings.Replace(text, id, `"audit_id":`+strings.Repeat("1", 100), 1),
+			"audit_id not canonical":     strings.Replace(text, id, id+".0", 1),
+			"audit_id as a string":       strings.Replace(text, id, `"audit_id":"9007199254740993"`, 1),
+			"at not in UTC":              strings.Replace(text, `05.000006Z"`, `05.000006+00:00"`, 1),
+			"at with a trailing zero":    strings.Replace(text, `05.000006Z"`, `05.0000060Z"`, 1),
+			"uppercase generation":       strings.Replace(text, `"00000000-0000-0000-0000-000000000000"`, `"00000000-0000-0000-0000-00000000000A"`, 1),
+			"xact_id as a number":        strings.Replace(text, `"xact_id":null`, `"xact_id":7`, 1),
+			"xact_id out of range":       strings.Replace(text, `"xact_id":null`, `"xact_id":"18446744073709551616"`, 1),
+			"xact_id not canonical":      strings.Replace(text, `"xact_id":null`, `"xact_id":"07"`, 1),
+			"kind null":                  strings.Replace(text, `"kind":"`+kind+`"`, `"kind":null`, 1),
+			"actor a number":             strings.Replace(text, `"actor":"broker:test"`, `"actor":1`, 1),
 		}
-		_, err := InspectProjectionJSON(ProjectionVersion1, shortJSONReader{strings.NewReader(variant), 5})
-		var safe *JSONStreamError
-		if !errors.As(err, &safe) || safe.Offset < 0 || safe.Offset > int64(len(variant)) {
-			t.Fatalf("%s: %v", name, err)
+		for name, variant := range variants {
+			if variant == text {
+				t.Fatalf("%s: the variant changed nothing", name)
+			}
+			_, err := inspectBoth(t, ProjectionVersion1, func() io.Reader { return shortJSONReader{strings.NewReader(variant), 5} })
+			var safe *JSONStreamError
+			if !errors.As(err, &safe) || safe.Offset < 0 || safe.Offset > int64(len(variant)) {
+				t.Fatalf("%s: %v", name, err)
+			}
 		}
-	}
-	valid := strings.Replace(text, `"xact_id":null`, `"xact_id":"7"`, 1)
-	if root, err := InspectProjectionJSON(ProjectionVersion1, strings.NewReader(valid)); err != nil || root.Legacy || root.XactID != 7 {
-		t.Fatalf("a canonical xact_id: %+v, %v", root, err)
+		valid := strings.Replace(text, `"xact_id":null`, `"xact_id":"7"`, 1)
+		if root, err := inspectBoth(t, ProjectionVersion1, func() io.Reader { return strings.NewReader(valid) }); err != nil || root.Legacy || root.XactID != 7 {
+			t.Fatalf("a canonical xact_id: %+v, %v", root, err)
+		}
 	}
 }

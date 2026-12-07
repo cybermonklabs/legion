@@ -1,0 +1,674 @@
+package audit
+
+import (
+	"math"
+	"slices"
+	"strings"
+	"time"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/record"
+)
+
+// The evidence of a judged grant, schema version 1 (R13): the member judge_evidence of the grant's
+// request.granted detail (GrantEvidence), the member judge_evidence of each call line and refusal
+// line the airlock writes under it (CallEvidence), each broker process's start, mark and stop lines
+// (ProcessEvidence), the release's incarnation and values (ReleasedValue, on grant.used), and the
+// exporter's horizon line (HorizonLine).
+//
+// Each field holds one fixed form, which its form tag names and evidenceForms defines: an id, a
+// UUID, a decimal, a digest, a policy name, a value of a closed list, a resource in its kind's
+// form, an issue key in record.IssueKeyInReason's form, or a status number. The producer fills
+// each from the broker's own state, and the readers here (InspectProjectionEvidence for an archive
+// row, ReadEvidenceEntries for the broker's log entries) take a member only in its form: a member
+// the schema does not hold, a member named twice or in another case, a value outside its form, and
+// a string the shared redactor would change (knownShapes) are each an EvidenceFormError, which
+// names the record, the member's path and what is wrong, and never a value. So no caller text, no
+// person data and no credential reaches what the projector reads.
+//
+// A field whose json tag says omitempty or omitzero may be absent; every other field is required.
+// A name with no target kind has no target fields at all.
+
+// EvidenceVersion is the one schema version of every evidence record: each record's version.
+const EvidenceVersion = 1
+
+// The messages of the broker's lines that carry evidence, as its log handler writes them in an
+// entry's jsonPayload.message.
+const (
+	// AirlockCallMessage is the airlock's line for a call to a bound host that it carried or failed
+	// (AirlockCall), which carries a CallEvidence under a judged grant.
+	AirlockCallMessage = "airlock proxy: a call to a bound host"
+	// AirlockRefusalMessage is the line of each refusal the broker writes (answer.RefusalMessage);
+	// the airlock's own is the one whose caller_class is AirlockCallerClass, and it carries a
+	// CallEvidence under a judged grant.
+	AirlockRefusalMessage = "broker: answer refused"
+	// AirlockCallerClass is the caller_class of the airlock's refusal line (answer.CallerAirlock).
+	AirlockCallerClass = "airlock"
+	// EvidenceStartMessage, EvidenceMarkMessage and EvidenceStopMessage are a broker process's
+	// start line (seq 0), its mark line each 60 seconds and its stop line at a clean stop, each
+	// carrying a ProcessEvidence with the process's last seq.
+	EvidenceStartMessage = "airlock proxy: evidence start"
+	EvidenceMarkMessage  = "airlock proxy: evidence mark"
+	EvidenceStopMessage  = "airlock proxy: evidence stop"
+	// PolicyRevisionMessage is the line policy.Current.publish writes for each revision it first
+	// publishes, its attribute identity the canonical JSON of the revision's policy.HeadIdentity.
+	PolicyRevisionMessage = "broker: policy revision"
+	// HorizonMessage is the exporter's line for each generation's drain in a round, whose
+	// attributes are a HorizonLine's members.
+	HorizonMessage = "audit export: horizon"
+)
+
+// PolicyIdentity is the content of policy.HeadIdentity, its six members copied as the broker holds
+// them: the revision in force and what identifies it. package audit reads policy's forms
+// (policy.ParseHeadIdentity) without importing policy, which links the store.
+type PolicyIdentity struct {
+	// Revision and ProfileGeneration are bigints as exact decimal strings.
+	Revision          string `json:"revision" form:"decimal" source:"broker"`
+	SnapshotDigest    string `json:"snapshot_digest" form:"sha256" source:"broker"`
+	ProfileGeneration string `json:"profile_generation" form:"decimal" source:"broker"`
+	// ProfileFileDigest is the SHA-256 in hex of the profiles file's bytes, "" for a deployment
+	// with no file (policy.Profiles.FileDigest).
+	ProfileFileDigest   string `json:"profile_file_digest" form:"hex64-or-empty" source:"broker"`
+	ConfigurationDigest string `json:"configuration_digest" form:"sha256" source:"broker"`
+	DescriptorVersion   int    `json:"descriptor_version" form:"descriptor-version"`
+}
+
+// DecidedBy is who decided a name of a judged grant.
+type DecidedBy string
+
+const (
+	// DecidedByJudge is a name the judge's applied verdict granted.
+	DecidedByJudge DecidedBy = "judge"
+	// DecidedByPerson is a name the judge handed over and a person granted.
+	DecidedByPerson DecidedBy = "person"
+	// DecidedByAutomatic is a name the session got at once beside the names that waited.
+	DecidedByAutomatic DecidedBy = "automatic"
+)
+
+// Delivery is how a granted name's value reaches the session.
+type Delivery string
+
+const (
+	// DeliveryAirlock is a name whose value the airlock holds.
+	DeliveryAirlock Delivery = "airlock"
+	// DeliveryReleased is a name whose value Cipher gives the session.
+	DeliveryReleased Delivery = "released"
+)
+
+// GrantEvidence is the member judge_evidence of a judged grant's request.granted detail, which
+// the transaction that commits the grant writes, whoever made its last decision.
+type GrantEvidence struct {
+	Version   int            `json:"version" form:"version"`
+	GrantID   string         `json:"grant_id" form:"uuid" source:"broker"`
+	RequestID string         `json:"request_id" form:"uuid" source:"broker"`
+	Policy    PolicyIdentity `json:"policy"`
+	// ScopeDigest is requests.ScopeDigest, lowercase hex.
+	ScopeDigest string `json:"scope_digest" form:"hex64" source:"broker"`
+	// IssueKey is the key record.IssueKeyInReason reads from the verdict reason the broker
+	// committed, and Model and PromptDigest are what the judge's stored decision names.
+	IssueKey     string `json:"issue_key" form:"issue-key" source:"broker"`
+	Model        string `json:"model" form:"model" source:"operator"`
+	PromptDigest string `json:"prompt_digest" form:"sha256" source:"operator"`
+	// Names holds one entry for each name of the grant, each name once.
+	Names []NameEvidence `json:"names"`
+}
+
+// NameEvidence is one name of a judged grant.
+type NameEvidence struct {
+	Name      string    `json:"name" form:"policy-name" source:"broker"`
+	DecidedBy DecidedBy `json:"decided_by" form:"decided-by" source:"broker"`
+	Delivery  Delivery  `json:"delivery" form:"delivery" source:"broker"`
+	// Fingerprint is the name's policy.Secret.ProfileDigest, "" for a name served with none.
+	Fingerprint string `json:"fingerprint" form:"hex64-or-empty" source:"broker"`
+	// TargetKind and TargetResource are the name's target (R12) in its kind's lower-case form
+	// (ValidTargetResource), both absent for a name with no target kind.
+	TargetKind     string `json:"target_kind,omitempty" form:"target-kind" source:"broker"`
+	TargetResource string `json:"target_resource,omitempty" form:"target-resource" source:"broker"`
+}
+
+// CallMethod is a call's method in its closed list: OTHER for every method outside it.
+type CallMethod string
+
+// The methods a call record names.
+const (
+	MethodGet     CallMethod = "GET"
+	MethodHead    CallMethod = "HEAD"
+	MethodPost    CallMethod = "POST"
+	MethodPut     CallMethod = "PUT"
+	MethodPatch   CallMethod = "PATCH"
+	MethodDelete  CallMethod = "DELETE"
+	MethodOptions CallMethod = "OPTIONS"
+	MethodOther   CallMethod = "OTHER"
+)
+
+// CallOutcome is what became of a call, read from its answer's Cipher-Proxy-Forwarded.
+type CallOutcome string
+
+const (
+	// OutcomeForwarded: Cipher-Proxy-Forwarded true.
+	OutcomeForwarded CallOutcome = "forwarded"
+	// OutcomeUnknown: Cipher-Proxy-Forwarded unknown, as after serveBound's cut.
+	OutcomeUnknown CallOutcome = "unknown"
+	// OutcomeRefused: Cipher-Proxy-Forwarded false, at a refusal's status.
+	OutcomeRefused CallOutcome = "refused"
+	// OutcomeFailed: Cipher-Proxy-Forwarded false at any other status, as after a failed dial.
+	OutcomeFailed CallOutcome = "failed"
+	// OutcomeAnswered: the proxy's own answer that is no refusal and carries no
+	// Cipher-Proxy-Forwarded, as the 200 of the Azure token exchange.
+	OutcomeAnswered CallOutcome = "answered"
+)
+
+// AllowRow is the row of a profile's allow that admitted a call, as the profile states it.
+type AllowRow struct {
+	Method     string `json:"method" form:"allow-method" source:"operator"`
+	Host       string `json:"host,omitempty" form:"allow-host" source:"operator"`
+	PathPrefix string `json:"pathPrefix" form:"path-prefix" source:"operator"`
+}
+
+// CallEvidence is the member judge_evidence of the airlock's call line and refusal line under a
+// judged grant, from the server's own facts of the call.
+type CallEvidence struct {
+	Version int `json:"version" form:"version"`
+	// Incarnation is the UUID the broker process made when it started, and Seq the call record's
+	// place in its sequence: 1 for its first call record, then the next integer.
+	Incarnation string `json:"incarnation" form:"uuid" source:"broker"`
+	Seq         int64  `json:"seq" form:"call-seq"`
+	GrantID     string `json:"grant_id" form:"uuid" source:"broker"`
+	Name        string `json:"name" form:"policy-name" source:"broker"`
+	Fingerprint string `json:"fingerprint" form:"hex64-or-empty" source:"broker"`
+	// Policy is the identity of the policy that decided the call, and GrantRevision the revision
+	// of its grant record's policy.
+	Policy        PolicyIdentity `json:"policy"`
+	GrantRevision string         `json:"grant_revision" form:"decimal" source:"broker"`
+	// TargetKind and TargetResource are the grant's target, as in its grant record; both absent
+	// for a name with no target kind.
+	TargetKind     string `json:"target_kind,omitempty" form:"target-kind" source:"broker"`
+	TargetResource string `json:"target_resource,omitempty" form:"target-resource" source:"broker"`
+	// ResolvedResource is the resource the kind reads from the path, absent when it names none or
+	// two, and for a name with no target kind.
+	ResolvedResource string     `json:"resolved_resource,omitempty" form:"target-resource" source:"broker"`
+	Method           CallMethod `json:"method" form:"method" source:"broker"`
+	Host             string     `json:"host" form:"host" source:"broker"`
+	// Allow is the row that admitted the call, absent when no row did.
+	Allow *AllowRow `json:"allow,omitempty"`
+	// ConfinedRoute is the route of the target's kind that confines the call
+	// (ValidConfinedRoute), absent when none does.
+	ConfinedRoute string      `json:"confined_route,omitempty" form:"confined-route" source:"broker"`
+	Outcome       CallOutcome `json:"outcome" form:"outcome" source:"broker"`
+	// Code is the refusal's code, absent for a call that was not refused.
+	Code   string `json:"code,omitempty" form:"code" source:"broker"`
+	Status int    `json:"status" form:"status"`
+	// UpstreamStatus is the status the service answered, absent for a call no service answered.
+	UpstreamStatus int `json:"upstream_status,omitempty" form:"status"`
+}
+
+// ProcessEvidence is the member judge_evidence of a broker process's start, mark and stop lines:
+// the process's incarnation and the seq of its last call record, 0 before its first.
+type ProcessEvidence struct {
+	Version     int    `json:"version" form:"version"`
+	Incarnation string `json:"incarnation" form:"uuid" source:"broker"`
+	Seq         int64  `json:"seq" form:"last-seq"`
+}
+
+// ReleasedValue is one entry of a release's grant.used values: a released name and the store's id
+// of the version whose value the release read, the id the store answered with that value.
+type ReleasedValue struct {
+	Name         string `json:"name" form:"policy-name" source:"broker"`
+	ValueVersion string `json:"value_version" form:"value-version" source:"broker"`
+}
+
+// HorizonLine is the exporter's line for one generation's drain in a round (HorizonMessage): the
+// generation, the start of the transaction that created it, the cursor its archive is complete
+// to, whether it is sealed, and the time every transaction that committed before is at or below
+// that cursor. Its times are RFC 3339 UTC with the shortest fraction, as time.RFC3339Nano writes
+// a UTC time, and its cursor is the generation's position text (Cursor.Position).
+type HorizonLine struct {
+	Generation      SourceGeneration `json:"generation" form:"uuid"`
+	CreatedAt       time.Time        `json:"created_at" form:"utc-time"`
+	Cursor          Cursor           `json:"cursor" form:"cursor"`
+	Sealed          bool             `json:"sealed" form:"bool"`
+	CompleteThrough time.Time        `json:"complete_through" form:"utc-time"`
+}
+
+// ValidTargetResource reports whether resource is a resource of kind in the canonical lower-case
+// form a target's (record.Target) and a path's (proxyrules' targetResources) are compared in: a
+// GitHub repository as owner/name, an Azure resource group as its subscription id, "/" and its
+// name, a Google project id, a Tailscale device id. It holds each to record.ParseTarget's rule for
+// the location that names it, so a resource is in its form exactly when a request could sign it.
+func ValidTargetResource(kind, resource string) bool {
+	if resource == "" || len(resource) > maxTargetResource || strings.ToLower(resource) != resource {
+		return false
+	}
+	var target record.Target
+	switch kind {
+	case record.TargetGitHubRepository:
+		owner, name, ok := strings.Cut(resource, "/")
+		if !ok {
+			return false
+		}
+		target = record.Target{Account: owner, Repositories: []string{name}}
+	case record.TargetAzureResourceGroup:
+		subscription, group, ok := strings.Cut(resource, "/")
+		if !ok {
+			return false
+		}
+		target.Resource = record.Resource{Kind: kind, Subscription: subscription, Name: group}
+	case record.TargetGoogleProject, record.TargetTailscaleDevice:
+		target.Resource = record.Resource{Kind: kind, Name: resource}
+	default:
+		return false
+	}
+	parsed, err := record.ParseTarget(target.Locations())
+	return err == nil && parsed.Equal(target)
+}
+
+// maxTargetResource is the longest resource of any kind: a GitHub login of 39 characters, "/" and
+// a repository name of 100 (githubname); an Azure group's is 36+1+90, a Google project's 30 and a
+// Tailscale device's 64.
+const maxTargetResource = 39 + 1 + 100
+
+// confinedRoutes is each target kind's confined routes as proxyrules spells them
+// (proxyrules.ConfinedRouteSpellings), read once: the list is proxyrules' own, and its kinds are
+// record's, R12's four words, which proxyrules spells alike. A call record's confined_route is one
+// of its target kind's.
+var confinedRoutes = func() map[string][]string {
+	routes := make(map[string][]string, len(record.TargetKinds))
+	for _, kind := range record.TargetKinds {
+		routes[kind] = proxyrules.ConfinedRouteSpellings(kind)
+	}
+	return routes
+}()
+
+// ValidConfinedRoute reports whether route is one of kind's confined routes, spelled as
+// proxyrules.ConfinedRouteSpellings spells them.
+func ValidConfinedRoute(kind, route string) bool {
+	return slices.Contains(confinedRoutes[kind], route)
+}
+
+// The rules a record's members are held to together, beside each member's own form.
+
+func (e GrantEvidence) checkEvidence() string {
+	if len(e.Names) == 0 {
+		return "no name"
+	}
+	seen := make(map[string]bool, len(e.Names))
+	for _, name := range e.Names {
+		if seen[name.Name] {
+			return "name repeated"
+		}
+		seen[name.Name] = true
+	}
+	return ""
+}
+
+func (n NameEvidence) checkEvidence() string {
+	return targetFields(n.TargetKind, n.TargetResource, "", "")
+}
+
+func (c CallEvidence) checkEvidence() string {
+	return targetFields(c.TargetKind, c.TargetResource, c.ResolvedResource, c.ConfinedRoute)
+}
+
+func (h *HorizonLine) checkEvidence() string {
+	h.Cursor.Generation = h.Generation
+	return ""
+}
+
+// targetFields is the rule of a record's target fields: a name with no target kind has none of
+// them; one with a kind has its resource, and a resolved resource and a confined route of that
+// kind where the call has them.
+func targetFields(kind, resource, resolved, route string) string {
+	switch {
+	case kind == "" && (resource != "" || resolved != "" || route != ""):
+		return "target field with no target kind"
+	case kind == "":
+		return ""
+	case !ValidTargetResource(kind, resource):
+		return "target resource outside its kind"
+	case resolved != "" && !ValidTargetResource(kind, resolved):
+		return "resolved resource outside its kind"
+	case route != "" && !ValidConfinedRoute(kind, route):
+		return "confined route outside its kind"
+	}
+	return ""
+}
+
+// evidenceForm is one fixed form: the most bytes its decoded text holds, which bounds what a
+// reader keeps of a value of it, and read, which sets dst, a field of the form's Go type, from a
+// scalar in the form and answers false for any other.
+type evidenceForm struct {
+	max  int
+	read func(dst setter, tok scalarToken) bool
+	// wordsOnly is a form that keeps only words of its own list: any other string, a longer one
+	// included, it reads as "", which is no failure, and it keeps no text a redactor could change.
+	wordsOnly bool
+}
+
+// scalarToken is one JSON scalar: its kind (a string '"', a number '0', 't', 'f' or null 'n')
+// and, for a string, its decoded text, for a number the number as written.
+type scalarToken struct {
+	kind byte
+	text string
+}
+
+// evidenceForms are the forms a form tag names. TestEveryEvidenceFieldHasAForm holds every field
+// of every evidence record to one of them, and each of them to a value it takes and values it
+// refuses.
+var evidenceForms = map[string]evidenceForm{
+	// version is EvidenceVersion as a JSON number, the schema version of the record.
+	"version": numberForm(1, func(v int64) bool { return v == EvidenceVersion }),
+	// identity-version is a policy revision line's identity_version, policy.HeadIdentityVersion:
+	// the one version of the identity this reader holds.
+	"identity-version": numberForm(1, func(v int64) bool { return v == 1 }),
+	// decimal is a bigint as policy.HeadIdentity writes one: a JSON string of a decimal from 0
+	// through 9223372036854775807, with no sign and no leading zero.
+	"decimal": textForm(19, func(s string) bool {
+		v, ok := canonicalInt64([]byte(s))
+		return ok && v >= 0
+	}),
+	// descriptor-version is descriptor_version: a JSON number from 1 that an int32 holds.
+	"descriptor-version": numberForm(10, func(v int64) bool { return v >= 1 && v <= math.MaxInt32 }),
+	// uuid is a UUID in the canonical lowercase text PostgreSQL writes (ParseSourceGeneration).
+	"uuid": {max: 36, read: readUUID},
+	// hex64 is a SHA-256 in lowercase hex, as record.ValidID holds a record id.
+	"hex64": textForm(64, record.ValidID),
+	// hex64-or-empty is hex64 or "", a fingerprint of a name served with none.
+	"hex64-or-empty": textForm(64, func(s string) bool { return s == "" || record.ValidID(s) }),
+	// sha256 is "sha256:" and a SHA-256 in lowercase hex, policy.CanonicalDigest's and
+	// judge.Digest's one form.
+	"sha256": textForm(7+64, func(s string) bool {
+		hex, ok := strings.CutPrefix(s, "sha256:")
+		return ok && record.ValidID(hex)
+	}),
+	// issue-key is a Dispatch issue key that record.IssueKeyInReason reads whole: a project key of
+	// 2 to 10 characters (contracts.ProjectKeyPattern), a hyphen and the issue's number.
+	"issue-key": textForm(10+1+19, validIssueKey),
+	// model is the model id a verdict names, as the broker takes one (requests.validVerdict): 1 to
+	// 200 characters with no space and no control character.
+	"model": textForm(maxModelRunes*utf8.UTFMax, validModel),
+	// policy-name is a name the policy serves: an uppercase name or a dotted one (policy.ParseDotted).
+	"policy-name":  textForm(maxPolicyName, validPolicyName),
+	"decided-by":   closedForm(DecidedByJudge, DecidedByPerson, DecidedByAutomatic),
+	"delivery":     closedForm(DeliveryAirlock, DeliveryReleased),
+	"target-kind":  closedForm(record.TargetKinds...),
+	"method":       closedForm(MethodGet, MethodHead, MethodPost, MethodPut, MethodPatch, MethodDelete, MethodOptions, MethodOther),
+	"outcome":      closedForm(OutcomeForwarded, OutcomeUnknown, OutcomeRefused, OutcomeFailed, OutcomeAnswered),
+	"call-verdict": closedForm(CallGranted, CallDenied, CallPerson, CallFailed),
+	// confined-route is a route of some kind's confinedRoutes; the record's target kind then holds
+	// it to that kind's (targetFields).
+	"confined-route": closedForm(everyConfinedRoute()...),
+	// target-resource is a resource in a lower-case form of some kind; the record's target kind
+	// then holds it to that kind's (targetFields).
+	"target-resource": textForm(maxTargetResource, func(s string) bool {
+		for _, kind := range record.TargetKinds {
+			if ValidTargetResource(kind, s) {
+				return true
+			}
+		}
+		return false
+	}),
+	// host is the bound host a call was for: a lowercase DNS name.
+	"host": textForm(253, func(s string) bool { return validHostName(s, false) }),
+	// allow-method is an allow row's method as the profile states it: an HTTP method of uppercase
+	// letters and hyphens, as the IANA registry's are.
+	"allow-method": textForm(32, func(s string) bool {
+		return s != "" && s[0] >= 'A' && s[0] <= 'Z' && !strings.ContainsFunc(s, func(r rune) bool { return (r < 'A' || r > 'Z') && r != '-' })
+	}),
+	// allow-host is an allow row's host as the profile states it: a DNS name in either case.
+	"allow-host": textForm(253, func(s string) bool { return validHostName(s, true) }),
+	// path-prefix is an allow row's pathPrefix as the profile states it: "/" and visible ASCII,
+	// at most a log line's field (answer.FieldBytes, 256 bytes).
+	"path-prefix": textForm(256, func(s string) bool {
+		return strings.HasPrefix(s, "/") && !strings.ContainsFunc(s, func(r rune) bool { return r <= ' ' || r > '~' })
+	}),
+	// code is a refusal's code: an uppercase letter, then uppercase letters, digits and underscores.
+	"code": textForm(64, func(s string) bool {
+		return s != "" && s[0] >= 'A' && s[0] <= 'Z' && !strings.ContainsFunc(s, func(r rune) bool {
+			return (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '_'
+		})
+	}),
+	// status is an HTTP status as a JSON number from 100 through 599.
+	"status": numberForm(3, func(v int64) bool { return v >= 100 && v <= 599 }),
+	// call-seq is a call record's seq, a JSON number from 1; last-seq a process line's, from 0.
+	"call-seq": numberForm(19, func(v int64) bool { return v >= 1 }),
+	"last-seq": numberForm(19, func(v int64) bool { return v >= 0 }),
+	// value-version is a store's id of a value's version: GCP's version number, AWS's VersionId,
+	// the memory store's memory-<n>.
+	"value-version": textForm(64, func(s string) bool {
+		return s != "" && s[0] != '-' && !strings.ContainsFunc(s, func(r rune) bool {
+			return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && (r < '0' || r > '9') && r != '-'
+		})
+	}),
+	// bool is a JSON boolean.
+	"bool": {max: 5, read: func(dst setter, tok scalarToken) bool {
+		if tok.kind != 't' && tok.kind != 'f' {
+			return false
+		}
+		return dst.setBool(tok.kind == 't')
+	}},
+	// applied is a request.judged row's applied: false, true or "unknown" (Applied).
+	"applied": {max: len(`"unknown"`), read: readApplied},
+	// utc-time is an RFC 3339 UTC time with the shortest fraction, as time.RFC3339Nano writes a
+	// UTC time.
+	"utc-time": {max: 35, read: func(dst setter, tok scalarToken) bool {
+		at, ok := canonicalUTC([]byte(tok.text))
+		return tok.kind == '"' && ok && dst.setTime(at)
+	}},
+	// entry-time is a log entry's timestamp as Cloud Logging writes it: RFC 3339 in UTC, any
+	// fraction.
+	"entry-time": {max: 35, read: func(dst setter, tok scalarToken) bool {
+		at, err := time.Parse(time.RFC3339Nano, tok.text)
+		return tok.kind == '"' && err == nil && strings.HasSuffix(tok.text, "Z") && dst.setTime(at)
+	}},
+	// cursor is a generation's position text (ParseCursor); the record's generation completes it.
+	"cursor": {max: CursorPositionBytes, read: func(dst setter, tok scalarToken) bool {
+		c, err := ParseCursor(SourceGeneration{}, tok.text)
+		return tok.kind == '"' && err == nil && dst.setCursor(c)
+	}},
+	// uuid-or-empty is a line's grant attribute: a UUID, or "" for a call no grant was proved for.
+	"uuid-or-empty": {max: 36, read: func(dst setter, tok scalarToken) bool {
+		if tok.kind == '"' && tok.text == "" {
+			return dst.setString("")
+		}
+		return readUUID(dst, tok)
+	}},
+	// airlock-caller is the caller of the airlock's refusal line: "", a grant's id, or a grant's
+	// id, "@" and its enrollment's; the grant's id is what it keeps.
+	"airlock-caller": {max: 36 + 1 + 36, read: func(dst setter, tok scalarToken) bool {
+		grant, enrollment, two := strings.Cut(tok.text, "@")
+		switch {
+		case tok.kind != '"', two && (grant == "" || !validUUID(enrollment)), grant != "" && !validUUID(grant):
+			return false
+		}
+		return dst.setString(grant)
+	}},
+	// identity is the attribute of a policy revision line: the canonical JSON of a
+	// policy.HeadIdentity, which ReadEvidenceEntries reads by headIdentity's forms.
+	"identity": textForm(maxIdentityBytes, utf8.ValidString),
+	// line-word is a line's message or caller class, kept only where it is one of the words
+	// ReadEvidenceEntries reads, and "" for any other text: an evidence word is short, so a longer
+	// text is no such word and is no form failure either.
+	"line-word": {max: lineWordBytes, wordsOnly: true, read: func(dst setter, tok scalarToken) bool {
+		if tok.kind != '"' {
+			return false
+		}
+		if !lineWords[tok.text] {
+			return dst.setString("")
+		}
+		return dst.setString(tok.text)
+	}},
+}
+
+// The bounds the forms above take from the broker's own rules.
+const (
+	// maxModelRunes is requests.validVerdict's bound on a verdict's model.
+	maxModelRunes = 200
+	// maxPolicyName is the longest name: a dotted one is at most policy.MaxDottedName (200)
+	// characters, and an uppercase one's slug at most the 255 of a secret id Secret Manager holds.
+	maxPolicyName = 255
+	// maxIdentityBytes is room for a policy.HeadIdentity's nine members at their longest.
+	maxIdentityBytes = 1024
+)
+
+// lineWords are the messages and the caller class ReadEvidenceEntries reads.
+var lineWords = map[string]bool{
+	AirlockCallMessage: true, AirlockRefusalMessage: true, AirlockCallerClass: true, EvidenceStartMessage: true,
+	EvidenceMarkMessage: true, EvidenceStopMessage: true, PolicyRevisionMessage: true, HorizonMessage: true,
+}
+
+// lineWordBytes is the longest of lineWords.
+var lineWordBytes = func() int {
+	longest := 0
+	for word := range lineWords {
+		longest = max(longest, len(word))
+	}
+	return longest
+}()
+
+// everyConfinedRoute is every confined route of every kind.
+func everyConfinedRoute() []string {
+	var routes []string
+	for _, kind := range record.TargetKinds {
+		routes = append(routes, confinedRoutes[kind]...)
+	}
+	return routes
+}
+
+// textForm is a JSON string form of at most max bytes whose text valid holds.
+func textForm(max int, valid func(string) bool) evidenceForm {
+	return evidenceForm{max: max, read: func(dst setter, tok scalarToken) bool {
+		return tok.kind == '"' && len(tok.text) <= max && valid(tok.text) && dst.setString(tok.text)
+	}}
+}
+
+// closedForm is a JSON string form whose text is one of values.
+func closedForm[T ~string](values ...T) evidenceForm {
+	longest := 0
+	for _, v := range values {
+		longest = max(longest, len(v))
+	}
+	return textForm(longest, func(s string) bool {
+		for _, v := range values {
+			if string(v) == s {
+				return true
+			}
+		}
+		return false
+	})
+}
+
+// numberForm is a JSON number form of an integer written with no sign, fraction, exponent or
+// leading zero, of at most digits digits, that valid holds.
+func numberForm(digits int, valid func(int64) bool) evidenceForm {
+	return evidenceForm{max: digits, read: func(dst setter, tok scalarToken) bool {
+		if tok.kind != '0' || len(tok.text) > digits || strings.HasPrefix(tok.text, "-") {
+			return false
+		}
+		v, ok := canonicalInt64([]byte(tok.text))
+		return ok && valid(v) && dst.setInt(v)
+	}}
+}
+
+func readUUID(dst setter, tok scalarToken) bool {
+	generation, err := ParseSourceGeneration(tok.text)
+	return tok.kind == '"' && err == nil && dst.setUUID(generation, tok.text)
+}
+
+func validUUID(s string) bool {
+	_, err := ParseSourceGeneration(s)
+	return err == nil
+}
+
+func readApplied(dst setter, tok scalarToken) bool {
+	switch {
+	case tok.kind == 'f':
+		return dst.setApplied(AppliedFalse)
+	case tok.kind == 't':
+		return dst.setApplied(AppliedTrue)
+	case tok.kind == '"' && tok.text == "unknown":
+		return dst.setApplied(AppliedUnknown)
+	}
+	return false
+}
+
+func validIssueKey(s string) bool {
+	project, number, ok := strings.Cut(s, "-")
+	return ok && len(project) <= 10 && len(number) <= 19 && record.IssueKeyInReason(s) == s
+}
+
+func validModel(s string) bool {
+	return s != "" && utf8.ValidString(s) && utf8.RuneCountInString(s) <= maxModelRunes &&
+		!strings.ContainsFunc(s, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) })
+}
+
+// validPolicyName is policy's two forms of a name: an uppercase name (uppercase letters, digits
+// and single underscores, starting with a letter), or a dotted one (two or more labels of
+// lowercase letters, digits and single hyphens, each starting with a letter and ending in no
+// hyphen, joined by dots, at most 200 characters).
+func validPolicyName(s string) bool {
+	if s == "" || len(s) > maxPolicyName {
+		return false
+	}
+	if !strings.Contains(s, ".") {
+		for i := range len(s) {
+			c := s[i]
+			switch {
+			case c >= 'A' && c <= 'Z':
+			case c >= '0' && c <= '9' && i > 0:
+			case c == '_' && i > 0 && i < len(s)-1 && s[i-1] != '_':
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if len(s) > 200 {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	if len(labels) < 2 {
+		return false
+	}
+	for _, label := range labels {
+		if label == "" || label[0] < 'a' || label[0] > 'z' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := range len(label) {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= '0' && c <= '9':
+			case c == '-' && label[i-1] != '-':
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// validHostName is a DNS name: labels of letters, digits and hyphens, none empty and none starting
+// or ending with a hyphen, at most 63 each and 253 in all, the last not all digits, which an IPv4
+// address's is (proxyrules.HostShapeOK). anyCase takes uppercase letters as well.
+func validHostName(s string, anyCase bool) bool {
+	if s == "" || len(s) > 253 {
+		return false
+	}
+	labels := strings.Split(s, ".")
+	for _, label := range labels {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for i := range len(label) {
+			c := label[i]
+			switch {
+			case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '-':
+			case anyCase && c >= 'A' && c <= 'Z':
+			default:
+				return false
+			}
+		}
+	}
+	return strings.Trim(labels[len(labels)-1], "0123456789") != ""
+}

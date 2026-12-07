@@ -1,0 +1,44 @@
+# Captured fixtures of the evidence readers
+
+Each file here is another system's output, captured from the real system on 2026-12-07 and scrubbed before it was committed.
+The tests that read them are in `judge_evidence_log_test.go`.
+
+## `calls.json`
+
+The broker's log entries as `gcloud logging read --format=json` writes them, the form the `--calls` file of `envoy-broker audit-evidence project` holds:
+
+```sh
+gcloud logging read 'resource.type="k8s_container" AND resource.labels.container_name="envoy-broker"' \
+  --project=<project> --format=json --limit=3 --freshness=2h > calls.json
+```
+
+It holds three entries of the broker's container: one airlock call line, of a grant no judge decided and so with no `judge_evidence`, and two edge request lines.
+The broker's line is the entry's `jsonPayload`, its text in `jsonPayload.message`, not `msg`.
+The entry's time is `timestamp`, outside the payload; the payload's own `time` is the handler's.
+
+## `listing-captured.txt`
+
+A flat listing as `gcloud storage ls` writes it: one `gs://` object URL a line, with no header and no blank line.
+
+```sh
+gcloud storage ls gs://<bucket>/<object-1> gs://<bucket>/<object-2> gs://<bucket>/<object-3> > listing-captured.txt
+```
+
+The three objects are not objects of an audit archive: the file holds the syntax of a listing's line, which `ParseListingLine` reads, and nothing of an archive's keys.
+The archive's own listing, `listing.txt`, is the same flat form, `gcloud storage ls 'gs://<bucket>/audit/v1/**'`; a `--recursive` listing adds a header line and a blank line for each prefix, so it is not that form.
+
+## How each file was scrubbed
+
+Every member name, value type and nesting is kept, and so are the order and the indentation `gcloud` writes (`json.dumps` with sorted keys and an indent of 2).
+
+- Ids become fixed values: each `insertId` `000000000000000N`, the answer id `00000000000000000000000000000001`, and each UUID `00000000-0000-4000-8000-00000000000N`.
+
+- Issue keys become `ACME-<n>`, and the secret's name `ACME_GITHUB_READ`.
+
+- The project, the cluster, the namespace, the node, the pod and its template hash, the region and the zone become `example-*` values, `0000000000` and `aaaaa`.
+
+- The bucket becomes `example-bucket`, and each object's name neutral words.
+
+- Kept as captured: protocol constants (the methods, the paths of public APIs, the statuses, the protocol, the user agent of Google's health check, the severity and the resource type), the broker's own messages and container name, and the times.
+
+The shapes were then compared with the raw captures, member for member and type for type, and the raw captures were deleted.

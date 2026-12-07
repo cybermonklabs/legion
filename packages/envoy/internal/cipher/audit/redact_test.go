@@ -162,12 +162,17 @@ func sealedEventTypes(t *testing.T) []string {
 }
 
 // recordTypes are the types whose text reaches a record: every Event type (everyEvent), the
-// grant-log route's answer and line (store.GrantLogEvent), and the facts a row freezes
-// (audit.Facts). A release's line is its GrantUsed's fields. An Event type package audit's source
-// seals that everyEvent holds no value of fails t by its name, so the inventory reads every one.
+// grant-log route's answer and line (store.GrantLogEvent), the facts a row freezes
+// (audit.Facts), and the evidence of a judged grant (judge_evidence.go): its grant record, which a
+// request.granted detail holds, its call record and process lines, which the airlock's lines hold,
+// a release's values, and the exporter's horizon line. A release's line is its GrantUsed's fields.
+// An Event type package audit's source seals that everyEvent holds no value of fails t by its
+// name, so the inventory reads every one.
 func recordTypes(t *testing.T) []reflect.Type {
 	t.Helper()
-	types := []reflect.Type{reflect.TypeFor[store.GrantLogEvent](), reflect.TypeFor[audit.Facts]()}
+	types := []reflect.Type{reflect.TypeFor[store.GrantLogEvent](), reflect.TypeFor[audit.Facts](),
+		reflect.TypeFor[audit.GrantEvidence](), reflect.TypeFor[audit.CallEvidence](), reflect.TypeFor[audit.ProcessEvidence](),
+		reflect.TypeFor[audit.ReleasedValue](), reflect.TypeFor[audit.HorizonLine]()}
 	held := map[string]bool{}
 	for _, e := range everyEvent {
 		types = append(types, reflect.TypeOf(e))
@@ -182,11 +187,12 @@ func recordTypes(t *testing.T) []reflect.Type {
 }
 
 // TestEveryTextFieldDeclaresItsSource holds the inventory of the text the broker writes into an
-// audit row's detail and facts, a grant-log answer, a grant-log line and a release's line: every
-// text field of every Event type, of each detail type inside one, of audit.Facts and of
-// store.GrantLogEvent declares who wrote it (session, model, broker or operator) in its source
-// tag. A field with no source, or one none of the four, fails by its name, so a field added to a
-// record is placed on one side of the redactor or the other before it reaches one.
+// audit row's detail and facts, a grant-log answer, a grant-log line, a release's line and the
+// evidence of a judged grant: every text field of every Event type, of each detail type inside
+// one, of audit.Facts, of store.GrantLogEvent and of each evidence record declares who wrote it
+// (session, model, broker or operator) in its source tag. A field with no source, or one none of
+// the four, fails by its name, so a field added to a record is placed on one side of the redactor
+// or the other before it reaches one.
 func TestEveryTextFieldDeclaresItsSource(t *testing.T) {
 	t.Parallel()
 	redacted := 0
