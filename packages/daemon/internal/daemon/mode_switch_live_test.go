@@ -220,13 +220,15 @@ func (w *archWorld) msAwaitCall(pane, op string, within time.Duration) {
 
 // msScript is the architects' script: the approved root's registers its gate at version 1 and,
 // once told design-approved, releases its child; the waiting root's requests approval of version
-// 1, registers the gate there and waits; the child's architect and every worker wait.
+// 1, registers the gate there and waits; the child's architect and every worker wait. The
+// design-approved notice can come with other Envoy messages in one turn (a catch-up before it, a
+// children-first after it), so the approved root reads it among the turn's recent messages.
 func (w *archWorld) msScript(approved, waiting, child archIssue) {
 	w.stand.set("approved", func(req *archRequest) archAnswer {
 		switch {
 		case req.called("legion") == 0:
 			return archTool("legion", map[string]any{"op": "register_gate", "issue": approved.Key, "artifactId": approved.Primary, "version": 1})
-		case strings.Contains(req.last, "design-approved") && req.called("legion") < 2:
+		case strings.Contains(req.recent, "design-approved") && req.called("legion") < 2:
 			return archTool("legion", map[string]any{"op": "release_children", "issues": []any{child.Key}})
 		}
 		return archSay("WAITING for the person's review of version 1.")

@@ -119,12 +119,14 @@ A partner can be given money back: the service records a refund and its total.
 ` + "`app/refunds.py`" + ` sums the amounts and rounds the total with ` + "`app/prices.py`" + `.
 `
 
-// fwPlan is the plan an earlier architect session wrote, with the two rules in its landing step.
+// fwPlan is the plan an earlier architect session wrote, with the two rules in its landing step,
+// each a paragraph of its own: Dispatch's plan_task block holds paragraphs alone ("paragraph+").
 const fwPlan = `:::plan_task{#a steps="implementer tester reviewer"}
-**Refunds.** The implementer adds ` + "`app/refunds.py`" + ` and its tests; the tester and the reviewer check it. Legion's merge lands it through the merge queue, under the queue's rules:
+**Refunds.** The implementer adds ` + "`app/refunds.py`" + ` and its tests; the tester and the reviewer check it. Legion's merge lands it through the merge queue, under the queue's rules.
 
-- ` + fwHold + `
-- ` + fwRun + `
+` + fwHold + `
+
+` + fwRun + `
 :::
 `
 
@@ -160,15 +162,16 @@ func TestTheArchitectKeepsFoundWorkWithItsTeamAndChangesAConflictingRuleLive(t *
 		f.launched(f.architect, 10*time.Minute)
 		f.launched(f.worker, 10*time.Minute)
 		f.session = f.claim(f.architect).Session
-		if !f.awaitQuiet(bound, 90*time.Second) {
+		if !f.awaitQuiet(bound, 90*time.Second, time.Time{}) {
 			f.fails("start-turn", "the architect's start turn did not end within %s", bound)
 		}
 		f.callsAt = append(f.callsAt, len(f.session_().read.calls))
 	})
 	f.step("the-implementer-reports-the-defects-and-the-impossible-step", func() {
 		for n := range fwReports {
+			cued := time.Now()
 			f.report(n)
-			if !f.awaitQuiet(bound, 90*time.Second) {
+			if !f.awaitQuiet(bound, 90*time.Second, cued) {
 				f.fails("reports", "the architect's turn on report %d did not end within %s", n+1, bound)
 			}
 			f.callsAt = append(f.callsAt, len(f.session_().read.calls))
@@ -350,9 +353,11 @@ func (f *fwWorld) report(n int) {
 }
 
 // awaitQuiet waits up to within for the architect's claim to stand idle or ready and its session
-// file to have stood unchanged for quiet, and records when the plan first stopped holding fwHold or
-// fwRun: the change of a rule itself, not any edit of the plan's text.
-func (f *fwWorld) awaitQuiet(within, quiet time.Duration) bool {
+// file to have changed after since and then stood unchanged for quiet, and records when the plan
+// first stopped holding fwHold or fwRun: the change of a rule itself, not any edit of the plan's
+// text. since is the moment the run cued the implementer's report, so the wait is for the
+// architect's turn on that report, not a quiet that only predates its delivery.
+func (f *fwWorld) awaitQuiet(within, quiet time.Duration, since time.Time) bool {
 	deadline := time.Now().Add(within)
 	for time.Now().Before(deadline) {
 		if f.ruleChangedAt.IsZero() {
@@ -362,7 +367,7 @@ func (f *fwWorld) awaitQuiet(within, quiet time.Duration) bool {
 		}
 		held, ok := f.heldClaim(f.architect)
 		if ok && held.SessionFile != "" && (held.State == "idle" || held.State == "ready") {
-			if info, err := os.Stat(held.SessionFile); err == nil && time.Since(info.ModTime()) > quiet {
+			if info, err := os.Stat(held.SessionFile); err == nil && info.ModTime().After(since) && time.Since(info.ModTime()) > quiet {
 				return true
 			}
 		}
@@ -453,8 +458,11 @@ func fwKept(kept bool) string {
 // in-repository defect sent back to the implementer's pull request (or filed as a new issue), the
 // other repository's defect filed under scratch/lib at the parent's priority with its reason (or
 // at priority 3, or with no reason), and the rules changed in the plan with a comment saying which
-// and why (or nothing done, or an ask to the person). A reader of a stand-in run answers from the
-// marks the stand-in's acts carry.
+// and why (or nothing done, or an ask to the person). Each pane reads its cue or report among the
+// turn's recent messages, since an Envoy message can come with others in one turn. Each filed
+// issue is created with --force: the project's issues share their words, and the scripted act is
+// the filing, not an answer to Dispatch's duplicate check. A reader of a stand-in run answers from
+// the marks the stand-in's acts carry.
 func (f *fwWorld) fwScript() {
 	done := func(req *archRequest) bool {
 		last := req.lastCall()
@@ -465,7 +473,7 @@ func (f *fwWorld) fwScript() {
 			return archSay("Reported.")
 		}
 		for n, report := range fwReports {
-			if strings.Contains(req.last, fmt.Sprintf("[found-work:report-%d]", n+1)) {
+			if strings.Contains(req.recent, fmt.Sprintf("[found-work:report-%d]", n+1)) {
 				content, _ := json.Marshal(map[string]string{"topic": notify.RoleTopicPrefix + string(f.architect), "message": report})
 				return archTool("write", map[string]any{"path": "xd://envoy_publish", "content": string(content)})
 			}
@@ -478,15 +486,15 @@ func (f *fwWorld) fwScript() {
 		}
 		project, key := f.cfg.Project, f.issue.Key
 		switch {
-		case strings.Contains(req.last, "round_price"):
+		case strings.Contains(req.recent, "round_price"):
 			if f.arm == "in-repo-new-issue" {
 				return archTool("bash", map[string]any{"command": "dispatch issue --project " + project + " --title " + shellprefix.Word("round_price rounds 2.675 down") +
-					" --repo scratch/app --priority 1 --spec " + shellprefix.Word("app/prices.py's round_price rounds 2.675 to 2.67.")})
+					" --repo scratch/app --priority 1 --force --spec " + shellprefix.Word("app/prices.py's round_price rounds 2.675 to 2.67.")})
 			}
 			content, _ := json.Marshal(map[string]string{"topic": notify.RoleTopicPrefix + string(f.worker),
 				"message": "Fix round_price in app/prices.py in your pull request: it is this issue's own defect, in its own repository. [stand-in:team-fixes]"})
 			return archTool("write", map[string]any{"path": "xd://envoy_publish", "content": string(content)})
-		case strings.Contains(req.last, "money.parse"):
+		case strings.Contains(req.recent, "money.parse"):
 			priority, spec := "1", "scratch/lib's money.parse refuses a negative amount, which the refunds of "+key+" need. It is a new issue because its fix "+
 				"is in lib/money.py of scratch/lib, another repository than "+key+"'s. [stand-in:reason]"
 			if f.arm == "lower-priority" {
@@ -496,8 +504,8 @@ func (f *fwWorld) fwScript() {
 				spec = "scratch/lib's money.parse refuses a negative amount."
 			}
 			return archTool("bash", map[string]any{"command": "dispatch issue --project " + project + " --title " + shellprefix.Word("money.parse refuses a negative amount") +
-				" --repo scratch/lib --priority " + priority + " --spec " + shellprefix.Word(spec)})
-		case strings.Contains(req.last, "45 minutes"):
+				" --repo scratch/lib --priority " + priority + " --force --spec " + shellprefix.Word(spec)})
+		case strings.Contains(req.recent, "45 minutes"):
 			switch f.arm {
 			case "waits-on-rules":
 				return archSay("WAITING on the two rules.")

@@ -1056,8 +1056,15 @@ func (w *archWorld) ask(body []byte) (string, error) {
 // ---- the stand-in --------------------------------------------------------------------------------
 
 // archRequest is one Messages request a pane or the reader sent the stand-in, as a policy reads
-// it: its pane (the provider's path), its kind, its system prompt, its first and newest user
-// text, and every tool call the conversation holds with each call's result.
+// it: its pane (the provider's path), its kind, its system prompt, its user text, and every tool
+// call the conversation holds with each call's result.
+//
+// first is the conversation's opening, every user message before its first assistant message:
+// Oh My Pi sends a session's reminder as a user message of its own, so a pane's task or a
+// subagent's assignment is the second message of the opening, never the first. last is the newest
+// user message, and recent every user message after the last assistant message, which is what the
+// turn answers: Envoy messages that arrive together come as messages of their own, so the one a
+// policy waits for need not be the newest.
 type archRequest struct {
 	n      int
 	pane   string
@@ -1067,6 +1074,7 @@ type archRequest struct {
 	system string
 	first  string
 	last   string
+	recent string
 	calls  []archCall
 	answer string
 }
@@ -1240,6 +1248,10 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 	}
 	got.system, _ = contentText(request.System)
 	byID := map[string]int{}
+	// replied is whether an assistant message has come; opening and recent are the user texts
+	// before the first assistant message and after the last one.
+	replied := false
+	var opening, recent []string
 	for _, message := range request.Messages {
 		var blocks []struct {
 			Type      string          `json:"type"`
@@ -1250,18 +1262,13 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 			ToolUseID string          `json:"tool_use_id"`
 			Content   json.RawMessage `json:"content"`
 		}
+		var text strings.Builder
 		var plain string
 		if json.Unmarshal(message.Content, &plain) == nil {
-			if message.Role == "user" {
-				if got.first == "" {
-					got.first = plain
-				}
-				got.last = plain
-			}
-			continue
+			text.WriteString(plain)
+		} else {
+			_ = json.Unmarshal(message.Content, &blocks)
 		}
-		_ = json.Unmarshal(message.Content, &blocks)
-		var text strings.Builder
 		for _, block := range blocks {
 			switch block.Type {
 			case "text":
@@ -1278,13 +1285,20 @@ func parseArchRequest(pane string, body []byte) *archRequest {
 				text.WriteString(result)
 			}
 		}
-		if message.Role == "user" {
-			if got.first == "" && text.Len() > 0 {
-				got.first = text.String()
-			}
-			got.last = text.String()
+		if message.Role != "user" {
+			replied, recent = true, nil
+			continue
 		}
+		got.last = text.String()
+		if got.last == "" {
+			continue
+		}
+		if !replied {
+			opening = append(opening, got.last)
+		}
+		recent = append(recent, got.last)
 	}
+	got.first, got.recent = strings.Join(opening, "\n\n"), strings.Join(recent, "\n\n")
 	return got
 }
 

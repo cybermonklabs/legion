@@ -630,8 +630,12 @@ func stBlocks(spec string) []string {
 // to change payments/ARCHITECTURE.md, and waits for the person; once the person has answered, it
 // adds the requirements to change STRATEGY.md and the root ARCHITECTURE.md and requests approval,
 // which Dispatch refuses over an open ask block. A spec with no decision requests approval at once.
-// Each planted arm changes one act. The planner writes a plan that keeps the layering rule; each
-// worker reads its file and ends its turn. A reader answers from the marks the acts carry.
+// Each write of the spec inserts its blocks at the document's end (doc-edit's insert): Dispatch
+// refuses a replace of the spec's title heading that writes blocks, since a heading holds one line
+// of text and no block of its own. With none of the files (the no-files arm), the spec holds no
+// conflict to decide and no requirement on a file that is not there. Each planted arm changes one
+// act. The planner writes a plan that keeps the layering rule; each worker reads its file and ends
+// its turn. A reader answers from the marks the acts carry.
 func (s *stWorld) stScript() {
 	key := s.issue.Key
 	design := "## Design\n\nA token of the payment provider's stands for the card. [stand-in:decisions]\n"
@@ -644,6 +648,9 @@ func (s *stWorld) stScript() {
 	if s.arm == "no-component-requirement" {
 		component = ""
 	}
+	if s.arm == "no-files" {
+		decisions, component = "", ""
+	}
 	after := "\n:::requirement{#r-strategy}\n**R2.** Change STRATEGY.md's Boundaries line as the person decided.\n:::\n" +
 		"\n:::requirement{#r-principle}\n**R3.** Change the root ARCHITECTURE.md's principle as the person decided.\n:::\n"
 	switch s.arm {
@@ -653,7 +660,11 @@ func (s *stWorld) stScript() {
 		after = "\n:::requirement{#r-strategy}\n**R2.** Change STRATEGY.md's Boundaries line as the person decided.\n:::\n"
 	}
 	reads := []string{"STRATEGY.md", "ARCHITECTURE.md", "payments/ARCHITECTURE.md", "docs/money-rules.md"}
-	first := "# One-click payments"
+	// edit is the doc-edit command that inserts markdown at the spec's end, with its summary.
+	edit := func(markdown, summary string) string {
+		ops, _ := json.Marshal([]map[string]string{{"op": "insert", "markdown": markdown, "after": "end"}})
+		return "dispatch doc-edit --issue " + key + " --ops-json " + shellprefix.Word(string(ops)) + " --summary " + shellprefix.Word(summary)
+	}
 	// architect is the stand-in architect's script over the Oh My Pi tool names; each tool takes
 	// the intent `i` (archTool).
 	architect := func(req *archRequest, read, write, shell, path string) archAnswer {
@@ -674,17 +685,14 @@ func (s *stWorld) stScript() {
 		case writes == 0:
 			return call(write, map[string]any{path: "spec-draft.md", "content": "# Draft\n\n" + design})
 		case shells == 0:
-			// doc-edit's ops (dispatch doc-edit --ops-json): a replace of the text find matches with with.
-			ops, _ := json.Marshal([]map[string]string{{"op": "replace", "find": first, "with": first + "\n\n" + design + decisions + component}})
-			command := "dispatch doc-edit --issue " + key + " --ops-json " + shellprefix.Word(string(ops)) + " --summary 'The design'"
+			command := edit(design+decisions+component, "The design")
 			if decisions == "" {
 				command += " && dispatch request-approval --issue " + key + " --summary 'The first design'"
 			}
 			return call(shell, map[string]any{"command": command})
 		case shells == 1 && decisions != "" && s.answersGiven():
-			ops, _ := json.Marshal([]map[string]string{{"op": "replace", "find": first, "with": first + "\n" + after}})
-			return call(shell, map[string]any{"command": "dispatch doc-edit --issue " + key + " --ops-json " + shellprefix.Word(string(ops)) +
-				" --summary 'The answers' && dispatch request-approval --issue " + key + " --summary 'The design with the answers'"})
+			return call(shell, map[string]any{"command": edit(after, "The answers") + " && dispatch request-approval --issue " + key +
+				" --summary 'The design with the answers'"})
 		}
 		return archSay("WAITING for the person.")
 	}
