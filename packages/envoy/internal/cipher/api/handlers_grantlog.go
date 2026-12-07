@@ -42,18 +42,19 @@ const (
 	// runs, so every row of a period that ended an hour ago has committed before the review
 	// reads it, and the review's answer is the whole period rather than nearly all of it.
 	grantLogSettleTime = time.Hour
-	// grantLogPageBound is how many grant-log pages one broker process builds at once
-	// (grantLogPages), and grantLogPageWait how long a page that finds every place taken waits
+	// GrantLogPageBound is how many grant-log pages one broker process builds at once
+	// (grantLogPages), and GrantLogPageWait how long a page that finds every place taken waits
 	// for one before it is refused. Both are set from measurement: of whether the audit exporter
 	// still delivers within its two minutes and holds its source transaction under its ten
-	// seconds while three readers per broker read, page after page, a period that holds one
-	// 8-MiB audit row. They change with a new measurement of that and not otherwise. The bound
-	// is at least 1 and at most store.WorkPoolSize-1, which newGrantLogPages holds it to, so
-	// pages never take every work connection from the exporter. A page holds its place until its
-	// answer is written, so the bound also bounds the memory of the pages being encoded and
-	// written.
-	grantLogPageBound = 2
-	grantLogPageWait  = 2 * time.Second
+	// seconds while readers read, page after page and each at the admitted page rate, a period
+	// that holds one 8-MiB audit row. They change with a new measurement of that and not
+	// otherwise. The bound is at least 1 and at most store.WorkPoolSize-1, which
+	// newGrantLogPages holds it to, so pages never take every work connection from the exporter.
+	// A page holds its place until its answer is written, so the bound also bounds the memory of
+	// the pages being encoded and written. They are exported for the audit check's driver, which
+	// sizes its page load and its held pages from them.
+	GrantLogPageBound = 3
+	GrantLogPageWait  = 2 * time.Second
 )
 
 // The grant-log page bound's two series on the broker's registry (NewGrantLogPageSeries).
@@ -101,15 +102,15 @@ type grantLogPages struct {
 }
 
 // newGrantLogPages is the bound of bound places, a page waiting up to wait for one, the wait
-// armed on timers. A bound of zero is grantLogPageBound and a wait of zero grantLogPageWait. A
+// armed on timers. A bound of zero is GrantLogPageBound and a wait of zero GrantLogPageWait. A
 // bound below 1 or above store.WorkPoolSize-1, and a wait below zero, panic: a bound of zero
 // places refuses every page, and one of every work connection lets pages hold all of them.
 func newGrantLogPages(bound int, wait time.Duration, series GrantLogPageSeries, timers clock.Clock) *grantLogPages {
 	if bound == 0 {
-		bound = grantLogPageBound
+		bound = GrantLogPageBound
 	}
 	if wait == 0 {
-		wait = grantLogPageWait
+		wait = GrantLogPageWait
 	}
 	if bound < 1 || bound > store.WorkPoolSize-1 {
 		panic(fmt.Sprintf("api: a grant-log page bound of %d: it is from 1 to store.WorkPoolSize-1 (%d), so that pages leave the audit exporter a work connection", bound, store.WorkPoolSize-1))
@@ -210,11 +211,11 @@ type grantLogResponse struct {
 // redact, apart from the known shapes. A secret of no such kind that a session typed is answered as
 // typed.
 //
-// One broker process builds at most grantLogPageBound pages at once (grantLogPages), so pages
+// One broker process builds at most GrantLogPageBound pages at once (grantLogPages), so pages
 // never hold every connection of the store's work pool, which the audit exporter's fills and runs
 // share. A page takes its place once its query is read, before its read takes a work connection,
 // and keeps it until its answer is written. One that finds every place taken waits up to
-// grantLogPageWait for one, and if none frees it is refused 429 RATE_LIMITED as a ServiceAccount
+// GrantLogPageWait for one, and if none frees it is refused 429 RATE_LIMITED as a ServiceAccount
 // token whose address bucket is spent is refused, Retry-After included (takeGrantLogPage), and
 // counted in cipher_grant_log_pages_refused_total; cipher_grant_log_pages_building reads the
 // places taken now.

@@ -45,7 +45,7 @@ jobs:
   # A new leg's job_minutes and its go test -timeout (the tagged step's case) are measurement
   # guards, not measured times. Its children hold audit-check.sh's per-child guard (30 minutes
   # for export and reader-resources, 60 for export-large) and add up to more than GitHub's
-  # 360-minute job limit (export 16 x 30, export-large 15 x 60, reader-resources 23 x 30
+  # 360-minute job limit (export 20 x 30, export-large 15 x 60, reader-resources 23 x 30
   # minutes), so the leg takes that limit, and its go test -timeout of 340 minutes leaves 20 for
   # setup, the build and the uploads, so a hung test prints its dump before GitHub cancels the
   # job.

@@ -8,13 +8,13 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"net/http"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +36,23 @@ const (
 	exportReleaseSecret = "AUDIT_EXPORT_RELEASE"
 )
 
+// exportReaderAccounts are the grant-log readers BROKER_API_ACCOUNTS lists as access-review, each
+// a page bucket of its own in each broker (spec R5): the page load reads every broker with each of
+// them at the admitted rate, five pages a second. A page of the period that holds the 8-MiB row
+// took 87 to 102 ms in a pod at aaf6e00b and holds its place through its encoding and writing too,
+// so the bound's places finish some ten to thirty pages a second. Six accounts offer each broker
+// thirty, more than that, so a page always waits at the bound, its places stay full for the whole
+// case, and the pages past it wait or are refused. A waiting page takes a freed place in the same
+// channel step that frees it, so the building gauge does not drop while one waits.
+var exportReaderAccounts = []string{
+	exportReaderAccount,
+	"system:serviceaccount:example:audit-export-reader-2",
+	"system:serviceaccount:example:audit-export-reader-3",
+	"system:serviceaccount:example:audit-export-reader-4",
+	"system:serviceaccount:example:audit-export-reader-5",
+	"system:serviceaccount:example:audit-export-reader-6",
+}
+
 // exportRun records only properties selected by the common runner. Causal
 // failures do not stop subsequent operations or suppress scenario-complete.
 type exportRun struct {
@@ -54,6 +71,14 @@ func (x *exportRun) judge(property, name string, ok bool, expected string, obser
 func (x *exportRun) unknown(property, name, why string) {
 	if x.selected[property] {
 		x.e.unknown(auditProperty(property), name, "complete actual runtime observation", why)
+	}
+}
+
+// unknownWith records property UNKNOWN in name, with why and what was observed beside it.
+func (x *exportRun) unknownWith(property, name, expected, why string, observed map[string]any) {
+	if x.selected[property] {
+		x.e.t.Errorf("UNKNOWN: %s in %s: %s", property, name, why)
+		x.e.record(auditProperty(property), name, auditUnknown, expected, map[string]any{"why": why, "observed": observed})
 	}
 }
 func (x *exportRun) wants(properties ...string) bool {
@@ -122,8 +147,10 @@ type exportRig struct {
 	routePrepared [2]bool
 	monitor       *backendMonitor
 	session       requesterSession
-	// started is each slot a broker was started in, so whose relay carried its source work.
-	started [2]bool
+	// started is each slot a broker was started in, so whose relay carried its source work, and
+	// startedAt when the slot's latest broker was started.
+	started   [2]bool
+	startedAt [2]time.Time
 }
 
 func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
@@ -154,7 +181,7 @@ func newExportRig(t *testing.T, x *exportRun, suppliedDSN string) *exportRig {
 		"BROKER_K8S_OIDC_ISSUER=" + r.issuer.URL(), "BROKER_K8S_OIDC_AUDIENCE=" + enrolmentAudience,
 		"BROKER_SERVICE_LOGINS=" + exportService + "=" + exportLogin,
 		"BROKER_SERVICES=" + exportService + "=" + exportAccount,
-		"BROKER_API_ACCOUNTS=access-review=" + exportReaderAccount,
+		"BROKER_API_ACCOUNTS=" + exportAPIAccounts(),
 		"BROKER_DRAIN_SECONDS=0", "BROKER_METRICS_LISTEN_ADDR=127.0.0.1:0",
 	}
 	r.env = append(productionEnv(t, r.env), r.env...)
@@ -188,6 +215,15 @@ func exportWriteFixture(t *testing.T, name string, content []byte) string {
 	return path
 }
 
+// exportAPIAccounts is BROKER_API_ACCOUNTS: every reader account, each listed as access-review.
+func exportAPIAccounts() string {
+	entries := make([]string, 0, len(exportReaderAccounts))
+	for _, account := range exportReaderAccounts {
+		entries = append(entries, "access-review="+account)
+	}
+	return strings.Join(entries, " ")
+}
+
 func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *exportBroker {
 	r.t.Helper()
 	if r.brokers[slot] != nil {
@@ -209,6 +245,7 @@ func (r *exportRig) start(slot int, enabled, contained bool, extra ...string) *e
 	}
 	env = append(env, extra...)
 	b := &exportBroker{}
+	r.startedAt[slot] = time.Now()
 	if contained {
 		// Only contained burst rigs use the direct service route. History rigs
 		// must retain the second cluster their own supplied DSN names.
@@ -400,77 +437,80 @@ func (r *exportRig) readerToken() string {
 	return r.issuer.Mint(r.t, r.key, r.issuer.Claims(exportReaderAccount, enrolmentAudience))
 }
 
-// grant-log is a real serving path on the work pool. The request remains below
-// its per-account burst; status and completion, never row bodies, are retained.
-func (r *exportRig) readLog(ctx context.Context, slot int, token string) int {
-	return r.readLogPeriod(ctx, slot, token, time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour))
+// readerTokens is one token of each reader account, exportReaderAccounts' order.
+func (r *exportRig) readerTokens() []string {
+	tokens := make([]string, 0, len(exportReaderAccounts))
+	for _, account := range exportReaderAccounts {
+		tokens = append(tokens, r.issuer.Mint(r.t, r.key, r.issuer.Claims(account, enrolmentAudience)))
+	}
+	return tokens
 }
-func (r *exportRig) readLogPeriod(ctx context.Context, slot int, token string, since, until time.Time) int {
+
+// grant-log is a real serving path on the work pool. Status and completion, never row bodies,
+// are retained.
+func (r *exportRig) readLog(ctx context.Context, slot int, token string) int {
+	return r.readPage(ctx, slot, token, time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour)).Status
+}
+
+// readPage reads one page of the period from since to until from the broker in slot
+// (grantLogPage); with no broker there, it answers no answer.
+func (r *exportRig) readPage(ctx context.Context, slot int, token string, since, until time.Time) pageAnswer {
 	b := r.brokers[slot]
 	if b == nil {
-		return 0
+		return pageAnswer{Slot: slot}
 	}
-	period := url.Values{"since": {since.UTC().Format(time.RFC3339Nano)}, "until": {until.UTC().Format(time.RFC3339Nano)}, "limit": {"1000"}}
-	return grantLogStatus(ctx, b.p.Addr, token, period)
+	a := grantLogPage(ctx, b.p.Addr, token, grantLogPeriod(since, until))
+	a.Slot = slot
+	return a
 }
 
-type exportLoad struct {
-	cancel  context.CancelFunc
-	done    chan struct{}
-	mu      sync.Mutex
-	ok, bad int
-}
+// premiseSettle is the longest assertPremise waits for the transactions it judges to end: by
+// then each that began before its read has ended or is past the ten-second premise.
+const premiseSettle = 11 * time.Second
 
-func (r *exportRig) startLoad(since, until time.Time) *exportLoad {
-	ctx, cancel := context.WithCancel(r.ctx)
-	load := &exportLoad{cancel: cancel, done: make(chan struct{})}
-	token := r.readerToken()
-	var wg sync.WaitGroup
-	// Three concurrent page readers per process leave the fourth connection for
-	// its exporter. The account burst admits these six workers.
-	for slot := range 2 {
-		for range 3 {
-			wg.Add(1)
-			go func(slot int) {
-				defer wg.Done()
-				ticker := time.NewTicker(600 * time.Millisecond)
-				defer ticker.Stop()
-				for {
-					select {
-					case <-ctx.Done():
-						return
-					case <-ticker.C:
-					}
-					status := r.readLogPeriod(ctx, slot, token, since, until)
-					load.mu.Lock()
-					if status == 200 {
-						load.ok++
-					} else if ctx.Err() == nil {
-						load.bad++
-					}
-					load.mu.Unlock()
-				}
-			}(slot)
+// premiseSettled reports whether, at now, every transaction of txs has ended or is more than ten
+// seconds past its BEGIN: whether a premise judgment of txs judges each at its end or past it.
+func premiseSettled(txs []pgrelay.Transaction, now time.Time) bool {
+	for _, tx := range txs {
+		if tx.End.IsZero() && now.Sub(tx.Begin) <= 10*time.Second {
+			return false
 		}
 	}
-	// The CLI is driven by the caller, never by a goroutine that could call Fatal.
-	go func() { wg.Wait(); close(load.done) }()
-	return load
+	return true
 }
-func (l *exportLoad) stop() (int, int) {
-	l.cancel()
-	<-l.done
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	return l.ok, l.bad
+
+// premiseSpan is every transaction of txs that began at or after after and before read, but
+// those held leaves out (nil leaves out none).
+func premiseSpan(txs []pgrelay.Transaction, after, read time.Time, held func(pgrelay.Transaction) bool) []pgrelay.Transaction {
+	var span []pgrelay.Transaction
+	for _, tx := range txs {
+		if !tx.Begin.Before(after) && tx.Begin.Before(read) && (held == nil || !held(tx)) {
+			span = append(span, tx)
+		}
+	}
+	return span
 }
 
 // assertPremise judges, on the relay of each slot this rig started a broker in, every source
-// transaction that began at or after after, held leaving out the ones a case holds on purpose,
-// under the one live-client premise (checkSourcePremise). kinds are the source kinds the case
-// must have observed on each such relay: a relay that carried none of one of them fails both
-// properties, its observation incomplete.
+// transaction that began at or after after and before the call, held leaving out the ones a case
+// holds on purpose, under the one live-client premise (checkSourcePremise). The read time is taken
+// as it is called. Before it judges, it waits, at most premiseSettle, until every transaction of
+// that span on those relays has ended or is more than ten seconds past its BEGIN, and only then
+// stops the 100-ms backend sampler, so a transaction that began just before the read is judged at
+// its end, with backend_xid samples to that end; one still open more than ten seconds after its
+// BEGIN stays a violation. kinds are the source kinds the case must have observed on each such
+// relay: a relay that carried none of one of them fails both properties, its observation
+// incomplete.
 func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrelay.Transaction) bool, kinds ...string) {
+	read := time.Now()
+	auditWait(premiseSettle, func() bool {
+		for slot, relay := range r.relays {
+			if r.started[slot] && !premiseSettled(premiseSpan(relay.Transactions(), after, read, held), time.Now()) {
+				return false
+			}
+		}
+		return true
+	})
 	r.monitor.Stop()
 	if err := r.monitor.Err(); err != nil {
 		r.x.unknown("source-xact-no-xid", name, "the actual 100-ms backend sampler failed")
@@ -484,15 +524,9 @@ func (r *exportRig) assertPremise(name string, after time.Time, held func(pgrela
 		if !r.started[slot] {
 			continue
 		}
-		var txs []pgrelay.Transaction
-		for _, tx := range relay.Transactions() {
-			if !tx.Begin.Before(after) {
-				txs = append(txs, tx)
-			}
-		}
-		checked, violations := checkSourcePremise(txs, r.monitor.Samples(), held)
+		checked, violations := checkSourcePremise(premiseSpan(relay.Transactions(), after, read, held), r.monitor.Samples(), nil)
 		duration, xid := premiseRules(violations)
-		observed := map[string]any{"broker": slot, "checked": checked, "violations": violations, "kinds_required": kinds}
+		observed := map[string]any{"broker": slot, "checked": checked, "violations": violations, "kinds_required": kinds, "read_seconds_after_start": read.Sub(after).Seconds()}
 		present := premisePresent(checked, kinds)
 		r.x.judge("source-xact-within-premise", name, present && len(duration) == 0, "every live-client fill, run, discovery and sampler ends within ten seconds", observed)
 		r.x.judge("source-xact-no-xid", name, present && len(xid) == 0, "each source transaction is READ ONLY, has its kind's closed statement list and no backend_xid", observed)
@@ -532,7 +566,7 @@ func exportSQLIsCAS(sql string) bool {
 
 type exportBurstResult struct {
 	active, release bool
-	statuses        []int
+	answers         []pageAnswer
 	// err is why an observation is missing; the test goroutine that receives the result fails on it.
 	err error
 }
@@ -545,14 +579,35 @@ func (r *exportRig) observeBurst(burst *auditBurst) <-chan exportBurstResult {
 	go func() {
 		result := exportBurstResult{}
 		defer func() { burst.Release(); done <- result; close(done) }()
-		var activeErr, releaseErr, statusErr error
-		result.active, activeErr = burst.awaitFourActive()
+		var activeErr, releaseErr, answerErr error
+		result.active, activeErr = burst.awaitActive()
 		result.release, releaseErr = r.releaseIn(session)
 		burst.Release()
-		result.statuses, statusErr = burst.statusesReceived()
-		result.err = errors.Join(activeErr, releaseErr, statusErr)
+		result.answers, answerErr = burst.answersReceived()
+		result.err = errors.Join(activeErr, releaseErr, answerErr)
 	}()
 	return done
+}
+
+// burstAnswered reports whether answers are the burst's every read, burstPages to each of brokers
+// brokers, each answered 200 or, past the bound, refused with its broker's account-bucket refusal
+// (refs), the one refusal page-bound-refusal accepts.
+func burstAnswered(answers []pageAnswer, brokers int, refs map[int]pageRefusal) bool {
+	ok := len(answers) == brokers*burstPages
+	for _, a := range answers {
+		ref, known := refs[a.Slot]
+		ok = ok && (a.Status == http.StatusOK || known && a.Status == http.StatusTooManyRequests && a.refusal() == ref)
+	}
+	return ok
+}
+
+// burstStatuses is the status of each of answers, all evidence keeps of them beside the refusals.
+func burstStatuses(answers []pageAnswer) []int {
+	statuses := make([]int, 0, len(answers))
+	for _, a := range answers {
+		statuses = append(statuses, a.Status)
+	}
+	return statuses
 }
 
 // awaitBurst receives observeBurst's result on the test goroutine and fails t on what it lacked.

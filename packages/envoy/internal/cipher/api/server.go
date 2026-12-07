@@ -209,7 +209,7 @@ type Deps struct {
 	// (NewGrantLogPageSeries), which cmd/cipherd builds; the zero value counts nothing.
 	GrantLogPages GrantLogPageSeries
 	// GrantLogPageBound and GrantLogPageWait are a test's own grant-log page bound and wait
-	// (grantLogPages): zero means grantLogPageBound and grantLogPageWait, which cmd/cipherd
+	// (grantLogPages): zero means GrantLogPageBound and GrantLogPageWait, which cmd/cipherd
 	// takes. Register panics on a bound below 1 or above store.WorkPoolSize-1, and on a wait
 	// below zero (newGrantLogPages).
 	GrantLogPageBound int

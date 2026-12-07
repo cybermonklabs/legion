@@ -188,7 +188,7 @@ const readGrantLog = `select a.id, a.at, a.kind, a.actor,
 // work for a row of megabytes, and a page that projects with no connection held leaves that
 // connection to the audit exporter meanwhile. The answer and its order are those of projecting
 // each row as it is read. The grant-log route bounds how many pages of one process read at once
-// (api's grantLogPageBound, at most WorkPoolSize-1), so pages never hold every work connection.
+// (api.GrantLogPageBound, at most WorkPoolSize-1), so pages never hold every work connection.
 func ReadGrantLog(ctx context.Context, st *Store, q GrantLogQuery) ([]GrantLogEvent, error) {
 	if q.Limit <= 0 {
 		return nil, fmt.Errorf("%w: %d", ErrGrantLogLimit, q.Limit)

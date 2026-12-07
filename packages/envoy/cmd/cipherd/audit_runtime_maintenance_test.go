@@ -25,7 +25,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -407,19 +410,35 @@ func runtimeWorkPool(t *testing.T, e *auditEvidence, in auditInputs, module stri
 		return
 	}
 	capacity := runtimeGrantLogCapacity(t, in.broker)
-	observed["http_work_waiters"] = capacity.work
-	observed["authenticated_request_status"] = capacity.request
-	observed["http_consumers_complete"] = !capacity.incomplete
-	if capacity.incomplete {
-		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-real-http", "every real grant-log consumer returns an HTTP status", fieldsOf(observed))
+	observed["bound"] = pageBound
+	observed["holders_needed"] = store.WorkPoolSize
+	observed["holders_reached"] = pageBound + 1
+	if capacity.unreachable {
+		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-real-http", "the bound's real grant-log consumers and the real lag sample hold every work connection", fieldsOf(observed))
 		return
 	}
-	e.judge("work-pool-capacity-auth", "compiled-target-auth-and-real-http", status == auditPass && capacity.work == 4 && capacity.request == http.StatusOK, "four real grant-log consumers occupy only work capacity; authenticated requests retain request capacity; new work connections retain the token-minter hook", observed)
+	observed["http_work_waiters"] = capacity.work
+	observed["lag_sample_held"] = capacity.sampleHeld
+	observed["lag_sample_completed"] = capacity.sampleCompleted
+	observed["authenticated_request_status"] = capacity.request
+	observed["http_consumers_complete"] = !capacity.incomplete
+	if capacity.incomplete || !capacity.sampleTaken {
+		e.unknown("work-pool-capacity-auth", "compiled-target-auth-and-real-http", "every real grant-log consumer returns an HTTP status and a real lag sample reaches its hold", fieldsOf(observed))
+		return
+	}
+	e.judge("work-pool-capacity-auth", "compiled-target-auth-and-real-http", status == auditPass && capacity.work == pageBound && capacity.sampleHeld && capacity.sampleCompleted && capacity.request == http.StatusOK, "the bound's real grant-log consumers and the real lag sample, held at its Execute, occupy every work connection and nothing else; authenticated requests retain request capacity; new work connections retain the token-minter hook", observed)
 }
 
+// grantLogCapacity is what runtimeGrantLogCapacity observed: the grant-log consumers that waited
+// on work capacity, the authenticated request's status, whether every consumer answered, whether
+// a lag sample reached its hold, stayed held through the request and completed once let go, and
+// unreachable when the bound's pages and the lag sampler are fewer than the work pool's
+// connections, so nothing was held.
 type grantLogCapacity struct {
-	work, request int
-	incomplete    bool
+	work, request                            int
+	incomplete                               bool
+	sampleTaken, sampleHeld, sampleCompleted bool
+	unreachable                              bool
 }
 
 type grantLogResult struct {
@@ -446,8 +465,19 @@ func TestGrantLogConsumerReportsIncompleteAfterGoexit(t *testing.T) {
 	}
 }
 
+// runtimeGrantLogCapacity starts the tested broker on a request pool of two connections, through
+// a relay of its own, with its audit export on against the Cloud Storage stand, so its real lag
+// sampler samples on the work pool. It holds every work connection with real work acquisitions:
+// the bound's grant-log consumers, blocked on an access-exclusive lock of the audit table, and a
+// lag sample held at its wire Execute before it reads anything, timed to a sample that ticks with
+// no export round, so no round's read meets the lock. An authenticated request must then be
+// answered on request capacity. The lock and the sample are let go after it, the sample after the
+// lock so its reads meet none, and each consumer and the sample must finish.
 func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	t.Helper()
+	if pageBound+1 < store.WorkPoolSize {
+		return grantLogCapacity{unreachable: true}
+	}
 	ctx := testwait.Context(t)
 	dsn := storetest.URL(t)
 	brokerURL, err := url.Parse(dsn)
@@ -456,10 +486,18 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	}
 	// testdb.DatabaseURL keeps the other query pairs byte for byte, which url.Values.Encode would not.
 	brokerDSN := testdb.DatabaseURL(*brokerURL, strings.TrimPrefix(brokerURL.Path, "/"), "pool_max_conns=2")
+	relay := pgrelay.Start(t, brokerURL.Host)
+	through, err := relay.URL(brokerDSN)
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := newExportStorage(t)
 	f := newApprovalFixture(t)
 	f.binary = binary
-	env := append(f.signInEnv(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+partitionAuditReviewer)
-	process := f.start(t, brokerDSN, "http://127.0.0.1:0", env...)
+	env := append(f.signInEnv(), "BROKER_API_ACCOUNTS=dispatch="+approvalDispatchAccount+" access-review="+partitionAuditReviewer,
+		"BROKER_AUDIT_EXPORT_BUCKET=audit-runtime", "BROKER_AUDIT_TEST_GCS_URL="+storage.server.URL)
+	started := time.Now()
+	process := f.start(t, through, "http://127.0.0.1:0", env...)
 	base := "http://" + process.Addr
 	pods := podBroker{t: t, base: base, issuer: f.issuer, key: f.podKey, audience: approvalPodAudience}
 	launcher := pods.logIn(approvalLauncherService, approvalLauncherAccount)
@@ -469,6 +507,25 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	var requestID string
 	if err := db.QueryRow(ctx, "select id::text from requests where enrollment_id=$1 limit 1", pod.enrollmentID).Scan(&requestID); err != nil {
 		t.Fatal(err)
+	}
+	// The exporter samples as it starts and every LagSampleInterval, and runs a round as it starts
+	// and every ExportInterval, two sample intervals: a sample an odd number of intervals after the
+	// first ticks with no round.
+	auditWait(auditexport.LagSampleInterval, func() bool { return len(lagSampleStarts(relay, started)) > 0 })
+	tick, sampled := nextLagSample(relay, started, 5*time.Second)
+	if !sampled {
+		t.Fatal("the relay saw no lag sample of the capacity broker")
+	}
+	if first := lagSampleStarts(relay, started)[0]; tick.Sub(first).Round(auditexport.LagSampleInterval)/auditexport.LagSampleInterval%2 == 0 {
+		tick = tick.Add(auditexport.LagSampleInterval)
+	}
+	timer := time.NewTimer(time.Until(tick.Add(-3 * time.Second)))
+	<-timer.C
+	sampler := holdLagSampler(relay)
+	defer sampler.stop()
+	result := grantLogCapacity{sampleTaken: sampler.await(10 * time.Second)}
+	if !result.sampleTaken {
+		return result
 	}
 	holder, err := db.Begin(ctx)
 	if err != nil {
@@ -482,25 +539,26 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 	client := ciphertest.NewClient(t, base, process.Addr)
 	client.UIToken = f.issuer.Mint(t, f.podKey, f.issuer.Claims(partitionAuditReviewer, approvalPodAudience))
 	period := url.Values{"since": {time.Now().Add(-72 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().Add(-48 * time.Hour).UTC().Format(time.RFC3339)}, "limit": {"1"}}
-	done := make(chan grantLogResult, 4)
-	for range 4 {
+	done := make(chan grantLogResult, pageBound)
+	for range pageBound {
 		go grantLogConsumer(done, func() int {
 			status, _ := client.UI(t, http.MethodGet, "/v1/grant-log?"+period.Encode(), nil)
 			return status
 		})
 	}
-	result := grantLogCapacity{}
 	auditWait(15*time.Second, func() bool {
-		if err := observer.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database() and query like '%left join enrollments e on e.id = a.enrollment_id%' and $1=any(pg_blocking_pids(pid))`, int32(holder.Conn().PgConn().PID())).Scan(&result.work); err != nil {
+		if err := observer.QueryRow(ctx, `select count(*) from pg_stat_activity where datname=current_database() and query like $2 and $1=any(pg_blocking_pids(pid))`, int32(holder.Conn().PgConn().PID()), grantLogPageSQLPrefix+"%").Scan(&result.work); err != nil {
 			t.Fatal(err)
 		}
-		return result.work == 4
+		return result.work == pageBound
 	})
 	result.request, _ = client.Session(t, pod.key, pod.enrollmentID, http.MethodGet, "/v1/requests/"+requestID, nil)
+	result.sampleHeld = sampler.intact(time.Now())
 	if err := holder.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for range 4 {
+	sampler.letGo()
+	for range pageBound {
 		got := testwait.Receive(t, "real grant-log consumer after work release", done)
 		if !got.complete {
 			result.incomplete = true
@@ -508,6 +566,15 @@ func runtimeGrantLogCapacity(t *testing.T, binary string) grantLogCapacity {
 			t.Fatalf("grant-log consumer=%d", got.status)
 		}
 	}
+	// The held sample's own transaction, on its relay connection, reads and commits once let go.
+	result.sampleCompleted = auditWait(10*time.Second, func() bool {
+		for _, tx := range relay.Transactions() {
+			if tx.Conn == sampler.Conn && !tx.Begin.After(sampler.At) && !tx.End.IsZero() && sourceKindOf(tx) == "sampler" {
+				return true
+			}
+		}
+		return false
+	})
 	return result
 }
 

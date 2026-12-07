@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/auditexport"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest/pgrelay"
+	"github.com/sjawhar/envoy/internal/cipher/store"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -27,7 +28,7 @@ var exportProperties = []string{
 	"batch-bounds", "backlog-drain", "actual-winner-fresh-snapshot", "rotation-fence",
 	"no-source-during-output", "work-pool-release", "release-availability", "metrics-enabled",
 	"two-minute-delivery", "drain-operations", "open-fill-horizon", "archive-only-rows",
-	"run-bytes-identical",
+	"run-bytes-identical", "page-bound-holds", "page-bound-refusal", "page-bound-before-connection",
 }
 
 func TestAuditRuntimeExport(t *testing.T) {
@@ -45,7 +46,7 @@ func TestAuditRuntimeExport(t *testing.T) {
 	if x.wants("batch-bounds") {
 		x.subcase(t, "encoded-byte-boundary-split-xid", func(t *testing.T) { exportByteBoundary(t, x) })
 	}
-	if x.wants("backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations") {
+	if x.wants("backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations", "page-bound-holds", "page-bound-refusal") {
 		x.subcase(t, "normal-scheduling-25000-and-new-ordinary", func(t *testing.T) { exportBacklogDelivery(t, x) })
 	}
 	if x.wants("source-xact-within-premise", "source-xact-no-xid") {
@@ -54,7 +55,7 @@ func TestAuditRuntimeExport(t *testing.T) {
 	if x.wants("run-bytes-identical") {
 		x.subcase(t, "ordinary-rows-through-runs-and-per-row", func(t *testing.T) { exportRunBytes(t, x) })
 	}
-	if x.wants("replay-reconciles", "no-source-during-output", "release-availability", "work-pool-release") {
+	if x.wants("replay-reconciles", "no-source-during-output", "release-availability", "work-pool-release", "page-bound-before-connection") {
 		x.subcase(t, "storage-failure-crash-replay-and-capacity", func(t *testing.T) { exportNetwork(t, x) })
 	}
 	if x.wants("actual-winner-fresh-snapshot", "coverage-validation", "adopt-validates-identity") {
@@ -201,7 +202,7 @@ func exportByteBoundary(t *testing.T, x *exportRun) {
 
 func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	if ok, why := containerAvailable(); !ok {
-		for _, p := range []string{"backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations"} {
+		for _, p := range []string{"backlog-drain", "source-xact-within-premise", "source-xact-no-xid", "two-minute-delivery", "drain-operations", "page-bound-holds", "page-bound-refusal"} {
 			x.unknown(p, "docker-process-limits", why)
 		}
 		return
@@ -219,31 +220,38 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 			t.Fatal("the real startup drain did not finish before timed commits")
 		}
 	}
+	// Each broker's real account-bucket refusal, which page-bound-refusal holds the bound's to,
+	// before any page; then the page load under the bound for the whole case: its in-flight probe
+	// first, then every reader account at the admitted rate on the period that holds the burst's
+	// 8-MiB row, the places full before the timed commit.
+	refs := r.accountRefusals()
+	pages := r.newPageLoad()
+	pages.probe()
 	// Commit only after both startup drains. This uses normal 60-second ticks,
 	// not a restart, a sleep masquerading as a tick, or a head-only clock hook.
 	token := r.readerToken()
-	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, func(ctx context.Context, slot int, since, until time.Time) int {
-		return r.readLogPeriod(ctx, slot, token, since, until)
+	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+		return r.readPage(ctx, slot, token, since, until)
 	})
+	pages.run(burst.Since, burst.Until)
+	full := pages.awaitFull(30 * time.Second)
 	burstDone := r.observeBurst(burst)
 	start := time.Now()
 	expected := r.append(25_000, 0, "backlog-")
 	committed := time.Now()
 	planOK, plan := exportLagPlan(t, r, expected[0].Generation)
 	x.judge("backlog-drain", "actual-lag-index-only-plan", planOK, "the real 25000-row backlog lag query uses INCLUDE index-only ranges without a Sort or heap scan", plan)
-	burstResult := awaitBurst(t, "admitted eight-backend export burst", burstDone)
-	activeBurst, burstRelease, burstStatuses := burstResult.active, burstResult.release, burstResult.statuses
-	pagesOK := len(burstStatuses) == 6
-	for _, status := range burstStatuses {
-		pagesOK = pagesOK && status == 200
-	}
-	load := r.startLoad(burst.Since, burst.Until)
+	burstResult := awaitBurst(t, "admitted export burst under the page bound", burstDone)
+	activeBurst, burstRelease, burstAnswers := burstResult.active, burstResult.release, burstResult.answers
+	pagesOK := burstAnswered(burstAnswers, 2, refs)
 	last := expected[len(expected)-1]
 	delivered := r.await(last)
 	elapsed := time.Since(committed)
 	releaseOK := r.release()
-	good, bad := load.stop()
-	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters and six actual grant-log pages occupy four active work backends each while a real CLI release completes", map[string]any{"four_active": burst.Active, "page_statuses": burstStatuses, "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
+	end := time.Now()
+	pages.stop()
+	good, bad := pages.outcome(refs)
+	x.judge("two-minute-delivery", "admitted-concurrent-page-burst", activeBurst && burstRelease && pagesOK, "both exporters' fills and the bound's actual grant-log pages occupy their active work backends in each broker (four at a bound of 3) while a real CLI release completes; each burst page answers 200 or, past the bound, the account-bucket refusal", map[string]any{"active": burst.Active, "active_wanted": burstActive, "page_statuses": burstStatuses(burstAnswers), "release": burstRelease, "burst_fixture": burst.Fixture.Cursor.AuditID})
 	rows := exportRecords(t, r.storage)
 	bounded, counts := exportObjectBounds(r.storage)
 	batchRows := []int{}
@@ -253,7 +261,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 		}
 	}
 	x.judge("backlog-drain", "25000-small-rows", delivered && exportAllOnce(rows, expected) && bounded && len(batchRows) >= 3, "all 25000 rows drain through unchanged 10000-row/8-MiB batches, including an xid split", map[string]any{"expected": len(expected), "once": exportAllOnce(rows, expected), "delivered": delivered, "failed_round_classes": r.failedRoundClasses(), "batch_rows": batchRows, "objects": counts, "seconds": elapsed.Seconds()})
-	x.judge("two-minute-delivery", "ordinary-normal-round", delivered && elapsed <= 2*time.Minute && releaseOK && good > 0 && bad == 0, "new ordinary rows deliver within two minutes at 500m/1GiB with two racing exporters, real pages and successful CLI releases", map[string]any{"seconds": elapsed.Seconds(), "rows": len(expected), "failed_round_classes": r.failedRoundClasses(), "release": releaseOK, "page_successes": good, "page_failures": bad})
+	x.judge("two-minute-delivery", "ordinary-normal-round", delivered && elapsed <= 2*time.Minute && releaseOK && good > 0 && bad == 0, "new ordinary rows deliver within two minutes at 500m/1GiB with two racing exporters, real pages under the page bound and successful CLI releases", map[string]any{"seconds": elapsed.Seconds(), "rows": len(expected), "failed_round_classes": r.failedRoundClasses(), "release": releaseOK, "page_successes": good, "page_failures": bad, "places_full_before_commit": full})
 	for slot := range 2 {
 		isolation := r.brokers[slot].container.Isolation(t)
 		x.judge("two-minute-delivery", "timed-container-isolation-"+strconv.Itoa(slot), isolation.Valid, "effective500m CPU,1GiB memory, read-only non-root process", isolation)
@@ -263,27 +271,18 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	exportBatchOperations(t, x, r, "25000-and-ordinary", len(expected), burst.Fixture.Identity.AuditID)
 	exportRunTiming(x, r, "25000-and-ordinary", start, committed)
 	// No held/steered source transaction is excluded from this timed run.
-	auditWait(10*time.Second, func() bool {
-		for _, relay := range r.relays {
-			for _, tx := range relay.Transactions() {
-				if !tx.Begin.Before(start) && sourceKindOf(tx) != "" && tx.End.IsZero() {
-					return false
-				}
-			}
-		}
-		return true
-	})
 	r.assertPremise("25000-and-ordinary", start, nil, "fill", "run", "discovery", "sampler")
 	for slot := range 2 {
-		active := exportFourActive(r.relays[slot], r.monitor.Samples(), start)
-		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show all four admitted work backends active in each broker", map[string]any{"broker": slot, "four_active_seen": active})
+		active := exportActive(r.relays[slot], r.monitor.Samples(), start, burstActive)
+		x.judge("two-minute-delivery", "observed-work-burst-"+strconv.Itoa(slot), active, "100-ms samples show the bound's pages and the export fill active together in each broker, capped at the work pool's four", map[string]any{"broker": slot, "active_wanted": burstActive, "active_seen": active})
 	}
+	r.judgePageBound("25000-and-ordinary", pages, refs, burstAnswers, start, end)
 }
 
-// exportFourActive reports whether, in one 100-ms tick from since on, the samples show four
-// backends active at once that the relay saw doing export projection work (a per-row fill or a
-// run) or a grant-log page.
-func exportFourActive(relay *pgrelay.Relay, samples []backendSample, since time.Time) bool {
+// exportActive reports whether, in one 100-ms tick from since on, the samples show want backends
+// active at once that the relay saw doing export projection work (a per-row fill or a run) or a
+// grant-log page's read.
+func exportActive(relay *pgrelay.Relay, samples []backendSample, since time.Time, want int) bool {
 	work := map[uint32]bool{}
 	for _, s := range relay.Statements() {
 		if auditProjectionSQL(s.SQL) || resourceLogSQL(s.SQL) {
@@ -298,7 +297,7 @@ func exportFourActive(relay *pgrelay.Relay, samples []backendSample, since time.
 				counts[tick] = map[uint32]bool{}
 			}
 			counts[tick][s.PID] = true
-			if len(counts[tick]) >= 4 {
+			if len(counts[tick]) >= want {
 				return true
 			}
 		}
@@ -340,7 +339,7 @@ func exportNetwork(t *testing.T, x *exportRun) {
 	testwait.Receive(t, "held index upload", hold.entered)
 	noTx := exportNoSourceTransaction(r, 0)
 	x.judge("no-source-during-output", "held-index-create", noTx, "no source query/portal/transaction remains during the actual held network request", map[string]any{"no_open_source": noTx})
-	if x.wants("work-pool-release", "release-availability") {
+	if x.wants("work-pool-release", "release-availability", "page-bound-before-connection") {
 		exportHeldWork(t, x, r, hold)
 	}
 	r.stop(0, true)
@@ -465,63 +464,120 @@ func exportNoSourceTransaction(r *exportRig, slot int) bool {
 	}
 	return n == 0
 }
+
+// exportHeldWork holds broker 0's work connections while its exporter's index upload is held
+// (upload), in two arms sized from the bound. exportPagesBeforeConnection holds the bound's page
+// reads at their wire Execute while pages past the bound wait; exportSaturatedWork holds every
+// work connection and releases the upload.
 func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStorageBarrier) {
+	exportPagesBeforeConnection(t, x, r)
+	if x.wants("work-pool-release", "release-availability") {
+		exportSaturatedWork(t, x, r, upload)
+	}
+}
+
+// exportPagesBeforeConnection holds the bound's page reads at their wire Execute, without a
+// database lock, from pagesLead before the broker's next lag sample is due, and sends page after
+// page beside them, every reader account at the admitted rate, so pages wait for a place and are
+// refused while the places stay full. The lag sample due then, a real non-page work-pool
+// acquisition, must acquire a work connection and complete while those pages wait: in a build
+// whose waiting pages take their work connection before their place, more pages wait than the
+// work pool has connections the held pages left free, and the sample finds none
+// (page-bound-before-connection). With the upload held, the same sample is the further work
+// acquisition of work-pool-release's release arm, which needs every work connection but one held
+// beside the upload: the bound's pages alone, since the lag sampler is the probe; a bound below
+// that leaves the arm UNKNOWN.
+func exportPagesBeforeConnection(t *testing.T, x *exportRun, r *exportRig) {
+	const name, releaseName = "bound-pages-held-pages-waiting", "bound-pages-and-held-upload"
+	releaseNeeded := store.WorkPoolSize - 1
+	tick, known := nextLagSample(r.relays[0], r.startedAt[0], pagesLead+time.Second)
+	if !known {
+		x.unknown("page-bound-before-connection", name, "the relay saw no lag sample of this broker to time the held pages by")
+		x.unknown("work-pool-release", releaseName, "the relay saw no lag sample of this broker to time the held pages by")
+		return
+	}
+	timer := time.NewTimer(time.Until(tick.Add(-pagesLead)))
+	<-timer.C
+	pages := r.newPageLoad()
 	token := r.readerToken()
-	gate := make(chan struct{})
-	entered := make(chan struct{}, 4)
-	count := 0
-	var mu sync.Mutex
-	stop := r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if resourceLogSQL(s.SQL) {
-			mu.Lock()
-			defer mu.Unlock()
-			if count < 3 {
-				count++
-				entered <- struct{}{}
-				return pgrelay.Steering{Hold: gate}
-			}
-		}
-		return pgrelay.Steering{}
+	held := holdPages(r.relays[0], pageBound)
+	held.send(func() int { return r.readLog(r.ctx, 0, token) })
+	heldAll := held.await(30 * time.Second)
+	waitingFrom := time.Now()
+	pages.run(time.Now().Add(-3*time.Hour), time.Now().Add(-2*time.Hour))
+	from := waitingFrom.Add(pageOverloadSettle)
+	var sample pgrelay.Transaction
+	sampled := auditWait(time.Until(tick.Add(5*time.Second)), func() bool {
+		var ok bool
+		sample, ok = lagSampleBetween(r.relays[0], from, time.Now())
+		return ok
 	})
-	done := make(chan int, 3)
-	for range 3 {
-		go func() { done <- r.readLog(r.ctx, 0, token) }()
+	checked := time.Now()
+	available := true
+	if x.wants("work-pool-release") {
+		available = r.release()
 	}
-	for range 3 {
-		testwait.Receive(t, "grant-log Execute held without a database lock", entered)
+	pages.stop()
+	statuses := held.letGo(30 * time.Second)
+	answers := pages.answersOf(0)
+	waits := judgePageWaits(answers)
+	end := checked
+	if sampled {
+		end = sample.End
 	}
-	fourth := r.readLog(r.ctx, 0, token)
-	available := r.release()
-	x.judge("work-pool-release", "three-pages-and-held-upload", fourth == 200 && available, "three held work consumers plus a held upload leave the export connection available for a fourth actual page", map[string]any{"fourth_status": fourth, "release": available})
-	close(gate)
-	stop()
-	for range 3 {
-		testwait.Receive(t, "released grant-log page", done)
+	gauge := judgeGaugeSpan(pages.gauge, 0, from, end)
+	around := sampled && waitedAround(answers, sample.Begin, sample.End)
+	sampleSeen := map[string]any{"due_after_waiting_seconds": tick.Sub(waitingFrom).Seconds(), "completed": sampled}
+	if sampled {
+		sampleSeen["began_after_waiting_seconds"] = sample.Begin.Sub(waitingFrom).Seconds()
+		sampleSeen["seconds"] = sample.End.Sub(sample.Begin).Seconds()
 	}
-	// Saturate all four work acquisitions before permitting the next exporter
-	// discovery. Request releases must remain on their own pool.
-	gate = make(chan struct{})
-	entered = make(chan struct{}, 4)
-	count = 0
-	stop = r.relays[0].Steer(func(s pgrelay.StatementStart) pgrelay.Steering {
-		if resourceLogSQL(s.SQL) {
-			mu.Lock()
-			defer mu.Unlock()
-			if count < 4 {
-				count++
-				entered <- struct{}{}
-				return pgrelay.Steering{Hold: gate}
-			}
-		}
-		return pgrelay.Steering{}
-	})
-	done = make(chan int, 4)
-	for range 4 {
-		go func() { done <- r.readLog(r.ctx, 0, token) }()
+	observed := map[string]any{"bound": pageBound, "wait_seconds": pageWait.Seconds(), "held_pages": held.reached, "held_statuses": statuses, "offered": judgePageOffer(answers, len(pages.tokens), waitingFrom, checked), "waiting": waits, "gauge": gauge, "lag_sample": sampleSeen, "pages_waited_around_sample": around}
+	if !heldAll {
+		x.unknownWith("page-bound-before-connection", name, "the bound's held pages, pages waiting beside them and a lag sample that acquires a work connection and completes meanwhile", "the bound's page reads never all reached their hold", observed)
+	} else {
+		ok := sampled && around && gauge.Samples > 0 && gauge.Below == 0 && gauge.Above == 0 && waits.Refused > 0 && waits.OK == 0 && waits.Early == 0 && waits.Other == 0
+		x.judge("page-bound-before-connection", name, ok, "with the bound's page reads held at Execute and pages past the bound waiting for a place, the lag sample due meanwhile acquires a work connection and completes while those pages wait and the places stay full; every waiting page is refused after at least the wait", observed)
 	}
-	for range 4 {
-		testwait.Receive(t, "four work Execute barriers", entered)
+	releaseObserved := map[string]any{"bound": pageBound, "holders_needed": releaseNeeded, "holders_reached": held.reached, "lag_sample": sampleSeen, "release": available}
+	const releaseExpected = "every work connection but one held at Execute beside the held upload leaves the connection the upload released to a real lag sample, which completes; a real CLI release completes"
+	if pageBound < releaseNeeded {
+		x.unknownWith("work-pool-release", releaseName, releaseExpected, "the bound's pages are fewer than the holders the arm needs, and the lag sampler is its probe", releaseObserved)
+	} else {
+		x.judge("work-pool-release", releaseName, heldAll && sampled && available, releaseExpected, releaseObserved)
 	}
+}
+
+// exportSaturatedWork holds every work connection at its wire Execute, without a database lock:
+// the bound's page reads and the real lag sampler's next sample, at most bound + 1 holders, and
+// UNKNOWN where that is fewer than the work pool's connections. Then it lets the held upload
+// finish: the confirmed upload must wait for a work connection rather than issue its
+// compare-and-set on request capacity, and a real CLI release completes on request capacity. The
+// held sample is never let go before its own context ends, so it reads nothing and no premise
+// takes it for a sample.
+func exportSaturatedWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStorageBarrier) {
+	const availabilityName, releaseName = "work-pool-saturated", "saturated-export-never-borrows-request-pool"
+	const availabilityExpected = "a real agent-secrets release retains request capacity while every work acquisition is held"
+	const releaseExpected = "a confirmed upload waits for work capacity rather than issuing its CAS on request capacity"
+	observed := map[string]any{"bound": pageBound, "holders_needed": store.WorkPoolSize, "holders_reached": pageBound + 1}
+	if pageBound+1 < store.WorkPoolSize {
+		why := "the bound's pages and the lag sampler are fewer than the work pool's connections"
+		x.unknownWith("release-availability", availabilityName, availabilityExpected, why, observed)
+		x.unknownWith("work-pool-release", releaseName, releaseExpected, why, observed)
+		return
+	}
+	sampler := holdLagSampler(r.relays[0])
+	defer sampler.stop()
+	if !sampler.await(auditexport.LagSampleInterval + 5*time.Second) {
+		why := "no lag sample reached its hold"
+		x.unknownWith("release-availability", availabilityName, availabilityExpected, why, observed)
+		x.unknownWith("work-pool-release", releaseName, releaseExpected, why, observed)
+		return
+	}
+	token := r.readerToken()
+	held := holdPages(r.relays[0], pageBound)
+	held.send(func() int { return r.readLog(r.ctx, 0, token) })
+	heldAll := held.await(20 * time.Second)
 	upload.Release()
 	// The actual confirmed object lets the exporter reach its next work-pool
 	// acquisition while every work connection remains held at Execute.
@@ -534,18 +590,23 @@ func exportHeldWork(t *testing.T, x *exportRun, r *exportRig, upload *exportStor
 		return false
 	})
 	beforeRelease := len(r.relays[0].Statements())
-	available = r.release()
-	x.judge("release-availability", "work-pool-saturated", available, "a real agent-secrets release retains request capacity while all four work acquisitions are held", map[string]any{"held_work": count, "release": available})
+	available := r.release()
 	fallback := false
 	for _, statement := range r.relays[0].Statements()[beforeRelease:] {
 		fallback = fallback || exportSQLIsCAS(statement.SQL)
 	}
-	x.judge("work-pool-release", "saturated-export-never-borrows-request-pool", stored && available && !fallback, "a confirmed upload waits for work capacity rather than issuing its CAS on request capacity", map[string]any{"upload_confirmed": stored, "request_release": available, "fallback_CAS": fallback})
-	close(gate)
-	stop()
-	for range 4 {
-		testwait.Receive(t, "released saturated page", done)
+	intact := sampler.intact(time.Now())
+	statuses := held.letGo(30 * time.Second)
+	observed["held_pages"], observed["held_statuses"], observed["lag_sample_held_seconds"], observed["lag_sample_still_held"] = held.reached, statuses, time.Since(sampler.At).Seconds(), intact
+	if !heldAll || !intact {
+		why := "a holder was not in place for the whole check"
+		x.unknownWith("release-availability", availabilityName, availabilityExpected, why, observed)
+		x.unknownWith("work-pool-release", releaseName, releaseExpected, why, observed)
+		return
 	}
+	observed["release"] = available
+	x.judge("release-availability", availabilityName, available, availabilityExpected, observed)
+	x.judge("work-pool-release", releaseName, stored && available && !fallback, releaseExpected, map[string]any{"holders": observed, "upload_confirmed": stored, "request_release": available, "fallback_CAS": fallback})
 }
 
 func exportWinner(t *testing.T, x *exportRun) {

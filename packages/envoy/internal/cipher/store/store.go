@@ -122,7 +122,7 @@ func IsUniqueViolation(err error) bool {
 const listenerPoolSize = 1
 
 // WorkPoolSize bounds WorkPool: four connections of its own, which never borrow request
-// capacity. The grant-log route builds fewer pages than this at once (api's grantLogPageBound,
+// capacity. The grant-log route builds fewer pages than this at once (api.GrantLogPageBound,
 // which Register holds to at most WorkPoolSize-1), so pages always leave the audit exporter a
 // work connection.
 const WorkPoolSize = 4
