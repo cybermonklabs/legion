@@ -26,8 +26,10 @@ import (
 // state this release does not know (intake.ErrUnknownCheckStateWord) — so the next boot reads that
 // event again. Every issue starts at 0, the default of the migration that adds the cursor, and
 // 20261207134404_check_state_serials sets each back to 0, so the first catch-up of each issue
-// after either release reads its log from the start, and an issue the workflow records only later
-// is read from the start at the boot after that.
+// after either release reads its log from the start. An issue the workflow records only later is
+// read from the start at the boot after that, or before it, by the same per-issue read
+// (catchUpIssueStates), where its tester's completion waits on the fence with no serial 1 held
+// (readCheckStates).
 
 // checkStatesIssue is one issue the boot's catch-up of check states reads: its key and its cursor.
 type checkStatesIssue struct {
@@ -129,7 +131,8 @@ func (w *workflowRuntime) catchUpCheckStates(ctx context.Context) error {
 // its events have a deadline of their own, and what a page applied is kept, in the cursor and in
 // progress, whatever a later page meets. It returns after the log's last page, when readWithRetries
 // passes over the issue, or with the error that fails the boot's attempt, progress then holding
-// the page the retry reads next.
+// the page the retry reads next. Outside the boot, readIssueStates runs it, and readCheckStates
+// logs that error.
 func (w *workflowRuntime) catchUpIssueStates(ctx context.Context, key string, progress *checkStatesProgress) error {
 	for {
 		more := false
@@ -241,5 +244,63 @@ func (w *workflowRuntime) applyCheckStateCatchUp(ctx context.Context, issue stri
 	if _, err := intake.ApplyFact(ctx, w.pool, catchUpSource, id, fact, w.handlers...); err != nil {
 		return fmt.Errorf("apply %s: %w", id, err)
 	}
+	return nil
+}
+
+// queueCheckStatesRead queues a read of issue's event log for readCheckStates, the engine's
+// Config.ReadCheckStates: a tester's completion of issue committed whose testing move waits on
+// its fence while the daemon holds no serial 1 of issue (workflow's askFirstStates). It only
+// records the read and wakes it, so the completion's fact returns without waiting on Dispatch.
+func (w *workflowRuntime) queueCheckStatesRead(issue string) {
+	w.checkStateReads.add(issue)
+}
+
+// readCheckStates makes each read queueCheckStatesRead queued, until ctx ends: each wake takes
+// every issue queued since the last one, in key order, and reads each one's log once
+// (readIssueStates). A read that fails is logged and queued nothing again: the issue's next boot
+// reads its log on from its cursor, and so does the read a later completion of its tester asks
+// for.
+func (w *workflowRuntime) readCheckStates(ctx context.Context) {
+	for {
+		issues, ok := w.checkStateReads.take(ctx)
+		if !ok {
+			return
+		}
+		for _, issue := range issues {
+			if ctx.Err() != nil {
+				return
+			}
+			if err := w.readIssueStates(ctx, issue); err != nil && ctx.Err() == nil {
+				w.log.Warn("the read of the check states of an issue whose testing move waits failed; its next boot reads them", "issue", issue, "error", err)
+			}
+		}
+	}
+}
+
+// readIssueStates reads key's event log on from its durable cursor (record.Store.CheckStatesSeqs)
+// through the boot catch-up's own per-issue read (catchUpIssueStates), outside the boot: every
+// page under the same retry rule, every state event applied as the live consumer applies it, and
+// the cursor raised no further than the first event the next boot reads again. So an event whose
+// state word this release does not know stays unapplied, and its serial unheld, and the fence
+// stays below it. Each event it applies decides the testing move again, which decides it once
+// every serial through the record's is held. It logs how far it read.
+func (w *workflowRuntime) readIssueStates(ctx context.Context, key string) error {
+	if w.dispatch == nil {
+		return nil
+	}
+	var cursors map[string]int64
+	if err := store.TransactWith(ctx, w.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
+		var err error
+		cursors, err = w.records.CheckStatesSeqs(ctx, tx, []string{key})
+		return err
+	}); err != nil {
+		return fmt.Errorf("read the check states cursor of %s: %w", key, err)
+	}
+	progress := &checkStatesProgress{after: cursors[key]}
+	if err := w.catchUpIssueStates(ctx, key, progress); err != nil {
+		return err
+	}
+	w.log.Info("read the check states of an issue whose testing move waits", "issue", key, "from", cursors[key], "through", progress.after,
+		"cursor", progress.cursor())
 	return nil
 }

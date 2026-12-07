@@ -385,6 +385,10 @@ type workflowRuntime struct {
 	// and then their tasks (compareTaskReads), which is what makes a second completion of the same
 	// task, while the first is still queued, one read rather than two.
 	handedOff *wakeSet[taskRead]
+	// checkStateReads is each issue whose testing move asked for a read of its event log (the
+	// engine's Config.ReadCheckStates, queueCheckStatesRead) that readCheckStates has not made yet,
+	// which is what makes a second ask of an issue already queued one read rather than two.
+	checkStateReads *wakeSet[string]
 	// mergeStates is each issue a fact owes a read of GitHub's merge state (queueMergeState, the
 	// engine's Config.ReadMergeState: a review with unresolved GitHub state or a head move on an
 	// active issue), each the start read
@@ -883,7 +887,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 		failed:     make(chan error, 1),
 		rereadWake: make(chan struct{}, 1), recoverWake: make(chan struct{}, 1), heardWake: make(chan struct{}, 1),
 		heldWake: make(chan struct{}, 1), liveWake: make(chan struct{}, 1), followWake: make(chan struct{}, 1),
-		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), mergeStates: newWakeSet[string](),
+		readied: newWakeSet[claim.Token](), handedOff: newWakeSetBy(compareTaskReads), checkStateReads: newWakeSet[string](), mergeStates: newWakeSet[string](),
 		mergeStateRunning: map[string]*mergeStateRun{}, baseWake: newWakeSet[string](), etags: githubrest.NewETags(etagBytes),
 		controllerWake: cfg.ControllerWakeInterval, githubAPI: githubAPI, now: clock, graphQLShare: cfg.GitHubGraphQLShare, appCalls: appCalls,
 		defaultBranches: newDefaultBranches(tokens, repos, githubAPI, defaultBranchTTL, time.Now),
@@ -924,6 +928,7 @@ func openWorkflow(ctx context.Context, cfg config.Config, st *store.Store, proje
 	engineCfg.ReadMergeState, engineCfg.HearRepository = w.queueMergeState, w.hearRecorded
 	engineCfg.FollowIssue = w.requestFollowOf
 	engineCfg.ReadBaseMergeStates = w.queueBaseMergeStates
+	engineCfg.ReadCheckStates = w.queueCheckStatesRead
 	engineCfg.StepAgent = w.stepAgent
 	engineCfg.ReadTotals = w.readTotals
 	// The one wake the engine causes is the catch-up a start writes in place of a launch
@@ -3353,6 +3358,10 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	group.Go(func() error {
 		w.readHandedOff(store.ForConcurrentWorker(running))
+		return nil
+	})
+	group.Go(func() error {
+		w.readCheckStates(store.ForConcurrentWorker(running))
 		return nil
 	})
 	group.Go(func() error {

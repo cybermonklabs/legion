@@ -215,12 +215,13 @@ func TestTheCheckStatesCursorIsRaisedAndNeverLowered(t *testing.T) {
 }
 
 // The fence of a tester's handoff at serial S passes only where the daemon holds every state event
-// of the issue from the lowest serial it holds through S: with 3, 4 and 6 held, the fence of 4
-// passes and the fence of 6 waits for 5. A serial below the lowest held is an event published
-// before the daemon held any, so its fence passes, and a fence of 0 is a handoff that carries no
-// serial, which passes at once. A daemon that holds no serial of the issue waits for any fence
-// above 0, and another issue's serials count for nothing. A serial is held once however often it
-// is put, and a serial below 1 is refused.
+// of the issue from serial 1 through S. With 3 and 4 held, no fence above 0 passes, the fence of 4
+// among them: 1 and 2 are missing, as they are for an issue whose first events the daemon never
+// applied. With 1, 2, 3, 4 and 6 held, the fence of 4 passes and the fence of 6 waits for 5. A
+// fence of 0 is a handoff written while the issue had no state event, which passes at once. A
+// daemon that holds no serial of the issue waits for any fence above 0, and another issue's
+// serials count for nothing. A serial is held once however often it is put, and a serial below 1
+// is refused.
 func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -249,13 +250,22 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 	if !reached("ACME-1", 0) || reached("ACME-1", 1) {
 		t.Fatal("with no serial of ACME-1 held, the fence of 0 must pass and the fence of 1 must wait, whatever ACME-2 holds")
 	}
-	hold("ACME-1", 3, 4, 6, 4)
+	hold("ACME-1", 3, 4, 4)
 	for _, tc := range []struct {
 		serial int64
 		passes bool
-	}{{0, true}, {2, true}, {3, true}, {4, true}, {5, false}, {6, false}, {7, false}} {
+	}{{0, true}, {1, false}, {2, false}, {3, false}, {4, false}, {5, false}} {
 		if got := reached("ACME-1", tc.serial); got != tc.passes {
-			t.Errorf("with 3, 4 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+			t.Errorf("with 3 and 4 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+		}
+	}
+	hold("ACME-1", 1, 2, 6)
+	for _, tc := range []struct {
+		serial int64
+		passes bool
+	}{{1, true}, {2, true}, {3, true}, {4, true}, {5, false}, {6, false}, {7, false}} {
+		if got := reached("ACME-1", tc.serial); got != tc.passes {
+			t.Errorf("with 1, 2, 3, 4 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
 		}
 	}
 	hold("ACME-1", 5)
@@ -264,7 +274,7 @@ func TestTheStatesFenceNeedsEverySerialThroughTheHandoffs(t *testing.T) {
 		passes bool
 	}{{5, true}, {6, true}, {7, false}} {
 		if got := reached("ACME-1", tc.serial); got != tc.passes {
-			t.Errorf("with 3, 4, 5 and 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
+			t.Errorf("with 1 to 6 held, the fence of %d passes = %t, want %t", tc.serial, got, tc.passes)
 		}
 	}
 

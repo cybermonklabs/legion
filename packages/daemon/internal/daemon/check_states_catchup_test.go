@@ -299,6 +299,149 @@ func TestTheBootCatchUpTakesTheStateEventsTheDaemonMissed(t *testing.T) {
 	}
 }
 
+// ACME-2's first two state events, k1 and then k2 yes from the tester at its head, came while the
+// workflow did not record it: the daemon's live consumer applied each, and the workflow held it
+// nowhere. The workflow then records ACME-2 in testing, the live consumer holds its third event,
+// the head's set with no check, and its tester completes, its test record naming serial 3. The
+// daemon holds serial 3 alone, so the move waits on its fence; since it holds no serial 1, the
+// completion has the daemon read ACME-2's event log on from its cursor, 0, through the boot
+// catch-up's own per-issue read, with no restart. That read applies serials 1 and 2, and the move
+// decides once it holds every serial through 3, on both checks' states, which only those two
+// events carry: ACME-2 goes to reviewing, its log read once and its cursor at the read's last
+// sequence. ACME-1, which the boot read, holds serial 1 and completes naming serial 2, whose event
+// Dispatch logged and the live consumer has not delivered yet: its move waits for that event, and
+// the daemon reads ACME-1's log at its boot alone, until the event arrives and moves ACME-1 to
+// reviewing. Control: a fence that counts from the lowest serial held passes at ACME-2's
+// completion, where it holds no state of k1 or k2, so the move waits for those checks, reads
+// nothing, and ACME-2 stays in testing.
+func TestATestingMoveReadsTheStatesOfAnIssueTheWorkflowRecordedAfterThem(t *testing.T) {
+	t.Parallel()
+	board := newLiveDispatch(t, "ACME")
+	// The board lists the issues it holds: the boot lingers closed every recorded issue Dispatch's
+	// listing does not name. It holds ACME-2 only from the moment the workflow records it, so the
+	// boot's listing admits nothing of it.
+	board.lists = true
+	cfg := workflowConfigOn(t, workflowNATS(t), func(*testing.T, string) string { return board.url })
+	cfg.Project, cfg.Projects = "ACME", map[string]config.Project{"ACME": {}}
+	pool, _ := checkStatesRig(t, nil)
+	cfg.PostgresDSN = pool.Config().ConnString()
+	// admitted records key in testing, with the status testing shows on the record and on the
+	// board, as an admitted root: its admission slot at index, its tree's open lifecycle, and its
+	// pull request number open at head.
+	admitted := func(key string, index, number int, head string) {
+		t.Helper()
+		issue := acmeIssue(key, phase.Testing, workflow.PhaseStatus(phase.Testing))
+		issue.DispatchStatus = issue.Status
+		board.show(key, issue.Status)
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
+			if err := records.PutIssue(ctx, tx, issue); err != nil {
+				return err
+			}
+			if err := records.PutSlot(ctx, tx, record.Slot{Issue: key, Index: index, AdmittedAt: time.Now().UTC()}); err != nil {
+				return err
+			}
+			if err := openTreeTx(ctx, tx, "ACME", key); err != nil {
+				return err
+			}
+			return openAt(ctx, tx, records, key, number, head)
+		})
+	}
+	admitted("ACME-1", 0, 70, statesHeadOne)
+	board.logEvents("ACME-1", passedAt(t, "ACME-1", 10, 1, statesHeadOne, "k1", "k1", "k2"))
+	early := []json.RawMessage{passedAt(t, "ACME-2", 20, 1, statesHeadTwo, "k1", "k1", "k2"), passedAt(t, "ACME-2", 21, 2, statesHeadTwo, "k2", "k1", "k2")}
+	board.logEvents("ACME-2", early...)
+
+	var mu sync.Mutex
+	var apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
+	o := fakeRuntime(fake.NewRuntime(), &built{})
+	o.workflowTokens = &workflowTokenRecorder{}
+	o.supervising = func(_ *supervisor, daemonApply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		mu.Lock()
+		defer mu.Unlock()
+		apply = daemonApply
+	}
+	startDaemon(t, cfg, o)
+	mu.Lock()
+	daemonApply := apply
+	mu.Unlock()
+	// applied applies fact through the daemon's own handlers, as its consumers and its API do.
+	applied := func(source, id string, fact intake.Fact) {
+		t.Helper()
+		if result, err := daemonApply(t.Context(), source, id, fact); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s through the daemon: %+v, %v", id, result.Refusal, err)
+		}
+	}
+	// live applies event, a state event of key's log, as the daemon's live consumer applies it.
+	live := func(key string, event json.RawMessage) {
+		t.Helper()
+		fact, _, err := intake.DecodeDispatchEvent("ACME", key, event)
+		if err != nil {
+			t.Fatalf("decode the live state event of %s: %v", key, err)
+		}
+		var header struct {
+			ID int64 `json:"id"`
+		}
+		if err := json.Unmarshal(event, &header); err != nil {
+			t.Fatalf("read the id of the live state event of %s: %v", key, err)
+		}
+		applied("dispatch", fmt.Sprintf("dispatch-%d", header.ID), fact)
+	}
+	// completes is the tester's completion of key's testing at head, its test record naming
+	// serial, as the daemon's API applies it.
+	completes := func(key, head string, serial int64) {
+		t.Helper()
+		applied("api", "test-complete:"+key, intake.HandoffComplete{Generation: 1, Issue: key, Role: claim.RoleTester, Claim: "test-claim",
+			Summary: "tested", Commit: head, HandoffRecord: "test-" + key, HandoffVersion: 1, StatesSerial: new(serial)})
+	}
+
+	for _, event := range early {
+		live("ACME-2", event)
+	}
+	if got := heldSerials(t, pool, "ACME-2"); len(got) != 0 {
+		t.Fatalf("ACME-2 holds the serials %v before the workflow records it, want none: the case's own premise", got)
+	}
+	admitted("ACME-2", 1, 71, statesHeadTwo)
+	setOnly := stateEventAt(t, "ACME-2", 22, statesHeadTwo, intake.DispatchCheckState{Checks: []string{"k1", "k2"}, Serial: 3})
+	board.logEvents("ACME-2", setOnly)
+	live("ACME-2", setOnly)
+	if got, want := heldSerials(t, pool, "ACME-2"), []string{"3"}; !slices.Equal(got, want) {
+		t.Fatalf("ACME-2 holds the serials %v once the workflow records it, want %v: the case's own premise", got, want)
+	}
+	unsent := passedAt(t, "ACME-1", 11, 2, statesHeadOne, "k2", "k1", "k2")
+	board.logEvents("ACME-1", unsent)
+	completes("ACME-1", statesHeadOne, 2)
+	completes("ACME-2", statesHeadTwo, 3)
+
+	moved := testwait.Until(t, "ACME-2 to leave testing", func() (phase.Phase, bool) {
+		at := readIssue(t, pool, "ACME-2").Phase
+		return at, at != phase.Testing
+	})
+	if moved != phase.Reviewing {
+		t.Fatalf("ACME-2 stands in %s after the read of its log, want reviewing: k1 and k2 read yes at its head", moved)
+	}
+	if got, want := heldSerials(t, pool, "ACME-2"), []string{"1", "2", "3"}; !slices.Equal(got, want) {
+		t.Fatalf("the serials ACME-2 holds once its move decided = %v, want %v", got, want)
+	}
+	if got, want := heldStates(t, pool, "ACME-2", statesHeadTwo), []string{"k1=yes", "k2=yes"}; !slices.Equal(got, want) {
+		t.Fatalf("the states ACME-2 holds once its move decided = %v, want %v: those its first two events carry", got, want)
+	}
+	if got, want := board.logReads("ACME-2"), []string{"ACME-2>0"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of ACME-2's log = %v, want %v: once, from its cursor", got, want)
+	}
+	testwait.Eventually(t, "ACME-2's cursor at 22, the last sequence of its log", func() bool { return statesCursor(t, pool, "ACME-2") == 22 })
+
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Testing {
+		t.Fatalf("ACME-1 stands in %s before its serial 2 arrives, want testing: its move waits for that event", got)
+	}
+	if got, want := board.logReads("ACME-1"), []string{"ACME-1>0"}; !slices.Equal(got, want) {
+		t.Fatalf("the reads of ACME-1's log = %v, want %v: its boot's alone, since it holds serial 1", got, want)
+	}
+	live("ACME-1", unsent)
+	if got := readIssue(t, pool, "ACME-1").Phase; got != phase.Reviewing {
+		t.Fatalf("ACME-1 stands in %s after its serial 2 arrived, want reviewing", got)
+	}
+}
+
 // failingState fails the state event of serial, as a handler that refuses one event would.
 type failingState struct{ serial int64 }
 

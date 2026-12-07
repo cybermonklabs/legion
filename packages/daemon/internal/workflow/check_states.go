@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/store"
 )
 
 // The words of a check state the testing move reads, as Dispatch publishes them in
@@ -157,16 +158,19 @@ func rowStepOf(w Walk) (string, int) {
 // decideTesting moves s's task out of testing by the states the daemon holds of its issue's
 // checks at the tested head, the tester's completion row being row, the tester's row of the step
 // the task stands at, and pr the pull request of the task. Nothing of Dispatch is read here: the
-// states arrive as check.state_changed events (checkState), and the serial of the tester's test
-// record came with its completion (api's handoffRecord).
+// states arrive as check.state_changed events (checkState), the serial of the tester's test record
+// came with its completion (api's handoffRecord), and a read of the issue's event log the move
+// needs is the daemon's, asked for once the completion commits (askFirstStates).
 //
 // The route refuses a completion of testing that names no head, and one whose test record carries
 // no check states serial (api's handoffRecord, CHECK_STATES_SERIAL_REQUIRED). If such a row
 // reaches the move, it reads no state, moves nothing and sends no notice; the completion's
 // committed fact warns once. With a tested head and a serial the move waits until the daemon
-// holds every state event of the issue from the lowest serial it holds through the record's
+// holds every state event of the issue from serial 1 through the record's
 // (record.Store.StatesFenceReached), since each event the tester's results caused has a serial at
-// or below it: below that fence the states held may be the ones from before those results. At
+// or below it: below that fence the states held may be the ones from before those results, or
+// lack a state an earlier event set and no later one replaced. A wait at the tester's completion
+// where the daemon holds no serial 1 asks for a read of the issue's event log (askFirstStates). At
 // the fence it decides only once every check it reads holds a conclusive state there
 // (judgeStates with Config.TestingLeavesCI: every check,
 // those a CI job runs among them, as the daemon wires it; only the checks that no CI job runs
@@ -207,6 +211,11 @@ func (e *Engine) decideTesting(ctx context.Context, tx pgx.Tx, s TaskScope, row 
 		return err
 	}
 	if !reached {
+		if atCompletion {
+			if err := e.askFirstStates(ctx, tx, issue.Key); err != nil {
+				return err
+			}
+		}
 		return e.testingWaits(ctx, tx, issue, row, atCompletion, testingMove{Head: head, WaitsFor: waitsForFence, Serial: serial})
 	}
 	held, err := e.store.HeadStates(ctx, tx, issue.Key, repo, head)
@@ -332,6 +341,31 @@ func (e *Engine) testingWaits(ctx context.Context, tx pgx.Tx, issue record.Issue
 	return nil
 }
 
+// askFirstStates asks the daemon, once the tester's completion commits, to read issue's Dispatch
+// event log (Config.ReadCheckStates) where its testing move waits on the fence and the daemon holds
+// no serial 1 of issue (the fence of serial 1, record.Store.StatesFenceReached). That is the shape
+// an issue leaves whose first state events the live consumer took before the workflow recorded
+// it, and held nowhere (checkState). Each event the read applies decides the move again
+// (redecideTesting), so the move decides once the read holds every serial through the record's.
+// Where serial 1 is held, the workflow recorded the issue before its first event, so the live
+// consumer delivers each serial still missing as Dispatch publishes it, and the boot's catch-up
+// one an outage kept from it: the move waits for their events and reads nothing. Only the
+// completion asks: the decisions the read's events make ask nothing, so an event the read holds
+// back, one whose state word this release does not know (intake.ErrUnknownCheckStateWord), sets
+// off no second read and keeps the fence below it. The commit logs the ask.
+func (e *Engine) askFirstStates(ctx context.Context, tx pgx.Tx, issue string) error {
+	if e.cfg.ReadCheckStates == nil {
+		return nil
+	}
+	first, err := e.store.StatesFenceReached(ctx, tx, issue, 1)
+	if err != nil || first {
+		return err
+	}
+	e.logOnCommit(ctx, "workflow: the testing move waits for state events of an issue whose serial 1 the daemon does not hold, so the daemon reads its event log", "issue", issue)
+	store.OnCommit(ctx, func() { e.cfg.ReadCheckStates(issue) })
+	return nil
+}
+
 // logTestingMove logs `workflow: the testing move decided` once the fact commits, from the move
 // the agent's objects are written from: transition calls it for the tester's moves back and on
 // (TriggerTesterFailed, TriggerTesterPassed) once the move's row is chosen, with the phase moved
@@ -363,7 +397,9 @@ func (e *Engine) logTestingMove(ctx context.Context, issue, move, head string, m
 // that a lower Dispatch sequence changes nothing. An unreadable fact holds only its serial.
 // Both serials count toward the testing move's fence (PutCheckStateSerial). The handler logs a
 // changed set or state, or warns that it held only the serial and why. An event of an issue the
-// workflow does not record is held nowhere.
+// workflow does not record is held nowhere; once the workflow records the issue, a read of its
+// event log applies the event again (the boot's catch-up, or the one the testing move asks for
+// where it holds no serial 1, askFirstStates).
 //
 // After the tester has completed, the event decides the testing move again (redecideTesting),
 // whether or not it names a head: its serial can still be the one the fence waits for. A

@@ -6,16 +6,15 @@
 -- had published the states the tester's results changed (phases.states_serial, migration
 -- 20261207134405_phase_verdict_gone). check_state_serials holds one row for each issue and each
 -- serial the daemon applied (record.Store.PutCheckStateSerial), and the testing move decides only
--- once it holds every serial from the lowest held through the record's
--- (record.Store.StatesFenceReached), since below that fence the states held may be the ones from
--- before the tester's results.
+-- once it holds every serial from 1 through the record's (record.Store.StatesFenceReached), since
+-- below that fence the states held may be the ones from before the tester's results.
 --
 -- The update sets every issue's cursor of the boot's catch-up of check states
 -- (issues.check_states_seq, migration 20261207134403_check_states_seq) back to 0. A boot of the
 -- release before raised it past each state event it read, and that release recorded no serial, so
 -- without the update this release's catch-up would read only the events after it and hold no
--- serial of an event an earlier boot read: a test record whose states all came before the upgrade
--- would then wait on an empty table until another state event of its issue arrived. With it, this
+-- serial of an event an earlier boot read: a test record whose states came before the upgrade
+-- would then wait for serials that no read after the cursor finds. With it, this
 -- release's first boot reads each issue's event log from the start and holds the serial of every
 -- state event in it. It applies each state again, which takes no state back, since a state and a
 -- head's set are kept only over a lower sequence (record.Store.PutCheckState, PutCheckSet), and it

@@ -121,6 +121,27 @@ func TestAnUnreadableStateEventStrandsNoTestingMove(t *testing.T) {
 	}
 }
 
+// An otherwise readable event at serial 1 whose state word this release does not know
+// (intake.ErrUnknownCheckStateWord) is held nowhere, as the live consumer terminates it, and stays
+// a barrier though later events are applied: with serials 2 and 3 held, k1 and k2 yes from the
+// tester, the tester's completion naming serial 3 waits for the fence, tells the architect so
+// once and moves nothing, since the unread event may say k1 no longer passes. Control: a fence
+// that counts from the lowest serial held passes at 3 and moves the issue to reviewing on the
+// states held.
+func TestAnUnknownStateWordAtTheFirstSerialHoldsTheFence(t *testing.T) {
+	t.Parallel()
+	r := newStatesRig(t, phase.Testing)
+	state := ofSet(stateOf("k1", "pending", ""), "k1", "k2")
+	state.Serial = 1
+	event := checkstatetest.Event(t, "LEGION-208", statesRepo, headOne, checkstatetest.Seq(1), state)
+	if fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-208", event); fact != nil || !errors.Is(err, intake.ErrUnknownCheckStateWord) {
+		t.Fatalf("the event at serial 1 decoded to %#v, %v; want intake.ErrUnknownCheckStateWord: the case's own premise", fact, err)
+	}
+	r.states(headOne, 2, passOf("k1", "tester"), passOf("k2", "tester"))
+	r.complete(headOne, 3)
+	r.waitsFor(headOne, "fence")
+}
+
 // The move reads the states at the head the tester's record names, not at the head of the pull
 // request on record: k1 and k2 read yes from the tester at H1, and k2 reads no at H2, where the
 // pull request now stands. A record of H1 goes to reviewing, and one of H2 goes back to

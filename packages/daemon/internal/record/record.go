@@ -3661,10 +3661,9 @@ type Store interface {
 	PutCheckStateSerial(ctx context.Context, tx pgx.Tx, issue string, serial int64) error
 	// StatesFenceReached says whether a tester's handoff at serial may be judged on the states the
 	// store holds: true where serial is 0, a handoff written while the issue had no state event, or
-	// where the daemon holds every serial of the issue from the lowest it holds through serial. A
-	// serial below the lowest held is reached, since its event came before the first the daemon
-	// applied; with none held, no serial above 0 is. An otherwise readable event with an unknown
-	// state word does not count.
+	// where the daemon holds every serial of the issue from 1 through serial. A serial it never
+	// applied keeps the fence below it, the first serials of an issue the workflow recorded only
+	// after them among them, and so does an otherwise readable event with an unknown state word.
 	StatesFenceReached(ctx context.Context, tx pgx.Tx, issue string, serial int64) (bool, error)
 	// MovePhaseToStep writes the step task and place on role's row of no step on issue (StepTask
 	// ""), the row a new generation cleared or the release before wrote, so the step's entry raises

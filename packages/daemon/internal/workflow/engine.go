@@ -165,6 +165,17 @@ type Config struct {
 	// follow the order of the push's walk. Each entry says whether its issue is owed one read
 	// rather than a ladder of reads (BaseRead.Once). Nil asks for none, as ReadMergeState's nil does.
 	ReadBaseMergeStates func(repo, base string, reads []BaseRead)
+	// ReadCheckStates is asked, on the commit of a tester's completion whose testing move waits on
+	// its fence while the daemon holds no serial 1 of the issue (askFirstStates), to read the
+	// issue's Dispatch event log on from its cursor of check states and apply each state event it
+	// finds (the daemon's readCheckStates, through the boot catch-up's own per-issue read). That is
+	// the shape an issue leaves whose first state events the live consumer took before the
+	// workflow recorded it, and which the workflow held nowhere (checkState): once the read applies
+	// them, the move reaches its fence without a restart. A process that stops between the commit
+	// and the read loses only the ask: its next boot's catch-up reads the log of every recorded
+	// issue that is not done and does not linger on from its cursor. Nil asks for none, as
+	// ReadMergeState's nil does.
+	ReadCheckStates func(issue string)
 	// HoldCatchUp is told the outbox row of a catch-up the engine wrote held, once the fact that
 	// wrote it has committed (claimReady, for an intake.ClaimReady the outbox's start row marked
 	// paced): the daemon joins that row to its wake pacing's queue, where it waits its turn with

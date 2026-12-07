@@ -136,17 +136,18 @@ func TestAStateEventReachesTheRecordThroughTheEngine(t *testing.T) {
 // A state event's state, its head's set and its serial are written in the fact's own transaction,
 // so they commit with the event's record as processed and never apart from it: a failure after
 // the workflow's handler leaves none of them and no processed record, and the event applied again
-// leaves all four.
+// leaves all four. The event is the issue's first, serial 1, so the fence of serial 1 is reached
+// exactly when its serial is held.
 func TestAStateEventIsStoredInTheFactsOwnTransaction(t *testing.T) {
 	t.Parallel()
 	r := newStatesRig(t, phase.Testing)
 	state := intake.DispatchCheckState{Check: "k1", State: "no", Reason: "fail", Roles: []string{"implementer"}, CICase: "not_completed",
-		Checks: []string{"k1", "k2"}, Serial: 3}
-	fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-208", checkstatetest.Event(t, "LEGION-208", statesRepo, headOne, checkstatetest.Seq(3), state))
+		Checks: []string{"k1", "k2"}, Serial: 1}
+	fact, _, err := intake.DecodeDispatchEvent("LEGION", "LEGION-208", checkstatetest.Event(t, "LEGION-208", statesRepo, headOne, checkstatetest.Seq(1), state))
 	if err != nil {
 		t.Fatalf("decode the state event: %v", err)
 	}
-	const eventID = "dispatch-event:LEGION-208:1003"
+	const eventID = "dispatch-event:LEGION-208:1001"
 	stored := func() (record.HeadStates, bool, int) {
 		var held record.HeadStates
 		var reached bool
@@ -157,7 +158,7 @@ func TestAStateEventIsStoredInTheFactsOwnTransaction(t *testing.T) {
 			if held, err = records.HeadStates(context.Background(), tx, "LEGION-208", statesRepo, headOne); err != nil {
 				return err
 			}
-			if reached, err = records.StatesFenceReached(context.Background(), tx, "LEGION-208", 3); err != nil {
+			if reached, err = records.StatesFenceReached(context.Background(), tx, "LEGION-208", 1); err != nil {
 				return err
 			}
 			return tx.QueryRow(context.Background(), `select count(*) from processed_events where source = 'dispatch' and event_id = $1`, eventID).Scan(&processed)
@@ -169,7 +170,7 @@ func TestAStateEventIsStoredInTheFactsOwnTransaction(t *testing.T) {
 		t.Fatal("the state event applied with a failing handler after the workflow's, want the failure")
 	}
 	if held, reached, processed := stored(); held.Checks != nil || len(held.States) != 0 || reached || processed != 0 {
-		t.Fatalf("after the failed apply the store holds the set %v, states %v, serial 3 %t and %d processed records; want none of them", held.Checks, held.States, reached, processed)
+		t.Fatalf("after the failed apply the store holds the set %v, states %v, serial 1 %t and %d processed records; want none of them", held.Checks, held.States, reached, processed)
 	}
 
 	if result, err := intake.ApplyFact(context.Background(), r.pool, "dispatch", eventID, fact, r.engine); err != nil || result.Refusal != nil {
@@ -177,8 +178,8 @@ func TestAStateEventIsStoredInTheFactsOwnTransaction(t *testing.T) {
 	}
 	held, reached, processed := stored()
 	want := record.HeldCheckState{Issue: "LEGION-208", Repo: statesRepo, Head: headOne, Check: "k1", State: "no", Reason: "fail", CICase: "not_completed",
-		Roles: []string{"implementer"}, Seq: checkstatetest.Seq(3)}
+		Roles: []string{"implementer"}, Seq: checkstatetest.Seq(1)}
 	if !reflect.DeepEqual(held.Checks, []string{"k1", "k2"}) || !reflect.DeepEqual(held.States, map[string]record.HeldCheckState{"k1": want}) || !reached || processed != 1 {
-		t.Fatalf("after the apply the store holds the set %v, states %+v, serial 3 %t and %d processed records; want [k1 k2], k1 %+v, the serial and the record", held.Checks, held.States, reached, processed, want)
+		t.Fatalf("after the apply the store holds the set %v, states %+v, serial 1 %t and %d processed records; want [k1 k2], k1 %+v, the serial and the record", held.Checks, held.States, reached, processed, want)
 	}
 }

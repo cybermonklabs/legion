@@ -450,7 +450,7 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 			},
 		},
 		{
-			name: "testing, tester completed | a state with a sequence below the one held | nothing changes", at: phase.Testing,
+			name: "testing, tester completed with serial 2, serial 1 not held | the late event of serial 1, a sequence below the one held | k1 unchanged, still waits", at: phase.Testing,
 			given: func(r *statesRig) {
 				r.states(headOne, 2, ofSet(passOf("k1", "tester"), "k1", "k2"))
 				r.complete(headOne, 2)
@@ -460,7 +460,7 @@ func TestTheTestingMoveStateTable(t *testing.T) {
 				if k1 := r.held(headOne).States["k1"]; k1.State != "yes" || k1.Seq != checkstatetest.Seq(2) {
 					r.t.Fatalf("the daemon holds k1 as %+v, want yes at sequence %d", k1, checkstatetest.Seq(2))
 				}
-				r.waitsFor(headOne, "checks", "k2")
+				r.waitsFor(headOne, "fence")
 			},
 		},
 		{
