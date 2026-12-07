@@ -20,6 +20,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -699,13 +700,15 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 			t.Fatalf("Installed = %q, %v; want no check and no refusal", check, err)
 		}
 	})
-	edit := func(name, body string, mode os.FileMode) func(t *testing.T, dir string) {
+	// edit writes body over name, a file of the shared install, which it first makes writable; the
+	// file keeps the mode 0o755 that gives it.
+	edit := func(name, body string) func(t *testing.T, dir string) {
 		return func(t *testing.T, dir string) {
 			path := filepath.Join(dir, name)
 			if err := os.Chmod(path, 0o755); err != nil {
 				t.Fatal(err)
 			}
-			if err := os.WriteFile(path, []byte(body), mode); err != nil {
+			if err := execfile.Write(path, []byte(body), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -737,12 +740,12 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 		},
 		{
 			name:  "a program of another version",
-			spoil: edit(theNeighbour, "# a check of another version\n", 0o644),
+			spoil: edit(theNeighbour, "# a check of another version\n"),
 			want:  differs,
 		},
 		{
 			name:  "a launcher edited to exit 0 beside an untouched program",
-			spoil: edit(checkName, "#!/bin/sh\nexit 0\n", 0o755),
+			spoil: edit(checkName, "#!/bin/sh\nexit 0\n"),
 			want:  differs,
 		},
 		{
@@ -766,12 +769,12 @@ func TestInstalledAnswersTheCheckOfThePinAlone(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if err := os.WriteFile(filepath.Join(copies, name), body, 0o755); err != nil {
+					if err := execfile.Write(filepath.Join(copies, name), body, 0o755); err != nil {
 						t.Fatal(err)
 					}
 				}
 				pass := filepath.Join(copies, "pass.sh")
-				if err := os.WriteFile(pass, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				if err := execfile.Write(pass, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 					t.Fatal(err)
 				}
 				remove(t, filepath.Join(dir, checkName))

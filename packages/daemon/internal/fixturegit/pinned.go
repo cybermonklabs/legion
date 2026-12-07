@@ -37,7 +37,7 @@ func PinnedJJ(tb testing.TB) string {
 	if !ok {
 		tb.Fatalf(".github/ci-tools.yaml pins no jj for %s", runtime.GOARCH)
 	}
-	version, digest, err := readJJPin(row)
+	version, digest, err := readPin(row)
 	if err != nil {
 		tb.Fatal(err)
 	}
@@ -76,9 +76,54 @@ func PinnedJJ(tb testing.TB) string {
 	return ""
 }
 
-// readJJPin reads the version and digest of row from the .github/ci-tools.yaml of the repository
+// PinnedMise is the first mise on the test process's PATH, as an absolute path, which must be the
+// release .github/ci-tools.yaml pins (row mise), for a test of what that release does: the row's
+// digest is the release tarball's, not the binary's, so the binary is held to the row's version by
+// what its `mise --version` prints first. The test fails, naming both versions, when that mise is
+// another release, and when PATH holds no mise: such a machine fails the test by name rather than
+// testing another release. On CI .github/actions/install-mise installs the pinned one.
+func PinnedMise(tb testing.TB) string {
+	tb.Helper()
+	version, _, err := readPin("mise")
+	if err != nil {
+		tb.Fatal(err)
+	}
+	found, err := exec.LookPath("mise")
+	if err != nil {
+		tb.Fatalf("PATH holds no mise: this test runs mise %s, which .github/ci-tools.yaml (row mise) pins: %v", version, err)
+	}
+	path, err := filepath.Abs(found)
+	if err != nil {
+		tb.Fatal(err)
+	}
+	// The read runs with an empty mise home: no data, configuration, cache or state of the
+	// machine's, and an empty global configuration file (mise reads /dev/null as a file of no type
+	// it knows, and fails on it).
+	home := tb.TempDir()
+	global := filepath.Join(home, "mise-config.toml")
+	if err := os.WriteFile(global, nil, 0o600); err != nil {
+		tb.Fatal(err)
+	}
+	command := exec.Command(path, "--version")
+	command.Dir = tb.TempDir()
+	command.Env = append(fixtureenv.Isolated(home),
+		"MISE_DATA_DIR="+filepath.Join(home, "mise-data"), "MISE_CONFIG_DIR="+filepath.Join(home, "mise-config"),
+		"MISE_CACHE_DIR="+filepath.Join(home, "mise-cache"), "MISE_STATE_DIR="+filepath.Join(home, "mise-state"),
+		"MISE_GLOBAL_CONFIG_FILE="+global)
+	out, err := command.Output()
+	if err != nil {
+		tb.Fatalf("the mise on PATH, %s: --version: %v", path, err)
+	}
+	if fields := strings.Fields(string(out)); len(fields) == 0 || fields[0] != version {
+		tb.Fatalf("the mise on PATH, %s, is %q, not mise %s, which .github/ci-tools.yaml (row mise) pins: this test tests that release", path, strings.TrimSpace(string(out)), version)
+	}
+	tb.Logf("the pinned mise %s (.github/ci-tools.yaml row mise) is %s", version, path)
+	return path
+}
+
+// readPin reads the version and digest of row from the .github/ci-tools.yaml of the repository
 // the test runs in, found by walking up from the test's working directory.
-func readJJPin(row string) (version, digest string, err error) {
+func readPin(row string) (version, digest string, err error) {
 	dir, err := os.Getwd()
 	if err != nil {
 		return "", "", err

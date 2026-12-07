@@ -35,6 +35,10 @@
 # push. mise runs from the root of the working tree, with the caller's environment less PREPUSH_DIR
 # and the eight Git context variables, and with its standard input at /dev/null, so that no task
 # reads the list of commits. The script reads no file of the working tree and gives mise no secret.
+# Everything the step and mise print goes to standard error: git hands a pre-push hook its own
+# standard output, and `jj git push` runs `git push --porcelain` and parses that output, so a line
+# on it fails jj's push after git has pushed.
+exec >&2
 if [ -z "${PREPUSH_DIR:-}" ]; then
   echo "prepush: started at $(date +%s), bound 240 s"
 
