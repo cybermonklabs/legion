@@ -626,7 +626,9 @@ func TestAnOlderCommitReadCannotReplaceACompletedLinkRead(t *testing.T) {
 // The final attribution check must read after the event acquires the head row's lock, not
 // before it waits for that lock. The link commits while the event waits, without touching the
 // locked head row (the API can die before its post-commit mark). The event must leave its
-// overtaken attribution unread, keep a read owed, and never end the newer link generation.
+// overtaken attribution unread, keep a read owed, and never end the newer link generation. The
+// intake runs on a pool of its own, so the backend that queues behind the held head row is the
+// event's own write (storetest.WaitForRunningQueuedBehind), never another session's.
 func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	t.Parallel()
 	r, fake := newWindowTestReconcile(t, &windowTestCI{present: true})
@@ -637,6 +639,10 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	fake.mu.Lock()
 	fake.rest[20] = linkTestPull(20, "LINK-3: the work")
 	fake.mu.Unlock()
+	// Opened before the holder, the intake's pool closes after the holder's cleanup has let the
+	// event go.
+	eventWrite := storetest.NewRunningStatements("")
+	eventPool := storetest.Traced(t, pool, eventWrite, nil)
 	holder, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -646,7 +652,7 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 	if _, err := holder.Exec(ctx, `select from pull_request_heads where repo = 'acme/widgets' and number = 20 for no key update`); err != nil {
 		t.Fatal(err)
 	}
-	intake := newIntake(tuningFor(t), nil, pool, nil, r.github, events.NewBroker(), nil, r.attributor)
+	intake := newIntake(tuningFor(t), nil, eventPool, nil, r.github, events.NewBroker(), nil, r.attributor)
 	done := make(chan error, 1)
 	go func() {
 		_, err := intake.recordPullRequestHead(ctx, map[string]string{
@@ -658,7 +664,9 @@ func TestAnEventRechecksAttributionAfterWaitingForTheHeadLock(t *testing.T) {
 		}, 20)
 		done <- err
 	}()
-	storetest.WaitForLockWaiters(t, holder, 1)
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, holder, eventWrite, done); early {
+		t.Fatalf("the event answered (%v) before it queued behind the held head row", answer)
+	}
 	link, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)

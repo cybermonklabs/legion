@@ -137,7 +137,10 @@ func requireNotDeadlocked(t *testing.T, what string, err error) {
 // TestEachPendingChangeIsMovedOnceUnderConcurrentDrains: eight drains at once, from connections of
 // their own, over 3,000 pending changes while a writer records 300 more one commit at a time, then
 // one drain more: together they move 3,300 rows, the log holds each change exactly once, every
-// drain moves the rows it takes in their id order, and nothing is left pending.
+// drain moves the rows it takes in their id order, and nothing is left pending. The eight run on a
+// pool of their own that names its connections (application_name), so the wait for two of them at
+// the change log's lock counts the drains' own backends queued behind it (storetest.LockWaitersFrom),
+// and no other session queued there is taken for a drain.
 func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 	shared, ctx := deliveryTestPool(t)
 	pool := wideTestPool(t, shared)
@@ -145,6 +148,11 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 	before := latestChange(t, ctx, pool)
 	const recorded, trickled, drains = 3000, 300, 8
 	recordPending(t, ctx, pool, "BURST", recorded)
+	const drainsApplication = "delivery concurrent drains"
+	drainPool := storetest.Reopened(t, &store.Store{Pool: shared}, func(config *pgxpool.Config) {
+		config.MaxConns = drains
+		config.ConnConfig.RuntimeParams["application_name"] = drainsApplication
+	}).Pool
 	gate := takeChangeLock(t, ctx, pool)
 
 	var moved atomic.Int64
@@ -152,7 +160,7 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 	for range drains {
 		running.Go(func() {
 			for range 5 {
-				n, err := DrainPending(ctx, pool)
+				n, err := DrainPending(ctx, drainPool)
 				if err != nil {
 					t.Errorf("a drain: %v", err)
 					return
@@ -170,7 +178,13 @@ func TestEachPendingChangeIsMovedOnceUnderConcurrentDrains(t *testing.T) {
 		}
 	})
 	// Two drains must reach the database before either can move a row.
-	storetest.WaitForLockWaiters(t, gate, 2)
+	testwait.Until(t, "two drains to queue behind the change log's lock (the drains' backends queued)", func() (int, bool) {
+		queued, err := storetest.LockWaitersFrom(ctx, gate, drainsApplication)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return queued, queued >= 2
+	})
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
@@ -478,9 +492,13 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 
 	t.Run("after waiting for the change log lock", func(t *testing.T) {
 		recordPending(t, ctx, pool, "LATE", 1)
+		// The drain runs on a pool of its own, so the backend queued behind the gate is its own. The
+		// pool is opened before the gate, so it closes after the gate's cleanup has let the drain go.
+		drain := storetest.NewRunningStatements("")
+		drainPool := storetest.Traced(t, pool, drain, nil)
 		gate := takeChangeLock(t, ctx, pool)
 		drained := goTimed(func() error {
-			n, more, err := DrainPendingBatch(ctx, pool)
+			n, more, err := DrainPendingBatch(ctx, drainPool)
 			if err != nil {
 				return err
 			}
@@ -489,7 +507,9 @@ func TestADrainBatchMovesOneBatchAndSaysWhetherRowsRemain(t *testing.T) {
 			}
 			return nil
 		})
-		storetest.WaitForLockWaiters(t, gate, 1)
+		if _, answer, early := storetest.WaitForRunningQueuedBehind(t, gate, drain, drained); early {
+			t.Fatalf("the drain answered (%v) before it queued behind the change log's lock", answer.err)
+		}
 		var earlier Change
 		// A direct writer can stamp a change after the drain's transaction has already started.
 		if err := gate.QueryRow(ctx, `insert into delivery_changes (kind) values ('settings') returning seq, at`).Scan(&earlier.Seq, &earlier.At); err != nil {
@@ -549,10 +569,16 @@ func TestARunsJobsWriteTakesTheChangeLogLockLast(t *testing.T) {
 		jobs[i] = DeliveryRunJob{Repo: "acme/widgets", RunID: 811, Name: fmt.Sprintf("job-%d", i), StartedAt: &started, CompletedAt: &finished, Conclusion: &success}
 	}
 
+	// The jobs write runs on a pool of its own, so the backend queued behind the gate is its own. The
+	// pool is opened before the gate, so it closes after the gate's cleanup has let the write go.
+	jobsWrite := storetest.NewRunningStatements("")
+	jobsPool := storetest.Traced(t, pool, jobsWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
-	done := goTimed(func() error { return UpsertRunJobs(ctx, pool, "acme/widgets", 811, jobs, true) })
+	done := goTimed(func() error { return UpsertRunJobs(ctx, jobsPool, "acme/widgets", 811, jobs, true) })
 	// The jobs write waits for the change log's lock.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, gate, jobsWrite, done); early {
+		t.Fatalf("the jobs write answered (%v) before it queued behind the change log's lock", answer.err)
+	}
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_runs where repo = 'acme/widgets' and run_id = 811`) {
 		t.Error("the jobs write waits for the change log's lock holding no lock of its run's row: it takes the change log's lock before its rows")
 	}
@@ -619,21 +645,33 @@ func TestTheDeployedWriteTakesTheChangeLogLockLastAndNeverDeadlocksWithAPullRequ
 		Author: "octocat", CreatedAt: &created, MergedAt: &merged, IssueKey: &issue,
 	}
 
+	// Each write runs on a pool of its own, so each backend queued behind the gate is that write's.
+	// The pools are opened before the gate, so they close after the gate's cleanup has let the
+	// writes go.
+	deployedWrite, retitleWrite := storetest.NewRunningStatements(""), storetest.NewRunningStatements("")
+	deployedPool, retitlePool := storetest.Traced(t, pool, deployedWrite, nil), storetest.Traced(t, pool, retitleWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
 	var wrote bool
 	deployed := goTimed(func() error {
 		var err error
-		wrote, err = recordDeployedEvent(ctx, pool, broker, shipped)
+		wrote, err = recordDeployedEvent(ctx, deployedPool, broker, shipped)
 		return err
 	})
 	// The deployed write waits for the change log's lock.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	deployedPID, deployedEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, deployedWrite, deployed)
+	if early {
+		t.Fatalf("the deployed write answered (%v) before it queued behind the change log's lock", deployedEarly.err)
+	}
 	if !rowLockedByAnother(t, ctx, pool, `select 1 from delivery_pull_requests where repo = 'acme/widgets' and number = 21`) {
 		t.Error("the deployed write waits for the change log's lock holding no lock of its pull request's row: it takes the change log's lock before its rows")
 	}
-	retitle := goTimed(func() error { return UpsertPullRequest(ctx, pool, retitled) })
+	retitle := goTimed(func() error { return UpsertPullRequest(ctx, retitlePool, retitled) })
 	// The pull request's write waits, behind the change log's lock or the deployed write.
-	storetest.WaitForLockWaiters(t, gate, 2)
+	retitlePID, retitleEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, retitleWrite, retitle)
+	if early {
+		t.Fatalf("the pull request's write answered (%v) before it queued behind the change log's lock or the deployed write", retitleEarly.err)
+	}
+	storetest.WaitForEachQueuedBehind(t, gate, deployedPID, retitlePID)
 	released := time.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)
@@ -688,14 +726,19 @@ func TestASessionGroupWriteReadsBeforeItTakesTheChangeLogLock(t *testing.T) {
 	if _, err := gate.Exec(ctx, `lock table delivery_pull_requests in access exclusive mode`); err != nil {
 		t.Fatalf("hold the pull requests from every read: %v", err)
 	}
+	// The create runs on a pool of its own, so the backend queued behind the gate is its own.
+	createWrite := storetest.NewRunningStatements("")
+	createPool := storetest.Traced(t, pool, createWrite, nil)
 	create := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, createPool, func(tx pgx.Tx) error {
 			_, err := CreateSessionGroup(ctx, tx, "Reading crew", []string{"reading-s1"}, actor)
 			return err
 		})
 	})
 	// The group's create reads the pull requests' sessions.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	if _, answer, early := storetest.WaitForRunningQueuedBehind(t, gate, createWrite, create); early {
+		t.Fatalf("the group's create answered (%v) before its read of the pull requests queued behind the held table", answer.err)
+	}
 	probe, err := pool.Begin(ctx)
 	if err != nil {
 		t.Fatalf("begin the probe: %v", err)
@@ -752,15 +795,23 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		t.Fatalf("create the group: %v", err)
 	}
 
+	// Each write runs on a pool of its own, so each backend queued behind the gate is that write's.
+	// The pools are opened before the gate, so they close after the gate's cleanup has let the
+	// writes go.
+	updateWrite, runWrite, secondWrite := storetest.NewRunningStatements(""), storetest.NewRunningStatements(""), storetest.NewRunningStatements("")
+	updatePool, runPool, secondPool := storetest.Traced(t, pool, updateWrite, nil), storetest.Traced(t, pool, runWrite, nil), storetest.Traced(t, pool, secondWrite, nil)
 	gate := takeChangeLock(t, ctx, pool)
 	update := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, updatePool, func(tx pgx.Tx) error {
 			_, err := UpdateSessionGroup(ctx, tx, crew.ID, SessionGroupUpdate{Add: []string{"outbox-s2"}, Remove: []string{"outbox-s1"}}, actor)
 			return err
 		})
 	})
 	// The group's update waits for the change log's lock.
-	storetest.WaitForLockWaiters(t, gate, 1)
+	updatePID, updateEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, updateWrite, update)
+	if early {
+		t.Fatalf("the group's update answered (%v) before it queued behind the change log's lock", updateEarly.err)
+	}
 	var groupsFree bool
 	if err := pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(hashtext('delivery-session-groups'))`).Scan(&groupsFree); err != nil {
 		t.Fatal(err)
@@ -775,15 +826,25 @@ func TestASessionGroupWriteTakesTheChangeLogLockBeforeItsRows(t *testing.T) {
 		t.Error("the group's update waits for the change log's lock holding the member it removes: it writes before it takes the lock")
 	}
 	started := time.Date(2026, 9, 3, 12, 0, 0, 0, time.UTC)
-	run := goTimed(func() error { return UpsertRun(ctx, pool, changeTestRun(812, DeliveryRunKindDeploy, started, started)) })
+	run := goTimed(func() error {
+		return UpsertRun(ctx, runPool, changeTestRun(812, DeliveryRunKindDeploy, started, started))
+	})
 	second := goTimed(func() error {
-		return pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
+		return pgx.BeginFunc(ctx, secondPool, func(tx pgx.Tx) error {
 			_, err := CreateSessionGroup(ctx, tx, names[1], []string{"outbox-s3"}, actor)
 			return err
 		})
 	})
 	// The run write and the second create both wait, behind the change log's lock or the update.
-	storetest.WaitForLockWaiters(t, gate, 3)
+	runPID, runEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, runWrite, run)
+	if early {
+		t.Fatalf("the run write answered (%v) before it queued behind the change log's lock", runEarly.err)
+	}
+	secondPID, secondEarly, early := storetest.WaitForRunningQueuedBehind(t, gate, secondWrite, second)
+	if early {
+		t.Fatalf("the second group's create answered (%v) before it queued behind the update", secondEarly.err)
+	}
+	storetest.WaitForEachQueuedBehind(t, gate, updatePID, runPID, secondPID)
 	released := time.Now()
 	if err := gate.Commit(ctx); err != nil {
 		t.Fatalf("let the lock go: %v", err)

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 // In a deployment with delivery settings, the intake binds its durable only once the settings
@@ -19,6 +20,8 @@ import (
 // the merge while the cache's first read waits. Once the lock is released, the read answers, the
 // intake binds, and the merge's delivery row is written. An intake that bound before the read
 // would have handled the merge by no settings and acknowledged it, so no row would ever be written.
+// The cache reads on a pool of its own, so the wait for its first read watches the cache's own
+// backend queue behind the lock (storetest.RunningQueuedBehind), never the intake's or another's.
 func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -57,7 +60,8 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 		t.Fatalf("lock delivery_settings: %v", err)
 	}
 
-	cache := newSettingsCache(pool, nil, tuningFor(t).log)
+	firstRead := storetest.NewRunningStatements("")
+	cache := newSettingsCache(storetest.Traced(t, pool, firstRead, nil), nil, tuningFor(t).log)
 	runSettingsCache(t, cache)
 	startIntake(t, newIntake(tuningFor(t), natsClient, pool, deliveryTestLeases(t, pool), fake.newTestClient(), events.NewBroker(), cache, unrenamed()))
 	publishPullRequestEnvelope(t, natsClient, "acme", "widgets", 42, map[string]string{
@@ -65,18 +69,15 @@ func TestAnIntakeBindsOnlyOnceTheSettingsCachesFirstReadHasAnswered(t *testing.T
 		"title": "feat: a widget", "author": "octocat", "url": "https://github.com/acme/widgets/pull/42",
 		"merged": "true", "merge_commit_sha": "abc123", "updated_at": "2024-01-01T02:00:00Z",
 	})
-	waiting := func() int {
-		var waiters int
-		if err := pool.QueryRow(ctx, `
-			select count(*) from pg_locks l join pg_class c on c.oid = l.relation
-			where c.relname = 'delivery_settings' and not l.granted
-		`).Scan(&waiters); err != nil {
-			t.Fatalf("read the waiters on delivery_settings: %v", err)
+	waiting := func() bool {
+		_, queued, err := storetest.RunningQueuedBehind(ctx, holder, firstRead)
+		if err != nil {
+			t.Fatalf("read whether the settings cache's first read waits on delivery_settings: %v", err)
 		}
-		return waiters
+		return queued
 	}
-	waitFor(t, 20*time.Second, func() bool { return waiting() > 0 }, func() string {
-		return "control: the settings cache's first read never waited on the lock on delivery_settings"
+	waitFor(t, 20*time.Second, waiting, func() string {
+		return fmt.Sprintf("control: the settings cache's first read (backends %v) never waited on the lock on delivery_settings", firstRead.Backends())
 	})
 	// Long enough for an intake that did not wait for the read to bind and handle the merge.
 	time.Sleep(3 * durableBindInterval)
