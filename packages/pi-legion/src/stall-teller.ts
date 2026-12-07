@@ -250,7 +250,10 @@ export interface StallTellerDeps {
  * each re-send of an overdue notice the teller reads the detector's open calls (`openCalls`): a
  * call that returned, or whose turn or session ended, is no longer stuck, so its overdue notice is
  * not sent again. Nor is it once the ladder has stopped short for its call: the stop's notice is
- * the newer news about it. Either is logged once, at `info`, with the notice's key. No attempt of
+ * the newer news about it. Either is logged once, at `info`, with the notice's key. Nor is any
+ * notice sent again once the session's claim it was built from has ended or changed: each re-send
+ * reads the claim as the first attempt does (`sameClaim`), and the end is logged once with the
+ * first attempt's warning, so no owner is told about a claim that no longer stands. No attempt of
  * any notice starts past `RESEND_CAP_MS` from the first: the failure that would have waited past
  * it is the last, and so is a wait that ended past it, which a paused process or a clock that
  * moved can make; either is logged with one warning that names the notice and its attempts. And
@@ -261,9 +264,9 @@ export interface StallTellerDeps {
  * **What a rule decides is not sent again.** A publish the listener refuses (a 4xx, but for 408
  * and the refusal for the send rate), a publish it keeps for the owner's role while no live
  * session holds it — kept, so not lost — a session with Envoy off or with nobody to tell, and a
- * notice whose claim ended or changed while the publisher was built, each leave a line in the log
- * and `ownerTold` false: the ladder goes on, because an owner that cannot be reached is no reason
- * to leave a worker stuck.
+ * notice whose claim ended or changed while the publisher was built or before a re-send, each
+ * leave a line in the log and `ownerTold` false: the ladder goes on, because an owner that cannot
+ * be reached is no reason to leave a worker stuck.
  *
  * **The ladder stopping short is a second thing, and it is told too.** `tellStopped` is the exit
  * cap, an unreadable counter file and unwritten evidence — the cases where the worker will not
@@ -377,10 +380,12 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
    * Each waits — the seconds the last failure named where it was a refusal for this session's send
    * rate, the wait `resendWaitMs` names otherwise — and sends the notice again, until one attempt
    * is stored or kept or refused for good; the notice says what is no longer true (`stale`, read
-   * just before each re-send, so nothing goes out after it; a stop's notice has none); the next
-   * attempt would start past `RESEND_CAP_MS` from the first, judged both when the wait is set and
-   * again when it ends, since a wait can end later than it was set for (a process paused, a clock
-   * that moved); or the listener refuses the notice for the send rate for the
+   * just before each re-send, so nothing goes out after it; a stop's notice has none); the claim
+   * the notice was built from ended or changed (`claimGone`, read just before each re-send, as the
+   * first attempt reads it, so no re-send tells the owner about a claim that no longer stands);
+   * the next attempt would start past `RESEND_CAP_MS` from the first, judged both when the wait is
+   * set and again when it ends, since a wait can end later than it was set for (a process paused,
+   * a clock that moved); or the listener refuses the notice for the send rate for the
    * `STALL_NOTICE_SENDS`th time. Each failed attempt leaves one line, saying which of the two comes
    * next: another attempt, or none. A re-send that tells the owner runs `onTold` and says so.
    */
@@ -391,6 +396,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       readonly key: string;
       readonly since: number;
       readonly stale?: () => string | undefined;
+      readonly claimGone: () => string | undefined;
     },
     first: NoticeFailure,
     onTold: (() => void) | undefined
@@ -454,6 +460,11 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         deps.log.info(stale, { ...where, key: notice.key, attempts: failed });
         return;
       }
+      const gone = notice.claimGone();
+      if (gone !== undefined) {
+        deps.log.warn(gone, { ...where, key: notice.key, attempts: failed });
+        return;
+      }
       const next = await attemptNotice(send, failed + 1, where);
       if (next.kind === "stored") {
         onTold?.();
@@ -500,7 +511,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
     // The publisher first: its first build can run Envoy's token command, and the session's claim
     // can end or change meanwhile. The notice (its topic, and the message and payload read beside
     // it) was built from `notice.claim`, so it goes out only while the session still holds that
-    // claim, under that claim's session.
+    // claim, under that claim's session: each attempt, a re-send among them, reads it first.
     const publish = await deps.publisher();
     if (publish === undefined) {
       deps.log.warn("legion: Envoy is off for this session, so its owner was not told", {
@@ -509,14 +520,18 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
       });
       return NOTICE_UNTOLD;
     }
-    const claim = deps.claim();
-    if (claim === undefined || !sameClaim(claim, notice.claim)) {
-      deps.log.warn(
-        claim === undefined
-          ? "legion: this session's claim ended before its owner was told"
-          : "legion: this session's claim changed before its owner was told",
-        { ...context, topic: notice.topic }
-      );
+    const claimGone = (): string | undefined => {
+      const claim = deps.claim();
+      if (claim === undefined)
+        return "legion: this session's claim ended before its owner was told";
+      if (!sameClaim(claim, notice.claim)) {
+        return "legion: this session's claim changed before its owner was told";
+      }
+      return undefined;
+    };
+    const gone = claimGone();
+    if (gone !== undefined) {
+      deps.log.warn(gone, { ...context, topic: notice.topic });
       return NOTICE_UNTOLD;
     }
     const where = { ...context, topic: notice.topic };
@@ -543,7 +558,7 @@ export function createStallTeller(deps: StallTellerDeps): StallWatchdogTeller {
         resendNotice(
           send,
           where,
-          { key: input.key, since, stale: input.stale },
+          { key: input.key, since, stale: input.stale, claimGone },
           first,
           onTold
         ).catch((error: unknown) => {

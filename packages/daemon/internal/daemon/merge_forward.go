@@ -103,6 +103,7 @@ func (r *outbox) mergeForwardMessage(ctx context.Context, row record.OutboxRow, 
 		attributes:    attributes,
 		claimEnded:    "outbox merge-forward message finished undelivered: the role's claim has failed or retired",
 		streamRefused: "outbox merge-forward message finished undelivered: the message bus stream refused the message",
+		refused:       "outbox merge-forward message finished undelivered: the listener refuses it however often it is sent",
 		delivered:     "outbox merge-forward message delivered", end: end, sentLaunch: payload.SentLaunch,
 		creditUnnamedHolder: ask,
 		toldAlready:         "outbox merge-forward ask finished undelivered: the launch that holds the role was told it already"})

@@ -95,7 +95,7 @@ function reminderRig() {
     publisher: async () => undefined,
     project: "legion",
     limits: DEFAULT_STALL_LIMITS,
-    log: { debug: () => {}, warn: () => {} },
+    log: { debug: () => {}, warn: () => {}, error: () => {} },
     wakeChanged: () => {},
   });
   return { reminder, timers };

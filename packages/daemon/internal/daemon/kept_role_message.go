@@ -46,7 +46,10 @@ type keptRoleMessage struct {
 	// streamRefused is the Error line logged, with fields and the stream's refusal, when the
 	// message bus stream refuses the message (notify.ErrStreamRefused).
 	streamRefused string
-	fields        []any
+	// refused is the Error line logged, with fields and the answer's status and code, when the
+	// listener refuses the message however often it is sent (notify.FinalRefusal, refusedForGood).
+	refused string
+	fields  []any
 }
 
 // keptRoleMessageUndelivered is a kept role message's row ending undelivered
@@ -158,8 +161,13 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //     row ends undelivered, logging streamRefused at Error with fields and the stream's refusal,
 //     with no error, since the stream refuses it however often it is sent, until an operator
 //     changes the stream;
-//   - every other failure: the error is returned, wrapped with the message's subject, and the row
-//     keeps its retry.
+//   - every other answer the listener gives the message however often it is sent
+//     (notify.FinalRefusal: a 4xx but a 408, a 429 sender_rate_limited and the 404s above, a 403
+//     capability or publish denial among them): the row ends undelivered, logging refused at
+//     Error with fields and the answer's status and code, with no error (refusedForGood);
+//   - every other failure (a 5xx, a 504, a transport error, a 408, a 429 sender_rate_limited): the
+//     error is returned, wrapped with the message's subject, and the row keeps its retry under its
+//     own key.
 //
 // The row is not held for a holder as an architect's notice is held, and it can reach a later
 // session than the one it was written for: for a role nobody claims, the listener hands a kept
@@ -174,28 +182,27 @@ func (r *outbox) keptRoleMessageEnded(ctx context.Context, row record.OutboxRow,
 //
 // Six other executors publish to a role's topic, each with its own rules for what the publisher
 // answers: updateAsk, through publishToRole, ends the row for a topic with no holder and retries
-// every other failure; deliverNotice, an architect's notice, holds the row for
+// every other failure no rule ends; deliverNotice, an architect's notice, holds the row for
 // a topic with no holder while the owning architect can hold its role again (noticeAnswered);
-// roleMessage ends the row for a topic with no holder, waits for a holder the listener calls
-// unresponsive (notify.ErrHolderUnresponsive), and ends the row for a holder that refuses the
-// delivery mode (notify.ErrRefusedByHolder) or a forward the listener's own NATS grant denies
-// (notify.ErrPublishDenied); mergeQueueRemoval, the merger's message of a removal from the merge
-// queue, holds the row for a topic with no holder and for an unresponsive holder while the
-// merger's claim has neither failed nor retired, and retries every other failure
-// (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its row the
-// same way while the role's claim has neither failed nor retired and the merge forward still
-// stands at the row's head (merge_forward.go), those two publishing through the deliverHeld they
-// share; and controllerNotice, every notice told to the project's controller, publishes only once
-// the registered controller session holds the controller's role live, and holds its row for a
-// topic with no live holder, however long that lasts. Each of those six publishes with keep:
+// roleMessage ends the row for a topic with no holder and waits for a holder the listener calls
+// unresponsive (notify.ErrHolderUnresponsive); mergeQueueRemoval, the merger's message of a removal
+// from the merge queue, holds the row for a topic with no holder and for an unresponsive holder
+// while the merger's claim has neither failed nor retired, and retries every other failure no
+// rule ends (merge_queue_removal.go); mergeForwardMessage, a message of a merge forward, holds its
+// row the same way while the role's claim has neither failed nor retired and the merge forward
+// still stands at the row's head (merge_forward.go), those two publishing through the deliverHeld
+// they share; and controllerNotice, every notice told to the project's controller, publishes only
+// once the registered controller session holds the controller's role live, and holds its row for
+// a topic with no live holder, however long that lasts. Each of those six publishes with keep:
 // false: deliverNotice, the two through deliverHeld and controllerNotice hold their own row, and a
 // kept copy beside it would be a second keeper of one message; roleMessage's message is stale by
 // the time a role nobody holds is claimed; and updateAsk's round ends at its bound whether or not
 // the role answers. So whoever changes the rule for a topic with no holder must read all nine
-// executors, the three of this flow among them, not this function alone. All nine end the row on
-// the stream's refusal (notify.ErrStreamRefused) with one ERROR line: the stream refuses that
-// message however often it is sent, until an operator changes the stream, so a retry could only
-// repeat the refusal for ever.
+// executors, the three of this flow among them, not this function alone. All nine end the row
+// with one ERROR line on the stream's refusal (notify.ErrStreamRefused) and on every other answer
+// the listener gives the message however often it is sent (notify.FinalRefusal,
+// refusedForGood), a 403 capability or publish denial among them: a retry could only repeat the
+// refusal for ever.
 func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, token claim.Token, m keptRoleMessage) (*keptRoleMessageUndelivered, error) {
 	wake, err := r.claimWakeOf(ctx, token)
 	if err != nil {
@@ -224,6 +231,8 @@ func (r *outbox) publishKeptToRole(ctx context.Context, row record.OutboxRow, to
 		return nil, wait.Errorf("%s waits for a session to hold its %s's role: %w", m.subject, m.role, err)
 	case errors.As(err, &refused):
 		r.log.Error(m.streamRefused, append(m.fields, "refusal", refused.Message)...)
+		return nil, nil
+	case r.refusedForGood(err, m.refused, m.fields...):
 		return nil, nil
 	}
 	return nil, fmt.Errorf("publish %s to its %s: %w", m.subject, m.role, err)

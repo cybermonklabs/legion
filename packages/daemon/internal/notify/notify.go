@@ -118,7 +118,8 @@ func (e ErrRefusedByHolder) Error() string {
 // Message is that error, which names the subject the grant does not cover; it is bounded by
 // refusalBodyLimit as the refusal is. Sending it again changes nothing until an operator changes the
 // listener's grant. Any other 403 (one whose error does not open with the prefix, or whose body is
-// not JSON, as a proxy in front of the listener could write) stays a plain refusal, retried.
+// not JSON, as a proxy in front of the listener could write) stays a plain refusal, which
+// FinalRefusal reads by its status.
 type ErrPublishDenied struct {
 	Message string
 }
@@ -139,7 +140,7 @@ func (e ErrPublishDenied) Error() string {
 // or a message larger than NATS takes whole (413), and it answers the same message the same way
 // however often it is sent. Status is the answer's status and Message its error, bounded by
 // refusalBodyLimit as the refusal is. A 400 or 413 whose body is not such an error, as a proxy in
-// front of the listener could write, stays a plain refusal, retried.
+// front of the listener could write, stays a plain refusal, which FinalRefusal reads by its status.
 type ErrMessageRefused struct {
 	Status  int
 	Message string
@@ -159,15 +160,82 @@ func (e ErrMessageRefused) Error() string {
 // however often it is sent, so sending it again changes nothing until an operator changes the
 // stream (replaces a sealed one, or raises the maximum it refused the message under) or the message
 // itself changes. Any other 409 (one with no such code, or whose body is not JSON) stays a plain
-// refusal, retried. Every listener since cybermonklabs/legion#4342, which added the 409, writes
-// the code; a listener before it answered the same refusal 503 with Retry-After or 504, which this
-// daemon reads as a plain refusal and retries.
+// refusal, which FinalRefusal reads by its status. Every listener since cybermonklabs/legion#4342,
+// which added the 409, writes the code; a listener before it answered the same refusal 503 with
+// Retry-After or 504, which this daemon reads as a failure the same message sent again can cure.
 type ErrStreamRefused struct {
 	Message string
 }
 
 func (e ErrStreamRefused) Error() string {
 	return fmt.Sprintf("the message bus stream refused the message (%s)", e.Message)
+}
+
+// ErrRefused is an answer of the listener's publish route that is not its acceptance, as every
+// refusal Publish and PublishKept return carries it beside whichever of the errors above its body
+// names: Status is the answer's HTTP status and Code the code its JSON body names, its `code`
+// (listenerwire.APIError) or else its `reason` (listenerwire.RoleRefusal,
+// listenerwire.SenderRateLimited, listenerwire.CapabilityRefusal, listenerwire.RoleSendFailure),
+// "" for a body that names neither or is not JSON. A publish the listener never answered, and an
+// answer whose body could not be read to its end, carry none. FinalRefusal reads it.
+type ErrRefused struct {
+	Status int
+	Code   string
+}
+
+func (e ErrRefused) Error() string {
+	if e.Code == "" {
+		return fmt.Sprintf("refused with status %d and no code", e.Status)
+	}
+	return fmt.Sprintf("refused with status %d and code %s", e.Status, e.Code)
+}
+
+// ReasonSenderRateLimited is the reason of the listener's 429 to a publish whose sending session
+// has spent its count (listenerwire.SenderRateLimited): it names the seconds after which the same
+// message is taken, so it is no final refusal.
+const ReasonSenderRateLimited = "sender_rate_limited"
+
+// FinalRefusal is the one rule of the daemon for which answers of the listener end a role message
+// for good (R7 of dispatch://INFRA-8449, decision B with C1), and the refusal it read, whose status
+// and code the ERROR line that ends the row names. It is final where err carries the listener's
+// answer (ErrRefused) with a 4xx status, a 409 stream_refused (ErrStreamRefused) among them, but
+// for three: a 408, a 429 sender_rate_limited (ReasonSenderRateLimited), and the 404 that says no
+// live session holds the role and nothing was kept (ErrNoHolder: the role unclaimed or its holder
+// lapsed, which since cybermonklabs/legion#5412 also answers a publish that names no source
+// session; ErrHolderUnresponsive: its lapsed holder only unresponsive). Each of those three keeps
+// the caller's own answer to it, a send again or a wait for the role's next holder. A 5xx, a 504
+// delivery_failed or receipt_timeout (ErrNotDelivered), a 3xx, a transport error and an answer
+// whose body could not be read are no final refusal either: the same message sent again under the
+// same key can be stored. Every other 4xx is final: the listener answers the same message the same
+// way however often it is sent, until a person or an operator changes something (a 400, the 401 of
+// a bearer or a broker token the listener does not take, a 403 capability or publish denial, a 404
+// that names no missing holder, any other 409, a 413, a 421, a 422, a 429 that is not
+// sender_rate_limited, and a 4xx whose body is not the listener's JSON).
+func FinalRefusal(err error) (ErrRefused, bool) {
+	var refused ErrRefused
+	if !errors.As(err, &refused) || errors.Is(err, ErrNoHolder) || errors.Is(err, ErrHolderUnresponsive) {
+		return ErrRefused{}, false
+	}
+	switch {
+	case refused.Status < http.StatusBadRequest || refused.Status >= http.StatusInternalServerError,
+		refused.Status == http.StatusRequestTimeout,
+		refused.Status == http.StatusTooManyRequests && refused.Code == ReasonSenderRateLimited:
+		return ErrRefused{}, false
+	}
+	return refused, true
+}
+
+// answerCode is the code a refusal's body names (ErrRefused.Code): its `code`, else its `reason`,
+// and "" for a body that names neither or is not a JSON object.
+func answerCode(body []byte) string {
+	var answer struct {
+		Code   string `json:"code"`
+		Reason string `json:"reason"`
+	}
+	if json.Unmarshal(body, &answer) != nil {
+		return ""
+	}
+	return cmp.Or(answer.Code, answer.Reason)
 }
 
 // RoleTopicPrefix is the Envoy subject a role token is reached on (ROLE_TOPIC_PREFIX,
@@ -329,7 +397,8 @@ func (p *HTTPPublisher) publish(ctx context.Context, topic, message string, payl
 		// is unknown, so it is the failure a request that never got its answer is.
 		return published{}, unreadAnswer("publish notice to "+topic, response.Status, readErr)
 	}
-	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s", topic, response.Status, excerpt(answered, cut))
+	refusal := fmt.Errorf("publish notice to %s: listener returned %s: %s (%w)", topic, response.Status, excerpt(answered, cut),
+		ErrRefused{Status: response.StatusCode, Code: answerCode(answered)})
 	return published{}, publishRefusal(response.StatusCode, answered, refusal)
 }
 
@@ -351,8 +420,9 @@ func storedFor(body io.Reader) string {
 	return answer.Holder
 }
 
-// publishRefusal is the error a refused publish reads as: refusal, wrapping the error its body
-// names where the body is the listener's own refusal for its status (listenerwire). A 404 is
+// publishRefusal is the error a refused publish reads as: refusal, which carries the answer's
+// status and code (ErrRefused), wrapping the error its body names where the body is the
+// listener's own refusal for its status (listenerwire). A 404 is
 // listenerwire.RoleRefusal (writeRoleHolderError, packages/envoy/cmd/listener): ErrNoHolder, or
 // ErrHolderUnresponsive for a lapsed holder that is only unresponsive. A 504 is
 // listenerwire.RoleSendFailure: ErrNotDelivered for either of its reasons. A 403 is

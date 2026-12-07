@@ -96,9 +96,15 @@ func TestAPublishWhoseKeepFailsOnNATSIsAnsweredUnavailable(t *testing.T) {
 	client := setupPublishTestClient(t, bus.WithStreamMaxBytes(fullStreamMaxBytes))
 	registry, sessions := setupSessionsTest(t, nil, nil)
 	d := withPublishRoute(t, &listenerDeps{client: client, registry: registry, sessions: sessions})
-	const role = "kept-on-a-full-stream"
+	const (
+		role   = "kept-on-a-full-stream"
+		sender = "ses_kept_sender"
+	)
+	if err := sessions.Put(sender, session.SessionEntry{MachineID: "test-machine", SelfSubscribed: true}); err != nil {
+		t.Fatalf("register the publishing session: %v", err)
+	}
 	body := func(keep string) string {
-		return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","message":"wait for the next holder"` + keep + `}`
+		return `{"topic":"` + contracts.RoleTopicPrefix + role + `","source":"agent","source_session":"` + sender + `","message":"wait for the next holder"` + keep + `}`
 	}
 	bustest.FillStream(t, client)
 

@@ -299,10 +299,10 @@ const streamFullPrefix = "envoy: the message bus refused the message because its
 // and above (packages/envoy-client/src/transport.ts) and its tools show it to the model, the
 // Legion daemon ends the row it published with one ERROR (notify.ErrStreamRefused,
 // packages/daemon/internal/notify), Dispatch's send client reports it as the listener's refusal,
-// and the Legion stall teller takes it as final. Two senders meet it again at their own cadence and
-// no faster: the phase reminder publishes its notice again at its next delivered reminder, and a
-// session's registration is sent again at its next heartbeat, which is the session's liveness and
-// lands once an operator unseals the bucket. 413
+// and the Legion stall teller and phase reminder take it as final. The phase reminder ends the
+// notice with one ERROR line; it publishes nothing again for that run of reminders. A session's
+// registration is sent again at its next heartbeat, which is the session's liveness and lands once
+// an operator unseals the bucket. 413
 // stays this listener's own payload bound (bus.ErrTooLarge), checked before anything is sent, and a
 // sealed or re-configured stream is not the caller's bytes being wrong. A publish to a role with no
 // live holder whose keep the stream refuses that way is not this answer: the keep is that route's

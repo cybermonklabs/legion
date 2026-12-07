@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"sync"
 	"testing"
 	"time"
@@ -154,12 +155,13 @@ func TestPodUpdateAskForARoundTheClaimLeftPublishesNothing(t *testing.T) {
 	}
 }
 
-// Every publish failure but a role with no holder and a message the stream refuses
-// (TestPodUpdateAskTheStreamRefusesEndsTheRow) keeps the row's retry: a holder that did not
-// confirm the ask in time can take it on the next attempt, a holder that does not advertise the
-// delivery mode can be replaced by another session on the role, and a forward the listener's own
-// NATS grant denies goes through once an operator changes that grant. No published line is
-// written for any of them.
+// Every publish failure but a role with no holder, a message the stream refuses
+// (TestPodUpdateAskTheStreamRefusesEndsTheRow) and every other answer the listener gives the ask
+// however often it is sent (notify.FinalRefusal, which
+// TestEveryOutboxKindThatPublishesARoleMessageEndsOnEachFinalAnswer holds) keeps the row's retry: a
+// holder that did not confirm the ask in time can take it on the next attempt, and a listener that
+// answered 503, 408 or 429 sender_rate_limited can take it once its outage, its clock or the
+// sender's count allows. No published line is written for any of them.
 func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	t.Parallel()
 	publisher := &outboxPublisher{}
@@ -167,8 +169,9 @@ func TestPodUpdateAskKeepsItsRetryOnEveryOtherFailure(t *testing.T) {
 	row := askRow(t, 77, claim.RoleImplementer)
 	for _, cause := range []error{
 		notify.ErrNotDelivered{Reason: notify.ReasonReceiptTimeout, Holder: "ses_i"},
-		notify.ErrRefusedByHolder{Holder: "ses_i"},
-		notify.ErrPublishDenied{Message: "envoy: the message bus denied the publish"},
+		notify.ErrRefused{Status: http.StatusServiceUnavailable},
+		notify.ErrRefused{Status: http.StatusRequestTimeout},
+		notify.ErrRefused{Status: http.StatusTooManyRequests, Code: notify.ReasonSenderRateLimited},
 	} {
 		publisher.err = fmt.Errorf("publish to the implementer's topic: %w", cause)
 		err := runner.execute(context.Background(), row)

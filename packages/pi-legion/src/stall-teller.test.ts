@@ -278,6 +278,39 @@ test("a notice whose claim changed while the publisher was built is not sent und
   );
 });
 
+// A re-send reads the session's claim again, as the first attempt does: a notice whose first
+// publish failed for a reason no rule decides, and whose claim ends or is replaced while it waits
+// to go again, would tell the owner about a claim that no longer stands. So it goes out no more,
+// with the first attempt's warning, which names the notice's key and its attempts.
+test("a notice whose claim ends or changes before a re-send is not re-sent under the old claim", async () => {
+  for (const { claim, warning } of [
+    { claim: undefined, warning: "legion: this session's claim ended before its owner was told" },
+    {
+      claim: claimOf({ issue: "INFRA-1275" }),
+      warning: "legion: this session's claim changed before its owner was told",
+    },
+  ]) {
+    const rig = tellerRig();
+    rig.failures.push(listenerAnswered(503, { error: BROKER_DOWN }));
+    expect(await rig.teller.tellOverdue(evidenceOf())).toEqual({
+      evidenceWritten: true,
+      ownerTold: false,
+    });
+    await settled();
+    expect(rig.waits.map((wait) => wait.ms)).toEqual([1_000]);
+    rig.claim = claim;
+    rig.waits[0]?.end();
+    await settled();
+
+    expect(rig.published).toHaveLength(1);
+    expect(rig.waits).toHaveLength(1);
+    expect(rig.warnings).toContainEqual({
+      message: warning,
+      context: expect.objectContaining({ key: "legion-stall:toolu_stuck", attempts: 1 }),
+    });
+  }
+});
+
 // An issue whose own architect is not live is owned by the architect above it, and the notice
 // tells the owner the daemon names, as the reminder does. The daemon's state golden holds such a
 // child: LEGION-220, of LEGION-208's tree, whose implementer works while its own architect's claim
@@ -610,7 +643,27 @@ test("a 4xx refusal is final, and only a failure no rule decides is sent again",
   for (const body of [
     { status: 400, error: "payload must be a JSON string" },
     { status: 403, error: "this session's capability does not reach that topic" },
+    // The 404 that says no live session holds the owner's role and nothing was kept ends the
+    // notice with the teller's one warning, as `main` ends it: the role unclaimed, its holder
+    // lapsed, and its lapsed holder only unresponsive (`roleHolderRefusal`,
+    // `packages/envoy/cmd/listener/role_holder.go`). The teller names its session as the source,
+    // so the listener keeps such a notice for the role's next holder rather than answering 404,
+    // and the 404 reaches it only from a listener that keeps nothing for the role.
     { status: 404, error: "no session holds the role", reason: "unclaimed" },
+    {
+      status: 404,
+      error: "role legion-legion-infra-1274-architect holder ses_former lapsed; claim retained",
+      reason: "holder_lapsed",
+      holder: "ses_former",
+      holder_state: "gone",
+    },
+    {
+      status: 404,
+      error: "role legion-legion-infra-1274-architect holder ses_former lapsed; claim retained",
+      reason: "holder_lapsed",
+      holder: "ses_former",
+      holder_state: "unresponsive",
+    },
     { status: 413, error: "the message is larger than the listener takes" },
     // The stream's own refusal of the message itself (`streamRefusedPrefix`,
     // `packages/envoy/cmd/listener/api.go`): the bus answered, and answers the same however often
