@@ -1,22 +1,29 @@
 # Dispatch store
 
-`migrations/` holds every `<version>_<name>.up.sql` boot applies in version order, with the `<version>_<name>.census.sql` each one declares for the pre-deploy census.
+`migrations/` holds the `<version>_<name>.up.sql` files boot processes in version order.
+Each declares a `<version>_<name>.census.sql` for the pre-deploy census.
 `<version>` is one of the numbers the set grew up with, each of whose files keeps the number it landed with, and for every migration added since the UTC moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`):
 two pull requests open at once cannot both claim one timestamp, while both would claim the next number.
 This file sits beside that directory rather than in it because the directory is embedded with `all:`, and both readers of it, `pgmigrate.LoadBuilt` at boot and `pgmigrate.Load` in the store's tests, refuse a set holding a file named anything but `<version>_<name>.up.sql`, `.down.sql` or `.census.sql`, which would refuse every boot.
 
-Boot applies every version `schema_migrations` lacks, in version order, so a fresh database applies the whole set in that order, and a migration that merges below one a database has already applied still runs there, once.
+Boot processes every version `schema_migrations` lacks in version order.
+It records superseded migrations as skipped and applies the rest.
+A fresh database follows that order, skipping the superseded files.
+An unsuperseded migration that merges below an already recorded version still runs there once.
 A deployed database applies a migration when the release carrying it deploys:
 if T2's release deploys before T1 merges, that database applies T2 then T1 while a fresh one applies T1 then T2.
 So a migration must not depend on its order relative to one written in a concurrent pull request, another branch open at the same time;
 one that needs another's effect is written after that one has merged.
-`max(version)`, the `schema_version` `/healthz` reports, is the highest version applied, not proof that every version below it is applied, which is why the auto-deployer's rollback guard compares the whole set of recorded versions.
+`max(version)`, the `schema_version` `/healthz` reports, is the highest recorded version, whether applied or skipped.
+It proves neither that every lower version is recorded nor that a recorded version's text ran.
+The auto-deployer's rollback guard therefore compares the whole set of recorded versions.
 
 `TestTheAddedAndMergedMigrationsAgreeInBothOrders` (`apply_order_test.go`) holds each pull request to the order rule above in CI.
 It reads the base the run's tree lands onto (`DISPATCH_MIGRATION_BASE`, which legs 5 and 6 of `envoy-go-race` fetch with `.github/scripts/edited-migrations-base.sh`), and pairs each migration the tree adds with each migration of the base above it.
 Where a pair exists, it seeds every table of a database migrated through the migrations both orders share (`seedEveryTable`), applies the base's set and then the tree's to two clones of it, the order of a deployed database, and the tree's set in version order to a third, the order of a fresh one, and compares the schemas (`pg_dump --schema-only`) and the rows of every table.
 A column whose values differ between the two clones of the deployed order, as one a migration fills with `now()` does, is compared only on whether each value is null, and the test logs it.
-`schema_migrations` is compared on each version, name and checksum; in each clone, each `applied_checksum` must be the checksum of the file that clone applied.
+`schema_migrations` is compared on each version, name and checksum.
+For each clone, `appliedChecksumMismatches` checks `applied_checksum` or `superseded_by` against the set used to reach that version.
 A difference fails the test and names the pair and its two files, with the schemas' diff or the first table and row that differ; where no pair alone differs, it names every pair, with the difference of the whole orders.
 The seed writes each table after every table its foreign keys take a parent row from, but a key whose columns the table's entry gives in every row orders nothing (`seedWritesKey`).
 Among the tables whose parents are written, it takes first tier 0, a table with a non-internal INSERT trigger, then tier 1, a table that a tier-0 table needs through those keys at any depth, then tier 2, the rest, and within a tier the first by name (`seedOrder`).
@@ -41,14 +48,21 @@ The seed judges empty tables after all tables are processed, because a later tri
 A pull request that leaves a table empty must add its entry to `applyOrderSeedValues` in `apply_order_test.go`.
 The entry identifies the constraint, trigger or unsupported column type it handles.
 
-An unmarked migration and its version record commit in one transaction.
-A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement; it runs outside a transaction under the same migration key's session-level advisory lock through its separate version insert.
+An applied unmarked migration and its version record commit in one transaction.
+A file whose first line is exactly `-- pgmigrate:non-transactional` must hold one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS` statement.
+Unless superseded, it runs outside a transaction under the migration key's session-level advisory lock through its separate version insert.
 At apply time the runner reads that statement's head, its index's name and its table with this repository's scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`), not with libpg_query, whose WebAssembly module costs about 1.7 s of CPU and 220 MiB of heap to compile in a process; `pgmigrate.Load` reads the whole statement with libpg_query in the store's tests, and a test holds the two readings equal on every marked migration of the set.
 Both modes keep the five-second bound on each lock wait, and shared lock diagnostics.
 Every wait for that key polls `pg_try_advisory_lock` with nothing open between two tries, because a blocking wait deadlocks with the concurrent index build that holds the key.
 The concurrent mode drops an INVALID index of the migration's own name on its own table and builds it again, refuses an index of that name on another table with an explicit `DROP INDEX CONCURRENTLY` recovery command, and refuses a relation of that name that is no index by name, to be renamed or removed, instead of recording a skipped, incomplete build as success.
 
-`schema_migrations` records, beside each applied migration's version, an identity, a file's name (`name`) and the sha256 of its whole text (`checksum`), and the sha256 of the text the runner applied (`applied_checksum`); the runner adds the columns to a table an earlier runner made.
+`schema_migrations` records an identity beside each applied or skipped version: a file's name (`name`) and the sha256 of its complete text (`checksum`).
+`applied_checksum` records the sha256 of text the runner applied.
+A skipped or backfilled row has a null `applied_checksum`.
+The nullable `superseded_by bigint` column records the superseding version on a skipped row and is null on other rows.
+The column has no default.
+The runner adds missing columns to a table an earlier runner made (`pgmigrate.EnsureIdentityColumns`).
+
 The identity is the one the file's first replaces line names, the version's first file, or the file's own where it has none (`pgmigrate.Migration.RecordedIdentity`).
 Before it applies anything, under the migration key, the runner judges every recorded row against this build's file of its version (`pgmigrate.Reconcile`), and it judges them all again before each migration it applies, since it gives the key back in between and another process may have recorded a version.
 A row whose name is null, as every row an earlier runner wrote, is filled and never refused, and each fill is logged.
@@ -59,6 +73,54 @@ a database that ran another branch's or an earlier commit's migration, or an edi
 `../../../cmd/dispatch/README.md` ("A recorded version under another file") has the refusal word for word.
 The pre-merge check holds a landed migration, a forward migration the base commit holds, to more than that: its statements, token for token as Postgres reads them, and its `-- pgmigrate:` directive lines, byte for byte on the same lines, never change, also with a replaces line (`pgmigrate.StatementRule`, the step "Check that no landed migration changes a statement and none is edited without its replaces line" of `envoy-go-build`).
 So the replaces line a refusal names is for an edit of a comment or of the space between tokens alone that leaves every directive line as it is, on the same line; a change of behaviour is a new migration.
+
+**Superseding a landed migration.**
+Use a new migration N to supersede landed migration L when a database must not run L's pending text.
+For example, L might take a lock that conflicts with the previous release's reads or writes during a rolling release.
+Keep L unchanged.
+N names L's file and the sha256 of its complete text in one directive:
+
+```text
+-- pgmigrate:supersedes <version>_<name>.up.sql sha256:<hex>
+```
+
+The checksum has 64 lower-case hex digits.
+L must belong to the same set and have a lower version than N.
+The directive must start at the first byte of its own line, outside literals and block comments.
+The loader refuses malformed directives, a second supersedes line, and an unprefixed `-- supersedes:` comment.
+It also refuses missing targets and checksum mismatches (`pgmigrate.readSupersedes`, `pgmigrate.checkSupersedes`).
+Two files cannot supersede the same migration, and a superseded migration cannot itself supersede another.
+
+When `schema_migrations` does not record L, the runner records its `RecordedIdentity`, null `applied_checksum`, and N's version in `superseded_by`.
+The skip runs none of L's text and takes none of the locks that text would take (`pgmigrate.SkipSuperseded`).
+Dispatch rechecks recorded rows and records the skip in one transaction under the migration advisory lock.
+This includes a superseded non-transactional file.
+After commit, one INFO log line names both files and versions (`pgmigrate.LogSkips`).
+
+An existing row for L stays unchanged.
+N runs at its own place in version order.
+
+N must work whether L was applied or skipped.
+Preserve existing data on both paths, including data still in the schema from before L.
+Where L already ran, move its data into the new schema rather than replacing it with an empty table.
+Both paths must produce the same schema and seeded rows as a database migrated from empty with the head set.
+The expand-then-contract requirement below still applies.
+
+A rollback build holding L but not N accepts L's skipped row as recorded and runs none of L's text (`pgmigrate.Reconcile`).
+A build holding neither file leaves both rows unchanged.
+Both builds must still read and write the schema N leaves.
+A later head boot finds both versions recorded and applies nothing twice.
+
+`versions` reports recorded skips and separates files the next boot skips from its pending list (`pgmigrate.CheckVersions`, `pgmigrate.VersionCheck.Write`).
+The migration census excludes those files from pending and runs none of their census queries.
+On a non-fresh database, its report names each skipped file and its superseder (`pgmigrate.Census`, `pgmigrate.Report.Write`).
+
+The statement rule above protects supersedes lines as directives, byte for byte on the same line.
+The broker's replaces rule preserves their bytes and order, but permits their line numbers to change (`pgmigrate.ReplacesRule`).
+Both rules refuse an added, removed or changed supersedes line even with a valid replaces chain.
+A new migration that supersedes a landed file passes either rule.
+The statement-change refusal gives the supersedes directive for the new file, or explains why an existing supersede or chain prevents it.
+`../../../cmd/dispatch/README.md` ("A migration that supersedes a landed one") gives the loader refusals, runner behavior and rollback rules.
 
 Each `<version>_<name>.down.sql` is a script an operator runs by hand, and no runner applies it.
 `TestEveryDownFileRestoresTheSchemaBeforeItsUp` (`down_files_test.go`) applies each one right after its up file on a fresh database and requires the schema that stood before the up file; it holds the scripts it ran to the `*.down.sql` files of `migrations/`, so a new down file is tested with no change to the test.
