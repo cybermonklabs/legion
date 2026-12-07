@@ -112,6 +112,7 @@ go_test(
         "//packages/daemon/internal/testdoc",
         "//packages/envoy/testcheckout",
         "//packages/envoy/testexec",
+        "//packages/envoy/testgo",
         "@org_golang_x_tools//go/packages",
     ],
 )

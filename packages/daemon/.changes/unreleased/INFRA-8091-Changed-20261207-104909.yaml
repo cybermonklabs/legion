@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  Every go command a test or a test helper of the daemon module starts (the builds of `legion`
+  and of Envoy's commands in `testbuild`, the `go list` of `testtypes` and the tests' own) runs
+  through Envoy's `testgo.Output`, so what go writes on its standard error reaches the test's
+  output as go writes it, and a module download that stalls into the test's timeout is named in
+  the log.
+time: 2026-12-07T10:49:09Z
+custom:
+    Issue: INFRA-8091

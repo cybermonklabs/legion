@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The test stacks' Go builds (`buildGoBinaries` and the CI results stack's build of
+  `agent-secrets`) run through `@legion/test-fixtures/go-command`'s `goOutput`, so what go writes
+  on its standard error reaches the test's output as go writes it, and a failure names the
+  command and carries both of go's streams. A stopped start still sends go SIGINT and waits for
+  it to exit.
+time: 2026-12-07T10:49:09Z
+custom:
+    Issue: INFRA-8091

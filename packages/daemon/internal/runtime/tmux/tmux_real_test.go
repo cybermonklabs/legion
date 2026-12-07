@@ -34,6 +34,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/appauth"
@@ -102,8 +103,8 @@ func standins(t *testing.T) (legion, omp string) {
 			if build.Dir, standinErr = testcheckout.Find(); standinErr != nil {
 				return
 			}
-			if out, err := build.CombinedOutput(); err != nil {
-				standinErr = fmt.Errorf("build %s: %v\n%s", source, err, out)
+			if _, err := testgo.Output(build); err != nil {
+				standinErr = fmt.Errorf("build %s: %w", source, err)
 				return
 			}
 		}

@@ -25,6 +25,7 @@ import (
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/testcheckout"
+	"github.com/sjawhar/envoy/testgo"
 )
 
 // builds is the directory Run made for this test process's binaries, empty outside Run.
@@ -99,6 +100,12 @@ func StampedCommand(name, commit string) Command {
 // runs in (the checkout's directory of the test's own package, testcheckout.Dir, when empty; a
 // relative Dir is from it), Target what it builds ("." when empty), Flags the flags before the
 // target, and Env the whole environment of the go command (the process's when nil).
+//
+// The go that builds it is the go that runs the test: go test puts its own GOROOT/bin first on
+// the test binary's PATH, so go build selects the toolchain go.work or go.mod asks for exactly as
+// that go test did, and finds it already there. So Env sets no GOTOOLCHAIN: a version written
+// there disagrees with those files as soon as they move, and makes go build fetch another
+// toolchain or refuse.
 type Command struct {
 	Name   string
 	Dir    string
@@ -245,8 +252,8 @@ func runBuild(c Command, overlay string, niced bool) (string, string) {
 	}
 	cmd := exec.Command(name, args...)
 	cmd.Dir, cmd.Env = c.Dir, c.Env
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return "", fmt.Sprintf("%v (go build in %s)\n%s", err, cmd.Dir, out)
+	if _, err := testgo.Output(cmd); err != nil {
+		return "", fmt.Sprintf("go build in %s: %v", cmd.Dir, err)
 	}
 	return binary, ""
 }

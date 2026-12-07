@@ -11,6 +11,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
+import { goOutput } from "@legion/test-fixtures/go-command";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
 import { SQL, type Subprocess } from "bun";
 import { z } from "zod";
@@ -380,17 +381,7 @@ function spawnLogged(
  *  its path. */
 async function buildAgentSecrets(bin: string): Promise<string> {
   const binary = path.join(bin, "agent-secrets");
-  const spawned = Bun.spawn(["go", "build", "-o", binary, "./cmd/cipher"], {
-    cwd: ENVOY_MODULE,
-    stdout: "pipe",
-    stderr: "pipe",
-  });
-  const [stderr, code] = await Promise.all([new Response(spawned.stderr).text(), spawned.exited]);
-  if (code !== 0) {
-    throw new Error(
-      `go build -o ${binary} ./cmd/cipher in ${ENVOY_MODULE} exited ${code}: ${stderr}`
-    );
-  }
+  await goOutput(["build", "-o", binary, "./cmd/cipher"], { cwd: ENVOY_MODULE });
   return binary;
 }
 

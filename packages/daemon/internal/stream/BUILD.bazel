@@ -46,6 +46,7 @@ go_test(
         "//packages/daemon/internal/testtmp",
         "//packages/daemon/internal/testwait",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testgo",
     ],
 )
 
