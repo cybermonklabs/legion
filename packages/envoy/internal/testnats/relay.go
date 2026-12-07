@@ -8,12 +8,15 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 // relay holds the port a server's URL names for the test's life and joins each connection it
@@ -68,6 +71,9 @@ type joined struct {
 	drop     map[int64]bool
 	// received is the server's stream to the client.
 	received protocolStream
+	// forced is the forcing's reading of the client's stream (forcedHold), nil while no
+	// TESTNATS_FREEZE_ variable is set.
+	forced *forcedStream
 }
 
 // port is the local port of the relay's connection to the server, the port the server reports
@@ -132,7 +138,7 @@ func (r *relay) join(client net.Conn) {
 // through j.received, which drops the PONGs that answer the relay's own PINGs (barrier), and waits
 // in the relay while the relay is frozen or holds the server's replies (freezeReplies).
 func (r *relay) joinClient(client, upstream net.Conn) {
-	j := &joined{upstream: upstream, drop: map[int64]bool{}, received: protocolStream{fromServer: true}}
+	j := &joined{upstream: upstream, drop: map[int64]bool{}, received: protocolStream{fromServer: true}, forced: newForcedStream()}
 	r.mu.Lock()
 	r.joins[j] = struct{}{}
 	r.mu.Unlock()
@@ -178,20 +184,27 @@ func (r *relay) pong(j *joined) bool {
 // streamClient copies what the client sends into the server's connection, as stream does, under
 // the relay's holds (enter), recording in j.sent what each write carried. Once the client ends its
 // side, the server's connection is closed for writing, which the server reads as the end of the
-// client's stream.
+// client's stream. Under the forcing (j.forced), the operation its trigger fires on is written
+// only once the freeze it starts has thawed, and every byte before it is written first.
 func (r *relay) streamClient(j *joined, upstream, client net.Conn) {
 	buffer := make([]byte, 32*1024)
 	for {
 		r.pass()
 		read, err := client.Read(buffer)
-		for rest := buffer[:read]; len(rest) > 0; {
-			r.pass()
-			written, werr := upstream.Write(rest[:r.enter(j, rest)])
-			r.leave(j, rest[:written])
-			if werr != nil {
+		now := buffer[:read]
+		var fired *forcedOp
+		var after []byte
+		if j.forced != nil {
+			now, fired, after = j.forced.split(now, err != nil)
+		}
+		if !r.send(j, upstream, now) {
+			return
+		}
+		if fired != nil {
+			j.forced.hold.freeze(r, *fired)
+			if !r.send(j, upstream, after) {
 				return
 			}
-			rest = rest[written:]
 		}
 		if err != nil {
 			if half, ok := upstream.(interface{ CloseWrite() error }); ok {
@@ -200,6 +213,22 @@ func (r *relay) streamClient(j *joined, upstream, client net.Conn) {
 			return
 		}
 	}
+}
+
+// send writes data to the server's connection, each write waiting while the relay is frozen
+// (pass) and cut at the end of an operation while a hold is in force (enter), and reports whether
+// every write went through.
+func (r *relay) send(j *joined, upstream net.Conn, data []byte) bool {
+	for rest := data; len(rest) > 0; {
+		r.pass()
+		written, werr := upstream.Write(rest[:r.enter(j, rest)])
+		r.leave(j, rest[:written])
+		if werr != nil {
+			return false
+		}
+		rest = rest[written:]
+	}
+	return true
 }
 
 // stream copies src into dst, a frozen relay moving nothing: the read and the write each wait for
@@ -646,4 +675,213 @@ func payloadAfter(line []byte, fromServer bool) (int, error) {
 		return 0, fmt.Errorf("a message line's size is not a count of bytes: %q", line)
 	}
 	return size + len("\r\n"), nil
+}
+
+// forcedHold is the forcing of dispatch://INFRA-8440 (plan task t-5061, step 4): it holds one
+// operation a client sends past nats.go's 5 s default wait, so a test whose JetStream context keeps
+// that wait fails at the held request, and one whose context waits to the test's deadline (MaxWait,
+// RequestTimeout) passes. It reads only what a client sends to a server's client port
+// (joinClient), and only while one of these variables is set:
+//
+//   - TESTNATS_FREEZE_LOG=1 holds nothing and prints, for each PUB or HPUB a client sends,
+//     "testnats forced hold: log <verb> <subject> match <n> <first 80 bytes of the message>", the
+//     bytes Go-quoted (an HPUB's headers, then its payload), where n counts the operations so far
+//     that match the trigger below;
+//   - TESTNATS_FREEZE_SUBJECT=<prefix> sets the trigger, with TESTNATS_FREEZE_CONTAINS=<text>
+//     (any message when unset) and TESTNATS_FREEZE_NTH=<n> (1 when unset): the n-th PUB or HPUB
+//     whose subject starts with prefix and whose headers and payload hold text freezes the relay
+//     that read it (relay.freeze, the gate Server.Freeze closes) for TESTNATS_FREEZE_FOR (a Go
+//     duration, 6s when unset), once in the process, before any byte of that operation reaches
+//     the server, and prints "testnats forced hold: froze the relay <span> at <verb> <subject>
+//     match <n>". Until it fires, the relay keeps each operation a client sends until the
+//     operation is whole, so the one it fires on is held from its first byte. TESTNATS_FREEZE_LOG=1
+//     wins: a logging run freezes nothing.
+//
+// Both lines go to stdout, where go test -v and go test -json keep them as the running test's
+// output, and each starts "testnats forced hold:", the fired line forced-run.sh reads. The count is
+// the process's, over every client port's relay, in the order the relays read the operations.
+type forcedHold struct {
+	// log says the run prints each publish and holds nothing.
+	log bool
+	// trigger says TESTNATS_FREEZE_SUBJECT is set; subject, contains and nth are the trigger.
+	trigger  bool
+	subject  string
+	contains []byte
+	nth      int
+	// span is how long the freeze holds the relay.
+	span time.Duration
+
+	mu sync.Mutex
+	// matched is how many operations have matched the trigger so far, and fired whether the
+	// freeze has run.
+	matched int
+	fired   bool
+}
+
+// forcing is the process's forcedHold, read from the environment once, or nil while neither
+// TESTNATS_FREEZE_LOG=1 nor TESTNATS_FREEZE_SUBJECT is set. A setting it cannot read panics, so a
+// run meant to be forced never goes on unforced.
+var forcing = sync.OnceValue(func() *forcedHold {
+	h := &forcedHold{
+		log:      os.Getenv("TESTNATS_FREEZE_LOG") == "1",
+		subject:  os.Getenv("TESTNATS_FREEZE_SUBJECT"),
+		contains: []byte(os.Getenv("TESTNATS_FREEZE_CONTAINS")),
+		nth:      1,
+		span:     6 * time.Second,
+	}
+	h.trigger = h.subject != ""
+	if !h.log && !h.trigger {
+		return nil
+	}
+	if value := os.Getenv("TESTNATS_FREEZE_NTH"); value != "" {
+		nth, err := strconv.Atoi(value)
+		if err != nil || nth < 1 {
+			panic(fmt.Sprintf("testnats: TESTNATS_FREEZE_NTH=%q is not a count of 1 or more", value))
+		}
+		h.nth = nth
+	}
+	if value := os.Getenv("TESTNATS_FREEZE_FOR"); value != "" {
+		span, err := time.ParseDuration(value)
+		if err != nil || span <= 0 {
+			panic(fmt.Sprintf("testnats: TESTNATS_FREEZE_FOR=%q is not a Go duration above 0", value))
+		}
+		h.span = span
+	}
+	return h
+})
+
+// armed reports whether the trigger is yet to fire.
+func (h *forcedHold) armed() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.trigger && !h.log && !h.fired
+}
+
+// judge counts a client's whole verb operation on subject, whose headers and payload are message,
+// against the trigger, prints it on a logging run, and returns the count so far and whether the
+// freeze is to hold this operation.
+func (h *forcedHold) judge(verb, subject string, message []byte) (int, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	matches := strings.HasPrefix(subject, h.subject) && bytes.Contains(message, h.contains)
+	if matches {
+		h.matched++
+	}
+	if h.log {
+		fmt.Printf("testnats forced hold: log %s %s match %d %q\n", verb, subject, h.matched, message[:min(len(message), 80)])
+		return h.matched, false
+	}
+	if !matches || h.fired || !h.trigger || h.matched != h.nth {
+		return h.matched, false
+	}
+	h.fired = true
+	return h.matched, true
+}
+
+// freeze freezes r, the relay that read op, for the forcing's span and says so; the thaw comes
+// from a timer, so the relay's own copies wait at the gate as they wait for any thaw (pass). The
+// span is the forcing's subject, a fixed wait on purpose.
+func (h *forcedHold) freeze(r *relay, op forcedOp) {
+	thaw := r.freeze()
+	fmt.Printf("testnats forced hold: froze the relay %s at %s %s match %d\n", h.span, op.verb, op.subject, op.n)
+	time.AfterFunc(h.span, thaw)
+}
+
+// forcedOp is the operation the trigger fired on: its verb, its subject and its count.
+type forcedOp struct {
+	verb, subject string
+	n             int
+}
+
+// forcedStream is the forcing's reading of one client's stream to the server, in whole
+// operations, as the stream's own reading does (protocolStream, operation, payloadAfter).
+type forcedStream struct {
+	hold *forcedHold
+	ops  protocolStream
+	// verb and subject name the message being read, and message holds what of it ops has read
+	// after its control line: an HPUB's headers, then the payload, then the message's CRLF.
+	verb, subject string
+	message       []byte
+	// kept is the operation being read, from its first byte, while the trigger is armed: the relay
+	// writes none of it until it is whole.
+	kept []byte
+}
+
+// newForcedStream is the forcing's reading of a new client's stream, or nil while no
+// TESTNATS_FREEZE_ variable is set.
+func newForcedStream() *forcedStream {
+	h := forcing()
+	if h == nil {
+		return nil
+	}
+	return &forcedStream{hold: h}
+}
+
+// split reads data, the client's next bytes, end saying the client's stream ends after them, and
+// returns what the relay writes to the server now. When the trigger fires on an operation data
+// completes, it returns that operation too, and after, the bytes from that operation's first on,
+// which the relay writes once the freeze thaws. While the trigger is armed, the bytes of an
+// operation data leaves part-way are kept for the next call, unless the stream ends; a stream
+// the relay cannot read as NATS protocol passes as it comes from there on, as toBoundary passes it.
+func (s *forcedStream) split(data []byte, end bool) (now []byte, fired *forcedOp, after []byte) {
+	armed := s.hold.armed()
+	stream := data
+	// owned says stream is an array of the relay's own, kept and data after it, rather than the
+	// read buffer the client's next read reuses.
+	owned := len(s.kept) > 0
+	if owned {
+		stream = append(s.kept, data...)
+		s.kept = nil
+	}
+	if !armed && !s.hold.log {
+		return stream, nil, nil
+	}
+	// start is where the operation being read began in stream: at its start, since kept holds
+	// that operation from its first byte, or after the last whole operation.
+	start := 0
+	for i := len(stream) - len(data); i < len(stream) && s.ops.broken == nil; {
+		if s.ops.payload > 0 {
+			taken := min(s.ops.payload, len(stream)-i)
+			s.message = append(s.message, stream[i:i+taken]...)
+			s.ops.payload -= taken
+			i += taken
+			if s.ops.payload > 0 {
+				continue
+			}
+			n, fire := s.hold.judge(s.verb, s.subject, s.message[:len(s.message)-len("\r\n")])
+			if fire {
+				return stream[:start], &forcedOp{verb: s.verb, subject: s.subject, n: n}, stream[start:]
+			}
+			start = i
+			continue
+		}
+		rest, whole := s.ops.read(stream[i:])
+		i = len(stream) - len(rest)
+		if !whole {
+			continue
+		}
+		s.ops.payload, s.ops.broken = payloadAfter(s.ops.line, false)
+		if s.ops.payload > 0 {
+			// payloadAfter has read the line as a PUB or an HPUB line (messageLine), whose
+			// message follows.
+			subject, _, _ := messageLine(s.ops.line)
+			s.verb, s.subject, s.message = operation(s.ops.line), string(s.ops.line[subject[0]:subject[1]]), s.message[:0]
+		} else {
+			start = i
+		}
+		s.ops.line = s.ops.line[:0]
+	}
+	if !armed || end || s.ops.broken != nil {
+		return stream, nil, nil
+	}
+	switch {
+	case start == len(stream):
+	case owned:
+		// The next call appends past stream's end, so now, the part before start, stays as it is
+		// until it is written.
+		s.kept = stream[start:]
+	default:
+		s.kept = append([]byte(nil), stream[start:]...)
+	}
+	return stream[:start], nil, nil
 }
