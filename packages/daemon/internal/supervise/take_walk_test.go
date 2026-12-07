@@ -49,9 +49,6 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		// A turn over a numbered row that ends under a compaction is written, so a restart during
 		// that compaction reads no open turn (a streaming answer can also start that turn).
 		{116, []takeWalkEvent{walkCompactStart, walkReplace, walkTakeTask, walkStreaming, walkTurnEnd, walkRestart}},
-		// A streaming answer can start a turn after a false compaction death.
-		{126, []takeWalkEvent{walkCompactStart, walkTurnStart, walkTakeTask, walkTurnEnd, walkCompactEnd,
-			walkTakeTask, walkCompactStart, walkFalseDeath, walkStreaming}},
 		// Boot replay keeps a typed out-of-memory cut, even after a late start frame.
 		{193, []takeWalkEvent{walkTakeTask, walkRefuseOOMDeath, walkRestart, walkTurnStart, walkReplayDeath}},
 		// A foreign turn ends under compaction after the take's report retires its row.
@@ -87,19 +84,20 @@ func TestTakeLifecycleWalkRegressionSeeds(t *testing.T) {
 		// The running verdict lifts the hold after an untyped gone report followed by a typed one.
 		{1160, []takeWalkEvent{walkTakeTask, walkRefuseCharge, walkRestart, walkRepeatUntypedGone,
 			walkRepeatTypedGone, walkRunningVerdict}},
+		// A streaming answer can start a turn after a false compaction death.
+		{1290, []takeWalkEvent{walkTakeTask, walkCompactStart, walkFalseDeath, walkStreaming}},
 		// A foreign turn between the running verdict and the accepted retake does not lose the retry sentence.
 		{2771, []takeWalkEvent{walkTakeTask, walkRefuseCharge, walkRestart, walkRunningVerdict,
 			walkTurnStart, walkTakeTask, walkTurnEnd, walkTakeTask}},
 		// A running verdict without a repeat gone report puts the retry sentence on the next take.
 		{3331, []takeWalkEvent{walkTakeTask, walkRefuseCharge, walkRestart, walkRunningVerdict, walkTakeTask}},
+		// Model rule: an unanswered handoff a false death dropped refuses a second compaction of the retake before its bound.
+		{4202, []takeWalkEvent{walkTakeTask, walkCompactStart, walkFalseDeath, walkTakeTask, walkCompactRefused}},
 		// Boot replay does not turn a late start into a cut of the returned task.
 		{8713, []takeWalkEvent{walkTakeTask, walkRefuseDeath, walkRestart, walkTurnStart, walkReplayDeath}},
 		// Model rule: an untyped death over an idle process that ran a turn still records its end.
 		{9797, []takeWalkEvent{walkTurnStart, walkStreaming, walkTakeTask, walkTurnEnd, walkTakeTask,
 			walkRefuseDeath, walkDisplacePod}},
-		// Model rule: an unanswered handoff a false death dropped refuses a second compaction of the retake before its bound.
-		{28144, []takeWalkEvent{walkStreaming, walkTurnEnd, walkTakeTask, walkCompactStart, walkFalseDeath,
-			walkStreaming, walkTakeTask, walkTurnEnd, walkTakeTask, walkCompactRefused}},
 	} {
 		t.Run(fmt.Sprintf("seed-%d", tc.seed), func(t *testing.T) {
 			history := walkTake(t, tc.seed)
@@ -202,7 +200,6 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 	var (
 		finish                     func(error, bool)
 		running, sawTurn           bool
-		recoveredCompaction        bool
 		droppedHandoff             bool
 		compactOverTake            bool
 		accepted, taskRan          bool
@@ -400,7 +397,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 		switch {
 		case finish != nil && !pushed:
 			events = append(events, walkCompactEnd)
-		case finish == nil && !running && !recoveredCompaction:
+		case finish == nil && !running:
 			events = append(events, walkCompactStart)
 		}
 		e := events[rng.IntN(len(events))]
@@ -464,7 +461,10 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			// A compaction that starts over an accepted take awaiting its turn guards that take
 			// until its handoff answers (compactStart, protectTake). A false death that drops that
 			// compaction without an answer leaves the guard, and while the same take awaits its turn
-			// again, Machine.Compact refuses a second one before the guard's bound passes.
+			// again, Machine.Compact refuses a second one before the guard's bound passes. The
+			// running verdict after a false death gives the claim back out of working where no turn
+			// runs (walkFalseDeath), so a compaction asked for right after it starts, or the guard
+			// refuses it where the retake awaits its turn.
 			wantRefused := droppedHandoff && accepted && !taskRan
 			h.m.mu.Lock()
 			protected := h.m.protectedRecovery()
@@ -593,10 +593,17 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 			if p := c.Pending; p == nil || p.Number != number || p.taken() != (running || taskRan) {
 				t.Fatalf("running verdict left pending %+v; want task %d retained only if its take-back failed", p, number)
 			}
+			// The running verdict gives the claim back from the dropped compaction with the end kept
+			// on it (returnDroppedCompaction, compactionOver): out of working, where a compaction can
+			// start again or the dropped handoff's guard refuses it (walkCompactStart), unless a turn
+			// started under the compaction still runs.
+			if c.Compacting || (c.State == StateWorking) != running {
+				t.Fatalf("running verdict left the claim %s with compacting=%t; want the compaction given back and the claim working only for a running turn (%t)",
+					c.State, c.Compacting, running)
+			}
 			if !running && !taskRan {
 				accepted, sentAgain = false, true
 			}
-			recoveredCompaction = !running
 			if !answered {
 				droppedHandoff = droppedHandoff || compactOverTake
 			}
@@ -717,7 +724,7 @@ func walkTake(t *testing.T, seed uint64) (history []takeWalkEvent) {
 				start(value)
 			}
 		case walkTurnEnd:
-			running, recoveredCompaction = false, false
+			running = false
 			endedTurns++
 			if taskRan && reportSequence == 0 {
 				reportSequence = endedTurns

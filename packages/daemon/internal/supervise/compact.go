@@ -256,7 +256,7 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // asked for in that window would be refused as one already running, after Machine.Compact had
 // already answered the first caller that its compaction was over (api's refuseState).
 //
-// It is kept on the machine (Machine.lostCompaction) for three readers. The first is endState,
+// It is kept on the machine (Machine.lostCompaction) for four readers. The first is endState,
 // which reads it, as it reads compacting, to tell the working the compaction left from a turn's
 // for each of its own readers: the record of what the process's end cut off (recordEnd), the
 // controller keeper's end of a turn open past its bound (endTurnPastBound) and the stall
@@ -269,19 +269,24 @@ func (m *Machine) ownsCompaction(generation uint64) bool {
 // fence, which keeps on it the compaction's end that comes while it is dropped (Machine.fence,
 // compacting.ended). The third is a verdict over the same process that finds it running after
 // all, which ends the death and gives the claim the compaction back (returnDroppedCompaction).
+// The fourth, for a claim that keeps take bookkeeping, is compactionWithoutTurn (turncount.go),
+// which reads the claim's working as that compaction's with no turn under it, as for a
+// compaction in flight, wherever turn evidence is read over that working: an answer that a turn
+// runs (answerView), a start frame (turnStartedWhileBusy), an end frame (turnEnded) and a
+// take's report that comes before its turn's start (startedUnseen).
 // So the dropped compaction stays on the machine until a turn starts over the claim
 // (turnStarted, turnStartedWhileBusy), a turn's end takes the claim out of working (turnEnded),
 // the let-go clears it (letGo), a running verdict gives it back, or, for a claim that keeps take
 // bookkeeping, the agent's word shows its working over (clearLostCompaction); a second gone
 // verdict over the same dead process, which finds no compaction in flight, leaves it as it is.
 //
-// What the drop gives up is the compaction's one reader that is not its end, endState, the fence
-// or the running verdict: a late agent_end from the dead connection is no longer recorded on the
-// compaction (turnStartedWhileBusy, turnEnded) but read as the end of the claim's own turn, which
-// writes the turn's end line and idles the claim. Nothing is sent on it, since every send of a
-// claim whose launch waits its turn waits with it (sendPending's launchWaits), and the wake's turn
-// relaunches an idle claim exactly as it relaunches a working one. The record then reads the idle
-// claim as it stands.
+// What the drop gives up is the compaction's one reader that is not its end, endState, the fence,
+// the running verdict or compactionWithoutTurn: a late agent_end from the dead connection is no
+// longer recorded on the compaction (turnStartedWhileBusy, turnEnded) but read as the end of the
+// claim's own turn, which writes the turn's end line and idles the claim. Nothing is sent on it,
+// since every send of a claim whose launch waits its turn waits with it (sendPending's
+// launchWaits), and the wake's turn relaunches an idle claim exactly as it relaunches a working
+// one. The record then reads the idle claim as it stands.
 func (m *Machine) compactionLostProcess() {
 	if m.compacting != nil {
 		m.lostCompaction, m.compacting = m.compacting, nil

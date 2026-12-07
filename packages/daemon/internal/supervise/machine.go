@@ -2321,8 +2321,10 @@ type Machine struct {
 	// (endTurnPastBound), the stall backstop's end of a stalled turn (backstopStalledTurn) and,
 	// for a take, cutsTurn (recordGoneEnd, interruptedTake, reportMissedAtDeadline,
 	// suspendTakeAtTimeout). Beside endState, only the fence that keeps the compaction's end on it
-	// (Machine.fence) and the running verdict that gives it back (returnDroppedCompaction) read it:
-	// for the rest of the daemon the compaction is gone. It is memory only, as compacting is.
+	// (Machine.fence), the running verdict that gives it back (returnDroppedCompaction) and, for a
+	// claim that keeps take bookkeeping, compactionWithoutTurn (turncount.go), which reads the
+	// claim's working as that compaction's with no turn under it, read it: for the rest of the
+	// daemon the compaction is gone. It is memory only, as compacting is.
 	lostCompaction *compacting
 	// heldStopBack is the state the claim's held suspension finds it in when it runs at the end of
 	// the turn, or of the compaction, the claim is still stored working for (suspendHeldAtEnd):
@@ -4169,10 +4171,13 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 	case CompactEnded:
 		// The end of a compaction the claim no longer owns decides nothing, and it is answered
 		// rather than dropped: Machine.Compact reads what became of the compaction from this one
-		// answer, which is the only one made under the lock the claim moves behind. Its only effect
-		// is on the handoff guard: Oh My Pi answered, so no handoff still runs in the session, and a
-		// take accepted over the dropped compaction (protectTake) needs no guard (compactEnded does
-		// the same for an end the claim owns). An unanswered end leaves the guard to its bound.
+		// answer, which is the only one made under the lock the claim moves behind. It has two
+		// effects. The first is on the handoff guard: Oh My Pi answered, so no handoff still runs in
+		// the session, and a take accepted over the dropped compaction (protectTake) needs no guard
+		// (compactEnded does the same for an end the claim owns); an unanswered end leaves the guard
+		// to its bound. The second is on the compaction a gone verdict dropped: the end is kept on
+		// it (compacting.ended), for the verdict that gives the claim back with it
+		// (returnDroppedCompaction).
 		if !m.ownsCompaction(ev.Generation) {
 			if g := m.handoff; ev.Answered && g != nil && g.generation == ev.Generation {
 				m.cancelProtectedAsk()
