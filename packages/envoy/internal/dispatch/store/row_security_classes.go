@@ -278,6 +278,11 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"message_block_state":         {RowSecurityThroughMessage, reasonThroughMessage},
 	"message_block_refs":          {RowSecurityThroughMessage, reasonThroughMessage},
 	"user_agent_thread_dismissed": {RowSecurityThroughMessage, reasonThroughMessage},
+	"message_send_request_keys": {RowSecurityThroughMessage, "the message it names (message_id), under the row security of messages: " +
+		"a direct Send's request key, which a request inserts under its viewer in the write batch that inserts the message (api's createStoredMessage) " +
+		"and reads under its viewer only for the messages of the viewer's own that the agent conversation reads have just read under it " +
+		"(api's sendRequestKeys), and a read at a cut reads beside the messages shadow (asof.CutReadTables); the carry " +
+		"(20261206082611) writes it as the owner, and no write changes or deletes a row after its insert (20261206113030)"},
 
 	// PB: a comment or a message.
 	"post_body_history": {RowSecurityCommentOrMessage, "the comment or the message it names, whichever is set, under its own row security"},
