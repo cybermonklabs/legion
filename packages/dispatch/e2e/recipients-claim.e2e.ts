@@ -1,4 +1,6 @@
 /** @stack real claims and routes the server computes, with live card updates */
+import type { LiveClientFrame, LiveServerFrame } from "@legion/contracts";
+
 import { MIN_REFETCH_INTERVAL_MS } from "../web/src/api/query-refresh";
 
 import { setLiveSessions } from "./agents";
@@ -14,7 +16,9 @@ import {
   releaseClaim,
 } from "./api";
 import { inboxRow } from "./inbox-pane";
-import { expect, test } from "./test";
+import { gateListFrames, listFrames } from "./list-views";
+import { isLiveSocketUrl } from "./live-socket-watch";
+import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
 // A person's answer and replies on an ask reach the ask's followers, the session holding the
@@ -27,6 +31,47 @@ const routed = "e2e-reach-routed";
 // A row that waits out the listener roster (routeRosterTTL, five seconds) sees the refreshed read
 // only on its next probe, and the default ladder probes once a second after the first second.
 const ROSTER = { intervals: [50, 50, 100, 200, 500], timeout: 15_000 };
+
+/** Routes the page's live socket to Dispatch and hands on each frame of its Inbox view with the
+ *  row of `askId`, in a snapshot's body or among a delta's upserts, carrying `fields` over its
+ *  thread's own: the Inbox's rows come in that view's frames, not in a route a row can fake. */
+async function fakeInboxThread(
+  page: Page,
+  askId: string,
+  fields: Readonly<Record<string, unknown>>
+): Promise<void> {
+  await page.routeWebSocket(isLiveSocketUrl, (route) => {
+    const server = route.connectToServer();
+    server.onClose((code, reason) =>
+      route.close({
+        ...(code === undefined ? {} : { code }),
+        ...(reason === undefined ? {} : { reason }),
+      })
+    );
+    const inbox = new Set<string>();
+    route.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as LiveClientFrame;
+      if (frame.type === "subscribe" && frame.view.kind === "inbox") inbox.add(frame.sub);
+      server.send(message);
+    });
+    server.onMessage((message) => {
+      const frame = JSON.parse(String(message)) as LiveServerFrame;
+      const rows =
+        frame.type === "snapshot" && inbox.has(frame.sub) && "asks" in frame.body
+          ? frame.body.asks
+          : frame.type === "delta" && inbox.has(frame.sub)
+            ? frame.items.asks?.upsert
+            : undefined;
+      const row = rows?.find(({ id }) => id === askId);
+      if (row === undefined) {
+        route.send(message);
+        return;
+      }
+      Object.assign(row.thread, fields);
+      route.send(JSON.stringify(frame));
+    });
+  });
+}
 
 // @pr: A claim the server settles: the ask card names the claimant and the route, and a release drops the claimant with no reload.
 test("the ask card lists the issue's claimant and route, and drops the claimant on release without a reload @pr", async ({
@@ -246,7 +291,7 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
   // The listener answering nothing is forced on the real reads: the issue, the ask's thread and
-  // the Inbox rows keep every other field the server sent.
+  // the Inbox rows, which come in the Inbox's live view, keep every other field the server sent.
   const unknownReach = {
     route_holder: null,
     route_status: "unknown",
@@ -262,16 +307,7 @@ test("unfollowing a follower while a role route's holder is unknown says the rou
     const body = (await response.json()) as Record<string, unknown>;
     await route.fulfill({ json: { ...body, ...unknownReach }, response });
   });
-  await page.route("**/api/v1/inbox*", async (route) => {
-    const response = await route.fetch();
-    const rows = (await response.json()) as { id: string; thread: Record<string, unknown> }[];
-    await route.fulfill({
-      json: rows.map((row) =>
-        row.id === ask.id ? { ...row, thread: { ...row.thread, ...unknownReach } } : row
-      ),
-      response,
-    });
-  });
+  await fakeInboxThread(page, ask.id, unknownReach);
   try {
     await page.goto(`/issues/${issue.key}`);
     const headerMarker = page.getByTestId("issue-route-unknown");
@@ -402,27 +438,13 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
 
   const alice = await asUser(browser, "alice");
   const page = await alice.newPage();
-  // The Inbox's first load is composed now, before the claim, and held until the claim has been
-  // handled. No cached thread names the ask yet, so the claim's refresh of the threads on its
-  // issue reaches nothing: only the issue's mark sends the card that mounts from this body to the
-  // ask endpoint. Every later request reaches the server.
-  const firstFetched = Promise.withResolvers<void>();
-  const releaseFirst = Promise.withResolvers<void>();
-  let staleClaimant: unknown;
-  let inboxRequests = 0;
-  await page.route("**/api/v1/inbox*", async (route) => {
-    inboxRequests += 1;
-    if (inboxRequests === 1) {
-      const response = await route.fetch();
-      const rows = (await response.json()) as { id: string; thread: { claimant: unknown } }[];
-      staleClaimant = rows.find((row) => row.id === ask.id)?.thread.claimant;
-      firstFetched.resolve();
-      await releaseFirst.promise;
-      await route.fulfill({ response });
-      return;
-    }
-    await route.fallback();
-  });
+  // The Inbox's first load is its live view's snapshot, composed as the page subscribes, before
+  // the claim, and held until the claim has been handled. No cached thread names the ask yet, so
+  // the claim's refresh of the threads on its issue reaches nothing: only the issue's mark sends
+  // the card that mounts from this body to the ask endpoint. Every request reaches the server, and
+  // the view's later frames stay held, so no later answer of the list brings the claim.
+  const gate = await gateListFrames(page, "inbox", { holding: true });
+  const lists = listFrames(page);
   const streamOpened = page.waitForEvent(
     "websocket",
     (socket) => new URL(socket.url()).pathname === "/ws/live"
@@ -438,7 +460,16 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     // The claim goes out once the page's live socket is open and the sidebar has read its pinned
     // list, so its flush reaches the page while the Inbox load it is timed against is still in
     // flight, and the rename after it is seen by a pinned list already loaded.
-    await Promise.all([firstFetched.promise, streamOpened, firstPinnedRead]);
+    await Promise.all([
+      expect.poll(() => gate.held()).toBeGreaterThan(0),
+      streamOpened,
+      firstPinnedRead,
+    ]);
+    const first = lists.of("inbox").find(({ frame }) => frame.type === "snapshot")?.body;
+    const staleClaimant =
+      first !== undefined && "asks" in first
+        ? first.asks.find((row) => row.id === ask.id)?.thread.claimant
+        : undefined;
     expect(staleClaimant).toBeNull();
 
     await claimIssue(issue.key, { actor: claimant, as: "agent" });
@@ -447,7 +478,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     const renameHandled = pinnedListRead();
     await patchIssue(other.key, { title: "Renamed after the claim" });
     await renameHandled;
-    releaseFirst.resolve();
+    gate.release(1);
     await navigation;
 
     // The card mounts from the body that names no claimant, and shows the claim anyway.
@@ -462,7 +493,7 @@ test("a claim that lands while the Inbox is loading reaches the card that mounts
     await expect(claimRow).toContainText("Claimant (e2e)");
     await expect(claimRow).toContainText("via claim");
   } finally {
-    releaseFirst.resolve();
+    gate.release();
     await alice.close();
   }
 });

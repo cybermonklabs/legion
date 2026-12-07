@@ -5,7 +5,7 @@
  *  focus and layout as writes, held reads, and live updates change the rows and controls the
  *  reader can reach */
 import { IDEMPOTENCY_KEY_COMMITTED, ISSUE_STATUSES } from "@legion/contracts";
-import type { Locator, Request, Route } from "@playwright/test";
+import type { Locator, Route } from "@playwright/test";
 import { CONTROL, NARROW_BELOW } from "../web/src/components/control-names";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import { agentRow, plannerSession, seedAgents, setInterests, setLiveSessions } from "./agents";
@@ -67,6 +67,7 @@ import { focusThePage } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
 import { rowSnooze } from "./keyboard-inbox";
 import { modKey } from "./keyboard-palette";
+import { gateListFrames, reportedListViews } from "./list-views";
 import { sql } from "./psql";
 import { hasReadingPane, isPhone } from "./reading-pane";
 import { navigateInApp } from "./sends";
@@ -5930,19 +5931,20 @@ test("the Inbox bar's Snooze with the row marked last cut by 70% at the list's b
 // bar goes in, while the read that will end their names is still out (builds Jobs
 // `infra-3135-infra-3135-r30t-heldp` and `-r30v-namep`, Chromium: the rows and the bar gone 14 ms
 // after the writes landed, the read asked at once and held, the landing made while both names
-// stood, and the names ended two seconds later, when the list adopted that read). So with every
-// read of the Inbox held for two seconds, the landing is made while the read is still held, on the
-// row now at the snoozed rows' place. Then each read the route held is let go, and once the answer
-// of every one of them has reached the page and the page has drawn two frames after it, the focus
-// is still on that landing and the snoozed rows are still gone: a name that outlives the write
-// neither holds the landing back nor moves it once the read that ends it is adopted. The row waits
-// for those answers themselves, since a read the route lets go is not yet a read the page has: two
-// frames after the route let go can come before the answer arrives, and would read the page as the
-// held read left it. `@firefox` and `@webkit`: WebKit drew a snoozed row in its band in a commit
-// after its write had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the row runs in
-// each engine.
-// Hold only Inbox reads, not the Snooze write. Focus can move as soon as the rows leave.
-// SLOW(>=2s): thirty asks seeded, and the reads of the Inbox held for two seconds.
+// stood, and the names ended two seconds later, when the list adopted that read). The Inbox's rows
+// come in its live view's frames, so with every frame of that view held from the pick on
+// (`gateListFrames`), the landing is made while the view's answer to the write is still held, on
+// the row now at the snoozed rows' place. Then the held frames are let go, and once the page's
+// socket has taken the last of them and the page has drawn two frames after it, the focus is still
+// on that landing and the snoozed rows are still gone: a name that outlives the write neither holds
+// the landing back nor moves it once the answer that ends it is adopted. The row waits for the page
+// to take those frames themselves, since a frame the route lets go is not yet a frame the page
+// has: two frames after the route let go can come before the frame arrives, and would read the
+// page as the held view left it. `@firefox` and `@webkit`: WebKit drew a snoozed row in its band
+// in a commit after its write had settled (builds Job `infra-3135-infra-3135-r30f-s70p`), so the
+// row runs in each engine.
+// Hold only the Inbox view's frames, not the Snooze write. Focus can move once the rows leave.
+// SLOW(>=2s): thirty asks seeded, and the Inbox view's frames held from the pick to the landing.
 test("the Inbox bar's Snooze with the Inbox's own read held lands while the read is out, on the row now at the snoozed rows' place, and the held read's answer moves nothing once the page has it @firefox @webkit", async ({
   page,
 }) => {
@@ -5954,6 +5956,7 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
     await createAsk(owner.key, { question: `Ask ${index}: which way?` }, SURFACE_SESSION);
   }
   const bar = page.getByRole("toolbar", { name: "Selected rows" });
+  const gate = await gateListFrames(page, "inbox");
   await page.goto("/?group=none");
   await expect.poll(() => page.locator("[data-inbox-row]").count()).toBeGreaterThanOrEqual(20);
   const ids = await page
@@ -5965,20 +5968,8 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   // The lower row first, so the row marked last is the upper one.
   for (const id of [lower, upper]) await inboxRow(page, id).getByRole("checkbox").first().check();
   await expect(bar).toBeVisible();
-  // From here on every read of the Inbox is held for two seconds. `heldNow` counts the reads held
-  // at this moment, and `unanswered` keeps each read the route held until its answer has reached
-  // the page, or until it failed: a read the page cancels while it is held brings no answer.
-  let heldNow = 0;
-  const unanswered = new Set<Request>();
-  page.on("requestfinished", (request) => unanswered.delete(request));
-  page.on("requestfailed", (request) => unanswered.delete(request));
-  await page.route(/\/api\/v1\/inbox(?:\?|$)/u, async (route) => {
-    unanswered.add(route.request());
-    heldNow += 1;
-    await new Promise((settle) => setTimeout(settle, 2_000));
-    heldNow -= 1;
-    return route.fallback();
-  });
+  // From here on every frame of the Inbox's view is held, until the row lets them go.
+  gate.hold();
   const trigger = listTrigger(bar, "Snooze selected asks");
   await trigger.focus();
   await page.keyboard.press("Enter");
@@ -5988,15 +5979,24 @@ test("the Inbox bar's Snooze with the Inbox's own read held lands while the read
   await page.keyboard.press("Enter");
   const landing = inboxRow(page, after);
   await expect(landing).toBeFocused({ timeout: 1_500 });
-  expect(heldNow, "no read of the Inbox was out when the landing was made").toBeGreaterThan(0);
+  // The view's answer to the write came, and was held: the page did not have it when the landing
+  // was made.
+  await expect
+    .poll(() => gate.held(), {
+      message: "no answer of the Inbox's view was out when the landing was made",
+      timeout: 15_000,
+    })
+    .toBeGreaterThan(0);
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0);
   await expect(page.locator(`[data-inbox-row="${lower}"]`)).toHaveCount(0);
-  // The route lets every held read go, and is taken off, so no later read is held.
-  await expect.poll(() => heldNow, { timeout: 15_000 }).toBe(0);
-  await page.unroute(/\/api\/v1\/inbox(?:\?|$)/u);
-  // Each held read's answer reaches the page, and the page draws two frames after the last of
-  // them, in which the list adopts it: the focus stays where the landing put it.
-  await expect.poll(() => unanswered.size, { timeout: 15_000 }).toBe(0);
+  // The route lets every held frame go, and holds no later one.
+  const last = Number(gate.heldFrames().at(-1)?.seq);
+  gate.release();
+  // The page's socket takes the last of them, and the page draws two frames after it, in which
+  // the list adopts it: the focus stays where the landing put it.
+  await expect
+    .poll(async () => (await reportedListViews(page)).inbox?.seq ?? 0, { timeout: 15_000 })
+    .toBeGreaterThanOrEqual(last);
   await nextFrames(page);
   await expect(landing).toBeFocused();
   await expect(page.locator(`[data-inbox-row="${upper}"]`)).toHaveCount(0);
