@@ -1031,6 +1031,35 @@ test("a pasted row of 656,014 characters of nested output tags is read within 1,
   expect(took).toBeLessThan(1_000)
 })
 
+// The escape-code strip runs over every word of a command's output, so its time grows with the
+// output's length and no faster: an output that opens many 8-bit device control strings (U+0090)
+// and ends none is read as fast as one that opens one
+// (dispatch://LINUX-2501/comment/5d815b54-b7fe-43f0-8e54-3c142503755d, item 3).
+test("a command output of 510,000 characters that opens 10,000 control strings is read within 1,000 ms", () => {
+  const live = harness()
+  const printed = `\u0090${"x".repeat(50)}`.repeat(10_000)
+  const row = `<local-command-stdout>${printed}</local-command-stdout>`
+  expect(row).toHaveLength(510_045)
+  const started = performance.now()
+  live.feed(bashRow(row, "row-open-strings", "composer"))
+  const shown = messages(live.replay())
+  const took = performance.now() - started
+
+  expect(shown.map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-open-strings",
+      [
+        { text: "Claude Code command output:", type: "text" },
+        {
+          text: capAgentStreamText("x".repeat(500_000), AGENT_STREAM_LIMITS.partChars),
+          type: "text",
+        },
+      ],
+    ],
+  ])
+  expect(took).toBeLessThan(1_000)
+})
+
 // Claude Code files any user row whose last text starts with one of its command tags by the
 // `command` door, under the row's own origin: `composer` for words a person typed, a plugin's
 // `asUser` for a Dispatch Send. Only a row whose whole text is the shape Claude Code writes is
