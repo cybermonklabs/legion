@@ -20,10 +20,11 @@ import (
 )
 
 // publishDeliveryWindow bounds a confirmed send through POST /v1/messages/publish, counted from the
-// request's arrival: every read, forward and pause of the send happens inside it. It keeps the
-// answer inside envoy-client's 5 s attempt, the Legion daemon's 10 s client and the listener's 10 s
-// write timeout, and leaves room for two forwards of roleForwardTimeout, so a forward the stream
-// did not acknowledge storing is made again.
+// request's arrival on the route's clock (listenerDeps.clk, publishHandler), which a test may hold
+// still: every read, forward and pause of the send happens inside it. It keeps the answer inside
+// envoy-client's 5 s attempt, the Legion daemon's 10 s client and the listener's 10 s write
+// timeout, and leaves room for two forwards of roleForwardTimeout, so a forward the stream did not
+// acknowledge storing is made again.
 const publishDeliveryWindow = 4 * time.Second
 
 // publishRetryPause is the wait between one failed attempt of a confirmed send and the next, so a
@@ -88,11 +89,25 @@ func (o sendOutcome) deliveryStatus() string {
 	}
 }
 
-// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it:
-// roleForwardTimeout, or what is left of the send when that is less.
-func forwardWindow(ctx context.Context) time.Duration {
+// forwardWindow is one forward's wait for the stream's acknowledgement that it stored it, read
+// from ctx, the send's window on the routes' clock as publishHandler shows it
+// (clock.WithShownDeadline): roleForwardTimeout, or what is left of the send when that is less. On
+// the real clock ctx reports the send's deadline. A fake's window context keeps its deadline to
+// itself and is shown one that bounds nothing, so the window is roleForwardTimeout, and the send
+// ends when ctx does: when a test moves the routes' clock past the send's window. The window is
+// the forward's bound: the forward (startRoleForward, through listenerDeliveryHandlerConfig's
+// forwardRole) is made with bus.Client.StartRequestStoredWithin under a context of that window on
+// the clock startRoleForward was built on (clock.Real in production; the held clock of a rig that
+// holds the configuration's bounds, holdDeliveryBounds), and its publish and its read of the
+// stream's acknowledgement end when that context does. A client with a request wait of its own
+// (bus.Client.RequestWait, which only a test sets: the time left to its shared give-up, or a test
+// build's storeRequestWaitBuild or listenerRequestWaitOptions) waits that in place of
+// roleForwardTimeout, so a forward the server answers late is not ended at 2 s of a loaded
+// machine: on the real clock one it never answers ends at that wait, and on a held clock the row
+// fails at its own wait.
+func forwardWindow(ctx context.Context, client *bus.Client) time.Duration {
 	deadline, _ := ctx.Deadline()
-	return min(roleForwardTimeout, time.Until(deadline))
+	return min(cmp.Or(client.RequestWait(), roleForwardTimeout), time.Until(deadline))
 }
 
 // pauseBeforeRetry waits publishRetryPause, or until ctx ends, and reports whether the send has time
@@ -834,9 +849,10 @@ func (s *roleSend) settledBeforeForward(ctx context.Context, entry session.Sessi
 // keeps nothing.
 // Each attempt forwards the same envelope, until the send meets a withdrawn frame (below), under
 // the role forward's dedupe key and under one Nats-Msg-Id, the key and the holder's subject
-// (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout, for the
-// stream's acknowledgement that it stored it; that acknowledgement is the send's 200, since the
-// holder answers nothing and reads the stored copy from its session consumer (startRoleForward).
+// (bus.ForwardMsgID), and waits what is left of the send, at most roleForwardTimeout or the
+// client's request wait a test sets (forwardWindow), for the stream's acknowledgement that it
+// stored it; that acknowledgement is the send's 200, since the holder answers nothing and reads
+// the stored copy from its session consumer (startRoleForward).
 // The stream, which captures agent subjects, therefore keeps one copy of the forward however many
 // attempts there are. Every read takes ctx, the send's window, so none outlasts it: a send whose
 // window ends is answered 504, unless its last forward ended while an earlier forward under its
@@ -914,7 +930,7 @@ func sendToRole(ctx context.Context, w http.ResponseWriter, scope *edgeScope, re
 					return
 				}
 			}
-			window := forwardWindow(ctx)
+			window := forwardWindow(ctx, d.client)
 			if window <= 0 {
 				send.windowEnded(inProcess)
 				return

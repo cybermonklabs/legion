@@ -6,11 +6,19 @@
 -- now(), on the move into one of those states from a state that is none of them, keeps it on a
 -- move between two of them, and clears it on a write in any other state (the claim store's
 -- upsertClaim). The slots reading weighs it, the moment such a claim's start began, beside the
--- task the claim holds and every start and wake of its role on its way, and takes the oldest
+-- task the claim holds and every start and wake of that claim on its way, and takes the oldest
 -- (record.Store.HolderClaims, record.HolderClaimFacts): an architect retried or woken with no
 -- task, which read as working with no time before. It is null on every claim the upgrade finds,
 -- so a claim starting at the upgrade reads with no time until its next move into a start. It
 -- changes no outbox kind and no queued row.
+--
+-- At a rollback, first run 20261203182606_release_suspends_claims, then
+-- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent,
+-- where the rollback runs them. Next run, in this order:
+-- 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,
+-- 20261205174728_release_cyber_policy_holds, this claim-start way back,
+-- 20261204085751_cap_prompt, then the older releases.
+-- Newest means the newest to reach main, not the largest migration stamp.
 --
 -- There is no down file. This directory keeps none — migrations here are forward-only — so the way
 -- back is the one transaction that closes this header, its last paragraph (migrations.WayBack), run

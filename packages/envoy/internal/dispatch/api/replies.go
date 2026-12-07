@@ -15,6 +15,8 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -35,14 +37,15 @@ import (
 // user_agent_thread_dismissed (20261105093505), since an Agent row has no user_threads row to
 // carry one.
 //
-// A thread stays in the Inbox, read or not, until the person dismisses it (api/inbox_dismiss.go):
-// state=inbox answers what is in it, state=dismissed what has been taken out of it, and
-// state=unread, the default, answers the unread rows the Inbox's count reads.
+// Marking a thread read changes its unread state, not its Inbox membership. Dismissing it removes
+// it from the Inbox, whether the person presses Dismiss (inbox_dismiss.go) or sends an eligible
+// answer or reply (own_dismiss.go). state=inbox lists threads still in the Inbox, state=dismissed
+// lists threads taken out, and state=unread, the default, answers the unread rows the Inbox's
+// count reads.
 //
-// The Agent half - the statements each state reads those rows through, the row read and the
-// session names the page shows - is api/replies_agent.go's. This file holds the /api/v1 route's
-// handler, listMyReplies (v2_logs.go holds the /api/v2 one's, listMyThreadsV2), the Reply half and
-// what the two share.
+// The Agent half's statements and row scan are in replies_agent.go. This file holds the
+// /api/v1 route's handler, listMyReplies (v2_logs.go holds /api/v2's listMyThreadsV2), the Reply
+// half and what the two share.
 
 // myRepliesOwner is the filter every Reply read shares: the caller's rows ($1, their canonical
 // login), narrowed to one issue ($2, empty for any) or one project document ($3, null for any),
@@ -188,8 +191,8 @@ const myRepliesDismissedCut = `
 		limit $4`
 
 // myRepliesPageRest is what every state selects over the rows the cut kept. The unread count
-// reads an ask's answer as a write in its thread as the ask's node holds it (askNodeAnswererOf,
-// askNodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
+// reads an ask's answer as a write in its thread as the ask's node holds it (asks.NodeAnswererOf,
+// asks.NodeAnsweredAtOf), as every read of an answer reads it (R3). A row carries the priority its
 // issue resolves to and its source beside the issue's own (refs.IssuePriorityTerms), climbed once
 // for the page from the issues of its rows (`subjects`), never once per row. The subjects keep the
 // issue of every row, an issue twice where two of its threads are on the page: the terms answer
@@ -271,10 +274,10 @@ var myRepliesPageRest = `
 			select c.created_at, c.author from comments c
 			where p.kind = 'ask' and c.ask_id = p.thread_id
 			union all
-			select ` + askNodeAnsweredAtOf("ac") + `,
-			       jsonb_build_object('kind', 'user', 'id', ` + askNodeAnswererOf("ac") + `)
+			select ` + asks.NodeAnsweredAtOf("ac") + `,
+			       jsonb_build_object('kind', 'user', 'id', ` + asks.NodeAnswererOf("ac") + `)
 			from asks ac
-			where p.kind = 'ask' and ac.id = p.thread_id and ` + askNodeAnswererOf("ac") + ` is not null
+			where p.kind = 'ask' and ac.id = p.thread_id and ` + asks.NodeAnswererOf("ac") + ` is not null
 			union all
 			select c.created_at, c.author from comments c
 			where p.kind = 'comment' and (c.id = p.thread_id or c.reply_to = p.thread_id)
@@ -743,8 +746,34 @@ func (s *server) readMyReplies(ctx context.Context, caller model.Actor, read myR
 	if state == myRepliesStateDismissed && !forward && limit != nil && len(rows) == *limit {
 		response.NextCursor = myRepliesCursorOf(rows[len(rows)-1])
 	}
-	if err := nameAgentSessions(ctx, tx, rows); err != nil {
-		return model.MyRepliesResponse{}, err
+	// Enrich only the rows on the cut page, in the same snapshot as the reads that picked it.
+	showGates := state == myRepliesStateInbox || state == myRepliesStateDismissed
+	var issueKeys, sessions []string
+	for index := range rows {
+		row := &rows[index]
+		if showGates && row.Issue != nil {
+			issueKeys = append(issueKeys, row.Issue.Key)
+		}
+		if row.Session != nil {
+			sessions = append(sessions, row.Session.ID)
+		}
+	}
+	if len(issueKeys) != 0 || len(sessions) != 0 {
+		var batch pgx.Batch
+		gates := queueApprovalGates(ctx, &batch, issueKeys)
+		titles := delivery.QueueSessionTitles(&batch, sessions)
+		if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
+			return model.MyRepliesResponse{}, fmt.Errorf("read my replies' page details: %w", err)
+		}
+		for index := range rows {
+			row := &rows[index]
+			if issue := row.Issue; issue != nil && gates != nil {
+				row.ApprovalGate = gates[issue.Key]
+			}
+			if session := row.Session; session != nil {
+				session.Name = delivery.SessionTitle(titles, session.ID)
+			}
+		}
 	}
 	if err := tx.Commit(ctx); err != nil {
 		return model.MyRepliesResponse{}, fmt.Errorf("read my replies: %w", err)
@@ -914,7 +943,7 @@ func (s *server) readMyReplyRows(
 
 // answerReplyRows sets the reply of each row of read that answered names, a row whose newest write
 // by somebody else is its ask's answer, from that answer as the ask's node holds it
-// (askAnswerRead), as every read of an answer reads it (R3): kind answer, the answerer as its
+// (asks.ReadAnswer), as every read of an answer reads it (R3): kind answer, the answerer as its
 // author, and the answer's options and then its text, joined by " - ", as its first line, cut as
 // the page cuts every other first line (refs.FirstLine), so no reference is cut in half. A row
 // whose ask holds no answer as its node holds it keeps the reply the page's statement read for it,
@@ -933,7 +962,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		ids[index] = read[row].ThreadID
 		rowOf[read[row].ThreadID] = row
 	}
-	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+askNodeAnswerColumn+` from asks a where a.id = any($1::uuid[])`, ids)
+	rows, err := tx.Query(ctx, `select a.id::text, a.state, a.answer, `+asks.NodeAnswerColumn("a")+` from asks a where a.id = any($1::uuid[])`, ids)
 	if err != nil {
 		return fmt.Errorf("read the answers of my replies: %w", err)
 	}
@@ -944,7 +973,7 @@ func answerReplyRows(ctx context.Context, tx pgx.Tx, read []model.MyReplyRow, an
 		if err := rows.Scan(&id, &state, &answer, &nodeAnswer); err != nil {
 			return fmt.Errorf("scan the answer of my reply: %w", err)
 		}
-		ask, err := askAnswerRead(id, state, answer, nodeAnswer)
+		ask, err := asks.ReadAnswer(id, state, answer, nodeAnswer)
 		if err != nil {
 			return err
 		}

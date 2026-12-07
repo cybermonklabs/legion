@@ -37,7 +37,7 @@ body: |-
     slots line, `admission.slots.line`, which every plugin prints, gives that oldest time at every
     contract.
 
-    Migration `20261206205144_claim_process_lifetime` adds eight private columns to `claims`. They
+    Migration `20261207224058_claim_process_lifetime` adds eight private columns to `claims`. They
     record when a report first found the process gone, bind that fact to its launch generation and
     incarnation, record the turn-end undo, and bind the queued-start time to the current launch.
     The reading also uses `claims.starting_since`, added by migration

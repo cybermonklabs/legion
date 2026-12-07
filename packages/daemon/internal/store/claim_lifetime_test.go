@@ -91,7 +91,7 @@ func TestAClaimsProcessLifetimeAndQueuedStartRoundTripIndependently(t *testing.T
 // that writer could not have cleared.
 func TestTheClaimsProcessLifetimeUpgradeAndWayBackInventNoHistoricTimes(t *testing.T) {
 	t.Parallel()
-	const version = 20261206205144
+	const version = 20261207224058
 	st := emptyStore(t)
 	migrateThrough(t, st, version-1)
 	execAll(t, st, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,

@@ -34,7 +34,7 @@ import { plainWrite, useWrites, type WriteKind } from "./write-store";
  *  opening it. */
 export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Omit<
   UseMutationOptions<TData | null, DefaultError, TVariables, TContext>,
-  "mutationFn" | "networkMode"
+  "mutationFn" | "networkMode" | "onSuccess"
 > & {
   /** What the shell's pending-writes indicator names this write, in the reader's words. */
   readonly label: (variables: TVariables) => string;
@@ -57,6 +57,14 @@ export type KeyedWriteOptions<TData, TVariables, TContext, D = null, K = D> = Om
    *  rollback in its place before the hold ends. A write of queries other people write names its
    *  event, or holds nothing. */
   readonly holds?: (variables: TVariables) => ReadHold;
+  /** A press whose onSuccess refreshes its own queries even when Dispatch kept no answer. */
+  readonly refreshesUnanswered?: (variables: TVariables) => boolean;
+  readonly onSuccess?: (
+    data: TData | null,
+    variables: TVariables,
+    result: TContext,
+    context: MutationFunctionContext
+  ) => unknown;
   /** `false` for a write that goes under no key whatever its method (`WriteSpec.keyed`). */
   readonly keyed?: false;
 } & KeyedWriteMade<TData, TVariables> &
@@ -322,6 +330,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
   onMutate,
   onSettled,
   onSuccess,
+  refreshesUnanswered,
   request,
   target,
   write,
@@ -369,6 +378,7 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         kind: (kind ?? plainWrite) as WriteKind<D, K>,
         label: label(variables),
         presentation: "indicator",
+        refreshesUnanswered: refreshesUnanswered?.(variables),
       } as const;
       return (
         write === undefined
@@ -443,7 +453,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         UseMutateFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
+      const press = {
+        key: newSendKey(),
+        variables: variables as TVariables,
+      };
       newestMade.current = press;
       makePress(press, pressCallbacks(callbacks));
     },
@@ -455,7 +468,10 @@ export function useKeyedWrite<TData, TVariables = void, TContext = unknown, D = 
         UseMutateAsyncFunction<TData | null, DefaultError, TVariables, TContext>
       >
     ) => {
-      const press = { key: newSendKey(), variables: variables as TVariables };
+      const press = {
+        key: newSendKey(),
+        variables: variables as TVariables,
+      };
       newestMade.current = press;
       return makePressAsync(press, pressCallbacks(callbacks));
     },
