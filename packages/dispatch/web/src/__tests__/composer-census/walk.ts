@@ -6,7 +6,9 @@
  * (`CALL_WRAPPERS`). `readTrees` (`trees.ts`) walks up from each mount and each place once and
  * keeps the walk on it (`Mount.walked`, `Edge.walked`): the trees read its branches, keys, routes
  * and early returns, and the forms (`forms.ts`) read the same items and each element it passes,
- * so the two never read two walks that could differ.
+ * so the two never read two walks that could differ. The place of a page of `ROUTES`, which
+ * `app.tsx` draws in a map over `ROUTES`, is not walked: `readTrees` gives it the route lines of
+ * its entry instead (`routeWalk`).
  */
 import * as ts from "typescript";
 
@@ -57,7 +59,9 @@ export interface Item {
   /** Whether the walk reached it inside a component it does not climb out of, whose props its
    *  callers decide: a slot's receiver, or the component registering a function it followed. */
   readonly inside: boolean;
-  /** The element the walk ends at, where it reached a route. */
+  /** Whether the item is a route line, where a climb stops: the walk makes one where it reaches
+   *  the element of a `<Route>`, and `readTrees` gives the place of a page of `ROUTES` one for
+   *  each path of its entry (`routeWalk`). */
   readonly route?: boolean;
   /** The expression the item turns on, which the forms read for the layout. */
   readonly node?: ts.Node;

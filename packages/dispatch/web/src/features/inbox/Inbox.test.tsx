@@ -5511,7 +5511,18 @@ test("a row's Snooze that lands while the reads are held names its row until a r
   const getAsk = mockAskReads(rows);
   const declineAsk = spyOn(api, "declineAsk").mockImplementation(async () => {
     inbox.serve((served) => served.filter((row) => row.id !== "ask-b"));
-    return { ...declined, state: "resolved" };
+    // As the server hands a declined ask back: resolved, with its resolution.
+    return {
+      ...declined,
+      resolution: {
+        actor: { id: "alice", kind: "user" },
+        at: "2026-09-11T03:00:00Z",
+        dispatch_words: "The person chose not to answer this question.",
+        kind: "declined",
+        reason: "",
+      },
+      state: "resolved",
+    };
   });
   // The window scrolled past every row, so no mark is in sight.
   const laidOut = layRowsDown(10 * LAID_ROW_PX);
@@ -7784,6 +7795,47 @@ test("?item= naming a thread row whose read lands while a pointer moves over the
     getAsk.mockRestore();
     getInbox.mockRestore();
     getIssue.mockRestore();
+  }
+});
+
+test("a thread read held during a row press cannot open the default pane before that row's click", async () => {
+  const narrow = widenToReadingPane();
+  const rows = [
+    inboxIssue("ask-a", "CORE-1", "Which approach?"),
+    inboxIssue("ask-b", "CORE-2", "Which format?"),
+  ];
+  const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
+  const getAsk = mockAskReads(rows);
+  const getIssue = mockIssueReads();
+  const threads = holdThreadsRead();
+  const { unmount } = renderInbox("/?assignee=everyone");
+
+  try {
+    await waitFor(() => expect(rowIds()).toEqual(["ask-a", "ask-b"]));
+    const age = shortRow("ask-b").querySelector("time");
+    if (age === null) throw new Error("ask-b has no age to press");
+    // Send only the native stages of this press so the thread read lands after the move,
+    // before the down. A complete user-event click cannot insert the read at that boundary.
+    fireEvent.pointerMove(age);
+    await threads.land([]);
+    expect(selectedIds()).toEqual([]);
+    fireEvent.pointerDown(age);
+    expect(selectedIds()).toEqual([]);
+    expect(screen.queryByTestId("inbox-pane")).not.toBeInTheDocument();
+    // Release the raw press that let the read land between its stages; user-event would add another press.
+    fireEvent.pointerUp(age);
+    // Send only this press's click in the release's task, before the hold's release timer can run.
+    fireEvent.click(age);
+    await waitFor(() => expect(selectedIds()).toEqual(["ask-b"]));
+    expect(address()).toBe("/?item=ask-b&assignee=everyone");
+    expect(within(screen.getByTestId("inbox-pane")).getByTestId("ask-ask-b")).toBeTruthy();
+  } finally {
+    unmount();
+    narrow();
+    threads.restore();
+    getIssue.mockRestore();
+    getAsk.mockRestore();
+    getInbox.mockRestore();
   }
 });
 

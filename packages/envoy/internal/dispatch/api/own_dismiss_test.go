@@ -381,6 +381,8 @@ func ownDismissInventory(f *ownDismissFixture) []ownDismissRow {
 			reason: "the boot step replays another build's settled ask rather than accepting an answer"},
 		{name: "ask backfill", site: "graphcensus/backfill_asks.go#writeAskBatch asks.AnswerFacts", route: "no HTTP route",
 			reason: "the backfill states the facts an older ask row already holds; it writes no answer to that row"},
+		{name: "previous release's Send", site: "store/storetest/send_request_key_column.go#(package level) insert messages", route: "no HTTP route (storetest)",
+			reason: "a test writes a message as the release before message_send_request_keys stored it, to migrate that row; it is no person's write"},
 	}
 	for _, seed := range []struct{ name, site string }{
 		{"seed's ask", "cmd/dispatch-seed/write_items.go#writeAsks insert asks"},

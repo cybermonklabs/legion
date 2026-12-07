@@ -38,6 +38,7 @@ import (
 // reading carries no belowFirstWaiting, and the slots line says the count of holders below the
 // first waiting issue waits for that decision.
 func TestTheSlotsReadingNamesAWaitingParentAndARootWaitingOnAPerson(t *testing.T) {
+	t.Parallel()
 	lastTurnEnd := fixedNow.Add(-2 * time.Hour)
 	turnStarts := map[string]time.Time{"ACME-2": fixedNow.Add(-40 * time.Minute), "ACME-3": fixedNow.Add(-25 * time.Minute)}
 	askSince, gateSince := fixedNow.Add(-6*time.Hour), fixedNow.Add(-2*time.Hour)
