@@ -77,7 +77,7 @@ type ListenerConfig struct {
 // a tailnet's MagicDNS giving every machine a name under its tailnet's DNS name, and so the entry
 // that machine's listener must serve for a client to be answered at all.
 func TailnetHostName(hostname, tailnetDNSName string) string {
-	return "other." + tailnetDNSName
+	return hostname + "." + tailnetDNSName
 }
 
 // hostEntry is an allowed host's shape: a name or an IPv4 address, or an IPv6 address with or

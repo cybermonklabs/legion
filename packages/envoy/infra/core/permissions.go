@@ -27,9 +27,7 @@ func rules(grant natsgrant.Permissions) Permissions {
 // ListenerPermissions is the grant envoy-listener needs as machine machineID (natsgrant.Listener),
 // the session consumers' calls and the task bucket's reads included.
 func ListenerPermissions(machineID string) Permissions {
-	p := rules(natsgrant.Listener(machineID))
-	p.Publish.Allow = append(p.Publish.Allow, "$KV.envoy_listener.lease.>")
-	return p
+	return rules(natsgrant.Listener(machineID))
 }
 
 // ListenerHostPermissions is the grant of a listener's own NATS user, one no session shares, as
@@ -66,15 +64,7 @@ func DispatchDurables() []string {
 // DispatchPermissions is the grant of Dispatch's one NATS user, which envoy-dispatch and the
 // envoy-listener beside it share (natsgrant.Dispatch).
 func DispatchPermissions(machineID string) Permissions {
-	p := rules(natsgrant.Dispatch(machineID))
-	var kept []string
-	for _, s := range p.Publish.Allow {
-		if s != "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.delivery-jobs.>" {
-			kept = append(kept, s)
-		}
-	}
-	p.Publish.Allow = kept
-	return p
+	return rules(natsgrant.Dispatch(machineID))
 }
 
 // SessionPermissions is the grant any agent session needs, with * for the session id
