@@ -132,7 +132,7 @@ func TestAResidentRoomRendersOncePerVersion(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			blockID, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+			blockID := tree.Children[1].ID()
 			if blockID == "" {
 				t.Fatal("the target paragraph has no block ID")
 			}
@@ -281,7 +281,7 @@ func residentTargetBlockID(t *testing.T, peer *roomPeer) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	blockID, _ := tree.Children[1].Attrs[pmdoc.BlockIDAttr].(string)
+	blockID := tree.Children[1].ID()
 	if blockID == "" {
 		t.Fatal("the target paragraph has no block ID")
 	}
@@ -303,7 +303,7 @@ func residentReadOracle(t *testing.T, markdown, blockID string) residentReadExpe
 		t.Fatal(err)
 	}
 	target := tree.Children[1]
-	target.Attrs = pmdoc.Attrs{pmdoc.BlockIDAttr: blockID}
+	target.Attrs = pmdoc.Attrs{BlockID: pmdoc.Some(blockID)}
 	text, offsets, err := pmdoc.RenderWithBlockOffsets(tree)
 	if err != nil {
 		t.Fatal(err)

@@ -37,8 +37,8 @@ func TestEachWorkCounterCountsWhatItsOperationReaches(t *testing.T) {
 	}
 
 	a, b, c, d, e := paragraph("one"), paragraph("two"), paragraph("three"), paragraph("four"), paragraph("five")
-	heading := &Node{Type: "heading", Attrs: Attrs{"level": 1}, Children: b.Children}
-	heading2 := &Node{Type: "heading", Attrs: Attrs{"level": 2}, Children: d.Children}
+	heading := &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(1.0)}}, Children: b.Children}
+	heading2 := &Node{Type: "heading", Attrs: Attrs{Core: HeadingAttrs{Level: Some(2.0)}}, Children: d.Children}
 	longA, longB, longC := paragraph(strings.Repeat("a", 32)), paragraph(strings.Repeat("b", 32)), paragraph(strings.Repeat("c", 32))
 	edited := paragraph(strings.Repeat("b", 16) + "x" + strings.Repeat("b", 15))
 

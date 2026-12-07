@@ -1,6 +1,6 @@
 ---
 title: Proof document schema (pmdoc)
-parent: dispatch-server
+parent: dispatch-lib
 depends_on: [contracts, dispatch-model, dispatch-text]
 paths: [packages/envoy/internal/dispatch/pmdoc]
 ---

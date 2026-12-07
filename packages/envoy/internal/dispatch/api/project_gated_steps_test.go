@@ -363,10 +363,8 @@ func TestProjectRankOrderInListsAndGatedStepsEvent(t *testing.T) {
 			t.Errorf("create %s at %s answered rank_order %s, want priority_first", row.key, row.path, got)
 		}
 	}
-	if _, err := database.Pool.Exec(t.Context(),
-		`update projects set rank_order = 'board_rank_alone', default_repo = 'acme/widgets' where key = 'RANK'`); err != nil {
-		t.Fatal(err)
-	}
+	seedExec(t, database, "RANK's default repository", `update projects set default_repo = 'acme/widgets' where key = 'RANK'`)
+	storeRankOrder(t, database, "RANK", "board_rank_alone")
 
 	// The PUT ignores rank_order and still appends an event for the gate change.
 	response := agentRequest(t, handler, http.MethodPut, "/api/v1/projects/RANK/gated-steps",
