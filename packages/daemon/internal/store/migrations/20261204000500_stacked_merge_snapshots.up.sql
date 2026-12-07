@@ -19,9 +19,12 @@
 --
 -- There is no down file. This directory keeps none, so the way back is the transaction that ends
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
--- database stopped, in a rollback to a release that does not hold this migration, before the way
--- back of 20261204000400_tree_run and every migration below it, since the ways back of a rollback
--- run newest first. Which ways back run depends on the release the rollback goes to:
+-- database stopped, in a rollback to a release that does not hold this migration, after the ways
+-- back of the releases that reached main later, 20261203182606_release_suspends_claims,
+-- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the newer
+-- releases above it, and before the way back of 20261204000400_tree_run and the older ones below
+-- it, since a rollback runs the ways back newest release first, whatever their stamps. Which ways
+-- back run depends on the release the rollback goes to:
 -- git ls-tree -r --name-only <tag> packages/daemon/internal/store/migrations, with <tag> that
 -- release's tag, lists the migrations it holds, to compare with the versions the store recorded
 -- (select version from schema_version order by version desc). A rollback runs the way back of

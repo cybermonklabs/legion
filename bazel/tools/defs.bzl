@@ -56,10 +56,12 @@ TOOLS = {
 
 # The tools every go_test of a tree holds unless it names its own: the daemon's tests drive the
 # real gh, jj and tmux of the worker image, and run its Oh My Pi and uv (internal/testbin), and
-# legion-carry's tests run jj checkouts (tools/moves/internal/testrepo).
+# legion-carry's tests run jj checkouts and its specifier pass's TypeScript parser in Bun
+# (tools/moves/internal/testrepo's RequireJJ and RequireBun, tools/moves/internal/tsbridge), and
+# on GitHub Actions fail rather than skip without either.
 _GO_TOOLS = {
     "packages/daemon": ["gh", "jj", "omp", "tmux", "uv"],
-    "tools/moves": ["jj"],
+    "tools/moves": ["bun", "jj"],
 }
 
 def go_tools(package):
