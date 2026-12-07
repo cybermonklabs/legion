@@ -186,7 +186,7 @@ served_by() {
 # only when every check of the attempt passed, so a failure is never attempted again. Codex's own
 # daemon stop hang (CODEX_SHARED_STOP_HANG) is attempted again once: a second hang in the run
 # ends it, as UNKNOWN. An attempt that another Codex version served (CODEX_SHARED_VERSION_UNKNOWN)
-# reads UNKNOWN, and that is no reason for another attempt.
+# is judged at once, as UNKNOWN, even when it also printed one of those reasons.
 run_stopped() {
   local test_name=$1 label=after-owner attempt=1 hangs=0 log why
   if [[ $test_name == stopped-together* ]]; then label=together; fi
@@ -195,7 +195,7 @@ run_stopped() {
     log=$scratch/$version-$test_name-$attempt.log
     run_shown "$log" "$test_name"
     why=''
-    if (( result != 0 )); then
+    if (( result != 0 )) && ! grep -q CODEX_SHARED_VERSION_UNKNOWN "$log"; then
       if grep -q CODEX_SHARED_STOP_HANG "$log"; then
         hangs=$((hangs + 1))
         if (( hangs < 2 )); then why="Codex's own daemon stop hung"; fi
