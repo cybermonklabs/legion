@@ -539,10 +539,10 @@ func checkPremortemMap(ctx context.Context, q refs.Queryer, who model.Actor, doc
 //
 // Only a block of a document that read names is read on its own (owedBlock), and joins the read at
 // once where owedBlock finds the index no longer owed: no check of such a document resolves before
-// the block-index reconciliation indexes it, since the accepting write states no check's node, so
-// each address naming one who may see is answered in owed, by address, with its 409
-// BLOCK_INDEX_OWED. A decision or a reading that write stated is no check, and a block who may not
-// see is none either, so both are absent.
+// the block-index reconciliation indexes it, since only a decision or a reading resolves through
+// its node (refs.OwedBlockNode), so each address naming one who may see is answered in owed, by
+// address, with its 409 BLOCK_INDEX_OWED. A decision or a reading is no check, and a block who may
+// not see is none either, so both are absent.
 func premortemChecks(ctx context.Context, q refs.Queryer, who model.Actor, entries []PremortemEntry) (map[string]premortemCheck, map[string]error, error) {
 	named := map[string]refs.Target{}
 	var targets []refs.Target

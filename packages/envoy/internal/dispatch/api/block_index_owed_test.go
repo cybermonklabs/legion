@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -108,6 +109,29 @@ func (r owedSpecRig) requireOwed(name string, response *httptest.ResponseRecorde
 		r.t.Fatalf("%s: Retry-After %q, want %q, the block-index reconciliation's period", name, got, want)
 	}
 	return refusal
+}
+
+// requireSameRefusal fails unless before, a request naming a block of the owed version, and after,
+// the same request naming another block of that kind once indexed, are one refusal - one status
+// and one code - and neither is 409 BLOCK_INDEX_OWED: the block answered while owed as it answers
+// once indexed.
+func requireSameRefusal(t *testing.T, name string, before, after *httptest.ResponseRecorder) {
+	t.Helper()
+	t.Logf("%s: status=%d body=%s while owed, status=%d body=%s once indexed", name, before.Code, before.Body.String(), after.Code, after.Body.String())
+	if before.Code != after.Code || before.Code < http.StatusBadRequest {
+		t.Fatalf("%s: status=%d while owed and status=%d once indexed, want one refusal", name, before.Code, after.Code)
+	}
+	owed, indexed := decodeBody[refusalAnswer](t, before), decodeBody[refusalAnswer](t, after)
+	if owed.Code != indexed.Code || owed.Code == "BLOCK_INDEX_OWED" {
+		t.Fatalf("%s: status=%d %s while owed and %s once indexed, want one refusal", name, before.Code, owed.Code, indexed.Code)
+	}
+}
+
+// sameMakerAndChange reports whether a and b answer one maker and one last change's authors:
+// made_by, made_at and changed_by.
+func sameMakerAndChange(a, b model.GraphNode) bool {
+	madeAt := a.MadeAt == nil && b.MadeAt == nil || a.MadeAt != nil && b.MadeAt != nil && a.MadeAt.Equal(*b.MadeAt)
+	return madeAt && reflect.DeepEqual(a.MadeBy, b.MadeBy) && reflect.DeepEqual(a.ChangedBy, b.ChangedBy)
 }
 
 // The state route on a spec whose block index is owed: a decision of the owed version takes a
@@ -384,11 +408,12 @@ func TestTheLensReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.
 
 // The references read of a spec whose block index is owed: the owed version's decision d1 reads,
 // with its words as the version holds them, as it reads once indexed, at the owed version, which
-// wrote it; d0, which version 1 held with the same words, reads at version 1, the version its words
-// last changed in, before the reconciliation runs and after it. The owed version's requirement r1,
-// and r9, which the owed version dropped and whose version 1 row still stands, are 409
-// BLOCK_INDEX_OWED, through GET /api/v2/references as well, until one pass of the reconciliation,
-// after which r1 reads and r9 is no block.
+// wrote it and made it, by that version's authors; d0, which version 1 held with the same words,
+// reads at version 1, the version its words last changed in and that made it, before the
+// reconciliation runs and after it. The owed version's requirement r1, and r9, which the owed
+// version dropped and whose version 1 row still stands, are 409 BLOCK_INDEX_OWED, through GET
+// /api/v2/references as well, until one pass of the reconciliation, after which r1 reads and r9
+// is no block.
 func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
 	t.Parallel()
 	rig := newOwedSpecRig(t)
@@ -401,8 +426,9 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	before := decodeBody[nodeRead](t, wantStatus(t, "?to= the owed version's decision d1",
 		referencesAt(t, rig.handler, "to", rig.address("d1"), "alice"), http.StatusOK)).Node
 	if before.Kind != refs.BlockNodeKind || before.ID != rig.refKey+"#d1" || before.BlockID != "d1" || before.Ref != rig.address("d1") ||
-		before.Document != rig.spec || before.ChangedVersion != rig.owed || !strings.Contains(before.Text, "The heavy spec decides once.") {
-		t.Fatalf("?to= d1 while owed answers %+v, want the block d1 of %s at version %d with its words", before, rig.spec, rig.owed)
+		before.Document != rig.spec || before.ChangedVersion != rig.owed || !strings.Contains(before.Text, "The heavy spec decides once.") ||
+		len(before.MadeBy) == 0 || before.MadeAt == nil || len(before.ChangedBy) == 0 {
+		t.Fatalf("?to= d1 while owed answers %+v, want the block d1 of %s at version %d with its words, its maker and its last change", before, rig.spec, rig.owed)
 	}
 	kept := decodeBody[nodeRead](t, wantStatus(t, "?to= d0, which both versions hold",
 		referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"), http.StatusOK)).Node
@@ -425,7 +451,8 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 		before.Visibility == after.Visibility && before.ChangedVersion == after.ChangedVersion && before.Text == after.Text &&
 		before.IssueKey != nil && after.IssueKey != nil && *before.IssueKey == *after.IssueKey &&
 		before.Parent != nil && after.Parent != nil && *before.Parent == *after.Parent &&
-		before.ParentVersion != nil && after.ParentVersion != nil && *before.ParentVersion == *after.ParentVersion
+		before.ParentVersion != nil && after.ParentVersion != nil && *before.ParentVersion == *after.ParentVersion &&
+		sameMakerAndChange(before, after)
 	if !same {
 		t.Fatalf("?to= d1 while owed answers %+v, and once indexed %+v: want the same node", before, after)
 	}
@@ -435,13 +462,159 @@ func TestTheReferencesReadReadsAnOwedSpecsDecisionAndRefusesItsOtherBlocks(t *te
 	keptAfter := decodeBody[nodeRead](t, wantStatus(t, "?to= d0 once indexed",
 		referencesAt(t, rig.handler, "to", rig.address("d0"), "alice"), http.StatusOK)).Node
 	if keptAfter.ChangedVersion != kept.ChangedVersion || keptAfter.ParentVersion == nil || *keptAfter.ParentVersion != *kept.ParentVersion ||
-		kept.ChangedAt == nil || keptAfter.ChangedAt == nil || !keptAfter.ChangedAt.Equal(*kept.ChangedAt) {
-		t.Fatalf("?to= d0 while owed answers changed_version %d at %v, and once indexed %d at %v: want the same last change",
-			kept.ChangedVersion, kept.ChangedAt, keptAfter.ChangedVersion, keptAfter.ChangedAt)
+		kept.ChangedAt == nil || keptAfter.ChangedAt == nil || !keptAfter.ChangedAt.Equal(*kept.ChangedAt) ||
+		len(kept.MadeBy) == 0 || !sameMakerAndChange(kept, keptAfter) {
+		t.Fatalf("?to= d0 while owed answers %+v, and once indexed %+v: want the same maker and the same last change",
+			kept, keptAfter)
 	}
 	if read := decodeBody[nodeRead](t, wantStatus(t, "?to= r1 once indexed",
 		referencesAt(t, rig.handler, "to", rig.address("r1"), "alice"), http.StatusOK)).Node; read.ID != rig.refKey+"#r1" {
 		t.Fatalf("?to= r1 once indexed answers %+v, want the block r1", read)
 	}
 	wantStatus(t, "?to= r9 once indexed", referencesAt(t, rig.handler, "to", rig.address("r9"), "alice"), http.StatusNotFound)
+}
+
+// A retarget of a risk's prevented_by names its tuple's far end in from, read as its to is
+// (pointerEnd): a from at the owed version's decision d1 is refused as one at d2 is once indexed,
+// and a from at its check k1 is 409 BLOCK_INDEX_OWED until one pass of the reconciliation, after
+// which the risk's tuple at k1 moves to k2. Each to while owed is d0, a decision the owed version
+// keeps, which resolves while the index is owed.
+func TestAPointersFromAtAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	premortem := decodeBody[lensInvoked](t, wantStatus(t, "invoke a pre-mortem on the issue", rig.post("/lenses",
+		map[string]any{"on": "dispatch://" + rig.issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
+	risk := decodeBody[riskWritten](t, wantStatus(t, "write a risk under it", rig.post("/risks", map[string]any{
+		"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
+	}, "alice"), http.StatusCreated))
+	retarget := func(from, to string) *httptest.ResponseRecorder {
+		return rig.post(nodePath(risk.Address, "pointers"), map[string]any{
+			"kind": graphstore.TuplePreventedBy, "action": pointerRetarget, "from": from, "to": to,
+		}, "alice")
+	}
+	before := retarget(rig.address("d1"), rig.address("d0"))
+	rig.requireOwed("a retarget from the owed version's check k1", retarget(rig.address("k1"), rig.address("d0")))
+
+	rig.reconcile()
+	requireSameRefusal(t, "a retarget from d1 while owed and from d2 once indexed", before, retarget(rig.address("d2"), rig.address("d0")))
+	wantStatus(t, "a prevented_by to k1 once indexed", rig.post(nodePath(risk.Address, "pointers"), map[string]any{
+		"kind": graphstore.TuplePreventedBy, "action": pointerAppend, "to": rig.address("k1"),
+	}, "alice"), http.StatusOK)
+	moved := decodeBody[pointerWritten](t, wantStatus(t, "a retarget from k1 to k2 once indexed",
+		retarget(rig.address("k1"), rig.address("k2")), http.StatusOK))
+	if moved.From == nil || moved.From.Address != rig.address("k1") || moved.To.Address != rig.address("k2") {
+		t.Fatalf("the retarget once indexed answers from %+v to %+v, want from k1 at %s to k2 at %s",
+			moved.From, moved.To, rig.address("k1"), rig.address("k2"))
+	}
+}
+
+// A lens invoked on the issue and triggered by a block of a spec whose block index is owed: the
+// owed version's decision d1 is refused as d2 is once indexed, a node that is no lens, and its
+// requirement r1 is 409 BLOCK_INDEX_OWED until one pass of the reconciliation, after which it is
+// refused as d2 is.
+func TestALensTriggeredByAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	invoke := func(trigger string) *httptest.ResponseRecorder {
+		return rig.post("/lenses", map[string]any{"on": "dispatch://" + rig.issue, "kind": "trade-off", "triggered_by": trigger}, "alice")
+	}
+	before := invoke(rig.address("d1"))
+	rig.requireOwed("a lens triggered by the owed version's requirement r1", invoke(rig.address("r1")))
+
+	rig.reconcile()
+	after := invoke(rig.address("d2"))
+	requireSameRefusal(t, "a lens triggered by d1 while owed and by d2 once indexed", before, after)
+	requireSameRefusal(t, "a lens triggered by r1 and by d2, once indexed", invoke(rig.address("r1")), after)
+}
+
+// A risk whose lens is a block of a spec whose block index is owed: the owed version's decision d1
+// is refused as d2 is once indexed, a node that is no lens, and its requirement r1 is 409
+// BLOCK_INDEX_OWED until one pass of the reconciliation, after which it is refused as d2 is.
+func TestARiskUnderAnOwedSpecsBlockReadsItsDecisionAndRefusesItsOtherBlocks(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	risk := func(lens string) *httptest.ResponseRecorder {
+		return rig.post("/risks", map[string]any{
+			"lens": lens, "heading": "A write runs twice.", "early_warning": "Rows double.", "prevention": "Key every write.",
+		}, "alice")
+	}
+	before := risk(rig.address("d1"))
+	rig.requireOwed("a risk under the owed version's requirement r1", risk(rig.address("r1")))
+
+	rig.reconcile()
+	after := risk(rig.address("d2"))
+	requireSameRefusal(t, "a risk under d1 while owed and under d2 once indexed", before, after)
+	requireSameRefusal(t, "a risk under r1 and under d2, once indexed", risk(rig.address("r1")), after)
+}
+
+// The references read of a block of an owed spec a caller may not see answers that caller what it
+// answers for a block of that spec nobody holds, in the same words, where a 409 would tell the
+// spec exists; the spec's author, who may see it, gets the 409.
+func TestAnOwedSpecsBlockIsNotFoundOnTheReferencesReadForACallerWhoMayNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	withHiddenDocument(t, rig.database, rig.refKey, func() {
+		hidden := requireRefusedNaming(t, "bob's ?to= r1 of the spec alice keeps to herself",
+			referencesAt(t, rig.handler, "to", rig.address("r1"), "bob"), http.StatusNotFound, "NOT_FOUND")
+		nobody := requireRefusedNaming(t, "bob's ?to= a block no version of that spec holds",
+			referencesAt(t, rig.handler, "to", rig.address("r404"), "bob"), http.StatusNotFound, "NOT_FOUND")
+		if hidden.Error != nobody.Error {
+			t.Fatalf("bob's ?to= r1 is 404 %q and ?to= a block nobody holds 404 %q: want the same words", hidden.Error, nobody.Error)
+		}
+		rig.requireOwed("alice's ?to= r1 of her own spec", referencesAt(t, rig.handler, "to", rig.address("r1"), "alice"))
+	})
+}
+
+// A risk prevented by a check of an owed spec a caller may not see is that caller's 404 of a check
+// nobody holds, in its words, where a 409 would tell the spec exists; the spec's author, who may
+// see it, gets the 409.
+func TestAnOwedSpecsCheckIsNotFoundAsARisksPreventedByForACallerWhoMayNotSeeIt(t *testing.T) {
+	t.Parallel()
+	rig := newOwedSpecRig(t)
+	premortem := decodeBody[lensInvoked](t, wantStatus(t, "invoke a pre-mortem on the issue", rig.post("/lenses",
+		map[string]any{"on": "dispatch://" + rig.issue, "kind": graphstore.LensKindPreMortem}, "alice"), http.StatusCreated))
+	risk := func(login string) *httptest.ResponseRecorder {
+		return rig.post("/risks", map[string]any{
+			"lens": premortem.Address, "heading": "A write runs twice.", "early_warning": "Rows double.",
+			"prevention": "Key every write.", "prevented_by": rig.address("k1"),
+		}, login)
+	}
+	withHiddenDocument(t, rig.database, rig.refKey, func() {
+		want := nodeNotFound(rig.issue, rig.address("k1")).Error()
+		if text := requireRefusedNaming(t, "bob's risk prevented by k1 of the spec alice keeps to herself", risk("bob"),
+			http.StatusNotFound, "NOT_FOUND").Error; text != want {
+			t.Fatalf("bob's risk prevented by k1 is 404 %q, want the words of a check nobody holds, %q", text, want)
+		}
+		rig.requireOwed("alice's risk prevented by k1 of her own spec", risk("alice"))
+	})
+}
+
+// A spec rebuild-refs marked owed a block index again (refs.RebuildAll sets every document's
+// document_block_versions version to null and keeps its rows), whose newest version the block
+// index recorded, owes nothing: its requirement takes a state and reads on GET /api/v1/references
+// from the index's rows, as before the mark, and no route answers it 409 BLOCK_INDEX_OWED.
+func TestARequirementOfASpecRebuildRefsMarkedAnswersFromItsIndex(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	issue := createInteractionIssue(t, handler, "OWED", "A spec rebuild-refs marks owed", owedSpecFirstVersion)
+	if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed == nil || *indexed != 1 {
+		t.Fatalf("the spec's first version is indexed at %v, want version 1, which its own write indexes", indexed)
+	}
+	if _, err := refs.RebuildAll(context.Background(), database.Pool, testOrigins); err != nil {
+		t.Fatalf("rebuild-refs: %v", err)
+	}
+	if indexed := blockIndexVersion(t, database, issue.PrimaryArtifactID); indexed != nil {
+		t.Fatalf("rebuild-refs left the spec's block index at version %d, want it marked owed, its row holding no version", *indexed)
+	}
+	requirement := refs.BlockRef("dispatch://"+issue.Key+"/spec", "r9")
+	wantStatus(t, "proposed on the requirement r9 after rebuild-refs",
+		writeStateAs(t, handler, issue.Key, requirement, graphstore.StateProposed, "alice"), http.StatusOK)
+	type nodeRead struct {
+		Node model.GraphNode `json:"node"`
+	}
+	read := decodeBody[nodeRead](t, wantStatus(t, "?to= r9 after rebuild-refs",
+		referencesAt(t, handler, "to", requirement, "alice"), http.StatusOK)).Node
+	if read.Ref != requirement || read.ChangedVersion != 1 || !strings.Contains(read.Text, "The first version's requirement.") {
+		t.Fatalf("?to= r9 after rebuild-refs answers %+v, want the block r9 at version 1 with its words", read)
+	}
 }

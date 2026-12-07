@@ -40,7 +40,7 @@ func loadLensKindNodes(ctx context.Context, q Queryer, who model.Actor, _ string
 			return fmt.Errorf("scan lens_kind node: %w", err)
 		}
 		node.Ref = StoreRef(graphstore.KindLensKind, node.ID)
-		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, StoredActors); err != nil {
+		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
 			return err
 		}
 		nodes[[2]string{graphstore.KindLensKind, node.ID}] = resolvedNode{GraphNode: node, text: words}
@@ -92,7 +92,7 @@ func loadConstraintNodes(ctx context.Context, q Queryer, who model.Actor, _ stri
 			node.Project = *project
 		}
 		node.Parent = issueParent(node.IssueKey)
-		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, StoredActors); err != nil {
+		if err := setMadeAndChanged(&node, madeBy, madeAt, nil, nil, storedActors); err != nil {
 			return err
 		}
 		nodes[[2]string{graphstore.KindConstraint, node.ID}] = resolvedNode{GraphNode: node, text: text}

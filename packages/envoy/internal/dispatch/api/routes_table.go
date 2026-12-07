@@ -531,6 +531,30 @@ func replyQuoteDescription(field, code string) string {
 		field, code)
 }
 
+// blockIndexOwedDescription is what each of the ten rows whose route names a block of a document
+// says of a block of a document whose block index is owed (blockIndexOwed): what is the row's own
+// words for the block, which "of a document" follows, and naming what the refusal names, with the
+// blocks that answer in its place (blockIndexOwedResolved). Its Retry-After is
+// blockIndexOwedRetryAfter, the header the refusal sends. It is one definition, as
+// replyQuoteDescription is, so that the ten rows state one rule and one number.
+func blockIndexOwedDescription(what, naming string) string {
+	return fmt.Sprintf("%s of a document whose block index is owed - a version the block-index reconciliation has not indexed yet - is 409 BLOCK_INDEX_OWED with Retry-After: %d, naming %s",
+		what, blockIndexOwedRetryAfter, naming)
+}
+
+// blockIndexOwedResolved is what the refusal names on nine of those rows, and the blocks that
+// answer in its place (owedBlock); the pre-mortem conversion's names its entry as well, and no
+// decision or reading is a check.
+const blockIndexOwedResolved = "the document and that version, but for a decision or a reading whose node the store holds, not gone, which answers that node: a write of more than 2,000 blocks states one for each decision and reading its version holds"
+
+// referenceBlockIndexOwedDescription is blockIndexOwedDescription as both reference reads state it
+// (GET /api/v1/references and GET /api/v2/references), with the text and the last change they
+// answer of a block that answers (blockWithText).
+func referenceBlockIndexOwedDescription() string {
+	return blockIndexOwedDescription("An unpinned reference to a block", blockIndexOwedResolved) +
+		". Such a block answers its text as the owed version holds it and the last change the reconciliation will record for it, but for one whose text only another renderer version's respelling moved, whose last change answers the owed version until the reconciliation runs."
+}
+
 // threadPageDescription is what each of the three issue thread lists says of its page
 // (parseThreadPage, selectThreads): entries is the route's own sentence on what its thread and
 // its row are, and filters its own sentences on ?person= and the keys only it takes. It is one

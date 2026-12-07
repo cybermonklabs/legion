@@ -790,12 +790,13 @@ func (s *server) sinceHorizon(ctx context.Context) (int64, error) {
 // none indexed it) or to one that did not hold the block answers 404, each saying which. A block
 // who may not see answers, pinned or not, what an address nobody holds answers (refs/visibility.go).
 //
-// An unpinned block of a document whose block index is owed is owedBlock's: the node the write
-// that accepted the owed version stated, with its whole text as the document stands
-// (owedBlockText) and the last change the reconciliation will record for it
-// (keepUnchangedVersion), or 409 BLOCK_INDEX_OWED; a block who may not see answers as a block no
-// current version holds. A pinned one names the version it pins, whose record the index holds
-// whatever version it owes, so it is read as pinnedBlockNode reads any.
+// An unpinned block of a document whose block index is owed is documentBlockNode's (blockWithText):
+// the node of a decision or a reading the store holds, with its whole text as the owed version
+// holds it and the last change the reconciliation will record for it, or 409 BLOCK_INDEX_OWED; a
+// block who may not see answers as a block no current version holds. A pinned one is read as
+// pinnedBlockNode reads any, from the record the index holds of the version it pins: a pin at the
+// owed version itself, which the index has not recorded yet, is its 404 of a version with no
+// record of its blocks until the reconciliation indexes it.
 func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query refs.Query, ref text.Ref) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	documentKey, _, _ := strings.Cut(query.ID, "#")
@@ -813,36 +814,57 @@ func (s *server) blockReferenceNode(ctx context.Context, who model.Actor, query 
 		}
 		return pinnedBlockNode(ctx, pool, who, document, node, current, query.ID, ref)
 	}
-	node, current, owed, err := owedBlock(ctx, pool, who, "", query.ID)
-	if err == nil && !owed {
-		node, current, err = refs.Node(ctx, pool, who, "block", query.ID, true)
-	}
-	switch {
-	case err != nil:
-		return model.GraphNode{}, err
-	case !current:
-		return s.movedBlockNode(ctx, who, query.ID, ref, document)
-	case owed:
-		if node.Text, err = s.owedBlockText(ctx, document.ID, ref.Block); err != nil {
-			return model.GraphNode{}, err
-		}
-		err = keepUnchangedVersion(ctx, pool, document.ID, &node)
-		return node, err
-	default:
-		node.Text, err = refs.CurrentBlockText(ctx, pool, document.ID, ref.Block)
+	node, current, err := s.blockWithText(ctx, who, query.ID)
+	if err != nil || current {
 		return node, err
 	}
+	return s.movedBlockNode(ctx, who, query.ID, ref, document)
 }
 
-// owedBlockText is the whole text of block blockID of the document artifactID as the document
-// stands, for a block whose document's block index is owed: its slice of the document's markdown
-// over the byte range the same read gives for it (docs.Service.TextWithBlocks), the text the
-// block-index reconciliation records of it (refs.CurrentBlockText) once it indexes that version.
-// A block the document does not hold has none.
-func (s *server) owedBlockText(ctx context.Context, artifactID, blockID string) (string, error) {
+// blockWithText is the block of a document whose node id is address, read for who as every route
+// reads one (documentBlockNode), with its whole text, and found false where who may see no such
+// block. Where the document's block index stands that text is the index's (refs.CurrentBlockText);
+// where it is owed it is the owed version's (owedBlockText), and the block takes the last change
+// the block-index reconciliation will record for it (refs.KeepUnchangedVersion), so a read answers
+// the same before that reconciliation and after it.
+func (s *server) blockWithText(ctx context.Context, who model.Actor, address string) (model.GraphNode, bool, error) {
+	pool := s.deps.Store.Pool
+	node, found, owed, err := documentBlockNode(ctx, pool, who, "", address)
+	if err != nil || !found || node.Parent == nil {
+		return model.GraphNode{}, false, err
+	}
+	if !owed {
+		node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
+		return node, true, err
+	}
+	if node.Text, err = s.owedBlockText(ctx, node.Parent.ID, node.ChangedVersion, node.BlockID); err != nil {
+		return model.GraphNode{}, false, err
+	}
+	err = refs.KeepUnchangedVersion(ctx, pool, &node)
+	return node, true, err
+}
+
+// owedBlockText is the whole text of block blockID of the document artifactID at version, the
+// version its block index owes, as the block-index reconciliation will record it: the block's
+// text in that version's stored markdown (artifact_versions.markdown). The document the server
+// serves (docs.Service.TextWithBlocks), whose rendering the reconciliation indexes, is read for it
+// only where its markdown is the version's byte for byte, as docs' indexOwedDocument holds it: the
+// live document may hold edits no version holds yet. Otherwise the stored markdown is cut as the
+// block index cuts a version's stored markdown (refs.VersionBlockText). A block the version does
+// not hold has none.
+func (s *server) owedBlockText(ctx context.Context, artifactID string, version int, blockID string) (string, error) {
+	var stored string
+	if err := s.deps.Store.Pool.QueryRow(ctx, `select markdown from artifact_versions where artifact_id = $1::uuid and number = $2`,
+		artifactID, version).Scan(&stored); err != nil {
+		return "", fmt.Errorf("read the markdown of version %d of %s: %w", version, artifactID, err)
+	}
 	markdown, blocks, err := s.deps.Docs.TextWithBlocks(ctx, artifactID)
 	if err != nil {
 		return "", err
+	}
+	if markdown != stored {
+		text, _ := refs.VersionBlockText(stored, blockID)
+		return text, nil
 	}
 	for _, block := range blocks {
 		if block.ID == blockID {
@@ -850,51 +872,6 @@ func (s *server) owedBlockText(ctx context.Context, artifactID, blockID string) 
 		}
 	}
 	return "", nil
-}
-
-// owedBlockRowQuery reads the row the block index holds of block $2 of the document $1 while the
-// document's block index is owed, an earlier indexed version's row (document_blocks): the sha256 of
-// its text, the version its text last changed in and that change's time, and that version's
-// authors, by which every read of the block answers its last change (loadBlockNodes).
-const owedBlockRowQuery = `
-	select b.text_sha256, b.changed_version, b.changed_at, v.authors
-	from document_blocks b
-	left join artifact_versions v on v.artifact_id = b.artifact_id and v.number = b.changed_version
-	where b.artifact_id = $1::uuid and b.block_id = $2`
-
-// keepUnchangedVersion gives node, a block of the document artifactID whose block index is owed,
-// read with its whole text at the owed version (owedBlockText), the last change the block-index
-// reconciliation will record for it once it indexes that version, so the references read answers
-// the same before that reconciliation and after it. Where the index holds a row of the block whose
-// text_sha256 is that text's sha256 (refs.BlockTextSum), the equality by which the reconciliation
-// keeps a row's changed version and time (refs' planBlockTexts), the block answers the row's
-// changed version, that change's time and that version's authors, and belongs to the document at
-// that version; a block the index holds no row of, or one whose text the owed version moved, keeps
-// the owed version owedBlock gave it. The reconciliation also keeps the changed version of a block
-// whose text only another renderer version's spelling moved (refs' BlockIndexing.KeepRespelled),
-// by reading both texts' trees (pmdoc.FragmentReadsAs) and the earlier version's whole markdown;
-// this read makes neither, so such a block answers the owed version until the reconciliation runs.
-func keepUnchangedVersion(ctx context.Context, q refs.Queryer, artifactID string, node *model.GraphNode) error {
-	var sum string
-	var changed int
-	var changedAt time.Time
-	var authors []byte
-	err := q.QueryRow(ctx, owedBlockRowQuery, artifactID, node.BlockID).Scan(&sum, &changed, &changedAt, &authors)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("read the indexed row of block %s: %w", node.ID, err)
-	}
-	if sum != refs.BlockTextSum(node.Text) {
-		return nil
-	}
-	changers, err := refs.StoredActors(authors)
-	if err != nil {
-		return fmt.Errorf("decode the authors of version %d of block %s: %w", changed, node.ID, err)
-	}
-	node.ChangedVersion, node.ChangedAt, node.ChangedBy, node.ParentVersion = changed, &changedAt, changers, &changed
-	return nil
 }
 
 // pinnedBlockNode is block nodeID of document read at the version ref pins (ref.Pin is not 0), as
@@ -963,7 +940,9 @@ func pinnedBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, docum
 // person's answer. Where no move reaches a block or an ask, and where who may not see the one it
 // reaches, it answers the 404 of a block no current version holds, naming the address asked, so a
 // move says nothing of a node the reader may not see. The edges the read lists beside it are
-// those at the address asked: the citations of that address.
+// those at the address asked: the citations of that address. The block a move reaches is read as
+// an address of it is (blockWithText), so one of a document whose block index is owed answers as
+// it does there: a decision or a reading through its node, any other block 409 BLOCK_INDEX_OWED.
 func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address string, ref text.Ref, document model.GraphNode) (model.GraphNode, error) {
 	pool := s.deps.Store.Pool
 	noBlock := errorf(apicode.NotFound, "no block %q in %s", ref.Block, document.Ref)
@@ -984,15 +963,14 @@ func (s *server) movedBlockNode(ctx context.Context, who model.Actor, address st
 		}
 		return node, nil
 	}
-	node, found, err := refs.Node(ctx, pool, who, refs.BlockNodeKind, reached.Address, true)
+	node, found, err := s.blockWithText(ctx, who, reached.Address)
 	if err != nil {
 		return model.GraphNode{}, err
 	}
-	if !found || node.Parent == nil {
+	if !found {
 		return model.GraphNode{}, noBlock
 	}
-	node.Text, err = refs.CurrentBlockText(ctx, pool, node.Parent.ID, node.BlockID)
-	return node, err
+	return node, nil
 }
 
 // movedDocumentNode is the lens the address of the document stored at refKey moved to: the lens

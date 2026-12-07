@@ -3,13 +3,9 @@ package api
 import (
 	"cmp"
 	"context"
-	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"time"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -48,8 +44,8 @@ import (
 // nothing of whether such a node exists.
 //
 // A block of a document whose block index is owed is read as documentBlockNode reads it: the node
-// the write that accepted the owed version stated, or 409 BLOCK_INDEX_OWED, and that 409 only
-// where the caller may see the document and the document stands under key.
+// of a decision or a reading the store holds (refs.OwedBlockNode), or 409 BLOCK_INDEX_OWED, and
+// that 409 only where the caller may see the document and the document stands under key.
 func FindNodeUnderIssue(ctx context.Context, q refs.Queryer, who model.Actor, key, id string) (model.GraphNode, error) {
 	kind, address, ok := decodeNodeAddress(id)
 	if !ok {
@@ -104,22 +100,25 @@ func decodeNodeAddress(id string) (kind, address string, ok bool) {
 // the issue key where key is not empty.
 func nodeOf(ctx context.Context, q refs.Queryer, who model.Actor, key, kind, address string) (model.GraphNode, bool, error) {
 	if kind == refs.BlockNodeKind {
-		return documentBlockNode(ctx, q, who, key, address)
+		node, found, _, err := documentBlockNode(ctx, q, who, key, address)
+		return node, found, err
 	}
 	return refs.Node(ctx, q, who, kind, address, true)
 }
 
 // documentBlockNode is the block of a document whose node id is address, `<ref_key>#<block id>`,
-// read for who, as every route that names such a block resolves it. Where the document's block
-// index stands at a version it is refs.Node's block, which document_blocks holds; where the index
-// is owed it is owedBlock's: the node the accepting write stated, or 409 BLOCK_INDEX_OWED. key,
-// where it is not empty, is the issue the route holds the document to.
-func documentBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (model.GraphNode, bool, error) {
-	node, found, owed, err := owedBlock(ctx, q, who, key, address)
+// read for who, as every route that names such a block resolves it, and owed, whether the
+// document's block index is owed. Where the index stands it is refs.Node's block, which
+// document_blocks holds; where it is owed it is owedBlock's, whose ChangedVersion is the owed
+// version, or 409 BLOCK_INDEX_OWED. key, where it is not empty, is the issue the route holds the
+// document to.
+func documentBlockNode(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
+	node, found, owed, err = owedBlock(ctx, q, who, key, address)
 	if err != nil || owed {
-		return node, found, err
+		return node, found, owed, err
 	}
-	return refs.Node(ctx, q, who, refs.BlockNodeKind, address, true)
+	node, found, err = refs.Node(ctx, q, who, refs.BlockNodeKind, address, true)
+	return node, found, false, err
 }
 
 // blockIndexOwedRetryAfter is the Retry-After, in whole seconds, that 409 BLOCK_INDEX_OWED
@@ -140,120 +139,38 @@ func blockIndexOwed(document, block string, version int) error {
 	return refusal
 }
 
-// writeStatedBlock is the rule of which block of a document whose block index is owed resolves
-// before the block-index reconciliation indexes the owed version, over the graph_nodes row alias
-// names: a block whose node the write that accepted that version stated itself. That write's
-// typed-node pass (docs' indexDeferredVersion, refs.PlanDecisionNodes) states the node of each
-// decision and each reading the version holds, under its type's supertag, and takes gone the node
-// of each one the version no longer holds; it states no other block's node.
-func writeStatedBlock(alias string) string {
-	return alias + `.supertag in ('` + refs.DecisionSupertag + `', '` + refs.ReadingSupertag + `') and ` +
-		alias + `.state <> '` + graphstore.StateGone + `'`
-}
-
-// blockIndexOwedSQL is the predicate that the document of the artifacts row alias names owes its
-// block index: no document_block_versions row of it holds a version, the predicate the Decisions
-// read takes (decisionread).
-func blockIndexOwedSQL(alias string) string {
-	return `not exists (select 1 from document_block_versions b where b.artifact_id = ` + alias + `.id and b.version is not null)`
-}
-
-// owedBlockQuery reads the block whose node id is $1, of the document whose ref_key is $2, for the
-// reader bound at $3 (refs.VisibilityArg), where that document's block index is owed
-// (blockIndexOwedSQL). It answers the document's address (refs.DocumentColumns), whether the
-// reader may see both the document and the block (each kind's predicate, refs.VisibleKind), the
-// owed version - the newest version holding markdown, the one the reconciliation indexes - with its
-// time and its authors, and the block's node where the accepting write stated it
-// (writeStatedBlock): its maker, its time and its stored state and visibility, all null where it
-// stated none. A document whose block index stands at a version, and one with no version to index,
-// answer no row.
-var owedBlockQuery = `
-	select ` + refs.DocumentColumns("a") + `,
-	       ` + refs.VisibleKind(graphstore.KindArtifact, "a.ref_key", "$3") + `
-	         and ` + refs.VisibleKind(refs.BlockNodeKind, "$1", "$3") + `,
-	       owed.number, owed.created_at, owed.authors,
-	       stated.made_by, stated.made_at, ` + refs.StoredColumnsOf("stated") + `
-	from artifacts a
-	cross join lateral (
-		select v.number, v.created_at, v.authors from artifact_versions v
-		where v.artifact_id = a.id and v.markdown is not null
-		order by v.number desc limit 1
-	) owed
-	left join lateral (
-		select n.made_by, n.made_at, ` + refs.StoredRowOf("n") + `
-		from graph_nodes n
-		where n.kind = '` + refs.BlockNodeKind + `' and n.id = $1 and ` + writeStatedBlock("n") + `
-	) stated on true
-	where a.ref_key = $2
-	  and ` + blockIndexOwedSQL("a")
-
 // owedBlock is the block of a document whose node id is address, read for who, where that
-// document's block index is owed (owedBlockQuery): document_blocks then holds an earlier version's
-// rows of it, or none, and no row says which blocks the owed version holds. owed is false, and
-// nothing else is answered, for a block of any other document.
+// document's block index is owed (refs.OwedBlockNode); owed is false, and nothing else is
+// answered, for a block of any other document.
 //
 // Whether who may see the document and the block, and, where key is not empty, whether the
 // document stands under the issue key, is held before anything else is answered: a block who may
 // not see, and one of a document of another issue, is found false with no error, the answer
-// refs.Node gives a block nobody holds, which each caller answers with its own 404. The block then
-// resolves through its node where the accepting write stated that node (writeStatedBlock), built
-// as loadBlockNodes builds a block's node, made as the node's row records it. That node carries the
-// owed version as its ChangedVersion and its ParentVersion, with that version's time and authors as
-// its last change. No answer of the routes that read a block through nodeOf serializes those
-// fields; the references read, whose answer does, decides them from the block index's stored row
-// of the block (keepUnchangedVersion). Any other block is 409 BLOCK_INDEX_OWED (blockIndexOwed),
-// naming the document and the owed version, whether or not an earlier version's row stands for it:
-// that row says nothing of the owed version, and no write lands on a block the owed version may not
-// hold. Nothing here indexes the document; the reconciliation does, out of the request.
+// refs.Node gives a block nobody holds, which each caller answers as it answers such a block. The
+// block then resolves through the node refs.OwedBlockNode builds where the store holds it (Stated:
+// a decision or a reading that is not gone), whose last change is the owed version's. No answer of
+// the routes that read a block through nodeOf serializes that change; the references read, whose
+// answer does, settles it from the block index's row of the block (refs.KeepUnchangedVersion). Any
+// other block is 409 BLOCK_INDEX_OWED (blockIndexOwed), naming the document and the owed version,
+// whether or not an earlier version's row stands for it: that row says nothing of the owed version,
+// and no write lands on a block the owed version may not hold.
 func owedBlock(ctx context.Context, q refs.Queryer, who model.Actor, key, address string) (node model.GraphNode, found, owed bool, err error) {
-	refKey, blockID, addressed := strings.Cut(address, "#")
-	if !addressed {
-		return model.GraphNode{}, false, false, nil
+	block, owed, err := refs.OwedBlockNode(ctx, q, who, address)
+	if err != nil || !owed {
+		return model.GraphNode{}, false, owed, err
 	}
-	var documentID, project, slug, kind string
-	var issueKey, session *string
-	var primary, seen bool
-	var version int
-	var versionAt time.Time
-	var authors, madeBy []byte
-	var madeAt *time.Time
-	var stored refs.StoredNode
-	err = q.QueryRow(ctx, owedBlockQuery, address, refKey, refs.VisibilityArg(who)).Scan(
-		&documentID, &issueKey, &project, &session, &slug, &kind, &primary, &seen,
-		&version, &versionAt, &authors, &madeBy, &madeAt, &stored.State, &stored.Visibility)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return model.GraphNode{}, false, false, nil
-	}
-	if err != nil {
-		return model.GraphNode{}, false, false, fmt.Errorf("read whether the block index of %s is owed: %w", refKey, err)
-	}
-	if !seen || (key != "" && (issueKey == nil || *issueKey != key)) {
+	node = block.Node
+	if !block.Seen || (key != "" && (node.IssueKey == nil || *node.IssueKey != key)) {
 		return model.GraphNode{}, false, true, nil
 	}
-	document := refs.ArtifactRef(issueKey, project, session, slug, kind, primary)
-	if madeAt == nil {
-		return model.GraphNode{}, false, true, blockIndexOwed(cmp.Or(document, refKey), cmp.Or(refs.BlockRef(document, blockID), address), version)
+	if !block.Stated {
+		refKey, _, _ := strings.Cut(address, "#")
+		return model.GraphNode{}, false, true, blockIndexOwed(cmp.Or(node.Document, refKey), cmp.Or(node.Ref, address), block.Version)
 	}
-	makers, err := refs.StoredActor(madeBy)
-	if err != nil {
-		return model.GraphNode{}, false, true, fmt.Errorf("decode the maker of block %s: %w", address, err)
-	}
-	changers, err := refs.StoredActors(authors)
-	if err != nil {
-		return model.GraphNode{}, false, true, fmt.Errorf("decode the authors of version %d of %s: %w", version, refKey, err)
-	}
-	node = model.GraphNode{
-		Kind: refs.BlockNodeKind, ID: address, BlockID: blockID, IssueKey: issueKey, Project: project,
-		Ref: refs.BlockRef(document, blockID), Document: document, ChangedVersion: version,
-		MadeBy: makers, MadeAt: madeAt, ChangedBy: changers, ChangedAt: &versionAt,
-		Parent:        &model.NodeParent{Kind: graphstore.KindArtifact, ID: documentID, Ref: document},
-		ParentVersion: &version,
-	}
-	node.State, node.Visibility = refs.StoredStateAndVisibility(stored)
 	return node, true, true, nil
 }
 
-// owedDocuments is the ref_key of each document whose block index is owed (blockIndexOwedSQL) of
+// owedDocuments is the ref_key of each document whose block index is owed (refs.OwedDocuments) of
 // the documents whose blocks targets name by node id, `<ref_key>#<block id>`, read in one query;
 // a target with no `#` names no such block. A caller reads a block of only those documents on its
 // own (owedBlock), and every other block as the block index holds it.
@@ -267,13 +184,5 @@ func owedDocuments(ctx context.Context, q refs.Queryer, targets []refs.Target) (
 	if len(documents) == 0 {
 		return nil, nil
 	}
-	rows, err := q.Query(ctx, `select a.ref_key from artifacts a where a.ref_key = any($1) and `+blockIndexOwedSQL("a"), documents)
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d documents owe their block index: %w", len(documents), err)
-	}
-	owing, err := pgx.CollectRows(rows, pgx.RowTo[string])
-	if err != nil {
-		return nil, fmt.Errorf("read which of %d documents owe their block index: %w", len(documents), err)
-	}
-	return owing, nil
+	return refs.OwedDocuments(ctx, q, documents)
 }

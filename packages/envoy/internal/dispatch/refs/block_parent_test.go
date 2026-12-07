@@ -99,7 +99,7 @@ func (d parentDocument) writeVersion(t *testing.T, number int, markdown string, 
 	`, d.artifact, number, markdown, authors).Scan(&record.at, &stored); err != nil {
 		t.Fatalf("write version %d: %v", number, err)
 	}
-	writers, err := StoredActors(stored)
+	writers, err := storedActors(stored)
 	if err != nil || len(writers) != 1 {
 		t.Fatalf("read back the writer of version %d: %v, %#v", number, err, writers)
 	}
