@@ -1435,8 +1435,11 @@ go_srcs(
 # compile": go-release-notices.sh, with the Go SDK the target holds, writes the notices into the
 # target's undeclared outputs. go-third-party-notices.sh builds go-licenses from the tools module
 # (in //:go_work) and copies the LICENSE of internal/natschart, and each NOTICE file beside it, into
-# the notices of pulumi-resource-envoy-infra, which links that package. The host go fills the job's
-# module cache from the proxy. Its cross builds of every release command, cold, take minutes: long.
+# the notices of pulumi-resource-envoy-infra, which links that package. The host go compiles from
+# the build cache setup-bazel moves in from main's go-notices entry on every lint run
+# (.github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry),
+# and fetches from the proxy any module the job's module cache lacks. Its cross builds of every
+# release command, cold, take minutes: long.
 step_test(
     name = "go_release_notices",
     timeout = "long",
