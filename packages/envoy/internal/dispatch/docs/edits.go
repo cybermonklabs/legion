@@ -16,6 +16,7 @@ import (
 	"unicode/utf16"
 	"unicode/utf8"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
@@ -1529,17 +1530,19 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	}
 	// A block a move took out of another block onto the document's own level is still the
 	// document's: it is named as moved, where a listing of the root's children alone would print
-	// it as new (INFRA-4345 R13). The earlier tree's nested blocks are read only once a block of
-	// the written tree's own that the earlier tree's own did not hold asks for them, so a batch
-	// that puts no block there reads none.
-	var wasNested map[string]*pmdoc.Node
-	fromInside := func(block documentBlock) bool {
-		if wasNested == nil {
-			wasNested = nestedBlockParents(b.beforeTree)
+	// it as new (INFRA-4345 R13). Only the blocks of the written tree's own that the earlier tree's
+	// own did not hold are looked up among the earlier tree's nested blocks, which a batch that
+	// puts no block there does not read.
+	var arrived map[string]struct{}
+	for _, block := range after {
+		if _, kept := held[block.id]; !kept {
+			if arrived == nil {
+				arrived = map[string]struct{}{}
+			}
+			arrived[block.id] = struct{}{}
 		}
-		_, nested := wasNested[block.id]
-		return nested
 	}
+	wasNested := nestedBlockParents(b.beforeTree, arrived)
 	first, gone := goneDocumentBlocks(before, standing, written.Node())
 	moved := movedDocumentBlocks(before, after, b.moveBlocks)
 	entries := make([]readBackEntry, 0, len(after)+len(first))
@@ -1547,8 +1550,9 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 	previous := ""
 	for _, block := range after {
 		prior, kept := held[block.id]
+		_, nested := wasNested[block.id]
 		switch {
-		case !kept && fromInside(block) || kept && block.node.Equal(prior) && moved[block.id]:
+		case !kept && nested || kept && block.node.Equal(prior) && moved[block.id]:
 			if previous == "" {
 				entries = append(entries, block.named("moved to the start of the document"))
 				break
@@ -1576,13 +1580,19 @@ func (b editBatch) readBack(written pmdoc.ValidDocument) (string, error) {
 }
 
 // nestedBlockParents is the block holding each block of tree that stands below the root, by the
-// block's id: the typed block, list item, quote or list it is a child of.
-func nestedBlockParents(tree *pmdoc.Node) map[string]*pmdoc.Node {
-	parents := map[string]*pmdoc.Node{}
+// block's id: the block it is a child of. It records only the ids of wanted, the ones its caller
+// looks up, and is nil, reading no tree, where wanted holds none. Where tree carries an id twice,
+// the parent of the last block carrying it is the one recorded.
+func nestedBlockParents(tree *pmdoc.Node, wanted map[string]struct{}) map[string]*pmdoc.Node {
+	if len(wanted) == 0 {
+		return nil
+	}
+	parents := make(map[string]*pmdoc.Node, len(wanted))
 	var walk func(parent *pmdoc.Node)
 	walk = func(parent *pmdoc.Node) {
 		for _, child := range parent.Children {
-			if id := blockID(child); id != "" {
+			id := blockID(child)
+			if _, asked := wanted[id]; asked {
 				parents[id] = parent
 			}
 			walk(child)
@@ -1641,17 +1651,24 @@ func documentBlockNodes(tree *pmdoc.Node) []documentBlock {
 // back holding it, since that block's content changed (INFRA-6228 R3, INFRA-4345 R13).
 func goneDocumentBlocks(before []documentBlock, standing map[string]struct{}, written *pmdoc.Node) (first []readBackEntry, after map[string][]readBackEntry) {
 	after = map[string][]readBackEntry{}
-	// nested is the block holding each block written holds below its root, read only once a
-	// block of before stands among written's own no longer.
-	var nested map[string]*pmdoc.Node
+	// nested is the block holding each block of before that stands among written's own no longer
+	// and that written holds below its root; where every block of before still stands, written is
+	// not read.
+	var gone map[string]struct{}
+	for _, block := range before {
+		if _, stands := standing[block.id]; !stands {
+			if gone == nil {
+				gone = map[string]struct{}{}
+			}
+			gone[block.id] = struct{}{}
+		}
+	}
+	nested := nestedBlockParents(written, gone)
 	anchor := ""
 	for _, block := range before {
 		if _, stands := standing[block.id]; stands {
 			anchor = block.id
 			continue
-		}
-		if nested == nil {
-			nested = nestedBlockParents(written)
 		}
 		entry := block.named("removed")
 		if parent, held := nested[block.id]; held {
@@ -2523,11 +2540,12 @@ func applyOperation(tree *batchTree, op model.EditOp, budget *pmdoc.WriteBudget)
 		// so only markdown read at the document's level reads it. Either reading takes a
 		// `[^label]` the document or the batch defines as a reference to that definition
 		// (batchTree.footnoteLabels, INFRA-4345 R5).
+		footnotes := tree.footnoteLabels(op.Markdown)
 		var with *pmdoc.Node
 		if boundary.Holder != nil && pmdoc.IsTypedBlock(boundary.Holder.Type) {
-			with, err = uploadedInput(pmdoc.ParseFragmentIntoReferring(op.Markdown, boundary.Holder.Type, tree.footnoteLabels(op.Markdown), budget, tree.node))
+			with, err = parseFragmentIntoInputReferring(op.Markdown, boundary.Holder.Type, footnotes, budget, tree.node)
 		} else {
-			with, err = parseFragmentInputReferring(op.Markdown, opensDocument(tree.node, at.From), tree.footnoteLabels(op.Markdown), budget, tree.node)
+			with, err = parseFragmentInputReferring(op.Markdown, opensDocument(tree.node, at.From), footnotes, budget, tree.node)
 		}
 		if err != nil {
 			return nil, invalidMarkdownOp("markdown", err)
@@ -2713,7 +2731,7 @@ func openAskHolding(tree *pmdoc.Node, id string) *pmdoc.Node {
 		}
 		if node.Type == "ask" {
 			ask = nil
-			if state, _ := node.Attrs["state"].(string); state == "" || state == "open" {
+			if state, _ := node.Attrs["state"].(string); state == "" || state == asks.StateOpen {
 				ask = node
 			}
 		}
@@ -2984,7 +3002,7 @@ func insertInto(tree *batchTree, op model.EditOp, blockID string, budget *pmdoc.
 		return nil, invalidSchemaOp("markdown", err)
 	}
 	out, with, err := valid.InsertInto(blockID, func(parent string) (*pmdoc.Node, error) {
-		fragment, err := uploadedInput(pmdoc.ParseFragmentIntoReferring(op.Markdown, parent, tree.footnoteLabels(op.Markdown), budget, tree.node))
+		fragment, err := parseFragmentIntoInputReferring(op.Markdown, parent, tree.footnoteLabels(op.Markdown), budget, tree.node)
 		return fragment, invalidMarkdownOp("markdown", err)
 	})
 	if errors.Is(err, pmdoc.ErrHoldsNoBlocks) {
@@ -3291,9 +3309,8 @@ func refuseCrossing(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, r
 // The with is read only where the find crosses a span. The find is weighed first as written over
 // by inline text that carries no mark, which crosses every span any text crosses: the marks written
 // text carries can only join to it a part of a bold or italic span that would meet it at a space,
-// which keeps that span whole, and blocks, in a textblock that carries a block id, only drop the
-// whitespace beside the find, which ends or starts such a part off a space
-// (pmdoc.TextblockAt.KeptOnSpace). Where that weigh crosses no span,
+// which keeps that span whole, and blocks only drop the whitespace beside the find, which ends or
+// starts such a part off a space (pmdoc.TextblockAt.KeptOnSpace). Where that weigh crosses no span,
 // no text crosses one, and where it crosses one for another reason than such a part, the with
 // changes nothing; otherwise the find is weighed again under the text the with writes.
 func crossedSpan(tree *batchTree, at pmdoc.TextblockAt, op model.EditOp, r, removed pmdoc.Range, spelled pmdoc.Spelling, byMarker bool) (span pmdoc.Span, crossing pmdoc.Crossing, written pmdoc.Written) {

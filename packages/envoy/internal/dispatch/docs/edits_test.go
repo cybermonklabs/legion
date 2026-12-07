@@ -2749,11 +2749,12 @@ func TestAReplaceThatSplitsATextblockWithNoBlockIDTrimsItsHalves(t *testing.T) {
 // holds, `[said](https://u.example/1)` in `[**Sami said bold**](https://u.example/1)`, with `X`,
 // writes `X` bold (or italic) outside the link: the find spells the link, which it leaves to the
 // with, and not the bold, which the with keeps (markInlineReplacement). That tree's bold runs
-// `Sami ` and ` bold` end and start on a space at the link's edges, where main's renderer closed
-// the bold to open the link and wrote each space as a character reference,
-// `[**Sami&#32;**](u)**X**[**&#32;bold**](u)` (INFRA-4345 R6, shape 1). The renderer writes the
-// mark outside the link there instead (pmdoc/run_spellings.go), so the edit stores no character
-// reference at the run's edges, and what it stores reads back as the tree the edit wrote.
+// `Sami ` and ` bold` end and start on a space at the link's edges, where a renderer that writes
+// the emphasis inside the link closes it at each edge and writes the space there as a character
+// reference, `[**Sami&#32;**](u)**X**[**&#32;bold**](u)` (INFRA-4345 R6, shape 1). Dispatch's
+// renderer writes the mark outside the link there instead (pmdoc/run_spellings.go), so the edit
+// stores no character reference at the run's edges, and what it stores reads back as the tree the
+// edit wrote.
 func TestAReplaceOfALinkOverABoldRunStoresNoEntityAtItsEdge(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, markdown, mark string }{
