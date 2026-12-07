@@ -87,11 +87,12 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
   `no-model-property` means the manifest does not list that model and property.
   `model-manifest` means the manifest could not be found or read, and one line says so, however many checks look it up.
   The rule `unchecked-model-property` applies to a spec directory in a repository's standard layout, `<root>/.dispatch/spec`, such as the default path, when `<root>/tests/models/manifest.json` exists.
-  There the command reads the manifest whenever it exists, also when no check has a `models` selector, and each property that it lists needs a program check whose `models` selector is `<model id> <property>`.
+  There the command reads the manifest whenever it exists and the tree holds a node, also when no check has a `models` selector, and each property that it lists needs a program check whose `models` selector is `<model id> <property>`.
   `unchecked-model-property` means no program check names that property: a check of another runner, a malformed selector or a check that no program runs does not count.
   Its line names the manifest and the line of the manifest that lists the property, `spec-check: <root>/tests/models/manifest.json:<line>: -: unchecked-model-property: no program check has the models selector "<model id> <property>"`.
   A manifest there that exists and cannot be read refuses the tree with one `model-manifest` line, and never reads as no property to check.
   A repository with no manifest gets no `unchecked-model-property` line.
+  With `allow-empty: true`, a directory that does not exist or holds no spec file is the empty tree, which holds no node: `unchecked-model-property` does not judge it, and the command reads no manifest for it.
   A spec directory in any other place gets no such line either, and the command reads no manifest for it if no program check has a well-formed `models` selector.
 
 ## What it does not check
@@ -114,12 +115,14 @@ The command applies the rules in `packages/envoy/internal/dispatch/specgraph`.
 
 - `allow-empty`: `true` or `false`.
   The default is `false`.
-  With `true`, the action accepts an empty directory and a directory that does not exist as the empty tree, since git keeps no empty directory.
+  With `true`, the action accepts a directory that holds no spec file and a directory that does not exist as the empty tree, since git keeps no empty directory, whatever models manifest stands beside it.
   Any other value stops the action with exit 2 and a line that names the input.
 
 With `allow-empty: true`, the action does not refuse a directory that does not exist.
 So a mistyped `path` or a wrong working directory also exits 0 with a count of 0.
 A caller sets `allow-empty: true` only while it has no spec file, and reads `count`.
+This repository's own callers, the spec-file step of `.github/workflows/ci-job-envoy-go-build.yaml` and the spec-check job of `.github/workflows/ci-caches.yaml`, pass no `allow-empty`, since `.dispatch/spec` holds spec files.
+So a change that deletes those spec files fails the step with exit 2.
 
 ## Output
 
@@ -138,7 +141,7 @@ Each line that the command prints about the directory or an entry of it names th
   The log holds the line `spec-check: <directory>: <counts>; the tree is valid`.
 
 - **Exit 0: the tree is empty.**
-  Only with `allow-empty: true`, for a directory that does not exist or holds no spec file.
+  Only with `allow-empty: true`, for a directory that does not exist or holds no spec file, whatever models manifest stands beside it: the empty tree holds no node, and `unchecked-model-property` does not judge it.
   The log holds the line `spec-check: <directory>: 0 statements, 0 checks, 0 components, 0 interfaces, 0 terms; the tree is empty`.
 
 - **Exit 1: the tree is refused.**

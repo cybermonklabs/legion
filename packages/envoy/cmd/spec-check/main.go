@@ -45,13 +45,16 @@
 // <root>/.dispatch/spec, and else that of the Git work tree that holds the directory. It refuses
 // the tree if it cannot read the manifest or the manifest does not list the model and property.
 // In the standard layout it also reads <root>/tests/models/manifest.json whenever that file
-// exists, with or without such a selector, and refuses the tree for each property it lists that no
-// program check names in its models selector, "spec-check:
+// exists and the tree holds a node, with or without such a selector, and refuses the tree for each
+// property it lists that no program check names in its models selector, "spec-check:
 // <root>/tests/models/manifest.json:<line>: -: unchecked-model-property: no program check has the
 // models selector "<model id> <property>"". A manifest that exists and cannot be read refuses the
-// tree with one model-manifest line, however many checks look it up. A directory in any other
-// place reads no manifest unless a program check has a well-formed models selector. print judges
-// the files that it would leave by the same rules.
+// tree with one model-manifest line, however many checks look it up. A directory that does not
+// exist or holds no spec file is the empty tree, which holds no node: unchecked-model-property
+// does not judge it and reads no manifest for it, so --allow-empty reads such a directory as the
+// empty tree, exit 0, beside any manifest. A directory in any other place reads no manifest
+// unless a program check has a well-formed models selector. print judges the files that it would
+// leave by the same rules.
 //
 // changes prints one line for each statement that only one of the two directories holds, or whose
 // text, parent, relations or checks differ between them, "spec-check: <id>: text, checks", or

@@ -3221,9 +3221,7 @@ def model_validation_reads(why):
                 names.append(re.sub(r"\[(.)\]", r"\1", part))
             # The path the spelling stands for, which is what exists on disk or does not.
             path = Path(*names)
-            if len(names) < len(parts) and not path.is_dir():
-                path = next(parent for parent in path.parents if parent.is_dir())
-            if not path.exists():
+            if not (path.is_dir() if len(names) < len(parts) else path.exists()):
                 path = next(parent for parent in path.parents if parent.is_dir())
             if path == Path("."):
                 return [Read("**", why)]

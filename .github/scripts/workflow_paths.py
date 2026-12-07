@@ -117,12 +117,15 @@ def glob_regex(pattern: str) -> re.Pattern:
 # list, `tools/models/internal/manifest/reads.go#globBrackets`.
 BRACKETED = "!\"#$%&'()*+,:;<=>?@`{|}~"
 
+# The table spelled translates a path through: each character of BRACKETED to its bracket.
+SPELLING = str.maketrans({char: f"[{char}]" for char in BRACKETED})
+
 
 def spelled(path: str) -> str:
     """A path as a glob that names it alone: each character of BRACKETED in a bracket of its own.
     Any other character stays itself, so a caller first refuses a path that holds a `[`, `]` or
     `\\`, which glob_regex and picomatch read as more than that character."""
-    return "".join(f"[{char}]" if char in BRACKETED else char for char in path)
+    return path.translate(SPELLING)
 
 
 # A bracket expression that holds at least one character, as glob_regex reads one: a `[`, the
@@ -341,7 +344,7 @@ def unread_filter_patterns(patterns: list) -> list:
     brace (`{a,b}`, `{a..c}`), which glob_regex reads as literal characters. A brace inside a
     bracket expression, such as the `[{]` and `[}]` spelled writes, is one literal character to
     both, so only a brace outside one is refused, rather than guessed."""
-    return [p for p in patterns if any(char in BRACKET.sub("", str(p)) for char in "{}")]
+    return [p for p in patterns if any(char in "{}" for char in BRACKET.sub("", str(p)))]
 
 
 # The tag a plain `<<` key resolves to: a YAML merge key, which hands its mapping's keys to the

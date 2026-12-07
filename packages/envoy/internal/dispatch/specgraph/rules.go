@@ -24,8 +24,8 @@ type Options struct {
 	// property it lists needs a program check whose models selector names it. A problem of the
 	// manifest names it by its path from the spec directory (../../tests/models/manifest.json).
 	// nil checks no property, as for a tree in another directory or a caller with no manifest,
-	// such as Dispatch's importer. A caller that gives the same ModelCode here and as ModelCode
-	// reads the manifest once.
+	// such as Dispatch's importer, and Validate checks none for the empty tree, which holds no
+	// node. A caller that gives the same ModelCode here and as ModelCode reads the manifest once.
 	ModelManifest *ModelCode
 }
 
@@ -52,7 +52,8 @@ type Options struct {
 //   - the models manifest of Options.ModelManifest: unchecked-model-property (a property it lists,
 //     at the line that lists it, that no program check names in its models selector) and
 //     model-manifest (the manifest exists and cannot be read, when no check's lookup gave it); a
-//     manifest that does not exist lists no property;
+//     manifest that does not exist lists no property, and the empty tree, a tree that holds no
+//     node, reads no manifest for them;
 //   - a component: bad-component (a name or a purpose with no letter or digit, a purpose that is
 //     not one sentence, or a parent that is no component) and bad-interface (a joined node that is
 //     no component);
@@ -65,10 +66,8 @@ type Options struct {
 // leaf-without-check is a statement that is the parent of no statement and that no check serves.
 func Validate(t Tree, o Options) []Problem {
 	v := validator{tree: t, kinds: map[string]string{}, retired: map[string]bool{}, edges: map[string][]edge{},
-		checked: map[string]bool{}, parents: map[string]bool{}, servedBy: map[string]bool{}, modelCode: o.ModelCode}
-	if o.ModelManifest != nil {
-		v.selected = map[modelProperty]bool{}
-	}
+		checked: map[string]bool{}, parents: map[string]bool{}, servedBy: map[string]bool{}, modelCode: o.ModelCode,
+		selected: map[modelProperty]bool{}}
 	for _, id := range o.Retired {
 		v.retired[id] = true
 	}
@@ -139,8 +138,7 @@ type validator struct {
 	// modelFault is set once a models lookup failed and gave its model-manifest problem: the
 	// failure is the manifest's, so the checks after it look up nothing and it is one problem.
 	modelFault bool
-	// selected is each model property that a program check's models selector names; nil when
-	// Options gives no ModelManifest, which reads it.
+	// selected is each model property that a program check's models selector names.
 	selected map[modelProperty]bool
 }
 
@@ -357,9 +355,7 @@ func (v *validator) check(c Check) {
 				v.problem(c.Pos, c.ID, ruleBadSelector, "models", "<model id> <property>")
 				break
 			}
-			if v.selected != nil {
-				v.selected[modelProperty{model, property}] = true
-			}
+			v.selected[modelProperty{model, property}] = true
 			if v.modelCode == nil || v.modelFault {
 				break
 			}
@@ -381,11 +377,14 @@ func (v *validator) check(c Check) {
 }
 
 // modelProperties judges each property that the manifest m lists, at the line that lists it:
-// unchecked-model-property where no program check names it in its models selector. A manifest that
-// does not exist lists no property, as a repository with no models. One that cannot be read is
-// one fault, model-manifest, given here only when no check's lookup gave it.
+// unchecked-model-property where no program check names it in its models selector. The empty
+// tree, a tree that holds no node, reads no manifest here and gets no problem of it: it is what a
+// repository with no spec file holds, whether its spec directory is missing, as git keeps no empty
+// directory, or exists and holds no spec file. A manifest that does not exist lists no property,
+// as a repository with no models. One that cannot be read is one fault, model-manifest, given here
+// only when no check's lookup gave it.
 func (v *validator) modelProperties(m *ModelCode) {
-	if m == nil {
+	if m == nil || len(v.tree.Statements)+len(v.tree.Checks)+len(v.tree.Components)+len(v.tree.Terms) == 0 {
 		return
 	}
 	models, err := m.manifest()

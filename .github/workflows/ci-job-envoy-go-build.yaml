@@ -101,21 +101,24 @@ jobs:
       # the reasons and in the place the architecture-note action above runs: every part of it is
       # exercised here, and it runs before this job's own setup-go. Its own setup-go adds the `go`
       # matcher again and it removes it again. The directory holds models.yaml, and each spec file
-      # in it is judged by every rule; allow-empty reads a directory that does not exist or holds no
-      # spec file as the empty tree. A refused tree fails the job before its other checks run.
+      # in it is judged by every rule. Like the architecture-note action, it passes no allow-empty:
+      # with it, a directory that does not exist or holds no spec file is the empty tree, which
+      # unchecked-model-property does not judge, so a change that deletes the spec files would pass.
+      # Without it, such a change fails this step. A refused tree fails the job before its other
+      # checks run.
       - id: spec-files
         name: Check this repository's spec files with the composite action
         uses: ./.github/actions/spec-check
-        with:
-          allow-empty: 'true'
-      # It runs only when the action succeeded: a valid tree, or with allow-empty the empty one, so
-      # 0 is a count, and a count that is missing or not a whole number is the action's fault.
+      # It runs only when the action succeeded, which without allow-empty means a valid tree of one
+      # spec file or more. This repository's spec files hold statements, so a count that is missing
+      # or not a positive whole number is the action's fault, or a change's that left the files no
+      # statement, and fails the job.
       - name: Read the statement count the spec-file action hands to the job
         env:
           COUNT: ${{ steps.spec-files.outputs.count }}
         run: |
-          if ! [[ $COUNT =~ ^(0|[1-9][0-9]*)$ ]]; then
-            echo "::error::the spec-check action's count output is '$COUNT', not a whole number"
+          if ! [[ $COUNT =~ ^[1-9][0-9]*$ ]]; then
+            echo "::error::the spec-check action's count output is '$COUNT', not a positive whole number"
             exit 1
           fi
           echo "The spec-check action read $COUNT statements."

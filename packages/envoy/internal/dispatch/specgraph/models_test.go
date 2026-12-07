@@ -4,10 +4,11 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest"
 )
 
 func TestTheModelsRunnerTakesItsSelectorBesideGo(t *testing.T) {
@@ -188,13 +189,7 @@ func TestValidateJudgesNoPropertyWithoutAManifest(t *testing.T) {
 func TestValidateGivesOneProblemForAManifestItCannotRead(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	path := filepath.Join(dir, ModelManifestPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(path, []byte(`{"models": [`), 0o644); err != nil {
-		t.Fatal(err)
-	}
+	specgraphtest.PutTree(t, dir, map[string]string{ModelManifestPath: `file {"models": [`})
 	for _, row := range []struct {
 		name string
 		tree Tree

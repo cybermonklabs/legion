@@ -111,9 +111,10 @@ check "a closing brace alone is a literal too" "$(matches 'docker/}' 'docker/}')
 
 echo "case: a spelled path names that path alone"
 route='api/route_{key}_fence+put.go'
-check "each brace and plus is a bracket of its own" "$(is "$(spelled "$route")" 'api/route_[{]key[}]_fence[+]put.go')"
-check "glob_regex reads the spelling as the path" "$(matches "$(spelled "$route")" "$route")"
-check "and not as the route beside it" "$(is "$(matches "$(spelled "$route")" 'api/route_{key}_fence+get.go')" false)"
+spelling=$(spelled "$route")
+check "each brace and plus is a bracket of its own" "$(is "$spelling" 'api/route_[{]key[}]_fence[+]put.go')"
+check "glob_regex reads the spelling as the path" "$(matches "$spelling" "$route")"
+check "and not as the route beside it" "$(is "$(matches "$spelling" 'api/route_{key}_fence+get.go')" false)"
 check "a plain path is its own spelling" "$(is "$(spelled 'packages/app/src/index.ts')" 'packages/app/src/index.ts')"
 
 echo "case: a GitHub paths list, where the last match wins and ! negates"

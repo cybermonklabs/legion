@@ -26,6 +26,14 @@ GATE = harness("check_ci_filters_test", "Test the CI filter check", f"{SCRIPTS}/
     (".github/ci-gates/*.py", "the derived function's import of ci_job_reads.py loads every gate file"),
     ("tests/models/reads.txt", "the formal-models gate reads the generated input list"),
     ("tests/models/manifest.json", "the formal-models gate reads the manifest"),
+    ("tools/models/**", "`.github/scripts/check-ci-filters.test.sh#check_formal_models` builds the models command "
+                        "(./models/cmd/models) once, for the merge-group case, which runs the selection step with it, "
+                        "and the spelled-name case, which runs its reads and so holds "
+                        "`tools/models/internal/manifest/reads.go#globBrackets` to "
+                        "`.github/scripts/workflow_paths.py#BRACKETED`"),
+    ("tools/go.mod", "that build of the models command reads the tools module's go.mod"),
+    ("tools/go.sum", "that build of the models command checks the tools module's dependencies against its go.sum"),
+    ("tools/go.work", "that build runs in tools (go -C tools), so it reads the workspace file there"),
     (".github/workflows/ci-job-formal-models.yaml", "the fuzz-cache case runs the model selection step"),
     (".github/workflows/ci-job-typecheck.yaml", "check-ci-filters.test.sh runs its darwin vet step's own run text "
                                                 "over a module with a negated tag"),

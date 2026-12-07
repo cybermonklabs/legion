@@ -191,7 +191,7 @@ printf '%s\\n' '[
     print("fuzz cache: only a deep run of main saves; the restore and save keys, and each fuzz model's prefix, a colon ending its id")
 
 
-def check_merge_group_base(repo):
+def check_merge_group_base(repo, models):
     # A merge group's models are selected against main's commit under the group, the commit the
     # router's filters are measured against (.github/scripts/edited-migrations-base.sh), and not
     # against the entry ahead of it: main's queue merges every entry ahead of a group on that
@@ -213,8 +213,8 @@ def check_merge_group_base(repo):
 
     with TemporaryDirectory() as scratch:
         tmp = Path(scratch)
-        subprocess.run(["go", "-C", "tools", "build", "-buildvcs=false", "-o", str(tmp / "models"), "./models/cmd/models"],
-                       cwd=repo, check=True, capture_output=True, text=True)
+        # The select step runs the models command at $RUNNER_TEMP/models.
+        (tmp / "models").symlink_to(models)
         origin, work = tmp / "origin.git", tmp / "work"
         work.mkdir()
         # The tree the models command reads: the manifest and its models, the modules the Go
@@ -274,6 +274,50 @@ def check_merge_group_base(repo):
           "entry ahead changed stays in the matrix, and named models stay as named")
 
 
+def write_files(files):
+    """Writes each file of files, by its path from the working directory, with the directories
+    above it."""
+    for name, text in files.items():
+        path = Path(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+
+def changes_jobs(names):
+    """The jobs of a ci.yaml whose changes job runs the generated filters: the changes job, with an
+    output for each filter that names maps to a job, and each such job, run when its filter's
+    output is true. names holds formal_models, whose job runs one step."""
+    jobs = {"changes": {"outputs": {name: "${{ steps.filter.outputs." + name + " }}" for name in names}, "steps": [
+        {"id": "filter", "uses": "dorny/paths-filter@v4", "with": {
+            "filters": engine.GENERATED_INPUT, "predicate-quantifier": "some-with-excludes",
+        }},
+    ]}}
+    for name, job in names.items():
+        jobs[job] = {"if": "needs.changes.outputs." + name + " == 'true'"}
+    jobs["formal-models"]["steps"] = [{"name": "Run the formal models"}]
+    return jobs
+
+
+def generate_filters(scratch, tree_files, gates_of):
+    """The generation of the filters, as the changes job runs it, over the tree in the working
+    directory, whose files are tree_files, with the gates that gates_of builds and no other gate,
+    rule or directive. gates_of runs inside the patched context, since a gate reads the tree as it
+    is built. Answers the generation's exit status, the text it printed, and the path of the
+    filters it wrote, in scratch, where its temporary files go too."""
+    import ci_job_reads as reads
+
+    output = Path(scratch) / "filters.yaml"
+    log = StringIO()
+    with (patch.object(engine, "REPO", Path.cwd()), patch.object(engine, "TREE_FILES", tree_files),
+          patch.object(engine, "CITED", []), patch.object(tempfile, "tempdir", scratch),
+          patch.dict(os.environ, CI_FILTERS_MODE="generate", CI_FILTERS_OUT=str(output))):
+        gates = gates_of()
+        with patch.multiple(reads, GATES=gates, RULES={}, DIRECTIVES=(), TAG_RUNS=(), EXCLUDED={},
+                            PUSH_WORKFLOWS={}), redirect_stdout(log):
+            status = engine.main()
+    return status, log.getvalue(), output
+
+
 def check_model_workspace_closure(reads, *, outside_workspace=False):
     with TemporaryDirectory() as scratch, chdir(scratch):
         imports = ["example.com/library/shared"]
@@ -308,10 +352,7 @@ def check_model_workspace_closure(reads, *, outside_workspace=False):
             + "".join(f'  _ "{pkg}"\n' for pkg in imports)
             + ")\nfunc TestReplay(t *testing.T) {}\n"
         )
-        for name, text in files.items():
-            path = Path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
+        write_files(files)
         # The full harness exits this fork with os._exit; keep its scratch inside the fixture.
         with patch.object(engine, "REPO", Path.cwd()), patch.object(tempfile, "tempdir", scratch):
             runs = reads.formal_model_runs("ci-job-formal-models.yaml", "formal-models-legs")
@@ -328,18 +369,8 @@ def check_model_workspace_closure(reads, *, outside_workspace=False):
 def check_missing_model_module(reads):
     print("case: a model module outside go.work has no go.mod")
     with TemporaryDirectory() as scratch, chdir(scratch):
-        names = {"formal_models": "formal-models", "unrelated": "unrelated"}
-        outputs = {name: "${{ steps.filter.outputs." + name + " }}" for name in names}
-        jobs = {"changes": {"outputs": outputs, "steps": [
-            {"id": "filter", "uses": "dorny/paths-filter@v4", "with": {
-                "filters": engine.GENERATED_INPUT, "predicate-quantifier": "some-with-excludes",
-            }},
-        ]}}
-        for name, job in names.items():
-            jobs[job] = {"if": "needs.changes.outputs." + name + " == 'true'"}
-        jobs["formal-models"]["steps"] = [{"name": "Run the formal models"}]
         files = {
-            engine.WORKFLOW: json.dumps({"jobs": jobs}),
+            engine.WORKFLOW: json.dumps({"jobs": changes_jobs({"formal_models": "formal-models", "unrelated": "unrelated"})}),
             "go.work": "go 1.23\nuse ./library\n",
             "library/go.mod": "module example.com/library\ngo 1.23\n",
             "missing/replay_test.go": "package replay\n",
@@ -350,31 +381,21 @@ def check_missing_model_module(reads):
             "tools/models/internal/runner/go.go": 'argv := goTestCommand(test, "-json", "-run", pattern)\n',
             "unrelated.txt": "read by the unrelated job\n",
         }
-        for name, text in files.items():
-            path = Path(name)
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text)
-        output = Path(scratch) / "filters.yaml"
-        log = StringIO()
-        with (patch.object(engine, "REPO", Path.cwd()), patch.object(engine, "TREE_FILES", list(files)),
-              patch.object(engine, "CITED", []), patch.object(tempfile, "tempdir", scratch),
-              patch.dict(os.environ, CI_FILTERS_MODE="generate", CI_FILTERS_OUT=str(output))):
-            runs = reads.formal_model_runs(engine.WORKFLOW, "formal-models")
-            gates = [engine.gate("formal_models", "formal-models", runs=runs),
-                     engine.gate("unrelated", "unrelated", reads=[engine.Read("unrelated.txt", "fixture input")])]
-            with patch.multiple(reads, GATES=gates, RULES={}, DIRECTIVES=(), TAG_RUNS=(), EXCLUDED={},
-                                PUSH_WORKFLOWS={}), redirect_stdout(log):
-                status = engine.main()
-        print(log.getvalue().rstrip())
+        write_files(files)
+        status, log, output = generate_filters(scratch, list(files), lambda: [
+            engine.gate("formal_models", "formal-models", runs=reads.formal_model_runs(engine.WORKFLOW, "formal-models")),
+            engine.gate("unrelated", "unrelated", reads=[engine.Read("unrelated.txt", "fixture input")]),
+        ])
+        print(log.rstrip())
         assert status == 0, f"generation exited {status}"
         patterns = yaml.safe_load(output.read_text())
         assert "**" in patterns["formal_models"], patterns
         assert patterns["unrelated"] == ["unrelated.txt"], patterns
-        assert "missing/go.mod" in log.getvalue(), "generation did not name the missing module file"
+        assert "missing/go.mod" in log, "generation did not name the missing module file"
         print("missing model go.mod: generation exited 0; only formal_models selects every path")
 
 
-def check_spelled_name(repo, reads):
+def check_spelled_name(reads, models):
     # Dispatch's route files carry `{`, `}` and `+` in their names. A model whose code names one
     # selects formal-models for that file alone: the models command lists the name with each such
     # character in a bracket of its own, model_validation_reads reads that back as the file, the
@@ -387,21 +408,11 @@ def check_spelled_name(repo, reads):
     sibling = f"{api}/route_api_v2_projects_{{key}}_legion_fence+get.go"
     every = f"{api}/every_{BRACKETED}_character.go"
     with TemporaryDirectory() as scratch:
-        models = Path(scratch) / "models"
-        subprocess.run(["go", "-C", "tools", "build", "-buildvcs=false", "-o", str(models), "./models/cmd/models"],
-                       cwd=repo, check=True, capture_output=True, text=True)
         tree = Path(scratch) / "tree"
         tree.mkdir()
         with chdir(tree):
-            outputs = {"formal_models": "${{ steps.filter.outputs.formal_models }}"}
-            jobs = {"changes": {"outputs": outputs, "steps": [
-                {"id": "filter", "uses": "dorny/paths-filter@v4", "with": {
-                    "filters": engine.GENERATED_INPUT, "predicate-quantifier": "some-with-excludes",
-                }},
-            ]}, "formal-models": {"if": "needs.changes.outputs.formal_models == 'true'",
-                                  "steps": [{"name": "Run the formal models"}]}}
             files = {
-                engine.WORKFLOW: json.dumps({"jobs": jobs}),
+                engine.WORKFLOW: json.dumps({"jobs": changes_jobs({"formal_models": "formal-models"})}),
                 # The models command finds the repository's root by the first two, and lists all
                 # four, whose every file the gate reads.
                 "tools/go.mod": "module example.com/tools\ngo 1.23\n",
@@ -416,25 +427,15 @@ def check_spelled_name(repo, reads):
                 sibling: "package api\n",
                 every: "package api\n",
             }
-            for name, text in files.items():
-                path = Path(name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text(text)
+            write_files(files)
             listed = subprocess.run([str(models), "reads"], check=True, capture_output=True, text=True).stdout
             Path("tests/models/reads.txt").write_text(listed)
-            output = Path(scratch) / "filters.yaml"
-            log = StringIO()
-            with (patch.object(engine, "REPO", Path.cwd()),
-                  patch.object(engine, "TREE_FILES", [*files, "tests/models/reads.txt"]),
-                  patch.object(engine, "CITED", []), patch.object(tempfile, "tempdir", scratch),
-                  patch.dict(os.environ, CI_FILTERS_MODE="generate", CI_FILTERS_OUT=str(output))):
-                gates = [engine.gate("formal_models", "formal-models",
-                                     reads=reads.model_validation_reads("the generated inputs validated by the models command"))]
-                with patch.multiple(reads, GATES=gates, RULES={}, DIRECTIVES=(), TAG_RUNS=(), EXCLUDED={},
-                                    PUSH_WORKFLOWS={}), redirect_stdout(log):
-                    status = engine.main()
+            status, log, output = generate_filters(scratch, [*files, "tests/models/reads.txt"], lambda: [
+                engine.gate("formal_models", "formal-models",
+                            reads=reads.model_validation_reads("the generated inputs validated by the models command")),
+            ])
         if status != 0:
-            raise AssertionError(f"spelled name: generation exited {status} over the list\n{listed}{log.getvalue()}")
+            raise AssertionError(f"spelled name: generation exited {status} over the list\n{listed}{log}")
         patterns = yaml.safe_load(output.read_text())["formal_models"]
     rule = PathsFilter(patterns, "some-with-excludes")
     for path, expected in ((route, True), (every, True), (sibling, False)):
@@ -442,7 +443,6 @@ def check_spelled_name(repo, reads):
             raise AssertionError(f"spelled name: {path} selected={not expected}, expected={expected}; the models "
                                  f"command listed\n{listed}and the formal_models filter is {patterns}")
         print(f"{path}: selected={expected}, expected={expected}")
-
 
 
 def check_formal_models(filters):
@@ -482,11 +482,17 @@ def check_formal_models(filters):
 
     repo = Path.cwd()
     check_fuzz_cache(repo)
-    check_merge_group_base(repo)
-    check_model_workspace_closure(reads)
-    check_model_workspace_closure(reads, outside_workspace=True)
-    check_missing_model_module(reads)
-    check_spelled_name(repo, reads)
+    # The merge-group and spelled-name cases run the models command of this tree: one build serves
+    # both.
+    with TemporaryDirectory() as scratch:
+        models = Path(scratch) / "models"
+        subprocess.run(["go", "-C", "tools", "build", "-buildvcs=false", "-o", str(models), "./models/cmd/models"],
+                       cwd=repo, check=True, capture_output=True, text=True)
+        check_merge_group_base(repo, models)
+        check_model_workspace_closure(reads)
+        check_model_workspace_closure(reads, outside_workspace=True)
+        check_missing_model_module(reads)
+        check_spelled_name(reads, models)
     gate_file = repo / ".github/ci-gates/formal-models.py"
     with TemporaryDirectory() as scratch, chdir(scratch):
         model_dir = Path("tests/models")

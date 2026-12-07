@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/specgraph"
+	"github.com/sjawhar/envoy/internal/dispatch/specgraph/specgraphtest"
 )
 
 func TestTreeRefusesAModelPropertyAbsentFromTheManifest(t *testing.T) {
@@ -17,14 +18,11 @@ func TestTreeRefusesAModelPropertyAbsentFromTheManifest(t *testing.T) {
 	root := t.TempDir()
 	dir := modelsSpecDir(t, root)
 	original := modelsSpecFixture(t)
-	file := filepath.Join(dir, "spec.yaml")
 	checkTree := func(content string, wantCode int, wantLog string) {
 		t.Helper()
-		writeFile(t, file, []byte(content))
-		var stdout, stderr bytes.Buffer
-		got := run([]string{"tree", "--dir", dir}, &stdout, &stderr)
-		if got != wantCode || !strings.Contains(stdout.String()+stderr.String(), wantLog) {
-			t.Errorf("tree = %d, stdout %q, stderr %q; want %d and %q", got, &stdout, &stderr, wantCode, wantLog)
+		code, stdout, stderr := treeOf(t, dir, content)
+		if code != wantCode || !strings.Contains(stdout+stderr, wantLog) {
+			t.Errorf("tree = %d, stdout %q, stderr %q; want %d and %q", code, stdout, stderr, wantCode, wantLog)
 		}
 	}
 	checkTree(original, 0, "the tree is valid") // Go-only callers need no manifest.
@@ -100,14 +98,12 @@ func TestTreeCutsLongModelSelectorAndCheckID(t *testing.T) {
 	selector := "fixture " + strings.Repeat("long", 30) + "Property"
 	content := withModelSelector(modelsSpecFixture(t), selector)
 	content = strings.Replace(content, "id: a-restart-keeps-the-claim", "id: "+id, 1)
-	writeFile(t, filepath.Join(dir, "spec.yaml"), []byte(content))
 
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"tree", "--dir", dir}, &stdout, &stderr)
+	code, _, stderr := treeOf(t, dir, content)
 	want := specgraph.Cut(id) + `: no-model-property: models selector "` + specgraph.Cut(selector) + `" names no property`
-	if code != 1 || !strings.Contains(stderr.String(), want) ||
-		strings.Contains(stderr.String(), id) || strings.Contains(stderr.String(), selector) {
-		t.Fatalf("tree = %d, stderr %q; want exit 1 and a problem containing %q without either whole value", code, &stderr, want)
+	if code != 1 || !strings.Contains(stderr, want) ||
+		strings.Contains(stderr, id) || strings.Contains(stderr, selector) {
+		t.Fatalf("tree = %d, stderr %q; want exit 1 and a problem containing %q without either whole value", code, stderr, want)
 	}
 }
 
@@ -119,12 +115,10 @@ func TestTreeUsesTheManifestBesideANestedSpec(t *testing.T) {
 	root := filepath.Join(repo, "exported")
 	dir := modelsSpecDir(t, root)
 	writeModelManifest(t, root, "mutex")
-	writeFile(t, filepath.Join(dir, "spec.yaml"), []byte(withModelSelector(modelsSpecFixture(t), "fixture mutex")))
 
-	var stdout, stderr bytes.Buffer
-	code := run([]string{"tree", "--dir", dir}, &stdout, &stderr)
-	if code != 0 || !strings.Contains(stdout.String(), "the tree is valid") {
-		t.Fatalf("tree = %d, stdout %q, stderr %q; want exit 0 using the nested manifest", code, &stdout, &stderr)
+	code, stdout, stderr := treeOf(t, dir, withModelSelector(modelsSpecFixture(t), "fixture mutex"))
+	if code != 0 || !strings.Contains(stdout, "the tree is valid") {
+		t.Fatalf("tree = %d, stdout %q, stderr %q; want exit 0 using the nested manifest", code, stdout, stderr)
 	}
 }
 
@@ -135,8 +129,18 @@ func TestTreeUsesTheManifestBesideANestedSpec(t *testing.T) {
 // are not held to the manifest's properties.
 func TestTreeRefusesAManifestPropertyThatNoProgramCheckNames(t *testing.T) {
 	t.Parallel()
-	const manifest = "{\n  \"models\": [\n    {\n      \"id\": \"fixture\",\n      \"properties\": [\n" +
-		"        { \"name\": \"mutex\" },\n        { \"name\": \"lockAgrees\" }\n      ]\n    }\n  ]\n}\n"
+	const manifest = `{
+  "models": [
+    {
+      "id": "fixture",
+      "properties": [
+        { "name": "mutex" },
+        { "name": "lockAgrees" }
+      ]
+    }
+  ]
+}
+`
 	mutexOnly, both := modelChecksSpec(t, false), modelChecksSpec(t, true)
 
 	root := t.TempDir()
@@ -196,6 +200,38 @@ func TestTreeRefusesAManifestItCannotReadWithOneLine(t *testing.T) {
 	}
 }
 
+// In a repository's standard layout, a spec directory that exists and holds no spec file is the
+// empty tree with --allow-empty, as a directory that does not exist is, beside a manifest that
+// lists a property and beside one that cannot be read: the empty tree holds no node, so no
+// property of the manifest is judged and the manifest is not read for that rule. Without
+// --allow-empty, tree refuses the directory with exit 2 and names the flag.
+func TestTreeReadsAnEmptySpecDirectoryBesideAManifestAsTheEmptyTree(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, manifest string }{
+		{"a manifest that lists a property", modelManifest("mutex")},
+		{"a manifest that is not JSON", `{"models": [`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := t.TempDir()
+			dir := modelsSpecDir(t, root)
+			writeManifestText(t, root, row.manifest)
+			var stdout, stderr bytes.Buffer
+			empty := "spec-check: " + dir + ": 0 statements, 0 checks, 0 components, 0 interfaces, 0 terms; the tree is empty\n"
+			if code := run([]string{"tree", "--allow-empty", "--dir", dir}, &stdout, &stderr); code != 0 || stdout.String() != empty ||
+				strings.Contains(stderr.String(), "model-") {
+				t.Errorf("tree --allow-empty = %d, stdout %q, stderr %q; want 0, %q and no line of the manifest", code, &stdout, &stderr, empty)
+			}
+			stdout.Reset()
+			stderr.Reset()
+			refusal := "spec-check: " + dir + ": holds no spec file, and tree reads it as the empty tree only with --allow-empty\n"
+			if code := run([]string{"tree", "--dir", dir}, &stdout, &stderr); code != 2 || stdout.Len() != 0 || stderr.String() != refusal {
+				t.Errorf("tree = %d, stdout %q, stderr %q; want 2 and %q", code, &stdout, &stderr, refusal)
+			}
+		})
+	}
+}
+
 // modelChecksSpec is the fixture's statement and its check with the models selector fixture
 // mutex, and, with lock, a second check, a-restart-keeps-the-lock, of fixture lockAgrees.
 func modelChecksSpec(t *testing.T, lock bool) string {
@@ -240,11 +276,7 @@ func modelManifest(property string) string {
 // writeManifestText writes text as the manifest of the repository at root.
 func writeManifestText(t *testing.T, root, text string) {
 	t.Helper()
-	path := filepath.Join(root, specgraph.ModelManifestPath)
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	writeFile(t, path, []byte(text))
+	specgraphtest.PutTree(t, root, map[string]string{specgraph.ModelManifestPath: "file " + text})
 }
 
 func modelsSpecFixture(t *testing.T) string {

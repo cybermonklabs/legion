@@ -681,7 +681,9 @@ jobs:
       - name: Fill the architecture-check action's cache and check main's notes
         uses: ./.github/actions/architecture-check
 
-  # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own.
+  # spec-check-<os>-<arch>-go<version>-<hash>, filled as architecture-check fills its own. Like it,
+  # it passes no allow-empty: main holds spec files, so a change that deletes them fails the job,
+  # where allow-empty would read the missing directory as the empty tree.
   # why: .github/ci-notes/ci-caches.md#the-architecture-check-and-spec-check-families
   spec-check:
     if: inputs.only != 'dispatch-builds'
@@ -694,8 +696,6 @@ jobs:
 
       - name: Fill the spec-check action's cache and check main's spec files
         uses: ./.github/actions/spec-check
-        with:
-          allow-empty: 'true'
 
   # go-envoy-infra, on the infra module's Go, one leg per runner, its key carrying the hash of the
   # module files it builds from.

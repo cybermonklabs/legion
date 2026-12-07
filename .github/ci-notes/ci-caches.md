@@ -557,9 +557,11 @@ of their restores and saves.
 On a hit the action restores the entry and compiles only the command's own packages that changed
 since the entry was saved; on a miss, as after a go.sum change, it builds the command from the
 newest entry of that Go version, or cold when there is none, and saves the entry. The
-architecture-check job also checks main's notes, and the spec-check job main's spec files, with
-allow-empty, which reads a .dispatch/spec that holds no spec file as the empty tree; each action
-saves before it checks, so a refused set does not cost the entry.
+architecture-check job also checks main's notes, and the spec-check job main's spec files, with no
+allow-empty: main holds both, so a change that deletes them fails the job, where allow-empty would
+read a .dispatch/spec that does not exist or holds no spec file as the empty tree, which
+unchecked-model-property does not judge. Each action saves before it checks, so a refused set does
+not cost the entry.
 
 Each is a job of its own. That is one of the two placements the architecture-check action's
 README.md gives ("The Go toolchain"). The other, in the envoy job, would run the action first,
