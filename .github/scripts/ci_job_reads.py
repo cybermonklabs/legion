@@ -831,7 +831,7 @@ TWO_BUILDS_SAME_JOB = "dispatch-two-builds-same"
 TWO_BUILDS_SAME_STEP = "Two-build tests of the Dispatch server against its own build"
 BROKER_MP_STEP = "Two-process tests of the secrets broker"
 # The step of every leg of the broker-multiprocess matrix: core runs every tagged test of the
-# package but the three audit parents the other legs run, under a 60-minute job bound and a
+# package but the four audit parents the other legs run, under a 60-minute job bound and a
 # 45-minute -timeout, and each other leg runs its one parent; each leg then requires the pass
 # event of each parent it ran.
 BROKER_MP_SCRIPT = f"""\
@@ -847,7 +847,8 @@ done < "$RUNNER_TEMP/audit-build.env"
 export AUDIT_EVIDENCE="$RUNNER_TEMP/audit-evidence"
 pattern=$(../../{TAGGED_TESTS} multiprocess ./cmd/cipherd)
 case "${{{{ matrix.leg }}}}" in
-  core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeBackfill","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
+  core) skip='^(TestAuditRuntimeExport|TestAuditRuntimeExportLarge|TestAuditRuntimeReaderResources|TestAuditRuntimeBackfill)$' timeout=45m parents='["TestAuditRuntimeMaintenancePrerequisite","TestAMergeBaseAndAHeadBrokerExcludeEachOtherOnEveryLockClass","TestTheMergeBaseBrokerServesOnTheHeadSchema","TestAuditRuntimeJudged","TestAuditRuntimeWriter","TestAuditRuntimeRedaction","TestAuditRuntimeFacts","TestAuditRuntimeGenerationLock","TestAuditRuntimePartitions","TestAuditRuntimeArchitecture"]' ;;
+  backfill) pattern='^TestAuditRuntimeBackfill$' skip='' timeout=110m parents='["TestAuditRuntimeBackfill"]' ;;
   export) pattern='^TestAuditRuntimeExport$' skip='' timeout=340m parents='["TestAuditRuntimeExport"]' ;;
   export-large) pattern='^TestAuditRuntimeExportLarge$' skip='' timeout=340m parents='["TestAuditRuntimeExportLarge"]' ;;
   reader-resources) pattern='^TestAuditRuntimeReaderResources$' skip='' timeout=340m parents='["TestAuditRuntimeReaderResources"]' ;;
