@@ -408,7 +408,7 @@ func pullRequestShipJoin(alias string) string {
 // the pull request's repository, so the column reads the pull request through ship.ship_deploy
 // alone, and a statement whose ship is a from item of its own (earlierPullRequests) reads it as
 // well: one read of deploys by its key, and the first deploy of that deploy's repository, which
-// dispatch_repository_first_deploy (migration 20261206113005) reads as the owner through
+// dispatch_repository_first_deploy (migration 20261206113007) reads as the owner through
 // deploys_repository_deployed, whose first entry for the repository is the minimum. lower is not
 // leakproof, so under row security the request role would read deploys whole for the comparison;
 // every deploy of the repository passes the rule of the deploy the statement read, which the

@@ -10,7 +10,7 @@
 -- delivery_run_jobs_changed, delivery_session_groups_changed and delivery_settings_changed), so a
 -- request's write of a session group, a group's members or the delivery settings writes its row
 -- under the request role. delivery_changes has row security
--- (20261128165806_row_security_repositories), and its policy passes a row that names no repository
+-- (20261128165823_row_security_delivery_changes), and its policy passes a row that names no repository
 -- only to an open viewer. A session group and the delivery settings name no repository, so, run as
 -- its invoker, the function's insert failed the policy's WITH CHECK (42501) for a limited member,
 -- whose viewer is never open, and her write of a group or of the settings answered 404 with every

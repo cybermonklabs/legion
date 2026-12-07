@@ -21,8 +21,9 @@
 --     release's counts loop has filled them once, as main's route did before its first fill.
 --
 -- A class is main's (kind, model, matched, dead). project_key is the project of the item counted,
--- and '' for an item of no project, which passes an open viewer alone (the policy is
--- 20261128230940_row_security_merged_tables's):
+-- and '' for an item of no project, which passes an open viewer alone (the policies are
+-- 20261128230942_row_security_search_coverage_project_deltas's and
+-- 20261128230943_row_security_search_coverage_project_counts's):
 --
 --   - a window row of embeddings: its own project_key, which embeddings_label_project_key fills
 --     with its owner's (20261110064913), '' where that is null (the windows of a conversation's

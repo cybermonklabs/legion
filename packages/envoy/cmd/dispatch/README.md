@@ -3167,7 +3167,7 @@ A session's rows, a message on no issue and a graph node of no project pass by t
 A table of class N holds machinery or identity and no content of a project (`people`, `agent_tokens`, `request_keys`, `text_trees` and the loops' cursors among them): it has no policy, and row security stays off.
 
 **Each rule runs as its owner.**
-A rule past the fast path is one `security definer` function with `search_path` pinned to `pg_catalog, public`, which the policy of each table under a parent calls (`dispatch_issue_visible`, `dispatch_artifact_visible`, `dispatch_comment_visible` and the others of `20261128165628_row_security_functions`, `dispatch_pull_request_visible` of `20261201042846_row_security_pull_request_reads`, and `dispatch_search_record_id_visible` of `20261202081226_row_security_controllers_search_records`).
+A rule past the fast path is one `security definer` function with `search_path` pinned to `pg_catalog, public`, which the policy of each table under a parent calls (`dispatch_issue_visible`, `dispatch_artifact_visible`, `dispatch_comment_visible` and the others of `20261128165628_row_security_functions`, `dispatch_pull_request_visible` of `20261201042846_row_security_commit_pull_reads`, and `dispatch_search_record_id_visible` of `20261202081226_row_security_project_controllers`).
 Each id-keyed rule function looks up its parent row by key first and evaluates its visibility rule only on the row the key matches (`20261203163628_row_security_keyed_lookups`): a scalar subquery wrapped in `coalesce(..., false)` where the key is unique, and an `offset 0` barrier where the key is not unique (`document_blocks.node_id` in `dispatch_ref_visible`), so a sequential scan does not evaluate the rule on every unmatched parent row.
 Postgres never inlines such a function, so a policy that reads a parent does not pull the parent's policy, and its parents', into the statement.
 Written inline, a statement on a document's child table carried every policy of the issue, the document, the session rules and the item above it: about 550 KiB of cached plan a statement, 30 times the owner's, and 10 to 130 ms of planning for a read the owner plans in 0.4 ms.
@@ -3246,7 +3246,7 @@ and an `on conflict do nothing` that meets a hidden row, which writes nothing.
 It guards against a query that forgets a rule, not against SQL injection.
 
 **The views read under their reader's row security.**
-`graph_edges` is `security_invoker` (migration `20261128165807_graph_edges_security_invoker`), so each arm reads its table under the row security of whoever reads the view.
+`graph_edges` is `security_invoker` (migration `20261128165824_graph_edges_security_invoker`), so each arm reads its table under the row security of whoever reads the view.
 A migration that states the view again replaces its options, so it states `security_invoker = on` again, as `20261129152640_graph_edges_leakproof_arms` does, which keeps the view's 28 arms, their columns and their order.
 `graph_edge_links`, which that migration makes `security_invoker` too, holds the six arms of `graph_edges` whose edge kind is a column (`refs`, the four tables of block links, and the tuples), word for word, so a keyed read of an edge's end compares text columns of their own tables.
 
@@ -3258,10 +3258,10 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261128165628_row_security_functions` makes the readers of the settings and the rules that run as their owner.
 
-- `20261128165629` to `20261128165804`, one for each table of the classes P to CR, so that each takes one lock of `SHARE` or stronger (plan v140, `rd-merge` condition 10) and holds no table while it waits for another; `20261128165805_row_security_sessions` and `20261128165806_row_security_repositories` for the session and repository classes; and later `20261128230940_row_security_merged_tables`, `20261129072917_row_security_doc_retired_clients` and `20261130162054_row_security_merge_window` for the tables merges of `main` brought: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout` or the `lock_timeout` a one-table migration sets for its table.
-  `20261128230940` sets its own `lock_timeout` of 500 ms, since the counting triggers take its coverage tables in both orders.
+- `20261128165629` to `20261128165804`, one for each table of the classes P to CR, so that each takes one lock of `SHARE` or stronger (plan v140, `rd-merge` condition 10) and holds no table while it waits for another; `20261128165805` to `20261128165815`, one for each table of the session classes S and RR, and `20261128165816` to `20261128165823`, one for each table of the repository class R-repo; and later `20261128230940` to `20261128230943`, `20261129072917_row_security_doc_retired_clients` and `20261130162054` to `20261130162058` for the tables merges of `main` brought, one table each: each `alter table … enable row level security` and `create policy viewer on …`, catalog-only statements that take `ACCESS EXCLUSIVE` on each table for the moment they run, under the runner's `lock_timeout` or the `lock_timeout` a one-table migration sets for its table.
+  The counting triggers take the search coverage tables in both orders, and `20261128230941` to `20261128230943` each hold one of those tables, so no writer that holds another closes a lock cycle with them, and each takes the runner's `lock_timeout`.
 
-- `20261128165807_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
+- `20261128165824_graph_edges_security_invoker` and `20261129152640_graph_edges_leakproof_arms`, the views above.
 
 - `20261128230939_search_coverage_project_counts`, the search coverage counts by project (below).
 
@@ -3281,9 +3281,9 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Every writer of the release before this one already stores the lower case form (the API's `parseIssueRepo` through `refs.ExternalRepo`, then `renamedRepo`, and the boot's rename pass, whose rename targets `store.ReadRepoRenames` lowers), so that release runs beside the check unchanged.
   Should either census count an issue, a migration that lowers those rows ships first.
 
-- `20261201042846_row_security_pull_request_reads` gives a policy to the four tables of GitHub's reads of a pull request (class R-repo), with catalog-only statements as above.
+- `20261201042846` to `20261201042849` give a policy to the four tables of GitHub's reads of a pull request (class R-repo), one table each, with catalog-only statements as above.
   `commit_pull_reads` reads by the repository rule.
-  `pull_request_texts` and `pull_request_reads_owed` hold no issue, and each reads as its pull request's stored head row does, through `dispatch_pull_request_visible`, which the migration makes: the issue that row names, else its repository, and the repository rule where no head row is stored.
+  `pull_request_texts` and `pull_request_reads_owed` hold no issue, and each reads as its pull request's stored head row does, through `dispatch_pull_request_visible`, which `20261201042846_row_security_commit_pull_reads` makes before the first policy that calls it: the issue that row names, else its repository, and the repository rule where no head row is stored.
   So the title and body of a pull request of an issue a viewer cannot see stay hidden from a viewer who reads its repository, and the read that the triggers of `pull_request_heads` owe as their invoker passes wherever the head's own write does.
   `pull_request_attribution_moves` reads through each issue it names (`from_key`, `to_key`), and by the repository rule where it names none.
 
@@ -3291,7 +3291,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261202060310_events_session_title_owner` makes `events_session_title`, the deferred trigger function that upserts a session's `session_titles` row at the commit, `security definer`, so a write by a session that a shared-token request names in its body commits while a project is private; `create or replace function` writes the catalog alone.
 
-- `20261202081226_row_security_controllers_search_records` gives a policy to `project_controllers`, `search_records` and `search_opened_hits`, with catalog-only statements as above.
+- `20261202081226` to `20261202081228` give a policy to `project_controllers`, `search_records` and `search_opened_hits`, one table each, with catalog-only statements as above; `20261202081226_row_security_project_controllers` makes the four rule functions of the other two before its own policy.
   `project_controllers` (class P) takes the project policy of `spec_sources`.
   `search_records` (class SR) passes a record only to the viewer who made it (`dispatch_search_record_made_by_viewer`: a session's search by the viewer's session, a person's, a personal token's or a broker token's by the viewer's person; a caller that names neither names no viewer), and only within the projects that viewer sees, as the read route's rule holds a reader to them (`dispatch_search_record_visible`, which runs as its owner, so a private project the viewer does not see is not read as no project).
   A record whose search named no project belongs to no project: it passes an open viewer, and its own maker by a strict match (`dispatch_search_record_maker_is_viewer`: the viewer's session or the viewer's person, never a caller that names no viewer), so a limited member reads the record of her own search with no project filter.
@@ -3301,7 +3301,7 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
 
 - `20261202101359_row_security_spec_check_run_reads` gives `spec_check_run_reads` (class P) the project policy of `spec_check_results`, with catalog-only statements as above.
 
-- `20261202101400_row_security_legion_facts` gives a project policy (class P) to `issue_facts` and `issue_filings`, with catalog-only statements as above.
+- `20261202101400_row_security_issue_facts` and `20261202101401_row_security_issue_filings` give a project policy (class P) to `issue_facts` and `issue_filings`, one table each, with catalog-only statements as above.
   `issue_facts_cursor`, `issue_facts_computed` and `delivery_changes_pending` hold no content of a project and stay class N.
 
 - `20261202234015_limited_member_own_writes` makes `delivery_change_log`, the function each Delivery table's trigger calls to write the change log's row of its write, `security definer`, so a limited member's write of a session group or of the delivery settings, which names no repository, commits; and its `create policy` gives `projects` a second permissive policy, `own_project`, that admits, in `using` and `with check`, a row whose `owner` is the viewer's person and which is public or met through the person's browser, as `access.VisibleProjectsSQL` admits a project, so a limited member's create of a project of her own commits, while an agent credential still reads no private project its list does not name.
@@ -3364,11 +3364,11 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   A message's owner bump is no longer one of those functions: `main`'s `20261203165018` gives it to `messages_search_items_queue`, which runs as its invoker, so the role migration grants `dispatch_app` `EXECUTE` on `question_owner_bump`.
   So a viewer who does not see a document, an issue or a project reads no revision of it.
 
-- `20261206023410_row_security_retirements_and_window_queues` gives `artifact_retirements` (class D) its document's policy and `merge_window_queues` (class R-repo) its repository's policy.
+- `20261206023410_row_security_artifact_retirements` gives `artifact_retirements` (class D) its document's policy, and `20261206023413_row_security_merge_window_queues`, after the unchanged `20261206023411` and `20261206023412`, gives `merge_window_queues` (class R-repo) its repository's policy, one table each.
   Both policies keep the usual non-request-role and all-public fast paths and are not forced.
   The two `refs_decisions_forms_*_owed` queues hold indexing work and stay class N.
-  The read-only owner lookup `dispatch_pull_request_heads_in_repo` finds open heads through `lower(repo)` and returns only primary keys passing each head's issue-or-repository rule; the caller reads those rows under the request role.
-  The migration changes only the catalog, so its census answers `0`.
+  The read-only owner lookup `dispatch_pull_request_heads_in_repo`, which `20261206023413` makes after its policy, finds open heads through `lower(repo)` and returns only primary keys passing each head's issue-or-repository rule; the caller reads those rows under the request role.
+  Each migration changes only the catalog, so its census answers `0`.
 
 - `20261206023411_document_version_event_lookup` adds `dispatch_document_version_event`, a read-only owner lookup for the event that recorded a visible document version.
   It checks the document's policy, uses the event payload's expression indexes, and returns an event id alone.
@@ -3387,11 +3387,11 @@ each census answers `0` but the two of `issues_repo_lower`, which count the issu
   Its exception block needs `parallel unsafe`; `stable` keeps its reads in the caller's statement snapshot and forbids writes.
   The migration writes only the catalog, so its census answers `0`; it expands the schema and sorts before `20261207104634_dispatch_app_role`, which remains last.
 
-- `20261206113005_row_security_session_holders_deploys_and_spec_marks` classes the tables `main`'s migrations since `1b5ea0a0` add.
+- `20261206113005_row_security_issue_role_session_holders`, `20261206113006_row_security_pull_request_deploys` and `20261206113007_row_security_search_text_versions_spec` class the tables `main`'s migrations since `1b5ea0a0` add, one table each.
   `issue_role_session_holders` (class I) and `search_text_versions_spec` (class I) take the policy of the issue they name, and `pull_request_deploys` (class R-repo) its repository's, which holds it in lower case as `dispatch_repo_visible` compares it; `applied_deliveries` holds a GitHub delivery's id and an effect's name and stays class N.
   Each policy keeps the usual non-request-role and all-public fast paths and is not forced.
-  The read-only owner lookup `dispatch_repository_first_deploy` reads the first deploy of a repository through `deploys_repository_deployed`, given the repository of a deploy its caller read under row security (`delivery`'s `pullRequestShipColumns`).
-  The migration changes only the catalog, so its census answers `0`.
+  The read-only owner lookup `dispatch_repository_first_deploy`, which `20261206113007` makes after its policy, reads the first deploy of a repository through `deploys_repository_deployed`, given the repository of a deploy its caller read under row security (`delivery`'s `pullRequestShipColumns`).
+  Each migration changes only the catalog, so its census answers `0`.
 
 - `20261206113010_owner_lookups_issue_candidates` adds `dispatch_issues_naming_parent` and `dispatch_issues_naming_blocker`, the candidate reads of an issue at a cut (`asof.IssuesNamingParent`, `asof.IssuesNamingBlocker`) through `main`'s `events_issue_parent` and `events_issue_blocked_by`, which the request role cannot read by `->>` or `->`.
   Each reads its index by the issue's key and the cut as the owner, applies `events`' own policy to each event, and answers issue keys alone, which the statement reads under row security.
@@ -5355,7 +5355,7 @@ rolled back past it, the triggers stay and write delta rows that no process fold
 
 Migration `20261128230939_search_coverage_project_counts` keeps those counts by project, so `GET /api/v1/search/coverage` sums only the counts of the projects its caller sees ([Search](#search)).
 It creates `search_coverage_project_counts`, `search_coverage_project_deltas` and `search_coverage_project_filled`, each the counterpart of `20261124011834`'s table of the same name without `project_`, with `project_key` in each count's key: the project of the item counted, or `''` for an item of no project, such as a window of a message on no issue.
-The counters take a policy of their own (class PC, `20261128230940_row_security_merged_tables`): the project rule, or for `''` an open viewer alone, since such a row holds no item of any project.
+The counters take a policy of their own (class PC, `20261128230942_row_security_search_coverage_project_deltas` and `20261128230943_row_security_search_coverage_project_counts`): the project rule, or for `''` an open viewer alone, since such a row holds no item of any project.
 `search_coverage_project_filled` holds no content and has no policy.
 `search_coverage_issues` gains `project_key text not null default ''`, which the migration sets from `issues` on every state row it holds, before any fill: the recount refreshes only an issue whose inputs changed, so it would leave a private issue's row under `''`, which every open viewer reads.
 The counting functions are replaced, so each trigger writes its delta rows into `search_coverage_project_deltas` under its item's project, as their owner, whatever the writer's viewer passes.

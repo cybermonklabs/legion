@@ -930,7 +930,7 @@ var indexDisposition = map[string]indexUse{
 			}), "dispatch_pull_request_heads_merged_from", groupGRepo, groupGBranch)},
 	}},
 	// main's first deploy of a shipped pull request's repository (20261203080541), found by
-	// dispatch_repository_first_deploy (F2, 20261206113005) given the repository of the deploy the
+	// dispatch_repository_first_deploy (F2, 20261206113007) given the repository of the deploy the
 	// read joined under row security.
 	"deploys_repository_deployed": {group: "G", readers: []indexReader{
 		{at: "delivery/deploy_attribution.go const pullRequestShipColumns (ListPullRequestsInWindow and each read of a shipped pull request)", form: indexFormOwnerLookup,

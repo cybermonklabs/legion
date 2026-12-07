@@ -195,7 +195,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 		"from a write of issue_role_holders, which passes the same rule (20261206113005)"},
 	"search_text_versions_spec": {RowSecurityIssue, "the issue its id names, under the row security of issues: the keyword fill's mark of an issue version " +
 		"of search_text_versions (kind 'issue'), written on the system pool (textversions' sweepNarrowQuery) and read by a request only beside " +
-		"the version row it marks (store.TextVersionSearch) (20261206113005)"},
+		"the version row it marks (store.TextVersionSearch) (20261206113007)"},
 
 	// L: two issues.
 	"issue_links": {RowSecurityTwoIssues, "both issues it names (issue_key and target_key), each under the row security of issues"},
@@ -371,7 +371,7 @@ var RowSecurityClasses = map[string]RowSecurityTable{
 	"pull_request_deploys": {RowSecurityRepositories, "the repository rule on repo (dispatch_repo_visible), as the deploy it names: it holds the repository " +
 		"in lower case (delivery's attributePullRequest), which dispatch_repo_visible lower-cases too, so its rule is every deploy of that repository's; " +
 		"the delivery reads join it beside a pull request they read under row security (pullRequestShipJoin, earlierPullRequests), and only the " +
-		"reconcile's attribution writes it (20261206113005)"},
+		"reconcile's attribution writes it (20261206113006)"},
 
 	// SR: search records.
 	"search_records": {RowSecuritySearchRecords, "the words a viewer searched for and the projects its filters named: the viewer who made it alone " +

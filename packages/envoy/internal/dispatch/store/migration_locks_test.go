@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
@@ -24,18 +25,26 @@ import (
 // how long each transactional migration holds its locks. No migration of this change takes
 // ACCESS EXCLUSIVE on a relation of the held list, the 28 tables that long reads hold and that
 // the pre-deploy census refuses that lock on, but an admitted pair. Each table of this branch's
-// row security has a migration of its own, so each of them takes one lock of SHARE or stronger
-// and holds no table while it waits for another (plan v140, rd-merge condition 10). Each
-// admission is one exact pair, a migration and the one held table it locks (admittedHeldLocks),
-// with the reason a sample of the production database's locks measured for that table
-// (heldTableWaits), and the pair must be in the migration's exact list; a later migration that
-// locks an admitted table is still refused. Each of main's eleven migrations, each of the
-// branch's row-security migrations of one table and each other migration of an admitted pair
-// has an exact list of locks above ACCESS SHARE; a later migration added to migrations/ enters
-// the selected set without an edit to this test and is held to the held-list check. The two
-// restatements take ACCESS EXCLUSIVE on graph_edges, which the held list leaves out, because a
-// sample of the production database's locks found graph_edges with no holder in 66.5% of
-// samples, with gaps up to 9.2 s.
+// row security but the four of 20261206023400_row_security_question_map_revision_tables has a
+// migration of its own, so each of those migrations takes one lock of SHARE or stronger and holds
+// no table while it waits for another (plan v140, rd-merge condition 10). Each admission is one
+// exact pair, a migration and the one held table it locks (admittedHeldLocks), with the reason a
+// sample of the production database's locks measured for that table (heldTableWaits), and the
+// pair must be in the migration's exact list; a later migration that locks an admitted table is
+// still refused. Each of main's eleven migrations, each of the branch's row-security migrations of
+// one table and each other migration of an admitted pair has an exact list of locks above ACCESS
+// SHARE; a later migration added to migrations/ enters the selected set without an edit to this
+// test and is held to the held-list check. The two restatements take ACCESS EXCLUSIVE on
+// graph_edges, which the held list leaves out, because a sample of the production database's locks
+// found graph_edges with no holder in 66.5% of samples, with gaps up to 9.2 s.
+//
+// Apart from that check, it logs each migration's all-table inventory (lockInventory): every
+// relation lock of the migration's connection, each relation named by its OID through the
+// relations it read on that connection just before the migration ran (relationsBefore), with
+// whether the migration created it, and the count of its locks of SHARE or stronger on relations
+// it did not create (countedStrongLocks), each mode one, so a list of every migration that takes
+// more than one can be read from the log. It also logs how long 20261202191856's update of
+// projects alone took (execAroundUpdate).
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	// Not parallel: it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
 	ctx := context.Background()
@@ -111,110 +120,155 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		lastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		"20261128165629_row_security_projects":                      {"projects": {"AccessExclusiveLock"}},
-		"20261128165630_row_security_issues":                        {"issues": {"AccessExclusiveLock"}},
-		"20261128165631_row_security_repo_projects":                 {"repo_projects": {"AccessExclusiveLock"}},
-		"20261128165632_row_security_architecture_sources":          {"architecture_sources": {"AccessExclusiveLock"}},
-		"20261128165633_row_security_architecture_snapshots":        {"architecture_snapshots": {"AccessExclusiveLock"}},
-		"20261128165634_row_security_components":                    {"components": {"AccessExclusiveLock"}},
-		"20261128165635_row_security_component_depends":             {"component_depends": {"AccessExclusiveLock"}},
-		"20261128165636_row_security_issue_component_members":       {"issue_component_members": {"AccessExclusiveLock"}},
-		"20261128165637_row_security_component_facts":               {"component_facts": {"AccessExclusiveLock"}},
-		"20261128165638_row_security_related_checks":                {"related_checks": {"AccessExclusiveLock"}},
-		"20261128165639_row_security_search_term_stats":             {"search_term_stats": {"AccessExclusiveLock"}},
-		"20261128165640_row_security_search_term_totals":            {"search_term_totals": {"AccessExclusiveLock"}},
-		"20261128165641_row_security_near_copy_checks":              {"near_copy_checks": {"AccessExclusiveLock"}},
-		"20261128165642_row_security_spec_check_results":            {"spec_check_results": {"AccessExclusiveLock"}},
-		"20261128165643_row_security_project_access":                {"project_access": {"AccessExclusiveLock"}},
-		"20261128165644_row_security_project_role_holder_marks":     {"project_role_holder_marks": {"AccessExclusiveLock"}},
-		"20261128165645_row_security_legion_settings":               {"legion_settings": {"AccessExclusiveLock"}},
-		"20261128165646_row_security_legion_reads":                  {"legion_reads": {"AccessExclusiveLock"}},
-		"20261128165647_row_security_legion_observations":           {"legion_observations": {"AccessExclusiveLock"}},
-		"20261128165648_row_security_legion_current":                {"legion_current": {"AccessExclusiveLock"}},
-		"20261128165649_row_security_legion_event_cursors":          {"legion_event_cursors": {"AccessExclusiveLock"}},
-		"20261128165650_row_security_legion_event_parts":            {"legion_event_parts": {"AccessExclusiveLock"}},
-		"20261128165651_row_security_going_requests":                {"going_requests": {"AccessExclusiveLock"}},
-		"20261128165652_row_security_search_text_versions":          {"search_text_versions": {"AccessExclusiveLock"}},
-		"20261128165653_row_security_user_threads":                  {"user_threads": {"AccessExclusiveLock"}},
-		"20261128165654_row_security_issue_external_links":          {"issue_external_links": {"AccessExclusiveLock"}},
-		"20261128165655_row_security_issue_components":              {"issue_components": {"AccessExclusiveLock"}},
-		"20261128165656_row_security_handoffs":                      {"handoffs": {"AccessExclusiveLock"}},
-		"20261128165657_row_security_design_gates":                  {"design_gates": {"AccessExclusiveLock"}},
-		"20261128165658_row_security_issue_role_holders":            {"issue_role_holders": {"AccessExclusiveLock"}},
-		"20261128165659_row_security_check_results":                 {"check_results": {"AccessExclusiveLock"}},
-		"20261128165700_row_security_write_suggestions":             {"write_suggestions": {"AccessExclusiveLock"}},
-		"20261128165701_row_security_embedding_issue_sources":       {"embedding_issue_sources": {"AccessExclusiveLock"}},
-		"20261128165702_row_security_user_issue_state":              {"user_issue_state": {"AccessExclusiveLock"}},
-		"20261128165703_row_security_pull_request_heads":            {"pull_request_heads": {"AccessExclusiveLock"}},
-		"20261128165704_row_security_issue_links":                   {"issue_links": {"AccessExclusiveLock"}},
-		"20261128165705_row_security_asks":                          {"asks": {"AccessExclusiveLock"}},
-		"20261128165706_row_security_comments":                      {"comments": {"AccessExclusiveLock"}},
-		"20261128165707_row_security_comment_watermarks":            {"comment_watermarks": {"AccessExclusiveLock"}},
-		"20261128165708_row_security_search_term_queue":             {"search_term_queue": {"AccessExclusiveLock"}},
-		"20261128165709_row_security_artifacts":                     {"artifacts": {"AccessExclusiveLock"}},
-		"20261128165710_row_security_artifact_versions":             {"artifact_versions": {"AccessExclusiveLock"}},
-		"20261128165711_row_security_doc_updates":                   {"doc_updates": {"AccessExclusiveLock"}},
-		"20261128165712_row_security_doc_snapshots":                 {"doc_snapshots": {"AccessExclusiveLock"}},
-		"20261128165713_row_security_doc_checkpoints":               {"doc_checkpoints": {"AccessExclusiveLock"}},
-		"20261128165714_row_security_artifact_reviews":              {"artifact_reviews": {"AccessExclusiveLock"}},
-		"20261128165715_row_security_doc_pending_authors":           {"doc_pending_authors": {"AccessExclusiveLock"}},
-		"20261128165716_row_security_document_blocks":               {"document_blocks": {"AccessExclusiveLock"}},
-		"20261128165717_row_security_block_refs":                    {"block_refs": {"AccessExclusiveLock"}},
-		"20261128165718_row_security_document_block_versions":       {"document_block_versions": {"AccessExclusiveLock"}},
-		"20261128165719_row_security_document_block_texts":          {"document_block_texts": {"AccessExclusiveLock"}},
-		"20261128165720_row_security_document_indexed_versions":     {"document_indexed_versions": {"AccessExclusiveLock"}},
-		"20261128165721_row_security_document_edit_notices":         {"document_edit_notices": {"AccessExclusiveLock"}},
-		"20261128165722_row_security_decision_keeps":                {"decision_keeps": {"AccessExclusiveLock"}},
-		"20261128165723_row_security_doc_ask_block_authors":         {"doc_ask_block_authors": {"AccessExclusiveLock"}},
-		"20261128165724_row_security_doc_conditional_edit_queue":    {"doc_conditional_edit_queue": {"AccessExclusiveLock"}},
-		"20261128165725_row_security_document_search":               {"document_search": {"AccessExclusiveLock"}},
-		"20261128165726_row_security_doc_closed_edit_sources":       {"doc_closed_edit_sources": {"AccessExclusiveLock"}},
-		"20261128165727_row_security_user_document_reads":           {"user_document_reads": {"AccessExclusiveLock"}},
-		"20261128165728_row_security_comment_mentions":              {"comment_mentions": {"AccessExclusiveLock"}},
-		"20261128165729_row_security_comment_deliveries":            {"comment_deliveries": {"AccessExclusiveLock"}},
-		"20261128165730_row_security_comment_blocks":                {"comment_blocks": {"AccessExclusiveLock"}},
-		"20261128165731_row_security_comment_block_texts":           {"comment_block_texts": {"AccessExclusiveLock"}},
-		"20261128165732_row_security_comment_block_state":           {"comment_block_state": {"AccessExclusiveLock"}},
-		"20261128165733_row_security_comment_block_refs":            {"comment_block_refs": {"AccessExclusiveLock"}},
-		"20261128165734_row_security_comment_fallback_copies":       {"comment_fallback_copies": {"AccessExclusiveLock"}},
-		"20261128165735_row_security_ask_followers":                 {"ask_followers": {"AccessExclusiveLock"}},
-		"20261128165736_row_security_ask_blocks":                    {"ask_blocks": {"AccessExclusiveLock"}},
-		"20261128165737_row_security_ask_block_texts":               {"ask_block_texts": {"AccessExclusiveLock"}},
-		"20261128165738_row_security_ask_block_state":               {"ask_block_state": {"AccessExclusiveLock"}},
-		"20261128165739_row_security_ask_block_refs":                {"ask_block_refs": {"AccessExclusiveLock"}},
-		"20261128165740_row_security_user_ask_snooze":               {"user_ask_snooze": {"AccessExclusiveLock"}},
-		"20261128165741_row_security_post_body_history":             {"post_body_history": {"AccessExclusiveLock"}},
-		"20261128165742_row_security_messages":                      {"messages": {"AccessExclusiveLock"}},
-		"20261128165743_row_security_message_deliveries":            {"message_deliveries": {"AccessExclusiveLock"}},
-		"20261128165744_row_security_message_blocks":                {"message_blocks": {"AccessExclusiveLock"}},
-		"20261128165745_row_security_message_block_state":           {"message_block_state": {"AccessExclusiveLock"}},
-		"20261128165746_row_security_message_block_refs":            {"message_block_refs": {"AccessExclusiveLock"}},
-		"20261128165747_row_security_user_agent_thread_dismissed":   {"user_agent_thread_dismissed": {"AccessExclusiveLock"}},
-		"20261128165748_row_security_broadcasts":                    {"broadcasts": {"AccessExclusiveLock"}},
-		"20261128165749_row_security_events":                        {"events": {"AccessExclusiveLock"}},
-		"20261128165750_row_security_project_access_changes":        {"project_access_changes": {"AccessExclusiveLock"}},
-		"20261128165751_row_security_outbox_role_copy_expiries":     {"outbox_role_copy_expiries": {"AccessExclusiveLock"}},
-		"20261128165752_row_security_outbox_role_undelivered_notes": {"outbox_role_undelivered_notes": {"AccessExclusiveLock"}},
-		"20261128165753_row_security_graph_nodes":                   {"graph_nodes": {"AccessExclusiveLock"}},
-		"20261128165754_row_security_graph_tuples":                  {"graph_tuples": {"AccessExclusiveLock"}},
-		"20261128165755_row_security_refs":                          {"refs": {"AccessExclusiveLock"}},
-		"20261128165756_row_security_workflow_nodes":                {"workflow_nodes": {"AccessExclusiveLock"}},
-		"20261128165757_row_security_workflow_tuples":               {"workflow_tuples": {"AccessExclusiveLock"}},
-		"20261128165758_row_security_priority_nodes":                {"priority_nodes": {"AccessExclusiveLock"}},
-		"20261128165759_row_security_priority_tuples":               {"priority_tuples": {"AccessExclusiveLock"}},
-		"20261128165800_row_security_embeddings":                    {"embeddings": {"AccessExclusiveLock"}},
-		"20261128165801_row_security_embedding_window_states":       {"embedding_window_states": {"AccessExclusiveLock"}},
-		"20261128165802_row_security_going_events":                  {"going_events": {"AccessExclusiveLock"}},
-		"20261128165803_row_security_going_request_posts":           {"going_request_posts": {"AccessExclusiveLock"}},
-		"20261128165804_row_security_check_result_retractions":      {"check_result_retractions": {"AccessExclusiveLock"}},
-		"20261130181114_issues_repo_lower":                          {"issues": {"AccessExclusiveLock"}},
-		"20261202191818_projects_closing_since":                     {"projects": {"AccessExclusiveLock"}},
-		"20261202191819_projects_closing_seen_at":                   {"projects": {"AccessExclusiveLock"}},
+		"20261128165629_row_security_projects":                       {"projects": {"AccessExclusiveLock"}},
+		"20261128165630_row_security_issues":                         {"issues": {"AccessExclusiveLock"}},
+		"20261128165631_row_security_repo_projects":                  {"repo_projects": {"AccessExclusiveLock"}},
+		"20261128165632_row_security_architecture_sources":           {"architecture_sources": {"AccessExclusiveLock"}},
+		"20261128165633_row_security_architecture_snapshots":         {"architecture_snapshots": {"AccessExclusiveLock"}},
+		"20261128165634_row_security_components":                     {"components": {"AccessExclusiveLock"}},
+		"20261128165635_row_security_component_depends":              {"component_depends": {"AccessExclusiveLock"}},
+		"20261128165636_row_security_issue_component_members":        {"issue_component_members": {"AccessExclusiveLock"}},
+		"20261128165637_row_security_component_facts":                {"component_facts": {"AccessExclusiveLock"}},
+		"20261128165638_row_security_related_checks":                 {"related_checks": {"AccessExclusiveLock"}},
+		"20261128165639_row_security_search_term_stats":              {"search_term_stats": {"AccessExclusiveLock"}},
+		"20261128165640_row_security_search_term_totals":             {"search_term_totals": {"AccessExclusiveLock"}},
+		"20261128165641_row_security_near_copy_checks":               {"near_copy_checks": {"AccessExclusiveLock"}},
+		"20261128165642_row_security_spec_check_results":             {"spec_check_results": {"AccessExclusiveLock"}},
+		"20261128165643_row_security_project_access":                 {"project_access": {"AccessExclusiveLock"}},
+		"20261128165644_row_security_project_role_holder_marks":      {"project_role_holder_marks": {"AccessExclusiveLock"}},
+		"20261128165645_row_security_legion_settings":                {"legion_settings": {"AccessExclusiveLock"}},
+		"20261128165646_row_security_legion_reads":                   {"legion_reads": {"AccessExclusiveLock"}},
+		"20261128165647_row_security_legion_observations":            {"legion_observations": {"AccessExclusiveLock"}},
+		"20261128165648_row_security_legion_current":                 {"legion_current": {"AccessExclusiveLock"}},
+		"20261128165649_row_security_legion_event_cursors":           {"legion_event_cursors": {"AccessExclusiveLock"}},
+		"20261128165650_row_security_legion_event_parts":             {"legion_event_parts": {"AccessExclusiveLock"}},
+		"20261128165651_row_security_going_requests":                 {"going_requests": {"AccessExclusiveLock"}},
+		"20261128165652_row_security_search_text_versions":           {"search_text_versions": {"AccessExclusiveLock"}},
+		"20261128165653_row_security_user_threads":                   {"user_threads": {"AccessExclusiveLock"}},
+		"20261128165654_row_security_issue_external_links":           {"issue_external_links": {"AccessExclusiveLock"}},
+		"20261128165655_row_security_issue_components":               {"issue_components": {"AccessExclusiveLock"}},
+		"20261128165656_row_security_handoffs":                       {"handoffs": {"AccessExclusiveLock"}},
+		"20261128165657_row_security_design_gates":                   {"design_gates": {"AccessExclusiveLock"}},
+		"20261128165658_row_security_issue_role_holders":             {"issue_role_holders": {"AccessExclusiveLock"}},
+		"20261128165659_row_security_check_results":                  {"check_results": {"AccessExclusiveLock"}},
+		"20261128165700_row_security_write_suggestions":              {"write_suggestions": {"AccessExclusiveLock"}},
+		"20261128165701_row_security_embedding_issue_sources":        {"embedding_issue_sources": {"AccessExclusiveLock"}},
+		"20261128165702_row_security_user_issue_state":               {"user_issue_state": {"AccessExclusiveLock"}},
+		"20261128165703_row_security_pull_request_heads":             {"pull_request_heads": {"AccessExclusiveLock"}},
+		"20261128165704_row_security_issue_links":                    {"issue_links": {"AccessExclusiveLock"}},
+		"20261128165705_row_security_asks":                           {"asks": {"AccessExclusiveLock"}},
+		"20261128165706_row_security_comments":                       {"comments": {"AccessExclusiveLock"}},
+		"20261128165707_row_security_comment_watermarks":             {"comment_watermarks": {"AccessExclusiveLock"}},
+		"20261128165708_row_security_search_term_queue":              {"search_term_queue": {"AccessExclusiveLock"}},
+		"20261128165709_row_security_artifacts":                      {"artifacts": {"AccessExclusiveLock"}},
+		"20261128165710_row_security_artifact_versions":              {"artifact_versions": {"AccessExclusiveLock"}},
+		"20261128165711_row_security_doc_updates":                    {"doc_updates": {"AccessExclusiveLock"}},
+		"20261128165712_row_security_doc_snapshots":                  {"doc_snapshots": {"AccessExclusiveLock"}},
+		"20261128165713_row_security_doc_checkpoints":                {"doc_checkpoints": {"AccessExclusiveLock"}},
+		"20261128165714_row_security_artifact_reviews":               {"artifact_reviews": {"AccessExclusiveLock"}},
+		"20261128165715_row_security_doc_pending_authors":            {"doc_pending_authors": {"AccessExclusiveLock"}},
+		"20261128165716_row_security_document_blocks":                {"document_blocks": {"AccessExclusiveLock"}},
+		"20261128165717_row_security_block_refs":                     {"block_refs": {"AccessExclusiveLock"}},
+		"20261128165718_row_security_document_block_versions":        {"document_block_versions": {"AccessExclusiveLock"}},
+		"20261128165719_row_security_document_block_texts":           {"document_block_texts": {"AccessExclusiveLock"}},
+		"20261128165720_row_security_document_indexed_versions":      {"document_indexed_versions": {"AccessExclusiveLock"}},
+		"20261128165721_row_security_document_edit_notices":          {"document_edit_notices": {"AccessExclusiveLock"}},
+		"20261128165722_row_security_decision_keeps":                 {"decision_keeps": {"AccessExclusiveLock"}},
+		"20261128165723_row_security_doc_ask_block_authors":          {"doc_ask_block_authors": {"AccessExclusiveLock"}},
+		"20261128165724_row_security_doc_conditional_edit_queue":     {"doc_conditional_edit_queue": {"AccessExclusiveLock"}},
+		"20261128165725_row_security_document_search":                {"document_search": {"AccessExclusiveLock"}},
+		"20261128165726_row_security_doc_closed_edit_sources":        {"doc_closed_edit_sources": {"AccessExclusiveLock"}},
+		"20261128165727_row_security_user_document_reads":            {"user_document_reads": {"AccessExclusiveLock"}},
+		"20261128165728_row_security_comment_mentions":               {"comment_mentions": {"AccessExclusiveLock"}},
+		"20261128165729_row_security_comment_deliveries":             {"comment_deliveries": {"AccessExclusiveLock"}},
+		"20261128165730_row_security_comment_blocks":                 {"comment_blocks": {"AccessExclusiveLock"}},
+		"20261128165731_row_security_comment_block_texts":            {"comment_block_texts": {"AccessExclusiveLock"}},
+		"20261128165732_row_security_comment_block_state":            {"comment_block_state": {"AccessExclusiveLock"}},
+		"20261128165733_row_security_comment_block_refs":             {"comment_block_refs": {"AccessExclusiveLock"}},
+		"20261128165734_row_security_comment_fallback_copies":        {"comment_fallback_copies": {"AccessExclusiveLock"}},
+		"20261128165735_row_security_ask_followers":                  {"ask_followers": {"AccessExclusiveLock"}},
+		"20261128165736_row_security_ask_blocks":                     {"ask_blocks": {"AccessExclusiveLock"}},
+		"20261128165737_row_security_ask_block_texts":                {"ask_block_texts": {"AccessExclusiveLock"}},
+		"20261128165738_row_security_ask_block_state":                {"ask_block_state": {"AccessExclusiveLock"}},
+		"20261128165739_row_security_ask_block_refs":                 {"ask_block_refs": {"AccessExclusiveLock"}},
+		"20261128165740_row_security_user_ask_snooze":                {"user_ask_snooze": {"AccessExclusiveLock"}},
+		"20261128165741_row_security_post_body_history":              {"post_body_history": {"AccessExclusiveLock"}},
+		"20261128165742_row_security_messages":                       {"messages": {"AccessExclusiveLock"}},
+		"20261128165743_row_security_message_deliveries":             {"message_deliveries": {"AccessExclusiveLock"}},
+		"20261128165744_row_security_message_blocks":                 {"message_blocks": {"AccessExclusiveLock"}},
+		"20261128165745_row_security_message_block_state":            {"message_block_state": {"AccessExclusiveLock"}},
+		"20261128165746_row_security_message_block_refs":             {"message_block_refs": {"AccessExclusiveLock"}},
+		"20261128165747_row_security_user_agent_thread_dismissed":    {"user_agent_thread_dismissed": {"AccessExclusiveLock"}},
+		"20261128165748_row_security_broadcasts":                     {"broadcasts": {"AccessExclusiveLock"}},
+		"20261128165749_row_security_events":                         {"events": {"AccessExclusiveLock"}},
+		"20261128165750_row_security_project_access_changes":         {"project_access_changes": {"AccessExclusiveLock"}},
+		"20261128165751_row_security_outbox_role_copy_expiries":      {"outbox_role_copy_expiries": {"AccessExclusiveLock"}},
+		"20261128165752_row_security_outbox_role_undelivered_notes":  {"outbox_role_undelivered_notes": {"AccessExclusiveLock"}},
+		"20261128165753_row_security_graph_nodes":                    {"graph_nodes": {"AccessExclusiveLock"}},
+		"20261128165754_row_security_graph_tuples":                   {"graph_tuples": {"AccessExclusiveLock"}},
+		"20261128165755_row_security_refs":                           {"refs": {"AccessExclusiveLock"}},
+		"20261128165756_row_security_workflow_nodes":                 {"workflow_nodes": {"AccessExclusiveLock"}},
+		"20261128165757_row_security_workflow_tuples":                {"workflow_tuples": {"AccessExclusiveLock"}},
+		"20261128165758_row_security_priority_nodes":                 {"priority_nodes": {"AccessExclusiveLock"}},
+		"20261128165759_row_security_priority_tuples":                {"priority_tuples": {"AccessExclusiveLock"}},
+		"20261128165800_row_security_embeddings":                     {"embeddings": {"AccessExclusiveLock"}},
+		"20261128165801_row_security_embedding_window_states":        {"embedding_window_states": {"AccessExclusiveLock"}},
+		"20261128165802_row_security_going_events":                   {"going_events": {"AccessExclusiveLock"}},
+		"20261128165803_row_security_going_request_posts":            {"going_request_posts": {"AccessExclusiveLock"}},
+		"20261128165804_row_security_check_result_retractions":       {"check_result_retractions": {"AccessExclusiveLock"}},
+		"20261128165805_row_security_session_projects":               {"session_projects": {"AccessExclusiveLock"}},
+		"20261128165806_row_security_session_reached_projects":       {"session_reached_projects": {"AccessExclusiveLock"}},
+		"20261128165807_row_security_session_owners":                 {"session_owners": {"AccessExclusiveLock"}},
+		"20261128165808_row_security_session_titles":                 {"session_titles": {"AccessExclusiveLock"}},
+		"20261128165809_row_security_user_agent_state":               {"user_agent_state": {"AccessExclusiveLock"}},
+		"20261128165810_row_security_user_agent_read":                {"user_agent_read": {"AccessExclusiveLock"}},
+		"20261128165811_row_security_user_agent_reply_read":          {"user_agent_reply_read": {"AccessExclusiveLock"}},
+		"20261128165812_row_security_user_agent_pin":                 {"user_agent_pin": {"AccessExclusiveLock"}},
+		"20261128165813_row_security_delivery_session_group_members": {"delivery_session_group_members": {"AccessExclusiveLock"}},
+		"20261128165814_row_security_route_roster":                   {"route_roster": {"AccessExclusiveLock"}},
+		"20261128165815_row_security_route_roster_session_projects":  {"route_roster_session_projects": {"AccessExclusiveLock"}},
+		"20261128165816_row_security_delivery_pull_requests":         {"delivery_pull_requests": {"AccessExclusiveLock"}},
+		"20261128165817_row_security_delivery_runs":                  {"delivery_runs": {"AccessExclusiveLock"}},
+		"20261128165818_row_security_delivery_run_jobs":              {"delivery_run_jobs": {"AccessExclusiveLock"}},
+		"20261128165819_row_security_delivery_run_warnings":          {"delivery_run_warnings": {"AccessExclusiveLock"}},
+		"20261128165820_row_security_branch_commits":                 {"branch_commits": {"AccessExclusiveLock"}},
+		"20261128165821_row_security_commit_holds":                   {"commit_holds": {"AccessExclusiveLock"}},
+		"20261128165822_row_security_deploys":                        {"deploys": {"AccessExclusiveLock"}},
+		"20261128165823_row_security_delivery_changes":               {"delivery_changes": {"AccessExclusiveLock"}},
+		"20261128230940_row_security_comment_thread_follows":         {"comment_thread_follows": {"AccessExclusiveLock"}},
+		"20261128230941_row_security_search_coverage_issues":         {"search_coverage_issues": {"AccessExclusiveLock"}},
+		// 20261128230939, a migration of this change, creates both coverage tables by project, so
+		// neither existed before this change's migrations, and the check of those relations reads
+		// no lock of the two migrations that give them their policies.
+		"20261128230942_row_security_search_coverage_project_deltas": {},
+		"20261128230943_row_security_search_coverage_project_counts": {},
+		"20261130162054_row_security_pull_request_reviews":           {"pull_request_reviews": {"AccessExclusiveLock"}},
+		"20261130162055_row_security_merge_window_merge_groups":      {"merge_window_merge_groups": {"AccessExclusiveLock"}},
+		"20261130162056_row_security_merge_window_repositories":      {"merge_window_repositories": {"AccessExclusiveLock"}},
+		"20261130162057_row_security_pull_request_window_facts":      {"pull_request_window_facts": {"AccessExclusiveLock"}},
+		"20261130162058_row_security_pull_request_window_checks":     {"pull_request_window_checks": {"AccessExclusiveLock"}},
+		"20261130181114_issues_repo_lower":                           {"issues": {"AccessExclusiveLock"}},
+		"20261201042846_row_security_commit_pull_reads":              {"commit_pull_reads": {"AccessExclusiveLock"}},
+		"20261201042847_row_security_pull_request_texts":             {"pull_request_texts": {"AccessExclusiveLock"}},
+		"20261201042848_row_security_pull_request_reads_owed":        {"pull_request_reads_owed": {"AccessExclusiveLock"}},
+		"20261201042849_row_security_pull_request_attribution_moves": {"pull_request_attribution_moves": {"AccessExclusiveLock"}},
+		"20261202081226_row_security_project_controllers":            {"project_controllers": {"AccessExclusiveLock"}},
+		"20261202081227_row_security_search_records":                 {"search_records": {"AccessExclusiveLock"}},
+		"20261202081228_row_security_search_opened_hits":             {"search_opened_hits": {"AccessExclusiveLock"}},
+		"20261202101400_row_security_issue_facts":                    {"issue_facts": {"AccessExclusiveLock"}},
+		"20261202101401_row_security_issue_filings":                  {"issue_filings": {"AccessExclusiveLock"}},
+		"20261202191818_projects_closing_since":                      {"projects": {"AccessExclusiveLock"}},
+		"20261202191819_projects_closing_seen_at":                    {"projects": {"AccessExclusiveLock"}},
 		"20261202191856_projects_private_since": {
 			"projects": {"AccessExclusiveLock", "RowExclusiveLock", "ShareRowExclusiveLock"},
 		},
-		"20261202234015_limited_member_own_writes": {"projects": {"AccessExclusiveLock"}},
-		"20261206140000_refs_store_forms_owed":     {},
+		"20261202234015_limited_member_own_writes":               {"projects": {"AccessExclusiveLock"}},
+		"20261206023410_row_security_artifact_retirements":       {"artifact_retirements": {"AccessExclusiveLock"}},
+		"20261206023413_row_security_merge_window_queues":        {"merge_window_queues": {"AccessExclusiveLock"}},
+		"20261206113005_row_security_issue_role_session_holders": {"issue_role_session_holders": {"AccessExclusiveLock"}},
+		"20261206113006_row_security_pull_request_deploys":       {"pull_request_deploys": {"AccessExclusiveLock"}},
+		"20261206113007_row_security_search_text_versions_spec":  {"search_text_versions_spec": {"AccessExclusiveLock"}},
+		"20261206140000_refs_store_forms_owed":                   {},
 		"20261206140100_refs_forms_store_relay_trigger": {
 			"refs_forms_owed": {"ShareRowExclusiveLock"},
 		},
@@ -484,6 +538,41 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
+	// logInventory logs a migration's all-table inventory, apart from the check above of the
+	// relations that existed before this change: each lock above ACCESS SHARE on a line of its
+	// own, "<migration> inventory lock on <schema.relation>: <mode> (created here: yes|no)", then
+	// one line that counts its locks of SHARE or stronger on relations it did not create, each
+	// mode one, grouped by relation.
+	logInventory := func(name string, locks []inventoryLock) {
+		t.Helper()
+		for _, lock := range locks {
+			if lock.mode == "AccessShareLock" {
+				continue
+			}
+			created := "no"
+			if lock.createdHere {
+				created = "yes"
+			}
+			t.Logf("%s inventory lock on %s: %s (created here: %s)", name, lock.relation, lock.mode, created)
+		}
+		counted := countedStrongLocks(locks)
+		var groups []string
+		for i := 0; i < len(counted); {
+			var modes []string
+			j := i
+			for ; j < len(counted) && counted[j].oid == counted[i].oid; j++ {
+				modes = append(modes, counted[j].mode)
+			}
+			groups = append(groups, fmt.Sprintf("%s (%s)", counted[i].relation, strings.Join(modes, ", ")))
+			i = j
+		}
+		if len(groups) == 0 {
+			groups = []string{"none"}
+		}
+		t.Logf("%s inventory counts %d locks of SHARE or stronger on relations it did not create: %s",
+			name, len(counted), strings.Join(groups, "; "))
+	}
+
 	for _, m := range pending {
 		stem := strings.TrimSuffix(m.Name, ".up.sql")
 		wantAbove, hasWant := wantAboveAccessRead[stem]
@@ -493,6 +582,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			if err != nil {
 				t.Fatalf("begin %s: %v", m.Name, err)
 			}
+			// The inventory names each relation by the OID it had in this read, taken on the
+			// migration's own connection just before the migration's first statement.
+			before, err := relationsBefore(ctx, tx)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("read the relations before %s: %v", m.Name, err)
+			}
 			// The migration holds its locks from its first statement to its commit. The log gives
 			// the deploy section the time each migration's catalog work holds them; a time
 			// measured on a test database is no bound, so nothing asserts it. The pg_locks read
@@ -500,9 +596,16 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			// migration logs no time: the test keeps its build waiting on a holder, so its span
 			// would measure the holder.
 			start := time.Now()
-			if _, err := tx.Exec(ctx, m.SQL); err != nil {
+			var update time.Duration
+			var applyErr error
+			if stem == projectsPrivateSince {
+				update, applyErr = execAroundUpdate(ctx, tx, m.SQL)
+			} else {
+				_, applyErr = tx.Exec(ctx, m.SQL)
+			}
+			if applyErr != nil {
 				_ = tx.Rollback(ctx)
-				t.Fatalf("apply %s: %v", m.Name, err)
+				t.Fatalf("apply %s: %v", m.Name, applyErr)
 			}
 			statements := time.Since(start)
 			locks, err := readRelationLocks(runnerPID)
@@ -511,6 +614,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 				t.Fatalf("read pg_locks during %s: %v", m.Name, err)
 			}
 			checkLocks(m.Name, stem, locks, wantAbove, hasWant)
+			inventory, err := lockInventory(ctx, tx, runnerPID, before)
+			if err != nil {
+				_ = tx.Rollback(ctx)
+				t.Fatalf("read the inventory of %s's locks: %v", m.Name, err)
+			}
+			logInventory(m.Name, inventory)
 			commitStart := time.Now()
 			if err := tx.Commit(ctx); err != nil {
 				t.Fatalf("commit %s: %v", m.Name, err)
@@ -518,6 +627,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			commit := time.Since(commitStart)
 			t.Logf("%s held its locks for %v (statements %v, commit %v)",
 				m.Name, statements+commit, statements, commit)
+			if stem == projectsPrivateSince {
+				t.Logf("%s's update alone took %v of its statements' %v", m.Name, update, statements)
+			}
 			continue
 		}
 
@@ -529,6 +641,12 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		tables := pgmigrate.TouchedTables(m.SQL)
 		if len(tables) == 0 {
 			t.Fatalf("non-transactional migration %s names no table to lock", m.Name)
+		}
+		// Its connection runs the build, so the inventory's read of the relations before it is
+		// taken on that connection first, and its locks are read from db.Pool while it waits.
+		before, err := relationsBefore(ctx, runnerConn)
+		if err != nil {
+			t.Fatalf("read the relations before %s: %v", m.Name, err)
 		}
 		holderConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
 		if err != nil {
@@ -556,11 +674,15 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}()
 
 		var observed map[string][]string
+		var observedInventory []inventoryLock
 		deadline := time.Now().Add(10 * time.Second)
 		for time.Now().Before(deadline) {
 			blocked, err := waiting(runnerPID)
 			if err == nil && blocked {
 				observed, err = readRelationLocks(runnerPID)
+				if err == nil {
+					observedInventory, err = lockInventory(ctx, db.Pool, runnerPID, before)
+				}
 			}
 			if err != nil {
 				_ = holderTx.Rollback(ctx)
@@ -594,7 +716,330 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			t.Fatalf("timed out waiting for %s to wait on the holder and hold a relation lock", m.Name)
 		}
 		checkLocks(m.Name, stem, observed, wantAbove, hasWant)
+		logInventory(m.Name, observedInventory)
 	}
+}
+
+// projectsPrivateSince is the one migration whose update the lock test times apart from its file's
+// statements: its update of projects scans projects under the ACCESS EXCLUSIVE its first statement
+// takes, and the deploy section states how long that update alone holds the lock (rd-merge
+// condition 10).
+const projectsPrivateSince = "20261202191856_projects_private_since"
+
+// execAroundUpdate runs sql in tx in three parts, each the file's own bytes, in their order: the
+// statements before its one statement that starts with update (as pgmigrate.Statements splits it,
+// its comments blanked), that update alone, and the rest. They are the statements one Exec of the
+// whole file sends, in the same order and in the same transaction. It answers how long the update
+// alone took.
+func execAroundUpdate(ctx context.Context, tx pgx.Tx, sql string) (time.Duration, error) {
+	var update string
+	for _, statement := range pgmigrate.Statements(sql) {
+		if !strings.HasPrefix(strings.ToLower(statement), "update ") {
+			continue
+		}
+		if update != "" {
+			return 0, fmt.Errorf("it holds more than one update")
+		}
+		update = statement
+	}
+	if update == "" {
+		return 0, fmt.Errorf("it holds no update")
+	}
+	// WithoutComments keeps every offset, so the update's place in the blanked text is its place in
+	// sql, whose bytes, its comments kept, are what each part sends.
+	blanked := pgmigrate.WithoutComments(sql)
+	if strings.Count(blanked, update) != 1 {
+		return 0, fmt.Errorf("its update's text is not in it exactly once")
+	}
+	at := strings.Index(blanked, update)
+	end := at + len(update)
+	if _, err := tx.Exec(ctx, sql[:at]); err != nil {
+		return 0, fmt.Errorf("the statements before its update: %w", err)
+	}
+	start := time.Now()
+	if _, err := tx.Exec(ctx, sql[at:end]); err != nil {
+		return 0, fmt.Errorf("its update: %w", err)
+	}
+	took := time.Since(start)
+	if _, err := tx.Exec(ctx, sql[end:]); err != nil {
+		return 0, fmt.Errorf("the statements after its update: %w", err)
+	}
+	return took, nil
+}
+
+// inventoryLock is one lock of a migration's all-table inventory: a mode its connection holds or
+// waits for on a relation of the database, by the relation's OID from pg_locks.
+type inventoryLock struct {
+	oid uint32
+	// relation is the relation's name qualified by its schema: the name the read just before the
+	// migration gave the OID, so a relation the migration dropped keeps its name; else, for a
+	// relation the migration created, its name in the catalog as the read of the locks sees it, or
+	// "relation <oid>" where the catalog holds no row of it.
+	relation string
+	mode     string
+	// createdHere says the read just before the migration held no relation of this OID: the
+	// migration created it, and no other transaction sees it before the migration commits.
+	createdHere bool
+}
+
+// relationsBefore reads the OID and schema-qualified name of every relation of the database, on
+// the migration's own connection, just before the migration runs. A relation absent from it is one
+// the migration created, and a relation the migration drops is still named through it. It reads no
+// pg_class.xmin, which ENABLE ROW LEVEL SECURITY moves to the migration's own transaction on a
+// table that existed before it.
+func relationsBefore(ctx context.Context, q pgmigrate.Querier) (map[uint32]string, error) {
+	rows, err := q.Query(ctx, `
+		select c.oid, quote_ident(n.nspname) || '.' || quote_ident(c.relname)
+		from pg_class c
+		join pg_namespace n on n.oid = c.relnamespace
+	`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	before := map[uint32]string{}
+	for rows.Next() {
+		var oid uint32
+		var name string
+		if err := rows.Scan(&oid, &name); err != nil {
+			return nil, err
+		}
+		before[oid] = name
+	}
+	return before, rows.Err()
+}
+
+// lockInventory reads every relation lock pid holds or waits for in the database, in the order of
+// the relation's OID and then the mode, and names each relation through before first. Only an OID
+// before does not hold is created here, named by the catalog as q reads it now, so a relation the
+// migration dropped, whose pg_class row its own transaction no longer sees, is still named and
+// counted, and a drop and a create of one name are two relations. A transactional migration's
+// locks are read in its own transaction (q), after its SQL and before its commit; a
+// non-transactional migration's are read from another connection while it waits, since its own
+// connection is busy.
+func lockInventory(ctx context.Context, q pgmigrate.Querier, pid int32, before map[uint32]string) ([]inventoryLock, error) {
+	rows, err := q.Query(ctx, `
+		select distinct l.relation, l.mode,
+			coalesce(quote_ident(n.nspname) || '.' || quote_ident(c.relname), '')
+		from pg_locks l
+		left join pg_class c on c.oid = l.relation
+		left join pg_namespace n on n.oid = c.relnamespace
+		where l.pid = $1
+		  and l.locktype = 'relation'
+		  and l.database = (select oid from pg_database where datname = current_database())
+		order by 1, 2
+	`, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var locks []inventoryLock
+	for rows.Next() {
+		var lock inventoryLock
+		var named string
+		if err := rows.Scan(&lock.oid, &lock.mode, &named); err != nil {
+			return nil, err
+		}
+		if name, ok := before[lock.oid]; ok {
+			lock.relation = name
+		} else {
+			lock.createdHere = true
+			lock.relation = named
+			if named == "" {
+				lock.relation = fmt.Sprintf("relation %d", lock.oid)
+			}
+		}
+		locks = append(locks, lock)
+	}
+	return locks, rows.Err()
+}
+
+// strongLockModes are the lock modes of SHARE or stronger, each of which conflicts with ROW
+// EXCLUSIVE, a writer's lock, so a migration that holds one while it waits for another lock can
+// close a cycle with a request (rd-merge condition 10).
+var strongLockModes = map[string]bool{
+	"ShareLock":             true,
+	"ShareRowExclusiveLock": true,
+	"ExclusiveLock":         true,
+	"AccessExclusiveLock":   true,
+}
+
+// countedStrongLocks is each lock of locks that counts toward a migration's one lock of SHARE or
+// stronger: such a mode on a relation the migration did not create. Two such modes on one relation
+// are two, since the migration holds the first through its wait for the second.
+func countedStrongLocks(locks []inventoryLock) []inventoryLock {
+	var counted []inventoryLock
+	for _, lock := range locks {
+		if strongLockModes[lock.mode] && !lock.createdHere {
+			counted = append(counted, lock)
+		}
+	}
+	return counted
+}
+
+// TestTheLockInventoryCountsEachStrongLockOnARelationItsMigrationDidNotCreate runs the inventory of
+// TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation over migrations of its own, each
+// as that test runs a transactional migration: the relations read on the migration's connection
+// just before it (relationsBefore), its SQL, and its locks read in its transaction before its
+// commit (lockInventory). A table that existed before reads not created here; so does a table an
+// earlier migration created, whose own migration read it created here; a relation the migration
+// creates reads created here and counts no lock; an alter of two committed tables counts two
+// strong locks; a dropped view is named and counted by the OID the read before gave it; and a
+// dropped table whose name the migration creates again keeps its own OID and count.
+func TestTheLockInventoryCountsEachStrongLockOnARelationItsMigrationDidNotCreate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	db := openTestStore(t)
+	conn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
+	if err != nil {
+		t.Fatalf("connect the migration's connection: %v", err)
+	}
+	defer conn.Close(ctx)
+	var pid int32
+	if err := conn.QueryRow(ctx, `select pg_backend_pid()`).Scan(&pid); err != nil {
+		t.Fatalf("read the connection's backend pid: %v", err)
+	}
+	// Each committed relation the controls lock is made in a transaction before theirs.
+	if _, err := conn.Exec(ctx, `
+		create table public.lock_inventory_existing (id integer);
+		create table public.lock_inventory_first (id integer);
+		create table public.lock_inventory_second (id integer);
+		create view public.lock_inventory_dropped as select 1 as one;
+		create table public.lock_inventory_altered (id integer);
+		create table public.lock_inventory_recreated (id integer);
+	`); err != nil {
+		t.Fatalf("create the committed relations: %v", err)
+	}
+	oidOf := func(t *testing.T, relation string) uint32 {
+		t.Helper()
+		var oid uint32
+		if err := conn.QueryRow(ctx, `select $1::text::regclass::oid`, relation).Scan(&oid); err != nil {
+			t.Fatalf("read the oid of %s: %v", relation, err)
+		}
+		return oid
+	}
+	// migrate runs sql as a migration of the lock test and answers its inventory.
+	migrate := func(t *testing.T, sql string) []inventoryLock {
+		t.Helper()
+		tx, err := conn.Begin(ctx)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		defer func() { _ = tx.Rollback(ctx) }()
+		before, err := relationsBefore(ctx, tx)
+		if err != nil {
+			t.Fatalf("read the relations before: %v", err)
+		}
+		if _, err := tx.Exec(ctx, sql); err != nil {
+			t.Fatalf("apply %q: %v", sql, err)
+		}
+		locks, err := lockInventory(ctx, tx, pid, before)
+		if err != nil {
+			t.Fatalf("read the inventory: %v", err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatalf("commit: %v", err)
+		}
+		return locks
+	}
+	// requireLock fails t unless locks holds mode on oid, named relation and created here or not.
+	requireLock := func(t *testing.T, locks []inventoryLock, oid uint32, mode, relation string, createdHere bool) {
+		t.Helper()
+		for _, lock := range locks {
+			if lock.oid == oid && lock.mode == mode {
+				if lock.relation != relation || lock.createdHere != createdHere {
+					t.Errorf("the inventory holds %s on oid %d as %+v, want relation %s, created here %v",
+						mode, oid, lock, relation, createdHere)
+				}
+				return
+			}
+		}
+		t.Errorf("the inventory holds no %s on oid %d (%s): %+v", mode, oid, relation, locks)
+	}
+	// requireCounted fails t unless the counted strong locks of locks are exactly want, by OID and
+	// mode in the inventory's order.
+	requireCounted := func(t *testing.T, locks []inventoryLock, want ...inventoryLock) {
+		t.Helper()
+		var got []inventoryLock
+		for _, lock := range countedStrongLocks(locks) {
+			got = append(got, inventoryLock{oid: lock.oid, mode: lock.mode})
+		}
+		slices.SortFunc(want, func(a, b inventoryLock) int {
+			if a.oid != b.oid {
+				return cmp.Compare(a.oid, b.oid)
+			}
+			return strings.Compare(a.mode, b.mode)
+		})
+		if !slices.Equal(got, want) {
+			t.Errorf("the inventory counts %+v, want %+v; inventory %+v", got, want, locks)
+		}
+	}
+
+	t.Run("a_table_that_existed_before_reads_not_created_here", func(t *testing.T) {
+		existing := oidOf(t, "public.lock_inventory_existing")
+		locks := migrate(t, `alter table public.lock_inventory_existing enable row level security`)
+		requireLock(t, locks, existing, "AccessExclusiveLock", "public.lock_inventory_existing", false)
+		requireCounted(t, locks, inventoryLock{oid: existing, mode: "AccessExclusiveLock"})
+	})
+
+	t.Run("a_table_an_earlier_migration_created_reads_not_created_here", func(t *testing.T) {
+		created := migrate(t, `create table public.lock_inventory_earlier (id integer)`)
+		earlier := oidOf(t, "public.lock_inventory_earlier")
+		requireLock(t, created, earlier, "AccessExclusiveLock", "public.lock_inventory_earlier", true)
+		requireCounted(t, created)
+		altered := migrate(t, `alter table public.lock_inventory_earlier enable row level security`)
+		requireLock(t, altered, earlier, "AccessExclusiveLock", "public.lock_inventory_earlier", false)
+		requireCounted(t, altered, inventoryLock{oid: earlier, mode: "AccessExclusiveLock"})
+	})
+
+	t.Run("a_relation_the_migration_creates_reads_created_here_and_counts_no_lock", func(t *testing.T) {
+		locks := migrate(t, `create table public.lock_inventory_new (id integer);
+			create index lock_inventory_new_id on public.lock_inventory_new (id)`)
+		table, index := oidOf(t, "public.lock_inventory_new"), oidOf(t, "public.lock_inventory_new_id")
+		requireLock(t, locks, table, "AccessExclusiveLock", "public.lock_inventory_new", true)
+		requireLock(t, locks, table, "ShareLock", "public.lock_inventory_new", true)
+		requireLock(t, locks, index, "AccessExclusiveLock", "public.lock_inventory_new_id", true)
+		requireCounted(t, locks)
+	})
+
+	t.Run("an_alter_of_two_committed_tables_counts_two_strong_locks", func(t *testing.T) {
+		first, second := oidOf(t, "public.lock_inventory_first"), oidOf(t, "public.lock_inventory_second")
+		locks := migrate(t, `alter table public.lock_inventory_first enable row level security;
+			alter table public.lock_inventory_second enable row level security`)
+		requireLock(t, locks, first, "AccessExclusiveLock", "public.lock_inventory_first", false)
+		requireLock(t, locks, second, "AccessExclusiveLock", "public.lock_inventory_second", false)
+		requireCounted(t, locks,
+			inventoryLock{oid: first, mode: "AccessExclusiveLock"},
+			inventoryLock{oid: second, mode: "AccessExclusiveLock"})
+	})
+
+	t.Run("a_dropped_view_beside_an_altered_table_is_named_and_counted_through_the_read_before", func(t *testing.T) {
+		dropped, altered := oidOf(t, "public.lock_inventory_dropped"), oidOf(t, "public.lock_inventory_altered")
+		locks := migrate(t, `drop view public.lock_inventory_dropped;
+			alter table public.lock_inventory_altered enable row level security`)
+		var gone bool
+		if err := conn.QueryRow(ctx, `select to_regclass('public.lock_inventory_dropped') is null`).Scan(&gone); err != nil || !gone {
+			t.Fatalf("public.lock_inventory_dropped is still there after its drop (err=%v)", err)
+		}
+		requireLock(t, locks, dropped, "AccessExclusiveLock", "public.lock_inventory_dropped", false)
+		requireLock(t, locks, altered, "AccessExclusiveLock", "public.lock_inventory_altered", false)
+		requireCounted(t, locks,
+			inventoryLock{oid: dropped, mode: "AccessExclusiveLock"},
+			inventoryLock{oid: altered, mode: "AccessExclusiveLock"})
+	})
+
+	t.Run("a_dropped_table_created_again_under_its_name_keeps_its_own_oid_and_count", func(t *testing.T) {
+		old := oidOf(t, "public.lock_inventory_recreated")
+		locks := migrate(t, `drop table public.lock_inventory_recreated;
+			create table public.lock_inventory_recreated (id integer)`)
+		recreated := oidOf(t, "public.lock_inventory_recreated")
+		if recreated == old {
+			t.Fatalf("public.lock_inventory_recreated has its old oid %d again", old)
+		}
+		requireLock(t, locks, old, "AccessExclusiveLock", "public.lock_inventory_recreated", false)
+		requireLock(t, locks, recreated, "AccessExclusiveLock", "public.lock_inventory_recreated", true)
+		requireCounted(t, locks, inventoryLock{oid: old, mode: "AccessExclusiveLock"})
+	})
 }
 
 // drainSamples are the two windows of a sample of the production database's locks, in the order
