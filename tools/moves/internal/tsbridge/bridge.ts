@@ -4,16 +4,17 @@
 //
 //   bun --no-install bridge.ts <typescript.js>
 //
-// {"op":"parse","path":P,"source":<base64 bytes>,"first":B} answers the relative specifiers of
-// the file, {"specifiers":[...],"diagnostics":[...]}. A parse request whose first is true starts
-// a batch, and the bridge keeps the text of each file of the last batch.
-// {"op":"resolve","root":R,"importer":I,"source":P,"index":N,"specifier":S,"form":F} resolves the
-// value S of a specifier of the form F that the file I (a path relative to the tree at the
-// absolute path R) holds, where that specifier is the relative specifier N (from 0) of the file P
-// of the last batch: {"module":{...},"targets":[...]} for a module specifier, in the resolution
-// mode TypeScript gives that specifier's literal read at I's path, and {"url":{...},
-// "targets":[...]} for a new URL one. A request that is not one of these two shapes, or that
-// fails, answers {"error":"..."}.
+// {"op":"parse","path":P,"source":<base64 bytes>,"at":[{"root":R,"importer":I},...]} answers the
+// relative specifiers of the file P and its parse diagnostics, {"specifiers":[...],
+// "diagnostics":[...]}, each module specifier with its resolution mode at each place of at: the
+// mode TypeScript gives its literal with the file read at the path I of the tree at the absolute
+// path R. A file whose parse throws answers {"specifiers":[],"diagnostics":[],"failure":F}, F
+// saying why.
+// {"op":"resolve","root":R,"importer":I,"specifier":S,"form":F,"mode":M} resolves the value S of
+// a specifier of the form F that the file I of the tree at R holds: {"module":{...},
+// "targets":[...]} for a module specifier, in the resolution mode M (0 for none), and
+// {"url":{...},"targets":[...]} for a new URL one, whose mode is 0. A request that is not one of
+// these two shapes, or that fails, answers {"error":"..."}.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -52,27 +53,36 @@ const tsModule: TypeScript & { readonly default?: TypeScript } = await import(
 );
 const ts: TypeScript = tsModule.default ?? tsModule;
 
-/** A parse request: the file's path, its bytes in base64, and whether it starts a batch. */
+/** A place a file's specifiers resolve from: a tree's root, and the file's path in that tree. */
+interface Place {
+  root: string;
+  importer: string;
+}
+
+/** A parse request: the file's path, its bytes in base64, and the places its modes are for. */
 interface ParseRequest {
   op: "parse";
   path: string;
   source: string;
-  first: boolean;
+  at: Place[];
 }
 
 /**
- * A resolve request: the tree's root, the importer's tree-relative path, the path of the file of
- * the last batch that holds the specifier and the specifier's index among that file's relative
- * specifiers, the value to resolve, and the specifier's form.
+ * A resolution mode as the carry sends it: TypeScript's ResolutionMode, with 0 for its undefined.
+ */
+type Mode = 0 | NonNullable<TS.ResolutionMode>;
+
+/**
+ * A resolve request: the tree's root, the importer's tree-relative path, the value to resolve,
+ * the specifier's form, and the resolution mode to resolve it in.
  */
 interface ResolveRequest {
   op: "resolve";
   root: string;
   importer: string;
-  source: string;
-  index: number;
   specifier: string;
   form: Form;
+  mode: Mode;
 }
 
 function isObject(x: unknown): x is Record<string, unknown> {
@@ -83,13 +93,22 @@ function isForm(x: unknown): x is Form {
   return forms.some((form) => form === x);
 }
 
+function isMode(x: unknown): x is Mode {
+  return x === 0 || x === ts.ModuleKind.CommonJS || x === ts.ModuleKind.ESNext;
+}
+
+function isPlace(x: unknown): x is Place {
+  return isObject(x) && typeof x.root === "string" && typeof x.importer === "string";
+}
+
 function isParseRequest(req: unknown): req is ParseRequest {
   return (
     isObject(req) &&
     req.op === "parse" &&
     typeof req.path === "string" &&
     typeof req.source === "string" &&
-    typeof req.first === "boolean"
+    Array.isArray(req.at) &&
+    req.at.every(isPlace)
   );
 }
 
@@ -99,12 +118,9 @@ function isResolveRequest(req: unknown): req is ResolveRequest {
     req.op === "resolve" &&
     typeof req.root === "string" &&
     typeof req.importer === "string" &&
-    typeof req.source === "string" &&
-    typeof req.index === "number" &&
-    Number.isSafeInteger(req.index) &&
-    req.index >= 0 &&
     typeof req.specifier === "string" &&
-    isForm(req.form)
+    isForm(req.form) &&
+    isMode(req.mode)
   );
 }
 
@@ -305,7 +321,8 @@ function literals(sf: TS.SourceFile): Literal[] {
 
 /**
  * A relative specifier: the byte range of its literal in the file, from the opening quote to just
- * past the closing one, its form, its source text, its opening quote and its decoded value.
+ * past the closing one, its form, its source text, its opening quote, its decoded value, and, for
+ * a module specifier, its resolution mode at each place of the parse request.
  */
 interface Specifier {
   start: number;
@@ -314,6 +331,7 @@ interface Specifier {
   text: string;
   quote: string;
   value: string;
+  modes: Mode[];
 }
 
 /** A parse diagnostic: its 1-based line and its message. */
@@ -323,27 +341,45 @@ interface Diagnostic {
 }
 
 /**
- * The text of each file of the last parse batch, by its path; null for a path the batch holds
- * twice, which names no one file.
+ * The answer to a parse request: the file's relative specifiers, in order, and its parse
+ * diagnostics; where parsing the file threw, no specifier, no diagnostic, and the failure, why.
  */
-const batch = new Map<string, string | null>();
+interface Parsed {
+  specifiers: Specifier[];
+  diagnostics: Diagnostic[];
+  failure?: string;
+}
 
 /**
- * The file of the batch that the last module query parsed for its resolution mode, at its
- * importer's absolute path, with the literals of its relative specifiers. Only the last one is
- * kept, since every file's parse would cost too much memory, and queries come grouped by file.
+ * The answer to the parse request req, or the failure of its file where createSourceFile (with its
+ * pass that sets each node's parent), the byte offsets, the walk or the modes throw: TypeScript's
+ * parser runs out of stack on a file nested too deep for it.
  */
-let importer: { source: string; file: string; sf: TS.SourceFile; literals: Literal[] } | undefined;
-
-/** The relative specifiers of the file, in order, and its parse diagnostics. */
-function parse(req: ParseRequest): { specifiers: Specifier[]; diagnostics: Diagnostic[] } {
-  if (req.first) {
-    batch.clear();
-    importer = undefined;
+function parse(req: ParseRequest): Parsed {
+  try {
+    return read(req);
+  } catch (err) {
+    if (err instanceof RangeError && err.message.includes("Maximum call stack size exceeded")) {
+      return { specifiers: [], diagnostics: [], failure: "TypeScript's parser ran out of stack" };
+    }
+    const text = err instanceof Error ? err.message : String(err);
+    return { specifiers: [], diagnostics: [], failure: `the bridge could not read it: ${text}` };
   }
+}
+
+/**
+ * The relative specifiers of the request's file, in order, and its parse diagnostics. Each
+ * module specifier of a file with no diagnostic has its mode at each place of the request, from
+ * this one parse, which sets the parent of each node, as getModeForUsageLocation needs.
+ */
+function read(req: ParseRequest): Parsed {
   const file = decode(Buffer.from(req.source, "base64"));
-  batch.set(req.path, batch.has(req.path) ? null : file.text);
-  const sf: ParsedSourceFile = ts.createSourceFile(req.path, file.text, ts.ScriptTarget.Latest);
+  const sf: ParsedSourceFile = ts.createSourceFile(
+    req.path,
+    file.text,
+    ts.ScriptTarget.Latest,
+    true
+  );
   const diagnostics = (sf.parseDiagnostics ?? []).map((d) => ({
     line: sf.getLineAndCharacterOfPosition(d.start).line + 1,
     message: ts.flattenDiagnosticMessageText(d.messageText, " "),
@@ -358,6 +394,14 @@ function parse(req: ParseRequest): { specifiers: Specifier[]; diagnostics: Diagn
     }
     return pos8;
   };
+  let views: View[] | undefined;
+  const modes = (form: Form, node: TS.StringLiteralLike): Mode[] => {
+    if (form === "new-url" || diagnostics.length > 0) {
+      return [];
+    }
+    views ??= req.at.map((place) => viewAt(sf, place));
+    return views.map((v) => ts.getModeForUsageLocation(v.file, node, v.options) ?? 0);
+  };
   const specifiers = literals(sf).map(
     ({ node, form, start }): Specifier => ({
       start: byteAt(start),
@@ -366,6 +410,7 @@ function parse(req: ParseRequest): { specifiers: Specifier[]; diagnostics: Diagn
       text: file.text.slice(start, node.end),
       quote: file.text[start] ?? "",
       value: node.text,
+      modes: modes(form, node),
     })
   );
   return { specifiers, diagnostics };
@@ -408,18 +453,23 @@ interface Tree {
 }
 
 /**
- * The tree of the last query. The carry resolves one batch at a time in a tree, which it then
- * removes or moves to a new root, so a query of another root replaces it.
+ * The trees of the last two roots read, the one read last at the end. A parse names two trees at
+ * once, the skeleton of the tree and that of the moved tree, and the carry resolves in each of
+ * them after it; a tree it removed is never read again, so a third root drops the tree read least
+ * recently.
  */
-let current: Tree | undefined;
+const trees: Tree[] = [];
 
 function inside(root: string, p: string): boolean {
   return p === root || p.startsWith(`${root}/`);
 }
 
 function treeFor(root: string): Tree {
-  if (current?.root === root) {
-    return current;
+  const known = trees.find((t) => t.root === root);
+  if (known) {
+    trees.splice(trees.indexOf(known), 1);
+    trees.push(known);
+    return known;
   }
   const host: Host = {
     useCaseSensitiveFileNames: true,
@@ -432,14 +482,18 @@ function treeFor(root: string): Tree {
     readDirectory: (p, extensions, excludes, includes, depth) =>
       inside(root, p) ? ts.sys.readDirectory(p, extensions, excludes, includes, depth) : [],
   };
-  current = {
+  const tree: Tree = {
     root,
     host,
     configs: new Map(),
     choices: new Map(),
     cache: ts.createModuleResolutionCache(root, (x) => x, {}),
   };
-  return current;
+  trees.push(tree);
+  if (trees.length > 2) {
+    trees.shift();
+  }
+  return tree;
 }
 
 /** The config at configPath, read once per tree, with the errors TypeScript gives for it. */
@@ -557,67 +611,41 @@ function resolveURL(tree: Tree, file: string, value: string) {
   return { url: { url }, targets };
 }
 
-/**
- * The parse of the query's file of the last batch at file, the importer's absolute path, as
- * TypeScript's program parses a file there: with the module format TypeScript implies for that
- * path under the config's options, and the parent of each node set. Its literal is the query's
- * specifier, found by its index with parse's own walk.
- */
-function usage(
-  tree: Tree,
-  req: ResolveRequest,
-  file: string,
-  config: Choice
-): { sf: TS.SourceFile; literal: Literal } {
-  let parsed = importer;
-  if (parsed?.source !== req.source || parsed.file !== file) {
-    const text = batch.get(req.source);
-    if (text === undefined) {
-      throw new Error(`${req.source} is no file of the last parse batch`);
-    }
-    if (text === null) {
-      throw new Error(`the last parse batch holds ${req.source} twice`);
-    }
-    const sf = ts.createSourceFile(
-      file,
-      text,
-      {
-        languageVersion: ts.ScriptTarget.Latest,
-        impliedNodeFormat: ts.getImpliedNodeFormatForFile(
-          file,
-          config.cache.getPackageJsonInfoCache(),
-          tree.host,
-          config.options
-        ),
-      },
-      true
-    );
-    parsed = { source: req.source, file, sf, literals: literals(sf) };
-    importer = parsed;
-  }
-  const literal = parsed.literals[req.index];
-  if (literal === undefined) {
-    throw new Error(
-      `${req.source} holds ${parsed.literals.length} relative specifiers, and the query names specifier ${req.index}`
-    );
-  }
-  if (literal.form !== req.form) {
-    throw new Error(
-      `specifier ${req.index} of ${req.source} is of the form ${literal.form}, and the query's of the form ${req.form}`
-    );
-  }
-  return { sf: parsed.sf, literal };
+/** The file of a parse read at a place, and the options of the config that place has. */
+interface View {
+  file: TS.SourceFile;
+  options: TS.CompilerOptions;
 }
 
 /**
- * Resolves the query's module specifier as TypeScript does, with the importer's own config and the
- * resolution mode TypeScript gives the specifier's literal (getModeForUsageLocation), and as Bun
- * does: each one's path in the tree, and their union.
+ * The parse sf read at the place, as TypeScript's program reads a file at that path: a view of sf
+ * whose fileName is the place's absolute path and whose impliedNodeFormat is the module format
+ * TypeScript implies for that path under the options of the config the place's tree gives it, with
+ * those options. The view leaves sf as its parse made it.
+ */
+function viewAt(sf: TS.SourceFile, place: Place): View {
+  const tree = treeFor(place.root);
+  const fileName = path.join(place.root, place.importer);
+  const config = chooseConfig(tree, fileName);
+  const impliedNodeFormat = ts.getImpliedNodeFormatForFile(
+    fileName,
+    config.cache.getPackageJsonInfoCache(),
+    tree.host,
+    config.options
+  );
+  const file: TS.SourceFile = Object.create(sf, {
+    fileName: { value: fileName },
+    impliedNodeFormat: { value: impliedNodeFormat },
+  });
+  return { file, options: config.options };
+}
+
+/**
+ * Resolves the query's module specifier as TypeScript does, with the importer's own config, in the
+ * query's resolution mode, and as Bun does: each one's path in the tree, and their union.
  */
 function resolveModule(tree: Tree, file: string, req: ResolveRequest) {
   const config = chooseConfig(tree, file);
-  const { sf, literal } = usage(tree, req, file, config);
-  const mode = ts.getModeForUsageLocation(sf, literal.node, config.options);
   const resolved = ts.resolveModuleName(
     req.specifier,
     file,
@@ -625,7 +653,7 @@ function resolveModule(tree: Tree, file: string, req: ResolveRequest) {
     tree.host,
     config.cache,
     undefined,
-    mode
+    req.mode === 0 ? undefined : req.mode
   ).resolvedModule;
   const typescript: string[] = [];
   if (resolved && inside(tree.root, resolved.resolvedFileName)) {
@@ -670,7 +698,8 @@ function answer(line: string): unknown {
   if (op === "parse") {
     if (!isParseRequest(req)) {
       return {
-        error: "a parse request has a string path, a base64 string source and a boolean first",
+        error:
+          "a parse request has a string path, a base64 string source, and a list of places, each a string root and importer",
       };
     }
     return parse(req);
@@ -680,10 +709,15 @@ function answer(line: string): unknown {
       if (isObject(req) && !isForm(req.form)) {
         return { error: `unknown form ${JSON.stringify(req.form)}` };
       }
+      if (isObject(req) && !isMode(req.mode)) {
+        return { error: `unknown mode ${JSON.stringify(req.mode)}` };
+      }
       return {
-        error:
-          "a resolve request has a string root, importer, source and specifier, an index that is an integer from 0, and a form",
+        error: "a resolve request has a string root, importer and specifier, a form, and a mode",
       };
+    }
+    if (req.form === "new-url" && req.mode !== 0) {
+      return { error: `a new-url query has the mode ${req.mode}, and a new URL resolves in none` };
     }
     return resolve(req);
   }

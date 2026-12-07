@@ -70,7 +70,7 @@ In a partial clone a blob the merge needs is fetched with the repository's own c
   Where that form cannot name the target, it writes the nearest form that does (`./lib/entry` for `./lib/widget` when `lib/widget/index.ts` becomes `lib/entry.ts`).
   A bare specifier, a specifier built at run time (a template with a substitution, or an argument that is no literal), and CSS and HTML are left as they are.
   It refuses `ambiguous-specifier` where a specifier's targets would move apart or the moved tree would make it name another file, `moved-under-source` for a tree on which a moved path lands at or under a source, which a second application would move again, and `no-bun` when no `bun` is on `PATH`.
-  It refuses `unscanned-module` for a file TypeScript reports a syntax error in, a specifier whose literal holds a byte that is not valid UTF-8 (the refusal names its line), a file that starts with a UTF-16 byte-order mark (the refusal names the mark), and a TS or JS file whose path is not valid UTF-8, since TypeScript's and Bun's resolvers take a path as text; a file that holds such a byte only outside its literals is carried.
+  It refuses `unscanned-module` for a file TypeScript reports a syntax error in, a file nested too deep for TypeScript's parser, which runs out of stack on it, a specifier whose literal holds a byte that is not valid UTF-8 (the refusal names its line), a file that starts with a UTF-16 byte-order mark (the refusal names the mark), and a TS or JS file whose path is not valid UTF-8, since TypeScript's and Bun's resolvers take a path as text; a file that holds such a byte only outside its literals is carried.
   `legion-carry specifiers` prints what it reads and resolves ("See what the specifier pass reads", below).
 
 - `non_go_targets` selects the other files whose text it rewrites: each source path, each old import path and each key of `symbols`, matched at path boundaries (`internal/dispatch/asks` inside `internal/dispatch/askstats` is left alone).
@@ -390,7 +390,7 @@ The map may go when the last line reads `checked <N> open pull requests` and no 
 ## See what the specifier pass reads
 
 `legion-carry specifiers` prints, one JSON object per line, each relative specifier of the TypeScript and JavaScript files of a commit's tree, and where the specifier pass of a `file_rename` resolves it in that tree.
-Before a TypeScript move, run it on the revision the move applies to, with the paths its `reads` selects, to see which files each specifier resolves to:
+Before a TypeScript move, run it on the revision the move applies to, with the move's sources and the paths its `reads` selects, to see which files each specifier resolves to:
 
 ```bash
 go -C tools run ./moves/cmd/legion-carry specifiers -C "$PWD" HEAD -- packages/dispatch docs/site/media
@@ -402,7 +402,7 @@ Each line holds `file`, `form` (`import`, `export`, `import-call`, `import-type`
 A module specifier (`"api":"module"`) adds `tsconfig` (the importer's own `tsconfig.json`, `""` for none), `configErrors`, `typescript` and `bun` (what each API resolves it to), and `targets`, their union.
 A `new URL` (`"api":"url"`) adds `url` (the URL it resolves to, relative to the tree's root, `""` for none) and `targets`, the file or directory it names in the tree.
 A line with two targets names files that a move must keep together: a move that takes them apart is refused as `ambiguous-specifier`.
-A file TypeScript cannot parse is one line, `{"file":…,"diagnostics":[…]}`, and a file the pass refuses for another cause (a path or a specifier's literal that is not valid UTF-8, or a UTF-16 byte-order mark) is one line, `{"file":…,"refused":"…"}`, with the refusal's reason.
+A file TypeScript cannot parse is one line, `{"file":…,"diagnostics":[…]}`, and a file the pass refuses for another cause (a file TypeScript's parser runs out of stack on, a path or a specifier's literal that is not valid UTF-8, or a UTF-16 byte-order mark) is one line, `{"file":…,"refused":"…"}`, with the refusal's reason.
 The command exits 1 after it prints every line when it prints either, and a carry refuses such a file as `unscanned-module`.
 It needs Bun on `PATH`, as a carry does.
 

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"slices"
 	"strings"
@@ -50,8 +51,8 @@ func parseOne(t *testing.T, b *Bridge, path, source string) Parsed {
 }
 
 // diff lists got and want side by side, one line per index, marking with "!" each index where
-// they differ.
-func diff[T comparable](got, want []T) string {
+// same says they differ.
+func diff[T any](got, want []T, same func(a, b T) bool) string {
 	var out strings.Builder
 	for i := range max(len(got), len(want)) {
 		mark := " "
@@ -62,12 +63,23 @@ func diff[T comparable](got, want []T) string {
 		if i < len(want) {
 			w = fmt.Sprintf("%+v", want[i])
 		}
-		if i >= len(got) || i >= len(want) || got[i] != want[i] {
+		if i >= len(got) || i >= len(want) || !same(got[i], want[i]) {
 			mark = "!"
 		}
 		fmt.Fprintf(&out, "%s [%d]\n    got  %s\n    want %s\n", mark, i, g, w)
 	}
 	return out.String()
+}
+
+// equal reports whether a and b are equal.
+func equal[T comparable](a, b T) bool { return a == b }
+
+// sameSpecifier reports whether a and b are the same specifier, with the same modes: no mode and
+// an empty list of them are the same.
+func sameSpecifier(a, b Specifier) bool {
+	modes := slices.Equal(a.Modes, b.Modes)
+	a.Modes, b.Modes = nil, nil
+	return modes && reflect.DeepEqual(a, b)
 }
 
 // deep is a statement whose expression is 20,000 "x" + terms: a binary expression 20,000 levels
@@ -137,8 +149,7 @@ var parseCases = []struct {
 		want:   []Specifier{{Start: 12, End: 17, Form: "mock-module", Text: `"./h"`, Quote: `"`, Value: "./h"}},
 	},
 	// A byte that is not UTF-8 decodes to U+FFFD, as TypeScript's ts.sys.readFile decodes it, and
-	// each range still counts the file's own bytes: the records of these four are the ones the Go
-	// lexer at 049e1bb12952 gave.
+	// each range still counts the file's own bytes.
 	{
 		name:   "a byte that is not UTF-8 before and after an import",
 		path:   "a.ts",
@@ -188,8 +199,8 @@ func TestParseForms(t *testing.T) {
 			if len(got.Diagnostics) != 0 {
 				t.Fatalf("Parse(%s) diagnostics %+v, want none", tc.path, got.Diagnostics)
 			}
-			if !slices.Equal(got.Specifiers, tc.want) {
-				t.Fatalf("Parse(%s) specifiers differ:\n%s", tc.path, diff(got.Specifiers, tc.want))
+			if !slices.EqualFunc(got.Specifiers, tc.want, sameSpecifier) {
+				t.Fatalf("Parse(%s) specifiers differ:\n%s", tc.path, diff(got.Specifiers, tc.want, sameSpecifier))
 			}
 		})
 	}
@@ -217,8 +228,8 @@ func TestParseForms(t *testing.T) {
 			t.Fatalf("Parse of %d files gave %d answers", len(files), len(parsed))
 		}
 		for i, tc := range parseCases {
-			if !slices.Equal(parsed[i].Specifiers, tc.want) {
-				t.Errorf("answer %d (%s) differs:\n%s", i, tc.path, diff(parsed[i].Specifiers, tc.want))
+			if !slices.EqualFunc(parsed[i].Specifiers, tc.want, sameSpecifier) {
+				t.Errorf("answer %d (%s) differs:\n%s", i, tc.path, diff(parsed[i].Specifiers, tc.want, sameSpecifier))
 			}
 		}
 	})
@@ -248,9 +259,33 @@ func TestParseDiagnostics(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			got := parseOne(t, acquire(t, ctx), tc.path, tc.source)
 			if !slices.Equal(got.Diagnostics, tc.want) {
-				t.Fatalf("Parse(%s) diagnostics differ:\n%s", tc.path, diff(got.Diagnostics, tc.want))
+				t.Fatalf("Parse(%s) diagnostics differ:\n%s", tc.path, diff(got.Diagnostics, tc.want, equal))
 			}
 		})
+	}
+}
+
+// A file nested too deep for TypeScript's parser, which runs out of stack on it, fails alone: it
+// gets the stack failure and no specifier, and the file after it in the same call its specifiers.
+func TestParseFailsAFileTooDeepAlone(t *testing.T) {
+	ctx := testrepo.Bridge(t)
+	tooDeep := "export const a = " + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + ";\nimport \"./b\";\n"
+	parsed, err := acquire(t, ctx).Parse(t.Context(), []File{
+		{Path: "deep.ts", Source: []byte(tooDeep)},
+		{Path: "a.ts", Source: []byte("import x from \"./a\";\n")},
+	})
+	if err != nil {
+		t.Fatalf("Parse of a file too deep and an ordinary one returned %v, want an answer for each", err)
+	}
+	if len(parsed) != 2 {
+		t.Fatalf("Parse of two files gave %d answers", len(parsed))
+	}
+	if got := parsed[0]; got.Failure != StackFailure || len(got.Specifiers) != 0 || len(got.Diagnostics) != 0 {
+		t.Errorf("the file too deep got the failure %q, the specifiers %+v and the diagnostics %+v; want %q and neither", got.Failure, got.Specifiers, got.Diagnostics, StackFailure)
+	}
+	want := []Specifier{{Start: 14, End: 19, Form: "import", Text: `"./a"`, Quote: `"`, Value: "./a"}}
+	if got := parsed[1]; got.Failure != "" || !slices.EqualFunc(got.Specifiers, want, sameSpecifier) {
+		t.Errorf("the file after it got the failure %q and the specifiers:\n%s", got.Failure, diff(got.Specifiers, want, sameSpecifier))
 	}
 }
 
@@ -263,6 +298,11 @@ func TestParseEndsWithItsContext(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
 	ended, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := b.Parse(ended, []File{{Path: "a.ts"}}); !errors.Is(err, context.Canceled) {
@@ -271,7 +311,7 @@ func TestParseEndsWithItsContext(t *testing.T) {
 	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
 		t.Fatalf("after a call whose context had ended, the bridge answered %+v, want one specifier", got)
 	}
-	// Each file takes the bridge milliseconds, so the batch is still being answered when the
+	// Each file takes the bridge milliseconds, so the call is still being answered when the
 	// context ends.
 	files := make([]File, 300)
 	for i := range files {
@@ -305,6 +345,11 @@ func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() {
+		if err := release(); err != nil {
+			t.Error(err)
+		}
+	})
 	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
 		t.Fatalf("the bridge of the first install answered %+v, want one specifier", got)
 	}
@@ -324,16 +369,16 @@ func TestInstallsAgainWhereTypeScriptIsGone(t *testing.T) {
 	if err := os.WriteFile(stale, nil, 0o644); err != nil {
 		t.Fatal(err)
 	}
-	b, release, err = Acquire(t.Context())
+	fresh, releaseFresh, err := Acquire(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if err := release(); err != nil {
+		if err := releaseFresh(); err != nil {
 			t.Error(err)
 		}
 	})
-	if got := parseOne(t, b, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
+	if got := parseOne(t, fresh, "a.ts", "import \"./a\";\n"); len(got.Specifiers) != 1 {
 		t.Fatalf("the bridge of the new install answered %+v, want one specifier", got)
 	}
 	if _, err := os.Stat(loaded); err != nil {

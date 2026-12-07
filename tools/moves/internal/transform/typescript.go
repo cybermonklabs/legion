@@ -348,14 +348,13 @@ type specPass struct {
 	files   []specFile
 }
 
-// specCase is a specifier sp of file, the index-th of the file's specifiers, and what resolution
-// gives it. targets are what its value names in the tree, places their new paths, want the sorted
-// set of those, and moves whether a target or the file moves; found is what the value read from
-// the file's new path names in the moved tree. Where the move rewrites it, values are the texts
-// its targets give, and refound is what the one text names in the moved tree.
+// specCase is a specifier sp of file, and what resolution gives it. targets are what its value
+// names in the tree, places their new paths, want the sorted set of those, and moves whether a
+// target or the file moves; found is what the value read from the file's new path names in the
+// moved tree. Where the move rewrites it, values are the texts its targets give, and refound is
+// what the one text names in the moved tree.
 type specCase struct {
 	file    string
-	index   int
 	sp      tsbridge.Specifier
 	v       specValue
 	targets []specTarget
@@ -373,14 +372,17 @@ func (c *specCase) rewritten() bool {
 	return len(c.targets) > 0 && c.moves && !slices.Equal(c.found, c.want)
 }
 
-// query asks for the resolution of value, in c's form, from the file importer of tree: a module
-// specifier's value without its ?… or #… suffix, and a new URL one's whole, which WHATWG URL
-// resolution reads itself. The bridge reads c's literal from c's file as the pass parsed it.
-func (c *specCase) query(tree *tsbridge.Tree, importer, value string) tsbridge.Query {
+// query asks for the resolution of value, in c's form, from the file importer of tree, which is
+// the place at of the places c's file was parsed with: a module specifier's value without its ?…
+// or #… suffix, in c's mode at that place, and a new URL one's whole, which WHATWG URL resolution
+// reads itself, in no mode. A text the rewrite gives c resolves in that mode too: the text
+// changes, and the syntax of the literal, which gives the mode, does not.
+func (c *specCase) query(tree *tsbridge.Tree, at int, importer, value string) tsbridge.Query {
+	q := tsbridge.Query{Root: tree.Root(), Importer: importer, Specifier: value, Form: c.sp.Form}
 	if c.sp.Form != tsbridge.FormNewURL {
-		value = parseSpecValue(value).rel
+		q.Specifier, q.Mode = parseSpecValue(value).rel, c.sp.Modes[at]
 	}
-	return tsbridge.Query{Root: tree.Root(), Importer: importer, Source: c.file, Index: c.index, Specifier: value, Form: c.sp.Form}
+	return q
 }
 
 // newSpecPass selects the files of the pass: each file the pass reads (specifierFile) that reads
@@ -404,11 +406,43 @@ func newSpecPass(m manifest.Manifest, entries []gitx.Entry, moved map[string]str
 
 // run passes each file of the pass, whose content contents holds by blob id, with the bridge b,
 // and returns each with its content and the ranges of its relative specifiers in that content.
-// The files go in order, each specifier of a file in order, and the first file the read step
-// refuses is refused before its specifiers, so the first refusal is the one a pass of one
+// Where the parse has a file the pass rewrites, it first writes with b the skeleton of the tree
+// and that of the moved tree, the places such a file is parsed for, and it removes both before it
+// returns. The files go in order, each specifier of a file in order, and the first file the read
+// step refuses is refused before its specifiers, so the first refusal is the one a pass of one
 // specifier at a time gives.
-func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, contents map[string][]byte) (map[string]specified, error) {
-	read, err := s.read(ctx, b, contents)
+func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, contents map[string][]byte) (_ map[string]specified, err error) {
+	files := make([]gitx.Entry, len(s.files))
+	for i, f := range s.files {
+		files[i] = f.Entry
+	}
+	read := readFiles(files, contents)
+	rewrites := false
+	for i, f := range s.files {
+		rewrites = rewrites || f.rewrite && read[i].refusal == nil
+	}
+	var tree, moved *tsbridge.Tree
+	defer func() {
+		if removeErr := errors.Join(tree.Remove(), moved.Remove()); removeErr != nil {
+			err = errors.Join(err, removeErr)
+		}
+	}()
+	if rewrites {
+		if tree, moved, err = s.writeSkeletons(ctx, r, b); err != nil {
+			return nil, err
+		}
+	}
+	// A file the pass rewrites is read at its path in the tree and at its new path in the moved
+	// tree; a file it reads only for non_go_targets is resolved nowhere.
+	err = parseFiles(ctx, b, files, read, func(i int) []tsbridge.Place {
+		if !s.files[i].rewrite {
+			return nil
+		}
+		return []tsbridge.Place{
+			{Root: tree.Root(), Importer: files[i].Path},
+			{Root: moved.Root(), Importer: newPath(s.moved, files[i].Path)},
+		}
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -418,7 +452,7 @@ func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, co
 	if first < 0 {
 		first = len(read)
 	}
-	if err := s.resolve(ctx, r, b, read[:first]); err != nil {
+	if err := s.resolve(ctx, b, tree, moved, read[:first]); err != nil {
 		return nil, err
 	}
 	out := make(map[string]specified, first)
@@ -444,43 +478,69 @@ func (s *specPass) run(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, co
 	return out, nil
 }
 
-// read is the read step of the pass: each of its files, whose content contents holds by blob id,
-// in order, with its specifiers or its unscanned-module refusal. A file whose path is not valid
-// UTF-8, or that starts with a UTF-16 byte-order mark, goes to no bridge call; the bridge b parses
-// every other file in one call, and a file with TypeScript's parse diagnostics is refused, as is a
-// file that holds a specifier whose literal is not valid UTF-8.
-func (s *specPass) read(ctx context.Context, b *tsbridge.Bridge, contents map[string][]byte) ([]specRead, error) {
-	out := make([]specRead, len(s.files))
-	var files []tsbridge.File
-	var at []int // at[k] is the index in s.files of files[k].
-	for i, f := range s.files {
-		out[i].src = contents[f.OID]
-		if out[i].refusal = unreadable(f.Path, out[i].src); out[i].refusal == nil {
-			files = append(files, tsbridge.File{Path: f.Path, Source: out[i].src})
+// readFiles is the first part of the read step of the pass: each file of files, whose content
+// contents holds by blob id, in order, with its content and, for a file that goes to no bridge
+// call (unreadable), its unscanned-module refusal.
+func readFiles(files []gitx.Entry, contents map[string][]byte) []specRead {
+	read := make([]specRead, len(files))
+	for i, f := range files {
+		read[i].src = contents[f.OID]
+		read[i].refusal = unreadable(f.Path, read[i].src)
+	}
+	return read
+}
+
+// parseFiles is the rest of the read step: the bridge b parses, in one call, each file of files
+// that readFiles did not refuse, with the places places gives it (none where it gives nil), and
+// read takes each one's specifiers or its unscanned-module refusal: that of a file whose parse
+// failed in the bridge (parseFailure), that of a file with TypeScript's parse diagnostics, which
+// names the first of them, and that of a file that holds a specifier whose literal is not valid
+// UTF-8.
+func parseFiles(ctx context.Context, b *tsbridge.Bridge, files []gitx.Entry, read []specRead, places func(i int) []tsbridge.Place) error {
+	var parse []tsbridge.File
+	var at []int // at[k] is the index in files of parse[k].
+	for i, f := range files {
+		if read[i].refusal == nil {
+			parse = append(parse, tsbridge.File{Path: f.Path, Source: read[i].src, At: places(i)})
 			at = append(at, i)
 		}
 	}
-	if len(files) == 0 {
-		return out, nil
+	if len(parse) == 0 {
+		return nil
 	}
-	parsed, err := b.Parse(ctx, files)
+	parsed, err := b.Parse(ctx, parse)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	for k, p := range parsed {
-		f := &out[at[k]]
-		if len(p.Diagnostics) > 0 {
+		f, file := &read[at[k]], parse[k].Path
+		switch {
+		case p.Failure != "":
+			f.refusal = parseFailure(file, p.Failure)
+		case len(p.Diagnostics) > 0:
 			d := p.Diagnostics[0]
 			f.diagnostics = p.Diagnostics
-			f.refusal = unscanned(files[k].Path, fmt.Sprintf("at line %d, TypeScript's parser reports: %s", d.Line, d.Message),
-				fmt.Sprintf("fix the syntax error in %s and run the command again", refuse.Path(files[k].Path)))
-			continue
-		}
-		if f.cases, f.refusal, err = specCases(files[k].Path, f.src, p.Specifiers); err != nil {
-			return nil, err
+			f.refusal = unscanned(file, fmt.Sprintf("at line %d, TypeScript's parser reports: %s", d.Line, d.Message),
+				fmt.Sprintf("fix the syntax error in %s and run the command again", refuse.Path(file)))
+		default:
+			if f.cases, f.refusal, err = specCases(file, f.src, p.Specifiers); err != nil {
+				return err
+			}
 		}
 	}
-	return out, nil
+	return nil
+}
+
+// parseFailure is the unscanned-module refusal of file, whose parse failed in the bridge as
+// failure says (tsbridge.Parsed.Failure): a file TypeScript's parser ran out of stack on, or one
+// the bridge could not read.
+func parseFailure(file, failure string) *refuse.Refusal {
+	if failure == tsbridge.StackFailure {
+		return unscanned(file, failure+" on it",
+			fmt.Sprintf("make the code of %s nest less deeply and run the command again", refuse.Path(file)))
+	}
+	return unscanned(file, failure,
+		fmt.Sprintf("change the code of %s that the bridge could not read and run the command again", refuse.Path(file)))
 }
 
 // unreadable is the refusal of a file of the pass that goes to no bridge call, at path file and
@@ -517,14 +577,29 @@ func specCases(file string, src []byte, specs []tsbridge.Specifier) ([]specCase,
 			return nil, nil, fmt.Errorf("the TypeScript bridge gave %s a specifier %q at bytes %d to %d, which is not the file's text there or overlaps the one before", refuse.Path(file), sp.Text, sp.Start, sp.End)
 		}
 		end = sp.End
-		cases[i] = specCase{file: file, index: i, sp: sp, v: parseSpecValue(sp.Value)}
+		cases[i] = specCase{file: file, sp: sp, v: parseSpecValue(sp.Value)}
 	}
 	return cases, nil, nil
 }
 
-// pending are the specifiers of the rewrite files of read, in file and then source order: the
-// ones the pass resolves.
-func (s *specPass) pending(read []specRead) []*specCase {
+// firstBatch is the first batch of the pass: it resolves with b, in the skeleton tree, the value of
+// each specifier of cases from its own file, in the specifier's mode at the first place its file
+// was parsed with, the file's path in tree. That gives the specifier its targets. The answers are
+// in cases' order.
+func firstBatch(ctx context.Context, b *tsbridge.Bridge, tree *tsbridge.Tree, cases []*specCase) ([]tsbridge.Resolution, error) {
+	queries := make([]tsbridge.Query, len(cases))
+	for k, c := range cases {
+		queries[k] = c.query(tree, 0, c.file, c.sp.Value)
+	}
+	return b.Resolve(ctx, queries)
+}
+
+// resolve resolves with b each specifier of the rewrite files of read, in file and then source
+// order, in three batches: its value from its file in the skeleton tree, which gives its targets
+// (firstBatch); the same value from the file's new path in the moved skeleton, in its mode there;
+// and, for each specifier the move rewrites to one text, that text from the file's new path in
+// the moved skeleton, in that mode.
+func (s *specPass) resolve(ctx context.Context, b *tsbridge.Bridge, tree, moved *tsbridge.Tree, read []specRead) error {
 	var pending []*specCase
 	for i := range read {
 		if s.files[i].rewrite {
@@ -533,60 +608,20 @@ func (s *specPass) pending(read []specRead) []*specCase {
 			}
 		}
 	}
-	return pending
-}
-
-// firstBatch is the pass's first batch: it writes the skeleton of the tree with b, and resolves in
-// it the value of each specifier of pending from its own file, which gives the specifier its
-// targets. It returns the skeleton, which the caller removes, and the answers in pending's order.
-// With no specifier it writes no skeleton, and the skeleton is nil.
-func (s *specPass) firstBatch(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, pending []*specCase) (*tsbridge.Tree, []tsbridge.Resolution, error) {
 	if len(pending) == 0 {
-		return nil, nil, nil
+		return nil
 	}
-	tree, err := writeSkeleton(ctx, r, b, s.entries)
+	answers, err := firstBatch(ctx, b, tree, pending)
 	if err != nil {
-		return nil, nil, err
-	}
-	queries := make([]tsbridge.Query, len(pending))
-	for k, c := range pending {
-		queries[k] = c.query(tree, c.file, c.sp.Value)
-	}
-	answers, err := b.Resolve(ctx, queries)
-	if err != nil {
-		return nil, nil, errors.Join(err, tree.Remove())
-	}
-	return tree, answers, nil
-}
-
-// resolve resolves each specifier of the rewrite files of read with b, in three batches: its
-// value from its file in a skeleton of the tree, which gives its targets (firstBatch); the same
-// value from the file's new path in the moved skeleton; and, for each specifier the move rewrites
-// to one text, that text from the file's new path in the moved skeleton. It writes no skeleton
-// where no rewrite file holds a specifier, and removes the one it wrote.
-func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, read []specRead) (err error) {
-	pending := s.pending(read)
-	tree, answers, err := s.firstBatch(ctx, r, b, pending)
-	if err != nil || tree == nil {
 		return err
 	}
-	defer func() {
-		if removeErr := tree.Remove(); removeErr != nil {
-			err = errors.Join(err, removeErr)
-		}
-	}()
 	for k, c := range pending {
 		s.name(c, answers[k].Targets)
 	}
 
-	moved, err := tree.Move(s.moved)
-	if err != nil {
-		return err
-	}
-	tree = moved
 	queries := make([]tsbridge.Query, len(pending))
 	for k, c := range pending {
-		queries[k] = c.query(tree, newPath(s.moved, c.file), c.sp.Value)
+		queries[k] = c.query(moved, 1, newPath(s.moved, c.file), c.sp.Value)
 	}
 	if answers, err = b.Resolve(ctx, queries); err != nil {
 		return err
@@ -600,7 +635,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 		}
 		c.values = s.values(c)
 		if len(c.values) == 1 {
-			queries = append(queries, c.query(tree, newPath(s.moved, c.file), c.values[0]))
+			queries = append(queries, c.query(moved, 1, newPath(s.moved, c.file), c.values[0]))
 			again = append(again, c)
 		}
 	}
@@ -616,40 +651,92 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 	return nil
 }
 
-// writeSkeleton writes the skeleton of the tree whose entries are entries with b: every path of
-// the tree as an empty file, but each file whose content resolution reads (tsbridge.ReadsContent)
-// with that content. A symbolic link and a gitlink are empty files.
-func writeSkeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, entries []gitx.Entry) (*tsbridge.Tree, error) {
-	reads := func(e gitx.Entry) bool {
-		return e.Type == "blob" && e.Mode != "120000" && tsbridge.ReadsContent(e.Path)
+// writeSkeletons writes with b the skeleton of the pass's tree and that of the tree the move gives
+// it (skeletonFiles), each at a root of its own. On an error it removes what it wrote.
+func (s *specPass) writeSkeletons(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge) (tree, moved *tsbridge.Tree, err error) {
+	blobs, err := skeletonBlobs(ctx, r, s.entries)
+	if err != nil {
+		return nil, nil, err
 	}
+	if tree, err = b.WriteTree(skeletonFiles(s.entries, nil, blobs)); err != nil {
+		return nil, nil, err
+	}
+	if moved, err = b.WriteTree(skeletonFiles(s.entries, s.moved, blobs)); err != nil {
+		return nil, nil, errors.Join(err, tree.Remove())
+	}
+	return tree, moved, nil
+}
+
+// writeSkeleton writes with b the skeleton of the tree whose entries are entries (skeletonFiles).
+func writeSkeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, entries []gitx.Entry) (*tsbridge.Tree, error) {
+	blobs, err := skeletonBlobs(ctx, r, entries)
+	if err != nil {
+		return nil, err
+	}
+	return b.WriteTree(skeletonFiles(entries, nil, blobs))
+}
+
+// skeletonHolds reports whether a skeleton holds the content of the entry e: a blob that is no
+// symbolic link, and whose content resolution reads (tsbridge.ReadsContent).
+func skeletonHolds(e gitx.Entry) bool {
+	return e.Type == "blob" && e.Mode != "120000" && tsbridge.ReadsContent(e.Path)
+}
+
+// skeletonBlobs are the contents, by blob id, of the entries whose content a skeleton holds.
+func skeletonBlobs(ctx context.Context, r *gitx.Repo, entries []gitx.Entry) (map[string][]byte, error) {
 	var oids []string
 	seen := map[string]bool{}
 	for _, e := range entries {
-		if reads(e) && !seen[e.OID] {
+		if skeletonHolds(e) && !seen[e.OID] {
 			seen[e.OID] = true
 			oids = append(oids, e.OID)
 		}
 	}
-	contents, err := r.Blobs(ctx, oids)
-	if err != nil {
-		return nil, err
+	return r.Blobs(ctx, oids)
+}
+
+// skeletonFiles are the files of the skeleton of the tree whose entries are entries, after the
+// move moved (nil for none): every path at its new path as an empty file, but each file whose
+// content a skeleton holds (skeletonHolds) with its content from blobs. A path that does not move
+// keeps its own file, also where a moved path lands on it, and where moved paths land on one
+// path, the first of them in the tree's order holds it. A symbolic link and a gitlink are empty
+// files.
+func skeletonFiles(entries []gitx.Entry, moved map[string]string, blobs map[string][]byte) []tsbridge.TreeFile {
+	file := func(e gitx.Entry, p string) tsbridge.TreeFile {
+		f := tsbridge.TreeFile{Path: p}
+		if skeletonHolds(e) {
+			f.Content = blobs[e.OID]
+		}
+		return f
 	}
-	files := make([]tsbridge.TreeFile, len(entries))
-	for i, e := range entries {
-		files[i].Path = e.Path
-		if reads(e) {
-			files[i].Content = contents[e.OID]
+	files := make([]tsbridge.TreeFile, 0, len(entries))
+	for _, e := range entries {
+		if _, isMoved := moved[e.Path]; !isMoved {
+			files = append(files, file(e, e.Path))
 		}
 	}
-	return b.WriteTree(files)
+	if len(moved) == 0 {
+		return files
+	}
+	held := make(map[string]bool, len(files))
+	for _, f := range files {
+		held[f.Path] = true
+	}
+	for _, e := range entries {
+		if to, isMoved := moved[e.Path]; isMoved && !held[to] {
+			held[to] = true
+			files = append(files, file(e, to))
+		}
+	}
+	return files
 }
 
 // FileSpecifiers is a file the specifier pass reads, as ResolveSpecifiers gives it: its path, and
 // either TypeScript's parse diagnostics, for a file TypeScript cannot parse; or Refused, the reason
 // of the refusal the pass gives a file its read step refuses for another cause (a path or a
-// specifier's literal that is not valid UTF-8, or a UTF-16 byte-order mark); or its relative
-// specifiers in source order, where Resolutions[i] is where Specifiers[i] resolves.
+// specifier's literal that is not valid UTF-8, a UTF-16 byte-order mark, or a parse that failed
+// in the bridge, as TypeScript's parser runs out of stack on a file nested too deep for it); or
+// its relative specifiers in source order, where Resolutions[i] is where Specifiers[i] resolves.
 type FileSpecifiers struct {
 	Path        string
 	Diagnostics []tsbridge.Diagnostic
@@ -659,11 +746,11 @@ type FileSpecifiers struct {
 }
 
 // ResolveSpecifiers reads, with the bridge tsbridge.Acquire gives ctx, each file of tree that the
-// pass reads (specifierFile) and selected selects, in path order, with the pass's own read step,
-// and resolves each relative specifier of each file it does not refuse as the pass resolves it in
-// that tree: the pass's own first batch, which resolves its value from its file against the pass's
-// own skeleton of every path of the tree. A URL answer's URL is relative to the tree's root. With
-// no such file it starts no bridge.
+// pass reads (specifierFile) and selected selects, in path order, with the pass's own read step
+// (readFiles, then parseFiles), and resolves each relative specifier of each file it does not
+// refuse as the pass resolves it in that tree: the pass's own first batch, which resolves its
+// value from its file against the pass's own skeleton of every path of the tree, in its mode
+// there. A URL answer's URL is relative to the tree's root. With no such file it starts no bridge.
 func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected func(path string) bool) (_ []FileSpecifiers, err error) {
 	treeOID, err := r.Tree(ctx, tree)
 	if err != nil {
@@ -673,22 +760,22 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	if err != nil {
 		return nil, err
 	}
-	s := &specPass{entries: entries}
+	var files []gitx.Entry
 	var oids []string
 	seen := map[string]bool{}
 	for _, e := range entries {
 		if specifierFile(e) && selected(e.Path) {
-			s.files = append(s.files, specFile{e, true})
+			files = append(files, e)
 			if !seen[e.OID] {
 				seen[e.OID] = true
 				oids = append(oids, e.OID)
 			}
 		}
 	}
-	if len(s.files) == 0 {
+	if len(files) == 0 {
 		return nil, nil
 	}
-	slices.SortFunc(s.files, func(a, b specFile) int { return strings.Compare(a.Path, b.Path) })
+	slices.SortFunc(files, func(a, b gitx.Entry) int { return strings.Compare(a.Path, b.Path) })
 	contents, err := r.Blobs(ctx, oids)
 	if err != nil {
 		return nil, err
@@ -702,25 +789,36 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 			err = errors.Join(err, releaseErr)
 		}
 	}()
-	read, err := s.read(ctx, b, contents)
+	read := readFiles(files, contents)
+	var skel *tsbridge.Tree
+	if slices.ContainsFunc(read, func(f specRead) bool { return f.refusal == nil }) {
+		if skel, err = writeSkeleton(ctx, r, b, entries); err != nil {
+			return nil, err
+		}
+	}
+	err = parseFiles(ctx, b, files, read, func(i int) []tsbridge.Place {
+		return []tsbridge.Place{{Root: skel.Root(), Importer: files[i].Path}}
+	})
+	var cases []*specCase
+	for i := range read {
+		for j := range read[i].cases {
+			cases = append(cases, &read[i].cases[j])
+		}
+	}
+	var answers []tsbridge.Resolution
+	if err == nil {
+		answers, err = firstBatch(ctx, b, skel, cases)
+	}
+	if removeErr := skel.Remove(); removeErr != nil {
+		err = errors.Join(err, removeErr)
+	}
 	if err != nil {
 		return nil, err
-	}
-	skel, answers, err := s.firstBatch(ctx, r, b, s.pending(read))
-	if err != nil {
-		return nil, err
-	}
-	if skel != nil {
-		defer func() {
-			if removeErr := skel.Remove(); removeErr != nil {
-				err = errors.Join(err, removeErr)
-			}
-		}()
 	}
 	out := make([]FileSpecifiers, len(read))
 	k := 0
 	for i, f := range read {
-		out[i].Path = s.files[i].Path
+		out[i].Path = files[i].Path
 		switch {
 		case f.diagnostics != nil:
 			out[i].Diagnostics = f.diagnostics

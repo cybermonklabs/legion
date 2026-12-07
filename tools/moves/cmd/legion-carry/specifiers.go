@@ -66,9 +66,10 @@ resolves to, relative to the tree's root; "" for none) and targets, the file or 
 in the tree. Paths are relative to the repository's root.
 
 A file TypeScript cannot parse is printed as {"file":...,"diagnostics":[...]}, and a file the
-specifier pass refuses for another cause (a path or a specifier's literal that is not valid UTF-8,
-or a UTF-16 byte-order mark) as {"file":...,"refused":...}, with the refusal's reason; the command
-exits 1 after printing every line where it prints either. It needs Bun on PATH.`,
+specifier pass refuses for another cause (a file TypeScript's parser runs out of stack on, a path
+or a specifier's literal that is not valid UTF-8, or a UTF-16 byte-order mark) as
+{"file":...,"refused":...}, with the refusal's reason; the command exits 1 after printing every
+line where it prints either. It needs Bun on PATH.`,
 		Args: usageArgs(func(cmd *cobra.Command, args []string) error {
 			revisions := revisionCount(cmd, args)
 			if revisions > 1 {

@@ -470,6 +470,14 @@ func tsMoves() []tsRow {
 		Sources: []string{"old/use.ts"}, Destinations: []string{"new/use.ts"},
 		Reads: []string{"old/**", "new/**"}, Writes: []string{"old", "new"},
 	}
+	// suffix is the move of the file from to to, which has another suffix.
+	suffix := func(from, to string) manifest.Manifest {
+		return manifest.Manifest{
+			ID: "20261210120000-suffix", Kind: manifest.FileRename,
+			Sources: []string{from}, Destinations: []string{to},
+			Reads: []string{"src/**", "lib/**"}, Writes: []string{"src", "lib"},
+		}
+	}
 	return []tsRow{
 		// Resolved from the file's old path: the moved view.ts names list.ts, which stays.
 		{
@@ -524,6 +532,26 @@ func tsMoves() []tsRow {
 				"web/src/other/inbox/a.ts":      tsTrailing,
 			},
 			want: map[string]string{"web/src/features/inbox/a.ts": tsTrailingMoved},
+		},
+		// A move that changes the file's suffix reads the file as its old path parses it: <any> is
+		// a type assertion in a .ts file, where a .tsx file would read JSX, and <div>{…}</div> is
+		// JSX in a .js file, where a .ts file would read a type assertion and no import. Each
+		// specifier is rewritten from the new directory.
+		{
+			name: "moves/ts_to_tsx", m: suffix("src/a.ts", "lib/a.tsx"),
+			files: map[string]string{
+				"src/a.ts": tsLines(`const x = <any>require('./x');`),
+				"src/x.ts": tsModule("x.ts"),
+			},
+			want: map[string]string{"lib/a.tsx": tsLines(`const x = <any>require('../src/x');`)},
+		},
+		{
+			name: "moves/jsx_js_to_ts", m: suffix("src/a.js", "lib/a.ts"),
+			files: map[string]string{
+				"src/a.js": tsLines(`export const e = <div>{import("./x")}</div>;`),
+				"src/x.ts": tsModule("x.ts"),
+			},
+			want: map[string]string{"lib/a.ts": tsLines(`export const e = <div>{import("../src/x")}</div>;`)},
 		},
 	}
 }
@@ -921,6 +949,16 @@ func tsHazards() []tsRow {
 				"web/src/features/inbox/nested_malformed_jsx.tsx": "const x = " + strings.Repeat("<a>{", 30) + strings.Repeat("}</b>\n", 30) + ";\n" + tsTrailing,
 			},
 			refusal: &tsRefusal{kind: "unscanned-module", subject: "web/src/features/inbox/nested_malformed_jsx.tsx", line: 1},
+		},
+		// An array literal nested 100,000 deep, on which TypeScript's parser runs out of stack
+		// whatever the stack depth of a run: the file is refused unscanned-module, by its name.
+		{
+			name: "hazards/nested_too_deep", m: tsShellMap(),
+			files: map[string]string{
+				tsRovingPath: tsRoving,
+				"web/src/features/inbox/nested_too_deep.ts": "export const a = " + strings.Repeat("[", 100000) + strings.Repeat("]", 100000) + ";\n" + tsTrailing,
+			},
+			refusal: &tsRefusal{kind: "unscanned-module", subject: "web/src/features/inbox/nested_too_deep.ts", holds: []string{"TypeScript's parser ran out of stack"}},
 		},
 		// "/" and ">" of a self-closing tag, with a space between them.
 		moved("jsx_self_closing_spaced", ".tsx", tsLines(`const a = <a title="C:\" / >;`)),

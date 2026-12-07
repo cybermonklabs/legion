@@ -38,12 +38,20 @@ const (
 	tailLines = 20
 )
 
-// File is a file the bridge parses: its path, whose name TypeScript reads the file's script kind
-// from (.tsx and .jsx parse with JSX, .js, .mjs and .cjs as JavaScript, any other as TypeScript),
-// and its bytes.
+// File is a file the bridge parses: its path, from whose suffix TypeScript takes the file's
+// script kind; its bytes; and At, the places its specifiers will be resolved from, at each of
+// which the bridge gives each module specifier its mode (Specifier.Modes).
 type File struct {
 	Path   string
 	Source []byte
+	At     []Place
+}
+
+// Place is a place a file's specifiers are resolved from: Root is a skeleton's root (Tree.Root),
+// and Importer the file's tree-relative slash path in that skeleton.
+type Place struct {
+	Root     string `json:"root"`
+	Importer string `json:"importer"`
 }
 
 // Parsed is the bridge's reading of one file: its relative specifiers in the order they start,
@@ -51,11 +59,31 @@ type File struct {
 // The bridge reads the file's text as TypeScript's ts.sys.readFile decodes it: its bytes after a
 // UTF-8 byte order mark where it starts with one, with U+FFFD for each sequence that is not valid
 // UTF-8. A specifier's Start and End still count the file's own bytes, and a literal that holds
-// such a sequence holds U+FFFD in its Text and Value.
+// such a sequence holds U+FFFD in its Text and Value. Failure is set where parsing the file threw
+// in the bridge, and says why: StackFailure where TypeScript's parser ran out of stack, else "the
+// bridge could not read it: " and the error's text. Such a file has no specifier and no
+// diagnostic, and the other files of the call their answers.
 type Parsed struct {
 	Specifiers  []Specifier  `json:"specifiers"`
 	Diagnostics []Diagnostic `json:"diagnostics"`
+	Failure     string       `json:"failure"`
 }
+
+// StackFailure is the Failure of a file nested too deep for TypeScript's parser, which runs out of
+// stack on it: a file it cannot parse to its end.
+const StackFailure = "TypeScript's parser ran out of stack"
+
+// Mode is a resolution mode, with the values TypeScript's ResolutionMode takes: the mode
+// ts.getModeForUsageLocation gives a specifier's literal, and that ts.resolveModuleName resolves
+// it in.
+type Mode int
+
+// The three values of a resolution mode.
+const (
+	ModeNone     Mode = 0  // TypeScript's undefined: no mode
+	ModeCommonJS Mode = 1  // ModuleKind.CommonJS: require's resolution
+	ModeESNext   Mode = 99 // ModuleKind.ESNext: an ECMAScript import's resolution
+)
 
 // Form is the form of a relative specifier, as the carry names it.
 type Form string
@@ -75,7 +103,12 @@ const (
 // Specifier is a relative specifier (its value is ".", "..", or starts "./" or "../") of one of
 // the eight forms. Start and End are byte offsets into the file, from the literal's opening quote
 // to just past its closing quote; Text is the literal's source text, quotes included; Quote its
-// opening quote (', " or a backtick); and Value the string it stands for, escapes decoded.
+// opening quote (', " or a backtick); and Value the string it stands for, escapes decoded. Modes
+// are its resolution modes, one for each place of its file's At, in order: the mode
+// ts.getModeForUsageLocation gives the literal with the file read at that place's path, under the
+// options of the config that place's tree gives that path, with the module format TypeScript
+// implies for it there (ts.getImpliedNodeFormatForFile). A new-url specifier, and every specifier
+// of a file with diagnostics, has none.
 type Specifier struct {
 	Start int    `json:"start"`
 	End   int    `json:"end"`
@@ -83,6 +116,7 @@ type Specifier struct {
 	Text  string `json:"text"`
 	Quote string `json:"quote"`
 	Value string `json:"value"`
+	Modes []Mode `json:"modes"`
 }
 
 // Diagnostic is a parse diagnostic: its 1-based line and TypeScript's message.
@@ -94,18 +128,15 @@ type Diagnostic struct {
 // Query asks for the resolution of one specifier: Root is the absolute path of a skeleton
 // (Tree.Root), Importer the tree-relative slash path of the file that holds the specifier (its
 // path in the tree, which a move may have given it), Specifier the value to resolve, with any
-// "?..." or "#..." suffix of a module specifier already cut, and Form its form. Source is the
-// path of the file of the bridge's last Parse call that holds the specifier, and Index the
-// specifier's place in that file's Specifiers: a module specifier resolves in the mode TypeScript
-// gives that literal (ts.getModeForUsageLocation) with the file read at Importer's path. A new-url
-// specifier needs neither.
+// "?..." or "#..." suffix of a module specifier already cut, Form its form, and Mode the
+// resolution mode a module specifier resolves in: its mode at that place (Specifier.Modes). A
+// new-url specifier's Mode is ModeNone.
 type Query struct {
 	Root      string `json:"root"`
 	Importer  string `json:"importer"`
-	Source    string `json:"source"`
-	Index     int    `json:"index"`
 	Specifier string `json:"specifier"`
 	Form      Form   `json:"form"`
+	Mode      Mode   `json:"mode"`
 }
 
 // Resolution is where a specifier resolves in the tree: exactly one of Module, for a module
@@ -148,7 +179,7 @@ type Target struct {
 
 // Bridge is one running bridge process: Bun running bridge.ts, in a temporary directory of its own
 // that also holds every skeleton written through it. Its calls are serialized: one call's
-// requests and answers at a time. The queries of a Resolve name files of its last Parse call.
+// requests and answers at a time.
 type Bridge struct {
 	dir    string
 	cmd    *exec.Cmd
@@ -322,9 +353,19 @@ func install(ctx context.Context, bun string) (string, error) {
 		return dir, nil
 	}
 	// A directory without the file holds a broken install, and the rename below cannot replace a
-	// directory that holds anything.
-	if err := os.RemoveAll(dir); err != nil {
-		return "", fmt.Errorf("tsbridge: remove the broken install of the bridge's TypeScript: %w", err)
+	// directory that holds anything. A concurrent install may rename its own into place at any
+	// time, so only a directory that is there and still lacks the file is removed.
+	switch _, err := os.Lstat(dir); {
+	case errors.Is(err, os.ErrNotExist):
+		// No install is there, so nothing is removed.
+	case err != nil:
+		return "", err
+	case installed(dir):
+		return dir, nil
+	default:
+		if err := os.RemoveAll(dir); err != nil {
+			return "", fmt.Errorf("tsbridge: remove the broken install of the bridge's TypeScript: %w", err)
+		}
 	}
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		return "", err
@@ -381,21 +422,37 @@ func exitText(err error) string {
 	return err.Error()
 }
 
-// Parse reads each file's relative specifiers and parse diagnostics: one answer per file, in
-// order. The bridge keeps the files' text for the queries of the Resolve calls after it.
+// Parse reads each file's relative specifiers and parse diagnostics, each module specifier with
+// its mode at each place of its file's At: one answer per file, in order. A file whose parse
+// throws in the bridge gets its Failure, and the other files of the call their answers.
 func (b *Bridge) Parse(ctx context.Context, files []File) ([]Parsed, error) {
 	parsed := make([]Parsed, len(files))
 	err := b.exchange(ctx, len(files), func(i int) error {
-		source := files[i].Source
-		if source == nil {
-			// JSON writes a nil slice as null, which is no base64 text; an empty one is "".
-			source = []byte{}
+		f := files[i]
+		// JSON writes a nil slice as null, which is no base64 text and no list; an empty one is ""
+		// or [].
+		if f.Source == nil {
+			f.Source = []byte{}
 		}
-		return b.enc.Encode(parseRequest{Op: "parse", Path: files[i].Path, Source: source, First: i == 0})
+		if f.At == nil {
+			f.At = []Place{}
+		}
+		return b.enc.Encode(parseRequest{Op: "parse", Path: f.Path, Source: f.Source, At: f.At})
 	}, func(i int) (string, error) {
 		answer := parseAnswer{Parsed: &parsed[i]}
-		err := b.dec.Decode(&answer)
-		return answer.Error, err
+		if err := b.dec.Decode(&answer); err != nil {
+			return "", err
+		}
+		for j, sp := range parsed[i].Specifiers {
+			want := len(files[i].At)
+			if sp.Form == FormNewURL || len(parsed[i].Diagnostics) > 0 {
+				want = 0
+			}
+			if len(sp.Modes) != want {
+				return "", fmt.Errorf("the answer to the parse of %s gives its specifier %d %d modes, and it needs %d", files[i].Path, j, len(sp.Modes), want)
+			}
+		}
+		return answer.Error, nil
 	}, func(i int) string {
 		return "parse of " + files[i].Path
 	})
@@ -409,7 +466,7 @@ func (b *Bridge) Parse(ctx context.Context, files []File) ([]Parsed, error) {
 // query must be valid UTF-8, as the bridge's JSON carries it.
 func (b *Bridge) Resolve(ctx context.Context, queries []Query) ([]Resolution, error) {
 	for i, q := range queries {
-		if !utf8.ValidString(q.Root) || !utf8.ValidString(q.Importer) || !utf8.ValidString(q.Source) || !utf8.ValidString(q.Specifier) {
+		if !utf8.ValidString(q.Root) || !utf8.ValidString(q.Importer) || !utf8.ValidString(q.Specifier) {
 			return nil, fmt.Errorf("tsbridge: query %d (%q of %q) is not valid UTF-8, which the bridge cannot carry", i, q.Specifier, q.Importer)
 		}
 	}
@@ -436,11 +493,10 @@ func (b *Bridge) Resolve(ctx context.Context, queries []Query) ([]Resolution, er
 }
 
 type parseRequest struct {
-	Op     string `json:"op"`
-	Path   string `json:"path"`
-	Source []byte `json:"source"`
-	// First starts a batch: the bridge keeps the files of the last batch for the queries.
-	First bool `json:"first"`
+	Op     string  `json:"op"`
+	Path   string  `json:"path"`
+	Source []byte  `json:"source"`
+	At     []Place `json:"at"`
 }
 
 type parseAnswer struct {
@@ -497,7 +553,11 @@ func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error,
 	for i := range n {
 		text, err := answer(i)
 		if err != nil {
-			err = b.fail(ctx, !unwatch(), fmt.Errorf("tsbridge: answer %d of %d: %w", i+1, n, err))
+			if unwatch() {
+				err = b.fail(fmt.Errorf("tsbridge: answer %d of %d: %w", i+1, n, err))
+			} else {
+				err = b.contextEnded(ctx)
+			}
 			<-written
 			return err
 		}
@@ -506,29 +566,39 @@ func (b *Bridge) exchange(ctx context.Context, n int, request func(i int) error,
 		}
 	}
 	err := <-written
-	if killed := !unwatch(); killed || err != nil {
-		return b.fail(ctx, killed, fmt.Errorf("tsbridge: send requests: %w", err))
+	if !unwatch() {
+		return b.contextEnded(ctx)
+	}
+	if err != nil {
+		return b.fail(fmt.Errorf("tsbridge: send requests: %w", err))
 	}
 	return answered
 }
 
-// fail ends the bridge after a call that failed, and records why: where killed is set, the end of
-// the call's context ended the process, and every later call returns the context's error; else
-// the bridge broke the protocol, as cause says, and the error adds how the process ended and the
-// end of its standard error. Waiting for the process closes its pipes, which ends a write of
-// exchange's that is still blocked.
-func (b *Bridge) fail(ctx context.Context, killed bool, cause error) error {
-	_ = b.cmd.Process.Kill()
-	ended := "ended"
-	if err := b.cmd.Wait(); err != nil {
-		ended = exitText(err)
-	}
-	if killed {
-		b.err = fmt.Errorf("tsbridge: the call's context ended, and the bridge with it: %w", ctx.Err())
-	} else {
-		b.err = fmt.Errorf("%w (the bridge %s; its standard error: %s)", cause, ended, b.stderr)
-	}
+// fail ends the bridge after it broke the protocol, as cause says, and records the error, which
+// adds how the process ended and the end of its standard error: every later call returns it.
+func (b *Bridge) fail(cause error) error {
+	ended := b.kill()
+	b.err = fmt.Errorf("%w (the bridge %s; its standard error: %s)", cause, ended, b.stderr)
 	return b.err
+}
+
+// contextEnded records that the end of the call's context ctx ended the bridge, which every later
+// call returns the context's error for.
+func (b *Bridge) contextEnded(ctx context.Context) error {
+	b.kill()
+	b.err = fmt.Errorf("tsbridge: the call's context ended, and the bridge with it: %w", ctx.Err())
+	return b.err
+}
+
+// kill ends the bridge's process and waits for it, and says how it ended. Waiting for the process
+// closes its pipes, which ends a write of exchange's that is still blocked.
+func (b *Bridge) kill() string {
+	_ = b.cmd.Process.Kill()
+	if err := b.cmd.Wait(); err != nil {
+		return exitText(err)
+	}
+	return "ended"
 }
 
 // stop ends the bridge: closing its input ends its loop, and it exits. Then the bridge's

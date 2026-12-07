@@ -53,7 +53,7 @@ The other files are the targets that the rows name.
 | 37 | `src/core/row37.ts` | an importer next to F's destination |
 | 38 | `scripts/row38.ts` | an importer outside the tsconfig's `include` |
 | 39 | `src/app/row39.ts` | the decoy: a comment and a plain string that look like a specifier, and no specifier |
-| 40 | `src/ambiguous/row40.ts` | scenario A: `./foo`, with `foo.ts` and `foo.tsx` beside each other |
+| 40 | `src/ambiguous/row40.ts` | `./foo`, which TypeScript resolves to `foo.ts` and Bun to `foo.tsx`, beside each other |
 | 41 | `src/app/row41.ts` | a `new URL` whose target is missing from the tree |
 | 42 | `suffixes/row42.ts` | `./foo` from an importer whose own tsconfig sets `moduleSuffixes`, with `foo.ts` and `foo.native.ts` |
 | 43 | `src/pair/row43.ts` | the `./rig-world` shape: `./pair`, with `pair.ts` and `pair.json` |

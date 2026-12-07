@@ -1,11 +1,8 @@
 package tsbridge_test
 
 import (
-	"errors"
 	"fmt"
 	"maps"
-	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -60,13 +57,23 @@ func resolveOne(t *testing.T, b *Bridge, tree *Tree, importer, specifier string,
 }
 
 // resolveIn is the bridge's resolution of specifier, of form, in the file importer of tree, whose
-// text is source: its one relative specifier is that one.
+// text is source: its one relative specifier is that one, and it resolves in the mode the parse
+// of the file at importer in tree gives it.
 func resolveIn(t *testing.T, b *Bridge, tree *Tree, importer, source, specifier string, form Form) Resolution {
 	t.Helper()
-	if specs := parseOne(t, b, importer, source).Specifiers; len(specs) != 1 || specs[0].Form != form {
+	parsed, err := b.Parse(t.Context(), []File{{Path: importer, Source: []byte(source), At: []Place{{Root: tree.Root(), Importer: importer}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	specs := parsed[0].Specifiers
+	if len(specs) != 1 || specs[0].Form != form {
 		t.Fatalf("%s holds the specifiers %+v, want one of the form %s", importer, specs, form)
 	}
-	got, err := b.Resolve(t.Context(), []Query{{Root: tree.Root(), Importer: importer, Source: importer, Specifier: specifier, Form: form}})
+	mode := ModeNone
+	if form != FormNewURL {
+		mode = specs[0].Modes[0]
+	}
+	got, err := b.Resolve(t.Context(), []Query{{Root: tree.Root(), Importer: importer, Specifier: specifier, Form: form, Mode: mode}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -275,7 +282,7 @@ func TestResolveModule(t *testing.T) {
 				t.Errorf("typescript %q and bun %q, want %q and %q", got.Module.TypeScript, got.Module.Bun, tc.typescript, tc.bun)
 			}
 			if !slices.Equal(got.Targets, tc.targets) {
-				t.Errorf("targets differ:\n%s", diff(got.Targets, tc.targets))
+				t.Errorf("targets differ:\n%s", diff(got.Targets, tc.targets, equal))
 			}
 		})
 	}
@@ -318,32 +325,70 @@ func TestResolveModuleMode(t *testing.T) {
 	}
 }
 
-// A query must name a relative specifier of a file of the last parse batch, by its index, of the
-// form that specifier has, and one of the eight forms; else it answers an error, and the bridge
-// answers the next call.
+// One parse gives a module specifier its mode at each place of its file: under node16 options,
+// the import of a file read at a .cts path is CommonJS, and at a .mts path ESNext. A query
+// resolves in its own mode, whichever importer it names: in CommonJS, TypeScript adds the ending
+// ./foo lacks, and in ESNext, where a relative specifier needs its ending, it resolves ./foo to
+// nothing.
+func TestParseGivesAModeAtEachPlace(t *testing.T) {
+	ctx := testrepo.Bridge(t)
+	b := acquire(t, ctx)
+	tree := writeTree(t, b, with(files("a.cts", "a.mts", "foo.ts"), map[string]string{
+		"tsconfig.json": `{"compilerOptions": {"module": "node16", "moduleResolution": "node16"}}`,
+	}))
+	parsed, err := b.Parse(t.Context(), []File{{
+		Path:   "a.cts",
+		Source: []byte("import x from \"./foo\";\n"),
+		At:     []Place{{Root: tree.Root(), Importer: "a.cts"}, {Root: tree.Root(), Importer: "a.mts"}},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if specs := parsed[0].Specifiers; len(specs) != 1 || !slices.Equal(specs[0].Modes, []Mode{ModeCommonJS, ModeESNext}) {
+		t.Fatalf("the import read at a.cts and at a.mts gives the specifiers %+v, want one with the modes %d and %d", specs, ModeCommonJS, ModeESNext)
+	}
+	for _, tc := range []struct {
+		importer   string
+		mode       Mode
+		typescript []string
+	}{
+		{"a.cts", ModeCommonJS, []string{"foo.ts"}},
+		{"a.mts", ModeESNext, nil},
+		{"a.mts", ModeCommonJS, []string{"foo.ts"}},
+		{"a.cts", ModeESNext, nil},
+	} {
+		got, err := b.Resolve(t.Context(), []Query{{Root: tree.Root(), Importer: tc.importer, Specifier: "./foo", Form: FormImport, Mode: tc.mode}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(got[0].Module.TypeScript, tc.typescript) {
+			t.Errorf("./foo of %s in mode %d: typescript %q, want %q", tc.importer, tc.mode, got[0].Module.TypeScript, tc.typescript)
+		}
+	}
+}
+
+// A query of an unknown form, of a mode TypeScript has none of, or of a new-url specifier with a
+// mode answers an error that names what the query holds, and the bridge answers the next call.
 func TestResolveRefusesABadQuery(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, files("a.ts", "b.ts"))
-	parseOne(t, b, "b.ts", "import x from \"./a\";\n")
-	parseOne(t, b, "a.ts", "import x from \"./b\";\n")
-	query := func(source string, index int, form Form) Query {
-		return Query{Root: tree.Root(), Importer: source, Source: source, Index: index, Specifier: "./b", Form: form}
+	query := func(form Form, mode Mode) Query {
+		return Query{Root: tree.Root(), Importer: "a.ts", Specifier: "./b", Form: form, Mode: mode}
 	}
 	for _, tc := range []struct {
 		name  string
 		query Query
-		want  string
+		names []string
 	}{
-		{name: "a file of an earlier batch", query: query("b.ts", 0, FormImport), want: "b.ts is no file of the last parse batch"},
-		{name: "an index past the file's specifiers", query: query("a.ts", 1, FormImport), want: "a.ts holds 1 relative specifiers, and the query names specifier 1"},
-		{name: "another form than the specifier's", query: query("a.ts", 0, FormRequire), want: "is of the form import, and the query's of the form require"},
-		{name: "an unknown form", query: query("a.ts", 0, "include"), want: `unknown form "include"`},
+		{name: "an unknown form", query: query("include", ModeNone), names: []string{`"include"`}},
+		{name: "an unknown mode", query: query(FormImport, 42), names: []string{"42"}},
+		{name: "a new-url query with a mode", query: query(FormNewURL, ModeESNext), names: []string{string(FormNewURL), "99"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := b.Resolve(t.Context(), []Query{tc.query})
-			if err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Resolve answered %+v, %v; want an error that says %q", got, err, tc.want)
+			if err == nil || slices.ContainsFunc(tc.names, func(name string) bool { return !strings.Contains(err.Error(), name) }) {
+				t.Fatalf("Resolve answered %+v, %v; want an error that names %q", got, err, tc.names)
 			}
 			if got := resolveOne(t, b, tree, "a.ts", "./b", FormImport); !slices.Equal(got.Targets, modules("b.ts")) {
 				t.Fatalf("after the error, ./b resolves to %+v, want b.ts", got.Targets)
@@ -377,29 +422,23 @@ func TestResolveURL(t *testing.T) {
 				t.Errorf("url answer %+v and module answer %+v; want url %q alone", got.URL, got.Module, tc.url)
 			}
 			if !slices.Equal(got.Targets, tc.targets) {
-				t.Errorf("targets differ:\n%s", diff(got.Targets, tc.targets))
+				t.Errorf("targets differ:\n%s", diff(got.Targets, tc.targets, equal))
 			}
 		})
 	}
 }
 
 // The errors TypeScript gives for a tsconfig.json come with every resolution whose importer it
-// holds, in each call, not only with the first.
+// holds, in each call, not only with the first. A query needs no parse before it.
 func TestResolveConfigErrors(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, with(files("app/a.ts", "app/b.ts", "app/c.ts"), map[string]string{
 		"app/tsconfig.json": `{"extends": "./missing.json"}`,
 	}))
-	if _, err := b.Parse(t.Context(), []File{
-		{Path: "app/a.ts", Source: []byte("import x from \"./c\";\n")},
-		{Path: "app/b.ts", Source: []byte("import x from \"./c\";\n")},
-	}); err != nil {
-		t.Fatal(err)
-	}
 	queries := []Query{
-		{Root: tree.Root(), Importer: "app/a.ts", Source: "app/a.ts", Specifier: "./c", Form: FormImport},
-		{Root: tree.Root(), Importer: "app/b.ts", Source: "app/b.ts", Specifier: "./c", Form: FormImport},
+		{Root: tree.Root(), Importer: "app/a.ts", Specifier: "./c", Form: FormImport},
+		{Root: tree.Root(), Importer: "app/b.ts", Specifier: "./c", Form: FormImport},
 	}
 	first, err := b.Resolve(t.Context(), queries)
 	if err != nil {
@@ -417,105 +456,5 @@ func TestResolveConfigErrors(t *testing.T) {
 		if r.Module.Tsconfig != "app/tsconfig.json" || !slices.Equal(r.Module.ConfigErrors, want) {
 			t.Errorf("resolution %d: tsconfig %q, config errors %q; want app/tsconfig.json and %q", i, r.Module.Tsconfig, r.Module.ConfigErrors, want)
 		}
-	}
-}
-
-// A moved tree is at a new root, which no cache of the bridge has read: its resolutions see the
-// moved paths, the directories the moves emptied are gone, and the old root no longer exists. A
-// path may move where another moved path stood, and a path whose new place another file holds is
-// left out, that file kept.
-func TestMove(t *testing.T) {
-	ctx := testrepo.Bridge(t)
-	b := acquire(t, ctx)
-	before := writeTree(t, b, map[string]string{
-		"src/a.ts":      "",
-		"lib/util.ts":   "",
-		"old/deep/x.ts": "",
-		"p.json":        `{"p": 1}`,
-		"q.json":        `{"q": 1}`,
-		"keep.json":     `{"keep": 1}`,
-		"clash.json":    `{"clash": 1}`,
-	})
-	if got := resolveOne(t, b, before, "src/a.ts", "../lib/util", "import"); !slices.Equal(got.Targets, modules("lib/util.ts")) {
-		t.Fatalf("before the move, ../lib/util resolves to %+v, want lib/util.ts", got.Targets)
-	}
-	oldRoot := before.Root()
-	after, err := before.Move(map[string]string{
-		"lib/util.ts":   "shared/util.ts",
-		"old/deep/x.ts": "new/x.ts",
-		"p.json":        "q.json",
-		"q.json":        "p.json",
-		"clash.json":    "keep.json",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		if err := after.Remove(); err != nil {
-			t.Error(err)
-		}
-	})
-	if before.Root() != "" || after.Root() == oldRoot {
-		t.Fatalf("the moved tree's root is %q and the receiver's %q; want a new root and the receiver invalid", after.Root(), before.Root())
-	}
-	if _, err := os.Stat(oldRoot); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("the old root %s is still there (stat: %v)", oldRoot, err)
-	}
-	if got := resolveOne(t, b, after, "src/a.ts", "../shared/util", "import"); !slices.Equal(got.Targets, modules("shared/util.ts")) {
-		t.Errorf("after the move, ../shared/util resolves to %+v, want shared/util.ts", got.Targets)
-	}
-	if got := resolveOne(t, b, after, "src/a.ts", "../lib/util", "import"); len(got.Targets) != 0 {
-		t.Errorf("after the move, ../lib/util still resolves to %+v", got.Targets)
-	}
-	if got := resolveOne(t, b, after, "src/a.ts", "../new/x", "import"); !slices.Equal(got.Targets, modules("new/x.ts")) {
-		t.Errorf("after the move, ../new/x resolves to %+v, want new/x.ts", got.Targets)
-	}
-	for _, gone := range []string{"lib", "old", "clash.json"} {
-		if _, err := os.Lstat(filepath.Join(after.Root(), gone)); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("%s is still in the moved tree (stat: %v)", gone, err)
-		}
-	}
-	for p, want := range map[string]string{"p.json": `{"q": 1}`, "q.json": `{"p": 1}`, "keep.json": `{"keep": 1}`} {
-		if got, err := os.ReadFile(filepath.Join(after.Root(), filepath.FromSlash(p))); err != nil || string(got) != want {
-			t.Errorf("%s holds %q (%v), want %q", p, got, err, want)
-		}
-	}
-	if _, err := before.Move(nil); err == nil {
-		t.Error("a second Move of the moved tree's receiver succeeded")
-	}
-}
-
-// A moved path whose new place a directory holds, or lies under a file, fails the move, which
-// removes the tree: the carry refuses such a tree as occupied-destination before it writes one.
-func TestMoveFailsWhereTheNewPlaceIsADirectoryOrUnderAFile(t *testing.T) {
-	ctx := testrepo.Bridge(t)
-	b := acquire(t, ctx)
-	for _, tc := range []struct {
-		name  string
-		moved map[string]string
-		want  string
-	}{
-		{"a directory holds it", map[string]string{"src/a.ts": "src/x"}, `tsbridge: Move of "src/a.ts" to "src/x", where the tree holds a directory`},
-		{"it lies under a file", map[string]string{"src/a.ts": "src/f/a.ts"}, `tsbridge: Move of "src/a.ts" to "src/f/a.ts", which lies under a file of the tree`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			tree := writeTree(t, b, files("src/a.ts", "src/x/b.ts", "src/f"))
-			root := tree.Root()
-			if moved, err := tree.Move(tc.moved); err == nil || !strings.Contains(err.Error(), tc.want) {
-				t.Fatalf("Move(%v) = %v, %v; want the error %q", tc.moved, moved, err, tc.want)
-			}
-			if _, err := os.Stat(root); tree.Root() != "" || !errors.Is(err, os.ErrNotExist) {
-				t.Errorf("after the failed Move, the receiver's root is %q and the old root %s is there (stat: %v); want both gone", tree.Root(), root, err)
-			}
-			entries, err := os.ReadDir(b.Dir())
-			if err != nil {
-				t.Fatal(err)
-			}
-			for _, e := range entries {
-				if strings.HasPrefix(e.Name(), "tree-") {
-					t.Errorf("after the failed Move, the bridge's directory still holds %s", e.Name())
-				}
-			}
-		})
 	}
 }
