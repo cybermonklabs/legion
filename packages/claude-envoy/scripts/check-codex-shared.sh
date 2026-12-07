@@ -225,11 +225,11 @@ for version in "${versions[@]}"; do
     if (( verdict == 0 )); then verdict=2; fi
     continue
   fi
-  judged_logs=()
   if [[ $case_name == stopped ]]; then
     # Four runs on every version, each order as it is and Held: the version fails if any run
     # fails, else it is UNKNOWN if any run is UNKNOWN.
     version_outcome=completed
+    judged_logs=()
     for test_name in stopped stopped-together stopped-held stopped-together-held; do
       run_stopped "$test_name"
       if [[ $outcome == FAIL ]]; then

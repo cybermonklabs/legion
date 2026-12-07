@@ -347,12 +347,12 @@ async function makeHome(label: string, binary: string, trustProject: boolean): P
   const cwd = join(base, "work")
   const temp = join(base, "tmp")
   const config = join(home, ".config", "legion")
-  for (const directory of [codexHome, cwd, temp, config]) mkdirSync(directory, { recursive: true })
+  const daemonState = join(codexHome, "app-server-daemon")
+  for (const directory of [codexHome, daemonState, cwd, temp, config])
+    mkdirSync(directory, { recursive: true })
   // Codex's managed updater would replace the shared app server with Codex's newest release about
   // 5 minutes after it starts, so the case would go on against a version other than the one under
   // test. With automatic updates off, a daemon start launches no updater.
-  const daemonState = join(codexHome, "app-server-daemon")
-  mkdirSync(daemonState, { recursive: true })
   writeFileSync(
     join(daemonState, "settings.json"),
     JSON.stringify({ updater: { autoUpdateEnabled: false } }),
@@ -653,7 +653,9 @@ function printServedBy(): { readonly why: string; readonly another: boolean } | 
   const served = new Map<string, ServerStart[]>()
   for (const launch of launches()) {
     const version = exeVersion(launch.parentExe)
-    served.set(version, [...(served.get(version) ?? []), launch])
+    const group = served.get(version)
+    if (group === undefined) served.set(version, [launch])
+    else group.push(launch)
   }
   for (const [version, servers] of served) {
     const parents = [...new Set(servers.map(({ parent }) => parent))]
@@ -1180,12 +1182,11 @@ async function viaDaemon<T>(body: (home: Home) => Promise<T>) {
 
 async function setup() {
   if (codex === undefined) throw new Error("set LEGION_TEST_CODEX_SHARED_BINARY")
-  const version = (await checked([codex, "--version"])).trim()
-  codexVersion = version
+  codexVersion = (await checked([codex, "--version"])).trim()
   // The check names the old binary as the empty string in every case but `own-process`.
   if (oldCodex) oldCodexVersion = (await checked([oldCodex, "--version"])).trim()
-  sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(version)
-  legacyCli = version === "codex-cli 0.164.0"
+  sharedMcp = ["codex-cli 0.172.0", "codex-cli 0.173.0", "codex-cli 0.174.0"].includes(codexVersion)
+  legacyCli = codexVersion === "codex-cli 0.164.0"
   try {
     envoy = await startEnvoyStack({ work: envoyWork })
     dispatch = await startDispatchStack({ work: dispatchWork, env: { ENVOY_URL: envoy.envoyUrl } })
@@ -2477,7 +2478,7 @@ scenario("own-process", async () => {
   // A row that a version other than its own binary's served counts for no version.
   const unknown: Unknown[] = []
   for (const { label, args, binary, version } of rows) {
-    console.log(`${label} runs ${(await checked([binary, "--version"])).trim()}`)
+    console.log(`${label} runs ${version}`)
     const exec = label === "exec"
     const home = await makeHome(label, binary, true)
     const prompt = marker(label)
@@ -2608,7 +2609,8 @@ describe("the Envoy plugin on the real Codex binary", () => {
     test.skipIf(!enabled || activeCase !== name)(
       name,
       async () => {
-        // Set once the run's served-by lines are printed, so its failure path does not repeat them.
+        // Set just before the run's served-by lines are printed, so its failure path never prints
+        // them a second time.
         let servedPrinted = false
         try {
           const unknown: Unknown[] = [...((await run()) ?? [])]

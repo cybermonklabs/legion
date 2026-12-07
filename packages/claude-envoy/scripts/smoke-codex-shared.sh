@@ -233,7 +233,7 @@ done
 [[ "$(codex --version)" == "codex-cli $version" ]] || unknown "Use Codex CLI $version"
 [[ -t 0 ]] || unknown "Run from an interactive terminal"
 [[ "$(uname -s)" == Linux && -r /proc/self/stat && -r /proc/self/cmdline && -r /proc/self/environ ]] ||
-  unknown "Linux with readable /proc process files is required for updater cleanup"
+  unknown "Linux with readable /proc process files is required to read the shared app server and for updater cleanup"
 
 work="$(mktemp -d)"
 export CODEX_HOME="$work/codex"

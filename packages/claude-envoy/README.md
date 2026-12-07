@@ -469,7 +469,8 @@ and checks the other three launches.
 The `own-process` case also checks interactive Codex 0.154.0.
 Every own-process launch must receive its nonce in the original tool turn's first request
 containing the completed `sleep 4` tool output, including interactive launches.
-Each `own-process` row also prints the version of the `codex` process that served it (`<row> served by <version>`), and a row that a version other than its own binary's served makes the run UNKNOWN.
+Each `own-process` row also prints the version of the `codex` process that served it (`<row> served by <version>`).
+A row that a version other than its own binary's served makes a run whose checks passed UNKNOWN, and a failure of a later row stands.
 For `codex agents`, the terminal check waits for the active composer to show the complete prompt before it presses Enter.
 If a terminal row exceeds its ten-second bound on a node with other workloads, rerun the case once
 in an isolated Job.
