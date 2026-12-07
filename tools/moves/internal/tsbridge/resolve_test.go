@@ -61,29 +61,19 @@ func resolveOne(t *testing.T, b *Bridge, tree *Tree, importer, specifier string,
 
 // resolveIn is the bridge's resolution of the module specifier specifier, of form, in the file
 // importer of tree, whose text is source: its one relative specifier is that one, and it resolves
-// in the mode the kept parse of the file gives it read at importer in tree.
+// in the mode the parse of the file at importer in tree gives it.
 func resolveIn(t *testing.T, b *Bridge, tree *Tree, importer, source, specifier string, form Form) Resolution {
 	t.Helper()
-	parsed, err := b.Parse(t.Context(), []File{{Path: importer, Source: []byte(source), Keep: true}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	specs, handle := parsed[0].Specifiers, parsed[0].Handle
-	if len(specs) != 1 || specs[0].Form != form || handle == 0 {
-		t.Fatalf("%s holds the specifiers %+v and keeps the parse %d, want one of the form %s, and a kept parse", importer, specs, handle, form)
-	}
 	at := Place{Root: tree.Root(), Importer: importer}
-	modes, err := b.Modes(t.Context(), []ModesAt{{Handle: handle, At: []Place{at}}})
+	parsed, err := b.Parse(t.Context(), []File{{Path: importer, Source: []byte(source), At: []Place{at}}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(modes[0]) != 1 {
-		t.Fatalf("the kept parse of %s gives the modes %v, want those of its one specifier", importer, modes[0])
+	specs := parsed[0].Specifiers
+	if len(specs) != 1 || specs[0].Form != form {
+		t.Fatalf("%s holds the specifiers %+v, want one of the form %s", importer, specs, form)
 	}
-	if err := b.Release([]Handle{handle}); err != nil {
-		t.Fatal(err)
-	}
-	got, err := b.Resolve(t.Context(), []Query{{Place: at, Specifier: specifier, Form: form, Mode: modes[0][0][0]}})
+	got, err := b.Resolve(t.Context(), []Query{{Place: at, Specifier: specifier, Form: form, Mode: specs[0].Modes[0]}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -335,55 +325,36 @@ func TestResolveModuleMode(t *testing.T) {
 	}
 }
 
-// A kept parse gives every specifier its mode at each place a later call names, in a tree written
-// after the parse: under node16 options, the import of the file read at a .cts path is CommonJS,
-// and at a .mts path ESNext; a new-url specifier beside it and the import of a file with
-// diagnostics get a mode at each place too. A file that holds new-url specifiers alone keeps no
-// parse, nor does a file whose parse no request asked to keep. A query resolves in its own mode,
-// whichever importer it names: in CommonJS, TypeScript adds the ending ./foo lacks, and in ESNext,
-// where a relative specifier needs its ending, it resolves ./foo to nothing.
-func TestAKeptParseGivesAModeAtEachPlace(t *testing.T) {
+// One parse gives every specifier its mode at each place of its file, a new-url specifier and a
+// specifier of a file with diagnostics too: under node16 options, the import of a file read at a
+// .cts path is CommonJS, and at a .mts path ESNext. A query resolves in its own mode, whichever
+// importer it names: in CommonJS, TypeScript adds the ending ./foo lacks, and in ESNext, where a
+// relative specifier needs its ending, it resolves ./foo to nothing.
+func TestParseGivesAModeAtEachPlace(t *testing.T) {
 	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
-	parsed, err := b.Parse(t.Context(), []File{
-		{Path: "a.cts", Source: []byte("import x from \"./foo\";\nconst u = new URL(\"./foo.ts\", import.meta.url);\n"), Keep: true},
-		{Path: "b.ts", Source: []byte("const u = new URL(\"./foo.ts\", import.meta.url);\n"), Keep: true},
-		{Path: "c.ts", Source: []byte("import y from \"./foo\";\nconst s = \"oops;\n"), Keep: true},
-		{Path: "d.ts", Source: []byte("import z from \"./foo\";\n")},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(parsed[2].Diagnostics) == 0 {
-		t.Fatalf("c.ts has no diagnostic, and the test needs a file TypeScript cannot parse")
-	}
-	for i, name := range map[int]string{1: "b.ts, which holds a new-url specifier alone", 3: "d.ts, whose parse no request asked to keep"} {
-		if parsed[i].Handle != 0 || len(parsed[i].Specifiers) != 1 {
-			t.Errorf("%s keeps the parse %d and holds the specifiers %+v, want one specifier and no kept parse", name, parsed[i].Handle, parsed[i].Specifiers)
-		}
-	}
-	a, c := parsed[0].Handle, parsed[2].Handle
-	if a == 0 || c == 0 || a == c {
-		t.Fatalf("a.cts and c.ts keep the parses %d and %d, want two", a, c)
-	}
-	t.Cleanup(func() {
-		if err := b.Release([]Handle{a, c}); err != nil {
-			t.Error(err)
-		}
-	})
 	tree := writeTree(t, b, with(files("a.cts", "a.mts", "foo.ts"), map[string]string{
 		"tsconfig.json": `{"compilerOptions": {"module": "node16", "moduleResolution": "node16"}}`,
 	}))
 	at := []Place{{Root: tree.Root(), Importer: "a.cts"}, {Root: tree.Root(), Importer: "a.mts"}}
-	modes, err := b.Modes(t.Context(), []ModesAt{{Handle: a, At: at}, {Handle: c, At: at}})
+	parsed, err := b.Parse(t.Context(), []File{
+		{Path: "a.cts", Source: []byte("import x from \"./foo\";\n"), At: at},
+		{Path: "b.ts", Source: []byte("const u = new URL(\"./foo.ts\", import.meta.url);\n"), At: at},
+		{Path: "c.ts", Source: []byte("import y from \"./foo\";\nconst s = \"oops;\n"), At: at},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(modes[0]) != 2 || !slices.Equal(modes[0][0], []Mode{ModeCommonJS, ModeESNext}) || len(modes[0][1]) != len(at) {
-		t.Errorf("a.cts read at a.cts and at a.mts gives its import and its new-url specifier the modes %v, want %d and %d for the import, and a mode at each place for each", modes[0], ModeCommonJS, ModeESNext)
+	if specs := parsed[0].Specifiers; len(specs) != 1 || !slices.Equal(specs[0].Modes, []Mode{ModeCommonJS, ModeESNext}) {
+		t.Fatalf("the import read at a.cts and at a.mts gives the specifiers %+v, want one with the modes %d and %d", specs, ModeCommonJS, ModeESNext)
 	}
-	if len(modes[1]) != 1 || !slices.Equal(modes[1][0], []Mode{ModeCommonJS, ModeESNext}) {
-		t.Errorf("the import of c.ts, which has diagnostics, has the modes %v, want %d and %d", modes[1], ModeCommonJS, ModeESNext)
+	if len(parsed[2].Diagnostics) == 0 {
+		t.Fatalf("c.ts has no diagnostic, and the test needs a file TypeScript cannot parse")
+	}
+	for i, name := range []string{"the new-url specifier of b.ts", "the import of c.ts, which has diagnostics"} {
+		if specs := parsed[i+1].Specifiers; len(specs) != 1 || len(specs[0].Modes) != len(at) {
+			t.Errorf("%s: the specifiers %+v, want one with a mode at each of the %d places", name, specs, len(at))
+		}
 	}
 	for _, tc := range []struct {
 		importer   string
@@ -402,55 +373,6 @@ func TestAKeptParseGivesAModeAtEachPlace(t *testing.T) {
 		if !slices.Equal(got[0].Module.TypeScript, tc.typescript) {
 			t.Errorf("./foo of %s in mode %d: typescript %q, want %q", tc.importer, tc.mode, got[0].Module.TypeScript, tc.typescript)
 		}
-	}
-}
-
-// A call that names a handle no kept parse has, one never given or one released, fails naming it,
-// a modes call and a release alike, and the bridge goes on answering: a release drops the parse it
-// names and no other.
-func TestAnUnknownOrReleasedParseIsAnError(t *testing.T) {
-	ctx := testrepo.Bridge(t)
-	b := acquire(t, ctx)
-	parsed, err := b.Parse(t.Context(), []File{
-		{Path: "a.ts", Source: []byte("import \"./b\";\n"), Keep: true},
-		{Path: "c.ts", Source: []byte("import \"./b\";\n"), Keep: true},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	released, kept := parsed[0].Handle, parsed[1].Handle
-	if released == 0 || kept == 0 {
-		t.Fatalf("a.ts and c.ts keep the parses %d and %d, want two", released, kept)
-	}
-	t.Cleanup(func() {
-		if err := b.Release([]Handle{kept}); err != nil {
-			t.Error(err)
-		}
-	})
-	if err := b.Release([]Handle{released}); err != nil {
-		t.Fatal(err)
-	}
-	at := []Place{{Root: writeTree(t, b, files("a.ts", "b.ts")).Root(), Importer: "a.ts"}}
-	for _, tc := range []struct {
-		name   string
-		handle Handle
-	}{
-		{"a handle never given", max(released, kept) + 1000},
-		{"a released handle", released},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			named := func(err error) bool { return err != nil && strings.Contains(err.Error(), fmt.Sprint(tc.handle)) }
-			if got, err := b.Modes(t.Context(), []ModesAt{{Handle: tc.handle, At: at}}); !named(err) {
-				t.Errorf("Modes of the parse %d answered %v, %v; want an error that names it", tc.handle, got, err)
-			}
-			if err := b.Release([]Handle{tc.handle}); !named(err) {
-				t.Errorf("Release of the parse %d returned %v, want an error that names it", tc.handle, err)
-			}
-			got, err := b.Modes(t.Context(), []ModesAt{{Handle: kept, At: at}})
-			if err != nil || len(got) != 1 || len(got[0]) != 1 || len(got[0][0]) != 1 {
-				t.Fatalf("after the error, the kept parse of c.ts gives the modes %v, %v; want one mode of its one specifier", got, err)
-			}
-		})
 	}
 }
 

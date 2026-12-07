@@ -56,7 +56,7 @@ type textNeedle struct {
 // once the move rewrote it. Entries that land on one path with one mode and the same bytes are the
 // move already made. A tree on which a moved path lands at or under a source is refused
 // (moved-under-source), as are a specifier whose targets the move cannot tell
-// (ambiguous-specifier) and a file the pass's read step refuses
+// (ambiguous-specifier) and a file the pass refuses
 // (unscanned-module). The specifier pass runs in the bridge tsbridge.Acquire gives ctx, which needs
 // Bun on PATH where the pass has a file.
 func renameTree(ctx context.Context, r *gitx.Repo, tree string, m manifest.Manifest) (string, error) {

@@ -1511,10 +1511,10 @@ func tsReadStep() []tsRow {
 	}
 }
 
-// A throw in the bridge, other than TypeScript's parser running out of stack on the file itself,
-// is no fault of the file. Here the read of the tsconfig.json that holds the importer throws while
-// the bridge takes the importer's specifier's mode at its path in the skeleton: the config nests
-// too deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
+// A throw in the bridge's parse of a file, other than TypeScript's parser running out of stack on
+// the file itself, is no fault of the file. Here the read of the tsconfig.json that holds the
+// importer throws while the parse gives the importer's specifier its mode: the config nests too
+// deep for TypeScript's JSON parser. Apply fails with an error, and refuses nothing.
 func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 	lab := newTSLab(t)
 	tree, _ := lab.plant(t, tsRow{files: map[string]string{
@@ -1527,23 +1527,6 @@ func TestRenameTypeScriptFailsWhereTheBridgeThrows(t *testing.T) {
 	if err == nil || errors.As(err, &refusal) {
 		t.Fatalf("Apply = %v, want an error that is no refusal", err)
 	}
-}
-
-// The read step's parse of a file is its only parse: the pass takes each specifier's mode at the
-// file's path in the skeleton, and at its new path in the moved skeleton, from that one parse,
-// which the bridge keeps. That matters near the depth at which TypeScript's parser runs out of
-// stack, which falls within one Bun process: with TypeScript 5.9.3, nested arrays overflow it
-// from about 3,700 levels on a bridge's first parse, and from about 2,200 on its third. On a fresh
-// bridge, whose first parse is src/a.ts's, the file's 3,000 nested brackets parse to their end,
-// so it is carried; a later parse of it would run out of stack.
-func TestRenameTypeScriptParsesEachFileOnce(t *testing.T) {
-	lab := newTSLab(t)
-	deep := "export const a = " + strings.Repeat("[", 3000) + strings.Repeat("]", 3000) + ";\n"
-	lab.run(t, tsRow{
-		files: map[string]string{"src/a.ts": deep + `import "./b";` + "\n", "src/b.ts": tsModule("b.ts")},
-		m:     tsSrcMap("src/a.ts", "src/lib/a.ts"),
-		want:  map[string]string{"src/lib/a.ts": deep + `import "../b";` + "\n"},
-	})
 }
 
 // ResolveSpecifiers reads each file with the pass's own read step, which reads no config: a file

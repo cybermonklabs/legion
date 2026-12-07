@@ -4,23 +4,17 @@
 //
 //   bun --no-install bridge.ts <typescript.js>
 //
-// {"op":"parse","path":P,"source":<base64 bytes>,"keep":K} answers the relative specifiers of the
-// file P and its parse diagnostics, {"specifiers":[...],"diagnostics":[...]}. Where K is true and
-// the file holds a relative specifier of a module form (any form but new-url), the bridge keeps
-// this parse, and the answer names it with "handle":H, a number no other parse of the bridge has
-// had. A file nested too deep for TypeScript's parser, which runs out of stack on it, answers
-// {"specifiers":[],"diagnostics":[],"tooDeep":true}, and nothing is kept.
-// {"op":"modes","handle":H,"at":[{"root":R,"importer":I},...]} answers {"modes":[[...],...]}: for
-// each specifier of the kept parse H, in the order of its parse answer, its resolution mode at
-// each place of at, the mode TypeScript gives its literal with that one parse read at the path I
-// of the tree at the absolute path R. No file is parsed again.
-// {"op":"release","handles":[H,...]} drops each kept parse it names, and answers {}.
+// {"op":"parse","path":P,"source":<base64 bytes>,"at":[{"root":R,"importer":I},...]} answers the
+// relative specifiers of the file P and its parse diagnostics, {"specifiers":[...],
+// "diagnostics":[...]}, each specifier with its resolution mode at each place of at: the mode
+// TypeScript gives its literal with the file read at the path I of the tree at the absolute path
+// R. A file nested too deep for TypeScript's parser, which runs out of stack on it, answers
+// {"specifiers":[],"diagnostics":[],"tooDeep":true}.
 // {"op":"resolve","root":R,"importer":I,"specifier":S,"form":F,"mode":M} resolves the value S of
 // a specifier of the form F that the file I of the tree at R holds: {"module":{...},
 // "targets":[...]} for a module specifier, in the resolution mode M (0 for none), and
 // {"url":{...},"targets":[...]} for a new URL one, whose mode is 0. A request that is not one of
-// these four shapes, that names a handle no kept parse has (one never given, or released), or
-// that fails, answers {"error":"..."}; the bridge goes on.
+// these two shapes, or that fails, answers {"error":"..."}.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -65,25 +59,12 @@ interface Place {
   importer: string;
 }
 
-/** A parse request: the file's path, its bytes in base64, and whether to keep the parse. */
+/** A parse request: the file's path, its bytes in base64, and the places its modes are for. */
 interface ParseRequest {
   op: "parse";
   path: string;
   source: string;
-  keep: boolean;
-}
-
-/** A modes request: the handle of a kept parse, and the places its modes are for. */
-interface ModesRequest {
-  op: "modes";
-  handle: number;
   at: Place[];
-}
-
-/** A release request: the handles of the kept parses it drops. */
-interface ReleaseRequest {
-  op: "release";
-  handles: number[];
 }
 
 /**
@@ -120,37 +101,14 @@ function isPlace(x: unknown): x is Place {
   return isObject(x) && typeof x.root === "string" && typeof x.importer === "string";
 }
 
-/** A handle is a positive integer: the first kept parse gets 1, and each next one more. */
-function isHandle(x: unknown): x is number {
-  return typeof x === "number" && Number.isSafeInteger(x) && x > 0;
-}
-
 function isParseRequest(req: unknown): req is ParseRequest {
   return (
     isObject(req) &&
     req.op === "parse" &&
     typeof req.path === "string" &&
     typeof req.source === "string" &&
-    typeof req.keep === "boolean"
-  );
-}
-
-function isModesRequest(req: unknown): req is ModesRequest {
-  return (
-    isObject(req) &&
-    req.op === "modes" &&
-    isHandle(req.handle) &&
     Array.isArray(req.at) &&
     req.at.every(isPlace)
-  );
-}
-
-function isReleaseRequest(req: unknown): req is ReleaseRequest {
-  return (
-    isObject(req) &&
-    req.op === "release" &&
-    Array.isArray(req.handles) &&
-    req.handles.every(isHandle)
   );
 }
 
@@ -363,7 +321,8 @@ function literals(sf: TS.SourceFile): Literal[] {
 
 /**
  * A relative specifier: the byte range of its literal in the file, from the opening quote to just
- * past the closing one, its form, its source text, its opening quote, and its decoded value.
+ * past the closing one, its form, its source text, its opening quote, its decoded value, and its
+ * resolution mode at each place of the parse request.
  */
 interface Specifier {
   start: number;
@@ -372,6 +331,7 @@ interface Specifier {
   text: string;
   quote: string;
   value: string;
+  modes: Mode[];
 }
 
 /** A parse diagnostic: its 1-based line and its message. */
@@ -381,32 +341,15 @@ interface Diagnostic {
 }
 
 /**
- * The answer to a parse request: the file's relative specifiers, in order, its parse diagnostics,
- * and the handle of its parse where the bridge keeps it; for a file nested too deep for
- * TypeScript's parser, no specifier, no diagnostic, and tooDeep.
+ * The answer to a parse request: the file's relative specifiers, in order, and its parse
+ * diagnostics; for a file nested too deep for TypeScript's parser, no specifier, no diagnostic,
+ * and tooDeep.
  */
 interface Parsed {
   specifiers: Specifier[];
   diagnostics: Diagnostic[];
-  handle?: number;
   tooDeep?: true;
 }
-
-/**
- * A parse the bridge keeps: the file, which sets the parent of each node, as
- * getModeForUsageLocation needs, and the literal of each of its relative specifiers, in the order
- * of its parse answer.
- */
-interface Kept {
-  sf: TS.SourceFile;
-  literals: TS.StringLiteralLike[];
-}
-
-/** The parses the bridge keeps, by handle, until a release request drops them. */
-const kept = new Map<number, Kept>();
-
-/** The handle of the last parse kept: the next gets one more, so no two parses share a handle. */
-let lastHandle = 0;
 
 /**
  * The parse of the file at filePath whose text is text, which sets the parent of each node, or
@@ -427,10 +370,9 @@ function parseSource(filePath: string, text: string): ParsedSourceFile | undefin
 
 /**
  * The relative specifiers of the request's file, in order, and its parse diagnostics, or tooDeep
- * for a file TypeScript's parser runs out of stack on (parseSource); every other throw is the
- * request's error. Where the request asks to keep the parse and the file holds a specifier of a
- * module form, which resolves in a mode, the parse is kept once every step that may throw is
- * done, so a request that fails keeps nothing, and the answer gives its handle.
+ * for a file TypeScript's parser runs out of stack on (parseSource). Each specifier has its mode
+ * at each place of the request, from this one parse, which sets the parent of each node, as
+ * getModeForUsageLocation needs. Every other throw is the request's error.
  */
 function parse(req: ParseRequest): Parsed {
   const file = decode(Buffer.from(req.source, "base64"));
@@ -452,8 +394,12 @@ function parse(req: ParseRequest): Parsed {
     }
     return pos8;
   };
-  const found = literals(sf);
-  const specifiers = found.map(
+  let views: View[] | undefined;
+  const modes = (node: TS.StringLiteralLike): Mode[] => {
+    views ??= req.at.map((place) => viewAt(sf, place));
+    return views.map((v) => ts.getModeForUsageLocation(v.file, node, v.options) ?? 0);
+  };
+  const specifiers = literals(sf).map(
     ({ node, form, start }): Specifier => ({
       start: byteAt(start),
       end: byteAt(node.end),
@@ -461,14 +407,10 @@ function parse(req: ParseRequest): Parsed {
       text: file.text.slice(start, node.end),
       quote: file.text[start] ?? "",
       value: node.text,
+      modes: modes(node),
     })
   );
-  if (!req.keep || found.every((l) => l.form === "new-url")) {
-    return { specifiers, diagnostics };
-  }
-  lastHandle++;
-  kept.set(lastHandle, { sf, literals: found.map((l) => l.node) });
-  return { specifiers, diagnostics, handle: lastHandle };
+  return { specifiers, diagnostics };
 }
 
 /**
@@ -687,36 +629,6 @@ function viewAt(sf: TS.SourceFile, place: Place): View {
 }
 
 /**
- * The modes of the specifiers of the kept parse the request names, at each of its places: for each
- * literal, in order, the mode ts.getModeForUsageLocation gives it in the view of that parse at each
- * place (viewAt). A handle no kept parse has is the request's error.
- */
-function modes(req: ModesRequest): { modes: Mode[][] } | { error: string } {
-  const parse = kept.get(req.handle);
-  if (parse === undefined) {
-    return { error: `the handle ${req.handle} names no parse the bridge keeps` };
-  }
-  const views = req.at.map((place) => viewAt(parse.sf, place));
-  return {
-    modes: parse.literals.map((node) =>
-      views.map((v) => ts.getModeForUsageLocation(v.file, node, v.options) ?? 0)
-    ),
-  };
-}
-
-/**
- * Drops each kept parse the request names. A handle no kept parse has is the request's error, once
- * the others are dropped.
- */
-function release(req: ReleaseRequest): Record<string, never> | { error: string } {
-  const unknown = req.handles.filter((handle) => !kept.delete(handle));
-  if (unknown.length > 0) {
-    return { error: `the handles ${unknown.join(", ")} name no parse the bridge keeps` };
-  }
-  return {};
-}
-
-/**
  * Resolves the query's module specifier as TypeScript does, with the importer's own config, in the
  * query's resolution mode, and as Bun does: each one's path in the tree, and their union.
  */
@@ -774,25 +686,11 @@ function answer(line: string): unknown {
   if (op === "parse") {
     if (!isParseRequest(req)) {
       return {
-        error: "a parse request has a string path, a base64 string source, and a boolean keep",
+        error:
+          "a parse request has a string path, a base64 string source, and a list of places, each a string root and importer",
       };
     }
     return parse(req);
-  }
-  if (op === "modes") {
-    if (!isModesRequest(req)) {
-      return {
-        error:
-          "a modes request has a handle, a positive integer, and a list of places, each a string root and importer",
-      };
-    }
-    return modes(req);
-  }
-  if (op === "release") {
-    if (!isReleaseRequest(req)) {
-      return { error: "a release request has a list of handles, each a positive integer" };
-    }
-    return release(req);
   }
   if (op === "resolve") {
     if (!isResolveRequest(req)) {
