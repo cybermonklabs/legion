@@ -456,95 +456,118 @@ jobs:
       - id: check-plan-workflow-witnesses-did-merge
         name: Reach didMerge
         if: &fast-witnesses ${{ !cancelled() && steps.tools.outcome == 'success' && matrix.leg == 'witnesses' }}
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didMerge)'
+        env: {W: didMerge}
+        run: &witness ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 "not($W)"
       - id: check-plan-workflow-witnesses-did-return-after-attestation
         name: Reach didReturnAfterAttestation
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didReturnAfterAttestation)'
+        env: {W: didReturnAfterAttestation}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-fix
         name: Reach didFix
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didFix)'
+        env: {W: didFix}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-fix-no-commit
         name: Reach didFixNoCommit
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didFixNoCommit)'
+        env: {W: didFixNoCommit}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-stale-pass
         name: Reach didStalePass
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStalePass)'
+        env: {W: didStalePass}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-sub-report
         name: Reach didSubReport
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didSubReport)'
+        env: {W: didSubReport}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-add-part
         name: Reach didAddPart
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didAddPart)'
+        env: {W: didAddPart}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-stop-and-restart
         name: Reach didStopAndRestart
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStopAndRestart)'
+        env: {W: didStopAndRestart}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-restarted-done
         name: Reach didRestartedDone
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didRestartedDone)'
+        env: {W: didRestartedDone}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-close
         name: Reach didClose
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didClose)'
+        env: {W: didClose}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-notice-failed
         name: Reach didNoticeFailed
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didNoticeFailed)'
+        env: {W: didNoticeFailed}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-take-head
         name: Reach didTakeHead
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didTakeHead)'
+        env: {W: didTakeHead}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-agent-wait
         name: Reach didAgentWait
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didAgentWait)'
+        env: {W: didAgentWait}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-retro
         name: Reach didRetro
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didRetro)'
+        env: {W: didRetro}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-merge-refused
         name: Reach didMergeRefused
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didMergeRefused)'
+        env: {W: didMergeRefused}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-defect
         name: Reach didDefect
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didDefect)'
+        env: {W: didDefect}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-next-change
         name: Reach didNextChange
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didNextChange)'
+        env: {W: didNextChange}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-stop-no-return
         name: Reach didStopNoReturn
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didStopNoReturn)'
+        env: {W: didStopNoReturn}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-early-start
         name: Reach didEarlyStart
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didEarlyStart)'
+        env: {W: didEarlyStart}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-joined-return
         name: Reach didJoinedReturn
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didJoinedReturn)'
+        env: {W: didJoinedReturn}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-substitute
         name: Reach didSubstitute
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didSubstitute)'
+        env: {W: didSubstitute}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-confirm
         name: Reach didConfirm
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didConfirm)'
+        env: {W: didConfirm}
+        run: *witness
       - id: check-plan-workflow-witnesses-did-late-defect
         name: Reach didLateDefect
         if: *fast-witnesses
-        run: ../../../.github/scripts/quint-check.sh violate plan_workflow.qnt --seed 0x6542 --samples 2000 --steps 30 'not(didLateDefect)'
+        env: {W: didLateDefect}
+        run: *witness
 
       - if: matrix.leg == 'gen'
         uses: ./.github/actions/setup-bun
