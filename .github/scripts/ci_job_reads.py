@@ -466,8 +466,9 @@ def contracts_package_reads():
     tables and generated files its tests read, its install and test runner, packages/envoy's
     go.mod and go.work (its setup-go reads the Go version that go.mod names, and the generator its
     tests run formats with the gofmt of the toolchain those two files select,
-    `packages/contracts/scripts/gen-go.ts#moduleGofmt`), and what its scripts' `bun run contracts`
-    reads (contract_outputs)."""
+    `packages/contracts/scripts/gen-go.ts#moduleGofmt`), tools/go.mod and go.sum (the pins of the
+    oapi-codegen its tests run), and what its scripts' `bun run contracts` reads
+    (contract_outputs)."""
     typecheck = at("contracts", "Typecheck contracts")
     return reads(
         ("packages/contracts/**", f"{typecheck}, test (src/, scripts/) and build in packages/contracts"),
@@ -494,6 +495,8 @@ def contracts_package_reads():
         (f"{ENVOY}/internal/contracts/dispatch_frame_generated.go", "`packages/contracts/scripts/gen-go.test.ts#generated` lists it in dispatchFrameOutputs, compared with the generator's render"),
         (f"{DAEMON}/internal/dispatch/keyed_generated.go", "`packages/contracts/scripts/gen-go.test.ts#generated` lists it as daemonKeyedOutput, compared with the generator's render"),
         (f"{ENVOY}/go.work", "`packages/contracts/scripts/gen-go.ts#moduleGofmt`, which the gen-go.test.ts rows run, asks go in packages/envoy for its toolchain, and this workspace's `go` line selects it"),
+        ("tools/go.mod", "`packages/contracts/scripts/contracts-gotypes.test.ts` runs the fixture register's gotypes step, `go tool oapi-codegen` in tools/ with GOWORK=off, which builds the tool its tool directive and require pin"),
+        ("tools/go.sum", "`packages/contracts/scripts/contracts-gotypes.test.ts`: the gotypes step's `go tool oapi-codegen` checks the tool's modules against it"),
         (TEST_FIXTURES_SRC, "packages/contracts/src/*.test.ts import @legion/test-fixtures"),
     ) + bun_job("contracts") + bun_test_run("contracts", "Test contracts") + setup_go(
         "contracts", f"{ENVOY}/go.mod", CONTRACTS_FILE

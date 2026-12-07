@@ -18,5 +18,8 @@ GATE = gate("contracts", "contracts", runs=contract_runs(CHECK_STEP), reads=cont
     (f"{DAEMON}/internal/dispatch/keyed_generated.go", f"{CHECK_STEP} compares it with what the register's envelope step writes into the daemon's own module"),
     (EDITED_MIGRATIONS_BASE, f"{BASE_STEP} runs it for the commit the check reads as origin/main, the base the case tables only add cases to"),
     (".github/scripts/fetch-depth-if-shallow.sh", f"{BASE_STEP}: edited-migrations-base.sh fetches that commit through it"),
+    ("tools/go.mod", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: scripts/contracts/fixture-register.test.ts checks the fixture register, whose gotypes step runs `go tool oapi-codegen` in tools/ with GOWORK=off, the tool its tool directive and require pin; scripts/contracts/pins.test.ts reads that require's version"),
+    ("tools/go.sum", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: the gotypes step's `go tool oapi-codegen` checks the tool's modules against it"),
+    ("docs/contracts.md", f"{at('check', COMMAND_TESTS, CONTRACTS_FILE)}: scripts/contracts/pins.test.ts holds each generator's version to its row of the table of generators"),
 ) + contracts_register_reads() + bun_job("check", CONTRACTS_FILE) + setup_go("check", f"{ENVOY}/go.mod", CONTRACTS_FILE)
   + install_jj("check", CONTRACTS_FILE) + bun_test_run("check", COMMAND_TESTS, CONTRACTS_FILE))

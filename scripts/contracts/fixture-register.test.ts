@@ -114,10 +114,14 @@ compatibility: {none: "a test fixture"}
     const entry = fixtureEntry(loadRegister(root, FIXTURE_REGISTER));
     const unpinned: Entry = {
       ...entry,
-      steps: entry.steps.map((step) => ({
-        ...step,
-        generator: { ...step.generator, module: "github.com/swaggest/unrequired-go" },
-      })),
+      steps: entry.steps.map((step) =>
+        step.generator.kind === "go-library"
+          ? {
+              ...step,
+              generator: { ...step.generator, module: "github.com/swaggest/unrequired-go" },
+            }
+          : step
+      ),
     };
     expect(
       checkRegister(root, [unpinned], resolveInputs(root, unpinned.steps, { go: false }))

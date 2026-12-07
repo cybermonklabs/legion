@@ -35,11 +35,27 @@ steps:
       - path: packages/contracts/generated/contracts-fixture/check.js
       - path: packages/contracts/generated/contracts-fixture/check.d.ts
       - path: packages/contracts/generated/contracts-fixture/index.ts
+  - id: contracts-fixture-gotypes
+    kind: generator
+    generator: {kind: go-tool, module: github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen}
+    run: "go tool oapi-codegen -config ../packages/contracts/scripts/testdata/gotypes/oapi-codegen.yaml -o {out}/packages/contracts/scripts/testdata/gotypes/fixture/types_generated.go {out}/packages/contracts/generated/contracts-fixture/openapi.json"
+    list: "echo packages/contracts/scripts/testdata/gotypes/fixture/types_generated.go"
+    cwd: tools
+    env: {GOWORK: "off"}
+    inputs:
+      paths:
+        - tools/go.mod
+        - tools/go.sum
+        - packages/contracts/scripts/testdata/gotypes/oapi-codegen.yaml
+        - packages/contracts/generated/contracts-fixture/openapi.json
+    outputs:
+      - path: packages/contracts/scripts/testdata/gotypes/fixture/types_generated.go
 writers:
   - {path: packages/contracts/scripts/testdata/contracts-fixture, releases: []}
 readers:
   - {path: scripts/contracts/fixture-register.test.ts, releases: []}
   - {path: packages/contracts/scripts/contracts-ajv.test.ts, releases: []}
+  - {path: packages/contracts/scripts/testdata/gotypes, releases: []}
 checks: {answers: [Thing, Receipt], requests: [NewThing]}
 report_off:
   closed-objects: "the fixture's closed answer, Receipt, and the component Label are closed on purpose: a generated reader opens them, and the writer's check keeps them closed (R6)"
@@ -48,4 +64,9 @@ notes: >-
   The fixture contract of the fixture register (scripts/contracts/fixture-register.test.ts), which
   `bun run contracts:check` over contracts/register never reads. No program ships it: its release
   is the Dispatch server's, whose emitter its own is held to, because every entry names one. Its
-  reader step writes the reader module contracts-ajv.test.ts reads.
+  reader step writes the reader module contracts-ajv.test.ts reads. Its gotypes step runs the
+  oapi-codegen that tools/go.mod pins, and writes the Go types of its document into the module of
+  a Go reader that cannot import the writer's package, packages/contracts/scripts/testdata/gotypes,
+  where git tracks the file. oapi-codegen cannot list what it writes, so the step's list prints the
+  one file its -o names. packages/contracts/scripts/contracts-gotypes.test.ts holds that file to the
+  step.

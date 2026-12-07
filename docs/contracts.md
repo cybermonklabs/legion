@@ -62,18 +62,19 @@ Those imports are its relative imports, which `bun build --packages=external` fo
 | --- | --- | --- | --- |
 | swaggest openapi-go, through `go run ./cmd/dispatch openapi` | v0.2.61 | a `require` of `packages/envoy/go.mod` | the `/api/v1` and `/api/v2` documents |
 | swaggest jsonschema-go, which openapi-go builds on | v0.3.78 | a `require` of `packages/envoy/go.mod` | the schemas of those documents |
-| gofmt | Go 1.27.3 or newer | the `go` line of `packages/envoy/go.mod`, a minimum: `bun run contracts` and `bun run contracts:check` format with the gofmt of the toolchain that module's `go.work` and `go.mod` select, which is that version or a newer one, and refuse when no such toolchain can run there; CI's contracts jobs install exactly that version | the formatting of every generated Go file |
+| gofmt | Go 1.27.3 or newer | the `go` line of `packages/envoy/go.mod`, a minimum: `bun run contracts` and `bun run contracts:check` format with the gofmt of the toolchain that module's `go.work` and `go.mod` select, which is that version or a newer one, and refuse when no such toolchain can run there; CI's contracts jobs install exactly that version | the formatting of every generated Go file but oapi-codegen's, which formats its own |
 | `packages/contracts/scripts/gen-go.ts` | this repository's | the script itself | the Go copies of TypeScript constants and schemas, until the children named above end them |
 | `packages/contracts/scripts/gen-api.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the Dispatch API's TypeScript types, from the `/api/v1` and `/api/v2` documents |
 | `packages/contracts/scripts/gen-api.ts` with json-schema-to-typescript | 16.0.0 | an exact version in `packages/contracts/package.json` | the TypeScript types of the envelope schema and of the Dispatch frame schema |
 | `packages/contracts/scripts/gen-reader.ts` with ajv | 8.20.0 | an exact version in the `dependencies` of `packages/contracts/package.json`, since `check.js` imports it | the Ajv checks of an entry's reader module |
 | `packages/contracts/scripts/gen-reader.ts` with ajv-formats | 3.0.1 | an exact version in the `dependencies` of `packages/contracts/package.json`, since `check.js` imports it | the formats those checks read |
 | `packages/contracts/scripts/gen-reader.ts` with openapi-typescript | 7.13.0 | an exact version in `packages/contracts/package.json` | the types of an entry's reader module |
+| oapi-codegen (`github.com/oapi-codegen/oapi-codegen/v2/cmd/oapi-codegen`), through `go tool oapi-codegen` in `tools` with `GOWORK=off` | v2.9.0 | a `tool` directive and a `require` of its module in `tools/go.mod` | the Go types of an entry's OpenAPI document, for a Go reader whose module cannot import the owner's package (below) |
 
-A Go library is pinned by a `require` of the module that uses it, a Go tool by a `tool` directive in `tools/go.mod`, and a TypeScript generator by an exact version in a `package.json`.
+A Go library is pinned by a `require` of the module that uses it, a Go tool by a `tool` directive and a `require` of its module in `tools/go.mod`, and a TypeScript generator by an exact version in a `package.json`.
 An npm step's generator names its package, and in `with` each other package its script runs, each an exact version of the one `package.json` it names as its pin.
 `bun run contracts:check` fails on a generator without its pin (`scripts/contracts/pins.ts#pinProblem`).
-A change that adds a generator adds its row here in the same pull request, and `scripts/contracts/pins.test.ts` holds each npm generator of the register to its row's version.
+A change that adds a generator adds its row here in the same pull request, and `scripts/contracts/pins.test.ts` holds each npm generator of the register to its row's version, and each Go tool to the version its module's `require` in `tools/go.mod` holds.
 `packages/contracts/scripts/gen-go.ts` run by itself, outside those two commands, formats with the gofmt on PATH where the tree holds no `packages/envoy/go.mod` or the host has no `go`, so its output there holds no pin.
 
 ## The register
@@ -115,6 +116,7 @@ No field turns a check off for a fixture entry, and one that takes a production 
 The fixture contract, `contracts-fixture`, is the document its own emitter step writes, a Go program on the swaggest versions of the Dispatch server's emitter (`packages/contracts/scripts/testdata/contracts-fixture`).
 It holds an open answer, a closed answer, a component a request and an answer share, an open set, a bounded integer, a no-content answer and a `text/plain` answer, and the emitter also writes a `values` output.
 Its reader step writes its reader module, which checks two answers and one request.
+Its gotypes step writes the Go types of its document into `packages/contracts/scripts/testdata/gotypes` (below, "A Go reader in another module").
 The rows of `scripts/contracts/fixture-register.test.ts` hold the fixture register and its contract, and those of `packages/contracts/scripts/contracts-ajv.test.ts` build its reader module through the same steps into a directory of their own.
 
 ## Readers check what they read
@@ -143,6 +145,20 @@ The part `closed-objects` finds a schema with `additionalProperties: false`, `cl
 Each part is on, and the check fails on each schema a part finds, naming the part and the schema.
 An entry turns a part off in `report_off`, with its own reason, which names the child or the rule that ends it; its other parts stay on, and `bun run contracts:check` prints each part that is off with its reason.
 The rows of `scripts/contracts/report.test.ts` and `packages/contracts/scripts/contracts-ajv.test.ts` hold these.
+
+## A Go reader in another module
+
+A Go reader whose module requires the owner's module imports the owner's package, and reads no generated copy of its types; review holds that.
+A Go reader whose module cannot import the owner's package reads Go types that a step of the owner's entry writes with oapi-codegen from the owner's OpenAPI document.
+So each Go type such a reader reads is a component schema of that document.
+The step runs `go tool oapi-codegen` in `tools/`, with `GOWORK=off`, and a configuration of `generate: models` and `output-options: skip-prune: true`.
+It writes one file per source into the reader's module, with Go's one-line header, and git tracks it (below, "The commit rule").
+oapi-codegen cannot list what it writes, so the step's `list` prints the one file its `-o` names.
+
+The fixture contract's gotypes step is that step, and `packages/contracts/scripts/testdata/gotypes` is a reader's module of its own, in no `go.work`.
+Its `TestGeneratedAnswerDecodesUnknownFieldsAndOpenSet` decodes the fixture's answers into the committed `fixture/types_generated.go`, an unknown member and an unknown open-set value included; run it with `GOWORK=off go -C packages/contracts/scripts/testdata/gotypes test ./...`.
+No command runs a fixture entry, so the rows `generated Go types follow the fixture register` of `packages/contracts/scripts/contracts-gotypes.test.ts` run the entry's steps through the fixture register with the code of `bun run contracts`, into a directory of their own, and hold what they write with the checks of `bun run contracts:check`.
+They fail, naming the file, where the committed file differs from the step's output or lacks its header.
 
 ## The commands
 

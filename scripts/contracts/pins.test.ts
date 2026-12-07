@@ -7,6 +7,7 @@ import {
 } from "../../packages/contracts/scripts/contracts-register";
 import { edit, fixtureSuite, write } from "./fixture";
 import { goModPins, goPinProblem, pinProblem } from "./pins";
+import { spawn } from "./spawn";
 
 // Each generator's pin (docs/contracts.md, "Generators and their versions"). The Go pins are read
 // from what `go mod edit -json` prints for a go.mod, whose captures beside this file are the
@@ -314,17 +315,24 @@ describe("bun run contracts:check", () => {
   }, 120_000);
 });
 
-// The npm generators the repository's steps run, the fixture register's among them: each package
-// a step names, and each its `with` names, is an exact version of the step's pin, and
-// docs/contracts.md's table of generators names it with that version.
-describe("the repository's npm generators", () => {
-  const repo = resolve(import.meta.dir, "../..");
+// The generators the repository's steps run, the fixture register's among them, each listed in
+// docs/contracts.md's table of generators with the version its pin holds.
+const repo = resolve(import.meta.dir, "../..");
 
+/** Whether a row of docs/contracts.md's table of generators names `name` in its Generator cell
+ * and holds `version` in its Version cell. */
+function listed(name: string, version: string | undefined): boolean {
+  return readFileSync(join(repo, "docs/contracts.md"), "utf8")
+    .split("\n")
+    .filter((line) => line.startsWith("| "))
+    .map((line) => line.split("|").map((cell) => cell.trim()))
+    .some((cells) => (cells[1] ?? "").split(/[\s,`]+/).includes(name) && cells[2] === version);
+}
+
+// Each npm generator: each package a step names, and each its `with` names, is an exact version
+// of the step's pin.
+describe("the repository's npm generators", () => {
   test("are exact versions of their pins, each listed with its version in docs/contracts.md", () => {
-    const rows = readFileSync(join(repo, "docs/contracts.md"), "utf8")
-      .split("\n")
-      .filter((line) => line.startsWith("| "))
-      .map((line) => line.split("|").map((cell) => cell.trim()));
     const pinned = new Map<string, string>();
     for (const entry of loadRegister(repo, FIXTURE_REGISTER)) {
       for (const step of entry.steps) {
@@ -341,12 +349,34 @@ describe("the repository's npm generators", () => {
       "json-schema-to-typescript",
       "openapi-typescript",
     ]);
-    const unlisted = [...pinned].filter(
-      ([name, version]) =>
-        !rows.some(
-          (cells) => (cells[1] ?? "").split(/[\s,`]+/).includes(name) && cells[2] === version
-        )
-    );
-    expect(unlisted).toEqual([]);
+    expect([...pinned].filter(([name, version]) => !listed(name, version))).toEqual([]);
+  }, 60_000);
+});
+
+// T15: each Go tool has its tool directive and a require of its module in tools/go.mod, and the
+// table names it with the version of that require, so a version changed in one and not in the
+// other fails.
+describe("the repository's Go tools", () => {
+  test("are pinned in tools/go.mod, each listed with its module's version in docs/contracts.md", () => {
+    const read = spawn(["go", "mod", "edit", "-json", "go.mod"], join(repo, "tools"), {
+      GOWORK: "off",
+    });
+    expect(read.stderr).toBe("");
+    const requires: { Path: string; Version: string }[] = JSON.parse(read.stdout).Require ?? [];
+    const pinned = new Map<string, string | undefined>();
+    for (const entry of loadRegister(repo, FIXTURE_REGISTER)) {
+      for (const step of entry.steps) {
+        if (step.generator.kind !== "go-tool") continue;
+        expect(pinProblem(repo, step)).toBeUndefined();
+        const tool = step.generator.module ?? "";
+        // The tool's module is the longest required path that is the tool's or starts it.
+        const [module] = requires
+          .filter(({ Path }) => tool === Path || tool.startsWith(`${Path}/`))
+          .sort((a, b) => b.Path.length - a.Path.length);
+        pinned.set(tool, module?.Version);
+      }
+    }
+    expect([...pinned.keys()].sort()).toEqual([OAPI_TOOL]);
+    expect([...pinned].filter(([tool, version]) => !listed(tool, version))).toEqual([]);
   }, 60_000);
 });

@@ -41,6 +41,7 @@ on:
       - 'packages/proof-editor/proof-sdk-*.tgz'
       - 'packages/proof-editor/src/**'
       - 'patches/**'
+      - 'scripts/contracts/**'
       - 'skills/**'
       - '.bun-version'
       - 'bun.lock'
@@ -341,10 +342,10 @@ on:
       - 'packages/proof-editor/package.json'
       - 'packages/test-fixtures/package.json'
       - 'scripts/contracts.ts'
-      - 'scripts/contracts/**'
       - 'scripts/third-party-notices.ts'
       - 'scripts/e2e/lib/held-port.py'
-      - '!**/*_test.go'
+      - '!packages/daemon/**/*_test.go'
+      - '!packages/envoy/**/*_test.go'
   workflow_dispatch:
 
 # One run at a time per ref, and only the newest waiting push builds: the default queue (no

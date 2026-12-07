@@ -94,10 +94,11 @@ describe("the command's Ajv setup", () => {
 const THING = { id: "first", count: 1, state: "new", label: { key: "colour" } };
 const RECEIPT = { id: "receipt", label: { key: "colour" } };
 
-// The rows of the fixture contract, whose reader module this scope's setup builds. The fixture's
-// emitter step is Go, `go run` cold in a fresh Go cache, then gen-reader.ts: the hook's own guard
-// is the 120 s the fixture register's emitter rows keep. The setup rows above build nothing, so a
-// setup that breaks the build still fails them by their own names.
+// The rows of the fixture contract, whose reader module this scope's setup builds with the steps
+// of the entry that write under it, leaving out its Go types step (contracts-gotypes.test.ts).
+// The fixture's emitter step is Go, `go run` cold in a fresh Go cache, then gen-reader.ts: the
+// hook's own guard is the 120 s the fixture register's emitter rows keep. The setup rows above
+// build nothing, so a setup that breaks the build still fails them by their own names.
 describe("the fixture contract", () => {
   out = temporaryDirectory("contracts-ajv");
   beforeAll(async () => {
@@ -105,7 +106,9 @@ describe("the fixture contract", () => {
     if (found === undefined) throw new Error(`the fixture register holds no ${FIXTURE} entry`);
     entry = found;
     runSteps(
-      entry.steps.map((step) => ({ ...step, entries: [entry.file] })),
+      entry.steps
+        .filter((step) => step.outputs.every(({ path }) => path.startsWith(`${MODULE}/`)))
+        .map((step) => ({ ...step, entries: [entry.file] })),
       root,
       out,
       { overlay: false }
