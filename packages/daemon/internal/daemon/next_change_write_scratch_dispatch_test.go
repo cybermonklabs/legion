@@ -56,6 +56,8 @@ const nextChangeWriteVerification = "# Verification\n\n:::check{#" + nextChangeW
 	` surface="cli" when="after_merge" run="go test ./internal/widgets/"}` + "\nThe axles report their merge once it reaches main.\n:::\n"
 
 // The daemon's log lines these tests read, each with the outbox row it names (logged).
+// TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite counts outboxAlreadyAtLine and
+// outboxRouterNotFoundLine too (nextChangeRig.wantLogged).
 const (
 	outboxRowFailedLine      = "outbox row failed"
 	outboxFinishFailedLine   = "outbox row finish not recorded; it runs again when its lease expires"
@@ -609,13 +611,14 @@ func TestALostReplyOfTheMarkedWriteFindsItsEventAgainstScratchDispatch(t *testin
 
 // R1, the row's finish failed: the marked write lands and the consumer matches its event, but the
 // finish of the row fails once (overrides.failOutboxFinish), so the row stays leased until its lease
-// lapses and then runs again. That run finds Dispatch at todo and finishes, writing nothing, and the
-// child moves nothing.
+// lapses and then runs again; the test lapses the lease once the finish has failed, rather than
+// wait out outboxLease on the wall clock. That run finds Dispatch at todo and finishes, writing
+// nothing, and the child moves nothing.
 func TestAFailedFinishOfTheMarkedWriteMovesNothingAgainstScratchDispatch(t *testing.T) {
 	t.Parallel()
 	r := newNextChangeWriteRig(t, func(o *overrides) {
-		// A sweep a second apart finds the row once its lease lapses (outboxLease), not up to a
-		// lease later.
+		// A sweep a second apart finds the row once the test lapses its lease, not up to a lease
+		// (outboxLease) later.
 		o.outboxSweep = time.Second
 	})
 	r.proxy.watch(r.child, markedForwarded)
@@ -627,6 +630,12 @@ func TestAFailedFinishOfTheMarkedWriteMovesNothingAgainstScratchDispatch(t *test
 	id := r.awaitOwnEventApplied("the marked write's event, while its row waits for its lease to lapse")
 	r.movedNothing("the event of its change's own todo, with its row's finish failed")
 	r.ownEvent(id)
+	testwait.WithinPolling(t, stepRecordsWait, 100*time.Millisecond, "the failed finish of the outbox row of "+r.child+"'s change's todo", func() bool {
+		return r.finishes.count() == 1
+	})
+	if _, err := r.st.Pool().Exec(context.Background(), "update outbox set lease_until = now() - interval '1 minute' where id = $1", r.row.ID); err != nil {
+		t.Fatalf("lapse the lease of the outbox row %d of %s's change's todo: %v", r.row.ID, r.child, err)
+	}
 	r.awaitRowFinished("its run after its lease lapsed")
 	if failed, logged := r.finishes.count(), r.logged(outboxFinishFailedLine); failed != 1 || logged != 1 {
 		t.Fatalf("the row's finish failed %d times and the daemon logged %d, want once each", failed, logged)

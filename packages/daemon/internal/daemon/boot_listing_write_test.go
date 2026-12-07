@@ -237,7 +237,7 @@ func TestTheBootListingNamesTheWriteOfItsNewestStatusChange(t *testing.T) {
 		{name: "a log that does not decode", identity: openIdentity, status: "todo", seq: 3,
 			log: []json.RawMessage{writeEvent(2, "daemon", "todo", write), json.RawMessage(fmt.Sprintf(
 				`{"id":3,"issue_key":%q,"seq":3,"type":"issue.updated","actor":{"kind":"user","id":"a-person"},"notify":true,"payload":"todo"}`, writeChild))},
-			reads: 1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "decode Dispatch event 2 of 2 of " + writeChild}},
+			reads: 1, matched: 0, child: untouched, leftOut: &unreadableLog{event: 2, seq: 3, cause: "decode Dispatch event 2 of 2"}},
 		{name: "a refused read fails the listing", identity: openIdentity, status: "todo", seq: 3,
 			readErr: &dispatch.Error{Status: http.StatusServiceUnavailable, Code: "DATABASE_UNAVAILABLE", Message: "database unavailable"},
 			reads:   1, matched: 0, child: untouched, fails: "database unavailable"},

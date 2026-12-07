@@ -200,7 +200,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		r.wantAfters()
 		r.wantPatches()
 		r.wantIdentity(7, 0)
-		r.wantLogged(alreadyAtItsStatusLine, 1)
+		r.wantLogged(outboxAlreadyAtLine, 1)
 	})
 
 	t.Run("O6 a dead identity still wanted, the request at the fresh read", func(t *testing.T) {
@@ -343,7 +343,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r.wantAfters(7)
 			r.wantPatches(7)
 			r.wantIdentity(7, 0)
-			r.wantLogged(nextChangeNotServedLine, 1)
+			r.wantLogged(outboxRouterNotFoundLine, 1)
 		})
 		t.Run("the row's earlier request landed", func(t *testing.T) {
 			t.Parallel()
@@ -371,7 +371,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 			r.wantMarked(requestAt{seq: 7})
 			r.wantAfters(7)
 			r.wantPatches(8)
-			r.wantLogged(nextChangeNotServedLine, 1)
+			r.wantLogged(outboxRouterNotFoundLine, 1)
 		})
 	})
 
@@ -474,7 +474,7 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 		if id := r.identity(); id != nil {
 			t.Fatalf("the row kept %+v, want no identity for a write never sent", id)
 		}
-		r.wantLogged(alreadyAtItsStatusLine, 1)
+		r.wantLogged(outboxAlreadyAtLine, 1)
 	})
 
 	t.Run("O16 a lost reply of a write the consumer matched, no second write", func(t *testing.T) {
@@ -560,12 +560,9 @@ func TestANextChangesTodoSettlesEachAnswerOfItsMarkedWrite(t *testing.T) {
 	})
 }
 
-// The lines the outbox logs that the subtests above count.
-const (
-	nextChangeLandedLine    = "outbox next change's todo found its marked write landed and writes nothing more"
-	nextChangeNotServedLine = "outbox next change's todo met a Dispatch that does not serve the marked status write"
-	alreadyAtItsStatusLine  = "outbox status write found Dispatch already at its status and wrote nothing"
-)
+// The line the outbox logs that the subtests above count beside outboxAlreadyAtLine and
+// outboxRouterNotFoundLine.
+const nextChangeLandedLine = "outbox next change's todo found its marked write landed and writes nothing more"
 
 // The issue whose next change's todo the subtests above write, and the sequence Dispatch shows it at
 // when the row first reads it.
@@ -574,16 +571,24 @@ const (
 	nextChangeSeq = int64(7)
 )
 
-// routerNotFound is a Dispatch that does not serve the marked status write answering it, as the
-// daemon's client reads production Dispatch's captured answer
-// (internal/dispatch/testdata/issue-row/no-route-status-writes-v2.json): a stand-in serves the
-// captured body with its 404 to the client's own marked write.
-func routerNotFound(t *testing.T) error {
+// routerNotFoundBody is the router's 404 that a Dispatch which does not serve the marked status
+// write answers it with, as production Dispatch answered it
+// (internal/dispatch/testdata/issue-row/no-route-status-writes-v2.json).
+func routerNotFoundBody(t *testing.T) []byte {
 	t.Helper()
 	body, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "issue-row", "no-route-status-writes-v2.json"))
 	if err != nil {
 		t.Fatalf("read the router's captured answer: %v", err)
 	}
+	return body
+}
+
+// routerNotFound is a Dispatch that does not serve the marked status write answering it, as the
+// daemon's client reads production Dispatch's captured answer (routerNotFoundBody): a stand-in
+// serves the captured body with its 404 to the client's own marked write.
+func routerNotFound(t *testing.T) error {
+	t.Helper()
+	body := routerNotFoundBody(t)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusNotFound)
@@ -591,7 +596,7 @@ func routerNotFound(t *testing.T) error {
 	}))
 	t.Cleanup(server.Close)
 	client := dispatch.New(server.URL, dispatch.BearerTransport("dispatch-test-token", server.Client().Transport))
-	_, err = client.SetStatusMarked(context.Background(), dispatch.Issue{Key: nextChangeKey, Status: "testing", LastSeq: nextChangeSeq},
+	_, err := client.SetStatusMarked(context.Background(), dispatch.Issue{Key: nextChangeKey, Status: "testing", LastSeq: nextChangeSeq},
 		"todo", uuid.NewString(), 0)
 	if !dispatch.NoRouteAtV2(err) {
 		t.Fatalf("the captured router answer reads as %v, want the router's 404", err)

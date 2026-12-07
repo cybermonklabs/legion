@@ -91,13 +91,19 @@ func FirstStatusChange(events []json.RawMessage, byDaemon bool) (*StatusChange, 
 // (StatusChange.Changed), whoever made it; nil for none. Every event after it changed no status:
 // a comment, a message, or an issue.updated of another field. The boot listing's preparation asks
 // it whose write the status a listing shows is, by the change's WriteID. An event it cannot read
-// is StatusChangeOf's error, wherever it stands in the page, since a change after it is unknown.
+// (StatusChangeOf) is an error wherever it stands in the page, since a change after it is unknown:
+// a *dispatch.EventLogError that names the event's place in the page and its sequence, and wraps
+// StatusChangeOf's error.
 func NewestStatusChange(events []json.RawMessage) (*StatusChange, error) {
 	var newest *StatusChange
-	for _, raw := range events {
+	for i, raw := range events {
 		change, err := StatusChangeOf(raw)
 		if err != nil {
-			return nil, err
+			var event struct {
+				Seq int64 `json:"seq"`
+			}
+			_ = json.Unmarshal(raw, &event)
+			return nil, &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d: %w", i+1, len(events), err)}
 		}
 		if change.Changed {
 			newest = &change

@@ -75,7 +75,7 @@
   - TestADroppedHandOverFenceEndsTheMergeItHeldOpen  # 0.6 s
   - TestADueBackstopWakesItsPodsLifecycleLaneOnce  # 0.9 s
   - TestAFactOfTheResumedSpawnOfAnotherProjectsIssueTouchesNoRowOfThatProject  # 6.7 s
-  - TestAFailedFinishOfTheMarkedWriteMovesNothingAgainstScratchDispatch  # 48.4 s, from an issue pod's run without -race, not from the run the Times line names
+  - TestAFailedFinishOfTheMarkedWriteMovesNothingAgainstScratchDispatch  # 18.2 s, from an issue pod's run without -race, not from the run the Times line names
   - TestAFailedPendingBasisSeedIsRetriedOnItsBackoff  # 0.8 s
   - TestAFailedRollupBesideARunningCheckKeepsTheRoundUntilTheRunConcludes  # 0.2 s
   - TestAFailedWebhookAppCheckIsNamedAndCheckedAgainWhileTheRepositoryIsWorked  # 0.3 s

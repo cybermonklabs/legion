@@ -24,7 +24,6 @@ import (
 	"net/http/httputil"
 	"net/url"
 	"os"
-	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -1993,8 +1992,7 @@ type doneByChecksProxy struct {
 	url   string
 	proxy *httputil.ReverseProxy
 	// notServed is the router's 404 that a Dispatch which does not serve the marked write answers
-	// it with, as production Dispatch answered it
-	// (internal/dispatch/testdata/issue-row/no-route-status-writes-v2.json).
+	// it with (routerNotFoundBody).
 	notServed []byte
 
 	mu sync.Mutex
@@ -2070,10 +2068,7 @@ func newDoneByChecksProxy(t *testing.T, dispatchURL string) *doneByChecksProxy {
 	if err != nil {
 		t.Fatalf("parse the scratch Dispatch's address %s: %v", dispatchURL, err)
 	}
-	notServed, err := os.ReadFile(filepath.Join("..", "dispatch", "testdata", "issue-row", "no-route-status-writes-v2.json"))
-	if err != nil {
-		t.Fatalf("read the router's captured answer: %v", err)
-	}
+	notServed := routerNotFoundBody(t)
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
 	p := &doneByChecksProxy{t: t, notServed: notServed, release: make(chan struct{}), proxy: &httputil.ReverseProxy{

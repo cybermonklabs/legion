@@ -2432,10 +2432,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// label setter's read below does, and every other failed read fails the listing.
 			if recorded := records[summary.Key]; recorded != nil {
 				fact.WriteID, err = w.listedWrite(ctx, *recorded, fact)
-				var unreadable *dispatch.EventLogError
-				if errors.As(err, &unreadable) {
-					w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
-						"issue", summary.Key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
+				if w.leftOutOfListing(summary.Key, err) {
 					continue
 				}
 				if err != nil {
@@ -2467,10 +2464,7 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 			// an unrecorded labelled triage root reads the log again, and its preparation fails the
 			// same way. A move to todo reads no log, and admission takes the root.
 			fact.LabelSetter, err = w.labelSetter(ctx, summary.Key)
-			var unreadable *dispatch.EventLogError
-			if errors.As(err, &unreadable) {
-				w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
-					"issue", summary.Key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
+			if w.leftOutOfListing(summary.Key, err) {
 				continue
 			}
 			if err != nil {
@@ -2568,6 +2562,19 @@ func (w *workflowRuntime) reconcileListing(ctx context.Context, issues []dispatc
 	return refused, nil
 }
 
+// leftOutOfListing says whether err, the failure of a listed issue's preparation, is an event log
+// of the issue the daemon cannot read (*dispatch.EventLogError), which leaves the issue out of
+// admission's decision, and logs the line that names the issue, the event and its sequence.
+func (w *workflowRuntime) leftOutOfListing(key string, err error) bool {
+	var unreadable *dispatch.EventLogError
+	if !errors.As(err, &unreadable) {
+		return false
+	}
+	w.log.Error("workflow: the listing leaves out of admission an issue whose Dispatch event log cannot be read",
+		"issue", key, "event", unreadable.Event, "seq", unreadable.Seq, "error", err)
+	return true
+}
+
 // listedWrite is the write id the fact of recorded's listing, listed, carries to admission: the
 // UUID of the status write whose event is the newest status change of the issue's Dispatch event
 // log after the record's sequence and at or below the listing's (intake.ListedIssue sets the
@@ -2619,30 +2626,12 @@ func (w *workflowRuntime) listedWrite(ctx context.Context, recorded record.Issue
 	}
 	newest, err := intake.NewestStatusChange(events[:shown])
 	if err != nil {
-		return "", unreadableEvent(recorded.Key, events[:shown], err)
+		return "", err
 	}
 	if newest == nil {
 		return "", nil
 	}
 	return newest.WriteID, nil
-}
-
-// unreadableEvent is err, intake.NewestStatusChange's failure over events, an issue's Dispatch
-// event log, as the *dispatch.EventLogError that names the first event of the log it cannot read
-// (intake.StatusChangeOf), by its place in the log and its sequence: that is where the read
-// stopped.
-func unreadableEvent(key string, events []json.RawMessage, err error) error {
-	for i, raw := range events {
-		if _, bad := intake.StatusChangeOf(raw); bad == nil {
-			continue
-		}
-		var event struct {
-			Seq int64 `json:"seq"`
-		}
-		_ = json.Unmarshal(raw, &event)
-		return &dispatch.EventLogError{Event: i + 1, Seq: event.Seq, Err: fmt.Errorf("decode Dispatch event %d of %d of %s: %w", i+1, len(events), key, err)}
-	}
-	return &dispatch.EventLogError{Err: fmt.Errorf("read the event log of %s: %w", key, err)}
 }
 
 // deploymentApps is each role the deployment defines with the App its github_app names: the

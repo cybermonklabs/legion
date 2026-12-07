@@ -17,27 +17,11 @@ import (
 // nextChangeRule judges the todo that starts an issue's next change (record.NextChangeStatusRow).
 // What sets the kind apart is how its write is sent (nextChangeWrite), not whether the write is
 // owed: it is a move inside the workflow, which an ordinary row made before the kind was its own,
-// so each of its three decisions is the ordinary rule's.
-type nextChangeRule struct{}
-
-// firstAttempt settles nothing of its own, as the ordinary rule's.
-func (nextChangeRule) firstAttempt(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, issue dispatch.Issue) (bool, error) {
-	return ordinaryRule{}.firstAttempt(ctx, r, row, payload, issue)
-}
-
-// stillWanted is the ordinary rule's (statusStillWanted): the change's todo is not written into an
-// issue that left the workflow since the row read it. nextChangeWrite asks it too where an earlier
-// run's request can no longer land (writeDead), since the issue changed after that request's read.
-func (nextChangeRule) stillWanted(ctx context.Context, r *outbox, row record.OutboxRow, payload record.StatusWrite, read dispatch.Issue) (bool, error) {
-	return ordinaryRule{}.stillWanted(ctx, r, row, payload, read)
-}
-
-// refused tells the architect what the issue holds, as the ordinary rule does (statusRefusalTold).
-// The identity the row kept stays: the outbox never deletes one, so a request of the row that can
-// still commit keeps its attribution.
-func (nextChangeRule) refused(r *outbox, row record.OutboxRow, payload record.StatusWrite, cause error) (func(context.Context, pgx.Tx) error, func(), bool) {
-	return ordinaryRule{}.refused(r, row, payload, cause)
-}
+// so each of its three decisions is the ordinary rule's. nextChangeWrite.first asks stillWanted
+// too where an earlier run's request can no longer land (writeDead), since the issue changed after
+// that request's read. refused leaves the identity the row kept in place: the outbox never deletes
+// one, so a request of the row that can still commit keeps its attribution.
+type nextChangeRule struct{ ordinaryRule }
 
 // writeOutcome is what the events after a request's sequence say of that request of a next
 // change's todo (nextChangeWrite.recover).
@@ -156,7 +140,6 @@ func (w *nextChangeWrite) first(ctx context.Context, row record.OutboxRow, paylo
 	}
 	switch outcome {
 	case writeLanded:
-		w.landed(row)
 		return false, nil
 	case writeOpen:
 		read.LastSeq = id.ReadSeq
@@ -190,12 +173,11 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 		w.patch = true
 		w.r.log.Info("outbox next change's todo met a Dispatch that does not serve the marked status write; the row writes on PATCH, with no UUID, for the rest of this run",
 			"row", row.ID, "issue", row.Issue, "write_id", w.id.WriteID, "seq", read.LastSeq)
-		outcome, err := w.recover(ctx, row)
+		outcome, recoverErr := w.recover(ctx, row)
 		switch {
-		case err != nil:
-			return false, err
+		case recoverErr != nil:
+			return false, recoverErr
 		case outcome == writeLanded:
-			w.landed(row)
 			return false, nil
 		case outcome == writeOpen:
 			return w.r.patchStatus(ctx, row, payload, read)
@@ -215,7 +197,6 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 		case recoverErr != nil:
 			return false, recoverErr
 		case outcome == writeLanded:
-			w.landed(row)
 			return false, nil
 		case outcome == writeDead:
 			return true, nil
@@ -231,7 +212,6 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 			return false, recoverErr
 		}
 		if outcome == writeLanded {
-			w.landed(row)
 			return false, nil
 		}
 		return true, nil
@@ -261,10 +241,12 @@ func (w *nextChangeWrite) answer(ctx context.Context, row record.OutboxRow, payl
 // sequence the fence compares, so it cannot use intake.FirstStatusChange, which passes over them.
 // Each event is read for its write's UUID (intake.StatusChangeOf), which only Dispatch's write of
 // one of the row's requests stores, so no other writer's todo, at whatever sequence, is taken for
-// the row's. A write the consumer already matched has landed with no read. A read that fails is
-// the row's error, and the row retries on its backoff, as setBackOwed's read does.
+// the row's. A write the consumer already matched has landed with no read. A write that has landed
+// is logged (landed) where it is found, once for each outcome. A read that fails is the row's error,
+// and the row retries on its backoff, as setBackOwed's read does.
 func (w *nextChangeWrite) recover(ctx context.Context, row record.OutboxRow) (writeOutcome, error) {
 	if w.id.MatchedSeq != 0 {
+		w.landed(row)
 		return writeLanded, nil
 	}
 	events, err := w.r.dispatch.EventsAfter(ctx, row.Issue, w.id.ReadSeq)
@@ -279,6 +261,7 @@ func (w *nextChangeWrite) recover(ctx context.Context, row record.OutboxRow) (wr
 				row.Issue, w.id.ReadSeq, w.id.WriteID, err)
 		}
 		if change.WriteID == w.id.WriteID {
+			w.landed(row)
 			return writeLanded, nil
 		}
 	}
