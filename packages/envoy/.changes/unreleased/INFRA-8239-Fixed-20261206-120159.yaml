@@ -4,8 +4,9 @@ body: |-
   If the version does not hold the read text, the reconciliation leaves mentions and freshness unchanged.
   It retries the document without another wake.
   The check reads the listed version's row once, by its key, under the document owner's lock.
-  An unreadable read, or one with no text and no blocks, stands for that version's stored text with no blocks.
+  An unreadable document, or one with no stored state, stands for that version's stored text with no blocks.
   That text holds no excerpt, so the mentions are stored with none, and the check only confirms that the version stores text.
+  Every other read, an empty one included, is checked against the version's text, since an empty document renders no text and no blocks.
 time: 2026-12-06T12:01:59Z
 custom:
     Issue: INFRA-8239

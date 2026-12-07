@@ -2420,10 +2420,12 @@ The loops that run passes (`duty.RunWoken`) start two passes no closer together 
   If the version does not hold the read text, the reconciliation writes no mention or freshness row and defers the document.
   The loop reads a deferred document again when it is due, without another wake.
 
-  An unreadable read, or one with no text and no blocks, represents that version's markdown with no blocks.
-  This follows the block index's fallback rule.
+  An unreadable document, or one with no stored state, represents that version's markdown with no blocks.
   No block holds a mention, so these reads record no excerpt.
   The keyed read only confirms that the version stores markdown.
+  Every other read, an empty one included, is compared with that version's stored text.
+  An empty document renders no text and no blocks, so an older read of an empty version would otherwise record the listed version's mentions with no excerpt.
+  The block index falls back to the version's markdown for an empty read too, since its read does not tell an empty document from one with no stored state.
 
 - The edit notice sweep (`docs.Service.RunEditNotices`, lease `edit-notices`) is woken by a row trigger on `document_edit_notices` (`0157`) that notifies `dispatch_edit_notices` each time a writer gives a notice a due time:
   a person's settled version opening or moving its quiet window, from either build.

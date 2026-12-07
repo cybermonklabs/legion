@@ -1613,18 +1613,29 @@ func (s *Service) Blocks(ctx context.Context, artifactID string) ([]model.Artifa
 
 // TextWithBlocks renders the document the caller sees (readDocument) once and returns its
 // canonical markdown beside the blocks whose byte ranges index into it. The blocks are the
-// caller's own: it may write into them (References).
+// caller's own: it may write into them (References). A document with no stored state answers ""
+// with no blocks, as an empty document does; liveTextWithBlocks tells the two apart.
 func (s *Service) TextWithBlocks(ctx context.Context, artifactID string) (string, []model.ArtifactBlock, error) {
+	markdown, blocks, _, err := s.liveTextWithBlocks(ctx, artifactID)
+	return markdown, blocks, err
+}
+
+// liveTextWithBlocks is TextWithBlocks with live, whether the document has stored state to read:
+// false where readDocument answers no rendering, no tree and no error, which it does only for a
+// document with no stored state, and true for every rendering, an empty document's included,
+// which renders no text and no blocks too. With an error, live is false.
+func (s *Service) liveTextWithBlocks(ctx context.Context, artifactID string) (markdown string, blocks []model.ArtifactBlock, live bool, err error) {
 	read, tree, err := s.readDocument(ctx, artifactID)
 	switch {
 	case err != nil:
-		return "", nil, err
+		return "", nil, false, err
 	case read != nil:
-		return read.markdown, slices.Clone(read.blocks), nil
+		return read.markdown, slices.Clone(read.blocks), true, nil
 	case tree == nil:
-		return "", nil, nil
+		return "", nil, false, nil
 	}
-	return documentBlocks(tree)
+	markdown, blocks, err = documentBlocks(tree)
+	return markdown, blocks, err == nil, err
 }
 
 // TextWithTokenAndBlocks renders the document the caller sees (readDocument) once and returns its
@@ -2053,8 +2064,9 @@ func holdsRendering(stored string, stamp *int, rendering string) bool {
 // Only these cases can match holdsRendering.
 //
 // A nil rendering requests no text. A non-nil empty-string result then confirms that the version
-// stores markdown. The excerpt reconciliation needs only that presence check when it records no
-// blocks (recordReconciledExcerpts).
+// stores markdown. The excerpt reconciliation needs only that presence check for a document it
+// could not read or that has no stored state (recordReconciledExcerpts); an empty read is the
+// rendering "", compared as any other is.
 //
 // A missing version or a null markdown answers nil, without an error. So does a text excluded by
 // the size filter.
