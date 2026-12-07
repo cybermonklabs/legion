@@ -142,8 +142,7 @@ jobs:
         if: matrix.model.lean
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         # All Lean legs use the airlock's toolchain today. If a model needs another toolchain,
-        # add its key here, in ci-results.yaml's elan-cache step of job formal-models and in
-        # ci-caches.yaml's elan job.
+        # add its key here and in ci-caches.yaml's elan job.
         with:
           path: ${{ runner.temp }}/elan
           key: elan-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/internal/cipher/proxyrules/lean/lean-toolchain') }}

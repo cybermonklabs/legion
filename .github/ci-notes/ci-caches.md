@@ -747,19 +747,16 @@ same reasons (cache-superseded.sh).
 
 ## The elan home
 
-Two restores read the elan home: the Lean legs of ci-job-formal-models.yaml, which ci.yaml's
-formal-models calls, and ci-results.yaml's job formal-models, where a program check names a Lean
-model. Both restore the same elan home today. The airlock's `lean-toolchain` names the only Lean
-toolchain, so both restores and ci-caches.yaml's elan job hash that file. If a second model needs
-another Lean toolchain, add its key to both restores and to the elan job.
+The Lean legs of ci-job-formal-models.yaml, which ci.yaml's formal-models calls, restore the elan
+home. The airlock's `lean-toolchain` names the only Lean toolchain, so that restore and
+ci-caches.yaml's elan job hash that file. If a second model needs another Lean toolchain, add its
+key to the restore and to the elan job.
 The key includes the runner's architecture because elan and the toolchain are its binaries.
 The elan job runs no setup-go and fills no Go family. install-elan puts elan under $RUNNER_TEMP/elan and
 `lake build` downloads the named toolchain into it on a miss, which is the whole of what is saved.
-The elan job runs on ubuntu-24.04-arm, the runner both readers use at both depths.
+The elan job runs on ubuntu-24.04-arm, the runner those legs use at both depths.
 
-## The two fuzz corpus families
-
-Two jobs keep the Go fuzz corpus of the models, each in a family of its own.
+## The fuzz corpus family
 
 ci-job-formal-models.yaml's legs, which ci.yaml's formal-models calls, restore
 `formal-models-fuzz-<os>-<arch>-<model>:`. The select job publishes each fuzz model's prefix: the
@@ -772,12 +769,7 @@ deep dispatch of ci.yaml on main
 (.github/ci-notes/ci.md#a-dispatch-can-run-the-formal-models-at-deep-depth). A branch's deep
 dispatch restores but leaves no entry.
 
-ci-results.yaml's job formal-models restores its family `models-fuzz-corpus-<os>-<arch>-` at both
-depths, where a model fuzzes, and saves it at the depth deep alone: the schedule's save is main's,
-and a branch's deep call saves to that branch's cache scope, which main does not read
-(.github/ci-notes/ci.md#why-the-ci-results-workflows-are-a-pair-and-why-their-jobs-hold-no-private-input).
-
-Nothing prunes either family. GitHub evicts an entry no run has read for 7 days, and a restore
+Nothing prunes the family. GitHub evicts an entry no run has read for 7 days, and a restore
 reads only the newest entry of a prefix, so a family holds about a week of entries for each ref
 that saves.
 
