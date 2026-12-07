@@ -1,6 +1,7 @@
 import { Database } from "bun:sqlite";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
   type Attempt,
@@ -60,18 +61,24 @@ export function codexNativeQueue(
   }
 }
 
-/** The user rows of the Codex rollout `transcriptPath` that name the Dispatch message `id`. */
+/** Whether the Codex rollout row `row` is a user row that names `text`. */
+export function isCodexUserRow(
+  row: { type?: unknown; payload?: { role?: unknown } },
+  text: string
+): boolean {
+  return (
+    row.type === "response_item" &&
+    row.payload?.role === "user" &&
+    JSON.stringify(row.payload).includes(text)
+  );
+}
+
+/** The user rows of the Codex rollout `transcriptPath` that name the Dispatch message `id`. Codex
+ *  may still be writing the rollout, so its unfinished last line is left out. */
 export function codexUserRows(transcriptPath: string, id: string): number {
-  return readFileSync(transcriptPath, "utf8")
-    .split("\n")
-    .filter(Boolean)
+  return completeLines(readFileSync(transcriptPath, "utf8"))
     .map((line) => JSON.parse(line))
-    .filter(
-      (row) =>
-        row.type === "response_item" &&
-        row.payload?.role === "user" &&
-        JSON.stringify(row.payload).includes(id)
-    ).length;
+    .filter((row) => isCodexUserRow(row, id)).length;
 }
 
 /** Waits until the fixture's session reads live at the listener, while its host lives, and opens
@@ -144,8 +151,7 @@ export async function refusedSend(
     session,
     `recovery-${crypto.randomUUID()}. Reply ok.`
   );
-  const accepted = () =>
-    wire.filter((row) => row.id === id && row.kind === "accept" && row.phase === "request").length;
+  const accepted = () => requests(wire, id, "accept");
   // Dispatch reads a Send sent once the listener took it; the plugin's refusal then fails it. A
   // Send the plugin queued instead is written, or unconfirmed at the receipt bound.
   const receipt = await waitFor("the live Codex host's admission outcome", async () => {
@@ -360,10 +366,7 @@ async function codexRecoverySlash(
   const expired = await latest(id);
   const resumed = await resumeRecovery(setup, wire, recovery, id, "ready");
   const stored = await latest(id);
-  const thread = await setup.getThread(id);
-  const answers = [thread.message, ...(thread.replies ?? [])].filter(
-    (message) => message.in_reply_to === id
-  );
+  const answers = await answersTo(setup, id);
   requireCondition(
     answers.length === 1 &&
       stored.reply_id === answers[0].id &&
@@ -536,15 +539,15 @@ async function resumeRecovery(
     requireSound(setup, resume, 0);
     return recoveryPasses(resume) >= 4;
   });
-  const requests = resumedReplies().filter((row) => row.phase === "request").length;
+  const replyRequests = resumedReplies().filter((row) => row.phase === "request").length;
   const statuses = resumedReplies()
     .filter((row) => row.phase === "response")
     .map((row) => row.status);
   requireCondition(
-    requests === 1 && statuses.length === 1 && statuses[0] !== undefined && statuses[0] < 300,
-    `the resumed process posted ${requests} replies, answered ${JSON.stringify(statuses)}`
+    replyRequests === 1 && statuses.length === 1 && statuses[0] !== undefined && statuses[0] < 300,
+    `the resumed process posted ${replyRequests} replies, answered ${JSON.stringify(statuses)}`
   );
-  return { resume, requests };
+  return { resume, requests: replyRequests };
 }
 
 // Stops the case's `resume` process and records the case: both processes, the Send's reply POSTs,
@@ -633,11 +636,9 @@ function requireSound(
 
 // The complete JSON records a session process wrote.
 function records(child: CodexRecoveryProcess): ChildRecord[] {
-  return readFileSync(child.output, "utf8")
-    .split("\n")
-    .slice(0, -1)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line) as ChildRecord);
+  return completeLines(readFileSync(child.output, "utf8")).map(
+    (line) => JSON.parse(line) as ChildRecord
+  );
 }
 
 // The recovery passes a `resume` process recorded.
@@ -645,7 +646,24 @@ function recoveryPasses(resume: CodexRecoveryProcess): number {
   return records(resume).filter((row) => row.kind === "recovered").length;
 }
 
-// The proxy's observations of the reply POSTs for the message `id`.
-function replyPosts(wire: readonly HttpObservation[], id: string): HttpObservation[] {
+/** The proxy's observations of the reply POSTs for the message `id`. */
+export function replyPosts(wire: readonly HttpObservation[], id: string): HttpObservation[] {
   return wire.filter((row) => row.id === id && row.kind === "reply");
+}
+
+/** How many `kind` requests for the message `id` reached the proxy. */
+export function requests(
+  wire: readonly HttpObservation[],
+  id: string,
+  kind: HttpObservation["kind"]
+): number {
+  return wire.filter((row) => row.id === id && row.kind === kind && row.phase === "request").length;
+}
+
+/** The messages Dispatch stores in reply to `id`. */
+export async function answersTo(surface: RecoverySurface, id: string) {
+  const thread = await surface.getThread(id);
+  return [thread.message, ...(thread.replies ?? [])].filter(
+    (message) => message.in_reply_to === id
+  );
 }

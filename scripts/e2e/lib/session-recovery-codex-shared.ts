@@ -1,12 +1,16 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import type { Page } from "../../../packages/dispatch/node_modules/@playwright/test";
+import { completeLines } from "../../../packages/test-fixtures/src/transcript-lines";
 import { span, until as waitFor } from "../../../packages/test-fixtures/src/wait";
 import {
+  answersTo,
   codexNativeQueue,
   codexUserRows,
+  isCodexUserRow,
   openCodexLiveView,
   refusedSend,
+  replyPosts,
+  requests,
   type ServedCodexSession,
 } from "./session-recovery-codex";
 import {
@@ -16,24 +20,29 @@ import {
   type OwnedProcess,
   type RecoverySurface,
   requireCondition,
+  requireDelivered,
   sendFromBrowser,
   sendRowSelector,
 } from "./session-recovery-host";
 
-/** The ready record of `packages/claude-envoy/tests/codex-shared-admission.ts`: a plain `codex`
- *  client's thread in the shared app server of the published Codex 0.173.0. `pid` and `start`
- *  name that app server, which runs the thread. */
-export interface ServedSharedCodex extends ServedCodexSession {
-  kind: "served-codex-shared-ready";
-  capability: "trusted" | "untrusted" | "control";
-  readyForced: boolean;
-  version: string;
-  installed: string;
+/** What the fixture's ready and resumed records name of the thread: `pid` and `start` name the
+ *  app server that runs it, and `appServer` that app server's arguments. */
+interface SharedCodexThread extends OwnedProcess {
   appServer: string[];
   pluginServer: OwnedProcess & { parent: number; standby: boolean };
   client: OwnedProcess;
   hooks: { event: string; trust: string; enabled: boolean }[];
   hookReview: number;
+}
+
+/** The ready record of `packages/claude-envoy/tests/codex-shared-admission.ts`: a plain `codex`
+ *  client's thread in the shared app server of the published Codex 0.173.0. */
+export interface ServedSharedCodex extends ServedCodexSession, SharedCodexThread {
+  kind: "served-codex-shared-ready";
+  capability: "trusted" | "untrusted" | "control";
+  readyForced: boolean;
+  version: string;
+  installed: string;
   // The plugin's own texts: its reply to a `/` Send, and its refusal of a Send its admission hook
   // cannot admit.
   commandRefusal: string;
@@ -48,19 +57,17 @@ export interface SharedCodexEnded {
 
 /** The fixture's answer to `resume`. `pid` and `start` name the new app server, which runs the
  *  thread now. */
-export interface SharedCodexResumed extends OwnedProcess {
+export interface SharedCodexResumed extends SharedCodexThread {
   kind: "served-codex-resumed";
   admission: "trusted" | "untrusted";
-  appServer: string[];
-  pluginServer: OwnedProcess & { parent: number; standby: boolean };
-  client: OwnedProcess;
-  hooks: { event: string; trust: string; enabled: boolean }[];
-  hookReview: number;
   transcriptPaths: string[];
 }
 
-/** What a case of the app server's end asks of the shared fixture. */
+/** What a case asks of the shared fixture. */
 export interface SharedCodexHost {
+  // Runs `codex queue` for the fixture's thread with `text`, as Dispatch message `id`'s marked
+  // prompt when `id` is given, and resolves once Codex has stored it.
+  queue: (text: string, id?: string) => Promise<void>;
   end: () => Promise<SharedCodexEnded>;
   resume: (admission: "trusted" | "untrusted") => Promise<SharedCodexResumed>;
 }
@@ -84,10 +91,6 @@ export const SHARED_CODEX_RECOVERY_CASES = [
 ] as const;
 export type SharedCodexRecoveryCase = (typeof SHARED_CODEX_RECOVERY_CASES)[number];
 
-/** Runs `codex queue` for the fixture's thread with `text`, as Dispatch message `id`'s marked
- *  prompt when `id` is given, and resolves once Codex has stored it. */
-export type SharedCodexQueue = (text: string, id?: string) => Promise<void>;
-
 /** One `UserPromptSubmit` decision the fixture's hook wrapper recorded. */
 interface Decision {
   marked: boolean;
@@ -102,26 +105,21 @@ interface Decision {
  * marked prompt is queued a second time (`codex queue`), and the thread's rollout must still hold
  * one user row of it: the admission hook admitted the first prompt and blocked the second.
  *
- * `negativeControl` runs it as negative control (a), on a fixture whose `UserPromptSubmit` hook is
- * taken out and whose admission readiness answers ready: it must fail on the one-row assertion,
- * and when it finds one row it fails anyway, saying the control did not take the hook's
- * deduplication away.
+ * On a `control` fixture, whose `UserPromptSubmit` hook is taken out and whose admission readiness
+ * answers ready, it runs as negative control (a): it must fail on the one-row assertion, and when
+ * it finds one row it fails anyway, saying the control did not take the hook's deduplication away.
  */
 export async function codexSharedDelivered(
   surface: RecoverySurface,
   fixture: ServedSharedCodex,
   wire: readonly HttpObservation[],
   listener: string,
-  queue: SharedCodexQueue,
-  negativeControl: boolean
+  host: SharedCodexHost
 ): Promise<void> {
   const { page, emit, latest } = surface;
   const { sessionId: session } = fixture;
+  const negativeControl = fixture.capability === "control";
   const scenario = negativeControl ? "shared-control-a" : "shared-trusted";
-  requireCondition(
-    fixture.version === "codex-cli 0.173.0",
-    "the served shared Codex version changed"
-  );
   await openCodexLiveView(surface, fixture, listener, scenario);
   const token = `codex-shared-${crypto.randomUUID()}`;
   const sentAt = Date.now();
@@ -144,7 +142,7 @@ export async function codexSharedDelivered(
     firstRows === 1,
     `the Send became ${firstRows} user rows in the thread's rollout, not 1`
   );
-  await requireDelivered(page, token);
+  await requireDelivered(page, token, "one visible Send that the live view shows as delivered");
   await waitFor("the shared thread's consumer to acknowledge the Send's frame", () =>
     surface.drained(session)
   );
@@ -157,7 +155,7 @@ export async function codexSharedDelivered(
 
   // The same Send's marked prompt, offered again as a second `codex queue` of it.
   const { body } = (await surface.getThread(id)).message;
-  await queue(body, id);
+  await host.queue(body, id);
   await waitFor("Codex to take the second copy from its queue", () => {
     requireCondition(surface.alive(fixture), "the shared app server exited during the second copy");
     return codexNativeQueue(fixture.codexHome, session).items === 0;
@@ -165,7 +163,7 @@ export async function codexSharedDelivered(
   // Codex runs one turn of a thread at a time and takes queued prompts in order: once the turn of
   // a prompt queued after the copy has ended, Codex has run or refused the copy.
   const after = `codex-shared-after-${crypto.randomUUID()}`;
-  await queue(`${after}. Reply ok.`);
+  await host.queue(`${after}. Reply ok.`);
   await waitFor("the turn of the prompt queued after the copy to end", () => {
     requireCondition(surface.alive(fixture), "the shared app server exited during the second copy");
     return turnEnded(fixture.transcriptPath, after);
@@ -184,16 +182,14 @@ export async function codexSharedDelivered(
     decided.length === 2 && decided[0]?.blocked === false && decided[1]?.blocked === true,
     `the admission hook decided the Send's two prompts ${JSON.stringify(decided)}, not admitted then blocked`
   );
-  const accepts = wire.filter(
-    (row) => row.id === id && row.kind === "accept" && row.phase === "request"
-  ).length;
+  const accepts = requests(wire, id, "accept");
   requireCondition(accepts === 1, `the plugin made ${accepts} accept requests for the Send`);
   const receipt = await latest(id);
   requireCondition(
     receipt.write_receipt === "written" && receipt.state === "sent",
     `the Send's attempt is ${receipt.state}, write receipt ${receipt.write_receipt}, after the second copy`
   );
-  await requireDelivered(page, token);
+  await requireDelivered(page, token, "one visible Send that the live view shows as delivered");
   const notices = await page
     .locator(sendRowSelector(id))
     .getByTestId("agent-delivery-notice")
@@ -240,10 +236,6 @@ export async function codexSharedRefused(
   wire: readonly HttpObservation[],
   listener: string
 ): Promise<void> {
-  requireCondition(
-    fixture.version === "codex-cli 0.173.0",
-    "the served shared Codex version changed"
-  );
   await refusedSend(
     surface,
     fixture,
@@ -282,10 +274,6 @@ export async function codexSharedRecovery(
   host: SharedCodexHost,
   wire: readonly HttpObservation[]
 ): Promise<void> {
-  requireCondition(
-    fixture.version === "codex-cli 0.173.0",
-    "the served shared Codex version changed"
-  );
   requireCondition(
     fixture.capability === "trusted" && !fixture.readyForced,
     `the ${scenario} case runs on a trusted fixture`
@@ -368,7 +356,11 @@ export async function codexSharedRecovery(
     await waitFor("the resumed thread's consumer to acknowledge every pending frame", () =>
       setup.drained(session)
     );
-    await requireDelivered(page, sent.token);
+    await requireDelivered(
+      page,
+      sent.token,
+      "one visible Send that the live view shows as delivered"
+    );
     const sawExpired = await page.evaluate(
       () => (window as Window & { recoveryExpired?: boolean }).recoveryExpired
     );
@@ -512,7 +504,6 @@ export async function codexSharedRecovery(
 interface InFlight {
   id: string;
   token: string;
-  body: string;
   ended: SharedCodexEnded;
   endedAt: number;
   // Dispatch's attempt once the held request was let go.
@@ -566,7 +557,7 @@ async function endInFlight(
       replyPosts(wire, id).some((row) => row.phase === "dropped")
     );
   const accepted = await requireUnanswered(setup, fixture, id, "after the app server's end");
-  return { id, token, body, ended, endedAt, accepted };
+  return { id, token, ended, endedAt, accepted };
 }
 
 async function requireUnanswered(
@@ -784,14 +775,6 @@ function complete(
   });
 }
 
-// The messages Dispatch stores in reply to `id`.
-async function answersTo(setup: SharedCodexRecoverySetup, id: string) {
-  const thread = await setup.getThread(id);
-  return [thread.message, ...(thread.replies ?? [])].filter(
-    (message) => message.in_reply_to === id
-  );
-}
-
 // The Send's user rows across the thread's rollouts.
 function userRows(paths: readonly string[], id: string): number {
   let rows = 0;
@@ -799,47 +782,10 @@ function userRows(paths: readonly string[], id: string): number {
   return rows;
 }
 
-function requests(
-  wire: readonly HttpObservation[],
-  id: string,
-  kind: HttpObservation["kind"]
-): number {
-  return wire.filter((row) => row.id === id && row.kind === kind && row.phase === "request").length;
-}
-
-// The proxy's observations of the reply POSTs for the message `id`.
-function replyPosts(wire: readonly HttpObservation[], id: string): HttpObservation[] {
-  return wire.filter((row) => row.id === id && row.kind === "reply");
-}
-
-// The live view shows the person the Send once, as delivered. It draws a Send its session's own
-// stream carries as that conversation row, with no notice, and a Send the stream does not carry as
-// the stored message with its receipt's notice ("Delivered to the session's conversation.").
-// Either way, no Waiting, Not delivered or Failed notice may remain.
-async function requireDelivered(page: Page, token: string): Promise<void> {
-  await waitFor("one visible Send that the live view shows as delivered", async () => {
-    const row = page.getByTestId("agent-message-user").filter({ hasText: token });
-    return (
-      (await row.count()) === 1 &&
-      (await row.getByText(/Not delivered:|Failed:|Waiting for the session to confirm/).count()) ===
-        0
-    );
-  });
-}
-
 // Whether the rollout holds a user row with `token` and, after it, the end of a turn.
 function turnEnded(transcriptPath: string, token: string): boolean {
-  const rows = readFileSync(transcriptPath, "utf8")
-    .split("\n")
-    .slice(0, -1)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line));
-  const asked = rows.findIndex(
-    (row) =>
-      row.type === "response_item" &&
-      row.payload?.role === "user" &&
-      JSON.stringify(row.payload).includes(token)
-  );
+  const rows = completeLines(readFileSync(transcriptPath, "utf8")).map((line) => JSON.parse(line));
+  const asked = rows.findIndex((row) => isCodexUserRow(row, token));
   return asked >= 0 && rows.slice(asked + 1).some((row) => row.payload?.type === "task_complete");
 }
 

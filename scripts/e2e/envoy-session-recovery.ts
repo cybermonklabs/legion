@@ -19,6 +19,7 @@ import type {
   BrowserType,
 } from "../../packages/dispatch/node_modules/@playwright/test";
 import { ownMessages } from "../../packages/pi-shared/test/omp-harness";
+import { completeLines } from "../../packages/test-fixtures/src/transcript-lines";
 import { until as waitFor } from "../../packages/test-fixtures/src/wait";
 import { claudeRecovery } from "./lib/session-recovery-cc";
 import { codexAdmission, codexRecovery, type ServedCodex } from "./lib/session-recovery-codex";
@@ -29,6 +30,7 @@ import {
   type ServedSharedCodex,
   SHARED_CODEX_RECOVERY_CASES,
   type SharedCodexEnded,
+  type SharedCodexHost,
   type SharedCodexRecoveryCase,
   type SharedCodexResumed,
 } from "./lib/session-recovery-codex-shared";
@@ -649,11 +651,7 @@ try {
     };
     fixtureClosers.add(close);
     const records = (): ({ kind: string } & Record<string, unknown>)[] =>
-      readFileSync(output, "utf8")
-        .split("\n")
-        .slice(0, -1)
-        .filter(Boolean)
-        .map((line) => JSON.parse(line));
+      completeLines(readFileSync(output, "utf8")).map((line) => JSON.parse(line));
     const record = await waitFor(`the installed ${name} Codex fixture`, () => {
       requireCondition(
         alive(controller),
@@ -775,6 +773,10 @@ try {
       "served-codex-shared-ready"
     );
     emit({ ...fixture.ready, kind: "codex-shared-ready", controller: fixture.controller });
+    requireCondition(
+      fixture.ready.version === "codex-cli 0.173.0",
+      "the served shared Codex version changed"
+    );
     let sequence = 0;
     // Gives the fixture one command and resolves with its answer: its record of that sequence.
     const command = async (op: Record<string, unknown>) => {
@@ -788,25 +790,24 @@ try {
         return fixture.records().find((row) => row.sequence === order);
       });
     };
+    const host: SharedCodexHost = {
+      queue: async (text, id) => {
+        const answer = await command({
+          op: "queue",
+          text,
+          ...(id === undefined ? {} : { dispatchMessageId: id }),
+        });
+        requireCondition(
+          answer.kind === "served-codex-queued",
+          `codex queue failed: ${answer.error}`
+        );
+      },
+      end: async () => (await command({ op: "end" })) as unknown as SharedCodexEnded,
+      resume: async (admission) =>
+        (await command({ op: "resume", admission })) as unknown as SharedCodexResumed,
+    };
     if (sharedCase === "trusted" || sharedCase === "control-a")
-      await codexSharedDelivered(
-        surface,
-        fixture.ready,
-        wire,
-        configs.pi.envoy.url,
-        async (text, id) => {
-          const answer = await command({
-            op: "queue",
-            text,
-            ...(id === undefined ? {} : { dispatchMessageId: id }),
-          });
-          requireCondition(
-            answer.kind === "served-codex-queued",
-            `codex queue failed: ${answer.error}`
-          );
-        },
-        sharedCase === "control-a"
-      );
+      await codexSharedDelivered(surface, fixture.ready, wire, configs.pi.envoy.url, host);
     else if (sharedCase === "untrusted" || sharedCase === "control-b")
       await codexSharedRefused(surface, fixture.ready, wire, configs.pi.envoy.url);
     else
@@ -822,11 +823,7 @@ try {
           arm,
         },
         fixture.ready,
-        {
-          end: async () => (await command({ op: "end" })) as unknown as SharedCodexEnded,
-          resume: async (admission) =>
-            (await command({ op: "resume", admission })) as unknown as SharedCodexResumed,
-        },
+        host,
         wire
       );
     await fixture.close();

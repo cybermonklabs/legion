@@ -312,19 +312,11 @@ export function hostProof(setup: HostSetup): HostProof {
     await waitFor("the real session consumer to acknowledge every pending frame", () =>
       drained(session)
     );
-    // The live view shows the person the Send as delivered. It draws a Send its session's own
-    // stream carries as that conversation row, with no notice, and a Send the stream does not
-    // carry as the stored message with its receipt's notice ("Delivered to the session's
-    // conversation."). Either way, no Waiting, Not delivered or Failed notice may remain.
-    await waitFor("one visible native Send that the live view shows as delivered", async () => {
-      const row = page.getByTestId("agent-message-user").filter({ hasText: token });
-      return (
-        (await row.count()) === 1 &&
-        (await row
-          .getByText(/Not delivered:|Failed:|Waiting for the session to confirm/)
-          .count()) === 0
-      );
-    });
+    await requireDelivered(
+      page,
+      token,
+      "one visible native Send that the live view shows as delivered"
+    );
     requireCondition(counts(token).users === 1, "the Send acquired a second native user row");
     requireCondition(counts(token).cards === 0, "the native Send also became a card");
     await page.screenshot({ path: join(evidence, "screenshots", `${host}-${id}-written.png`) });
@@ -395,6 +387,24 @@ export async function sendFromBrowser(
   const { id } = await response.json();
   surface.emit({ kind: "send", host, session, id });
   return id;
+}
+
+/**
+ * Waits, as `what`, until the live view shows the person the Send with `token` once, as
+ * delivered. It draws a Send its session's own stream carries as that conversation row, with no
+ * notice, and a Send the stream does not carry as the stored message with its receipt's notice
+ * ("Delivered to the session's conversation."). Either way, no Waiting, Not delivered or Failed
+ * notice may remain.
+ */
+export async function requireDelivered(page: Page, token: string, what: string): Promise<void> {
+  await waitFor(what, async () => {
+    const row = page.getByTestId("agent-message-user").filter({ hasText: token });
+    return (
+      (await row.count()) === 1 &&
+      (await row.getByText(/Not delivered:|Failed:|Waiting for the session to confirm/).count()) ===
+        0
+    );
+  });
 }
 
 export async function recoveryWindows(

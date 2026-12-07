@@ -53,6 +53,9 @@ import {
 } from "node:fs"
 import { tmpdir } from "node:os"
 import { basename, dirname, join, resolve } from "node:path"
+import { setTimeout as delay } from "node:timers/promises"
+import { hasErrnoCode } from "@legion/envoy-client/errors"
+import { completeLines } from "@legion/test-fixtures/transcript-lines"
 import type { Subprocess } from "bun"
 import { z } from "zod"
 import { admissionHookResolved } from "../src/codex/codex-admission"
@@ -228,12 +231,22 @@ interface Running {
   readonly codexHome: string | undefined
 }
 
-function running(pid: number): Running | undefined {
+/** The start (`/proc/<pid>/stat` field 22) of the process `pid`; undefined once it has exited
+ *  (state Z or X) or when its stat cannot be read. */
+function startOf(pid: number): string | undefined {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
     const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ")
-    const start = fields[19]
-    if (fields[0] === "Z" || fields[0] === "X" || start === undefined) return undefined
+    return fields[0] === "Z" || fields[0] === "X" ? undefined : fields[19]
+  } catch {
+    return undefined
+  }
+}
+
+function running(pid: number): Running | undefined {
+  const start = startOf(pid)
+  if (start === undefined) return undefined
+  try {
     return {
       pid,
       start,
@@ -248,8 +261,7 @@ function running(pid: number): Running | undefined {
   }
 }
 
-const alive = (known: { pid: number; start: string }): boolean =>
-  running(known.pid)?.start === known.start
+const alive = (known: { pid: number; start: string }): boolean => startOf(known.pid) === known.start
 
 /** Waits up to `ms` for the process to exit; true when it has. */
 async function exited(known: { pid: number; start: string }, ms: number): Promise<boolean> {
@@ -265,11 +277,7 @@ async function exited(known: { pid: number; start: string }, ms: number): Promis
 async function kill(known: { pid: number; start: string }, what: string): Promise<void> {
   if (!alive(known)) return
   process.stderr.write(`shared Codex fixture: SIGKILL ${what} ${known.pid}\n`)
-  try {
-    process.kill(known.pid, "SIGKILL")
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
-  }
+  signalProcess(known, "SIGKILL")
   if (!(await exited(known, 5_000))) throw new Error(`${what} ${known.pid} survived SIGKILL`)
 }
 
@@ -351,39 +359,50 @@ function pluginHooks(hooks: readonly NativeHook[]): readonly NativeHook[] {
   return hooks.filter((hook) => hook.command?.includes(installed) === true)
 }
 
-/** Rollout rows, each complete line of the thread's transcript. */
-function rolloutRows(path: string): { type?: string; payload?: { type?: string } }[] {
-  return readFileSync(path, "utf8")
-    .split("\n")
-    .slice(0, -1)
-    .filter(Boolean)
-    .map((line) => JSON.parse(line))
+/** The plugin's hooks as Codex resolves them for `cwd` now, its `UserPromptSubmit` hooks, and
+ *  whether Codex resolves its admission hook enabled and trusted. */
+async function resolvedPluginHooks() {
+  const resolved = await listNativeHooks(command, cwd)
+  const hooks = pluginHooks(resolved).map((listed) => ({
+    event: listed.eventName,
+    trust: listed.trustStatus,
+    enabled: listed.enabled,
+  }))
+  return {
+    hooks,
+    admissionHooks: hooks.filter((listed) => listed.event === "userPromptSubmit"),
+    admissionResolved: admissionHookResolved(resolved, installed),
+  }
 }
 
-/** What the client has drawn, with each cursor move to the right as that many spaces, each cursor
- *  placement as a new line, and every other escape sequence taken out. */
+/** Rollout rows, each complete line of the thread's transcript. */
+function rolloutRows(path: string): { type?: string; payload?: { type?: string } }[] {
+  return completeLines(readFileSync(path, "utf8")).map((line) => JSON.parse(line))
+}
+
 const ESCAPE = String.fromCharCode(27)
 const BELL = String.fromCharCode(7)
+const CURSOR_RIGHT = new RegExp(`${ESCAPE}\\[(\\d*)C`, "g")
+const CURSOR_PLACEMENT = new RegExp(`${ESCAPE}\\[[\\d;]*[Hf]`, "g")
+const OTHER_ESCAPE = new RegExp(
+  `${ESCAPE}(?:\\[[\\d;?<>=]*[ -/]*[@-~]|\\][^${BELL}${ESCAPE}]*(?:${BELL}|${ESCAPE}\\\\)|[()][0-9A-Za-z]|[=>78DEHMc])`,
+  "g",
+)
+/** What the client has drawn in `log`, its terminal log's text, with each cursor move to the
+ *  right as that many spaces, each cursor placement as a new line, and every other escape
+ *  sequence taken out. */
 function screen(log: string): string {
-  if (!existsSync(log)) return ""
-  return readFileSync(log, "utf8")
-    .replaceAll(new RegExp(`${ESCAPE}\\[(\\d*)C`, "g"), (_, count: string) =>
-      " ".repeat(Number(count || "1")),
-    )
-    .replaceAll(new RegExp(`${ESCAPE}\\[[\\d;]*[Hf]`, "g"), "\n")
-    .replaceAll(
-      new RegExp(
-        `${ESCAPE}(?:\\[[\\d;?<>=]*[ -/]*[@-~]|\\][^${BELL}${ESCAPE}]*(?:${BELL}|${ESCAPE}\\\\)|[()][0-9A-Za-z]|[=>78DEHMc])`,
-        "g",
-      ),
-      "",
-    )
+  return log
+    .replaceAll(CURSOR_RIGHT, (_, count: string) => " ".repeat(Number(count || "1")))
+    .replaceAll(CURSOR_PLACEMENT, "\n")
+    .replaceAll(OTHER_ESCAPE, "")
 }
 
 /** The menus the client may show before its first turn or its resume, and the option this fixture
  *  takes. */
 const MENUS = [
-  // Shown only for a hook that is not trusted; `untrusted` leaves it untrusted.
+  // Shown only for a hook that is not trusted; the fixture leaves it untrusted where
+  // `runClient`'s `review` allows a review.
   { caption: "Hooks need review", choice: "Continue without trusting" },
   { caption: "Meet GPT-6 Sol", choice: "Use existing model" },
 ] as const
@@ -410,7 +429,12 @@ async function startDaemon(label: string): Promise<void> {
     stderr: Bun.file(join(root, `${label}-stderr.log`)),
   })
   daemonStarted = true
-  const code = await Promise.race([start.exited, Bun.sleep(60_000).then(() => undefined)])
+  const timer = new AbortController()
+  const code = await Promise.race([
+    start.exited,
+    delay(60_000, undefined, { signal: timer.signal }),
+  ])
+  timer.abort()
   if (code !== 0) {
     start.kill("SIGKILL")
     throw new Error(`codex app-server daemon start exited ${code ?? "late"}; evidence ${root}`)
@@ -432,7 +456,9 @@ async function stopDaemon(): Promise<void> {
     stdout: Bun.file(join(root, "daemon-stop.log")),
     stderr: Bun.file(join(root, "daemon-stop-stderr.log")),
   })
-  await Promise.race([stop.exited, Bun.sleep(10_000)])
+  const timer = new AbortController()
+  await Promise.race([stop.exited, delay(10_000, undefined, { signal: timer.signal })])
+  timer.abort()
   for (const appServer of appServers) {
     if (!(await exited(appServer, 10_000))) await kill(appServer, "shared app server")
   }
@@ -448,7 +474,7 @@ function signalProcess(known: { pid: number; start: string }, name: NodeJS.Signa
   try {
     process.kill(known.pid, name)
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error
+    if (!hasErrnoCode(error, "ESRCH")) throw error
   }
 }
 
@@ -524,6 +550,8 @@ async function runClient<T>(
   let readFrom = 0
   let drawn = 0
   let drawnAt = Date.now()
+  // What the client has drawn, decoded again only when the log grew: it only grows.
+  let text = ""
   let pressed: { at: number; length: number } | undefined
   const presses: Record<string, number> = {}
   const value = await until(what, () => {
@@ -532,12 +560,13 @@ async function runClient<T>(
     const found = done()
     if (found !== undefined) return found
     const now = Date.now()
-    const size = existsSync(log) ? readFileSync(log).byteLength : 0
+    const bytes = existsSync(log) ? readFileSync(log) : undefined
+    const size = bytes?.byteLength ?? 0
     if (size !== drawn) {
       drawn = size
       drawnAt = now
+      text = screen(bytes?.toString("utf8") ?? "")
     }
-    const text = screen(log)
     if (pressed !== undefined && drawnAt > pressed.at && text.length > pressed.length) {
       const after = text.slice(pressed.length)
       if (!MENUS.some((menu) => after.includes(menu.caption))) {
@@ -595,6 +624,21 @@ function threadServer(
   return undefined
 }
 
+/** The processes a record names: `pid`, `start` and the arguments of the shared app server that
+ *  runs the thread, its plugin server, and the plain client. */
+function threadProcesses(
+  found: { readonly server: PluginProcess; readonly appServer: Running },
+  plain: Running,
+) {
+  return {
+    pid: found.appServer.pid,
+    start: found.appServer.start,
+    appServer: found.appServer.argv.filter(Boolean),
+    pluginServer: found.server,
+    client: { pid: plain.pid, start: plain.start },
+  }
+}
+
 /**
  * Starts the daemon again on this Codex home and resumes the thread in a new plain client, as a
  * person comes back to it and types: `codex resume <thread> <prompt>`. Codex runs a resumed
@@ -615,17 +659,11 @@ async function resumeThread(session: string, admission: "trusted" | "untrusted",
           mergeStrategy: "replace",
         })),
     )
-  const resolved = await listNativeHooks(command, cwd)
-  const hooks = pluginHooks(resolved).map((listed) => ({
-    event: listed.eventName,
-    trust: listed.trustStatus,
-    enabled: listed.enabled,
-  }))
-  const admissionHooks = hooks.filter((listed) => listed.event === "userPromptSubmit")
+  const { hooks, admissionHooks, admissionResolved } = await resolvedPluginHooks()
   if (
     admissionHooks.length !== 1 ||
     admissionHooks[0]?.trust !== admission ||
-    admissionHookResolved(resolved, installed) !== (admission === "trusted")
+    admissionResolved !== (admission === "trusted")
   )
     throw new Error(`Codex resolved the resumed plugin's hooks as ${JSON.stringify(hooks)}`)
   await startDaemon(`daemon-start-resume-${order}`)
@@ -757,13 +795,7 @@ ${bundle}`,
           ],
     ),
   )
-  const resolved = await listNativeHooks(command, cwd)
-  const hooks = pluginHooks(resolved).map((listed) => ({
-    event: listed.eventName,
-    trust: listed.trustStatus,
-    enabled: listed.enabled,
-  }))
-  const admissionHooks = hooks.filter((listed) => listed.event === "userPromptSubmit")
+  const { hooks, admissionHooks, admissionResolved } = await resolvedPluginHooks()
   if (
     !hooks.some((listed) => listed.event === "sessionStart" && listed.trust === "trusted") ||
     hooks.some((listed) => listed.event !== "userPromptSubmit" && listed.trust !== "trusted") ||
@@ -771,7 +803,7 @@ ${bundle}`,
     admissionHooks.some(
       (listed) => listed.trust !== (capability === "trusted" ? "trusted" : "untrusted"),
     ) ||
-    admissionHookResolved(resolved, installed) !== (capability === "trusted")
+    admissionResolved !== (capability === "trusted")
   )
     throw new Error(`Codex resolved the ${capability} plugin's hooks as ${JSON.stringify(hooks)}`)
 
@@ -814,12 +846,8 @@ ${bundle}`,
     readyForced,
     version,
     sessionId: session,
-    // The process that runs the thread.
-    pid: setUp.appServer.pid,
-    start: setUp.appServer.start,
-    appServer: setUp.appServer.argv.filter(Boolean),
-    pluginServer: setUp.server,
-    client: { pid: first.process.pid, start: first.process.start },
+    // The process that runs the thread, its plugin server and the plain client.
+    ...threadProcesses(setUp, first.process),
     hooks,
     hookReview: first.hookReview,
     transcriptPath,
@@ -865,12 +893,8 @@ ${bundle}`,
         kind: "served-codex-resumed",
         sequence: order.sequence,
         admission: order.admission,
-        // The process that runs the thread now.
-        pid: resumed.appServer.pid,
-        start: resumed.appServer.start,
-        appServer: resumed.appServer.argv.filter(Boolean),
-        pluginServer: resumed.server,
-        client: { pid: resumed.client.pid, start: resumed.client.start },
+        // The process that runs the thread now, its plugin server and the plain client.
+        ...threadProcesses(resumed, resumed.client),
         prompt: resumed.prompt,
         hooks: resumed.hooks,
         hookReview: resumed.hookReview,
