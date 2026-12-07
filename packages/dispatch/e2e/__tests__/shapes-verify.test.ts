@@ -324,7 +324,9 @@ test("verify counts spec decision blocks alone even while a legacy decisions doc
     plain.blocks = [{ type: "decision" }];
   }
   const standIn = startStandIn({
-    answers: { [`/api/v2/issues/${subjects.largest_issue}/artifacts?include=blocks&limit=20`]: page },
+    answers: {
+      [`/api/v2/issues/${subjects.largest_issue}/artifacts?include=blocks&limit=20`]: page,
+    },
   });
   try {
     const reader = dispatchReader({ baseUrl: standIn.url, token: harnessAgentToken });

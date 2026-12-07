@@ -34,8 +34,9 @@ type objectKind struct {
 	// document or an ask on one; the root columns are a message's on no issue alone: the author and
 	// the target of its thread's root, its parties (graphstore.ThreadParties). own event is a
 	// document's own create event (ownCreateEvent), null for the other kinds and for a row that has
-	// none; the row's node is stated under it. For an issue and a document it reads only the rows
-	// whose node column is null (nodeColumns), through that kind's partial index on null markers.
+	// none; the row's node is stated under it. For an issue and a document of objectKinds it reads
+	// only the rows whose node column is null (nodeColumns), through that kind's partial index on
+	// null markers; objectKindsBeforeMarkers' reads hold no such test.
 	read string
 	// rows answers each address of ids $1 with its stable row identity. A document's UUID
 	// distinguishes replacements even when their created_at values are equal.
@@ -47,7 +48,8 @@ type objectKind struct {
 	owners string
 	// mark and markLeft are, for a kind whose rows name their node in a column of their own
 	// (nodeColumns), the pass's marking of one batch and its read of whether a row is left to mark
-	// (markStatements, markObjectKind); both are empty for an ask and a message.
+	// (markStatements, markObjectKind); both are empty for an ask and a message, and for every kind
+	// of objectKindsBeforeMarkers.
 	mark, markLeft string
 }
 
@@ -166,30 +168,59 @@ func ownCreateEvent(a string) string {
 		end)`
 }
 
-// objectKinds are the kinds the backfill writes a node for from their rows.
-var objectKinds = []objectKind{
-	marking(objectKind{kind: graphstore.KindIssue, read: `
+// objectKinds are the kinds the backfill writes a node for from their rows, on a store whose issue
+// and document rows hold their node's marker (nodeColumns, 20261207024205).
+var objectKinds = objectKindsOf(true)
+
+// objectKindsBeforeMarkers are objectKinds as the releases before the marker migration
+// (20261207024205) read them: the issue and the document reads without the marker test
+// (nodeColumns), and no marking (an empty mark and markLeft, so markObjectKind marks nothing).
+// BackfillBeforeAskNodes runs the object pass over them, since it reproduces the backfill of those
+// releases on a store of theirs: cmd/dispatch's tests run it on a store migrated through
+// 20261121060636 (backfillVersion), whose issues and artifacts hold no node_kind, so the reads of
+// objectKinds fail there on a column the store does not hold.
+var objectKindsBeforeMarkers = objectKindsOf(false)
+
+// objectKindsOf is the one definition of objectKinds (markers true) and objectKindsBeforeMarkers
+// (markers false), so the two lists read the same text and differ only by the marker: where
+// markers holds, the issue's and the document's reads open with the marker test (nodeColumns) and
+// each of the two kinds holds its marking (marking); where it does not, the reads hold no such test
+// and neither kind holds a marking. An ask's and a message's row holds no marker either way.
+func objectKindsOf(markers bool) []objectKind {
+	// unnamed is the test the issue's and the document's reads open with: the row's marker is null
+	// (nodeColumns), on a store that holds the marker, and no test on one that does not.
+	unnamed := func(alias string) string {
+		if !markers {
+			return ""
+		}
+		return nodeColumns(alias) + ` and `
+	}
+	issue := objectKind{kind: graphstore.KindIssue, read: `
 		select i.key, i.created_at, i.created_by, i.project_key, null::text, null::jsonb, null::text, null::bigint, i.key
 		from issues i
-		where ` + nodeColumns("i") + ` and i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
+		where ` + unnamed("i") + `i.key > $1 and ` + unmarked(graphstore.KindIssue, "i.key") + `
 		order by i.key limit $2`,
-		rows: `select key, key from issues where key = any($1::text[])`}, "issues", "i", "key", unmarked(graphstore.KindIssue, "i.key")),
-	marking(objectKind{kind: graphstore.KindArtifact, read: `
+		rows: `select key, key from issues where key = any($1::text[])`}
+	document := objectKind{kind: graphstore.KindArtifact, read: `
 		select a.ref_key, a.created_at, a.created_by, a.project_key, a.session_id, null::jsonb, null::text, ` + ownCreateEvent("a") + `, a.id::text
 		from artifacts a
-		where ` + nodeColumns("a") + ` and a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
+		where ` + unnamed("a") + `a.ref_key > $1 and octet_length(a.ref_key) <= ` + strconv.Itoa(graphstore.MaxAddressBytes) + `
 		  and ` + unmarkedDocument("a") + `
 		order by a.ref_key limit $2`,
 		rows:   `select ref_key, id::text from artifacts where ref_key = any($1::text[])`,
-		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`}, "artifacts", "a", "ref_key", unmarkedDocument("a")),
-	{kind: graphstore.KindAsk, start: zeroUUID, read: `
+		owners: `select coalesce(issue_key, ''), id::text from artifacts where ref_key = any($1::text[])`}
+	if markers {
+		issue = marking(issue, "issues", "i", "key", unmarked(graphstore.KindIssue, "i.key"))
+		document = marking(document, "artifacts", "a", "ref_key", unmarkedDocument("a"))
+	}
+	ask := objectKind{kind: graphstore.KindAsk, start: zeroUUID, read: `
 		select k.id::text, k.created_at, k.author, coalesce(i.project_key, a.project_key),
 		       case when coalesce(i.project_key, a.project_key) is null then a.session_id end, null::jsonb, null::text, null::bigint, k.id::text
 		from asks k left join issues i on i.key = k.issue_key left join artifacts a on a.id = k.artifact_id
 		where k.id > $1::uuid and ` + unmarked(graphstore.KindAsk, "k.id::text") + `
 		order by k.id limit $2`,
-		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`},
-	{kind: graphstore.KindMessage, start: zeroUUID, read: `
+		rows: `select id::text, id::text from asks where id = any($1::text[]::uuid[])`}
+	message := objectKind{kind: graphstore.KindMessage, start: zeroUUID, read: `
 		with recursive batch as (
 			select m.id, m.issue_key, m.in_reply_to, m.created_at, m.author
 			from messages m
@@ -207,7 +238,8 @@ var objectKinds = []objectKind{
 		left join walk on walk.message = batch.id and walk.in_reply_to is null
 		left join messages root on root.id = walk.at
 		order by batch.id`,
-		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`},
+		rows: `select id::text, id::text from messages where id = any($1::text[]::uuid[])`}
+	return []objectKind{issue, document, ask, message}
 }
 
 // ObjectRowStands answers whether a row of kind stands at id, for a kind the backfill writes a
@@ -279,9 +311,16 @@ const zeroUUID = "00000000-0000-0000-0000-000000000000"
 // After each kind's nodes it marks, with no bound, every issue and document row whose own node
 // stands and whose marker is null (markObjectKind), the rows it just wrote a node for among them.
 func backfillObjectNodes(ctx context.Context, database *store.Store) ([]KindBackfill, error) {
+	return backfillObjectKinds(ctx, database, objectKinds)
+}
+
+// backfillObjectKinds is backfillObjectNodes over kinds, objectKinds or objectKindsBeforeMarkers
+// (backfillBeforeAskNodesAt): over objectKindsBeforeMarkers, whose kinds hold no marking, it reads
+// no row's marker and marks nothing, as the releases before 20261207024205 did.
+func backfillObjectKinds(ctx context.Context, database *store.Store, kinds []objectKind) ([]KindBackfill, error) {
 	var done []KindBackfill
 	var moved []error
-	for _, kind := range objectKinds {
+	for _, kind := range kinds {
 		report, _, refused, err := writeObjectKind(ctx, database, kind, nil)
 		if err != nil {
 			return done, err

@@ -748,9 +748,9 @@ test("the census counts only spec decision blocks, not a legacy document or answ
     const reader = dispatchReader({ baseUrl: standIn.url, token: STAND_IN_TOKEN });
     const census = await takeCensus(reader, STAND_IN_TAKEN_AT);
     expect(census.largest_issue.decisions.count).toBe(2);
-    expect(
-      standIn.requests.filter((request) => request.pattern.endsWith("/decisions"))
-    ).toEqual([]);
+    expect(standIn.requests.filter((request) => request.pattern.endsWith("/decisions"))).toEqual(
+      []
+    );
   } finally {
     standIn.stop();
   }
