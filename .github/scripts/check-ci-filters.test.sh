@@ -46,8 +46,9 @@
 # dispatch_references filter matches, and a job of any workflow that runs the results action must
 # run go test only as a line of the report rule's list.
 # A script's go command is read under every step of each job
-# that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller
-# under that caller alone and reads its other jobs under every caller whose filter is not
+# that may run it, a workflow several jobs of ci.yaml call runs each job of it named for a caller,
+# and each job beside it whose if: names that caller, under that caller alone and reads its other
+# jobs under every caller whose filter is not
 # EXCLUDED, every gated step that names a declared script must have a Run that cites it in a gate
 # of each filter that gates the step, a run that changes a file of the tree, but those its mode
 # writes (the PUSH_WORKFLOWS workflows, generate's output and its .inputs file), fails naming each,
@@ -4141,6 +4142,40 @@ check "fails once only the slow caller passes the fast output" "$(is "$status" 1
 check "names the gate and the step" \
   "$(has "$out" "::error file=.github/workflows/shared.yaml::gate fast names step \"Run the tooling-checks steps\" of tooling-checks, but no single step of that name has an if: on needs.changes.outputs.fast")"
 check "and is that one problem" "$(contains "$out" '^::error::1 CI filter problem(s)$')"
+
+# A caller may hold a second job of the shared file beside the one named for it, as
+# ci-job-dispatch-memory.yaml's dispatch-memory-cistore runs beside dispatch-memory: its `if:` names
+# that caller's id, so it runs under that caller alone and its go command is held to that caller's
+# filter alone. Once its `if:` is anything else it runs under every caller, and the other caller's
+# gate claims nothing of it.
+echo "case: a second job of a shared workflow whose if: names one caller, held to that caller's filter alone"
+root=$(fixture shared-file-second-job)
+shared_file "$root" test tooling-checks
+split_callers "$root"
+cat >> "$root/.github/workflows/shared.yaml" <<'YAML'
+  tooling-checks-beside:
+    if: inputs.job == 'tooling-checks'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Run the tooling-checks steps
+        run: go test ./cmd/app ./lib
+        working-directory: mod
+      - name: Report ci-ok when this job decides a merge-group run
+        if: always()
+        uses: ./.github/actions/ci-ok-report
+        with:
+          job: tooling-checks
+          changes: ${{ inputs.ci-ok-changes }}
+          job-status: ${{ job.status }}
+YAML
+run_check "$root"
+check "passes" "$(is "$status" 0)"
+replace "$root/.github/workflows/shared.yaml" $'  tooling-checks-beside:\n    if: inputs.job == \'tooling-checks\'\n' \
+  $'  tooling-checks-beside:\n    if: inputs.job == \'tooling-checks\' || inputs.job == \'test\'\n'
+run_check "$root"
+check "fails once its if: admits the other caller" "$(is "$status" 1)"
+check "names the job, the other caller and the go command that caller's gate does not claim" \
+  "$(has "$out" "::error file=.github/workflows/shared.yaml::job tooling-checks-beside of .github/workflows/shared.yaml, which job test calls step \"Run the tooling-checks steps\" runs \`go test ./cmd/app ./lib\`, which no Run of a gate in .github/ci-gates lists")"
 
 echo "case: a package added to a go command the table claims, outside the job's filter"
 root=$(fixture appended-package)

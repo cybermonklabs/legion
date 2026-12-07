@@ -381,33 +381,47 @@ def called_workflows(document: dict) -> dict:
     return {path: jobs[0] for path, jobs in workflow_callers(document).items()}
 
 
-# The input a workflow several jobs of ci.yaml call reads to run, under each caller, the job of it
-# named for that caller and no other: ci-job-test.yaml holds `test` and `tooling-checks`, the
-# two halves of what was one job, and ci.yaml's job of each id passes its own id. A file that
+# The input a workflow several jobs of ci.yaml call reads to run, under each caller, the jobs of it
+# for that caller and no other: ci-job-test.yaml holds `test` and `tooling-checks`, the two halves
+# of what was one job, and ci.yaml's job of each id passes its own id. A caller may hold a second
+# job there beside the one named for it, whose `if:` names that caller's id, as
+# ci-job-dispatch-memory.yaml's dispatch-memory-cistore runs beside dispatch-memory. A file that
 # several jobs call and that holds no job named for any of them (dispatch-browser.yaml, which
 # dispatch-browser, dispatch-browser-pr and dispatch-references call with a lane each) runs every
 # job under every caller.
 CALLER_INPUT = "job"
 
 
-def called_job_owners(callers: list, name: str) -> list:
-    """The ci.yaml jobs among `callers` that run job `name` of the workflow they call. A file one
-    job calls runs every job of it under that one. A file several call runs a job named for one of
-    them under that one alone, since its `if:` admits only that caller's CALLER_INPUT
-    (check_called_jobs holds both halves of that), and any other job under every caller."""
-    return [name] if len(callers) > 1 and name in callers else list(callers)
+def called_job_owners(callers: list, name: str, jobs: dict) -> list:
+    """The ci.yaml jobs among `callers` that run job `name` of the workflow they call, whose jobs
+    are `jobs`. A file one job calls runs every job of it under that one. A file several call runs
+    a job named for one of them under that one alone, since its `if:` admits only that caller's
+    CALLER_INPUT (check_called_jobs holds both halves of that). Once the file holds a job named for
+    a caller, check_called_jobs holds every caller to passing its own id, so a job of another name
+    whose `if:` is exactly `inputs.job == '<a caller's id>'` runs under that caller alone too; any
+    other job runs under every caller."""
+    if len(callers) < 2:
+        return list(callers)
+    if name in callers:
+        return [name]
+    if any(caller in jobs for caller in callers):
+        picked = squash(str((jobs.get(name) or {}).get("if", "")))
+        for caller in callers:
+            if picked == f"inputs.{CALLER_INPUT} == '{caller}'":
+                return [caller]
+    return list(callers)
 
 
 def check_called_jobs(documents: dict, problems: list[Annotation]) -> None:
     """A workflow several ci.yaml jobs call is read job by job: each job named for one of its
-    callers is read as that caller's alone (called_job_owners), so the rules that hold a job's go
-    commands, its environment and its gated steps to its own gate hold it to that caller's. That
-    reading is sound only while the job really runs under that caller alone. So, once the file
-    holds a job named for any of its callers: each caller must have a job of the file named for
-    it, else no job of the file runs under that caller for this check to hold to its gate; that
-    job's `if:` must be exactly `inputs.job == '<its id>'`; and the caller must pass
-    `job: <its own id>`. A job that ran under a second caller would run go commands and read files
-    that caller's filter is never held to."""
+    callers, and each job beside it whose `if:` names that caller, is read as that caller's alone
+    (called_job_owners), so the rules that hold a job's go commands, its environment and its gated
+    steps to its own gate hold it to that caller's. That reading is sound only while the job really
+    runs under that caller alone. So, once the file holds a job named for any of its callers: each
+    caller must have a job of the file named for it, else no job of the file runs under that caller
+    for this check to hold to its gate; that job's `if:` must be exactly `inputs.job == '<its id>'`;
+    and the caller must pass `job: <its own id>`. A job that ran under a second caller would run go
+    commands and read files that caller's filter is never held to."""
     for path, callers in workflow_callers(documents[WORKFLOW]).items():
         if len(callers) < 2:
             continue
@@ -2311,9 +2325,10 @@ def step_holders(documents: dict) -> list:
     units = [(job_id, WORKFLOW, job_id, ci, job or {}) for job_id, job in (ci.get("jobs") or {}).items()]
     for path, callers in workflow_callers(ci).items():
         called = documents.get(path) or {}
+        called_jobs = called.get("jobs") or {}
         units += [(owner, path, name, called, called_job or {})
-                  for name, called_job in (called.get("jobs") or {}).items()
-                  for owner in called_job_owners(callers, name)]
+                  for name, called_job in called_jobs.items()
+                  for owner in called_job_owners(callers, name, called_jobs)]
     return units
 
 
@@ -3058,9 +3073,10 @@ def check_ci_ok(documents: dict, problems: list[Annotation]) -> None:
             called = documents.get(path) or {}
             callers = workflow_callers(document).get(path, [job_id])
             # Only the jobs of that file this caller runs (called_job_owners): a file several
-            # jobs call holds one job per caller, each reporting under its own caller's id.
-            called_jobs = {name: j for name, j in (called.get("jobs") or {}).items()
-                           if job_id in called_job_owners(callers, name)}
+            # jobs call holds the jobs of each caller, each reporting under its own caller's id.
+            every_job = called.get("jobs") or {}
+            called_jobs = {name: j for name, j in every_job.items()
+                           if job_id in called_job_owners(callers, name, every_job)}
             # The job that reports is the called workflow's job whose last step is the report:
             # always() first, so it runs after a failed step too, and ended only by the call's own
             # condition (the ci-ok-changes input, in docs-site.yaml and worker-image.yaml alike). Its

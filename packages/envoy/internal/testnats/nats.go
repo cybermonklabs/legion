@@ -1282,6 +1282,7 @@ func awaitAuth(t testing.TB, uri string, admit bool) {
 // expects a refusal reads it from the error. It makes one try at each server uri names and no
 // second at any of them, so a server that counts its connects counts this one once; a caller may
 // replace the timeout by passing natsgo.Timeout among opts.
+// For a counted attempt, pass a single server URL. Use AwaitConnectSeed when retries are acceptable.
 func ConnectSeed(t testing.TB, uri, seed string, opts ...natsgo.Option) (*natsgo.Conn, error) {
 	t.Helper()
 	options := append([]natsgo.Option{natsgo.Timeout(connectSeedTimeout(t)), natsgo.NoReconnect()}, seedOptions(t, seed)...)
