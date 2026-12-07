@@ -22,6 +22,7 @@ go_test(
         "//packages/envoy/internal/dispatch/redeliver",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/mcpbridge",
+        "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/session",
         "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",

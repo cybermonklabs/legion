@@ -20,6 +20,7 @@ go_library(
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/id",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/verify",
     ],
 )
@@ -53,6 +54,7 @@ go_test(
         "//packages/envoy/internal/ghrename",
         "//packages/envoy/internal/logging",
         "//packages/envoy/internal/metrics",
+        "//packages/envoy/internal/normalize",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "@com_github_nats_io_nats_go//:nats_go",

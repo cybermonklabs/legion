@@ -11,6 +11,7 @@ _GO_READS = [
     "//packages/envoy/internal/dispatch/pmdoc:reads_contracts",
     "//packages/envoy/internal/dispatch/refs:reads_contracts",
     "//packages/envoy/internal/dispatch/text:reads_contracts",
+    "//packages/envoy/internal/dispatch/toolspec:reads_contracts",
     "//packages/envoy/listenerwire:reads_contracts",
 ]
 
@@ -514,7 +515,7 @@ filegroup(
     name = "files_fixtures_github_envelopes_all",
     srcs = glob(["fixtures/github-envelopes/**"]),
     visibility = [
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/normalize:__pkg__",
     ],
 )
 
@@ -525,7 +526,7 @@ filegroup(
     srcs = glob(["fixtures/github-envelopes/*"]),
     visibility = [
         "//packages/daemon/internal/intake:__pkg__",
-        "//packages/envoy/internal/contracts:__pkg__",
+        "//packages/envoy/internal/normalize:__pkg__",
     ],
 )
 

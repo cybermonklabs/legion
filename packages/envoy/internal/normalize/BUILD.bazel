@@ -1,0 +1,44 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "normalize",
+    srcs = [
+        "message_envelope.go",
+        "normalize.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/normalize",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/id",
+    ],
+)
+
+go_test(
+    name = "normalize_test",
+    srcs = [
+        "ci_observations_test.go",
+        "envelope_size_test.go",
+        "export_test.go",
+        "golden_test.go",
+        "message_envelope_test.go",
+        "normalize_test.go",
+        "parallel_rule_test.go",
+        "verdict_app_test.go",
+    ],
+    data = glob(["testdata/**"]) + [
+        "//packages/contracts:files_fixtures_github_envelopes_all",  # keep
+        "//packages/contracts:files_fixtures_github_envelopes_any",  # keep
+        "//packages/envoy/scripts:files_fixtures_github_any",  # keep
+    ],
+    embed = [":normalize"],
+    deps = [
+        "//packages/envoy/internal/bus",
+        "//packages/envoy/internal/contracts",
+        "//packages/envoy/internal/logtest",
+        "//packages/envoy/internal/testnats",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/webhook",
+        "//packages/envoy/testparallel",
+    ],
+)
