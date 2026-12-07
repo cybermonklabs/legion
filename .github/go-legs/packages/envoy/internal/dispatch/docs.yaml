@@ -176,6 +176,9 @@
   - TestAnAuthorANoVersionSettlementDidNotListSurvivesARestart  # 0.8 s
   - TestAnEarlierRoomsUnloadLeavesTheMarkOfASettlementRoomStillLoading  # 0.8 s
   - TestAnEditThatSurvivesAConcurrentChangeStillReportsSuccess  # 2.1 s
+  - TestAnEndedSocketsConnectionLetsOutOnlyTheMessageGoingOutAndTheClose
+  - TestAnEndedSocketsFilterCompletesNoMessageAfterTheEnd
+  - TestAnEndedSocketsFilterRefusesEveryMessageThePageBeginsAfterTheEnd
   - TestAnEvictedRoomsLoadRecordGoesWithIt  # 0.2 s
   - TestAnEvictionHandsOverFailureOnlyAfterTheRoomCloses  # 0.0 s
   - TestAnIssueCloseEndsItsRoomsSettlementFailures  # 0.6 s
