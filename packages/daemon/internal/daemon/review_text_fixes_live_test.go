@@ -514,11 +514,13 @@ func (x *rtfWorld) add(name string) *rtfCase {
 }
 
 // earlierPasses records a pass of each check at head, as the tester of the head before the case's
-// left them.
+// left them: a session of its own, which no member holds, since Dispatch takes a bearer's result
+// only for a named session.
 func (x *rtfWorld) earlierPasses(m *scratchMember, head string) {
 	for check, words := range rtfChecks {
 		x.agent(http.MethodPost, "/api/v1/issues/"+m.key+"/results", map[string]any{"check": check, "verdict": "pass", "commit": head,
-			"surface": "cli", "run": words[0], "observed": words[1], "negative_control": words[2]}, nil)
+			"surface": "cli", "run": words[0], "observed": words[1], "negative_control": words[2],
+			"actor": map[string]string{"kind": "session", "id": "earlier-tester-" + m.key}}, nil)
 	}
 }
 

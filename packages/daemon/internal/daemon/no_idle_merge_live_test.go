@@ -324,10 +324,13 @@ func (w *nimWorld) nimSeed() {
 	}
 }
 
-// nimRecordPass records a pass of the issue's check at head, as the role before the member's left it.
+// nimRecordPass records a pass of the issue's check at head, as the role before the member's left
+// it: a session of its own, which no member holds, since Dispatch takes a bearer's result only for
+// a named session.
 func (w *nimWorld) nimRecordPass(m *scratchMember, head string) {
 	w.agent(http.MethodPost, "/api/v1/issues/"+m.key+"/results", map[string]any{"check": "c-tests", "verdict": "pass", "commit": head,
-		"surface": "cli", "run": "go test ./... at " + head, "observed": "ok: every package passed", "negative_control": "a failing test fails the run"}, nil)
+		"surface": "cli", "run": "go test ./... at " + head, "observed": "ok: every package passed", "negative_control": "a failing test fails the run",
+		"actor": map[string]string{"kind": "session", "id": "earlier-tester-" + m.key}}, nil)
 }
 
 func nimSpec(spec nimMemberSpec) string {
