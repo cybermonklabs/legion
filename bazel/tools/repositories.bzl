@@ -10,7 +10,7 @@ ci_tool: one tool, from its row of .github/ci-tools.yaml for the host's machine 
     does not serve it is read from its second source, the same bytes at `second_url`, or the copy
     in the package `registry:` names (`ghcr-mirror`), with the anonymous pull token ghcr.io
     answers;
-  - one member of an archive (`primary_member` of uv, `mirror_member` of jj): the binary is kept
+  - one member of an archive (`primary_member` of uv and of jj): the binary is kept
     in the repository cache under its own digest, so a fetch whose cache holds it downloads
     nothing; else the archive is fetched (held to `primary_digest` where the row names one) and the
     member is held to the digest, from the primary, then from the second source.

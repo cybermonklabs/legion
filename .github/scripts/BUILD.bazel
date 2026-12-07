@@ -283,6 +283,19 @@ harness_test(
     ],
 )
 
+# Job test: the lint job's step that verifies the attestation of a changed jj pin's archives (a
+# fixture origin cloned one commit deep, and a stand-in gh). The stand-in answers with gh's
+# captured answers under testdata/jj-pin-attestation, and the script sources ci-tools.sh.
+harness_test(
+    name = "jj_pin_attestation_test",
+    src = "jj-pin-attestation.test.sh",
+    data = glob(["testdata/jj-pin-attestation/**"]) + [
+        "ci-tools.sh",
+        "jj-pin-attestation.sh",
+        "test-lib.sh",
+    ],
+)
+
 # Job test: the tool fallback rig.
 harness_test(
     name = "ci_tools_proof_test",

@@ -28,9 +28,10 @@
 # package, and `url/…` for a second source the row writes a whole address for. The case points
 # the helper's five base seams (CI_TOOLS_MANIFEST, CI_TOOLS_GITHUB_BASE, CI_TOOLS_GHCR_BASE,
 # CI_TOOLS_NPM_BASE, CI_TOOLS_URL_BASE) at that origin and at a fixture manifest of ten rows:
-# a ghcr-mirror row with a primary, a ghcr-mirror row without one (jj's shape, where mise fetches
-# the primary bytes), an npm row (Bun's shape), a row whose `primary:` the manifest leaves null,
-# a row whose `second_source` is a word this repository does not write, a row whose
+# a ghcr-mirror row with a primary, a ghcr-mirror row without one (the shape the jj rows had
+# while a third party fetched their primary bytes), an npm row (Bun's shape), a row whose
+# `primary:` the manifest leaves null, a row whose `second_source` is a word this repository does
+# not write, a row whose
 # `primary_source` is a word no primary is read with, a pypi row whose primary serves an archive
 # with a digest of its own (uv's shape), a pulumi-releases row its second source serves whole
 # (the docker provider plugin's shape), a pulumi-releases row whose second source serves a
@@ -1036,8 +1037,10 @@ check "and no write error of this run was claimed" \
 check "and no temporary file is left" "$(is "$(temporary_files)" "")"
 
 echo "case: ghcr-mirror — a row whose primary bytes a third party fetches"
-# jj's shape: mise fetches the primary bytes, so there is no primary here to try. Either entry
-# goes straight to the copy, and neither reads a release asset.
+# A row whose primary bytes a third party fetches and whose copy is the ghcr one: the shape the
+# jj rows had while a tool manager fetched jj's primary, and the shape the bun rows have with npm
+# in the copy's place. There is no primary here to try, so either entry goes straight to the
+# copy, and neither reads a release asset.
 origin third-party-primary
 dest="$work/dest/third-party-primary"
 run ci_tools_fetch_fallback jjlike "$dest"
