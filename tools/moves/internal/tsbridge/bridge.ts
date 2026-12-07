@@ -283,16 +283,19 @@ interface Tree {
   cache: TS.ModuleResolutionCache;
 }
 
-const trees = new Map<string, Tree>();
+/**
+ * The tree of the last query. The carry resolves one batch at a time in a tree, which it then
+ * removes or moves to a new root, so a query of another root replaces it.
+ */
+let current: Tree | undefined;
 
 function inside(root: string, p: string): boolean {
   return p === root || p.startsWith(`${root}/`);
 }
 
 function treeFor(root: string): Tree {
-  const known = trees.get(root);
-  if (known) {
-    return known;
+  if (current?.root === root) {
+    return current;
   }
   const host: Host = {
     useCaseSensitiveFileNames: true,
@@ -305,15 +308,14 @@ function treeFor(root: string): Tree {
     readDirectory: (p, extensions, excludes, includes, depth) =>
       inside(root, p) ? ts.sys.readDirectory(p, extensions, excludes, includes, depth) : [],
   };
-  const tree: Tree = {
+  current = {
     root,
     host,
     configs: new Map(),
     choices: new Map(),
     cache: ts.createModuleResolutionCache(root, (x) => x, {}),
   };
-  trees.set(root, tree);
-  return tree;
+  return current;
 }
 
 /** The config at configPath, read once per tree, with the errors TypeScript gives for it. */

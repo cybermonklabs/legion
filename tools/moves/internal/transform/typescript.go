@@ -24,44 +24,22 @@ import (
 // written again from the file's new directory to its targets' new paths in its own form, and the
 // text written resolves again in the moved tree, which must give exactly those new paths.
 
-// Specifier is one relative TypeScript or JavaScript module specifier, as TypeScript's parser
-// reads it.
-type Specifier struct {
-	Start int           // byte offset of the literal token, opening quote included, in src
-	End   int           // byte offset just past the closing quote in src
-	Quote byte          // '\'', '"', or '`'
-	Value string        // decoded string value of the literal
-	Text  string        // raw source bytes of the literal token, quotes included
-	Form  SpecifierForm // the construct that holds the literal
-}
-
-// SpecifierForm is the construct that holds a specifier, named as the bridge names it.
-type SpecifierForm string
-
-// The forms of a specifier.
-const (
-	FormImport       SpecifierForm = "import"        // import … from "s", import "s"
-	FormExport       SpecifierForm = "export"        // export … from "s"
-	FormImportCall   SpecifierForm = "import-call"   // import("s")
-	FormImportType   SpecifierForm = "import-type"   // import("s") in a type
-	FormImportEquals SpecifierForm = "import-equals" // import n = require("s")
-	FormRequire      SpecifierForm = "require"       // require("s")
-	FormNewURL       SpecifierForm = "new-url"       // new URL("s", import.meta.url)
-	FormMockModule   SpecifierForm = "mock-module"   // mock.module("s", …)
-)
+// formNewURL is the form of a new URL("s", import.meta.url) specifier, as the bridge names it:
+// WHATWG URL resolution reads its value whole.
+const formNewURL = "new-url"
 
 // specSuffixes are the suffixes of the files the pass reads.
 var specSuffixes = []string{".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs"}
 
-// SpecifierFile reports whether e is a file the specifier pass reads: a blob that is no symbolic
-// link, and whose path has one of the eight specifier suffixes (HasSpecifierSuffix).
-func SpecifierFile(e gitx.Entry) bool {
-	return e.Type == "blob" && e.Mode != "120000" && HasSpecifierSuffix(e.Path)
+// specifierFile reports whether e is a file the specifier pass reads: a blob that is no symbolic
+// link, and whose path has one of the eight specifier suffixes (hasSpecifierSuffix).
+func specifierFile(e gitx.Entry) bool {
+	return e.Type == "blob" && e.Mode != "120000" && hasSpecifierSuffix(e.Path)
 }
 
-// HasSpecifierSuffix reports whether p ends in one of the eight specifier suffixes: .ts, .tsx,
+// hasSpecifierSuffix reports whether p ends in one of the eight specifier suffixes: .ts, .tsx,
 // .mts, .cts, .js, .jsx, .mjs or .cjs.
-func HasSpecifierSuffix(p string) bool {
+func hasSpecifierSuffix(p string) bool {
 	return slices.ContainsFunc(specSuffixes, func(x string) bool { return strings.HasSuffix(p, x) })
 }
 
@@ -211,21 +189,11 @@ func endingAfter(n, p string) (string, bool) {
 	return e, ok && strings.HasPrefix(e, ".") && !strings.Contains(e, "/")
 }
 
-// targetPaths is the sorted set of the paths of targets.
-func targetPaths(targets []specTarget) []string {
-	paths := make([]string, len(targets))
-	for i, t := range targets {
-		paths[i] = t.path
-	}
-	slices.Sort(paths)
-	return slices.Compact(paths)
-}
-
-// resolvedPaths is the sorted set of the paths of the targets an API resolved a specifier to.
-func resolvedPaths(targets []tsbridge.Target) []string {
-	paths := make([]string, len(targets))
-	for i, t := range targets {
-		paths[i] = t.Path
+// sortedPaths is the sorted set of the paths of the elements of list, each read by pathOf.
+func sortedPaths[T any](list []T, pathOf func(T) string) []string {
+	paths := make([]string, len(list))
+	for i, x := range list {
+		paths[i] = pathOf(x)
 	}
 	slices.Sort(paths)
 	return slices.Compact(paths)
@@ -382,7 +350,7 @@ type specPass struct {
 // what the one text names in the moved tree.
 type specCase struct {
 	file    string
-	sp      Specifier
+	sp      tsbridge.Specifier
 	v       specValue
 	targets []specTarget
 	places  []string
@@ -403,19 +371,19 @@ func (c *specCase) rewritten() bool {
 // specifier's value without its ?… or #… suffix, and a new URL one's whole, which WHATWG URL
 // resolution reads itself.
 func (c *specCase) query(tree *tsbridge.Tree, importer, value string) tsbridge.Query {
-	if c.sp.Form != FormNewURL {
+	if c.sp.Form != formNewURL {
 		value = parseSpecValue(value).rel
 	}
-	return tsbridge.Query{Root: tree.Root(), Importer: importer, Specifier: value, Form: string(c.sp.Form)}
+	return tsbridge.Query{Root: tree.Root(), Importer: importer, Specifier: value, Form: c.sp.Form}
 }
 
-// newSpecPass selects the files of the pass: each file the pass reads (SpecifierFile) that reads
+// newSpecPass selects the files of the pass: each file the pass reads (specifierFile) that reads
 // selects at its old path or the move moves; and each such file that non_go_targets selects at
 // its new path. They are in sorted path order, so one tree always gives the same first refusal.
 func newSpecPass(m manifest.Manifest, entries []gitx.Entry, moved map[string]string) *specPass {
 	s := &specPass{m: m, moved: moved, entries: entries}
 	for _, e := range entries {
-		if !SpecifierFile(e) {
+		if !specifierFile(e) {
 			continue
 		}
 		_, isMoved := moved[e.Path]
@@ -491,11 +459,7 @@ func specCases(file string, src []byte, specs []tsbridge.Specifier) ([]specCase,
 			return nil, fmt.Errorf("the TypeScript bridge gave %s a specifier %q at bytes %d to %d, which is not the file's text there or overlaps the one before", refuse.Path(file), sp.Text, sp.Start, sp.End)
 		}
 		end = sp.End
-		cases[i] = specCase{
-			file: file,
-			sp:   Specifier{Start: sp.Start, End: sp.End, Quote: sp.Quote[0], Value: sp.Value, Text: sp.Text, Form: SpecifierForm(sp.Form)},
-			v:    parseSpecValue(sp.Value),
-		}
+		cases[i] = specCase{file: file, sp: sp, v: parseSpecValue(sp.Value)}
 	}
 	return cases, nil
 }
@@ -517,7 +481,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 	if len(pending) == 0 {
 		return nil
 	}
-	tree, err := s.skeleton(ctx, r, b)
+	tree, err := writeSkeleton(ctx, r, b, s.entries)
 	if err != nil {
 		return err
 	}
@@ -553,7 +517,7 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 	var again []*specCase
 	queries = queries[:0]
 	for k, c := range pending {
-		c.found = resolvedPaths(answers[k].Targets)
+		c.found = sortedPaths(answers[k].Targets, func(t tsbridge.Target) string { return t.Path })
 		if !c.rewritten() {
 			continue
 		}
@@ -570,21 +534,21 @@ func (s *specPass) resolve(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge
 		return err
 	}
 	for k, c := range again {
-		c.refound = resolvedPaths(answers[k].Targets)
+		c.refound = sortedPaths(answers[k].Targets, func(t tsbridge.Target) string { return t.Path })
 	}
 	return nil
 }
 
-// skeleton writes the tree's skeleton with b: every path of the tree as an empty file, but each
-// file whose content resolution reads (tsbridge.ReadsContent) with that content. A symbolic link
-// and a gitlink are empty files.
-func (s *specPass) skeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge) (*tsbridge.Tree, error) {
+// writeSkeleton writes the skeleton of the tree whose entries are entries with b: every path of
+// the tree as an empty file, but each file whose content resolution reads (tsbridge.ReadsContent)
+// with that content. A symbolic link and a gitlink are empty files.
+func writeSkeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridge, entries []gitx.Entry) (*tsbridge.Tree, error) {
 	reads := func(e gitx.Entry) bool {
 		return e.Type == "blob" && e.Mode != "120000" && tsbridge.ReadsContent(e.Path)
 	}
 	var oids []string
 	seen := map[string]bool{}
-	for _, e := range s.entries {
+	for _, e := range entries {
 		if reads(e) && !seen[e.OID] {
 			seen[e.OID] = true
 			oids = append(oids, e.OID)
@@ -594,8 +558,8 @@ func (s *specPass) skeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridg
 	if err != nil {
 		return nil, err
 	}
-	files := make([]tsbridge.TreeFile, len(s.entries))
-	for i, e := range s.entries {
+	files := make([]tsbridge.TreeFile, len(entries))
+	for i, e := range entries {
 		files[i].Path = e.Path
 		if reads(e) {
 			files[i].Content = contents[e.OID]
@@ -610,12 +574,12 @@ func (s *specPass) skeleton(ctx context.Context, r *gitx.Repo, b *tsbridge.Bridg
 type FileSpecifiers struct {
 	Path        string
 	Diagnostics []tsbridge.Diagnostic
-	Specifiers  []Specifier
+	Specifiers  []tsbridge.Specifier
 	Resolutions []tsbridge.Resolution
 }
 
 // ResolveSpecifiers reads, with the bridge tsbridge.Acquire gives ctx, each file of tree that the
-// pass reads (SpecifierFile) and selected selects, in path order, and resolves each of its
+// pass reads (specifierFile) and selected selects, in path order, and resolves each of its
 // relative specifiers as the pass resolves it in that tree: the pass's own query of it from its
 // file, against the pass's own skeleton of every path of the tree. A resolution's URL names the
 // skeleton's temporary root, so it is given relative to the tree's root instead (treeURL). With
@@ -633,7 +597,7 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	var oids []string
 	seen := map[string]bool{}
 	for _, e := range entries {
-		if SpecifierFile(e) && selected(e.Path) {
+		if specifierFile(e) && selected(e.Path) {
 			read = append(read, e)
 			if !seen[e.OID] {
 				seen[e.OID] = true
@@ -678,7 +642,7 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 		if err != nil {
 			return nil, err
 		}
-		out[i].Specifiers = make([]Specifier, len(cases))
+		out[i].Specifiers = make([]tsbridge.Specifier, len(cases))
 		for j := range cases {
 			out[i].Specifiers[j] = cases[j].sp
 			pending = append(pending, &cases[j])
@@ -687,7 +651,7 @@ func ResolveSpecifiers(ctx context.Context, r *gitx.Repo, tree string, selected 
 	if len(pending) == 0 {
 		return out, nil
 	}
-	skel, err := (&specPass{entries: entries}).skeleton(ctx, r, b)
+	skel, err := writeSkeleton(ctx, r, b, entries)
 	if err != nil {
 		return nil, err
 	}
@@ -804,15 +768,15 @@ func (s *specPass) specifier(src []byte, c *specCase) (string, error) {
 	if c.rewritten() {
 		if len(c.values) > 1 {
 			return "", s.refuse(c.file, src, sp, fmt.Sprintf("it names %s, which the move takes to %s, and one specifier cannot name them all: it would be each of %s",
-				refuse.Paths(targetPaths(c.targets)), refuse.Paths(c.want), refuse.Paths(c.values)))
+				refuse.Paths(sortedPaths(c.targets, func(t specTarget) string { return t.path })), refuse.Paths(c.want), refuse.Paths(c.values)))
 		}
 		value = c.values[0]
-		text, found = specLiteral(sp.Quote, value), c.refound
+		text, found = specLiteral(sp.Quote[0], value), c.refound
 	}
 	if !slices.Equal(found, c.want) {
 		named := "it names no file"
 		if len(c.targets) > 0 {
-			named = fmt.Sprintf("it names %s, which the move takes to %s", refuse.Paths(targetPaths(c.targets)), refuse.Paths(c.want))
+			named = fmt.Sprintf("it names %s, which the move takes to %s", refuse.Paths(sortedPaths(c.targets, func(t specTarget) string { return t.path })), refuse.Paths(c.want))
 		}
 		return "", s.refuse(c.file, src, sp, fmt.Sprintf("%s, and in the moved tree %s names %s", named, refuse.Path(value), pathsOrNone(found)))
 	}
@@ -841,7 +805,7 @@ func (s *specPass) placeDir(d string) string {
 }
 
 // refuse is the ambiguous-specifier refusal of the specifier sp of file, for the reason why.
-func (s *specPass) refuse(file string, src []byte, sp Specifier, why string) error {
+func (s *specPass) refuse(file string, src []byte, sp tsbridge.Specifier, why string) error {
 	line := lineAt(src, sp.Start)
 	return &refuse.Refusal{
 		Kind:    "ambiguous-specifier",

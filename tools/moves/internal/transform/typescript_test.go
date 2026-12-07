@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 // The rows of the specifier pass: the specifiers it rewrites and how it resolves them. Each
@@ -68,12 +67,7 @@ func newTSLab(t *testing.T) *tsLab {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, stop := tsbridge.With(context.Background())
-	t.Cleanup(func() {
-		if err := stop(); err != nil {
-			t.Error(err)
-		}
-	})
+	ctx := testrepo.Bridge(t)
 	return &tsLab{ctx: ctx, r: r, empty: empty}
 }
 
@@ -1123,14 +1117,14 @@ func TestRenameTypeScriptResolution(t *testing.T) {
 	}
 }
 
-// tsCandidate is a row of one target: the tree holds only the target file and src/main.ts, which
+// tsTarget is a row of one target: the tree holds only the target file and src/main.ts, which
 // imports it as specifier; the move takes the target into src/moved/ under its own name, and
 // main.ts must hold moved, in the specifier's own form.
-func tsCandidate(name, candidate, specifier, moved string) tsRow {
+func tsTarget(name, target, specifier, moved string) tsRow {
 	return tsRow{
 		name:  name,
-		files: map[string]string{"src/" + candidate: tsModule(candidate), "src/main.ts": tsLines(`import "` + specifier + `";`)},
-		m:     tsSrcMap("src/"+candidate, "src/moved/"+candidate),
+		files: map[string]string{"src/" + target: tsModule(target), "src/main.ts": tsLines(`import "` + specifier + `";`)},
+		m:     tsSrcMap("src/"+target, "src/moved/"+target),
 		want:  map[string]string{"src/main.ts": tsLines(`import "` + moved + `";`)},
 	}
 }
@@ -1138,24 +1132,24 @@ func tsCandidate(name, candidate, specifier, moved string) tsRow {
 // The file P itself, after the specifier's ?… or #… suffix is removed.
 func tsFile() []tsRow {
 	return []tsRow{
-		tsCandidate("file/styles_css", "styles.css", "./styles.css", "./moved/styles.css"),
-		tsCandidate("file/data_json", "data.json", "./data.json", "./moved/data.json"),
-		tsCandidate("file/roving_ts", "roving.ts", "./roving.ts", "./moved/roving.ts"),
-		tsCandidate("file/svg_raw_hash", "icon.svg", "./icon.svg?raw#top", "./moved/icon.svg?raw#top"),
+		tsTarget("file/styles_css", "styles.css", "./styles.css", "./moved/styles.css"),
+		tsTarget("file/data_json", "data.json", "./data.json", "./moved/data.json"),
+		tsTarget("file/roving_ts", "roving.ts", "./roving.ts", "./moved/roving.ts"),
+		tsTarget("file/svg_raw_hash", "icon.svg", "./icon.svg?raw#top", "./moved/icon.svg?raw#top"),
 	}
 }
 
 // A stem: ./a.js names a.ts, as TypeScript and Bun both resolve it, and is written with its .js.
 func tsStem() []tsRow {
-	return []tsRow{tsCandidate("stem/js_names_ts", "a.ts", "./a.js", "./moved/a.js")}
+	return []tsRow{tsTarget("stem/js_names_ts", "a.ts", "./a.js", "./moved/a.js")}
 }
 
 // P with an ending added: a .ts and a .tsx file, a stem with a dot of its own, and an ending
 // after a named one.
 func tsAppended() []tsRow {
 	return []tsRow{
-		tsCandidate("appended/.ts", "roving.ts", "./roving", "./moved/roving"),
-		tsCandidate("appended/.tsx", "roving.tsx", "./roving", "./moved/roving"),
+		tsTarget("appended/.ts", "roving.ts", "./roving", "./moved/roving"),
+		tsTarget("appended/.tsx", "roving.tsx", "./roving", "./moved/roving"),
 		// A stem with a dot of its own: ./markdown-parse.worker names markdown-parse.worker.ts, and
 		// ../playwright.config names playwright.config.ts.
 		{
@@ -1170,7 +1164,7 @@ func tsAppended() []tsRow {
 				`import config from "../moved/playwright.config";`)},
 		},
 		// After a named ending: ./a.js names a.js.ts.
-		tsCandidate("appended/after_named_ending", "a.js.ts", "./a.js", "./moved/a.js"),
+		tsTarget("appended/after_named_ending", "a.js.ts", "./a.js", "./moved/a.js"),
 		// A .ts file beside a .json file of its name, as ./rig-world is: TypeScript and Bun both
 		// resolve ./x to x.ts alone, so the specifier goes with the moved x.ts.
 		{
@@ -1364,7 +1358,7 @@ func tsAmbiguous() []tsRow {
 				names: [][]string{{"./lib/foo"}, {"src/lib/foo.ts"}, {"src/lib/foo.tsx", "src/ui/foo.tsx"}}},
 		},
 		{
-			name:  "ambiguous/no_candidate_gains_one",
+			name:  "ambiguous/no_target_gains_one",
 			files: tsModules(main("./lib/foo"), "src/ui/foo.ts"),
 			m:     tsSrcMap("src/ui/foo.ts", "src/lib/foo.ts"),
 			refusal: &tsRefusal{kind: "ambiguous-specifier", subject: "src/main.ts",

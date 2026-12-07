@@ -2,6 +2,7 @@ package tsbridge_test
 
 import (
 	"errors"
+	"maps"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
@@ -60,13 +62,8 @@ func files(paths ...string) map[string]string {
 
 // with is files with more added.
 func with(files map[string]string, more map[string]string) map[string]string {
-	out := make(map[string]string, len(files)+len(more))
-	for p, c := range files {
-		out[p] = c
-	}
-	for p, c := range more {
-		out[p] = c
-	}
+	out := maps.Clone(files)
+	maps.Copy(out, more)
 	return out
 }
 
@@ -84,7 +81,7 @@ const suffixes = `{"compilerOptions": {"moduleSuffixes": [".native", ""]}}`
 // A module specifier resolves as ts.resolveModuleName resolves it, with the options of the
 // importer's own tsconfig.json, and as Bun.resolveSync does: each API's paths, and their union.
 func TestResolveModule(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	noConfig := files("src/m.ts", "src/a.ts", "src/b.mts", "src/t.ts", "src/t.tsx", "src/z.ts", "src/z/index.ts", "shell/index.ts")
 	for _, tc := range []struct {
 		name                string
@@ -227,6 +224,18 @@ func TestResolveModule(t *testing.T) {
 			importer: "a.ts", specifier: "./missing",
 			form: "import",
 		},
+		{
+			// Git's tree holds any bytes as a path's name: a skeleton holds a path that is not
+			// UTF-8, beside the importer and under a directory, and the specifier still resolves.
+			name:       "a tree that holds paths that are not UTF-8",
+			files:      files("a.ts", "foo.ts", "caf\xe9.png", "img/caf\xe9.png"),
+			importer:   "a.ts",
+			specifier:  "./foo",
+			form:       "import",
+			typescript: []string{"foo.ts"},
+			bun:        []string{"foo.ts"},
+			targets:    modules("foo.ts"),
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			b := acquire(t, ctx)
@@ -248,7 +257,7 @@ func TestResolveModule(t *testing.T) {
 // options, a file of a "type": "module" package imports ESM, where a relative specifier needs its
 // extension, and require resolves CommonJS, where it does not.
 func TestResolveModuleMode(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, with(files("a.ts", "foo.ts"), map[string]string{
 		"package.json":  `{"type": "module"}`,
@@ -273,7 +282,7 @@ func TestResolveModuleMode(t *testing.T) {
 // directory of the tree; one that names nothing in the tree, or a path above its root, resolves to
 // nothing.
 func TestResolveURL(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, files("main.ts", "app/main.ts", "shell/roving.ts", "shell/index.ts"))
 	fileURL := func(p, fragment string) string {
@@ -306,7 +315,7 @@ func TestResolveURL(t *testing.T) {
 // The errors TypeScript gives for a tsconfig.json come with every resolution whose importer it
 // holds, in each call, not only with the first.
 func TestResolveConfigErrors(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	tree := writeTree(t, b, with(files("app/a.ts", "app/b.ts", "app/c.ts"), map[string]string{
 		"app/tsconfig.json": `{"extends": "./missing.json"}`,
@@ -339,7 +348,7 @@ func TestResolveConfigErrors(t *testing.T) {
 // path may move where another moved path stood, and a path whose new place another file holds is
 // left out.
 func TestMove(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	b := acquire(t, ctx)
 	before := writeTree(t, b, map[string]string{
 		"src/a.ts":      "",

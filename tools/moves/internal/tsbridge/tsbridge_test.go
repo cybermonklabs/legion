@@ -20,20 +20,6 @@ import (
 	. "github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
-// testBridge is a context whose bridge every Acquire under it shares, stopped when the test ends:
-// one Bun process for the test function and its subtests.
-func testBridge(t *testing.T) context.Context {
-	t.Helper()
-	testrepo.RequireBun(t)
-	ctx, stop := With(context.Background())
-	t.Cleanup(func() {
-		if err := stop(); err != nil {
-			t.Error(err)
-		}
-	})
-	return ctx
-}
-
 // acquire is the bridge of ctx, failing t when it cannot start.
 func acquire(t *testing.T, ctx context.Context) *Bridge {
 	t.Helper()
@@ -150,7 +136,7 @@ var parseCases = []struct {
 // The bridge gives each relative specifier of a file as TypeScript's parser reads it: its byte
 // range in the file, its form, its source text, its quote and its decoded value.
 func TestParseForms(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	for _, tc := range parseCases {
 		t.Run(tc.form, func(t *testing.T) {
 			got := parseOne(t, acquire(t, ctx), tc.path, tc.source)
@@ -196,7 +182,7 @@ func TestParseForms(t *testing.T) {
 // A file TypeScript cannot parse gives its parse diagnostics, each at its 1-based line, and a file
 // that is not UTF-8 gives one diagnostic and no specifier.
 func TestParseDiagnostics(t *testing.T) {
-	ctx := testBridge(t)
+	ctx := testrepo.Bridge(t)
 	for _, tc := range []struct {
 		name, path, source string
 		want               []Diagnostic

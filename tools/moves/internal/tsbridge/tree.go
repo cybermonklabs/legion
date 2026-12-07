@@ -179,10 +179,11 @@ func (t *Tree) Remove() error {
 // path is the absolute path of the tree-relative slash path p.
 func (t *Tree) path(p string) string { return filepath.Join(t.root, filepath.FromSlash(p)) }
 
-// checkPath refuses a path that is not a tree-relative slash path of a file, which a skeleton
-// could not hold under its root.
+// checkPath refuses a path that is not a clean tree-relative slash path of a file, which a
+// skeleton could not hold under its root. Any bytes are a path's name, as git's tree holds them:
+// a path need not be valid UTF-8.
 func checkPath(p string) error {
-	if !fs.ValidPath(p) || p == "." {
+	if p == "" || p == "." || path.IsAbs(p) || path.Clean(p) != p || p == ".." || strings.HasPrefix(p, "../") {
 		return fmt.Errorf("tsbridge: %q is not a tree-relative slash path", p)
 	}
 	return nil

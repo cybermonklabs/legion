@@ -140,10 +140,10 @@ var errStopped = errors.New("tsbridge: the bridge was stopped")
 // contextKey keys the bridge With puts in a context.
 type contextKey struct{}
 
-// shared is the bridge of a context made by With: started by the first Acquire under it.
+// shared is the bridge of a context made by With: started by the first Acquire under it. It has
+// started once bridge or err is set, since start gives one of them and never neither.
 type shared struct {
 	mu      sync.Mutex
-	started bool
 	stopped bool
 	bridge  *Bridge
 	err     error
@@ -176,8 +176,7 @@ func Acquire(ctx context.Context) (*Bridge, func() error, error) {
 	if s.stopped {
 		return nil, nil, errors.New("tsbridge: Acquire under a context whose bridge was stopped")
 	}
-	if !s.started {
-		s.started = true
+	if s.bridge == nil && s.err == nil {
 		s.bridge, s.err = start(ctx)
 	}
 	if s.err != nil {

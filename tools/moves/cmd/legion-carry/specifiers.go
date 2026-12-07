@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
+	"github.com/sjawhar/legion/tools/moves/internal/manifest"
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
 	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
@@ -62,10 +63,7 @@ in the tree. Paths are relative to the repository's root.
 A file TypeScript cannot parse is printed as {"file":...,"diagnostics":[...]}, and the command
 exits 1 after printing every line. It needs Bun on PATH.`,
 		Args: usageArgs(func(cmd *cobra.Command, args []string) error {
-			revisions := cmd.ArgsLenAtDash()
-			if revisions < 0 {
-				revisions = len(args)
-			}
+			revisions := revisionCount(cmd, args)
 			if revisions > 1 {
 				return fmt.Errorf("specifiers takes at most one revision before --, received %d", revisions)
 			}
@@ -77,10 +75,7 @@ exits 1 after printing every line. It needs Bun on PATH.`,
 			return nil
 		}),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			revisions := cmd.ArgsLenAtDash()
-			if revisions < 0 {
-				revisions = len(args)
-			}
+			revisions := revisionCount(cmd, args)
 			rev := "HEAD"
 			if revisions == 1 {
 				rev = args[0]
@@ -92,6 +87,15 @@ exits 1 after printing every line. It needs Bun on PATH.`,
 			return finish(code)
 		},
 	}
+}
+
+// revisionCount is how many of args are revisions: those before --, or every one where no --
+// was given.
+func revisionCount(cmd *cobra.Command, args []string) int {
+	if n := cmd.ArgsLenAtDash(); n >= 0 {
+		return n
+	}
+	return len(args)
 }
 
 // specifiers prints the relative specifiers of the files of rev's tree that paths select, in the
@@ -138,7 +142,7 @@ func selects(paths []string) func(string) bool {
 			return true
 		}
 		for _, c := range clean {
-			if c == "." || p == c || strings.HasPrefix(p, c+"/") {
+			if c == "." || manifest.Under(p, c) {
 				return true
 			}
 		}
@@ -147,10 +151,10 @@ func selects(paths []string) func(string) bool {
 }
 
 // newSpecifierLine is the line of the specifier sp of file, which resolves as res.
-func newSpecifierLine(file string, sp transform.Specifier, res tsbridge.Resolution) specifierLine {
+func newSpecifierLine(file string, sp tsbridge.Specifier, res tsbridge.Resolution) specifierLine {
 	line := specifierLine{
-		File: file, Form: string(sp.Form), Start: sp.Start, End: sp.End,
-		Text: sp.Text, Quote: string([]byte{sp.Quote}), Value: sp.Value,
+		File: file, Form: sp.Form, Start: sp.Start, End: sp.End,
+		Text: sp.Text, Quote: sp.Quote, Value: sp.Value,
 		API: res.API, Targets: nonNil(res.Targets),
 	}
 	if res.API == "url" {

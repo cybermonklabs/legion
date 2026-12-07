@@ -2,7 +2,6 @@ package transform_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -12,7 +11,6 @@ import (
 	"github.com/sjawhar/legion/tools/moves/internal/refuse"
 	"github.com/sjawhar/legion/tools/moves/internal/testrepo"
 	"github.com/sjawhar/legion/tools/moves/internal/transform"
-	"github.com/sjawhar/legion/tools/moves/internal/tsbridge"
 )
 
 // pairsMap is a file_rename of each source to its destination (pairs), read by every file of the
@@ -35,12 +33,7 @@ func pairsMap(id string, reads []string, pairs ...string) manifest.Manifest {
 func TestRenameSecondApplication(t *testing.T) {
 	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
-	ctx, stop := tsbridge.With(context.Background())
-	t.Cleanup(func() {
-		if err := stop(); err != nil {
-			t.Error(err)
-		}
-	})
+	ctx := testrepo.Bridge(t)
 
 	for _, tc := range []struct {
 		name          string
