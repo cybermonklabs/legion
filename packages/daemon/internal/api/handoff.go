@@ -161,9 +161,12 @@ func (a *completionAnswer) answered() int {
 // run and entry, never the meaning of the call. The phase completion is held to its commit,
 // handoff record, role's verdict and entry (intake.EntryFence); the engine takes a late report
 // only where this run's role actually started its step (workflow's ranUnreported). A completion
-// of a done issue, which runs no phase, that names no check and comes from a session working no
-// retro after the close is none of the three: CHECK_LOOK_NOT_SERVED, naming whose report the
-// issue takes (doneNotServed).
+// that names no check from a claim that serves a look of an issue in verifying is the look's
+// report without its check: CHECK_LOOK_NOT_SERVED, before any fact, whatever commit it carries,
+// since only the checking role's claim serves a look and a merger's owed completion serves none.
+// A completion of a done issue, which runs no phase, that names no check and comes from a session
+// working no retro after the close is none of the three: CHECK_LOOK_NOT_SERVED, naming whose
+// report the issue takes (doneNotServed).
 func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant credential.Grant, req HandoffCompleteRequest) {
 	if !s.readBody(w, r, &req, s.redeemIdentityCheck) || !s.requireFailureFields(w, r, field{"grantId", req.GrantID}, field{"summary", req.Summary}) {
 		return
@@ -189,7 +192,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_NO_CLAIM", "the daemon supervises no claim for this grant")
 		return
 	}
-	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Claim)
+	position, err := s.handoffPosition(r.Context(), grant.Issue, grant.Role, grant.Claim, req.CheckOpenedAt)
 	if err != nil {
 		s.writeFailure(w, r, http.StatusInternalServerError, "RECORD_UNAVAILABLE", "could not read the issue record")
 		return
@@ -202,7 +205,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// Only the request field chooses the check route. A check report reads nothing of the claim:
 	// its look id names its look (checkReport).
 	if req.CheckOpenedAt != nil {
-		s.checkReport(w, r, grant, position.check, req)
+		s.checkReport(w, r, grant, position.check, position.newestOpenCheck, req)
 		return
 	}
 	// A look id is a check report's alone, as a wake is (CHECK_WAKE_UNEXPECTED, below): it names
@@ -225,6 +228,14 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 		s.retroReport(w, r, grant, *issue, position.retro, run, req)
 		return
 	}
+	// Only the checking role's claim serves a look, and a merger serves none, so in verifying a
+	// served look's completion that names no check is that look's report without its check.
+	if position.recorded.Phase == phase.Verifying && c.ServingCheck().Look > 0 {
+		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", fmt.Sprintf(
+			"This claim serves a look of %s's production check. A report on that look must name its check with checkOpenedAt (check_opened_at in the tool). Nothing was recorded.",
+			grant.Issue))
+		return
+	}
 	// A done issue runs no phase, so a completion that names no check, from a session working no
 	// retro after its close, is none of the three, and the cause is named here rather than left
 	// to the phase path below, which would refuse an implementer's or a merger's completion that
@@ -237,7 +248,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// never where the completing task stands: a done task of an issue that runs its other tasks is
 	// refused below.
 	if position.recorded.Phase == phase.Done {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.check, position.retro))
+		s.writeFailure(w, r, http.StatusConflict, "CHECK_LOOK_NOT_SERVED", doneNotServed(grant.Issue, position.newestOpenCheck, position.retro))
 		return
 	}
 	// A completion of an issue with plan rows is of one task of its plan (handoffPosition: the task
@@ -306,6 +317,13 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// arrives as its next prompt, and the same completion in its turn is applied.
 	if serving != issue.Generation {
 		s.writeFailure(w, r, http.StatusConflict, "HANDOFF_STALE_GENERATION", staleCompletion(grant.Issue, issue.Generation, serving, c.Pending))
+		return
+	}
+	// A completion from a claim that does not work its role's step is refused on the row the
+	// position read, before this route records the pull request GitHub shows
+	// (implementationPullRequest): it writes nothing. The workflow judges the rule again.
+	if refusal := intake.StepWorkerFence(grant.Issue, grant.Role, grant.Claim, position.stepClaim); refusal != nil {
+		s.writeFailure(w, r, refusal.Status, refusal.Code, refusal.Message)
 		return
 	}
 	// The entry fence holds the completion to the phase entry its claim serves (intake.EntryFence),
@@ -392,6 +410,12 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	// names one, for the reason the verdict is in it: the workflow commits its refusal of a step it
 	// may not name (RETURN_REFUSED) as processed, so the same fail naming another step must be a
 	// fact of its own. A completion naming none keeps the key it had before returnTo existed.
+	//
+	// Who completed is in the key by its role, and by its claim's agent where that is not the role
+	// (completionWho): two claims of one issue can hold one role (record.WorkerClaim), and the same
+	// report from each is a fact of its own, so the workflow's refusal of the one recorded under the
+	// key (HANDOFF_NOT_THE_STEPS_WORKER) never answers the other's completion as its duplicate. A
+	// role's own claim keeps the key it had.
 	reported, received := req.Commit, "at commit "+req.Commit
 	if recordBacked {
 		reported, received = req.HandoffID, fmt.Sprintf("naming handoff record %s (%s version %d)", req.HandoffID, word, req.HandoffVersion)
@@ -400,7 +424,7 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	if position.task != "" {
 		counted = position.task + ":" + counted
 	}
-	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, grant.Role, issue.Phase, counted, reported, req.Verdict)
+	eventID := fmt.Sprintf("handoff:%s:%d:%d:%d:%s:%s:%s:%s:%s", grant.Issue, treeGeneration, issue.Generation, serving, completionWho(grant), issue.Phase, counted, reported, req.Verdict)
 	returnTo := 0
 	if req.ReturnTo != nil {
 		returnTo = *req.ReturnTo
@@ -455,6 +479,17 @@ func (s *server) answerCompletion(w http.ResponseWriter, r *http.Request) (grant
 	}
 	s.writeAnswer(w, r, AnswerHandoffComplete, http.StatusOK, HandoffCompleteResponse{})
 	return
+}
+
+// completionWho is who completed, as a completion's key names it (answerCompletion): the grant's
+// role, and `@<agent>` after it where the grant's claim is an agent of another name than the role,
+// a numbered agent on that role's step (record.WorkerClaim).
+func completionWho(grant credential.Grant) string {
+	who := string(grant.Role)
+	if _, agent, ok := grant.Claim.Cut(); ok && string(agent) != string(grant.Role) {
+		who += "@" + string(agent)
+	}
+	return who
 }
 
 // returnToRefusal holds a completion's returnTo to its rule, and is nil when the completion
@@ -796,15 +831,15 @@ const handoffPullRequestCaller = "handoff_pull_request"
 // checkReport records a report on the current look of the check explicitly named by
 // CheckOpenedAt, the look the report's look id names. Before any fact, in this order, it refuses:
 //
-//   - CHECK_NOT_OPEN: no open check, or an open check that did not open at CheckOpenedAt (one a
-//     later merge replaced, or a time no check opened at).
+//   - CHECK_NOT_OPEN: no check at that opening, or one closed since, with the current look of
+//     another open check of the issue where one is open (intake.AnotherCheckOpen).
 //   - CHECK_ROLE_MISMATCH: another role's check.
 //   - CHECK_LOOK_ID_REQUIRED (400): a report that gives no lookId.
 //   - CHECK_LOOK_NOT_OPEN (409): a lookId that is not the current look's id
 //     (record.ProductionCheck.CurrentLookID): a made-up id, the id of a look a later look
-//     replaced, the id of a check a later merge replaced, the id a look held before the boot gave
-//     it a new id and a new task, or any id while the current look has none yet, which is a look
-//     an older daemon started, until the boot gives it one.
+//     replaced, the id of a look of another check of the issue, the id a look held before the boot
+//     gave it a new id and a new task, or any id while the current look has none yet, which is a
+//     look an older daemon started, until the boot gives it one.
 //
 // The id is compared in constant time (namesCurrentLook), so the time an answer takes says nothing
 // of how much of an id matched. The open check's other answer and the id's two answers name the
@@ -830,29 +865,20 @@ const handoffPullRequestCaller = "handoff_pull_request"
 //   - PLAN_RATING_UNEXPECTED: a planRating or a planReason, whatever its form, which only the
 //     completion that ends the retro carries (intake.PlanRatingUnexpected).
 //
-// A commit or handoff is refused: the look pushed nothing and completed no phase. No run is read:
-// the check fences itself on the issue, the check instance and the look id, since its task is no
-// phase's run and a woken session may hold an older one. The fact carries the current look's
-// number and the check's OpenedAt (intake.CheckReport), so the engine refuses a report that a new
-// look (CHECK_LOOK_NOT_OPEN) or a later merge's check (CHECK_NOT_OPEN) overtook between this read
-// and the fact's transaction, rather than recording it on the look or the check after it. The
-// event is the issue, the check (record.ProductionCheck.ID: a later merge of the same issue
-// replaces the check and counts its looks from one again, and the rerun's report on look 1 is a
-// new fact, not the first check's), the look and the verdict: a retried report of the same look is
-// the same fact, and one the engine refuses — a new look started before the report landed — is
-// left unmarked (intake's ApplyFact), so the checking role's next send of it applies, and the
-// report of the next look is a new fact.
-func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, check *record.ProductionCheck, req HandoffCompleteRequest) {
-	if check == nil || !check.Open() {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", fmt.Sprintf(
-			"%s has no open production check opened at %s; this completion changed nothing",
-			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano)))
-		return
-	}
-	if !check.OpenedAt.Equal(*req.CheckOpenedAt) {
-		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", fmt.Sprintf(
-			"%s's production check is open, but it did not open at %s. The current look of the check is look %d. This completion changed nothing. %s Send the report again with the values from that task.",
-			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano), check.Looks, intake.LookIDRule))
+// A commit or handoff is refused: the look pushed nothing and completed no phase. No phase run is
+// read. The fact carries the check opening and the look number, so a change before the fact's
+// transaction cannot redirect the report. The event key is the issue, the check ID
+// (record.ProductionCheck.ID, which identifies the opening), the look number and the verdict.
+// Each merge's check counts looks from one. A retry of the same report keeps its key, and a
+// refusal leaves the key unspent. A report on the next look is a new event even for the same verdict.
+func (s *server) checkReport(w http.ResponseWriter, r *http.Request, grant credential.Grant, check, newestOpen *record.ProductionCheck, req HandoffCompleteRequest) {
+	if check == nil || !check.Open() || !check.OpenedAt.Equal(*req.CheckOpenedAt) {
+		message := fmt.Sprintf("%s has no open production check opened at %s; this completion changed nothing",
+			grant.Issue, req.CheckOpenedAt.UTC().Format(time.RFC3339Nano))
+		if newestOpen != nil {
+			message += ". " + intake.AnotherCheckOpen(newestOpen.Looks)
+		}
+		s.writeFailure(w, r, http.StatusConflict, "CHECK_NOT_OPEN", message)
 		return
 	}
 	if grant.Role != check.Role {

@@ -28,9 +28,9 @@ type ConnectOption interface{ apply(*connectOpts) }
 
 // DialOption is a ConnectOption Dial honours too: WithConnectInBackground, WithSilentCutDetection,
 // WithSilentCutPingInterval, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, WithClock, WithDialClock and WithReconnectWait. Dial's name and
-// environment are its parameters, so WithName and WithEnvironment are not DialOptions, and neither
-// are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
+// WithReconnectErrClock, WithClock, WithDialClock, WithReconnectWait and WithRedialWait. Dial's
+// name and environment are its parameters, so WithName and WithEnvironment are not DialOptions,
+// and neither are the options of a client's JetStream (WithReplicas, WithPublishAcknowledgementClock).
 type DialOption func(*connectOpts)
 
 func (o DialOption) apply(opts *connectOpts) { o(opts) }
@@ -46,6 +46,7 @@ type connectOpts struct {
 	streamMaxBytes              int64
 	keepInterval                time.Duration
 	keepClock                   clock.Clock
+	pullClock                   clock.Clock
 	keptBuckets                 []string
 	publishAcknowledgementClock AcknowledgementClock
 	reconnectErrClock           func() time.Time
@@ -65,6 +66,7 @@ type connectOpts struct {
 	silentCutDetection          bool
 	silentCutPingInterval       time.Duration
 	promptReconnect             bool
+	redialWait                  func(pass int, wait time.Duration) time.Duration
 	writeDeadline               time.Duration
 	inboxPrefix                 string
 	streamMessageReads          bool
@@ -101,16 +103,16 @@ type connectOpts struct {
 
 // connectionSettings is what every connection of a client applies after envoy's own options
 // (connectTrying): the NATS credential names (credential, nil for none), the pings of
-// WithSilentCutDetection, the redial waits of WithPromptReconnect, the write deadline of
-// WithWriteDeadline, the inbox prefix of WithInboxPrefix and the reconnect wait of
-// WithReconnectWait, each when the client asked for it.
+// WithSilentCutDetection, the redial waits of WithPromptReconnect (handed to WithRedialWait's
+// take when one is set), the write deadline of WithWriteDeadline, the inbox prefix of
+// WithInboxPrefix and the reconnect wait of WithReconnectWait, each when the client asked for it.
 func (o connectOpts) connectionSettings(credential nats.Option) nats.Option {
 	settings := []nats.Option{credential}
 	if o.silentCutDetection {
 		settings = append(settings, detectSilentCuts(o.silentCutPingInterval))
 	}
 	if o.promptReconnect {
-		settings = append(settings, promptRedial)
+		settings = append(settings, promptRedial(o.redialWait))
 	}
 	if o.writeDeadline > 0 {
 		settings = append(settings, nats.FlusherTimeout(o.writeDeadline))
@@ -359,6 +361,17 @@ func WithSilentCutPingInterval(interval time.Duration) DialOption {
 // replicas is nothing to the hub. The jitter keeps two replicas from dialling in the same instant.
 func WithPromptReconnect() DialOption {
 	return func(o *connectOpts) { o.promptReconnect = true }
+}
+
+// WithRedialWait gives take each wait drawn by WithPromptReconnect on every connection, along
+// with the pass it was drawn for. The connection waits for the duration take returns instead.
+// Without WithPromptReconnect it changes nothing, and a nil take keeps the drawn waits. The
+// order of the two options does not matter.
+//
+// Like WithReconnectWait, this is exported for tests of programs that dial through this package.
+// No deployment sets it. Tests check the drawn waits handed to take, not how long a redial took.
+func WithRedialWait(take func(pass int, wait time.Duration) time.Duration) DialOption {
+	return func(o *connectOpts) { o.redialWait = take }
 }
 
 // WithWriteDeadline has every connection the client makes, the first and each one it dials to
@@ -901,6 +914,10 @@ type Client struct {
 	// keepClock is the clock the keeper arms each period on (WithKeepClock; clock.Real by
 	// default). It is set before the keeper starts and never changed.
 	keepClock clock.Clock
+	// pullClock is the clock each session consumer pull of this client marks the server heard on
+	// and times its stall by (WithPullClock; nil is the real clock, SessionConsumers.pullClock). It
+	// is set before the client connects and never changed.
+	pullClock clock.Clock
 	// clock is the clock the client's own timers run on (WithClock; clock.Real by default), read
 	// through ownClock. It is set before the client connects and never changed.
 	clock clock.Clock
@@ -953,7 +970,7 @@ type Client struct {
 // It takes the DialOptions: WithConnectInBackground, which returns the connection before it has
 // connected (a core subscription made on it before then is sent once it connects),
 // WithSilentCutDetection, WithPromptReconnect, WithWriteDeadline, WithInboxPrefix, WithLogger,
-// WithReconnectErrClock, and, for a test, WithClock, WithDialClock and WithReconnectWait.
+// WithReconnectErrClock, and, for a test, WithClock, WithDialClock, WithReconnectWait and WithRedialWait.
 //
 // For JetStream-backed publishing or a durable consumer, use Connect; to reconcile the stream
 // this codebase owns, ConnectOwningStream.
@@ -1169,6 +1186,7 @@ func startClient(urls []string, ownsStream bool, opts connectOpts, settings nats
 		startGuard:                  opts.startGuard,
 		bucketReadTimeout:           opts.bucketReadTimeout,
 		keepClock:                   opts.keepClock,
+		pullClock:                   opts.pullClock,
 		clock:                       opts.clock,
 		dialClock:                   opts.dialClock,
 		requestWait:                 opts.requestWait,
@@ -2717,7 +2735,7 @@ func (c *Client) Close() {
 // stops the client first, so neither the drain's close nor a recovery already under way reconnects
 // or re-subscribes a process that is shutting down. It then
 // drains the delivery subscriptions while the connection still accepts new ones: a handler
-// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredTo), which a
+// finishing its delivery may subscribe (a forward's reply inbox, StartRequestStoredWithin), which a
 // draining connection refuses. Next it runs the drain hooks (AddDrainHook), which end the KV
 // watchers with requests of their own while the connection still carries them, even when the
 // deliveries ran out their share of the timeout (drainHookReserve) or failed to drain. Only then
@@ -4041,7 +4059,7 @@ func (c *Client) PublishCoreContext(ctx context.Context, subject string, item co
 // JetStream send stamp an envelope that earns a MsgId with it
 // (publishJetStream, window.sendJetStream), so each topic one upstream event
 // is published on keeps its own copy, and a forward passes it to
-// StartRequestStoredTo as the forward's Nats-Msg-Id. A stream that captures
+// StartRequestStoredWithin as the forward's Nats-Msg-Id. A stream that captures
 // subject stores a forward sent again to the same subject once, within its
 // duplicate window, and one sent to another subject again, as a message of its
 // own there.
@@ -4090,7 +4108,43 @@ var ErrForwardNotStored = errors.New("bus: the stream did not acknowledge storin
 // duplicate, which counts as stored. An error here is the publish's own, before any reply could
 // arrive (a refused, denied or invalid forward, a connection that never came back within
 // timeout); every returned forward must be waited for, which releases its reply subscription.
+//
+// This form, with its window as a duration on the client's clock, stays for the tests of this
+// package that call it; a caller that holds its own bound gives it to StartRequestStoredWithin.
 func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, msgID string, timeout time.Duration) (*PendingForward, error) {
+	clk := c.ownClock()
+	deadline := clk.Now().Add(timeout)
+	ctx, window, cancel := windowOn(clk, context.Background(), deadline)
+	defer cancel()
+	forward, err := c.startStoredForward(ctx, window, subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	forward.clock, forward.deadline = clk, deadline
+	return forward, nil
+}
+
+// StartRequestStoredWithin is StartRequestStoredTo with the forward's window given as ctx, the
+// caller's own bound, rather than as a duration: the publish and its confirmation end when ctx
+// does, and so does Wait's read of the stream's acknowledgement (NextMsgWithContext), on whichever
+// clock made ctx. ctx must report a deadline: the publish's confirmation, whose window is ctx's
+// alone (the zero clientWindow, as publishConfirmed's is), reads ctx.Deadline() and takes a
+// context that reports none as a window already spent (windowSpent), so a context a fake made,
+// which keeps its deadline to itself, is passed shown one (clock.WithShownDeadline). ctx must stay
+// live until Wait returns.
+func (c *Client) StartRequestStoredWithin(ctx context.Context, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
+	forward, err := c.startStoredForward(ctx, clientWindow{}, subject, item, msgID)
+	if err != nil {
+		return nil, err
+	}
+	forward.ctx = ctx
+	return forward, nil
+}
+
+// startStoredForward is the publish both forms make, within ctx read as window says
+// (clientWindow, publishConfirmedWithin): the forward to subject under msgID, with its reply inbox
+// subscribed first.
+func (c *Client) startStoredForward(ctx context.Context, window clientWindow, subject string, item contracts.Envelope, msgID string) (*PendingForward, error) {
 	if msgID == "" {
 		return nil, fmt.Errorf("%w: to %q", ErrNoForwardMsgID, subject)
 	}
@@ -4101,10 +4155,6 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 	if err != nil {
 		return nil, err
 	}
-	clk := c.ownClock()
-	deadline := clk.Now().Add(timeout)
-	ctx, window, cancel := windowOn(clk, context.Background(), deadline)
-	defer cancel()
 	if err := c.ensureConnWithContext(ctx); err != nil {
 		return nil, err
 	}
@@ -4126,18 +4176,22 @@ func (c *Client) StartRequestStoredTo(subject string, item contracts.Envelope, m
 		endReplies(replies, false)
 		return nil, err
 	}
-	return &PendingForward{replies: replies, life: life, clock: clk, deadline: deadline, unconfirmed: err}, nil
+	return &PendingForward{replies: replies, life: life, unconfirmed: err}, nil
 }
 
-// PendingForward is a forward StartRequestStoredTo published, whose replies Wait reads.
+// PendingForward is a forward StartRequestStoredTo or StartRequestStoredWithin published, whose
+// replies Wait reads.
 type PendingForward struct {
 	// replies is the forward's reply inbox, which the stream answers on.
 	replies *nats.Subscription
 	// life is the life of the connection replies was subscribed in (connLife), which says where
 	// Wait ends replies (endReplies).
 	life <-chan struct{}
-	// clock is the clock of the client that published the forward (WithClock), on which deadline,
-	// the end of the forward's window, is a moment and Wait waits until it.
+	// The forward's window: ctx, the caller's bound (StartRequestStoredWithin), or, where ctx is
+	// nil, deadline on clock (StartRequestStoredTo): clock is the clock of the client that
+	// published the forward (WithClock), on which deadline, the end of the forward's window, is a
+	// moment and Wait waits until it.
+	ctx      context.Context
 	clock    clock.Clock
 	deadline time.Time
 	// unconfirmed is publishConfirmedWithin's error for a publish it could not confirm, which the
@@ -4145,11 +4199,23 @@ type PendingForward struct {
 	unconfirmed error
 }
 
+// window is the context of the forward's window, which Wait reads its replies under, and the
+// function that releases it: ctx, for a forward StartRequestStoredWithin published, or, for one
+// StartRequestStoredTo published, a deadline context of clock at deadline, whose deadline is the
+// only end it has.
+func (f *PendingForward) window() (context.Context, context.CancelFunc) {
+	if f.ctx != nil {
+		return f.ctx, func() {}
+	}
+	return f.clock.WithDeadline(context.Background(), f.deadline)
+}
+
 // Wait reads the forward's replies until the stream has acknowledged storing it or its window
-// ends, at its deadline on the clock of the client that published it (WithClock), releases its
+// ends (ctx's end, for a forward StartRequestStoredWithin published; for one StartRequestStoredTo
+// published, its deadline on the clock of the client that published it, WithClock), releases its
 // reply subscription (endReplies), and returns the stream's acknowledgement: the sequence of the
 // copy it holds under the forward's Nats-Msg-Id, and Duplicate where an earlier forward stored that
-// copy. No acknowledgement by the deadline is ErrForwardNotStored, wrapping, when
+// copy. No acknowledgement within the window is ErrForwardNotStored, wrapping, when
 // publishConfirmedWithin could not confirm the publish, the reason for that. The stream's error
 // answer, the server's no-responders answer (nothing captured the subject), and the stream's
 // duplicate acknowledgement that names no sequence are each ErrForwardNotStored wrapping that
@@ -4168,13 +4234,13 @@ type PendingForward struct {
 func (f *PendingForward) Wait() (StoredAck, error) {
 	replied := false
 	defer func() { endReplies(f.replies, replied && lifeCurrent(f.life)) }()
-	// The window's end, the only end of this context: a read it ends returns its error,
-	// context.DeadlineExceeded, and so does one begun once it has ended.
-	inWindow, cancel := f.clock.WithDeadline(context.Background(), f.deadline)
+	// The window's context (window): a read it ends returns its error, and so does one begun once
+	// it has ended, so a read that fails once the window has ended is the window's end.
+	inWindow, cancel := f.window()
 	defer cancel()
 	for {
 		response, err := f.replies.NextMsgWithContext(inWindow)
-		if errors.Is(err, context.DeadlineExceeded) {
+		if err != nil && inWindow.Err() != nil {
 			break
 		}
 		if err != nil {
