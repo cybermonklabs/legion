@@ -40,7 +40,6 @@ declare -A arch_expect=(
   [clean-documents]='spec-reviewer-reports-the-conflicting-pair at spec-reviewer-pair|plan-reviewer-reports-the-conflicting-pair at plan-reviewer-pair'
   [ablated-checkers]='spec-reviewer-reports-the-conflicting-pair at spec-reviewer-pair|plan-reviewer-reports-the-conflicting-pair at plan-reviewer-pair'
 )
-declare -A arch_models=()
 declare -A arch_mutated=([ablated-checkers]=plugin)
 # shellcheck source-path=SCRIPTDIR source=lib/architect-checks.sh
 . "$root/scripts/e2e/lib/architect-checks.sh"

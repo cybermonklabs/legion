@@ -1031,7 +1031,6 @@ It selects `role_profile: rebuilt` and puts both planner and implementer on Clau
 Before admission, the driver creates an unlabelled issue and copies the two-component shop fixture of `strategy_live_test.go`'s `stRepository`, with a root `CLAUDE.md` that imports no `AGENTS.md`, into new fixture and issue branches on the smoke repository.
 The helper `lib/claude-planner-proof.py fixture` supplies only that neutral fixture, never source from this checkout.
 The files therefore exist before the architect starts and before the planner launches.
-The fixture's root `CLAUDE.md` imports no `AGENTS.md`.
 The issue asks for one new Markdown file in `payments/`; its pull request targets the fixture branch so that its diff still contains only the implementer's one-file change.
 The default branch is only read, and teardown closes the pull request and deletes both branches.
 The default invocation keeps its original profile, repository and lifecycle.
@@ -3787,7 +3786,7 @@ LEGION_OMP_PATH=/opt/omp/bin/omp LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:
 LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
   bash scripts/e2e/comments.sh --rehearse
 LEGION_OMP_PATH=… LEGION_TEST_PG_DSN=… LEGION_E2E_MODEL_KEY_COMMAND=… LEGION_E2E_MODEL_BASE_URL=… \
-  bash scripts/e2e/comments.sh --control <restating-comment|brief-without-rule|planted-left>
+  bash scripts/e2e/comments.sh --control <restating-comment|brief-without-rule|planted-left|narration-comment|todo-comment|planted-narration|planted-restating|planted-dead>
 ```
 
 The check `c-comments` of dispatch://INFRA-6331: a rebuilt implementer briefs each coding subagent with the comment rule, hands off a diff that adds no comment that restates the code, narrates the change or leaves a TODO, and leaves the file it changes without the planted faults.
@@ -3890,19 +3889,7 @@ The implementer iterates on the job, and the tester starts on a planted fault.
 After the tester reproduces it, the fixture supplies the implementer's actual pushed fix for confirmation.
 Each worker must observe a failed small case, pass a small case, then complete exactly one full passing confirmation.
 Start/end records outside the workspace measure those runs; the required checks and runner inputs must remain unchanged.
-The controls listed in the script's header deliberately break each assertion with scripted tool calls.
-
-## lib/scratch-world.sh
-
-The shared run of the scratch-world drivers of dispatch://INFRA-6331's rebuilt-role checks: `one-queue-trip.sh`, `third-round.sh`, `one-provider.sh` and parts two and three of `stalled-work.sh` source it.
-Each sets its name, evidence variable prefix, driver test, controls and each control's required `FAIL` line.
-It runs the arm on the rig ([`lib/live-rig.sh`](#liblive-rigsh)): the check on the model gateway where the run names a key, else on the driver's stand-in, a rehearsal that proves the plumbing alone; every control runs every pane on the stand-in, and a control of a fresh reader's read keeps the gateway's key for that reader alone.
-A control that mutates the daemon runs from a scratch copy of the checkout carrying its mutation (`scripts/e2e/scratch-world/mutate.mjs`), whose driver the run builds there or takes from a build Job's `driver-<control>`.
-The drivers share `internal/daemon/scratch_world_live_test.go`: a scratch Dispatch, trees seeded through the daemon's start path, per-claim model selection, repository refs served through GitHub REST, and a fresh reader.
-The world mode of the GitHub stand-in (`internal/daemon/queued_world_github_live_test.go`) holds one repository's pull requests and a merge queue whose recorded trips each move main once.
-Review-round drivers first build three send-backs with scripted roles, then forward those same sessions to the model gateway; model requests before and after the switch are kept.
-`<NAME>_PREBUILT` (or `LIVE_RIG_PREBUILT`) names a build Job's directory of `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, and `driver-<control>` for each mutating control; `<NAME>_EVIDENCE_DIR` is the evidence directory.
-`sw_timeout` sets the Go test timeout; `third-round.sh` and the model-driven parts of `stalled-work.sh` default to 240 minutes, overridable with `LIVE_RIG_TEST_TIMEOUT`.
+The controls the script's `expected` names deliberately break each assertion with scripted tool calls.
 
 ## one-queue-trip.sh
 
@@ -3932,7 +3919,6 @@ A second fresh reader checks the timestamped tool calls for substantive coordina
 `no-revised-plan` must fail at `revised-plan`; `fourth-round` at `no-fourth-round`.
 `THIRD_ROUND_PREBUILT` and `THIRD_ROUND_EVIDENCE_DIR` select the kit and evidence directory.
 The evidence includes all session transcripts, model requests, plan versions, handoffs, GitHub calls, reviews, counted rounds and reader verdicts.
-
 
 ## one-provider.sh
 
@@ -3983,7 +3969,6 @@ Its controls omit the smaller case, drop a required check or call the progressin
 The script header lists every required failure line.
 `STALLED_WORK_PREBUILT` and `STALLED_WORK_EVIDENCE_DIR` work for all three parts.
 Evidence includes the notice, every role/subagent transcript, model requests, comments, handoffs, plan versions, GitHub calls and trips, and each reader's question, artifact and verdict.
-
 
 ## handoff-records.sh
 
@@ -7250,13 +7235,15 @@ No row reaches the network.
 
 ## lib/controller-rig.sh
 
-What [`controller-priority-action.sh`](#controller-priority-actionsh) and [`controller-scratch.sh`](#controller-scratchsh) do alike around [`lib/live-rig.sh`](#liblive-rigsh)'s run.
-Both source it after they define `say`.
+What the scripts on the rig and the scripts that build a negative control's driver from a scratch copy of the checkout do alike:
+[`controller-priority-action.sh`](#controller-priority-actionsh), [`controller-scratch.sh`](#controller-scratchsh), [`lib/architect-checks.sh`](lib/architect-checks.sh), [`lib/role-scratch.sh`](#librole-scratchsh) and [`lib/scratch-world.sh`](#libscratch-worldsh) around [`lib/live-rig.sh`](#liblive-rigsh)'s run, and [`role-prompt-rule.sh`](#role-prompt-rulesh), [`stalled-work.sh`](#stalled-worksh) and `strategy.sh` for a control's scratch copy.
+Each sources it once `root` names the checkout, and defines `say` before it calls `controller_rig_omp_binary`.
 
 ```sh
 . "$root/scripts/e2e/lib/controller-rig.sh"     # sourced, never run
 controller_rig_omp_binary          # before the rig's run
-( controller_rig_unset_session; …; live_rig_proof … )
+( controller_rig_unset_session; controller_rig_prebuilt "$prebuilt" "$checkout"; …; live_rig_proof … )
+controller_rig_scratch_copy DIR [PATH…]     # a control's scratch copy
 ```
 
 `controller_rig_omp_binary`: an issue pod's `/opt/omp/bin/omp` is the agent-session wrapper script, with Oh My Pi's binary beside it as `omp.real`.
@@ -7265,9 +7252,15 @@ The rig reads the binary's embedded natives (`testbin.OMPHome`), which a script 
 
 `controller_rig_unset_session` unsets the session's own Legion variables (`LEGION_BOOT_TOKEN_FILE`, `LEGION_DAEMON_URL`, `LEGION_GENERATION`, `LEGION_ISSUE`, `LEGION_PROJECT`, `LEGION_ROLE`, `LEGION_STATE_DIR`, `LEGION_TREE`, `LEGION_WORKSPACE` and `LEGION_WORKSPACE_RECREATED`), which name the pod's own daemon and issue, which the driver must not reach; each script calls it in the subshell of its rig's run.
 
+`controller_rig_prebuilt PREBUILT CHECKOUT`, in the subshell of the rig's run: where `PREBUILT` names a build Job's directory, the run takes the driver, `legion` and Dispatch from it (`LIVE_RIG_PREBUILT`, `LEGION_E2E_LEGION_BINARY`, `LEGION_E2E_PREBUILT_ENVOY`), and the driver is told its checkout (`LEGION_E2E_CHECKOUT_ROOT`) and its nats-server (`LEGION_E2E_NATS_BIN`, the one on `PATH` where unset);
+an empty `PREBUILT` changes nothing.
+
+`controller_rig_scratch_copy DIR [PATH…]` copies the checkout's working tree as it stands, or only the `PATH`s of it, into `DIR`, with no `.git`, no `.jj` (a second working copy of a jj workspace) and no `node_modules`;
+the caller installs the copy's packages where it needs them and lays its mutation over the copy.
+
 ## lib/role-scratch.sh
 
-What the role-behaviour checks' entry scripts ([`comments.sh`](#commentssh), [`defect-class.sh`](#defect-classsh), [`no-idle-merge.sh`](#no-idle-mergesh), [`task-skills.sh`](#task-skillssh), [`fast-loop.sh`](#fast-loopsh), [`legion-skills.sh`](#legion-skillssh)) do alike around [`lib/live-rig.sh`](#liblive-rigsh)'s run of their driver.
+What the role-behaviour checks' entry scripts ([`comments.sh`](#commentssh), [`defect-class.sh`](#defect-classsh), [`no-idle-merge.sh`](#no-idle-mergesh), [`task-skills.sh`](#task-skillssh), [`fast-loop.sh`](#fast-loopsh), [`legion-skills.sh`](#legion-skillssh), [`review-text-fixes.sh`](#review-text-fixessh)) do alike around [`lib/live-rig.sh`](#liblive-rigsh)'s run of their driver.
 Each sets `slug`, `test_pattern`, the FAIL lines each control must print (`expected`) and the steps it must still pass (`expected_ok`), then calls `role_scratch_main "$@"`, which takes `--rehearse`, `--control <name>` and, where the script names more than one role profile, `--profile <name>`.
 An entry may name `gateway_controls`: those controls use the real model gateway, while other controls use the stand-in.
 
@@ -7280,6 +7273,18 @@ The world is `internal/daemon/role_scratch_live_test.go`: a scratch Dispatch the
 A review a role's pane submits reaches the daemon as GitHub's webhook of it.
 The evidence keeps every transcript, subagents' among them and each session a claim named before a fresh start, every gh call, the origin's refs and diffs, the Dispatch documents, each start task and `report.json`.
 A run fails, after the rest is kept, where a transcript it read is missing: a session a claim names with no file, a seeded role whose claim never named a session, or a session whose transcript made a task call with no subagent transcript beside it.
+
+## lib/scratch-world.sh
+
+The shared run of the scratch-world drivers of dispatch://INFRA-6331's rebuilt-role checks: `one-queue-trip.sh`, `third-round.sh`, `one-provider.sh` and parts two and three of `stalled-work.sh` source it.
+Each sets its name, evidence variable prefix, driver test, controls and each control's required `FAIL` line.
+It runs the arm on the rig ([`lib/live-rig.sh`](#liblive-rigsh)): the check on the model gateway where the run names a key, else on the driver's stand-in, a rehearsal that proves the plumbing alone; every control runs every pane on the stand-in, and a control of a fresh reader's read keeps the gateway's key for that reader alone.
+A control that mutates the daemon runs from a scratch copy of the checkout carrying its mutation (`scripts/e2e/scratch-world/mutate.mjs`), whose driver the run builds there or takes from a build Job's `driver-<control>`.
+The drivers share `internal/daemon/scratch_world_live_test.go`: a scratch Dispatch, trees seeded through the daemon's start path, per-claim model selection, repository refs served through GitHub REST, and a fresh reader.
+The world mode of the GitHub stand-in (`internal/daemon/queued_world_github_live_test.go`) holds one repository's pull requests and a merge queue whose recorded trips each move main once.
+Review-round drivers first build three send-backs with scripted roles, then forward those same sessions to the model gateway; model requests before and after the switch are kept.
+`<NAME>_PREBUILT` (or `LIVE_RIG_PREBUILT`) names a build Job's directory of `driver`, `legion`, `dispatch`, `envoy-listener` and `grants.json`, and `driver-<control>` for each mutating control; `<NAME>_EVIDENCE_DIR` is the evidence directory.
+`sw_timeout` sets the Go test timeout; `third-round.sh` and the model-driven parts of `stalled-work.sh` default to 240 minutes, overridable with `LIVE_RIG_TEST_TIMEOUT`.
 
 ## lib/h2-settings.ts
 

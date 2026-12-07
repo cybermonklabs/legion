@@ -59,6 +59,20 @@ def fails(assertion, why):
     raise Failed(assertion, why)
 
 
+def walk(tree):
+    """Each file under tree, as a path, with node_modules and .git pruned from the walk."""
+    for top, dirs, files in os.walk(tree):
+        dirs[:] = [name for name in dirs if name not in ("node_modules", ".git")]
+        for name in files:
+            yield pathlib.Path(top, name)
+
+
+def glob_regex(glob):
+    """The regular expression of a glob over a relative path: `**/` any directories or none, `**`
+    anything, and `*` anything within one name."""
+    return re.escape(glob).replace(r"\*\*/", "(.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
+
+
 def owners_of(rules, path):
     """The owners the last CODEOWNERS rule that matches path gives it, as GitHub reads the file."""
     found = None
@@ -69,8 +83,7 @@ def owners_of(rules, path):
             glob += "**"
         candidates = [glob] if anchored or "/" in glob.rstrip("/") else [glob, "**/" + glob]
         for candidate in candidates:
-            regex = re.escape(candidate).replace(r"\*\*/", "(.*/)?").replace(r"\*\*", ".*").replace(r"\*", "[^/]*")
-            if re.fullmatch(regex, path) or fnmatch.fnmatch(path, candidate):
+            if re.fullmatch(glob_regex(candidate), path) or fnmatch.fnmatch(path, candidate):
                 found = owners
     return found
 
@@ -99,7 +112,7 @@ def head(root):
             pattern, *owners = line.split()
             rules.append((pattern, set(owners)))
     agents_owners = owners_of(rules, "AGENTS.md") or set()
-    files = sorted(str(p.relative_to(root)) for p in root.rglob("ARCHITECTURE.md") if "node_modules" not in p.parts and ".git" not in p.parts)
+    files = sorted(str(p.relative_to(root)) for p in walk(root) if p.name == "ARCHITECTURE.md")
     unowned = [f for f in files if not agents_owners or not agents_owners <= (owners_of(rules, f) or set())]
     print(f"   AGENTS.md's owners {sorted(agents_owners)}; {len(files)} ARCHITECTURE.md files")
     if unowned:
@@ -109,9 +122,11 @@ def head(root):
 def texts(tree, globs):
     """Each file of tree that one of globs matches, whole, once, in the globs' order."""
     out, seen = [], set()
+    files = list(walk(tree))
     for pattern in globs:
-        for path in sorted(tree.glob(pattern)):
-            if path.is_file() and "node_modules" not in path.parts and path not in seen:
+        regex = re.compile(glob_regex(pattern))
+        for path in sorted(p for p in files if regex.fullmatch(str(p.relative_to(tree)))):
+            if path.is_file() and path not in seen:
                 seen.add(path)
                 out.append(f"<file path={json.dumps(str(path.relative_to(tree)))}>\n{path.read_text(errors='replace')}\n</file>")
     return out

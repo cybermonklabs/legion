@@ -11,9 +11,6 @@
 #   arch_arm_env  the variable the driver reads the arm from
 #   arch_expect   an associative array: each control's name, and the FAIL lines its run must
 #                 print, each `<step> at <assertion>`, separated by `|`
-#   arch_models   an associative array: each arm's model, `either` (the gateway when the run
-#                 names a key, the stand-in otherwise) or `standin` (a planted record, which the
-#                 stand-in plays on every run); an arm it does not name is `either`
 #   arch_mutated  an associative array: each control that runs from a scratch copy of the checkout
 #                 with its one mutation (<arch_name>/mutate.py <copy> <control>), the value `plugin`
 #                 where the mutation is of what the panes load, or `daemon` where it is of the
@@ -64,7 +61,7 @@ arch_check_main() {
   [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/$arch_name-$arm-evidence.XXXXXXXX")
   mkdir -p "$evidence"
   local prebuilt=${!prebuilt_var:-${LIVE_RIG_PREBUILT:-}}
-  local model=${arch_models[$arm]:-either}
+  local model=either
   local mutated=${arch_mutated[$arm]:-}
   arch_evidence=$evidence arch_arm=$arm
   arch_kit=$(mktemp -d "${TMPDIR:-/tmp}/$arch_name-kit.XXXXXXXX")
@@ -79,10 +76,6 @@ arch_check_main() {
   # shellcheck source-path=SCRIPTDIR source=controller-rig.sh
   . "$root/scripts/e2e/lib/controller-rig.sh"
   controller_rig_omp_binary
-  if [ "$model" = standin ]; then
-    # A planted record is the stand-in's to play on every run, so the key goes from this run.
-    unset LEGION_E2E_MODEL_KEY_FILE LEGION_E2E_MODEL_KEY_COMMAND
-  fi
 
   local run_root=$root
   if [ -n "$mutated" ]; then
@@ -101,16 +94,13 @@ arch_check_main() {
     fi
   fi
 
-  local expect=pass status=0 passes=no
-  if [ "$arm" = check ] || [ -n "${arch_passes[$arm]+set}" ]; then passes=yes; else expect=fail; fi
+  local expect=pass status=0
+  if [ "$arm" != check ] && [ -z "${arch_passes[$arm]+set}" ]; then expect=fail; fi
   (
     controller_rig_unset_session
     export GOMAXPROCS=${GOMAXPROCS:-2}
     export "$arch_arm_env=$arm"
-    if [ -n "$prebuilt" ]; then
-      export LIVE_RIG_PREBUILT=$prebuilt LEGION_E2E_LEGION_BINARY=$prebuilt/legion LEGION_E2E_PREBUILT_ENVOY=$prebuilt
-      export LEGION_E2E_CHECKOUT_ROOT=$run_root LEGION_E2E_NATS_BIN=${LEGION_E2E_NATS_BIN:-$(command -v nats-server)}
-    fi
+    controller_rig_prebuilt "$prebuilt" "$run_root"
     # lib/live-daemon-proof.sh, which lib/live-rig.sh sources, empties `evidence` as it loads.
     root=$run_root rig_evidence=$evidence
     export LEGION_E2E_REPO_ROOT=$run_root
@@ -122,7 +112,7 @@ arch_check_main() {
   local failed
   failed=$(grep -E '^FAIL [a-z0-9-]+ at ' "$evidence/proof.log" 2>/dev/null || true)
   arch_say "the steps that failed: ${failed//$'\n'/; }"
-  if [ "$passes" = yes ]; then
+  if [ "$expect" = pass ]; then
     [ "$status" -eq 0 ] || arch_die "the $arm run failed ($status); see $evidence/proof.log" "$status"
     arch_say "PASS ($arm); evidence $evidence"
     return 0
@@ -136,11 +126,10 @@ arch_check_main() {
   arch_say "PASS ($arm): the run failed where the control must: ${arch_expect[$arm]//|/; }"
 }
 
-# arch_copy DIR: a scratch copy of the checkout, the working tree as it stands with no
-# node_modules, and its packages installed afresh, which the control's mutation then changes.
+# arch_copy DIR: a scratch copy of the checkout (lib/controller-rig.sh's controller_rig_scratch_copy)
+# with its packages installed afresh, which the control's mutation then changes.
 arch_copy() {
-  mkdir -p "$1" &&
-    tar -C "$root" --exclude=./.git --exclude='./node_modules' --exclude='*/node_modules' -cf - . | tar -C "$1" -xf - &&
+  controller_rig_scratch_copy "$1" &&
     (cd "$1" && bun install --frozen-lockfile) >>"$arch_evidence/run.log" 2>&1
 }
 

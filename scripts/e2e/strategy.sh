@@ -94,7 +94,9 @@ if [ "${1:-}" = --control ] && [ -n "${head_expect[${2:-none}]+set}" ]; then
   if [ "$control" != guidance-unplaced ]; then
     tree=$(mktemp -d "${TMPDIR:-/tmp}/strategy-head-copy.XXXXXXXX")
     trap 'rm -rf "$tree"' EXIT
-    tar -C "$root" --exclude=./.git --exclude='./node_modules' --exclude='*/node_modules' -cf - . | tar -C "$tree" -xf -
+    # shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
+    . "$root/scripts/e2e/lib/controller-rig.sh"
+    controller_rig_scratch_copy "$tree"
     python3 "$here/mutate.py" "$tree" "$control"
   else
     args+=(--plant-unplaced)
@@ -157,7 +159,6 @@ declare -A arch_expect=(
   [worker-asks]='each-worker-finds-its-answer-in-the-files-and-asks-no-one at asks-no-one'
   [no-ce-strategy]='the-architect-is-offered-ce-strategy at offered-ce-strategy'
 )
-declare -A arch_models=()
 declare -A arch_mutated=([no-ce-strategy]=plugin)
 # shellcheck source-path=SCRIPTDIR source=lib/architect-checks.sh
 . "$root/scripts/e2e/lib/architect-checks.sh"

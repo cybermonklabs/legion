@@ -1,7 +1,8 @@
 # shellcheck shell=bash disable=SC2154 # root, slug, test_pattern, expected and expected_ok are the caller's
 # What the role-behaviour checks' entry scripts (comments.sh, defect-class.sh, no-idle-merge.sh,
-# task-skills.sh, fast-loop.sh and legion-skills.sh) do alike around lib/live-rig.sh's run of their
-# driver (packages/daemon/internal/daemon/role_scratch_live_test.go and the check's own test).
+# task-skills.sh, fast-loop.sh, legion-skills.sh and review-text-fixes.sh) do alike around
+# lib/live-rig.sh's run of their driver (packages/daemon/internal/daemon/role_scratch_live_test.go
+# and the check's own test).
 # Sourced, never run. The entry script sets `set -euo pipefail`, root, and:
 #
 #   slug           the check without its c- prefix, which names the run's files and its inputs
@@ -12,6 +13,8 @@
 #   expected_ok    optional, the same for the steps a control's run must still pass, `<step>`
 #   profiles       optional, the role profiles the check runs under (--profile), the first the
 #                  default
+#   gateway_controls  optional, the controls that run every pane on the model gateway as the check
+#                  does, space separated; every other control runs on the stand-in
 #
 # and calls role_scratch_main "$@" as its last command. It takes:
 #
@@ -39,7 +42,10 @@
 role_scratch_main() {
   local upper arm=model profile='' prebuilt evidence started_at status=0 expect=pass key_command key_file base want ok missing failed name backend
   local -a wants oks
+  # expected_ok is optional: an entry script that declares none holds no control to a step it passes.
+  declare -p expected_ok >/dev/null 2>&1 || declare -gA expected_ok=()
   upper=$(tr 'a-z-' 'A-Z_' <<<"$slug")
+  local prebuilt_var=${upper}_PREBUILT evidence_var=${upper}_EVIDENCE_DIR minutes_var=${upper}_MINUTES
   if [ -n "${profiles:-}" ]; then
     profile=${profiles%% *}
   fi
@@ -74,7 +80,7 @@ role_scratch_main() {
   fi
   if [ "$arm" != model ] && [ "$arm" != rehearse ]; then expect=fail; fi
   name="${slug}[$arm${profile:+ $profile}]"
-  prebuilt=$(eval "printf '%s' \"\${${upper}_PREBUILT:-\${LIVE_RIG_PREBUILT:-}}\"")
+  prebuilt=${!prebuilt_var:-${LIVE_RIG_PREBUILT:-}}
   if [ -n "$prebuilt" ]; then
     for want in driver legion dispatch envoy-listener grants.json; do
       [ -s "$prebuilt/$want" ] || {
@@ -83,7 +89,7 @@ role_scratch_main() {
       }
     done
   fi
-  evidence=$(eval "printf '%s' \"\${${upper}_EVIDENCE_DIR:-}\"")
+  evidence=${!evidence_var:-}
   [ -n "$evidence" ] || evidence=$(mktemp -d "${TMPDIR:-/tmp}/$slug-$arm-evidence.XXXXXXXX")
   mkdir -p "$evidence"
   started_at=$(date +%s)
@@ -108,8 +114,7 @@ role_scratch_main() {
     export GOMAXPROCS=${GOMAXPROCS:-2} GOFLAGS=${GOFLAGS:--p=1}
     export LEGION_E2E_ROLE_SCRATCH_ARM=$arm LEGION_E2E_ROLE_SCRATCH_PROFILE=$profile
     export LEGION_E2E_ROLE_SCRATCH_BACKEND=$backend
-    LEGION_E2E_ROLE_SCRATCH_MINUTES=$(eval "printf '%s' \"\${${upper}_MINUTES:-}\"")
-    export LEGION_E2E_ROLE_SCRATCH_MINUTES
+    export LEGION_E2E_ROLE_SCRATCH_MINUTES=${!minutes_var:-}
     export LIVE_RIG_TEST_TIMEOUT=${LIVE_RIG_TEST_TIMEOUT:-6h}
     if [ "$backend" = standin ]; then
       # The stand-in's run names no key to the rig, which refuses one it would not read; its reader
@@ -118,22 +123,18 @@ role_scratch_main() {
       export LEGION_E2E_ROLE_READER_MODEL=${LEGION_E2E_MODEL:-}
       unset LEGION_E2E_MODEL_KEY_COMMAND LEGION_E2E_MODEL_KEY_FILE
     fi
-    if [ -n "$prebuilt" ]; then
-      export LIVE_RIG_PREBUILT=$prebuilt LEGION_E2E_LEGION_BINARY=$prebuilt/legion LEGION_E2E_PREBUILT_ENVOY=$prebuilt
-      export LEGION_E2E_CHECKOUT_ROOT=$root LEGION_E2E_NATS_BIN=${LEGION_E2E_NATS_BIN:-$(command -v nats-server)}
-    fi
-    model=$backend
+    controller_rig_prebuilt "$prebuilt" "$root"
     # lib/live-daemon-proof.sh, which lib/live-rig.sh sources, empties `evidence` as it loads.
     rig_evidence=$evidence
     # shellcheck source-path=SCRIPTDIR source=live-rig.sh
     . "$root/scripts/e2e/lib/live-rig.sh"
-    live_rig_proof "$name" "$slug-$arm" "$test_pattern" "$rig_evidence" "$expect" "$model"
+    live_rig_proof "$name" "$slug-$arm" "$test_pattern" "$rig_evidence" "$expect" "$backend"
   ) || status=$?
   say "the rig's run exited $status (its transcript: $evidence/transcript.log)"
   failed=$(grep -E '^FAIL [a-z0-9-]+ at ' "$evidence/proof.log" 2>/dev/null || true)
   say "the steps that failed: ${failed:-none}"
 
-  if [ "$arm" != model ] && [ "$arm" != rehearse ]; then
+  if [ "$expect" = fail ]; then
     missing=''
     IFS='|' read -r -a wants <<<"${expected[$arm]}"
     for want in "${wants[@]}"; do

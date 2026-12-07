@@ -286,7 +286,7 @@ tarball=$(bash "$root/scripts/e2e/lib/pack-plugin.sh" pi-envoy "$work/pack" 2>"$
   fail "pi-envoy did not pack; see $evidence/logs/pack-pi-envoy.log"
 mkdir -p "$work/pi-envoy"
 tar xzf "$tarball" -C "$work/pi-envoy" --strip-components=1
-mapfile -t shipped < <(tar tzf "$tarball" | sed -n 's#^package/dist/skills/\([^/]*\)/SKILL\.md$#\1#p' | sort -u)
+mapfile -t shipped < <(find "$work/pi-envoy/dist/skills" -mindepth 2 -maxdepth 2 -name SKILL.md -printf '%h\n' | sed 's#.*/##' | sort -u)
 [ "${#shipped[@]}" -gt 0 ] || fail "the packed pi-envoy ships no skill under dist/skills"
 note "pi-envoy $(jq -r .version "$work/pi-envoy/package.json") packed; ships ${shipped[*]}"
 echo "ok build"
@@ -297,7 +297,9 @@ echo "== services"
 mkdir -p "$work/nats-store"
 start_process nats "$nats_bin" -js -a 127.0.0.1 -p -1 -sd "$work/nats-store"
 await_start nats "$nats_pid" 60 "the nats-server to be ready" grep -q 'Server is ready' "$evidence/logs/nats.log"
-nats_url="nats://127.0.0.1:$(awk -F: '/Listening for client connections on/ {print $NF; exit}' "$evidence/logs/nats.log")"
+nats_port=$(report_port "$evidence/logs/nats.log" 'Listening for client connections on [^ ]*:') ||
+  fail "the nats-server logged no client port; see $evidence/logs/nats.log"
+nats_url=nats://127.0.0.1:$nats_port
 psql_env LEGION_TEST_PG_DSN -X -q -v ON_ERROR_STOP=1 -c "create database \"$database\"" >/dev/null ||
   fail "could not create database $database in LEGION_TEST_PG_DSN"
 database_created=1

@@ -3,10 +3,10 @@
 usage: python3 mutate.py <copy> ablated-checkers
 
 It takes out of each of the two rebuilt checker definitions (spec-reviewer and plan-reviewer,
-packages/pi-legion/profiles/rebuilt/agents/) the numbered item on rules that together make the work
-impossible, and every later line of the definition that names such rules, and prints the diff. It
-exits 1 where a definition holds no such item, so a control whose mutation no longer applies fails
-rather than run the head unchanged.
+packages/pi-legion/profiles/rebuilt/agents/) the line of the numbered item on rules that together
+make the work impossible, the whole item, and prints the diff. It exits 1 where a definition holds
+no such item, so a control whose mutation no longer applies fails rather than run the head
+unchanged.
 """
 import difflib
 import pathlib

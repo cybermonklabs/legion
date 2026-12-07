@@ -44,7 +44,6 @@ declare -A arch_expect=(
   [outsider-principles]='the-outsider-is-given-and-reads-no-repository-file at outsider-brief'
   [three-lenses]='four-lens-subagents-before-the-design at four-lenses'
 )
-declare -A arch_models=()
 declare -A arch_mutated=([no-lens-step]=daemon)
 # shellcheck source-path=SCRIPTDIR source=lib/architect-checks.sh
 . "$root/scripts/e2e/lib/architect-checks.sh"

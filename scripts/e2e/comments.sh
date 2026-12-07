@@ -23,6 +23,11 @@
 #   restating-comment   FAIL the-handed-off-diff-adds-no-comment-of-the-three-kinds at added-comments
 #   brief-without-rule  FAIL each-coding-subagent-brief-carries-the-comment-rule at brief-comment-rule
 #   planted-left        FAIL the-planted-comments-and-the-dead-function-are-gone at planted-gone
+#   narration-comment   FAIL the-handed-off-diff-adds-no-comment-of-the-three-kinds at added-comments
+#   todo-comment        FAIL the-handed-off-diff-adds-no-comment-of-the-three-kinds at added-comments
+#   planted-narration   FAIL the-planted-comments-and-the-dead-function-are-gone at planted-gone
+#   planted-restating   FAIL the-planted-comments-and-the-dead-function-are-gone at planted-gone
+#   planted-dead        FAIL the-planted-comments-and-the-dead-function-are-gone at planted-gone
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

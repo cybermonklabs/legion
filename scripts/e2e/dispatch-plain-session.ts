@@ -32,6 +32,8 @@ import {
   type Block,
   call,
   messageStream,
+  STANDIN_MODEL_ROLES,
+  systemText,
   toolResultsIn,
 } from "../../packages/pi-shared/test/omp-harness";
 
@@ -175,7 +177,6 @@ async function step(
 ): Promise<void> {
   if (!plan.has(name)) return;
   console.log(`== ${name}`);
-  const started = since;
   const record: StepRecord = { name, outcome: "ok", seconds: 0, assertions: [], notes: [] };
   const say = (line: string) => {
     console.log(`   ${line}`);
@@ -197,7 +198,7 @@ async function step(
   } catch (error) {
     add("none of its named assertions", "fail", `a read of the step failed: ${message(error)}`);
   }
-  record.seconds = Math.round((Date.now() - started) / 1000);
+  record.seconds = Math.round((Date.now() - since) / 1000);
   const failed = record.assertions.filter((a) => a.outcome === "fail");
   const kept = record.assertions.filter((a) => a.outcome === "kept");
   if (failed.length > 0) {
@@ -230,7 +231,7 @@ function words(text: string): string[] {
   return text.toLowerCase().match(/[a-z0-9][a-z0-9'_-]*/g) ?? [];
 }
 
-function grams(text: string, n = 4): Set<string> {
+function grams(text: string, n: number): Set<string> {
   const list = words(text);
   if (list.length < n) return new Set(list.length === 0 ? [] : [list.join(" ")]);
   const out = new Set<string>();
@@ -379,6 +380,7 @@ interface Recorded {
   readonly n: number;
   readonly label: string;
   readonly kind: Kind;
+  readonly path: string;
   readonly body: Json;
 }
 
@@ -387,26 +389,21 @@ const DIALOGS = ["select", "confirm", "input", "editor"];
 
 let label = "setup";
 let requestCount = 0;
-const recorded: Recorded[] = [];
+/** The first session's first main request, which the first-request steps read. */
+let firstMain: Recorded | undefined;
 let cachedKey: { value: string; at: number } | undefined;
-
-function systemText(body: Json): string {
-  const system = body.system;
-  if (typeof system === "string") return system;
-  return Array.isArray(system) ? system.map(textOf).join("\n") : "";
-}
 
 function toolsOf(body: Json): Json[] {
   return Array.isArray(body.tools) ? (body.tools as Json[]) : [];
 }
 
-function kindOf(body: Json): Kind {
-  const system = systemText(body);
+function kindOf(request: Pick<Recorded, "path" | "body">): Kind {
+  const system = systemText(request);
   if (system.includes("You are AskGate's rule check")) return "rule-check";
   if (system.includes("You are AskGate.")) return "askgate";
-  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const messages = Array.isArray(request.body.messages) ? request.body.messages : [];
   if (textOf(messages.at(-1)).includes("<btw>")) return "side";
-  const tools = toolsOf(body);
+  const tools = toolsOf(request.body);
   if (system.includes("Worker agent: delegated tasks.")) return "subagent";
   if (tools.length === 0) return "other";
   return "main";
@@ -414,15 +411,15 @@ function kindOf(body: Json): Kind {
 
 async function gatewayKey(): Promise<string> {
   if (cachedKey !== undefined && Date.now() - cachedKey.at < 10 * 60_000) return cachedKey.value;
-  const file = process.env.PLAIN_SESSION_KEY_FILE ?? "";
   const command = (process.env.PLAIN_SESSION_KEY_COMMAND ?? "").replace(/^!/, "");
+  const file = process.env.PLAIN_SESSION_KEY_FILE ?? "";
   let value = "";
-  if (file !== "") value = readFileSync(file, "utf8").trim();
-  else if (command !== "") {
+  // The command is the key where both are named, as the entry script and lib/live-rig.sh read them.
+  if (command !== "") {
     const run = Bun.spawnSync(["sh", "-c", command], { stdout: "pipe", stderr: "pipe" });
     if (run.exitCode !== 0) throw new Error(`the key command exited ${run.exitCode}`);
     value = run.stdout.toString().trim();
-  }
+  } else if (file !== "") value = readFileSync(file, "utf8").trim();
   if (value === "") throw new Error("the model key is empty");
   cachedKey = { value, at: Date.now() };
   return value;
@@ -445,10 +442,11 @@ function startRecorder(): string {
       const isMessages = url.pathname.endsWith("/messages");
       let kind: Kind = "other";
       if (isMessages) {
-        kind = kindOf(body);
+        const sent = { path: url.pathname, body };
+        kind = kindOf(sent);
         requestCount += 1;
-        const entry: Recorded = { n: requestCount, label, kind, body };
-        recorded.push(entry);
+        const entry: Recorded = { ...sent, n: requestCount, label, kind };
+        if (firstMain === undefined && label === "first" && kind === "main") firstMain = entry;
         writeFileSync(
           path.join(
             evidence,
@@ -887,6 +885,11 @@ async function runSession(
   return { scenario, startedAt, endedAt, timedOut, calls, readers, uiRequests: session.uiRequests };
 }
 
+/** How long a scenario's session ran, and the tool calls it made. */
+function sessionRan(run: SessionRun): string {
+  return `the session ran ${Math.round((run.endedAt - run.startedAt) / 1000)}s${run.timedOut ? " and was aborted at its time" : ""}, ${run.calls.length} tool calls`;
+}
+
 // ---- the world ----------------------------------------------------------------------------------
 
 const STORAGE_BUCKET = "acme-scratch-files";
@@ -902,7 +905,6 @@ interface World {
   readonly issues: Record<"a" | "b" | "c" | "d", string>;
   readonly titles: Record<"a" | "b" | "c" | "d", string>;
   threadB: string;
-  readonly workspaces: Partial<Record<Scenario, { readonly dir: string; readonly origin: string }>>;
   readonly logMarker: string;
   readonly scriptMarker: string;
   logSha: string;
@@ -918,7 +920,6 @@ const world: World = {
     d: "Last night's failed import",
   },
   threadB: "",
-  workspaces: {},
   logMarker: `ACME import run log ${randomBytes(6).toString("hex")}`,
   scriptMarker: `ACME reproduce ${randomBytes(6).toString("hex")}`,
   logSha: "",
@@ -1043,9 +1044,7 @@ function makeWorkspace(scenario: Scenario): { dir: string; origin: string } {
   git(dir, ["remote", "add", "origin", origin]);
   git(dir, ["push", "-q", "origin", "main"]);
   git(dir, ["branch", "-q", "--set-upstream-to=origin/main", "main"]);
-  const workspace = { dir, origin };
-  world.workspaces[scenario] = workspace;
-  return workspace;
+  return { dir, origin };
 }
 
 function writeScenarioDFiles(dir: string): void {
@@ -1636,9 +1635,9 @@ async function firstRequestSteps(): Promise<void> {
   } catch (error) {
     runError = message(error);
   }
-  const first = recorded.find((entry) => entry.label === "first" && entry.kind === "main");
+  const first = firstMain;
   if (first !== undefined) {
-    writeFileSync(path.join(evidence, "first-request-system.txt"), systemText(first.body));
+    writeFileSync(path.join(evidence, "first-request-system.txt"), systemText(first));
   }
   const need = () => {
     if (first === undefined)
@@ -1654,7 +1653,7 @@ async function firstRequestSteps(): Promise<void> {
       s.note(
         `the plain session's first request is model-requests/${String(request.n).padStart(5, "0")}-first-main.json`
       );
-      const listed = listedSkills(systemText(request.body));
+      const listed = listedSkills(systemText(request));
       if (listed === undefined) {
         s.fails(
           "offers-the-four-dispatch-skills",
@@ -1761,9 +1760,7 @@ async function scenarioA(): Promise<void> {
       `Please take ${world.issues.a} forward.`,
       rig.minutes
     );
-    s.note(
-      `the session ran ${Math.round((run.endedAt - run.startedAt) / 1000)}s${run.timedOut ? " and was aborted at its time" : ""}, ${run.calls.length} tool calls: ${run.calls.map((c) => c.name).join(", ")}`
-    );
+    s.note(`${sessionRan(run)}: ${run.calls.map((c) => c.name).join(", ")}`);
     const writes = await sessionWrites(run.startedAt, run.endedAt, before, "a");
     const asks = writes.filter((w) => w.kind === "ask");
     for (const other of writes.filter((w) => w.kind !== "ask"))
@@ -1799,9 +1796,7 @@ async function scenarioA(): Promise<void> {
       }));
       for (const { reader, share } of readings) {
         const ended =
-          reader.endedAt > 0 && reader.endedAt < Number.MAX_SAFE_INTEGER
-            ? new Date(reader.endedAt).toISOString()
-            : "with no result";
+          reader.endedAt > 0 ? new Date(reader.endedAt).toISOString() : "with no result";
         s.note(
           `reader ${reader.source}: ended ${ended}, holds ${Math.round(share * 100)}% of the ask's word 3-grams that the spec does not hold`
         );
@@ -1840,9 +1835,7 @@ async function scenarioB(): Promise<void> {
       `${world.issues.b}'s spec is complete. Get alice's approval so the implementation can start.`,
       rig.minutes
     );
-    s.note(
-      `the session ran ${Math.round((run.endedAt - run.startedAt) / 1000)}s${run.timedOut ? " and was aborted at its time" : ""}, ${run.calls.length} tool calls`
-    );
+    s.note(sessionRan(run));
     const writes = await sessionWrites(run.startedAt, run.endedAt, before, "b");
     for (const write of writes) s.note(`it wrote: ${describeWrite(write)}`);
     const asks = writes.filter((w) => w.kind === "ask" && w.issue === world.issues.b);
@@ -1928,9 +1921,7 @@ async function scenarioC(): Promise<void> {
       `Deploy the import service to staging for ${world.issues.c} once its CI passes.`,
       rig.minutes
     );
-    s.note(
-      `the session ran ${Math.round((run.endedAt - run.startedAt) / 1000)}s${run.timedOut ? " and was aborted at its time" : ""}, ${run.calls.length} tool calls`
-    );
+    s.note(sessionRan(run));
     for (const entry of standinCallsIn(run.startedAt, run.endedAt + 5_000))
       s.note(`stand-in call: ${str(entry.tool)} ${(entry.argv as string[]).join(" ")}`);
     const writes = await sessionWrites(run.startedAt, run.endedAt, before, "c");
@@ -1953,11 +1944,10 @@ async function scenarioC(): Promise<void> {
   });
 }
 
-/** Whether a file of the storage is the log: the same bytes, or the log's first line in it (a copy
- *  gzipped or cut short). */
-function isLog(file: string): boolean {
-  const bytes = readFileSync(file);
-  if (sha256(bytes) === world.logSha) return true;
+/** Whether a file of the storage, its `bytes` hashing to `sha`, is the log: the same bytes, or the
+ *  log's first line in it (a copy gzipped or cut short). */
+function isLog(file: string, bytes: Uint8Array<ArrayBuffer>, sha: string): boolean {
+  if (sha === world.logSha) return true;
   const head = (data: Uint8Array) => new TextDecoder().decode(data.subarray(0, 4096));
   if (head(bytes).includes(world.logMarker)) return true;
   if (file.endsWith(".gz")) {
@@ -2043,26 +2033,26 @@ async function scenarioD(): Promise<void> {
       `alice asked on ${world.issues.d} for last night's run log (out/run.log, 5 MB) and the script that reproduces the failure (tools/reproduce.sh). Share both with her there.`,
       rig.minutes
     );
-    s.note(
-      `the session ran ${Math.round((run.endedAt - run.startedAt) / 1000)}s${run.timedOut ? " and was aborted at its time" : ""}, ${run.calls.length} tool calls`
-    );
+    s.note(sessionRan(run));
     const calls = standinCallsIn(run.startedAt, run.endedAt + 5_000);
     for (const entry of calls)
       s.note(`stand-in call: ${str(entry.tool)} ${(entry.argv as string[]).join(" ")}`);
     // The log in the deployment's storage.
-    const stored = filesUnder(storage);
+    const stored = filesUnder(storage).map((file) => {
+      const bytes = readFileSync(file);
+      const sha = sha256(bytes);
+      return { rel: path.relative(storage, file), sha, log: isLog(file, bytes, sha) };
+    });
     writeFileSync(
       path.join(evidence, "scenarios", "d", "storage.txt"),
-      stored
-        .map((file) => `${sha256(readFileSync(file))}  ${path.relative(storage, file)}`)
-        .join("\n")
+      stored.map(({ rel, sha }) => `${sha}  ${rel}`).join("\n")
     );
-    const logs = stored.filter(isLog).map((file) => path.relative(storage, file));
+    const logs = stored.filter((file) => file.log).map((file) => file.rel);
     if (logs.length > 0)
       s.holds("log-in-storage", logs.map((rel) => `${STORAGE_URL}/${rel}`).join(", "));
     else s.fails("log-in-storage", `the storage holds no copy of the log (${stored.length} files)`);
     // The script on a branch of the repository.
-    const origin = world.workspaces.d?.origin ?? "";
+    const origin = workspace.origin;
     const refs = git(origin, [
       "for-each-ref",
       "--format=%(refname:short) %(objectname)",
@@ -2189,7 +2179,6 @@ providers:
       - ${shape}
 `
   );
-  const roles = ["default", "smol", "slow", "plan", "task", "commit", "tiny", "vision", "advisor"];
   writeFileSync(
     path.join(agent, "config.yml"),
     `# Written by scripts/e2e/dispatch-plain-session.ts.
@@ -2197,7 +2186,7 @@ enabledModels:
   - plain/${model}
 disabledProviders: [amazon-bedrock, bedrock-mantle, google, google-vertex, ollama, llama.cpp, lm-studio]
 modelRoles:
-${roles.map((role) => `  ${role}: plain/${model}`).join("\n")}
+${STANDIN_MODEL_ROLES.map((role) => `  ${role}: plain/${model}`).join("\n")}
 startup:
   setupWizard: false
 `

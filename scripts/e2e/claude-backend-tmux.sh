@@ -255,12 +255,11 @@ smoke_file=
 stall_offset=
 timeout_hook=
 # The arm's: fixture_base is the smoke repository's branch the issue's pull request is opened into,
-# and fixture_commit the commit it and legion/<issue> start at, the arm's copy of the two-component
-# repository (push_planner_fixture); pr_base is how the implementer's instruction names that
-# pull request's base, the repository's default branch outside the arm. planner_transcript is the
-# Claude Code planner's registered transcript (claude-planner-registers).
+# which push_planner_fixture makes at the arm's copy of the two-component repository, as it makes
+# legion/<issue>; pr_base is how the implementer's instruction names that pull request's base, the
+# repository's default branch outside the arm. planner_transcript is the Claude Code planner's
+# registered transcript (claude-planner-registers).
 fixture_base=
-fixture_commit=
 pr_base="the repository's default branch"
 planner_transcript=
 planner_control_server_pid=
@@ -774,7 +773,7 @@ new_planner_issue() {
 }
 
 push_planner_fixture() {
-  local default parent tree branch
+  local default parent tree branch fixture_commit
   fixture_base="legion-e2ecc-fixture/$issue"
   python3 "$root/scripts/e2e/lib/claude-planner-proof.py" fixture >"$evidence/planner-fixture-tree.json"
   default=$(timeout 60 gh api "repos/$repo" --jq .default_branch) ||
@@ -840,10 +839,10 @@ capture_claude_planner() {
     [ "${args[$i]}" != --append-system-prompt-file ] || prompt=${args[$((i + 1))]}
   done
   [ -n "$prompt" ] && [ -s "$prompt" ] || fail "the planner's launch names no readable system prompt file"
-  workspace=$state/workspaces/$repo/${issue,,}
+  workspace=$(issue_workspace "$issue")
   [ -s "$workspace/ARCHITECTURE.md" ] && [ -s "$workspace/payments/ARCHITECTURE.md" ] ||
     fail "the planner's workspace lacks its fixture architecture files"
-  cmp -s "$workspace/CLAUDE.md" <(printf '# shop\n\nThis file is for Claude Code sessions in this repository.\n') ||
+  cmp -s "$workspace/CLAUDE.md" <(jq -j '.tree[] | select(.path == "CLAUDE.md") | .content' "$evidence/planner-fixture-tree.json") ||
     fail "the planner's root CLAUDE.md is not the fixture's no-import copy"
   mkdir -p "$evidence/planner"
   cp -- "$prompt" "$evidence/planner/system-prompt.md"
@@ -869,9 +868,10 @@ planner_plan_written() {
 # write/edit calls; distinguish the root path from the two component paths. No fixture echo or
 # assistant claim of having read a file counts.
 assert_planner_architecture() {
-  local missing cwd workspace=$state/workspaces/$repo/${issue,,}
+  local missing cwd workspace
+  workspace=$(issue_workspace "$issue")
   cp -- "$planner_transcript" "$evidence/planner/transcript.jsonl"
-  cwd=$(jq -R -s -r '[split("\n")[] | fromjson? | .cwd? | strings | select(. != "")] | first // empty' "$planner_transcript")
+  cwd=$(jq -nR -r 'first(inputs | fromjson? | .cwd? | strings | select(. != "")) // empty' "$planner_transcript")
   [ "$cwd" = "$workspace" ] || fail "the Claude planner ran in '$cwd', not its fixture workspace $workspace"
   python3 "$root/scripts/e2e/lib/claude-planner-proof.py" read "$evidence/planner/transcript.jsonl" >"$evidence/planner/reads.json"
   jq -n --arg check c-strategy --arg arm "${planner_control:-planner-architecture}" --arg backend claude \
@@ -898,10 +898,12 @@ claim_session_text() {
   f=$(claim_session_file "$1" "$2") || return 1
   cat -- "$f"
 }
+# issue_workspace ISSUE prints the path of ISSUE's workspace on this host.
+issue_workspace() { printf '%s' "$state/workspaces/$repo/${1,,}"; }
 workspace_jj() {
   local issue=$1
   shift
-  jj -R "$state/workspaces/$repo/${issue,,}" "$@"
+  jj -R "$(issue_workspace "$issue")" "$@"
 }
 
 # ---- the production guards -------------------------------------------------------------------
@@ -1508,14 +1510,7 @@ until_true 180 "$issue to be admitted" sh -c \
 pass
 
 begin architect-registers-the-gate
-if [ -n "$planner_arm" ]; then
-  artifact=$(dispatch_get "issues/$issue" | jq -er .primary_artifact_id)
-  wait_for_architect "$issue"
-  until_true 300 "the architect's catch-up notice" notice_delivered "$issue" architect "$(notice_needle catch-up "$issue")"
-  until_true 2700 "the rebuilt OMP architect to register the primary spec" gate_registered "$issue" "$artifact"
-else
-  architect_registers_gate "$issue" "the proof's"
-fi
+architect_registers_gate "$issue" "the proof's" "${planner_arm:+2700}"
 wait_for_phase "$issue" planning
 wait_for_worker "$issue" planner
 note "the design gate is off: the architect's registration started planning"
@@ -1531,16 +1526,10 @@ if [ -n "$planner_arm" ]; then
   assert_planner_architecture
   [ -z "$planner_control" ] || fail "claude-never-reads unexpectedly passed its architecture-read assertion"
   pass
-  begin planner-handoff
-else
-  begin planner-handoff
-  send_agent "$issue" planner "Claude backend proof planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
 fi
-if [ -n "$planner_arm" ]; then
-  wait_for_phase "$issue" implementing 2700
-else
-  wait_for_phase "$issue" implementing
-fi
+begin planner-handoff
+[ -n "$planner_arm" ] || send_agent "$issue" planner "Claude backend proof planning operation: write the required plan handoff for the one-file smoke change, then call the legion tool's handoff_complete with a concise summary. Do not start another role."
+wait_for_phase "$issue" implementing "${planner_arm:+2700}"
 assert_handoff_record "$issue" planner planning 0
 pass
 

@@ -26,7 +26,6 @@ declare -A expected=(
   [tester-no-skill]="$tester at start-skill"
   [no-feedback-lens]="$planner at feedback-lens"
 )
-declare -A expected_ok=()
 # shellcheck source-path=SCRIPTDIR source=lib/role-scratch.sh
 . "$root/scripts/e2e/lib/role-scratch.sh"
 role_scratch_main "$@"

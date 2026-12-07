@@ -132,10 +132,7 @@ status=0
   export LEGION_E2E_PRIORITY_ACTION_ARM=$arm LEGION_E2E_PRIORITY_ACTION_MINUTES=$minutes
   export LEGION_E2E_PRIORITY_ACTION_MODEL=${PRIORITY_ACTION_MODEL:-}
   export LIVE_RIG_TEST_TIMEOUT=${LIVE_RIG_TEST_TIMEOUT:-$((minutes + 45))m}
-  if [ -n "$prebuilt" ]; then
-    export LIVE_RIG_PREBUILT=$prebuilt LEGION_E2E_LEGION_BINARY=$prebuilt/legion LEGION_E2E_PREBUILT_ENVOY=$prebuilt
-    export LEGION_E2E_CHECKOUT_ROOT=$root LEGION_E2E_NATS_BIN=${LEGION_E2E_NATS_BIN:-$(command -v nats-server)}
-  fi
+  controller_rig_prebuilt "$prebuilt" "$root"
   # lib/live-daemon-proof.sh, which lib/live-rig.sh sources, empties `evidence` as it loads.
   rig_evidence=$evidence
   # shellcheck source-path=SCRIPTDIR source=lib/live-rig.sh

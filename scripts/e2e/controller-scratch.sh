@@ -234,10 +234,7 @@ status=0
   export GOMAXPROCS=2 GOFLAGS=-p=1
   export LEGION_ALERT_TOPIC=$topic LEGION_STALL_CALL_BOUND_MS=$bound
   export LEGION_E2E_CONTROLLER_SCRATCH_ARM=$arm LEGION_E2E_CONTROLLER_SCRATCH_PUBSUB_DIR=$evidence/pubsub
-  if [ -n "$prebuilt" ]; then
-    export LIVE_RIG_PREBUILT=$prebuilt LEGION_E2E_LEGION_BINARY=$prebuilt/legion LEGION_E2E_PREBUILT_ENVOY=$prebuilt
-    export LEGION_E2E_CHECKOUT_ROOT=$run_root LEGION_E2E_NATS_BIN=${LEGION_E2E_NATS_BIN:-$(command -v nats-server)}
-  fi
+  controller_rig_prebuilt "$prebuilt" "$run_root"
   # lib/live-daemon-proof.sh, which lib/live-rig.sh sources, empties `evidence` as it loads.
   root=$run_root rig_evidence=$evidence
   export LEGION_E2E_REPO_ROOT=$run_root

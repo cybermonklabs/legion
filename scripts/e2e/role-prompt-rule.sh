@@ -39,13 +39,14 @@
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), awk, bash, tar, bun and python3, as
-#   LEGION_OMP_PATH=/opt/omp/bin/omp \
+#   LEGION_OMP_PATH=/opt/omp/bin/omp.real \
 #     LEGION_TEST_PG_DSN=postgres://<user>@127.0.0.1:<port>/<database>?sslmode=disable \
 #     bash scripts/e2e/role-prompt-rule.sh
 # LEGION_OMP_PATH is required and names the Oh My Pi every pane runs, an absolute executable: this
-# proof launches real agents, and no pin is guessed for it. In CI it is the build .omp-pin names
-# (.github/actions/install-omp); in a Legion worker pod it is the fleet's build. The driver prints
-# which build it ran.
+# proof launches real agents, and no pin is guessed for it. It must name the native executable; an
+# executable shell wrapper does not satisfy the driver's native-cache probe. In CI it is the build
+# .omp-pin names (.github/actions/install-omp); in a Legion worker pod it is the fleet's build. The
+# driver prints which build it ran.
 # LEGION_TEST_PG_DSN is required and names the PostgreSQL the daemon migrates and runs on — CI's
 # service, a devbox container and a pod's own embedded PostgreSQL all satisfy it on a loopback
 # address, and this script starts none. That server must be this machine's: prerequisites reads
@@ -116,8 +117,9 @@ kit=$(mktemp -d "${TMPDIR:-/tmp}/role-prompt-rule-$arm.XXXXXXXX")
 trap 'rm -rf "$kit"' EXIT
 say() { echo "role-prompt-rule[$arm]: $*" | tee -a "$evidence/control.log"; }
 copy=$kit/copy
-mkdir -p "$copy"
-tar -C "$root" --exclude=./.git --exclude=./.jj --exclude='node_modules' -cf - . | tar -C "$copy" -xf -
+# shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
+. "$root/scripts/e2e/lib/controller-rig.sh"
+controller_rig_scratch_copy "$copy"
 (cd "$copy" && bun install --frozen-lockfile) >>"$evidence/control.log" 2>&1
 part=$copy/packages/daemon/internal/prompts/roles/merger.md
 before=$(wc -c <"$part")

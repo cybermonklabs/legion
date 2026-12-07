@@ -39,7 +39,6 @@ declare -A arch_expect=(
   [no-owning-notice]='the-design-approved-notice-says-the-architect-owns-the-work at notice-owns-the-work|the-resume-task-says-the-architect-owns-the-work at resume-owns-the-work'
   [no-owning-mode]='the-child-architects-prompt-names-its-parents-approving-review-as-its-switch at child-switch'
 )
-declare -A arch_models=()
 declare -A arch_mutated=([no-owning-notice]=daemon [no-owning-mode]=daemon)
 # shellcheck source-path=SCRIPTDIR source=lib/architect-checks.sh
 . "$root/scripts/e2e/lib/architect-checks.sh"

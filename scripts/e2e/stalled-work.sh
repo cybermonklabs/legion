@@ -152,10 +152,12 @@ if [ -n "$prebuilt" ]; then
   cp "$prebuilt/$name" "$kit/driver" && chmod 0755 "$kit/driver" || die "could not take the prebuilt $name"
   driver=$kit/driver
 elif [ "$arm" != check ]; then
+  # The copy is what the driver's build reads, the Go workspace and its two modules, as
+  # role-profile-tmux.sh's control copies them.
   copy=$kit/copy
-  mkdir -p "$copy"
-  (cd "$root" && tar --exclude=./node_modules --exclude='*/node_modules' --exclude=./.git --exclude=./.jj -cf - .) |
-    tar -C "$copy" -xf - || die "could not make the scratch copy"
+  # shellcheck source-path=SCRIPTDIR source=lib/controller-rig.sh
+  . "$root/scripts/e2e/lib/controller-rig.sh"
+  controller_rig_scratch_copy "$copy" go.work go.work.sum packages/daemon packages/envoy || die "could not make the scratch copy"
   bun "$root/scripts/e2e/scratch-world/mutate.mjs" "$copy" "$arm" | tee -a "$log" || die "the $arm mutation did not apply"
   diff -ru "$root/packages/daemon/internal" "$copy/packages/daemon/internal" >"$evidence/mutation.diff" || true
   say "the scratch copy carries the $arm mutation ($(grep -c '^[-+][^-+]' "$evidence/mutation.diff") changed lines; $evidence/mutation.diff)"

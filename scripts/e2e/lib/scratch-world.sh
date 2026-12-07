@@ -98,9 +98,7 @@ scratch_world_main() {
     # copy carrying the same mutation; either way a driver that reads its checkout's files reads the
     # mutated ones.
     sw_copy=$sw_kit/copy
-    mkdir -p "$sw_copy"
-    (cd "$root" && tar --exclude=./node_modules --exclude='*/node_modules' --exclude=./.git --exclude=./.jj -cf - .) |
-      tar -C "$sw_copy" -xf - || scratch_world_die "could not make the scratch copy"
+    controller_rig_scratch_copy "$sw_copy" || scratch_world_die "could not make the scratch copy"
     (cd "$sw_copy" && bun install --frozen-lockfile) >>"$sw_log" 2>&1 || scratch_world_die "bun install in the scratch copy failed"
     bun "$root/scripts/e2e/scratch-world/mutate.mjs" "$sw_copy" "$arm" | tee -a "$sw_log" || scratch_world_die "the $arm mutation did not apply"
     diff -ru "$root/packages" "$sw_copy/packages" -x node_modules >"$evidence/mutation.diff" || true
@@ -125,16 +123,13 @@ scratch_world_main() {
   local status=0
   (
     controller_rig_unset_session
-    if [ "$arm" != check ] && [ "$reader" = no ]; then
+    if [ "$model" = standin ]; then
       unset LEGION_E2E_MODEL_KEY_COMMAND LEGION_E2E_MODEL_KEY_FILE
     fi
     export GOMAXPROCS=${GOMAXPROCS:-2} GOFLAGS=${GOFLAGS:--p=1}
     export LEGION_E2E_WORLD_ARM=$arm
     export LIVE_RIG_TEST_TIMEOUT=${sw_timeout:-${LIVE_RIG_TEST_TIMEOUT:-90m}}
-    if [ -n "$prebuilt" ]; then
-      export LIVE_RIG_PREBUILT=$prebuilt LEGION_E2E_LEGION_BINARY=$prebuilt/legion LEGION_E2E_PREBUILT_ENVOY=$prebuilt
-      export LEGION_E2E_CHECKOUT_ROOT=$run_root LEGION_E2E_NATS_BIN=${LEGION_E2E_NATS_BIN:-$(command -v nats-server)}
-    fi
+    controller_rig_prebuilt "$prebuilt" "$run_root"
     # lib/live-daemon-proof.sh, which lib/live-rig.sh sources, empties `evidence` as it loads.
     root=$run_root rig_evidence=$evidence
     export LEGION_E2E_REPO_ROOT=$run_root
