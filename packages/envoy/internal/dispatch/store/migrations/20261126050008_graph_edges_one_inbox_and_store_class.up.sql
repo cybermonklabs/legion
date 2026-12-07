@@ -45,7 +45,7 @@
 -- so that a read of a person's list binds its search into graph_tuples to those kinds and never
 -- reads every delivered_to of their mail; the class `store` answers such an `authored_by`
 -- (20261126050002), which the ranges alone would drop. The test names the four node kinds as well
--- as the kind, so the view answers a person's authored_by out of those four kinds alone, and
+-- as the kind, so the tuple arm answers a person's authored_by out of those four kinds alone, and
 -- never out of a comment, a message or an ask they wrote. graph_tuples_as_of_in leads with
 -- (to_kind, to_id, kind) and holds no from_kind, so a search into a person under this test keyed
 -- by the person reads every authored_by into them, one for each item they wrote, and keeps those

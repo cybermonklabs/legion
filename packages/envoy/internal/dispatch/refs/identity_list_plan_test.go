@@ -17,14 +17,17 @@ import (
 
 // The person whose list the test reads, the deliveries the store holds into them - the far end of
 // each of their mail, which no arm of graph_edges answers - the authored_by of each comment they
-// wrote, which no arm answers either, and the tuples it holds out of a document's blocks, each
-// block's part_of, which every store holds many of and no person's list answers either: an arm
-// keyed by `from_kind = 'block'` would read each of them.
+// wrote, which no arm answers either, the first listedAuthoredNodes of those comments with their
+// nodes, so that the list would answer their authored_by were the tuple arm's test of the kinds
+// it answers authored_by out of to leave out its from_kind, and the tuples it holds out of a
+// document's blocks, each block's part_of, which every store holds many of and no person's list
+// answers either: an arm keyed by `from_kind = 'block'` would read each of them.
 const (
-	listedPerson     = "person-1@example.com"
-	listedDeliveries = 5000
-	listedAuthored   = 2000
-	listedBlockParts = 5000
+	listedPerson        = "person-1@example.com"
+	listedDeliveries    = 5000
+	listedAuthored      = 2000
+	listedAuthoredNodes = 20
+	listedBlockParts    = 5000
 )
 
 // reasoningAuthors is the condition of graph_edges' tuple arm on the kinds whose authored_by it
@@ -175,10 +178,10 @@ func TestAPersonsListKeysEveryReadOfTheStoreOnThePerson(t *testing.T) {
 // seedAMailedPerson writes three comments on an issue mentioning the person - each with its node,
 // its mention tuple, appended with the person's node by graphstore.ToPerson, and its row marked,
 // as this release's writer of a comment leaves them - and listedDeliveries deliveries into the
-// person, the authored_by of listedAuthored comments they wrote and listedBlockParts tuples out of
-// a document's blocks, each written as the store holds it with no source the list could answer,
-// and answers the three comments' ids. It analyzes
-// graph_tuples after, as autovacuum has the store a person's list is read from.
+// person, the authored_by of listedAuthored comments they wrote, the first listedAuthoredNodes of
+// them with their nodes, and listedBlockParts tuples out of a document's blocks, each written as
+// the store holds it with no source the list could answer, and answers the three comments' ids.
+// It analyzes graph_tuples after, as autovacuum has the store a person's list is read from.
 func seedAMailedPerson(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	ctx := context.Background()
@@ -222,12 +225,40 @@ func seedAMailedPerson(t *testing.T, database *store.Store) []string {
 		insert into comment_tuples_stored (comment_id, tuples_stored)
 		select id, true from unnest($1::uuid[]) as id
 	`, mentioning)
+	// The person's own comments: listedAuthoredNodes of them written as a comment's writer leaves
+	// one, its row, its node and its row marked, each a node the list would answer an edge out of,
+	// and the rest an authored_by alone.
+	person := model.Actor{Kind: "user", ID: listedPerson}
+	written := make([]string, 0, listedAuthoredNodes)
+	authoredNodes := make([]graphstore.Node, 0, listedAuthoredNodes)
+	for part := range listedAuthoredNodes {
+		comment := scanFixture(t, tx, "write a comment of the person's", `
+			insert into comments (issue_key, author, body)
+			values ('ACME-1', $1::jsonb, $2)
+			returning id::text
+		`, `{"kind":"user","id":"`+listedPerson+`"}`, fmt.Sprintf("A note of mine, part %d.", part+1))
+		node, _ := graphstore.CommentFacts(nil, comment, person, at, graphstore.NoEvent, "", "", "ACME", nil)
+		authoredNodes = append(authoredNodes, node)
+		written = append(written, comment)
+	}
+	if err := graphstore.Write(ctx, tx, authoredNodes, nil); err != nil {
+		t.Fatalf("write the nodes of the comments %s wrote: %v", listedPerson, err)
+	}
+	execFixture(t, tx, "mark the person's comments", `
+		update comments set node_kind = 'comment', node_address = id::text
+		where id = any($1::uuid[])
+	`, written)
+	execFixture(t, tx, "mark the person's comments' tuples stored", `
+		insert into comment_tuples_stored (comment_id, tuples_stored)
+		select id, true from unnest($1::uuid[]) as id
+	`, written)
 	execFixture(t, tx, "state the authored_by of the person's comments", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-		select 'comment', '00000000-0000-4000-9000-' || lpad(n::text, 12, '0'), 'authored_by', 'person', $1,
-		       $2::timestamptz, '{"kind":"user","id":"alice"}'::jsonb, $3, true
-		from generate_series(1, $4::int) n
-	`, listedPerson, at, graphstore.NoEvent, listedAuthored)
+		select 'comment', id, 'authored_by', 'person', $1, $2::timestamptz, '{"kind":"user","id":"alice"}'::jsonb, $3, true
+		from (select unnest($4::text[]) as id
+		      union all
+		      select '00000000-0000-4000-9000-' || lpad(n::text, 12, '0') from generate_series(1, $5::int) n) authored
+	`, listedPerson, at, graphstore.NoEvent, written, listedAuthored-listedAuthoredNodes)
 	execFixture(t, tx, "deliver the person's mail", `
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
 		select 'message', '00000000-0000-4000-8000-' || lpad(n::text, 12, '0'), 'delivered_to', 'person', $1,
