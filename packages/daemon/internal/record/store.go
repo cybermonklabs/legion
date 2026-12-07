@@ -391,9 +391,15 @@ func (s *Postgres) SlottedIssues(ctx context.Context, tx pgx.Tx, project string)
 // columns (close_wait_since to standing_told_at) are
 // the record's own, written whole from the copy as every other field is, and so is
 // next_change_follows_repo, the repository of the merge the newest next change follows beside
-// next_change_follows (Issue.NextChangeFollowsRepo), the insert's value $59, and the merge that
+// next_change_follows (Issue.NextChangeFollowsRepo), the insert's value $59. The merge that
 // change starts its branch from, next_change_start_number, _base and _head
-// (Issue.NextChangeStart), $60 to $62, none where its number is 0. tree_generation is the
+// (Issue.NextChangeStart), is written by the insert alone, $60 to $62, none where its number is 0,
+// as the insert alone writes tree_generation from the copy: a new row holds nothing another writer
+// set. The update names none of the three, so a copy read before a write of them never writes them
+// back: workflow's StartNextChange sets them whole through PutNextChangeStart,
+// FillNextChangeStartHead fills a missing head on the supervise lane, outside the lock a fact's
+// PutIssue holds, and the migration that added them (20261206031656) filled them from the
+// snapshot. tree_generation is the
 // tree's run (Issue.TreeGeneration): an insert writes the record's ($55), or its generation where
 // it gives none, and an update writes it only where the write moves the issue to another tree,
 // which takes the issue's generation: a root that a hand-over or an orphan's re-admission made
@@ -450,8 +456,6 @@ var putIssueSQL = `insert into issues (key, tree, project, title, parent, phase,
 		close_wait_since = excluded.close_wait_since, close_wait = excluded.close_wait, closed_on_checks_at = excluded.closed_on_checks_at,
 		next_change = excluded.next_change, next_change_follows = excluded.next_change_follows,
 		next_change_follows_repo = excluded.next_change_follows_repo, next_changes = excluded.next_changes,
-		next_change_start_number = excluded.next_change_start_number, next_change_start_base = excluded.next_change_start_base,
-		next_change_start_head = excluded.next_change_start_head,
 		merger_completion_owed = excluded.merger_completion_owed,
 		standing_told_at = excluded.standing_told_at,
 		tree_generation = case when issues.tree = excluded.tree then issues.tree_generation else excluded.generation end,
@@ -1263,6 +1267,31 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 	return false, nil
 }
 
+// PutNextChangeStart sets the merge issue's next change starts its branch from
+// (next_change_start_number, _base and _head) to start on issue's row, in one statement, whole: a
+// start whose number is 0 names no merge and writes null into all three columns, and an empty base
+// or head writes null into its own, as PutIssue's insert writes them. It is the one writer that
+// replaces them on a recorded issue (workflow's StartNextChange): PutIssue's update names none of
+// them, so a copy of the issue read before this write, or before FillNextChangeStartHead filled the
+// head, never writes them back. No other column moves. It refuses an issue with no record. The
+// columns are no observed columns (observedIssueColumns), so the write queues no state change, and
+// a written start merge keeps the issue among those its transaction wrote (noteIssueWrite), as a
+// write of the record does (PutIssue).
+func (s *Postgres) PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue string, start Merge) error {
+	tag, err := tx.Exec(ctx, `update issues set next_change_start_number = nullif($2::integer, 0),
+		next_change_start_base = case when $2::integer > 0 then nullif($3::text, '') end,
+		next_change_start_head = case when $2::integer > 0 then nullif($4::text, '') end
+		where key = $1`, issue, start.Number, start.Base, start.Head)
+	if err != nil {
+		return fmt.Errorf("record the merge %s's next change starts from: %w", issue, err)
+	}
+	if tag.RowsAffected() == 0 {
+		return fmt.Errorf("record the merge %s's next change starts from: the issue has no record", issue)
+	}
+	noteIssueWrite(ctx, issue)
+	return nil
+}
+
 // FillNextChangeStartHead sets next_change_start_head to head on issue's row, in one statement,
 // only where the merge the row's next change starts its branch from names pull request number
 // (next_change_start_number) and no head (next_change_start_head is null), and answers whether it
@@ -1270,8 +1299,11 @@ func (s *Postgres) putMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string
 // alone: a start merge whose number changed since the read is of another pull request, whose head
 // it is not, and a start merge that names a head holds what its merge gave, which a read made later
 // does not replace. The statement takes the row's lock and tests the guard on the row as it stands
-// then, so a start written after the read, or a fill that ran first, wins over it. No other column
-// moves. An empty head or a number below 1 names no head of a merge, and is refused before
+// then, so a start written after the read (PutNextChangeStart), or a fill that ran first, wins over
+// it. No other column moves. The fill runs on the supervise lane (internal/daemon's
+// startMergedHead), outside the lock a fact's PutIssue holds, and PutIssue's update names none of
+// the start merge's columns, so a copy of the issue a fact read before the fill never writes the
+// head away. An empty head or a number below 1 names no head of a merge, and is refused before
 // anything is written. A written head keeps the issue among those its transaction wrote
 // (noteIssueWrite); false, which an issue with no start merge or no record answers as well, names
 // no issue.

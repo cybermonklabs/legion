@@ -422,7 +422,10 @@ type Issue struct {
 	// none. The merge snapshot (Merge) can be a linked merge of another repository, whose
 	// base and head name another repository's branch and commit, so the branch start reads this
 	// and never the snapshot (IssueBranchOf, workflow's nextChangeStartAt).
-	// FillNextChangeStartHead fills a head it lacks.
+	// Its writers are workflow's StartNextChange, through Store.PutNextChangeStart, which replaces
+	// it whole, FillNextChangeStartHead, which fills a head it lacks, PutIssue's insert of a new
+	// record, and the backfill of the migration that added its columns (20261206031656). PutIssue's
+	// update of a recorded issue leaves it, so a copy read before a write of it never writes it back.
 	NextChangeStart Merge
 	// BranchStartedGeneration is the newest generation of the issue whose start of the working
 	// copy at the issue's branch has run (StartAt, runtime's StartAtBranch), 0 for none. Every
@@ -3585,7 +3588,9 @@ type Store interface {
 	// issue's plan (Issue.ViewTask), whose phase is that task's: the workflow writes such a copy
 	// as the issue (workflow's putScope).
 	// It neither writes nor clears the merge snapshot (Issue.Merge): a whole new record of the
-	// issue keeps it.
+	// issue keeps it. It writes the start merge of a next change (Issue.NextChangeStart) only where
+	// it records a new issue, and leaves a recorded issue's to PutNextChangeStart and
+	// FillNextChangeStartHead.
 	PutIssue(ctx context.Context, tx pgx.Tx, issue Issue) error
 	// BindSlot records an effective approval, or marks that approval as owing a slot again.
 	BindSlot(ctx context.Context, tx pgx.Tx, issue string, binding SlotBinding) error
@@ -4258,6 +4263,13 @@ type Store interface {
 	// never-merged confirmation is taken all the same. A merge that names no pull request is
 	// refused.
 	PutMergeSnapshot(ctx context.Context, tx pgx.Tx, issue string, merge Merge) (bool, error)
+	// PutNextChangeStart writes start as the merge issue's next change starts its branch from
+	// (Issue.NextChangeStart), in this transaction, whole: a start whose Number is 0 names no merge,
+	// and the record then names none, and an empty Base or Head leaves that field empty. It writes
+	// those three fields alone, and refuses an issue with no record (Postgres.PutNextChangeStart).
+	// PutIssue writes them only where it records a new issue, so a copy read before this write
+	// never writes them back. workflow's StartNextChange writes each next change's start merge here.
+	PutNextChangeStart(ctx context.Context, tx pgx.Tx, issue string, start Merge) error
 	// FillNextChangeStartHead writes head, the final head a read of pull request number answered,
 	// as the head of the merge issue's next change starts its branch from
 	// (Issue.NextChangeStart.Head), in this transaction, and answers whether it wrote. It writes the

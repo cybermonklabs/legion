@@ -50,7 +50,8 @@ func ChangeInPlace(issue record.Issue) ChangePlace {
 // carried by the new generation, so the merge of this change ends them and no later reason starts
 // a second change for them; the record takes its next generation in place, at admitted with the
 // status todo, the merge snapshot, the mark of the close on checks and the count of changes
-// carried; the generation's facts are cleared with the gate kept
+// carried, and the merge its branch starts from is written beside it
+// (record.Store.PutNextChangeStart); the generation's facts are cleared with the gate kept
 // (record.Store.ClearChangeGeneration), so the change asks no person to approve the design again,
 // and that clear keeps the newest merge of the set as the snapshot (D6), by its own rule at one
 // merge time; the merge the change follows, by its repository and its number
@@ -98,7 +99,8 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	// The merge the change's branch starts from is read here, on the run the change leaves, before
-	// the clear below deletes that run's rows.
+	// the clear below deletes that run's rows. PutIssue leaves the start merge of a recorded issue
+	// as it stands, so it is written by a writer of its own once the record is.
 	start, err := e.branchStartOf(ctx, tx, issue)
 	if err != nil {
 		return err
@@ -133,6 +135,9 @@ func (e *Engine) StartNextChange(ctx context.Context, tx pgx.Tx, issue record.Is
 		return err
 	}
 	if err := e.WriteIssue(ctx, tx, started); err != nil {
+		return err
+	}
+	if err := e.store.PutNextChangeStart(ctx, tx, started.Key, start); err != nil {
 		return err
 	}
 	if err := e.store.MarkIssueMoved(ctx, tx, started.Key, now); err != nil {

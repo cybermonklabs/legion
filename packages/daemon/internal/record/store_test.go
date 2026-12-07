@@ -3815,6 +3815,76 @@ func TestFillNextChangeStartHeadGuardsTheStartMerge(t *testing.T) {
 	}
 }
 
+// PutNextChangeStart replaces the merge an issue's next change starts its branch from
+// (Issue.NextChangeStart) whole and moves no other field of the issue: a merge with a head written
+// over an earlier one stands as written, and a zero merge, the start of a change whose run merged
+// nothing in the issue's own repository, leaves all three columns null. Each write keeps the issue
+// among the transaction's writes (IssuesWritten). An issue with no record is refused, and nothing
+// is written.
+//
+// The fault it catches: a writer that skips a zero merge, which leaves an earlier change's start
+// merge for a change whose run merged nothing in the issue's own repository, so that change's
+// branch would start from the earlier change's merge.
+func TestPutNextChangeStartReplacesTheStartMergeWhole(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	st := migratedStore(t)
+	records := NewStore()
+
+	issue := issueFixture("ACME-1")
+	issue.Parent = nil
+	issue.NextChange = issue.Generation
+	issue.NextChangeStart = Merge{Number: 41, Base: "main"}
+	inTx(t, st, func(tx pgx.Tx) { must(t, records.PutIssue(ctx, tx, issue)) })
+	before := readIssue(t, st, records, issue.Key)
+	if before.NextChangeStart != issue.NextChangeStart {
+		t.Fatalf("premise: the recorded start merge = %+v, want %+v", before.NextChangeStart, issue.NextChangeStart)
+	}
+	put := func(name string, start Merge) {
+		t.Helper()
+		inTx(t, st, func(tx pgx.Tx) {
+			kept := WithIssueWrites(ctx)
+			if err := records.PutNextChangeStart(kept, tx, issue.Key, start); err != nil {
+				t.Fatalf("PutNextChangeStart(%s) = %v, want it written", name, err)
+			}
+			if got := IssuesWritten(kept); len(got) != 1 || got[0] != issue.Key {
+				t.Fatalf("PutNextChangeStart(%s) kept writes %v, want %s's alone", name, got, issue.Key)
+			}
+		})
+		after := readIssue(t, st, records, issue.Key)
+		if after.NextChangeStart != start {
+			t.Fatalf("after PutNextChangeStart(%s) the start merge = %+v, want %+v", name, after.NextChangeStart, start)
+		}
+		after.NextChangeStart = before.NextChangeStart
+		if !reflect.DeepEqual(after, before) {
+			t.Fatalf("PutNextChangeStart(%s) moved another field of the issue:\n got %+v\nwant %+v", name, *after, *before)
+		}
+	}
+
+	put("a merge with a head over an earlier one", Merge{Number: 42, Base: "release/v7.1", Head: strings.Repeat("a", 40)})
+	put("a zero merge", Merge{})
+	var nulls bool
+	inTx(t, st, func(tx pgx.Tx) {
+		must(t, tx.QueryRow(ctx, `select next_change_start_number is null and next_change_start_base is null and next_change_start_head is null
+			from issues where key = $1`, issue.Key).Scan(&nulls))
+	})
+	if !nulls {
+		t.Fatal("after PutNextChangeStart of a zero merge a start merge column holds a value, want all three null")
+	}
+
+	inTx(t, st, func(tx pgx.Tx) {
+		kept := WithIssueWrites(ctx)
+		err := records.PutNextChangeStart(kept, tx, "ACME-2", Merge{Number: 41, Base: "main"})
+		if err == nil || len(IssuesWritten(kept)) != 0 {
+			t.Fatalf("PutNextChangeStart of an issue with no record = %v and kept writes %v, want an error and nothing written", err, IssuesWritten(kept))
+		}
+		recorded, err := records.Issue(ctx, tx, "ACME-2")
+		if err != nil || recorded != nil {
+			t.Fatalf("after PutNextChangeStart of an issue with no record its record = %+v, %v; want none", recorded, err)
+		}
+	})
+}
+
 // CompleteMergeSnapshot fills the fields an incomplete merge snapshot lacks with one pull request's
 // merge, and no other: into a snapshot that names no pull request it writes the whole merge, into
 // one that names the merge's number it writes each field that names nothing and keeps each that

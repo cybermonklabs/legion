@@ -32,15 +32,20 @@ import (
 // branch at the default branch only where GitHub holds none, the change has no start at the branch,
 // and the start of a role that its first phase queues carries none, so the daemon's start neither
 // waits for a merged head nor tells the architect of one (startMergedHead and noStartMergedHead run
-// only for a start that carries it).
+// only for a start that carries it). In the fifth row a first next change starts from #42; that
+// change's run merges only acme/deploy#7001, linked on the issue, and a second next change starts:
+// it starts from no merge, and its record names none, so its branch row names no merge and it has
+// no start at the branch.
 //
 // The faults it catches: a branch start that reads the snapshot, under which the branch is read
 // against acme/deploy's head and left where it stands with a next-change-workspace notice (every
 // row fails); one that takes the first own-repository merge the daemon heard (the second row
 // fails); one that takes the own-repository merge the daemon applied last (the third row fails);
-// and a start at the default branch with no merged head where the run merged nothing in the
-// issue's own repository, whose role starts wait for a head no event ever gives (the fourth row
-// fails).
+// a start at the default branch with no merged head where the run merged nothing in the issue's
+// own repository, whose role starts wait for a head no event ever gives (the fourth row fails);
+// and a start that keeps the earlier change's start merge where the run it leaves merged nothing
+// in the issue's own repository, under which the second change's branch starts from #42 (the
+// fifth row fails).
 func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testing.T) {
 	t.Parallel()
 	nine := time.Date(2026, 11, 25, 9, 0, 0, 0, time.UTC)
@@ -107,6 +112,73 @@ func TestANextChangeResetsItsBranchFromTheOwnMergeBesideALinkedSnapshot(t *testi
 			}
 		})
 	}
+
+	t.Run("a second change whose run merged only a linked pull request of another repository", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := noCheckEngine()
+		root := stepRoot(t, pool, phase.Merging)
+		apply := applyFacts(t, pool, engine)
+		mustSpend(t, "the link of "+linkedPR, apply("linked", linkEvent(t, pool, root.Key, "", 2, deployLink)))
+		mustSpend(t, "the read of "+linkedPR, apply("read-6990", linkRead(root.Key, deployLink.Repo, deployLink.Number, record.PullRequestOpen, "fix/deploy")))
+		mustSpend(t, "#42's merge", apply("merged-42", own42))
+		mustSpend(t, "the merge of "+linkedPR, apply("merged-6990", linked))
+		closedDone(t, pool, root.Key, "the merge of "+linkedPR)
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+		})
+		first := storedIssue(t, pool, root.Key)
+		if at := nextChangeStartAt(first); !record.OnNextChange(first) || first.NextChangeStart.Number != own42.Number || at == nil || at.MergedHead != own42.HeadSHA {
+			t.Fatalf("premise: the first next change of %s starts from %+v at %+v, want #42 at %s", root.Key, first.NextChangeStart, at, own42.HeadSHA)
+		}
+
+		// The first change's run merges acme/deploy#7001 alone. The facts leave the issue in
+		// merging, since no merge of its own moves it out (closeAwaitingMerge), and no fact of this
+		// rig ends the change there, so the test ends it (Issue.NextChange) and stands the issue in
+		// verifying at that merge, as verifiesAtTheLinkedMerge does, where the judge of a close
+		// starts the next change (startChangeIfDue).
+		late := intake.PullRequestLink{Repo: deployLink.Repo, Number: 7001}
+		lateMerged := intake.PullRequestMerged{Repo: late.Repo, Number: late.Number, MergeSHA: "merge-7001", HeadSHA: "head-7001",
+			MergedAt: nine.Add(3 * time.Hour)}
+		first.Phase, first.Status = phase.Merging, "in_progress"
+		seedIssue(t, pool, first)
+		mustSpend(t, "the link of acme/deploy#7001", apply("linked-7001", linkEvent(t, pool, root.Key, "", 3, deployLink, late)))
+		mustSpend(t, "the read of acme/deploy#7001", apply("read-7001", linkRead(root.Key, late.Repo, late.Number, record.PullRequestOpen, "fix/late")))
+		mustSpend(t, "the merge of acme/deploy#7001", apply("merged-7001", lateMerged))
+		if pr := storedPullRequest(t, pool, late.Repo, late.Number); pr == nil || pr.State != record.PullRequestMerged || !pr.Linked {
+			t.Fatalf("premise: after its merge acme/deploy#7001 is %+v, want it merged and linked by %s", pr, root.Key)
+		}
+		ended := storedIssue(t, pool, root.Key)
+		if ended.Phase != phase.Merging || ended.Generation != first.Generation {
+			t.Fatalf("premise: after the merge of acme/deploy#7001 %s stands in %s at generation %d, want merging at %d: no merge of its own moved it",
+				root.Key, ended.Phase, ended.Generation, first.Generation)
+		}
+		ended.Phase, ended.Status, ended.NextChange = phase.Verifying, "testing", 0
+		seedIssue(t, pool, ended)
+		seedRecord(t, pool, func(tx pgx.Tx) error {
+			_, err := record.NewStore().PutMergeSnapshot(t.Context(), tx, root.Key, record.Merge{Number: lateMerged.Number, Head: lateMerged.HeadSHA,
+				SHA: lateMerged.MergeSHA, Base: "main", Repo: lateMerged.Repo, MergedAt: lateMerged.MergedAt})
+			return err
+		})
+
+		factTx(t, pool, engine, func(ctx context.Context, tx pgx.Tx) error {
+			return engine.StartNextChange(ctx, tx, storedIssue(t, pool, root.Key), nil, ChangePlace{})
+		})
+		second := storedIssue(t, pool, root.Key)
+		if !record.OnNextChange(second) || second.Generation != first.Generation+1 {
+			t.Fatalf("premise: after the second start %s stands on generation %d with the next change %d, want the next change %d",
+				root.Key, second.Generation, second.NextChange, first.Generation+1)
+		}
+		if second.NextChangeStart != (record.Merge{}) {
+			t.Fatalf("the second next change of %s starts from %+v, want no merge: its run merged nothing in its own repository", root.Key, second.NextChangeStart)
+		}
+		if from := record.IssueBranchOf(second).From; from != nil {
+			t.Fatalf("the branch row of %s's second next change starts from %+v, want no merge", root.Key, from)
+		}
+		if at := nextChangeStartAt(second); at != nil {
+			t.Fatalf("the start of %s's working copy on its second next change = %+v, want no start at the branch", root.Key, at)
+		}
+	})
 }
 
 // verifiesAtTheLinkedMerge stands key, whose own pull request closed with no merge and whose linked

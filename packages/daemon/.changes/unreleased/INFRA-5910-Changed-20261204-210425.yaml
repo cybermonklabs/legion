@@ -73,8 +73,9 @@ body: |-
     repository, and the read of a workspace leaves that merge's head out of its work as it leaves the
     snapshot's; where the run merged nothing there, the change's roles start with no start at the
     branch and wait for no merged head, and the branch is made at the default branch only where
-    GitHub holds none. The
-    merge of a linked pull request, into
+    GitHub holds none. A write of an earlier issue copy no longer erases a head filled for that
+    start merge. Each change replaces its start merge through a separate writer, including a change
+    whose run merged nothing in its own repository. The merge of a linked pull request, into
     the default branch or into another issue's branch, judges the close again; the task's own pull
     request, linked or not, is the task's own, in a run with no plan rows too, and its merge into
     another issue's branch is a stacked merge. A pull request closed without a merge while another

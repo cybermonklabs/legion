@@ -322,11 +322,13 @@ func TestEachOpenPullRequestIsReviewedAndMerged(t *testing.T) {
 // moment the daemon hears it. A merge that leaves the issue in merging opens no check, since no
 // look runs while the issue is in the workflow (record.WhyLookDoesNotHold), and the read of the
 // checks after the close's move into verifying opens both checks and queues the first look of
-// each, one the outbox runs.
+// each, one the outbox runs. A person's done on such a root after both merges, before any read of
+// its checks, is the root's leave at done (leave), and that leave opens both checks as well.
 //
-// The fault it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
+// The faults it catches: an opening of the snapshot's check alone (openCheckAtRead on Issue.Merge),
 // under which the merge GitHub made first, the task's own in one row and the linked one in the
-// other, is never checked.
+// other, is never checked; and a root's leave at done that opens the check of one merge of its run
+// alone, under which the other merge is never checked (the last row).
 func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 	t.Parallel()
 	ownMerge := intake.PullRequestMerged{Repo: "sjawhar/legion", Number: 42, MergeSHA: "merge-a", HeadSHA: "head"}
@@ -434,5 +436,42 @@ func TestEachMergeOpensItsOwnProductionCheck(t *testing.T) {
 		mustSpend(t, "a repeat merge event after the read", apply("merged-6990", deployMerged))
 		noCheckOneNotice("the merge event after the read")
 		stillOpen(t, pool, root.Key, phase.Merging, "the merge of "+linkedPR+" with "+ownPR+" open")
+	})
+
+	t.Run("a person's done on the root after both merges opens the check of each", func(t *testing.T) {
+		t.Parallel()
+		pool := migratedPool(t)
+		engine := returnEngine()
+		clock := &checkClock{now: stepClock}
+		engine.cfg.Clock, engine.cfg.ProductionCheckRole, engine.cfg.ProductionCheckBound = clock.Now, claim.RoleTester, checkBound
+		root := stepRoot(t, pool, phase.Merging)
+		apply := applyFacts(t, pool, engine)
+		linkDeploy(t, pool, apply, root.Key, "", 2, "fix/deploy")
+		own, linked := ownMerge, deployMerged
+		own.MergedAt = clock.now
+		mustSpend(t, "merged-42", apply("merged-42", own))
+		clock.now = clock.now.Add(time.Minute)
+		linked.MergedAt = clock.now
+		mustSpend(t, "merged-6990", apply("merged-6990", linked))
+		closedDone(t, pool, root.Key, "merged-6990, the second merge")
+		if check := productionCheck(t, pool, root.Key); check != nil {
+			t.Fatalf("premise: before the person's done the check of %s = %+v, want none: nothing read its checks", root.Key, check)
+		}
+
+		done := linksOf(root.Key, 3, record.DoneStatus, deployLink)
+		done.Type = "issue.closed"
+		mustSpend(t, "a person's done on "+root.Key, apply("done-"+root.Key, done))
+		if got := storedIssue(t, pool, root.Key); got.Phase != phase.Done {
+			t.Fatalf("premise: after a person's done %s stands in %s at %s, want done", root.Key, got.Phase, got.Status)
+		}
+		after := "a person's done on " + root.Key + " after both merges"
+		checks := checkOfEachMerge(t, pool, root.Key, after,
+			record.Merge{Repo: own.Repo, Number: own.Number, SHA: own.MergeSHA},
+			record.Merge{Repo: linked.Repo, Number: linked.Number, SHA: linked.MergeSHA})
+		for _, check := range checks {
+			if !check.Open() {
+				t.Fatalf("after %s the check of %s#%d = %+v, want it open", after, check.Repo, check.Number, check)
+			}
+		}
 	})
 }

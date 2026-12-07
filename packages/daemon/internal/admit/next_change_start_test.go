@@ -57,11 +57,15 @@ func nextChangeRecord(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	t.Helper()
 	recorded := issue(t, pool, key)
 	recorded.NextChange, recorded.NextChanges = changeGeneration, 1
-	recorded.NextChangeStart = record.Merge{Number: 41, Base: changeBase}
 	putIssue(t, pool, recorded)
 	inTx(t, pool, func(tx pgx.Tx) {
 		ctx := context.Background()
 		store := record.NewStore()
+		// PutIssue leaves the start merge of a recorded issue as it stands, so the fixture writes it
+		// as the change's start does (record.Store.PutNextChangeStart).
+		if err := store.PutNextChangeStart(ctx, tx, key, record.Merge{Number: 41, Base: changeBase}); err != nil {
+			t.Fatalf("record the merge %s's next change starts from: %v", key, err)
+		}
 		if written, err := store.PutMergeSnapshot(ctx, tx, key, record.Merge{Number: 41, Base: changeBase, Repo: "acme/widgets"}); err != nil || !written {
 			t.Fatalf("record the merge %s's next change follows = %t, %v; want it written", key, written, err)
 		}
