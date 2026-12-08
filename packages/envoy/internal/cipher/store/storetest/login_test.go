@@ -95,11 +95,18 @@ func TestALoginsCleanupDropsWhatItOwnsWhileAnotherRolesBackendIsOnIt(t *testing.
 		// The create and the turn of JIT off are one create span of t's (testdbcost).
 		create := testdbcost.Start(t, "create", "cipher.storetest.loginCleanup", testdbcost.String("database", "test"),
 			testdbcost.String("from", "empty"), testdbcost.DB(made))
-		for _, statement := range []string{"create database " + made + " strategy file_copy", testdb.WithoutJIT(made)} {
-			if _, err := owner.Exec(ctx, statement); err != nil {
-				create.End(err)
-				t.Fatalf("%s as the login %s: %v", statement, role, err)
-			}
+		statement := "create database " + made + " strategy file_copy"
+		if err := create.Statement(func() error {
+			_, err := owner.Exec(ctx, statement)
+			return err
+		}); err != nil {
+			create.End(err)
+			t.Fatalf("%s as the login %s: %v", statement, role, err)
+		}
+		withoutJIT := testdb.WithoutJIT(made)
+		if _, err := owner.Exec(ctx, withoutJIT); err != nil {
+			create.End(err)
+			t.Fatalf("%s as the login %s: %v", withoutJIT, role, err)
 		}
 		create.End(nil)
 		// A copy made as the login, which databaseOn's cleanup drops before testdb.DatabaseOn's own

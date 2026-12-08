@@ -256,7 +256,10 @@ func dropRoleAfterTestDatabase(t *testing.T, s *Store, role string) {
 		defer admin.Close(ctx)
 		exec = admin.Exec
 		statement := "drop database if exists " + database + " with (force)"
-		_, err := admin.Exec(ctx, statement)
+		err := drop.Statement(func() error {
+			_, err := admin.Exec(ctx, statement)
+			return err
+		})
 		drop.End(err)
 		if err != nil {
 			t.Errorf("%s: %v", statement, err)

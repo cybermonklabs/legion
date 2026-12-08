@@ -125,7 +125,10 @@ func migratedTemplate(t *testing.T, empty emptyDatabase, all []migrations.Migrat
 	}
 	create := testdbcost.Start(t, "create", "store.migratedTemplate", testdbcost.String("database", "template"),
 		testdbcost.String("from", source), testdbcost.DB(name))
-	if _, err := empty.admin.Exec(ctx, "create database "+name+from+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := empty.admin.Exec(ctx, "create database "+name+from+" strategy file_copy")
+		return err
+	}); err != nil {
 		create.End(err)
 		t.Fatalf("create the template %s: %v", name, err)
 	}
@@ -200,7 +203,10 @@ func cloneInto(t *testing.T, store *Store, empty emptyDatabase, template string)
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "daemon.store.migrateThrough", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(empty.name))
-	if _, err := empty.admin.Exec(ctx, "create database "+empty.name+" template "+template+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := empty.admin.Exec(ctx, "create database "+empty.name+" template "+template+" strategy file_copy")
+		return err
+	}); err != nil {
 		create.End(err)
 		return fmt.Errorf("create it from %s: %w", template, err)
 	}
@@ -244,7 +250,10 @@ func dropMigratedTemplates(code int) int {
 	defer conn.Close(context.Background())
 	for _, name := range made {
 		drop := testdbcost.Start(nil, "drop", "store.TestMain", testdbcost.String("database", "template"), testdbcost.DB(name))
-		_, err := conn.Exec(ctx, "drop database if exists "+name+" with (force)")
+		err := drop.Statement(func() error {
+			_, err := conn.Exec(ctx, "drop database if exists "+name+" with (force)")
+			return err
+		})
 		drop.End(err)
 		if err != nil {
 			failed("drop the template database %s: %v", name, err)

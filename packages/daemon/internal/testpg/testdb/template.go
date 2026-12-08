@@ -64,7 +64,10 @@ func (s *Template) Clone(t testing.TB, prefix string) string {
 	}
 	span := testdbcost.Start(t, "create", "testdb.Template", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(name))
-	if _, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy"); err != nil {
+	if err := span.Statement(func() error {
+		_, err := s.admin.Exec(context.Background(), "create database "+name+" template "+s.template+" strategy file_copy")
+		return err
+	}); err != nil {
 		span.End(err)
 		t.Fatalf("clone %s from the template: %v", name, err)
 	}
@@ -174,7 +177,10 @@ func (s *Template) prepare(dsn string) (err error) {
 	if templateURL, err = PoolBounded(dsn, templateURL); err != nil {
 		return err
 	}
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := span.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		return err
+	}); err != nil {
 		return fmt.Errorf("create the template database: %w", err)
 	}
 	s.template = name

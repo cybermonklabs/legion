@@ -156,14 +156,17 @@ func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T)
 				parent.Cleanup(func() {
 					statement := "drop database if exists " + pgx.Identifier{cleanupDatabase}.Sanitize() + " with (force)"
 					drop := testdbcost.Start(parent, "drop", "store.setunsetCleanup", testdbcost.String("database", "test"), testdbcost.DB(cleanupDatabase))
-					_, err := admin.Exec(context.Background(), statement)
+					err := drop.Statement(func() error {
+						_, err := admin.Exec(context.Background(), statement)
+						return err
+					})
 					drop.End(err)
 					if err != nil {
 						parent.Errorf("compensate for the scenario's cleanup: %s: %v", statement, err)
 					}
-					statement = "drop role if exists " + pgx.Identifier{cleanupRole}.Sanitize()
-					if _, err := admin.Exec(context.Background(), statement); err != nil {
-						parent.Errorf("compensate for the scenario's cleanup: %s: %v", statement, err)
+					dropRole := "drop role if exists " + pgx.Identifier{cleanupRole}.Sanitize()
+					if _, err := admin.Exec(context.Background(), dropRole); err != nil {
+						parent.Errorf("compensate for the scenario's cleanup: %s: %v", dropRole, err)
 					}
 				})
 				setunset.Value(t, "dropRoleAfterTestDatabase's input: %s, %s", setunset.Normalize(database.Pool.Config().ConnConfig.Database), setunset.Normalize(role))
@@ -263,7 +266,10 @@ func TestTheTemplateDropsReturnTheSameErrorsWithTheRecorderSetAndUnset(t *testin
 					t.Errorf("clear the ladder's template mark during cleanup: %v", err)
 				}
 				drop := testdbcost.Start(t, "drop", "store.setunsetCleanup", testdbcost.String("database", "template"), testdbcost.DB(name))
-				_, err := observer.Exec(ctx, "drop database if exists "+quoted+" with (force)")
+				err := drop.Statement(func() error {
+					_, err := observer.Exec(ctx, "drop database if exists "+quoted+" with (force)")
+					return err
+				})
 				drop.End(err)
 				if err != nil {
 					t.Errorf("drop the ladder's known template during cleanup: %v", err)

@@ -726,7 +726,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		}
 	}
 	template, err := createFrom(template, again, func(from string) error {
-		created = adminExec(t, cloneStatement(name, from), timing)
+		created = adminExec(t, cloneStatement(name, from), timing, span)
 		return created
 	})
 	if err != nil {
@@ -737,7 +737,7 @@ func createTestDatabase(t testing.TB, name, template string, again func() (strin
 		t.Fatalf("clone isolated database from template %s: %v", template, err)
 	}
 	testcleanup.Add(t, func() { dropDatabase(name) })
-	err = adminExec(t, testdb.WithoutJIT(name), timing)
+	err = adminExec(t, testdb.WithoutJIT(name), timing, nil)
 	span.End(err)
 	if err != nil {
 		if template == emptyTemplate {
@@ -1117,7 +1117,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// The template is a file copy of from, for the reason each clone of it is one.
 		if _, err := createFrom(from, resolve, func(from string) error {
-			created = adminExecUntil(end, bounded, cloneStatement(name, from), nil)
+			created = adminExecUntil(end, bounded, cloneStatement(name, from), nil, span)
 			return created
 		}); err != nil {
 			entry.err = fmt.Errorf("create template database: %w", err)
@@ -1125,7 +1125,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// Named once it exists, so Run drops exactly the templates that were made.
 		entry.name = name
-		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), nil); err != nil {
+		if err := adminExecUntil(end, bounded, testdb.WithoutJIT(name), nil, nil); err != nil {
 			entry.err = fmt.Errorf("turn JIT off on the template database: %w", err)
 			return
 		}
@@ -1140,7 +1140,7 @@ func makeTemplate(key string, end time.Time, bounded bool, from string, again fu
 		}
 		// Postgres refuses to clone a database another session is connected to. Refusing
 		// connections to the template keeps any stray session from making a clone wait or fail.
-		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false", nil); err != nil {
+		if err := adminExecUntil(end, bounded, "alter database "+name+" with allow_connections false", nil, nil); err != nil {
 			entry.err = fmt.Errorf("close template database to connections: %w", err)
 			return
 		}
@@ -1158,9 +1158,9 @@ func cloneStatement(name, template string) string {
 // adminExec runs statement, one a test makes (clone, Empty), on the admin pool, its wait for one of
 // the pool's connections bounded by t's connect end (testdb.ConnectEnd): adminExecUntil, which
 // says why.
-func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
+func adminExec(t testing.TB, statement string, timing *cloneTiming, span *testdbcost.Span) error {
 	end, bounded := testdb.ConnectEnd(t)
-	return adminExecUntil(end, bounded, statement, timing)
+	return adminExecUntil(end, bounded, statement, timing, span)
 }
 
 // adminExecUntil runs statement on the admin pool: one a test makes (adminExec, and makeTemplate
@@ -1193,7 +1193,7 @@ func adminExec(t testing.TB, statement string, timing *cloneTiming) error {
 // its bound.
 //
 // A non-nil timing records the wait and the statement's run in the clone summary.
-func adminExecUntil(end time.Time, bounded bool, statement string, timing *cloneTiming) error {
+func adminExecUntil(end time.Time, bounded bool, statement string, timing *cloneTiming, span *testdbcost.Span) error {
 	connection, err := acquireAdminUntil(end, bounded, timing)
 	if err != nil {
 		return err
@@ -1203,7 +1203,10 @@ func adminExecUntil(end time.Time, bounded bool, statement string, timing *clone
 	if timing != nil {
 		executing = time.Now()
 	}
-	_, err = connection.Exec(context.Background(), statement)
+	err = span.Statement(func() error {
+		_, err := connection.Exec(context.Background(), statement)
+		return err
+	})
 	if timing != nil {
 		timing.end = time.Now()
 		timing.create += timing.end.Sub(executing)
@@ -1546,7 +1549,7 @@ func goDrop(database string, template bool) {
 	shared.drops.Go(func() {
 		span := testdbcost.Start(nil, "drop", "storetest.dropThenForce", testdbcost.String("database", kind),
 			testdbcost.Bool("background", true), testdbcost.DB(database))
-		failure, attempts := dropThenForce(database, statement, what)
+		failure, attempts := dropThenForce(database, statement, what, span)
 		span.Set(testdbcost.Int("attempts", attempts))
 		var failed error
 		if failure != "" {
@@ -1564,12 +1567,14 @@ func goDrop(database string, template bool) {
 
 // teardownExec runs statement, a drop of database, on the admin pool under teardown, and keeps it
 // as the statement database's drop runs (shared.dropping).
-func teardownExec(database, statement string) error {
+func teardownExec(database, statement string, span *testdbcost.Span) error {
 	shared.dropMu.Lock()
 	shared.dropping[database] = statement
 	shared.dropMu.Unlock()
-	_, err := shared.admin.Exec(teardown, statement)
-	return err
+	return span.Statement(func() error {
+		_, err := shared.admin.Exec(teardown, statement)
+		return err
+	})
 }
 
 // dropDatabase drops name, a test's database, without waiting for it; Main waits for every drop,
@@ -1603,12 +1608,12 @@ func dropDatabase(name string) {
 // the server. The force ends the session. That hides no leak: the template failed as its Fill
 // returned, with an error that named the Filled's key (fillThroughStore, noSessionLeftOpen), and
 // every test that asked for it failed with that error.
-func dropThenForce(name, statement, what string) (failure string, attempts int) {
+func dropThenForce(name, statement, what string, span *testdbcost.Span) (failure string, attempts int) {
 	deadline := time.Now().Add(dropWindow)
 	var err error
 	for {
 		attempts++
-		if err = teardownExec(name, statement); err == nil {
+		if err = teardownExec(name, statement, span); err == nil {
 			return "", attempts
 		}
 		var pgError *pgconn.PgError
@@ -1618,7 +1623,7 @@ func dropThenForce(name, statement, what string) (failure string, attempts int) 
 		time.Sleep(dropPause)
 	}
 	attempts++
-	forced := teardownExec(name, statement+" with (force)")
+	forced := teardownExec(name, statement+" with (force)", span)
 	if forced == nil {
 		return "", attempts
 	}

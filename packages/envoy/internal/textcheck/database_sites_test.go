@@ -140,3 +140,10 @@ func variableNamers(t *testing.T, variable string) []string {
 	slices.Sort(namers)
 	return namers
 }
+
+func (w *workWalk) statementExempt(f *funcFacts) bool {
+	_, exempt := w.exempt.sites[f.key()]
+	return exempt
+}
+
+func (w *workWalk) statementDelegate(f *funcFacts) string { return f.delegate }

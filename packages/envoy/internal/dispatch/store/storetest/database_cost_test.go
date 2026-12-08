@@ -130,6 +130,9 @@ func TestTheHarnessRecordsASpanForEachDatabaseItMakes(t *testing.T) {
 				t.Errorf("%s span of %s for %s: %s = %v, want %v", want.kind, want.key, want.db, name, attrs[name], value)
 			}
 		}
+		if want.kind == "create" || want.kind == "drop" {
+			requireStatementOutcome(t, line, want.kind, true, "")
+		}
 	}
 	if line, _, ok := spanOf(lines, "prepare", "storetest.OpenFrom", template); ok {
 		if seconds, _ := line["seconds"].(float64); seconds < waited.Seconds() {
@@ -317,4 +320,112 @@ func TestTheHarnessChangesNoSettingOfTheServer(t *testing.T) {
 	}
 	t.Logf("%d server settings and %d role settings read equal before and after; pg_file_settings read: %v (%d rows)",
 		len(after.settings), len(after.roleSettings), after.filesRead, len(after.fileSettings))
+}
+
+// requireStatementOutcome reads the per-physical-statement array, not the helper's error.
+func requireStatementOutcome(t *testing.T, line map[string]any, kind string, success bool, state string) {
+	t.Helper()
+	attrs, _ := line["attrs"].(map[string]any)
+	raw, ok := attrs["statements"].([]any)
+	if !ok || len(raw) == 0 {
+		t.Fatalf("%s span has no statement array: %v", kind, line)
+	}
+	if attrs["statement"] != "ran" {
+		t.Errorf("statement = %v, want ran", attrs["statement"])
+	}
+	outcome := "created"
+	if kind == "drop" {
+		outcome = "dropped"
+	}
+	for i, item := range raw {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			t.Fatalf("statement %d is not an object: %v", i, item)
+		}
+		start, hasStart := entry["stmt_start"].(float64)
+		seconds, hasSeconds := entry["stmt_seconds"].(float64)
+		begin, _ := line["start"].(float64)
+		duration, _ := line["seconds"].(float64)
+		if !hasStart || !hasSeconds || seconds < 0 || start < begin-0.000002 || start+seconds > begin+duration+0.000002 {
+			t.Errorf("statement interval is outside its helper: %v", line)
+		}
+		if i == len(raw)-1 {
+			if entry[outcome] != success {
+				t.Errorf("%s = %v, want %t", outcome, entry[outcome], success)
+			}
+			if state != "" && entry["sqlstate"] != state {
+				t.Errorf("sqlstate = %v, want %s", entry["sqlstate"], state)
+			}
+			if success {
+				for _, key := range []string{"sqlstate", "pg_file", "pg_line", "pg_routine"} {
+					if _, exists := entry[key]; exists {
+						t.Errorf("successful statement retained %s: %v", key, entry)
+					}
+				}
+			}
+		}
+	}
+	for _, key := range []string{"created", "dropped", "sqlstate", "pg_file", "pg_line", "pg_routine", "stmt_start", "stmt_seconds"} {
+		if _, exists := attrs[key]; exists {
+			t.Errorf("%s is duplicated on the helper envelope", key)
+		}
+	}
+}
+
+func TestTheHarnessRecordsAMissingTemplateStatementOutcome(t *testing.T) {
+	// Not parallel: testdbcost.Divert changes the process environment.
+	ready(t)
+	dir := testdbcost.Divert(t)
+	testcleanup.Add(t, func() { WaitForDrops(t) })
+	name, err := testdb.NewDatabaseName("storetest_outcome")
+	if err != nil {
+		t.Fatal(err)
+	}
+	missing, err := testdb.NewDatabaseName("storetest_missing_template")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, fatal := failuresOf(t, func(tb testing.TB) { createTestDatabase(tb, name, missing, nil, nil) })
+	if fatal == "" {
+		t.Fatal("the missing-template clone did not fail")
+	}
+	line, _, found := spanOf(spanLines(t, dir), "create", "storetest.clone", name)
+	if !found {
+		t.Fatal("the refused clone wrote no create span")
+	}
+	if line["error"] != true {
+		t.Errorf("refused clone has helper error %v", line["error"])
+	}
+	requireStatementOutcome(t, line, "create", false, "3D000")
+}
+
+func TestDatabaseOnRecordsNoStatementWhenItsAdminConnectFails(t *testing.T) {
+	// Not parallel: testdbcost.Divert changes the process environment.
+	dir := testdbcost.Divert(t)
+	_, fatal := failuresOf(t, func(tb testing.TB) {
+		testdb.DatabaseOn(tb, "postgres://127.0.0.1:1/postgres?sslmode=disable&connect_timeout=1", "", "storetest_no_statement")
+	})
+	if fatal == "" {
+		t.Fatal("the refused admin connection did not fail")
+	}
+	found := 0
+	for _, line := range spanLines(t, dir) {
+		if line["kind"] != "create" || line["key"] != "testdb.DatabaseOn" || line["test"] != t.Name() {
+			continue
+		}
+		found++
+		attrs, _ := line["attrs"].(map[string]any)
+		entries, array := attrs["statements"].([]any)
+		if !array || len(entries) != 0 || attrs["statement"] != "not run" || line["error"] != true {
+			t.Errorf("admin connect failure is not an empty not-run span: %v", line)
+		}
+		for _, key := range []string{"created", "dropped", "sqlstate", "pg_file", "pg_line", "pg_routine", "stmt_start", "stmt_seconds"} {
+			if _, exists := attrs[key]; exists {
+				t.Errorf("admin connect failure established %s: %v", key, line)
+			}
+		}
+	}
+	if found != 1 {
+		t.Errorf("got %d failed-connect spans, want one", found)
+	}
 }

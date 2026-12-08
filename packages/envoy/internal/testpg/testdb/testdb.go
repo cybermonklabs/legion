@@ -85,7 +85,9 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 		defer conn.release()
 		// A copy of the source's files: created the default way, through the write-ahead log, an
 		// empty database costs 4.4 MB of log (docs/testing.md, "A database a Go test creates").
-		err = adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+		err = create.Statement(func() error {
+			return adminExec(conn.Conn, server.Host, "create database "+pgx.Identifier{name}.Sanitize()+from+" strategy file_copy")
+		})
 	}
 	if err == nil {
 		t.Cleanup(func() {
@@ -95,7 +97,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 			conn, err := acquireAdmin(t, pool, adminURL, server.Host, name)
 			if err == nil {
 				defer conn.release()
-				if err = Drop(ctx, conn.Conn, name); err != nil {
+				if err = Drop(ctx, conn.Conn, name, drop); err != nil {
 					err = fmt.Errorf("drop the test database on %s: %w", server.Host, err)
 				}
 			}
@@ -136,7 +138,7 @@ func databaseOn(t testing.TB, pool *pgxpool.Pool, adminURL, template, prefix str
 //
 // IF EXISTS covers a cleanup that already dropped the database before dropping a role with
 // objects in it, such as internal/dispatch/store's dropRoleAfterTestDatabase.
-func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
+func Drop(ctx context.Context, conn *pgx.Conn, name string, span *testdbcost.Span) error {
 	const terminate = "select pg_terminate_backend(pid) from pg_stat_activity" +
 		" where datname = $1 and backend_type = 'client backend' and pid <> pg_backend_pid()"
 	statement := dropStatement(name)
@@ -161,7 +163,10 @@ func Drop(ctx context.Context, conn *pgx.Conn, name string) error {
 		if _, err := conn.Exec(ctx, terminate, name); err != nil {
 			return failed(fmt.Sprintf("%s for database %q", terminate, name), err)
 		}
-		_, err := conn.Exec(ctx, statement)
+		err := span.Statement(func() error {
+			_, err := conn.Exec(ctx, statement)
+			return err
+		})
 		if err == nil {
 			return nil
 		}

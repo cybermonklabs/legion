@@ -433,7 +433,10 @@ func buildProductionTemplate(server string) (applied []Migration, askWaitsOnPers
 		return nil, Migration{}, err
 	}
 	create.Set(testdbcost.DB(name))
-	if _, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+pgx.Identifier{name}.Sanitize()+" strategy file_copy")
+		return err
+	}); err != nil {
 		return nil, Migration{}, fmt.Errorf("create the template database %s: %w", name, err)
 	}
 	p.name = name
@@ -559,7 +562,7 @@ func dropProductionTemplate(bound time.Time) (err error) {
 		return fmt.Errorf("connect to the server's postgres database: %w", err)
 	}
 	defer admin.Close(context.Background())
-	return testdb.Drop(ctx, admin, p.name)
+	return testdb.Drop(ctx, admin, p.name, drop)
 }
 
 // productionCatalog gives the test a database of its own that holds the Dispatch store's catalog

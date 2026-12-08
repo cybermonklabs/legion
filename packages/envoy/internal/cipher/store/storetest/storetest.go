@@ -252,7 +252,10 @@ func makeTemplateOn(raw string, c clock.Clock) (string, error) {
 	// drop drops database, timed as a drop span of key.
 	drop := func(key, database string) error {
 		span := testdbcost.Start(nil, "drop", key, testdbcost.String("database", "template"), testdbcost.DB(database))
-		_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+		err := span.Statement(func() error {
+			_, err := conn.Exec(ctx, "drop database if exists "+pgx.Identifier{database}.Sanitize()+" with (force)")
+			return err
+		})
 		span.End(err)
 		return err
 	}
@@ -287,7 +290,7 @@ func makeTemplateOn(raw string, c clock.Clock) (string, error) {
 	defer cancel()
 	for _, leftover := range leftovers {
 		span := testdbcost.Start(nil, "drop", "cipher.storetest.leftover", testdbcost.String("database", "template"), testdbcost.DB(leftover))
-		err := testdb.Drop(sweep, conn, leftover)
+		err := testdb.Drop(sweep, conn, leftover, span)
 		span.End(err)
 		if err != nil {
 			return "", fmt.Errorf("drop the unfinished template build %s: %w", leftover, err)
@@ -318,7 +321,10 @@ func makeBuild(ctx context.Context, conn *pgx.Conn, server *url.URL, build strin
 	create := testdbcost.Start(nil, "create", "cipher.storetest.template", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"), testdbcost.DB(build))
 	defer func() { create.End(err) }()
-	if _, err := conn.Exec(ctx, "create database "+build+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+build+" strategy file_copy")
+		return err
+	}); err != nil {
 		return fmt.Errorf("create the template build: %w", err)
 	}
 	// The migrations run as production's do, with JIT off. Each copy of the template takes the

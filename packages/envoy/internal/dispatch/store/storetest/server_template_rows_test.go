@@ -116,7 +116,10 @@ func dropDatabases(t testing.TB, conn *pgx.Conn, names ...string) {
 	t.Helper()
 	for _, name := range names {
 		drop := testdbcost.Start(t, "drop", "storetest_test.dropDatabases", testdbcost.String("database", "test"), testdbcost.DB(name))
-		_, err := conn.Exec(context.Background(), "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+		err := drop.Statement(func() error {
+			_, err := conn.Exec(context.Background(), "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+			return err
+		})
 		drop.End(err)
 		if err != nil {
 			t.Errorf("drop the row's database %s: %v", name, err)
@@ -163,7 +166,10 @@ func createRowDatabase(t testing.TB, conn *pgx.Conn, name string) {
 	ctx := context.Background()
 	create := testdbcost.Start(t, "create", "storetest_test.createRowDatabase", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
-	if _, err := conn.Exec(ctx, cloneStatement(name, emptyTemplate)); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, cloneStatement(name, emptyTemplate))
+		return err
+	}); err != nil {
 		create.End(err)
 		t.Fatalf("make the database %s by hand: %v", name, err)
 	}
@@ -185,7 +191,10 @@ func cloneRowTemplate(t testing.TB, conn *pgx.Conn, s scheme, template string) s
 	clone := randomName(t, s.prefix+"clone_")
 	create := testdbcost.Start(t, "create", "storetest_test.cloneRowTemplate", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(clone))
-	if _, err := conn.Exec(ctx, cloneStatement(clone, template)); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, cloneStatement(clone, template))
+		return err
+	}); err != nil {
 		create.End(err)
 		t.Fatalf("clone the template %s: %v", template, err)
 	}

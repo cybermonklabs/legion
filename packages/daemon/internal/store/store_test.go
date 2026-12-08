@@ -84,7 +84,10 @@ func emptyStore(t *testing.T) *Store {
 	t.Cleanup(admin.Close)
 
 	// A file copy of template1 (docs/testing.md, "A database a Go test creates").
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := span.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		return err
+	}); err != nil {
 		span.End(err)
 		t.Fatalf("create %s: %v", name, err)
 	}

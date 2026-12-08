@@ -167,7 +167,10 @@ func dropDatabase(t *testing.T, conn *pgx.Conn, name string) {
 	}
 	drop := testdbcost.Start(t, "drop", "cipher.storetest.dropDatabase", testdbcost.String("database", kind), testdbcost.DB(name))
 	statement := "drop database if exists " + pgx.Identifier{name}.Sanitize() + " with (force)"
-	_, err := conn.Exec(context.Background(), statement)
+	err := drop.Statement(func() error {
+		_, err := conn.Exec(context.Background(), statement)
+		return err
+	})
 	drop.End(err)
 	if err != nil {
 		t.Errorf("%s: %v", statement, err)

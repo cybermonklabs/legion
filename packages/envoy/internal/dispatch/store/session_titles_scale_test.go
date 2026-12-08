@@ -131,15 +131,19 @@ func runSessionTitlesBootScale(t *testing.T, admin url.URL, newest, floor, load 
 	name := "dispatch_titles_scale_" + randomDatabaseSuffix(t)
 	create := testdbcost.Start(t, "create", "store.runSessionTitlesBootScale", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+" strategy file_copy")
+	adminExec(t, admin, "create database "+name+" strategy file_copy", create)
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.runSessionTitlesBootScale", testdbcost.String("database", "test"), testdbcost.DB(name))
-		adminExec(t, admin, "drop database if exists "+name+" with (force)")
+		adminExec(t, admin, "drop database if exists "+name+" with (force)", drop)
 		drop.End(nil)
 	})
 	// JIT off, as on production's Cloud SQL, so the boot this measures runs its statements as
 	// production's does (testdb.WithoutJIT; docs/testing.md, "A database a Go test creates").
-	adminExec(t, admin, testdb.WithoutJIT(name))
+	statement := testdb.WithoutJIT(name)
+	if err := execOnAdmin(admin, statement, nil); err != nil {
+		create.End(err)
+		t.Fatalf("%s: %v", statement, err)
+	}
 	create.End(nil)
 	database, err := Open(ctx, databaseOn(admin, name))
 	if err != nil {

@@ -1,6 +1,6 @@
 package textcheck
 
-//ci:reads packages/envoy/** databaseWork walks every .go file under packages/envoy (../.., infra included) for TestEveryCreatedDatabaseIsRecorded, TestEveryDroppedDatabaseIsRecorded, TestEveryRenamedDatabaseIsRecorded, TestEveryShippedMigrationATestRunsIsTimed, TestEveryServerATestStartsIsRead and TestEverySharedSeedIsTimed
+//ci:reads packages/envoy/** databaseWork walks every .go file under packages/envoy (../.., infra included) for TestEveryCreatedDatabaseIsRecorded, TestEveryDroppedDatabaseIsRecorded, TestEveryRenamedDatabaseIsRecorded, TestEveryDatabaseStatementRecordsItsOutcome, TestEveryShippedMigrationATestRunsIsTimed, TestEveryServerATestStartsIsRead and TestEverySharedSeedIsTimed
 //ci:reads .github/** variableNamers, which the M2 tests call for each exempt site they judge (TestEveryCreatedDatabaseIsRecorded), walks ../../../../.github and reads every file under it
 //ci:reads packages/**/*.sh !**/node_modules/** variableNamers walks ../../.. (TestEveryCreatedDatabaseIsRecorded) and reads every .sh, .py and .ts file and every package.json under it, node_modules and dot directories passed over
 //ci:reads packages/**/*.py !**/node_modules/** variableNamers walks ../../.. (TestEveryCreatedDatabaseIsRecorded) and reads every .sh, .py and .ts file and every package.json under it, node_modules and dot directories passed over
@@ -41,11 +41,10 @@ import (
 //     counters after the start and before the stop (ServerReading).
 //   - M2e (TestEverySharedSeedIsTimed): a shared helper's seed records a seed span.
 //
-// One walk reads every Go file under packages/envoy for all four (databaseWork), one directory at
-// a time: a file is parsed, what each of its functions does is kept as a few facts (funcFacts)
-// and the syntax tree is let go, and the facts of one directory, a package and its tests, are
-// judged together, since a builder, a reader that returns a migration's text and a seed's
-// delegate are each found by the name its callers call it by in that package.
+// One walk reads every Go file under packages/envoy for these inventories (databaseWork),
+// one directory at a time. The statement inventory keeps that directory's syntax for carrier
+// and span bindings; the older inventories use funcFacts. Builders, migration-text readers
+// and seed delegates are resolved with the functions of the same directory.
 
 // testdbcostImport is the recorder whose calls the inventories read.
 const testdbcostImport = "github.com/sjawhar/envoy/testdbcost"
@@ -139,11 +138,14 @@ type workExemptions struct {
 // workInventory is what the walk found: each inventory's offences, as "<path>:<line> <function>:
 // <what>", and the exempt sites each M2 kind used.
 type workInventory struct {
-	unrecorded       map[string][]string
-	exemptUsed       map[string][]string
-	untimedMigration []string
-	unreadServers    []string
-	untimedSeeds     []string
+	unrecorded        map[string][]string
+	exemptUsed        map[string][]string
+	untimedMigration  []string
+	unreadServers     []string
+	untimedSeeds      []string
+	statementOffences []string
+	statementUses     []statementDelegateUse
+	statementDefs     map[string]*statementSource
 }
 
 // databaseWork is the walk of every Go file under packages/envoy, made once for the test binary:
@@ -189,6 +191,7 @@ func readDatabaseWork(root string, exempt workExemptions) (*workInventory, error
 		}
 	}
 	walk.finish()
+	walk.finishStatements()
 	return walk.inventory, nil
 }
 
@@ -196,15 +199,16 @@ func readDatabaseWork(root string, exempt workExemptions) (*workInventory, error
 // files call their reporting helper, and which listed delegates the walk found declared and how
 // often called.
 type workWalk struct {
-	root          string
-	exempt        workExemptions
-	inventory     *workInventory
-	usedSites     map[string]bool
-	usedReaders   map[string]bool
-	usedPrep      map[string]bool
-	reported      map[string]bool
-	declared      map[string]bool
-	delegateCalls map[string]int
+	root           string
+	exempt         workExemptions
+	inventory      *workInventory
+	usedSites      map[string]bool
+	usedReaders    map[string]bool
+	usedPrep       map[string]bool
+	reported       map[string]bool
+	declared       map[string]bool
+	delegateCalls  map[string]int
+	statementRoots map[string]string
 }
 
 // funcFacts is what one function does that the inventories judge, read from its body.
@@ -215,6 +219,7 @@ type funcFacts struct {
 	file, relative, name, plain string
 	line                        int
 	test, exported, method      bool
+	statement                   *statementSource
 
 	// sites are the lines of the database sites the body holds, by kind (M2). builder is the
 	// kind of the one site of a function whose body is one return statement: it builds the
@@ -297,6 +302,7 @@ func (w *workWalk) directory(dir string) error {
 			test:   strings.HasSuffix(entry.Name(), "_test.go"),
 			dbcost: importNames(file, testdbcostImport), testpg: importNames(file, testpgImport),
 			delegates: w.delegateForms(relativeDir, file),
+			root:      w.root, syntax: file,
 		}
 		for _, decl := range file.Decls {
 			switch decl := decl.(type) {
@@ -315,6 +321,7 @@ func (w *workWalk) directory(dir string) error {
 		}
 	}
 	w.judgeSites(facts)
+	w.judgeStatements(facts)
 	w.judgeMigrations(relativeDir, facts, migrationConstants(constants))
 	w.judgeServers(facts)
 	w.judgeSeeds(relativeDir, facts)
@@ -330,6 +337,12 @@ func (w *workWalk) packageLevel(read fileReader, decl *ast.GenDecl, constants ma
 	for _, kind := range siteKinds {
 		for _, line := range outside.sites[kind] {
 			w.inventory.unrecorded[kind] = append(w.inventory.unrecorded[kind], fmt.Sprintf("%s:%d: a %s site outside every function, which no span can time", read.at, line, kind))
+		}
+	}
+	for _, kind := range []string{"create", "drop"} {
+		for _, line := range outside.sites[kind] {
+			w.inventory.statementOffences = append(w.inventory.statementOffences,
+				fmt.Sprintf("%s:%d: %s statement outside every function", read.at, line, kind))
 		}
 	}
 	for entry, lines := range outside.delegated {
@@ -397,6 +410,8 @@ type fileReader struct {
 	test           bool
 	dbcost, testpg map[string]bool
 	delegates      map[string]string
+	root           string
+	syntax         *ast.File
 }
 
 // delegateForms is how a call in file, of the directory dir, reaches each function siteDelegates
@@ -435,6 +450,7 @@ func (r fileReader) function(decl *ast.FuncDecl) *funcFacts {
 		line: r.fileSet.Position(decl.Pos()).Line, test: r.test,
 		exported: ast.IsExported(decl.Name.Name), method: decl.Recv != nil,
 		sites: map[string][]int{}, spans: map[string]int{}, calls: map[string]int{}, quoted: map[string]int{}, delegated: map[string][]int{}, readIdents: map[string]int{}, aliases: map[string]string{},
+		statement: newStatementSource(r, decl),
 	}
 	if entry, ok := r.delegates["."+decl.Name.Name]; ok && decl.Recv == nil {
 		if dir, _ := delegateName(entry); dir == path.Dir(r.relative) {
@@ -513,6 +529,7 @@ func (w factWalk) Visit(node ast.Node) ast.Visitor {
 		for kind, opening := range siteOpenings {
 			if opens(text, opening) {
 				w.f.sites[kind] = append(w.f.sites[kind], w.line(node))
+				w.f.keepStatementSite(node, kind)
 			}
 		}
 		if !w.inConcat && opens(text, alterOpening) && strings.Contains(text, "rename") {
@@ -580,6 +597,9 @@ func (w factWalk) call(call *ast.CallExpr) ast.Visitor {
 		return w
 	}
 	f := w.f
+	if !w.inText {
+		f.keepStatementCall(call, name)
+	}
 	f.calls[name]++
 	if w.inText {
 		f.quoted[name]++
@@ -588,6 +608,7 @@ func (w factWalk) call(call *ast.CallExpr) ast.Visitor {
 	if qualifier != "" || bareName(call.Fun) {
 		if entry, ok := w.read.delegates[qualifier+"."+name]; ok {
 			f.delegated[entry] = append(f.delegated[entry], w.line(call))
+			f.keepStatementSite(call, w.read.delegates[qualifier+"."+name])
 		}
 	}
 	switch {

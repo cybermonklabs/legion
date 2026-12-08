@@ -124,10 +124,14 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
 	admin, err := pgx.Connect(ctx, server.String())
 	if err != nil {
+		create.End(err)
 		t.Fatalf("connect to the test server: %v", err)
 	}
 	defer admin.Close(ctx)
-	if _, err := admin.Exec(ctx, "create database "+name+" template template0 strategy file_copy "+options); err != nil {
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" template template0 strategy file_copy "+options)
+		return err
+	}); err != nil {
 		create.End(err)
 		t.Fatalf("make a database of %s: %v", options, err)
 	}
@@ -147,7 +151,10 @@ func localeDatabase(t *testing.T, options string) (*Store, string) {
 			return
 		}
 		defer conn.Close(context.Background())
-		_, err = conn.Exec(context.Background(), "drop database "+name+" with (force)")
+		err = drop.Statement(func() error {
+			_, err := conn.Exec(context.Background(), "drop database "+name+" with (force)")
+			return err
+		})
 		drop.End(err)
 		if err != nil {
 			t.Errorf("drop %s: %v", name, err)

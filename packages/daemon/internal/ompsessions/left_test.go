@@ -214,13 +214,20 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 	ctx := context.Background()
 	n, noRights := s.names, noRightsRole(t)
 	login := func(role string) string { return "CREATE ROLE " + role + " LOGIN" }
-	exec := func(address string, statements ...string) error {
+	exec := func(span *testdbcost.Span, address, statement string, more ...string) error {
 		conn, err := pgx.Connect(ctx, address)
 		if err != nil {
 			return fmt.Errorf("connect to prepare the server: %w", err)
 		}
 		defer func() { _ = conn.Close(ctx) }()
-		for _, statement := range statements {
+		err = span.Statement(func() error {
+			_, err := conn.Exec(ctx, statement)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("prepare the server: %s: %w", statement, err)
+		}
+		for _, statement := range more {
 			if _, err := conn.Exec(ctx, statement); err != nil {
 				return fmt.Errorf("prepare the server: %s: %w", statement, err)
 			}
@@ -229,21 +236,21 @@ func prepareLeftServer(t *testing.T, s leftServer) {
 	}
 	run := func(address string, statements ...string) {
 		t.Helper()
-		if err := exec(address, statements...); err != nil {
+		if err := exec(nil, address, statements[0], statements[1:]...); err != nil {
 			t.Fatal(err)
 		}
 	}
 	run(s.maintenance, login(n.client), "CREATE ROLE "+noRights, "GRANT "+noRights+" TO "+n.client, login(n.lockedOut))
 	database := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(n.database), testdbcost.Server(s.instanceID))
-	err := exec(s.maintenance, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
+	err := exec(database, s.maintenance, "create database "+n.database+" strategy file_copy", testdb.WithoutJIT(n.database))
 	database.End(err)
 	if err != nil {
 		t.Fatal(err)
 	}
 	readOnly := testdbcost.Start(t, "create", "ompsessions.prepareLeftServer", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(n.readOnly), testdbcost.Server(s.instanceID))
-	err = exec(s.maintenance, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
+	err = exec(readOnly, s.maintenance, "create database "+n.readOnly+" strategy file_copy", testdb.WithoutJIT(n.readOnly))
 	readOnly.End(err)
 	if err != nil {
 		t.Fatal(err)

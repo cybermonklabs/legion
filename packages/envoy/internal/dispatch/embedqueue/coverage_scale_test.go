@@ -436,7 +436,11 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	name := "coverage_scale_" + strings.ReplaceAll(scale.text, ".", "_") + "_" + hex.EncodeToString(suffix[:])
 	create := testdbcost.Start(t, "create", "embedqueue.measureCoverageAtScale", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		return err
+	}); err != nil {
+		create.End(err)
 		t.Fatalf("create the database of scale %s: %v", scale.text, err)
 	}
 	t.Cleanup(func() { dropScaleDatabase(t, admin, name) })
@@ -449,11 +453,13 @@ func measureCoverageAtScale(t *testing.T, admin *pgx.Conn, server string, scale 
 	// runs of three on a pod's test server, and neither the fresh state nor the stale one would
 	// be the state it names.
 	if _, err := admin.Exec(ctx, "alter database "+name+" set synchronous_commit = on"); err != nil {
+		create.End(err)
 		t.Fatalf("make %s commit synchronously: %v", name, err)
 	}
 	// The measured database runs without JIT, as production's does; a clone takes none of its
 	// template's settings, so the copy the server starts on is set again (copyForServerStart).
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
+		create.End(err)
 		t.Fatalf("turn JIT off on %s: %v", name, err)
 	}
 	create.End(nil)
@@ -923,7 +929,10 @@ func inMilliseconds(d time.Duration) string {
 func dropScaleDatabase(t *testing.T, admin *pgx.Conn, name string) {
 	awaitNoSessionOn(t, admin, name, "so Postgres drops it")
 	drop := testdbcost.Start(t, "drop", "embedqueue.dropScaleDatabase", testdbcost.String("database", "test"), testdbcost.DB(name))
-	_, err := admin.Exec(context.Background(), "drop database "+name)
+	err := drop.Statement(func() error {
+		_, err := admin.Exec(context.Background(), "drop database "+name)
+		return err
+	})
 	drop.End(err)
 	if err != nil {
 		t.Errorf("drop %s: %v", name, err)
@@ -973,16 +982,22 @@ func copyForServerStart(t *testing.T, admin *pgx.Conn, server, name string) {
 	awaitNoSessionOn(t, admin, name, "so Postgres copies it to "+copied)
 	create := testdbcost.Start(t, "create", "embedqueue.copyForServerStart", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(copied))
-	if _, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+copied+" template "+name+" strategy file_copy")
+		return err
+	}); err != nil {
+		create.End(err)
 		t.Fatalf("copy %s to %s for the server's start: %v", name, copied, err)
 	}
 	fmt.Printf("coverage-scale-database: %s\n", copied)
 	if _, err := admin.Exec(ctx, "alter database "+copied+" set synchronous_commit = on"); err != nil {
+		create.End(err)
 		t.Fatalf("make %s commit synchronously: %v", copied, err)
 	}
 	// A clone takes none of its template's settings, so the copy the server starts on is set to
 	// run without JIT here, as production's database does (testdb.WithoutJIT).
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(copied)); err != nil {
+		create.End(err)
 		t.Fatalf("turn JIT off on %s: %v", copied, err)
 	}
 	create.End(nil)

@@ -350,7 +350,7 @@ func TestADatabaseOnWithAMixedCasePrefixIsTheOneItsCleanupDrops(t *testing.T) {
 		for _, name := range made {
 			drop := testdbcost.Start(t, "drop", "testdb.TestADatabaseOnWithAMixedCasePrefixIsTheOneItsCleanupDrops",
 				testdbcost.String("database", "test"), testdbcost.DB(name))
-			err := Drop(dropCtx, observer, name)
+			err := Drop(dropCtx, observer, name, drop)
 			drop.End(err)
 			if err != nil {
 				t.Errorf("drop %s, which this test made: %v", name, err)

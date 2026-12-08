@@ -45,8 +45,15 @@ func TestAnInvalidTemplateIsMadeAgain(t *testing.T) {
 	// span of t's (testdbcost).
 	create := testdbcost.Start(t, "create", "cipher.storetest.plantInvalid", testdbcost.String("database", "template"),
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
+	statement := "create database " + quoted + " strategy file_copy"
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, statement)
+		return err
+	}); err != nil {
+		create.End(err)
+		t.Fatalf("plant the template %s to mark invalid (%s): %v", name, statement, err)
+	}
 	for _, statement := range []string{
-		"create database " + quoted + " strategy file_copy",
 		testdb.WithoutJIT(name),
 		"alter database " + quoted + " with allow_connections false",
 	} {

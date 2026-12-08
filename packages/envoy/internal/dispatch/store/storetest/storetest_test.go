@@ -120,7 +120,10 @@ func TestACloneWritesTheLogOfAFileCopyNotOfTheTemplate(t *testing.T) {
 	before := backendWALBytes(t, conn)
 	span := testdbcost.Start(t, "create", "storetest_test.clone", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(name))
-	_, err = conn.Exec(ctx, cloneStatement(name, template))
+	err = span.Statement(func() error {
+		_, err := conn.Exec(ctx, cloneStatement(name, template))
+		return err
+	})
 	span.End(err)
 	if err != nil {
 		t.Fatalf("clone the template: %v", err)

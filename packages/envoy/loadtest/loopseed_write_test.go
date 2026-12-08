@@ -956,16 +956,24 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 		testdbcost.String("from", "empty"), testdbcost.DB(name))
 	admin, err := testpool.NewPool(ctx, loopTestPG(t))
 	if err != nil {
+		create.End(err)
 		t.Fatalf("open the test server: %v", err)
 	}
 	defer admin.Close()
-	if _, err := admin.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := admin.Exec(ctx, "create database "+name+" strategy file_copy")
+		return err
+	}); err != nil {
+		create.End(err)
 		t.Fatalf("create the test database: %v", err)
 	}
 	if _, err := admin.Exec(ctx, testdb.WithoutJIT(name)); err != nil {
 		create.End(err)
 		drop := testdbcost.Start(t, "drop", "loadtest.loopTestDBAt", testdbcost.String("database", "test"), testdbcost.DB(name))
-		_, dropped := admin.Exec(ctx, "drop database "+name+" with (force)")
+		dropped := drop.Statement(func() error {
+			_, err := admin.Exec(ctx, "drop database "+name+" with (force)")
+			return err
+		})
 		drop.End(dropped)
 		t.Fatalf("turn JIT off on the test database: %v", err)
 	}
@@ -991,7 +999,10 @@ func loopTestDBAt(t *testing.T) (*pgxpool.Pool, string) {
 			return
 		}
 		defer dropper.Close()
-		_, err = dropper.Exec(context.Background(), "drop database "+name+" with (force)")
+		err = drop.Statement(func() error {
+			_, err := dropper.Exec(context.Background(), "drop database "+name+" with (force)")
+			return err
+		})
 		drop.End(err)
 		if err != nil {
 			t.Errorf("drop the test database: %v", err)

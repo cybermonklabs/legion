@@ -71,12 +71,16 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 		t.Fatalf("connect to the test server at %s: %v", server.Host, err)
 	}
 	t.Cleanup(func() { setup.Close(context.Background()) })
-	err = adminExec(setup, server.Host, "create database "+name+" strategy file_copy")
+	err = create.Statement(func() error {
+		return adminExec(setup, server.Host, "create database "+name+" strategy file_copy")
+	})
 	if err == nil {
 		t.Cleanup(func() {
 			drop := testdbcost.Start(t, "drop", "testdb.TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements",
 				testdbcost.String("database", "test"), testdbcost.DB(name))
-			err := adminExec(setup, server.Host, "drop database if exists "+name+" with (force)")
+			err := drop.Statement(func() error {
+				return adminExec(setup, server.Host, "drop database if exists "+name+" with (force)")
+			})
 			drop.End(err)
 			if err != nil {
 				t.Fatal(err)
@@ -106,7 +110,7 @@ func TestDropDropsADatabaseAClientReconnectsToBetweenItsStatements(t *testing.T)
 	}
 	defer conn.Close(context.Background())
 
-	dropErr := Drop(ctx, conn, name)
+	dropErr := Drop(ctx, conn, name, drop)
 	drop.End(dropErr)
 	if tracer.held != nil {
 		defer tracer.held.Close(context.Background())

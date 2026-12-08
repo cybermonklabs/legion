@@ -1414,14 +1414,25 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	}
 	create := testdbcost.Start(t, "create", "store.templateLadder", testdbcost.String("database", "template"),
 		testdbcost.String("from", source), testdbcost.DB(rung.name))
-	adminExec(t, admin, "create database "+rung.name+copied+" strategy file_copy")
+	// A migration or its callback can end the test before it returns to this helper.
+	defer func() {
+		if !published {
+			create.End(errors.New("the test ended before the template build completed"))
+		}
+	}()
+	adminExec(t, admin, "create database "+rung.name+copied+" strategy file_copy", create)
 	l.mu.Lock()
 	l.made = append(l.made, rung.name)
 	l.mu.Unlock()
-	adminExec(t, admin, testdb.WithoutJIT(rung.name))
+	statement := testdb.WithoutJIT(rung.name)
+	if err := execOnAdmin(admin, statement, nil); err != nil {
+		create.End(err)
+		t.Fatalf("%s: %v", statement, err)
+	}
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
+		create.End(err)
 		t.Fatalf("open template database %s: %v", rung.name, err)
 	}
 	// A migration that fails ends the test here; the deferred close still lets the pool go, so a
@@ -1440,7 +1451,11 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	// Postgres refuses to copy a database a session is connected to, so the template is left
 	// with none, and refuses connections from here on so a stray one cannot make a copy fail.
 	database.Pool.Close()
-	adminExec(t, admin, "alter database "+rung.name+" with allow_connections false")
+	statement = "alter database " + rung.name + " with allow_connections false"
+	if err := execOnAdmin(admin, statement, nil); err != nil {
+		create.End(err)
+		t.Fatalf("%s: %v", statement, err)
+	}
 	create.End(nil)
 	published = true
 }
@@ -1464,7 +1479,7 @@ func (l *templateLadder) dropAll(admin url.URL) error {
 	var failures []error
 	for _, name := range made {
 		drop := testdbcost.Start(nil, "drop", "store.templateLadder", testdbcost.String("database", "template"), testdbcost.DB(name))
-		err := execOnAdmin(admin, "drop database if exists "+name+" with (force)")
+		err := execOnAdmin(admin, "drop database if exists "+name+" with (force)", drop)
 		drop.End(err)
 		if err != nil {
 			failures = append(failures, fmt.Errorf("drop template database %s: %w", name, err))
@@ -1493,13 +1508,17 @@ func copyOfTemplate(t *testing.T, admin url.URL, name, template string) string {
 	t.Helper()
 	create := testdbcost.Start(t, "create", "store.copyOfTemplate", testdbcost.String("database", "test"),
 		testdbcost.String("from", "template"), testdbcost.DB(name))
-	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy")
+	adminExec(t, admin, "create database "+name+" template "+template+" strategy file_copy", create)
 	t.Cleanup(func() {
 		drop := testdbcost.Start(t, "drop", "store.copyOfTemplate", testdbcost.String("database", "test"), testdbcost.DB(name))
-		adminExec(t, admin, "drop database if exists "+name+" with (force)")
+		adminExec(t, admin, "drop database if exists "+name+" with (force)", drop)
 		drop.End(nil)
 	})
-	adminExec(t, admin, testdb.WithoutJIT(name))
+	statement := testdb.WithoutJIT(name)
+	if err := execOnAdmin(admin, statement, nil); err != nil {
+		create.End(err)
+		t.Fatalf("%s: %v", statement, err)
+	}
 	create.End(nil)
 	return databaseOn(admin, name)
 }
@@ -1513,22 +1532,25 @@ func databaseOn(admin url.URL, database string) string {
 // adminExec runs one statement on a connection of its own to the admin database: neither create
 // database nor drop database may run in a transaction or against the database it names. A
 // failure names the statement, never the URL, which carries a credential.
-func adminExec(t testing.TB, admin url.URL, statement string) {
+func adminExec(t testing.TB, admin url.URL, statement string, span *testdbcost.Span) {
 	t.Helper()
-	if err := execOnAdmin(admin, statement); err != nil {
+	if err := execOnAdmin(admin, statement, span); err != nil {
+		span.End(err)
 		t.Fatalf("%s: %v", statement, err)
 	}
 }
 
-func execOnAdmin(admin url.URL, statement string) error {
+func execOnAdmin(admin url.URL, statement string, span *testdbcost.Span) error {
 	ctx := context.Background()
 	conn, err := pgx.Connect(ctx, admin.String())
 	if err != nil {
 		return fmt.Errorf("connect to the Postgres server at %s: %w", admin.Host, err)
 	}
 	defer conn.Close(ctx)
-	_, err = conn.Exec(ctx, statement)
-	return err
+	return span.Statement(func() error {
+		_, err := conn.Exec(ctx, statement)
+		return err
+	})
 }
 
 // storeTestParallelism is how many of this package's tests run at once when the command line names

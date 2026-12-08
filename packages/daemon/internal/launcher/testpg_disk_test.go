@@ -322,10 +322,20 @@ func (r *pgDiskRig) endReading() {
 // as every role's tests reach the server, or superuserSocket, which the DSN's login running out of
 // connections leaves open.
 func (r *pgDiskRig) psql(sql string, connection ...string) (string, error) {
+	return r.psqlStatement(sql, nil, connection...)
+}
+
+// psqlStatement records only psql's execution for a create or drop, not command setup.
+func (r *pgDiskRig) psqlStatement(sql string, span *testdbcost.Span, connection ...string) (string, error) {
 	args := append([]string{"-X", "-w", "-tAq"}, connection...)
 	cmd := exec.Command("psql", append(args, "-c", sql)...)
 	cmd.Env = append(os.Environ(), "PGCONNECT_TIMEOUT=10")
-	out, err := cmd.CombinedOutput()
+	var out []byte
+	err := span.Statement(func() error {
+		var err error
+		out, err = cmd.CombinedOutput()
+		return err
+	})
 	if err != nil {
 		return "", fmt.Errorf("psql %s -c %q: %w: %s", strings.Join(connection, " "), sql, err, strings.TrimSpace(string(out)))
 	}
@@ -355,11 +365,9 @@ func (r *pgDiskRig) makeDatabases(t *testing.T, names ...string) {
 	for _, name := range names {
 		span := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
 			testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()))
-		var err error
-		for _, sql := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
-			if _, err = r.psql(sql, r.dsn); err != nil {
-				break
-			}
+		_, err := r.psqlStatement("create database "+name+" strategy file_copy", span, r.dsn)
+		if err == nil {
+			_, err = r.psql(testdb.WithoutJIT(name), r.dsn)
 		}
 		span.End(err)
 		if err != nil {
@@ -386,11 +394,9 @@ func (r *pgDiskRig) answers(t *testing.T) {
 	const name = "tpg_after"
 	create := testdbcost.Start(t, "create", "launcher.pgDiskRig", testdbcost.String("database", "test"),
 		testdbcost.String("from", "empty"), testdbcost.DB(name), testdbcost.Server(r.server()))
-	var err error
-	for _, sql := range []string{"create database " + name + " strategy file_copy", testdb.WithoutJIT(name)} {
-		if _, err = r.psql(sql, r.dsn); err != nil {
-			break
-		}
+	_, err := r.psqlStatement("create database "+name+" strategy file_copy", create, r.dsn)
+	if err == nil {
+		_, err = r.psql(testdb.WithoutJIT(name), r.dsn)
 	}
 	create.End(err)
 	if err != nil {
@@ -398,7 +404,7 @@ func (r *pgDiskRig) answers(t *testing.T) {
 	}
 	drop := testdbcost.Start(t, "drop", "launcher.pgDiskRig", testdbcost.String("database", "test"),
 		testdbcost.DB(name), testdbcost.Server(r.server()), testdbcost.Int("attempts", 1))
-	_, err = r.psql("drop database "+name+" with (force)", r.dsn)
+	_, err = r.psqlStatement("drop database "+name+" with (force)", drop, r.dsn)
 	drop.End(err)
 	if err != nil {
 		t.Fatalf("the DSN does not serve a database: %v\n%s", err, r.log)

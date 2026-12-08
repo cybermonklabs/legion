@@ -135,7 +135,10 @@ func create(t testing.TB, dsn, prefix string) (string, func(context.Context) err
 	}
 	// A copy of template1's files. Created the default way, from PostgreSQL 15, every page of
 	// template1 goes into the write-ahead log: 4.4 MB of log for each empty database.
-	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := span.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+name+" strategy file_copy")
+		return err
+	}); err != nil {
 		span.End(err)
 		_ = conn.Close(ctx)
 		return "", nil, fmt.Errorf("create %s: %w", name, err)
@@ -237,7 +240,10 @@ func dropDatabase(ctx context.Context, t testing.TB, admin Execer, name, key str
 			return dropDeadlineError(cause, last, attempt, reason, name, backends)
 		}
 		attempt++
-		_, err := admin.Exec(ctx, "drop database "+name+" with (force)")
+		err := span.Statement(func() error {
+			_, err := admin.Exec(ctx, "drop database "+name+" with (force)")
+			return err
+		})
 		if err == nil {
 			return nil
 		}

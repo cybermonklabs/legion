@@ -68,7 +68,10 @@ func scratchDispatchClone(t *testing.T, root string) (binary, database string) {
 		create.End(err)
 		t.Fatalf("connect to the admin database: %v", err)
 	}
-	if _, err := conn.Exec(ctx, "create database "+name+" template "+template+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+name+" template "+template+" strategy file_copy")
+		return err
+	}); err != nil {
 		create.End(err)
 		_ = conn.Close(ctx)
 		t.Fatalf("clone %s from the scratch Dispatch template %s: %v", name, template, err)
@@ -130,7 +133,10 @@ func (s *scratchDispatchTemplate) build(t *testing.T, server, binary, root strin
 		return fmt.Errorf("connect to the admin database: %w", err)
 	}
 	defer func() { _ = conn.Close(context.Background()) }()
-	if _, err := conn.Exec(ctx, "create database "+name+" strategy file_copy"); err != nil {
+	if err := create.Statement(func() error {
+		_, err := conn.Exec(ctx, "create database "+name+" strategy file_copy")
+		return err
+	}); err != nil {
 		create.End(err)
 		return fmt.Errorf("create the scratch Dispatch template %s: %w", name, err)
 	}

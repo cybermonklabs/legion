@@ -332,7 +332,10 @@ func (c *templateConn) buildUnderLock(s scheme, name, login string, migrate func
 	// may still keep the hold on its name, but Postgres clones no invalid database, so none of them
 	// can still clone it.
 	invalid := testdbcost.Start(nil, "drop", "storetest.invalidTemplate", testdbcost.String("database", "template"), testdbcost.DB(name))
-	_, err = c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+	err = invalid.Statement(func() error {
+		_, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{name}.Sanitize()+" with (force)")
+		return err
+	})
 	invalid.End(err)
 	if err != nil {
 		return false, fmt.Errorf("drop the invalid template %s: %w", name, err)
@@ -369,7 +372,10 @@ func (c *templateConn) makeBuild(build string, migrate func(databaseURL string) 
 	defer func() { create.End(err) }()
 	ctx := context.Background()
 	// A file copy of template1, for the reason each clone is one (the package comment).
-	if _, err := c.conn.Exec(ctx, cloneStatement(build, emptyTemplate)); err != nil {
+	if err := create.Statement(func() error {
+		_, err := c.conn.Exec(ctx, cloneStatement(build, emptyTemplate))
+		return err
+	}); err != nil {
 		return fmt.Errorf("create the template's build %s: %w", build, err)
 	}
 	if _, err := c.conn.Exec(ctx, testdb.WithoutJIT(build)); err != nil {
@@ -479,7 +485,10 @@ func (c *templateConn) dropUnfinishedBuilds(s scheme, login string) error {
 	}
 	for _, build := range builds {
 		drop := testdbcost.Start(nil, "drop", "storetest.dropUnfinishedBuilds", testdbcost.String("database", "template"), testdbcost.DB(build))
-		_, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{build}.Sanitize()+" with (force)")
+		err := drop.Statement(func() error {
+			_, err := c.conn.Exec(ctx, "drop database if exists "+pgx.Identifier{build}.Sanitize()+" with (force)")
+			return err
+		})
 		drop.End(err)
 		if err != nil {
 			return fmt.Errorf("drop the unfinished template build %s: %w", build, err)
@@ -560,7 +569,10 @@ func (c *templateConn) sweepEach(s scheme, names []string, key string) []string 
 			continue
 		}
 		drop := testdbcost.Start(nil, "drop", "storetest.sweep", testdbcost.String("database", "template"), testdbcost.DB(other))
-		_, dropErr := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
+		dropErr := drop.Statement(func() error {
+			_, err := c.conn.Exec(ctx, "drop database "+pgx.Identifier{other}.Sanitize()+" with (force)")
+			return err
+		})
 		drop.End(dropErr)
 		_, unlockErr := c.conn.Exec(ctx, "select pg_advisory_unlock(hashtext($1), hashtext($2))", s.holdClass, other)
 		var pgError *pgconn.PgError
