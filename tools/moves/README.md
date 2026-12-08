@@ -354,10 +354,25 @@ The carry follows the patch's explicit rename headers even below Git's default r
 An ordinary target commit that matches the marker-free head probe does not by itself resolve the native patch conflict.
 At a conflict path that the final merge leaves clean, the carry merges the patch's change against that result with Git, keeping independent target edits and showing the branch-versus-patch conflict.
 When another hunk conflicts, the conflict also keeps the patch's line if, in each zone where the patch replaces the branch's line, the target holds either the branch's line or the patch's line.
-Resolve the markers, stage each resolved file with `git add` and commit with `git commit --no-edit`.
-In jj, resolve the conflict in `@`, describe the merge, and run `jj new`.
+Where the target had the branch's line in such a zone, the carry repairs the path, and a `legion-carry: PATCH REPAIRED:` line names the map and the path.
+At a repaired path, stage 3 and the target side of the markers hold the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change, and stage 2 is still your branch.
+Where the target already held the patch's change in each such zone, the merge's own stages hold every choice, and the carry keeps them.
+
+Every other path that the final merge leaves conflicted with a patch conflict is unresolved: the target has a line of its own in a patched zone, edits next to or across it, or lacks the patch, or the path is a symbolic link, a binary file or a deletion, its sides differ in mode, or it has a `merge` attribute.
+The real path keeps the final conflict of the merge base, your branch and the actual target, with its clean hunks.
+Beside it, the carry adds a companion path at the repository root that holds the original patch conflict as Git applied it: each side's blob and mode, any missing side, and the applied clean hunks.
+The companion's name is the first `.legion-carry-patch-<n>`, counting `n` from 0, that no tree, index entry or earlier companion of the carry holds and that is not in the working tree, ignored files, directories and symbolic links included, so the carry overwrites nothing.
+A `legion-carry: PATCH COMPANION:` line names the map, the real path and its companion.
+At the companion, the base (stage 1, the middle of Git's markers) is the patch preimage, index stage 2 (the last side of Git's markers, and in jj your branch's side) is your branch's input, and index stage 3 (the first side of Git's markers, and in jj the side labelled `legion-carry: the target, <target>`) is the patch postimage, not the target.
+
+To recover, resolve the other conflicted paths, and reconcile the choices and the clean hunks of both conflicts, the real path's and its companion's, into the real file.
+In Git, stage the real file with `git add` (or its intended deletion with `git rm`), remove only the named companion with `git rm`, and commit with `git commit --no-edit`.
+The `Next:` line gives the companion's own command, `git rm -q -- <companion>`; add each other path by name, so `git commit` still refuses while any conflicted path is left unstaged.
+In jj, resolve the real file in `@`, delete only the named companion (the `Next:` line gives its `rm` command), describe the merge, and run `jj new`.
+Where the carry names no companion, resolve the markers, stage each resolved file with `git add` and commit with `git commit --no-edit`, or in jj resolve the conflict in `@`, describe the merge, and run `jj new`.
 Run the dependency, build and vet checks the move requires before committing or pushing.
-The carry pushes nothing.
+The completed merge holds no companion.
+The carry pushes nothing, and until each conflict, the companion's included, is resolved, `git commit` and `jj git push` refuse the merge.
 
 If any later map changes a conflicted path on either the base or head side, the carry refuses before checkout writes with `patch-conflict-later-map`.
 The refusal names the path, the map that produced the conflict and the later map.
@@ -444,6 +459,7 @@ The later-map refusal described above still applies.
 Before committing that conflict recovery:
 
 1. Resolve and stage the patch conflicts (`git add <paths>`; in jj, resolve them in `@`).
+   Reconcile each companion into its real path and remove it, as "Patches after a kind transform" says.
    Keep the module/configuration inputs consistent with the transformed tree.
    Do not reapply the kind transform to this already-transformed tree.
 
@@ -608,7 +624,7 @@ Outside the Legion procedure, `legion-carry` also makes an ordinary merge if the
 | --- | --- | --- |
 | 0 | Clean: the merge is made with parents H then U (under jj, the merge is `@-` by default) | Finish the merge if you used `--no-commit`, then push it as you push the branch. |
 | 1 | Refused or failed before anything was written | Do what the `Next:` line says, and run it again. |
-| 2 | Conflicts left for you, exactly the paths git's merge leaves conflicted | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's. |
+| 2 | Conflicts left for you: exactly the paths git's merge leaves conflicted, and a companion beside each unresolved patch conflict | Resolve them: under git each path is staged with stage 2 your branch (moves applied) and stage 3 the target, and the markers show the target's side first; under jj `@` is the merge and holds a jj conflict at each path, which `jj git push` refuses, whose target side is labelled `legion-carry: the target, <target>` and whose branch side is labelled `legion-carry: your branch with the moves applied` or with the merge's own description (jj picks per conflict which one it shows as the snapshot), and `jj resolve --tool :ours <path>` takes your branch's version and `--tool :theirs` the target's; at a repaired patch path, stage 3 and the target side hold the target with the patch's change, and at a companion they hold the patch postimage, so reconcile a companion into its real path and remove it ("Patches after a kind transform", above). |
 | 3 | Failed after writing began | Run the commands the `Next:` line names to undo what was written. |
 
 For a Legion merge-forward, treat exit `2` as a conflict only if a line of output starts with `legion-carry: CONFLICT:`.

@@ -16,11 +16,15 @@ import (
 // passes to later transformers. Use the same state first on the base, then on the head.
 // Its base-side trace detects later maps that change a path only on that side. FormatPending
 // lists, in order, the maps whose bazel_format the head skipped because it held a conflict.
+// RestoreConflicts sorts the conflicts at paths the final merge left conflicted: Repaired
+// lists those whose stage 3 the agreeing-hunk repair gave the patch's change, and Unresolved
+// those it could not resolve, each with its native stages for a companion path.
 type PatchCarry struct {
-	Conflicts     []PatchConflict
-	FormatPending []string
-	changes       map[string][]string
-	preimages     map[patchPreimageKey][]patchPreimage
+	Conflicts            []PatchConflict
+	FormatPending        []string
+	Repaired, Unresolved []PatchConflict
+	changes              map[string][]string
+	preimages            map[patchPreimageKey][]patchPreimage
 }
 
 // PatchConflict is a native apply conflict at Git's destination path, attributed to its map.
@@ -291,14 +295,24 @@ func (p *PatchCarry) MergeBase(ctx context.Context, r *gitx.Repo, tree string) (
 // result can agree with the marker-free head probe without containing the patch change.
 // An already-conflicted path can also lose the patch choice where U agrees with the probe.
 // Native file and tree merges retain independent target edits and recreate the conflict.
+// At each path the final merge left conflicted, it records whether the agreeing-hunk repair
+// repaired the path (p.Repaired), kept the merge's own stages, or left it unresolved
+// (p.Unresolved), so the carry keeps the native patch conflict beside it.
 func (p *PatchCarry) RestoreConflicts(ctx context.Context, r *gitx.Repo, base, patched string, merged gitx.MergeResult) (gitx.MergeResult, error) {
 	var ancestors, postimages []gitx.Edit
 	for _, c := range p.Conflicts {
 		if slices.Contains(merged.Conflicted, c.Path) {
+			var repair patchRepair
 			var err error
-			merged, err = restorePatchContentConflict(ctx, r, base, patched, c.Path, merged)
+			merged, repair, err = restorePatchContentConflict(ctx, r, base, patched, c.Path, merged)
 			if err != nil {
 				return gitx.MergeResult{}, err
+			}
+			switch repair {
+			case patchRepaired:
+				p.Repaired = append(p.Repaired, c)
+			case patchUnresolved:
+				p.Unresolved = append(p.Unresolved, c)
 			}
 			continue
 		}
@@ -335,11 +349,25 @@ func (p *PatchCarry) RestoreConflicts(ctx context.Context, r *gitx.Repo, base, p
 	return merged, nil
 }
 
+// patchRepair is what the agreeing-hunk repair did at a path the final merge left conflicted.
+type patchRepair int
+
+const (
+	// patchUnresolved: a precondition failed, a merge of the repair conflicted or failed, or
+	// the regenerated path is not conflicted, so the merge is unchanged.
+	patchUnresolved patchRepair = iota
+	// patchKept: the repair's second merge is clean and leaves U unchanged, so the merge's own
+	// stages hold every choice.
+	patchKept
+	// patchRepaired: stage 3 is now U with the patch's change.
+	patchRepaired
+)
+
 // restorePatchContentConflict carries only the patch's conflicting choices from the head
 // probe H onto U, and only when that unbiased merge is clean: in each zone where X takes
 // the patch, U equals H or U equals X. The favored intermediate X is never staged;
 // merge-tree regenerates the path from the ancestor, new target and branch.
-func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patched, path string, merged gitx.MergeResult) (gitx.MergeResult, error) {
+func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patched, path string, merged gitx.MergeResult) (gitx.MergeResult, patchRepair, error) {
 	var sides [3]gitx.Stage
 	for _, s := range merged.Stages {
 		if s.Path == path {
@@ -348,49 +376,52 @@ func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patche
 	}
 	for _, s := range sides {
 		if s.Mode != sides[0].Mode || (s.Mode != "100644" && s.Mode != "100755") {
-			return merged, nil
+			return merged, patchUnresolved, nil
 		}
 	}
 	ancestor, err := patchEntry(ctx, r, base, path)
 	if err != nil {
-		return gitx.MergeResult{}, err
+		return gitx.MergeResult{}, patchUnresolved, err
 	}
 	postimage, err := patchEntry(ctx, r, patched, path)
 	if err != nil {
-		return gitx.MergeResult{}, err
+		return gitx.MergeResult{}, patchUnresolved, err
 	}
 	for _, e := range []gitx.Edit{ancestor, postimage} {
 		if e.Mode != sides[0].Mode {
-			return merged, nil
+			return merged, patchUnresolved, nil
 		}
 	}
 	if sides[0].OID != ancestor.OID {
-		return merged, nil
+		return merged, patchUnresolved, nil
 	}
 	// merge-tree's ll_merge reads the default attribute stack, not an input tree.
 	// The same Repo and no --source give check-attr that same directory and environment.
 	// check-attr takes literal pathnames, not pathspecs; only an unspecified merge is safe.
 	attr, err := r.Run(ctx, nil, "check-attr", "-z", "merge", "--", path)
 	if err != nil {
-		return gitx.MergeResult{}, err
+		return gitx.MergeResult{}, patchUnresolved, err
 	}
 	if string(attr) != path+"\x00merge\x00unspecified\x00" {
-		return merged, nil
+		return merged, patchUnresolved, nil
 	}
 	target, branch := sides[1], sides[2]
 	intermediate, err := r.MergeFile(ctx, branch.OID, ancestor.OID, postimage.OID, "--theirs")
 	if err != nil {
-		return gitx.MergeResult{}, err
+		return gitx.MergeResult{}, patchUnresolved, err
 	}
 	if intermediate == "" {
-		return merged, nil
+		return merged, patchUnresolved, nil
 	}
 	targetOID, err := r.MergeFile(ctx, target.OID, branch.OID, intermediate, "")
 	if err != nil {
-		return gitx.MergeResult{}, err
+		return gitx.MergeResult{}, patchUnresolved, err
 	}
-	if targetOID == "" || targetOID == target.OID {
-		return merged, nil
+	if targetOID == "" {
+		return merged, patchUnresolved, nil
+	}
+	if targetOID == target.OID {
+		return merged, patchKept, nil
 	}
 	var trees [3]string
 	for i, edit := range []gitx.Edit{
@@ -400,15 +431,15 @@ func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patche
 	} {
 		trees[i], err = r.EditTree(ctx, merged.Tree, []gitx.Edit{edit})
 		if err != nil {
-			return gitx.MergeResult{}, err
+			return gitx.MergeResult{}, patchUnresolved, err
 		}
 	}
 	replayed, err := r.MergeTree(ctx, trees[0], trees[1], trees[2])
 	if err != nil {
-		return gitx.MergeResult{}, err
+		return gitx.MergeResult{}, patchUnresolved, err
 	}
 	if !slices.Contains(replayed.Conflicted, path) {
-		return merged, nil
+		return merged, patchUnresolved, nil
 	}
 	// merge-tree groups stages by path. Replace this group in place, preserving every
 	// other path and the original order of the conflict-path list.
@@ -419,7 +450,7 @@ func restorePatchContentConflict(ctx context.Context, r *gitx.Repo, base, patche
 	}
 	merged.Tree = replayed.Tree
 	merged.Stages = slices.Replace(merged.Stages, first, last, replayed.Stages...)
-	return merged, nil
+	return merged, patchRepaired, nil
 }
 
 func patchEntry(ctx context.Context, r *gitx.Repo, tree, path string) (gitx.Edit, error) {

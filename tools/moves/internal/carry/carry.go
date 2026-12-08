@@ -9,7 +9,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/sjawhar/legion/tools/moves/internal/gitx"
@@ -149,8 +153,24 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 			return result, err
 		}
 	}
+	// Keep each unresolved patch conflict's native stages at a companion beside its real path.
+	var repaired []transform.PatchConflict
+	var companions []vcs.Companion
+	if patches != nil {
+		if merged, companions, err = addCompanions(ctx, co, patches.Unresolved, []string{base, head, upstream, patchedBase, baseSide, headSide}, merged); err != nil {
+			return result, err
+		}
+		for _, c := range patches.Repaired {
+			if slices.Contains(merged.Conflicted, c.Path) {
+				repaired = append(repaired, c)
+			}
+		}
+	}
 
-	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target}
+	m := vcs.Merge{Tree: merged.Tree, Head: head, Upstream: upstream, Target: target, Companions: companions}
+	for _, c := range repaired {
+		m.Repaired = append(m.Repaired, c.Path)
+	}
 	if patches != nil {
 		for _, id := range patches.FormatPending {
 			_, _ = fmt.Fprintf(stdout, "legion-carry: FORMATTING PENDING: map %s: bazel_format did not run on your branch's side, which holds a patch conflict; once you resolve the conflict, finish the formatting as tools/moves/README.md, \"Formatting left pending by a patch conflict\", says, before you commit\n", id)
@@ -173,12 +193,169 @@ func Run(ctx context.Context, o Options, stdout io.Writer) (result Result, err e
 	}
 	result.Conflicted = merged.Conflicted
 	result.Exit = 2
+	for _, c := range repaired {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH REPAIRED: map %s: %s: stage 3 and the target side of the markers hold the target with the patch's change at each patched hunk where the target had your branch's line or already held the patch's change\n", c.MapID, refuse.Path(c.Path))
+	}
+	for _, c := range companions {
+		_, _ = fmt.Fprintf(stdout, "legion-carry: PATCH COMPANION: map %s: %s keeps its final conflict with the target, and the companion %s holds the patch's own conflict there, with the clean hunks of both: its base (stage 1) is the patch preimage, index stage 2 your branch's input, and index stage 3, in jj the side whose label names the target, the patch postimage\n", c.Map, refuse.Path(c.Real), refuse.Path(c.Path))
+	}
 	_, _ = fmt.Fprintf(stdout, "legion-carry: CONFLICT: %d path(s) left for you to resolve:\n", len(merged.Conflicted))
 	for _, p := range merged.Conflicted {
 		_, _ = fmt.Fprintf(stdout, "  %s\n", refuse.Path(p))
 	}
 	_, _ = fmt.Fprintf(stdout, "Next: %s\n", co.Next(vcs.Conflicted, m))
 	return result, nil
+}
+
+// companionPrefix begins the name of each companion path: the first .legion-carry-patch-<n> at the
+// repository root, n = 0, 1, ..., that nothing holds.
+const companionPrefix = ".legion-carry-patch-"
+
+// addCompanions keeps, for each unresolved patch conflict, its native conflict at a companion path
+// beside the real path, where merged keeps the final conflict. Each companion takes the first
+// companionPrefix name that no entry of trees or of merged's tree, no unmerged path, no index
+// entry, no earlier companion and no entry of the work tree, ignored ones included, holds, so it
+// overwrites nothing.
+func addCompanions(ctx context.Context, co vcs.Checkout, unresolved []transform.PatchConflict, trees []string, merged gitx.MergeResult) (gitx.MergeResult, []vcs.Companion, error) {
+	if len(unresolved) == 0 {
+		return merged, nil, nil
+	}
+	r := co.Repo()
+	taken, err := takenNames(ctx, r, append(trees, merged.Tree), merged.Stages, unresolved)
+	if err != nil {
+		return merged, nil, err
+	}
+	empty, err := r.Line(ctx, "mktree")
+	if err != nil {
+		return merged, nil, err
+	}
+	var edits []gitx.Edit
+	companions := make([]vcs.Companion, 0, len(unresolved))
+	for _, c := range unresolved {
+		name, err := companionName(co.Root(), taken)
+		if err != nil {
+			return merged, nil, err
+		}
+		entry, stages, err := companionConflict(ctx, r, empty, name, c.Stages)
+		if err != nil {
+			return merged, nil, err
+		}
+		if entry != nil {
+			edits = append(edits, *entry)
+		}
+		merged.Stages = append(merged.Stages, stages...)
+		merged.Conflicted = append(merged.Conflicted, name)
+		companions = append(companions, vcs.Companion{Path: name, Real: c.Path, Map: c.MapID})
+	}
+	if merged.Tree, err = r.EditTree(ctx, merged.Tree, edits); err != nil {
+		return merged, nil, err
+	}
+	merged.Clean = false
+	return merged, companions, nil
+}
+
+// takenNames holds the first path element of each entry of trees, of each unmerged path of stages
+// and of the unresolved conflicts, and, where the checkout has an index (git's, or a colocated jj
+// workspace's), of each index entry.
+func takenNames(ctx context.Context, r *gitx.Repo, trees []string, stages []gitx.Stage, unresolved []transform.PatchConflict) (map[string]bool, error) {
+	taken := map[string]bool{}
+	add := func(p string) {
+		first, _, _ := strings.Cut(p, "/")
+		taken[first] = true
+	}
+	list := func(args ...string) error {
+		out, err := r.Run(ctx, nil, args...)
+		if err != nil {
+			return err
+		}
+		for p := range strings.SplitSeq(string(out), "\x00") {
+			if p != "" {
+				add(p)
+			}
+		}
+		return nil
+	}
+	listed := map[string]bool{}
+	for _, tree := range trees {
+		if listed[tree] {
+			continue
+		}
+		listed[tree] = true
+		if err := list("ls-tree", "-z", "--name-only", tree); err != nil {
+			return nil, err
+		}
+	}
+	if !r.JJ || r.Colocated {
+		if err := list("ls-files", "-z"); err != nil {
+			return nil, err
+		}
+	}
+	for _, s := range stages {
+		add(s.Path)
+	}
+	for _, c := range unresolved {
+		add(c.Path)
+		for _, s := range c.Stages {
+			add(s.Path)
+		}
+	}
+	return taken, nil
+}
+
+// companionName reserves in taken and returns the first companionPrefix name that taken does not
+// hold and that has no entry in the work tree under root: a file, a directory or a symbolic link.
+func companionName(root string, taken map[string]bool) (string, error) {
+	for n := 0; ; n++ {
+		name := companionPrefix + strconv.Itoa(n)
+		if taken[name] {
+			continue
+		}
+		_, err := os.Lstat(filepath.Join(root, name))
+		if errors.Is(err, fs.ErrNotExist) {
+			taken[name] = true
+			return name, nil
+		}
+		if err != nil {
+			return "", fmt.Errorf("look for %s in the work tree: %w", refuse.Path(name), err)
+		}
+	}
+}
+
+// companionConflict is the patch conflict of native, in git apply's numbering (1 the preimage, 2
+// your branch's input, 3 the patch postimage), at path. git merge-tree merges three trees that
+// hold path alone, so its rename detection pairs path with no other: the preimage is the base, the
+// postimage takes the target slot and the input the branch slot, each at its own mode, and a side
+// the native conflict lacks stays missing. It returns path's entry in that merge, the marker file
+// or the side a deletion conflict keeps (none where the merge holds none), and native in
+// merge-tree's numbering, the stages of that merge.
+func companionConflict(ctx context.Context, r *gitx.Repo, empty, path string, native []gitx.Stage) (*gitx.Edit, []gitx.Stage, error) {
+	// slot is merge-tree's stage for each of git apply's.
+	slot := [4]int{1: 1, 2: 3, 3: 2}
+	trees := [3]string{empty, empty, empty}
+	stages := make([]gitx.Stage, 0, len(native))
+	for _, s := range native {
+		n := slot[s.Number]
+		tree, err := r.EditTree(ctx, empty, []gitx.Edit{{Path: path, Mode: s.Mode, OID: s.OID}})
+		if err != nil {
+			return nil, nil, err
+		}
+		trees[n-1] = tree
+		stages = append(stages, gitx.Stage{Mode: s.Mode, OID: s.OID, Number: n, Path: path})
+	}
+	slices.SortFunc(stages, func(a, b gitx.Stage) int { return a.Number - b.Number })
+	merged, err := r.MergeTree(ctx, trees[0], trees[1], trees[2])
+	if err != nil {
+		return nil, nil, err
+	}
+	entries, err := r.LsTree(ctx, merged.Tree)
+	if err != nil {
+		return nil, nil, err
+	}
+	i := slices.IndexFunc(entries, func(e gitx.Entry) bool { return e.Path == path })
+	if i < 0 {
+		return nil, stages, nil
+	}
+	return &gitx.Edit{Path: path, Mode: entries[i].Mode, OID: entries[i].OID}, stages, nil
 }
 
 // baseTransformRefusal identifies a refusal while transforming B as a merge-base problem and

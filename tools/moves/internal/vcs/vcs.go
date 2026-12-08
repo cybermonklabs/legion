@@ -70,6 +70,22 @@ type Merge struct {
 	// Stages is every unmerged entry merge-tree reported, in its numbering: 1 the base, 2 U,
 	// 3 the branch.
 	Stages []gitx.Stage
+	// Repaired lists the conflicted paths whose patch conflict carry.Run repaired: their stage 3
+	// holds the target with the patch's change at each patched hunk where the target had the
+	// branch's line or already held the patch's change. Next says so.
+	Repaired []string
+	// Companions are the paths carry.Run added to hold patch conflicts that the final conflict of
+	// their real path does not keep. Their own unmerged entries are in Stages; Next gives their
+	// recovery.
+	Companions []Companion
+}
+
+// Companion is a path at the repository root that holds the original native conflict the patch
+// of map Map left at the real path Real. In merge-tree's numbering its stage 1 is the patch
+// preimage, its stage 2, the target slot, the patch postimage, and its stage 3, the branch slot,
+// your branch's input; a side the patch conflict lacks is missing.
+type Companion struct {
+	Path, Real, Map string
 }
 
 // Merge-tree's stage numbers, as m.Stages holds them: it merged U first, so stage 2 is the
