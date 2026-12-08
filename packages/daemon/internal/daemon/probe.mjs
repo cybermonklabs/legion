@@ -67,10 +67,9 @@ export default async function probeLegionPluginLoaded(pi) {
     );
     const { settings } = await import("@oh-my-pi/pi-coding-agent/config/settings");
     // The Legion plugin declares no skill directory of its own: its extension gives each session
-    // the skills of its role's row, through the `resources_discover` hook, out of a directory of
-    // links it makes (packages/pi-legion/src/role-skills.ts). The marker's `everyRowSkills` makes
-    // the collection of every skill some row names, which is every skill the plugin can give any
-    // role, and the scan reads it as a session reads a contributed directory.
+    // the skills of its role's row through one `resources_discover` collection
+    // (packages/pi-legion/src/role-skills.ts). The marker's `everyRowSkills` makes the collection
+    // of every skill some row names, and the scan reads it as a session reads a contributed directory.
     const everyRowSkills = loaded?.everyRowSkills?.();
     const options = {
       ...cfgSkills.get(settings),

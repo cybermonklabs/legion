@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { parseRoleSkills, ROLE_SKILL_ROWS, roleSkills } from "./role-skills";
+import { allowModelInvocation, parseRoleSkills, ROLE_SKILL_ROWS, roleSkills } from "./role-skills";
 
 /** The table as committed, read as a file rather than through the module, so a row the module
  *  dropped while parsing is still seen here. */
@@ -55,4 +55,27 @@ test("a table the module cannot read is refused, naming what is wrong", () => {
   expect(() => parseRoleSkills({ ...table, tester: { ...row, superpowers: ["../x"] } })).toThrow(
     'row "tester" names the superpowers skill "../x"'
   );
+});
+
+test("a skill the model may invoke loses the one disable-model-invocation line of its frontmatter and keeps every other byte, and a file whose frontmatter holds no such line is refused", () => {
+  const body = "\n# x\n\ndisable-model-invocation: true\n";
+  expect(
+    allowModelInvocation(
+      "x/SKILL.md",
+      `---\nname: x\ndisable-model-invocation: true\nargument-hint: "[y]"\n---\n${body}`
+    )
+  ).toBe(`---\nname: x\nargument-hint: "[y]"\n---\n${body}`);
+  // The line last in the frontmatter, just before its closing fence.
+  expect(
+    allowModelInvocation("x/SKILL.md", `---\nname: x\ndisable-model-invocation: true\n---\n${body}`)
+  ).toBe(`---\nname: x\n---\n${body}`);
+  for (const text of [
+    // The line in the body alone, outside the frontmatter.
+    `---\nname: x\n---\n${body}`,
+    "---\nname: x\ndisable-model-invocation: false\n---\n",
+    // No frontmatter at all.
+    "name: x\ndisable-model-invocation: true\n",
+  ]) {
+    expect(() => allowModelInvocation("x/SKILL.md", text), text).toThrow("x/SKILL.md");
+  }
 });

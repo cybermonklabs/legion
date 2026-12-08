@@ -39,7 +39,9 @@
 //     file, addressing and deployment instructions, byte for byte;
 //   - replace mode keeps only Working with Legion, overlay mode matches plain files, and an
 //     absent repository file adds no text;
-//   - its visible skills match its role row, less hidden skills, and other sources remain visible;
+//   - its listed skills of Legion's and the community packages are its whole role row under Oh My
+//     Pi, and the visible skills of its generated plugins under Claude Code, and other sources
+//     remain visible;
 //   - its task tool offers the canonical shipped agent definitions;
 //   - it offers no `ask` (Oh My Pi) or `AskUserQuestion` (Claude Code), holds no superpowers start
 //     text, and holds the dispatch-first text.
@@ -54,7 +56,7 @@
 package daemon
 
 //ci:reads packages/pi-shared/src/role-skills.json roleSkillRows reads each role's row of the skill table
-//ci:reads skills/** newRoleProfileExpectations reads each Legion skill's front matter and the reviewer's structure audit
+//ci:reads skills/** newRoleProfileExpectations finds each Legion skill's SKILL.md and reads the reviewer's structure audit
 //ci:reads packages/pi-legion/agents/** newRoleProfileExpectations reads each task agent definition
 //ci:reads packages/envoy-client/src/dispatch-first.ts newRoleProfileExpectations reads the dispatch-first marker
 
@@ -1768,9 +1770,10 @@ func (l *roleProfileLeg) checkPrompts(c *roleProfileCheck) {
 }
 
 // checkSkills holds the skills each first request lists that are Legion's or a community
-// package's to the leg's selection for the role's row, less each its SKILL.md hides. The scratch
-// repository's skills, which the controller of its default repository is offered
-// (controllerSkills), are kept apart from the other sources' (otherSkills).
+// package's to the leg's selection for the role's row: under Oh My Pi the whole row (ompRow), and
+// under Claude Code the skills of the role's generated plugins that their SKILL.md leaves visible
+// (claudeRow). The scratch repository's skills, which the controller of its default repository is
+// offered (controllerSkills), are kept apart from the other sources' (otherSkills).
 func (l *roleProfileLeg) checkSkills(c *roleProfileCheck) {
 	e := l.run.expect
 	for _, w := range l.claims {
@@ -2464,11 +2467,10 @@ func (d *roleProfileDispatch) ServeHTTP(w http.ResponseWriter, req *http.Request
 // ---- what the proof expects, read from the checkout ------------------------------------------------
 
 // roleProfileExpectations is every expectation the proof reads from the files that ship it: the
-// role skill table, hidden skills, canonical agent definitions, start markers and controller
-// compositions, including replace mode, and Claude Code's generated plugins under tmux.
+// role skill table, canonical agent definitions, start markers and controller compositions,
+// including replace mode, and Claude Code's generated plugins under tmux.
 type roleProfileExpectations struct {
 	rows        map[string]map[string][]string
-	hidden      map[string]bool
 	ours        []string
 	base        map[string]roleProfileAgent
 	superpowers string
@@ -2491,17 +2493,15 @@ type roleProfilePackageRead struct {
 
 func newRoleProfileExpectations(t *testing.T, root string) *roleProfileExpectations {
 	t.Helper()
-	e := &roleProfileExpectations{hidden: map[string]bool{}}
+	e := &roleProfileExpectations{}
 	e.rows = roleSkillRows(t, root)
 	mark := func(source, name string) {
 		if slices.Contains(e.ours, name) {
 			return
 		}
-		hidden, err := skillHidden(roleProfileSkillFile(root, source, name))
-		if err != nil {
-			t.Fatalf("read the %s skill %s (a community package's needs `bun install` at the checkout): %v", source, name, err)
+		if _, err := os.Stat(roleProfileSkillFile(root, source, name)); err != nil {
+			t.Fatalf("find the %s skill %s (a community package's needs `bun install` at the checkout): %v", source, name, err)
 		}
-		e.hidden[name] = hidden
 		e.ours = append(e.ours, name)
 	}
 	for _, sources := range e.rows {
@@ -2623,13 +2623,15 @@ func roleProfileSkillFile(root, source, name string) string {
 	return filepath.Join(roleProfileSkillDir(root, source), name, "SKILL.md")
 }
 
-// ompRow is the role's skill row, less hidden skills.
+// ompRow is the role's whole skill row: where a skill's release keeps it for a person's command,
+// the shared model-invocation policy (`modelInvoked`, packages/pi-shared/src/role-skills.ts) has
+// pi-legion give the row a SKILL.md that Oh My Pi lists, so the list the model is shown leaves out
+// no skill the row selects.
 func (e *roleProfileExpectations) ompRow(row string) []string {
 	var names []string
 	for _, skills := range e.rows[row] {
 		names = append(names, skills...)
 	}
-	names = slices.DeleteFunc(names, func(name string) bool { return e.hidden[name] })
 	slices.Sort(names)
 	return slices.Compact(names)
 }

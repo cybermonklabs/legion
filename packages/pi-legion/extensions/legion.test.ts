@@ -9731,9 +9731,10 @@ describe("the stall watch the plugin's entry arms", () => {
   });
 });
 
-// The skills Oh My Pi finds through this entry's `resources_discover` hook: one directory of links,
-// the row of the session's role (src/role-skills.ts), and nothing of a community package outside
-// that row. Oh My Pi scans the directory's children, so its entries are what the session finds.
+// The skills Oh My Pi finds through this entry's `resources_discover` hook: one directory with an
+// entry for each skill of the row of the session's role (src/role-skills.ts), and nothing of a
+// community package outside that row. Oh My Pi scans the directory's children, so its entries are
+// what the session finds.
 describe("the skills of the session's row", () => {
   const entries = (directory: unknown): string[] => {
     if (typeof directory !== "string") throw new Error(`no collection directory: ${directory}`);

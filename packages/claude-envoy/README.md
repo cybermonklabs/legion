@@ -674,7 +674,8 @@ the plugin name the package gives itself: a community skill calls its siblings b
 file of a community package is copied, so neither its start hook nor its commands reach a role.
 Every copied file is 0644 but the scripts a skill runs by their path rather than through an
 interpreter (`SKILL_EXECUTABLES` in `scripts/build.ts`), which stay executable. A skill the role
-prompts load whose release keeps it for a person's command (`MODEL_INVOKED`: compound-engineering's
+prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
+`@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
 `ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
 otherwise take to refuse it to the role.
 Built-in roles load their own row, and a role the deployment defines

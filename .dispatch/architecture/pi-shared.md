@@ -8,6 +8,7 @@ The private workspace package both Oh My Pi plugins bundle (`@legion/pi-shared`)
 
 Since interface version 9, the role-claim bridge also carries the controller's `controllerProcess` flag and its `readControllerNotice` read (`src/role-claim-bridge.ts`).
 `src/role-skills.ts` reads the one role catalog, `src/role-skills.json`.
+It also holds the one model-invocation policy (`MODEL_INVOKED`, `modelInvoked`, `allowModelInvocation`): the community skills whose `disable-model-invocation` line a row's copy drops, which pi-legion's collections and claude-envoy's build both apply.
 The plugins read no launch-profile selector.
 `src/legion-phase-ops.ts` describes the common `ready_for_update` operation for every role.
 The daemon constructs one preservation message per update round.

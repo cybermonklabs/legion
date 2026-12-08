@@ -18,6 +18,7 @@ Dispatch requests it makes, the handoff record's read among them, name it in the
 Role resources always use the rebuilt catalog, whatever the launch variable says.
 The manifest names its skill directory under `legion.skills`, not `omp.skills`, so Oh My Pi gives no session a skill of the plugin by itself.
 The `resources_discover` hook gives each session its row of `role-skills.json` as one directory of links (`src/role-skills.ts`, `sessionSkills`).
+A selected skill that pi-shared's model-invocation policy names (`modelInvoked`) is a private directory there instead: its `SKILL.md` drops the release's `disable-model-invocation` line, so Oh My Pi lists it to the role, and its other entries link to the release's.
 Skills from the repository, deployment and Envoy plugin remain visible beside that row.
 The controller the daemon launches works no checkout, so its registration carries its default repository's skills, and the hook also returns their `.omp/skills` and `.claude/skills`, which `src/repository-skills.ts` writes into a private directory.
 The plugin pins and bundles `superpowers` and `compound-engineering` (`dependencies`, `bundledDependencies`), and runs no extension or start text of either.

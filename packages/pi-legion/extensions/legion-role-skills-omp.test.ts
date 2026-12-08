@@ -5,8 +5,11 @@ import { DISPATCH_FIRST_MARKER } from "@legion/envoy-client/dispatch-first";
 import { everyRowSkills, roleSkills } from "@legion/pi-shared/role-skills";
 import {
   type Cleanup,
+  call,
   type LegionPane,
+  messageStream,
   ompNatsGuard,
+  type Reply,
   type Request,
   runLegionPane,
 } from "@legion/pi-shared/test/omp-harness";
@@ -14,8 +17,10 @@ import { useRowGuard } from "@legion/test-fixtures/deadline";
 
 // What the real Oh My Pi gives a session from this plugin, read off the first model request the
 // binary sends: Oh My Pi decides what the request carries, so the plugin's own state cannot show
-// it. A role the daemon launches lists the skills of its own row and no other row's, and its
-// request carries no community start text and no `ask` tool, and keeps the `dispatch-first` text.
+// it. A role the daemon launches lists every skill of its own row and no other row's, a skill its
+// release keeps for a person's command among them, and reads that skill's references through
+// `skill://`; its request carries no community start text and no `ask` tool, and keeps the
+// `dispatch-first` text.
 // A person's own session lists Legion's own skills and no community skill, and keeps the
 // `dispatch-first` text too. The skills of every other source (pi-envoy's, which its own extension
 // adds) stay the same in both. Every session, a role's and a person's, offers the same task
@@ -58,9 +63,14 @@ const SUPERPOWERS_EXTENSION = path.resolve(
   "../node_modules/superpowers/.pi/extensions/superpowers.ts"
 );
 
-/** A skill whose frontmatter says `disable-model-invocation`: Oh My Pi loads it and leaves it out
- *  of the prompt's list, and the role loads it by name (compound-engineering's ce-dogfood). */
-const HIDDEN_SKILL = "ce-dogfood";
+/** compound-engineering's ce-dogfood in the release this plugin bundles: a skill of both roles'
+ *  rows whose release keeps it for a person's command, and one of its references, which a role
+ *  reads through `skill://` as its SKILL.md tells it to. */
+const DOGFOOD = path.resolve(
+  import.meta.dir,
+  "../node_modules/compound-engineering/skills/ce-dogfood"
+);
+const DOGFOOD_REFERENCE = "references/agent-browser-driver.md";
 
 /** The string `name` of an object of a request body, or "" where it holds none. */
 function stringField(value: unknown, name: string): string {
@@ -74,6 +84,26 @@ function firstTurn(pane: LegionPane): Request {
   const turn = pane.turns().find((request) => request.body.system !== undefined);
   if (turn === undefined) throw new Error("the pane sent no model request with a system prompt");
   return turn;
+}
+
+/** Answers the host's skill-description requests, which carry neither a system prompt nor a
+ *  tool schema. Main turns and self-checks fall through to the pane's existing reply handlers,
+ *  so these auxiliary requests consume no scripted tool call. */
+function toollessAnswers(): (url: URL, body: Record<string, unknown>) => Response | undefined {
+  let answered = 0;
+  return (url, body) => {
+    if (
+      url.pathname !== "/anthropic/v1/messages" ||
+      body.system !== undefined ||
+      Array.isArray(body.tools)
+    )
+      return undefined;
+    answered += 1;
+    return new Response(
+      messageStream([{ type: "text", text: "Routing hint." }], `toolless_${answered}`),
+      { headers: { "content-type": "text/event-stream" } }
+    );
+  };
 }
 
 /** The skills the system prompt lists, by name: the `- <name>: <description>` lines of its
@@ -120,17 +150,20 @@ const SHIPPED_AGENTS = readdirSync(AGENTS_DIR)
   })
   .sort();
 
-/** Runs one pane for a single turn and returns it: a role the daemon launched, with the daemon's
- *  environment and boot token (`runLegionPane`'s default), or a person's own session. */
+/** Runs one pane and returns it: a role the daemon launched, with the daemon's environment and
+ *  boot token (`runLegionPane`'s default), or a person's own session. The tester also reads one
+ *  reference through `skill://` to exercise the private view's asset links. */
 async function pane(
   binary: string,
   nats: string,
   who: "architect" | "tester" | "person"
 ): Promise<LegionPane> {
   const person = who === "person";
+  const read: Reply = [call("read", { path: `skill://ce-dogfood/${DOGFOOD_REFERENCE}:raw` })];
+  const settle: Reply = [{ type: "text", text: "WAITING: the next task." }];
   return runLegionPane(
     binary,
-    [[{ type: "text", text: "Read." }]],
+    who === "tester" ? [read, settle] : [settle],
     {
       name: `role-skills-${who}`,
       role: person ? "implementer" : who,
@@ -142,13 +175,14 @@ async function pane(
       legion: !person,
       extensions: person ? [SUPERPOWERS_EXTENSION] : [],
       prompt: "Your task.",
+      answer: toollessAnswers(),
     },
     cleanup
   );
 }
 
 test.skipIf(guard.skip)(
-  "a role lists its row's skills alone, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
+  "a role lists every skill of its row alone and reads a listed skill's reference through skill://, with no community start text and no ask tool, and keeps the dispatch-first text; a person's session keeps what it had; every session offers the plugin's agents",
   async () => {
     useRowGuard(COLD_PANE_GUARD_MS);
     const { binary, nats } = guard.setup();
@@ -170,14 +204,24 @@ test.skipIf(guard.skip)(
     expect(catalog.filter((name) => SHIPPED_AGENTS.includes(name))).toEqual(SHIPPED_AGENTS);
 
     for (const role of ["architect", "tester"] as const) {
-      const turn = firstTurn(await pane(binary, nats, role));
-      const row = Object.values(roleSkills(role)).flat();
-      // Exactly the row of this plugin's skills: only the architect's holds brainstorming, and no
-      // row holds the community skills of another. Every other source's skills stay.
+      const run = await pane(binary, nats, role);
+      const turn = firstTurn(run);
+      const row = Object.values(roleSkills(role)).flat().sort();
+      // Exactly the row of this plugin's skills, ce-dogfood among them: only the architect's
+      // holds brainstorming, and no row holds the community skills of another. Every other
+      // source's skills stay.
       expect(
         listedSkills(turn).filter((name) => ours.has(name)),
         role
-      ).toEqual(row.filter((name) => name !== HIDDEN_SKILL).sort());
+      ).toEqual(row);
+      if (role === "tester") {
+        // The listed ce-dogfood still reaches its release's references.
+        const [reference] = run.toolResults();
+        expect(reference?.is_error, role).toBe(false);
+        expect(reference?.text, role).toContain(
+          readFileSync(path.join(DOGFOOD, DOGFOOD_REFERENCE), "utf8")
+        );
+      }
       expect(theirs(turn), role).toEqual(theirs(person));
       const body = JSON.stringify(turn.body);
       expect(body, role).not.toContain(SUPERPOWERS_START_MARKER);

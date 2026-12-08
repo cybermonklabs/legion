@@ -53,6 +53,10 @@ from `packages/pi-shared/src/role-skills.json`; it reads no role-profile setting
 Every session uses the same canonical task-agent definitions.
 Other sessions get the rebuilt Legion skills without a community row.
 The hook adds links to selected skill directories and runs no community extension or start text.
+A selected skill whose release keeps it for a person's command, which the shared policy names
+(`MODEL_INVOKED` in `packages/pi-shared/src/role-skills.ts`: compound-engineering's `ce-dogfood`),
+is a private directory instead: its `SKILL.md` drops the `disable-model-invocation: true` line, so
+Oh My Pi lists the skill to the role, and its other entries link to the release's.
 Skills from pi-envoy, the repository and the deployment remain visible.
 `legion.skills: ["dist/skills"]` tells the boot gate where the rebuilt Legion skills ship.
 

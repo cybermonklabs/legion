@@ -12,6 +12,7 @@ claude-envoy's bundles inline it too.
   the daemon client, the claim boot, the `legion` tool's phase ops and the phase reminder.
 
 - `src/role-skills.json` is the only role skill catalog: each role's skills, and the Legion skills pi-legion ships.
+  `src/role-skills.ts` reads it, and holds the one model-invocation policy (`MODEL_INVOKED`): the community skills whose release keeps them for a person's command, whose `disable-model-invocation` line pi-legion's collections and claude-envoy's build both drop from a row's copy.
 
 - `src/accept-user-turn.ts`: the one way a person's message from Dispatch becomes the user's own turn, which every host runs.
 

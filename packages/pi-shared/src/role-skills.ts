@@ -8,12 +8,15 @@
  * in its `devDependencies`. Each harness gives a role its row and nothing more from these
  * sources:
  *
- * - Oh My Pi: pi-legion's `resources_discover` hook gives the session one directory of links, one
- *   for each skill of its row (`packages/pi-legion/src/role-skills.ts`). pi-legion declares no
- *   skill directory in its manifest's `omp.skills`, and runs no community package's extension.
+ * - Oh My Pi: pi-legion's `resources_discover` hook gives the session one directory with one
+ *   entry for each skill of its row (`packages/pi-legion/src/role-skills.ts`). pi-legion declares
+ *   no skill directory in its manifest's `omp.skills`, and runs no community package's extension.
  * - Claude Code: claude-envoy's build writes, for each row, one plugin for each source
  *   (`roles/<row>/<source>/`), named for its source so a community skill's calls of its siblings
  *   (`superpowers:writing-plans`) resolve.
+ *
+ * Both give a skill that `MODEL_INVOKED` names to its row without its release's
+ * `disable-model-invocation` line (`modelInvoked`, `allowModelInvocation`).
  *
  * Every skill a session finds from another source (pi-envoy's, the repository's, the
  * deployment's) stays visible beside its row.
@@ -121,4 +124,42 @@ export function roleSkills(row: RoleSkillRow): RoleSkills {
 /** Every role row's skills, by source. */
 export function everyRowSkills(): RoleSkills {
   return EVERY_ROW;
+}
+
+/** The skills of a community package that Legion's role prompts load and that the pinned release
+ *  keeps for a person's command, by package: their frontmatter says `disable-model-invocation:
+ *  true`, which Oh My Pi takes to leave the skill out of the list of skills the model is shown,
+ *  and Claude Code's `Skill` tool to refuse the model the skill unless a person typed its command
+ *  that turn, and no person types in a role. A row's copy of each drops that one line
+ *  (`allowModelInvocation`) and keeps every other byte of the release: claude-envoy's build in the
+ *  row's plugin, and pi-legion in the row's collection. At compound-engineering 3.39.0 the
+ *  tester's and the architect's prompts load ce-dogfood. Only a row that holds the skill has the
+ *  copy, so no other role finds it, and every other skill so marked keeps its mark, a skill of
+ *  the same name from another source among them. A release whose copy holds no such line is
+ *  refused, so an entry goes when its mark does. */
+const MODEL_INVOKED: Partial<Record<CommunityPackage, readonly string[]>> = {
+  "compound-engineering": ["ce-dogfood"],
+};
+
+/** The frontmatter line `MODEL_INVOKED` drops. */
+const MODEL_INVOCATION_OFF = "disable-model-invocation: true\n";
+
+/** Whether a row's copy of the skill `name` of `source` drops its `disable-model-invocation`
+ *  line (`MODEL_INVOKED`). */
+export function modelInvoked(source: SkillSource, name: string): boolean {
+  return source !== "legion" && (MODEL_INVOKED[source]?.includes(name) ?? false);
+}
+
+/** `text`, the SKILL.md at `file` of a skill `modelInvoked` names, with `MODEL_INVOCATION_OFF`
+ *  taken out of its frontmatter and every other byte as it was; or an error naming `file` where
+ *  its frontmatter holds no such line. */
+export function allowModelInvocation(file: string, text: string): string {
+  const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 3) : -1;
+  const at = end < 0 ? -1 : text.slice(0, end + 1).indexOf(`\n${MODEL_INVOCATION_OFF}`);
+  if (at < 0) {
+    throw new Error(
+      `${file}'s frontmatter holds no "${MODEL_INVOCATION_OFF.trim()}" line, and MODEL_INVOKED names its skill`
+    );
+  }
+  return text.slice(0, at + 1) + text.slice(at + 1 + MODEL_INVOCATION_OFF.length);
 }

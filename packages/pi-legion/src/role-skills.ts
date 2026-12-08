@@ -1,25 +1,40 @@
 /**
  * The skills Oh My Pi gives a session from this plugin: its row of the role skill table
- * (`@legion/pi-shared/role-skills`), as one directory of links that the extension's
- * `resources_discover` hook returns.
+ * (`@legion/pi-shared/role-skills`), as one directory that the extension's `resources_discover`
+ * hook returns.
  *
  * Oh My Pi scans a directory a hook returns for the skill directories below it, and never reads
  * a `SKILL.md` of that directory itself, so a skill directory returned alone would give nothing,
  * and a package's whole `skills/` would give every skill it holds. So the collection is a private
- * directory holding one link for each skill of the row, each to that skill's whole directory:
- * Legion's own in the skills this plugin ships, and a community package's in the release this
- * plugin bundles under its own `node_modules/`. Nothing of a package is imported or run, and no
- * package is registered as a plugin, so neither its extension nor its start text reaches the
- * session. A hook adds directories and removes none, so every skill the session finds from
- * another source stays.
+ * directory holding one entry for each skill of the row, each a link to that skill's whole
+ * directory: Legion's own in the skills this plugin ships, and a community package's in the
+ * release this plugin bundles under its own `node_modules/`. Oh My Pi leaves a skill whose
+ * frontmatter says `disable-model-invocation: true` out of the list the model is shown, so a skill
+ * the shared policy lets a role's model invoke (`modelInvoked`) is instead a directory of the
+ * collection's own: its `SKILL.md` is the release's without that line (`allowModelInvocation`),
+ * and each other entry is a link to the release's. Nothing of a package is imported, run or
+ * changed, and no package is registered as a plugin, so neither its extension nor its start text
+ * reaches the session. A hook adds directories and removes none, so every skill the session finds
+ * from another source stays.
  */
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isLegionRole } from "@legion/contracts";
 import {
+  allowModelInvocation,
   COMMUNITY_PACKAGES,
   everyRowSkills,
+  modelInvoked,
   type RoleSkills,
   roleSkills,
   SKILL_SOURCES,
@@ -121,7 +136,9 @@ export class SkillCollections {
   }
 
   /** The collection of `skills` under `key`: a directory whose entries are exactly the row's
-   *  skills, each a link to its directory (`skillDirectories`). */
+   *  skills, each a link to its directory (`skillDirectories`), or, for a skill `modelInvoked`
+   *  names, a directory holding its `SKILL.md` without the `disable-model-invocation` line and a
+   *  link to each other entry of its directory. */
   collection(key: string, skills: RoleSkills): string {
     const made = this.#made.get(key);
     if (made !== undefined) return made;
@@ -138,18 +155,38 @@ export class SkillCollections {
       }
     }
     const directories = skillDirectories(this.#pluginRoot, skills);
+    // Each SKILL.md the policy changes, changed before anything is made, so a release that no
+    // longer marks one is refused with no collection half made.
+    const invoked = new Map<string, string>();
+    for (const { name, source, dir } of directories) {
+      if (!modelInvoked(source, name)) continue;
+      const file = path.join(dir, "SKILL.md");
+      invoked.set(name, allowModelInvocation(file, readFileSync(file, "utf8")));
+    }
     if (this.#root === undefined) {
       mkdirSync(this.#parent, { recursive: true });
       this.#root = mkdtempSync(path.join(this.#parent, "legion-role-skills-"));
     }
     const collection = path.join(this.#root, key);
     mkdirSync(collection);
-    for (const { name, dir } of directories) symlinkSync(dir, path.join(collection, name), "dir");
+    for (const { name, dir } of directories) {
+      const entry = path.join(collection, name);
+      const text = invoked.get(name);
+      if (text === undefined) {
+        symlinkSync(dir, entry, "dir");
+        continue;
+      }
+      mkdirSync(entry);
+      writeFileSync(path.join(entry, "SKILL.md"), text);
+      for (const child of readdirSync(dir)) {
+        if (child !== "SKILL.md") symlinkSync(path.join(dir, child), path.join(entry, child));
+      }
+    }
     this.#made.set(key, collection);
     return collection;
   }
 
-  /** Removes every collection made, and none of the directories the links name. */
+  /** Removes every collection made, and none of the files or directories the links name. */
   dispose(): void {
     if (this.#root !== undefined) rmSync(this.#root, { recursive: true, force: true });
     this.#root = undefined;

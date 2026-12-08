@@ -30,6 +30,7 @@ outside a Legion pane or the operator's controller its entry gives the session o
 - Both plugins release from one commit, with one version, and the daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses a pair whose interface versions differ.
 
 - Every Legion session gets its row from `packages/pi-shared/src/role-skills.json`, with no profile selection.
+  A selected skill that pi-shared's model-invocation policy names (`modelInvoked`) is a private directory of the row's collection, whose `SKILL.md` drops the release's `disable-model-invocation` line and whose other entries link to the release's (`src/role-skills.ts`), so Oh My Pi lists it to the role.
   The controller also gets its default repository's skills through registration because it works no checkout.
   `src/repository-skills.ts` writes those files, including references, into a private directory.
   `resources_discover` returns that directory beside the role's row.

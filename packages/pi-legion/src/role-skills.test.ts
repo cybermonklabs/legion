@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import {
   existsSync,
-  lstatSync,
   mkdirSync,
   readdirSync,
-  readlinkSync,
+  readFileSync,
   realpathSync,
   writeFileSync,
 } from "node:fs";
@@ -12,7 +11,7 @@ import path from "node:path";
 import {
   COMMUNITY_PACKAGES,
   everyRowSkills,
-  ROLE_SKILL_ROWS,
+  type RoleSkills,
   roleSkills,
 } from "@legion/pi-shared/role-skills";
 import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories";
@@ -21,6 +20,16 @@ import { legionSkillsRoot, SkillCollections, sessionSkills, skillDirectories } f
 const PACKAGE_ROOT = path.resolve(import.meta.dir, "..");
 const REPO_ROOT = path.resolve(PACKAGE_ROOT, "../..");
 const work = temporaryDirectory("pi-legion-role-skills");
+
+/** compound-engineering's ce-dogfood as this plugin bundles it: a skill of the tester's row whose
+ *  release keeps it for a person's command. */
+const DOGFOOD = path.join(
+  PACKAGE_ROOT,
+  "node_modules",
+  "compound-engineering",
+  "skills",
+  "ce-dogfood"
+);
 
 test("each kind of session takes its role's row, and a session that is no role takes Legion's own skills alone", () => {
   expect(sessionSkills({ kind: "controller" })).toEqual({
@@ -95,40 +104,65 @@ test("a skill of a row its plugin does not hold is refused, naming the skill and
   );
 });
 
-test("each row's collection holds one link for each skill of the row, to the whole installed directory", () => {
-  const collections = new SkillCollections(PACKAGE_ROOT, path.join(work, "collections"));
+test("a same-named skill from another source keeps model invocation disabled", () => {
+  const root = path.join(work, "provider");
+  const legion = path.join(root, "dist", "skills", "ce-dogfood");
+  const superpowers = path.join(root, "node_modules", "superpowers", "skills", "ce-dogfood");
+  for (const dir of [legion, superpowers]) {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(
+      path.join(dir, "SKILL.md"),
+      "---\nname: ce-dogfood\ndisable-model-invocation: true\n---\n"
+    );
+  }
+  const none = { legion: [], superpowers: [], "compound-engineering": [] };
+  const rows: [string, RoleSkills][] = [
+    ["legion", { ...none, legion: ["ce-dogfood"] }],
+    ["superpowers", { ...none, superpowers: ["ce-dogfood"] }],
+  ];
+  const collections = new SkillCollections(root, path.join(work, "provider-collections"));
   try {
-    for (const row of ROLE_SKILL_ROWS) {
-      const skills = roleSkills(row);
-      const collection = collections.collection(row, skills);
-      const named = Object.values(skills).flat().sort();
-      expect(readdirSync(collection).sort()).toEqual(named);
-      for (const { name, dir } of skillDirectories(PACKAGE_ROOT, skills)) {
-        const link = path.join(collection, name);
-        expect(lstatSync(link).isSymbolicLink()).toBe(true);
-        expect(readlinkSync(link)).toBe(dir);
-      }
+    for (const [key, row] of rows) {
+      const entry = path.join(collections.collection(key, row), "ce-dogfood");
+      expect(readFileSync(path.join(entry, "SKILL.md"), "utf8"), key).toContain(
+        "\ndisable-model-invocation: true\n"
+      );
     }
-    // The tester's collection reaches the whole of ce-dogfood's directory, the references its
-    // SKILL.md reads included, and holds no brainstorming.
-    const tester = collections.collection("tester", roleSkills("tester"));
-    expect(existsSync(path.join(tester, "ce-dogfood", "references", "phases.md"))).toBe(true);
-    expect(existsSync(path.join(tester, "brainstorming"))).toBe(false);
-    // Asked again, a collection is the one already made.
-    expect(collections.collection("tester", roleSkills("tester"))).toBe(tester);
   } finally {
     collections.dispose();
   }
 });
 
-test("disposing removes every collection, and the links' targets stay", () => {
+test("a release whose skill the model may invoke holds no disable-model-invocation line is refused at each ask, naming its SKILL.md", () => {
+  const root = path.join(work, "unmarked");
+  const dir = path.join(root, "node_modules", "compound-engineering", "skills", "ce-dogfood");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(path.join(dir, "SKILL.md"), "---\nname: ce-dogfood\n---\n");
+  const collections = new SkillCollections(root, path.join(work, "unmarked-collections"));
+  try {
+    const row = { legion: [], superpowers: [], "compound-engineering": ["ce-dogfood"] };
+    // The second ask is refused for the same reason: the first made nothing half-way.
+    for (const ask of ["first", "second"]) {
+      expect(() => collections.collection("tester", row), ask).toThrow(path.join(dir, "SKILL.md"));
+    }
+  } finally {
+    collections.dispose();
+  }
+});
+
+test("disposing removes every collection, its views among them, and leaves each directory and file they reach as it was", () => {
   const parent = path.join(work, "disposed");
+  const release = readFileSync(path.join(DOGFOOD, "SKILL.md"), "utf8");
   const collections = new SkillCollections(PACKAGE_ROOT, parent);
-  const collection = collections.collection("merger", roleSkills("merger"));
-  const target = realpathSync(path.join(collection, "verification-before-completion"));
+  const merger = collections.collection("merger", roleSkills("merger"));
+  const target = realpathSync(path.join(merger, "verification-before-completion"));
+  const tester = collections.collection("tester", roleSkills("tester"));
   collections.dispose();
-  expect(existsSync(collection)).toBe(false);
+  expect(existsSync(merger)).toBe(false);
+  expect(existsSync(tester)).toBe(false);
   expect(existsSync(path.join(target, "SKILL.md"))).toBe(true);
+  expect(readFileSync(path.join(DOGFOOD, "SKILL.md"), "utf8")).toBe(release);
+  expect(existsSync(path.join(DOGFOOD, "references", "phases.md"))).toBe(true);
 });
 
 test("two sources naming one skill in a row are refused, since one directory can hold one link of a name", () => {

@@ -13,7 +13,7 @@ For each row of `role-skills.json`, three plugins at `legion/roles/<role>/` hold
 The `legion` plugin also holds the rebuilt task agents and the phase hooks.
 The build reads the canonical task agents from `packages/pi-legion/agents/`.
 The two community plugins are copies of the releases that this package pins in `devDependencies`, with no hook, command or agent of either package.
-The build drops the `disable-model-invocation` line of `ce-dogfood`, so a role can load that skill (`MODEL_INVOKED`).
+The build drops the `disable-model-invocation` line of `ce-dogfood`, so a role can load that skill (`MODEL_INVOKED`, the model-invocation policy pi-shared holds for both harnesses).
 
 The tracked `skills/` links select shared root skills for both Claude Code and Codex.
 `scripts/pack-skills.sh` resolves them into files for the package and restores the links afterward.

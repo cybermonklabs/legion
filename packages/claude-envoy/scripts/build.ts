@@ -35,8 +35,10 @@ import {
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract"
 import {
+  allowModelInvocation,
   COMMUNITY_PACKAGES,
   type CommunityPackage,
+  modelInvoked,
   ROLE_SKILL_ROWS,
   type RoleSkillRow,
   roleSkills,
@@ -269,42 +271,14 @@ const SKILL_EXECUTABLES: Partial<Record<CommunityPackage, Record<string, SkillSc
   },
 }
 
-/** The skills of a community package that Legion's role prompts load and that the pinned release
- *  keeps for a person's command, by package: their frontmatter says `disable-model-invocation:
- *  true`, which Claude Code's `Skill` tool takes to refuse the model the skill unless a person typed
- *  its command that turn, and no person types in a role. A row's copy of each drops that one line
- *  (`allowModelInvocation`) and keeps every other byte of the release. At compound-engineering
- *  3.39.0 the tester's and the architect's prompts load ce-dogfood. Only a row that holds the skill
- *  has the copy, so no other role finds it, and every other skill so marked keeps its mark. A
- *  release whose copy holds no such line fails the build, so an entry goes when its mark does. */
-const MODEL_INVOKED: Partial<Record<CommunityPackage, readonly string[]>> = {
-  "compound-engineering": ["ce-dogfood"],
-}
-
-/** The frontmatter line `MODEL_INVOKED` drops. */
-const MODEL_INVOCATION_OFF = "disable-model-invocation: true\n"
-
-/** Takes `MODEL_INVOCATION_OFF` out of the frontmatter of `file`, a skill's copied SKILL.md,
- *  leaving every other byte as it was, or refuses a file whose frontmatter holds no such line. */
-async function allowModelInvocation(file: string): Promise<void> {
-  const text = await readFile(file, "utf8")
-  const end = text.startsWith("---\n") ? text.indexOf("\n---\n", 3) : -1
-  const at = end < 0 ? -1 : text.slice(0, end + 1).indexOf(`\n${MODEL_INVOCATION_OFF}`)
-  if (at < 0) {
-    throw new Error(
-      `${file}'s frontmatter holds no "${MODEL_INVOCATION_OFF.trim()}" line, and MODEL_INVOKED names its skill`,
-    )
-  }
-  await writeFile(file, text.slice(0, at + 1) + text.slice(at + 1 + MODEL_INVOCATION_OFF.length))
-}
-
 /** Copies `names`, the skills of `source` in `row`, into `into`, made when there is one; returns
  *  the repository files it read for a Legion skill, as `buildLegionPlugins` reports them (a
  *  community skill's files come from node_modules, which the caller reports in their place). Each
  *  skill is copied whole, not linked: Claude Code resolves a component path inside the plugin root
  *  with every symlink followed, and a link to a sibling package directory escapes it. Each copied
  *  directory is 0755, each script `SKILL_EXECUTABLES` names 0755 and every other file 0644, and a
- *  skill `MODEL_INVOKED` names loses its `disable-model-invocation` line. */
+ *  skill the shared policy names (`modelInvoked` of `@legion/pi-shared/role-skills`) loses its
+ *  `disable-model-invocation` line (`allowModelInvocation`). */
 async function copyRowSkills(
   row: RoleSkillRow,
   source: SkillSource,
@@ -338,8 +312,9 @@ async function copyRowSkills(
       const executable = entry.isDirectory() || executables.has(relative(target, path))
       await chmod(path, executable ? 0o755 : 0o644)
     }
-    if (source !== "legion" && MODEL_INVOKED[source]?.includes(name)) {
-      await allowModelInvocation(join(target, "SKILL.md"))
+    if (modelInvoked(source, name)) {
+      const file = join(target, "SKILL.md")
+      await writeFile(file, allowModelInvocation(file, await readFile(file, "utf8")))
     }
     if (source !== "legion") continue
     for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
