@@ -29,7 +29,7 @@ func TestAReadTheConnectionsLossCutOffLeavesTheReadLimitAsItWas(t *testing.T) {
 		want      time.Duration
 	}{
 		{"a read the loss cut off", false, ErrRequestLostWithConnection, firstReadLimit},
-		{"a read the loss cut off after a lost read", true, ErrRequestLostWithConnection, 2 * firstReadLimit},
+		{"a read made while the connection was down", true, ErrRequestLostWithConnection, 2 * firstReadLimit},
 		{"a read refused while the connection was reconnecting", true, ErrReconnecting, 2 * firstReadLimit},
 		{"a read the server left unanswered, the control", false, nats.ErrTimeout, 2 * firstReadLimit},
 	} {
