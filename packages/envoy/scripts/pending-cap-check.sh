@@ -525,7 +525,7 @@ script_readers() (
 )
 scenario() (
 	local check="$1" broker="$2" dispatch="$3" count current=0 shape stage prefix deadline
-	local HISTORY_SEEDED=false with_history="${4:-true}"
+	local with_history="${4:-true}"
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-run.XXXXXX")" || return 1
 	STACK_PID=""; trap 'stack_stop; rm -rf "$WORK"' EXIT
 	begin_run || return 1
@@ -534,7 +534,7 @@ scenario() (
 	broker_sql -c "begin;set local session_replication_role=replica;update credential_requests set approver='other@example.com';commit" >/dev/null || return 3
 	local sizes=(251)
 	[[ "$check" != all && "$check" != capture ]] || sizes=(0 1 99 100 101 251)
-	if [[ "$with_history" == true ]]; then seed_history || return 3; HISTORY_SEEDED=true; fi
+	if [[ "$with_history" == true ]]; then seed_history || return 3; fi
 	[[ "$check" != unmarked-bound ]] || sizes=(100 101)
 	for count in "${sizes[@]}"; do
 		if ((count>current)); then seed "$((count-current))" "$count" || return 3; fi
@@ -583,7 +583,7 @@ SQL
 			traverse "$shape" 1000 "$prefix-limit-1000" "$EVIDENCE/$prefix-expected.json" || return 3
 		done
 	fi
-	if [[ "$HISTORY_SEEDED" == true ]]; then history_corpus "$EVIDENCE/history-corpus-end.json" || return 3; fi
+	if [[ "$with_history" == true ]]; then history_corpus "$EVIDENCE/history-corpus-end.json" || return 3; fi
 	property scenario-complete true
 	jq -se 'all(.[];.status=="PASS")' "$EVIDENCE/properties.jsonl" >/dev/null
 )
@@ -768,7 +768,7 @@ registry_proof() {
 	local pin="$1" directory="$REGISTRY_EVIDENCE" file
 	if [[ -z "$directory" && -n "$CAPTURED" && -d "$CAPTURED/registry" ]]; then directory="$CAPTURED/registry"; fi
 	if [[ -z "$directory" && -z "$CAPTURED" ]] && command -v docker >/dev/null 2>&1; then
-		(IMAGE="$pin"; EVIDENCE="$EVIDENCE/registry"; registry_capture) >"$WORK/registry-capture.json" || return 3
+		(IMAGE="$pin"; EVIDENCE="$EVIDENCE/registry"; registry_capture) >/dev/null || return 3
 		directory="$EVIDENCE/registry"
 	fi
 	[[ -n "$directory" ]] || return 3
@@ -778,8 +778,7 @@ registry_proof() {
 			observe_read cp "$directory/$file" "$EVIDENCE/registry/$file" || return 3
 	done
 	bun "$PARSER" image "$EVIDENCE/registry" "$pin" >"$WORK/registry.json" || return 3
-	cp "$WORK/registry.json" "$EVIDENCE/registry.json" &&
-		cp "$EVIDENCE/registry/image-manifest.json" "$WORK/image-manifest.json"
+	cp "$WORK/registry.json" "$EVIDENCE/registry.json"
 }
 deploy_inputs() {
 	required_env DISPATCH_URL PENDING_DEPLOY_REPO PENDING_DEPLOY_PROGRAM PENDING_PIN_PATH PENDING_PIN_KEY \
@@ -804,7 +803,6 @@ deployment_documents() { # live or captured; no captured input is modified
 	local infra="$1"
 	if [[ -n "$CAPTURED" ]]; then
 		observe_read cp "$CAPTURED/health.json" "$WORK/health.json" || return 1
-		HEALTH_OBSERVED_AT=""
 		observe_read cp "$CAPTURED/apply-record.txt" "$WORK/apply-record.txt" || return 1
 		observe_read cp "$CAPTURED/pin.txt" "$WORK/pin.txt" || return 1
 	else
