@@ -733,7 +733,6 @@ const group: CensusGroup = {
       }
     }
 
-    // Kind 3: a test imports a file item, names its path, or loads it through support modules.
     const tests = tracked.filter(
       (path) => TEST_FILE.test(path) && TEST_DIRECTORIES.some((dir) => path.startsWith(dir))
     );
