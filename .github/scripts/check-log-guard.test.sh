@@ -922,4 +922,17 @@ run_check "$root"
 check "fails" "$(is "$status" 1)"
 check "saying it checked nothing" "$(contains "$out" 'read no workflow file and no composite action')"
 
+echo "case: a stderr-only guard in output copied back to the log is not a safe capture"
+for body in \
+  'echo "$(ci_log_guard_stderr curl -sS https://example.invalid)"' \
+  'cat <(ci_log_guard_stderr curl -sS https://example.invalid)'; do
+  name=echo-capture
+  [[ "$body" == cat* ]] && name=process-capture
+  root=$(fixture "$name" $'. .github/scripts/ci-log-guard.sh\n'"$body")
+  run_check "$root"
+  check "$name refuses server stdout copied to the log" "$(is "$status" 1)"
+  check "$name names the stderr-only guard whose stdout reaches the log" \
+    "$(contains "$out" 'ci_log_guard_stderr blocks only stderr')"
+done
+
 summary "check-log-guard.sh"
