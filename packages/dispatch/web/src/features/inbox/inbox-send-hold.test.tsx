@@ -888,7 +888,7 @@ async function replyOnOpenAsk(user: UserEvent, post: Promise<Comment>) {
 
 // A reply's ID in the open ask's thread proves that the Inbox includes it. Its frame can come
 // after the write's answer, so Reply stays held until that frame and the Inbox's threads read.
-test("an Inbox Reply on an open ask stays held after its landing until the frame that moves the ask's row", async () => {
+test("an Inbox Reply on an open ask stays held after its landing until a frame shows its own reply in the ask's thread", async () => {
   const user = userEvent.setup();
   const post = Promise.withResolvers<Comment>();
   const { field, reads, replied, send, view, views } = await replyOnOpenAsk(user, post.promise);
@@ -1042,8 +1042,9 @@ test("an Inbox Reply on an open ask whose frame comes before the write's answer 
   }
 });
 
-// A reply on an answered ask has no row in the Inbox's view to move, though the view lists other
-// asks: once the Inbox's threads read has answered, nothing holds the Reply, and no frame comes.
+// The Inbox's view lists other asks but no row of an answered ask, so a Reply on that ask has no
+// row to wait on: its ask is already absent. Once the Inbox's threads read has answered, nothing
+// holds the Reply, and no frame comes.
 test("an answered ask's Reply in an Inbox waits on no frame of the Inbox's view", async () => {
   const user = userEvent.setup();
   serveListViews().inbox.serve([openAsk]);
@@ -1065,8 +1066,8 @@ test("an answered ask's Reply in an Inbox waits on no frame of the Inbox's view"
 });
 
 // A process that refuses the Inbox's view fails the Inbox's read until the next socket's frame,
-// so no frame moves the ask's row before then: an Answer that lands then is held no longer than
-// its write, though the route's rows have not come yet.
+// so no frame can show the ask's row removed or closed before then: an Answer that lands then is
+// held no longer than its write, though the route's rows have not come yet.
 test("an Inbox Answer is held no longer than its write once a process refuses the Inbox's view", async () => {
   const user = userEvent.setup();
   const out = Promise.withResolvers<Ask>();
