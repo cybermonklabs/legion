@@ -540,6 +540,8 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 	}
 	rankless := map[string]string{
 		"POST /api/v1/issues/{key}/status-change": "The status-change plan sets status and parent, never rank.",
+		"POST /api/v1/issues/{key}/status-writes": "The marked status write sets status alone through answerIssueWrite, never rank.",
+		"POST /api/v2/issues/{key}/status-writes": "The marked status write sets status alone through answerIssueWrite, never rank.",
 	}
 	for _, route := range slices.Sorted(maps.Keys(routes)) {
 		mounted := routes[route]
