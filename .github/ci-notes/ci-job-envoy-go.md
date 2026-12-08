@@ -81,7 +81,7 @@ envoy-go-alone's step "Test the production build untagged" runs, with no tag and
 test of a `//go:build !testhooks` file of the module, and each row that runs a production path
 through a `!testhooks` twin and passes only on the twin's production answer: the refusal of each
 `DISPATCH_TEST_*` setting, the production binary serving no hook on this job's Postgres, the
-route table with no hook, the keyed write, the settings read, the
+route table with no hook, refusal of the test-model header without calling a model, the keyed write, the settings read, the
 documents' live write and compaction sweep, the staged element's refusal, the coverage counts'
 loop, and the session registry's reads on the in-process NATS server `testnats.Start` runs, as the
 outbox rows of the step "Test the rows whose bound is on time, alone" do on the same runner. Every

@@ -190,6 +190,7 @@ EXCEPTIONS = (
         package="github.com/sjawhar/envoy/internal/dispatch/api",
         functions=("TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
                    "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+                   "TestTheTestModelHeaderIsRefusedWithoutTheTestHooks",
                    "TestThePublicDocumentsHoldNoTestHook"),
         requirement=PRODUCTION_TWICE,
     ),

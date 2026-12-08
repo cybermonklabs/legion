@@ -180,7 +180,11 @@ type AppContextOptions struct {
 	Embedder embed.Embedder
 	// Answerer answers a going request's question (INFRA-1279); nil means no model is configured.
 	// cmd/dispatch builds it (newAnswerer). See api.DepsInput.
-	Answerer      api.Answerer
+	Answerer api.Answerer
+	// RewriteDefine is a person's Rewrite and Define (cmd/dispatch:
+	// DISPATCH_REWRITE_DEFINE_MODEL_*); nil where their model group is unset. See
+	// api.Deps.RewriteDefine.
+	RewriteDefine *api.RewriteDefine
 	Events        *events.Broker
 	App           *auth.AppConfig
 	GitHubAPIBase string
@@ -335,6 +339,7 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		Docs:                   opts.Docs,
 		Embedder:               opts.Embedder,
 		Answerer:               opts.Answerer,
+		RewriteDefine:          opts.RewriteDefine,
 		Events:                 opts.Events,
 		Renames:                opts.Renames,
 		MergeWindowRepos:       opts.MergeWindowRepos,

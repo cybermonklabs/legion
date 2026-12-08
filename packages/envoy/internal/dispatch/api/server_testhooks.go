@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
 )
 
 // TestHooks is the switch of the server's test hooks (Deps.TestHooks). Enabled mounts each hook
@@ -17,6 +18,11 @@ import (
 // dispatchd-test's main turns it on. The production build's TestHooks is empty.
 type TestHooks struct {
 	Enabled bool
+	// Models are the models a request may name in its Dispatch-Test-Model header in place of
+	// Rewrite's and Define's own model (testModel; cmd/dispatch: DISPATCH_TEST_MODELS), each with
+	// its share of its deployment's pacer. Only a server with Enabled reads the header; nil names
+	// none.
+	Models map[string]reviewer.Model
 }
 
 // serverHooks is the test hooks' state on one server (server.hooks). The production build's is

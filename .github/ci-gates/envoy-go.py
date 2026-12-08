@@ -22,6 +22,7 @@ PRODUCTION_TESTS = {
     "internal/dispatch/api": ["TestAMisnamedAbsentRowLogsInTheProductionBuild",
                               "TestARepeatUnderAKeyReplaysTheFirstAnswerAndRunsOnce",
                               "TestTheNewIssueSettingsReadAnswersWhatTheDeploymentConfigured",
+                              "TestTheTestModelHeaderIsRefusedWithoutTheTestHooks",
                               "TestTheProductionTableMountsNoHook", "TestThePublicDocumentsHoldNoTestHook"],
     "internal/dispatch/docs": ["TestARolledBackWriteIsNoAuthorOfTheNextVersion",
                                "TestFailedLiveWritesReloadTheDurableDocument",
