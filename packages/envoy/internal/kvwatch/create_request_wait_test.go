@@ -36,7 +36,10 @@ import (
 // timeout while its stop is held, and its drain reads it only until the shared drain bound
 // (bus.AbandonedWatcherDrain) passes on the client's clock after the stop. A history read whose
 // caller ends as its watch hands back such a watcher answers its caller's end without waiting for
-// the watcher's stop, and what it leaves reading the watcher ends at that same bound.
+// the watcher's stop, and what it leaves reading the watcher ends at that same bound. A history
+// read whose watch delivered every revision waits for its watcher's stop while its caller lasts;
+// once its caller ends, it answers those revisions with the stop still held, and what it leaves
+// reads the watcher while the stop is held, joins the stop, and ends at that same bound after it.
 func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t *testing.T) {
 	t.Parallel()
 	t.Run("a create left unanswered ends at the wait", func(t *testing.T) {
@@ -277,7 +280,111 @@ func TestAWatchCreateEndsAtItsClientsRequestWaitAndTheWatcherItBuiltOutlivesIt(t
 		default:
 		}
 	})
+
+	t.Run("a history read whose caller ends after its watch delivered every revision answers those revisions while its watcher's stop is held", func(t *testing.T) {
+		t.Parallel()
+		fake, _, kv := requestWaitBucket(t)
+		run, end := context.WithCancel(testwait.Context(t))
+		t.Cleanup(end)
+		// The create is answered and builds its real watcher under the read's live caller, and the
+		// row delivers the key's revisions and the nil entry that ends them on the watcher's
+		// updates, which nothing ever closes.
+		abandon := &abandonKV{
+			KeyValue: kv.WatchHandle(),
+			stopping: make(chan struct{}),
+			release:  make(chan struct{}),
+			stopped:  make(chan struct{}),
+			reading:  make(chan uint64, 1),
+			updates:  make(chan jetstream.KeyValueEntry),
+		}
+		t.Cleanup(func() { close(abandon.updates) })
+		var releasing sync.Once
+		release := func() { releasing.Do(func() { close(abandon.release) }) }
+		t.Cleanup(release)
+		history := bus.NewKeyValue(kv.Legacy(), abandon, kv.Streams())
+		type answer struct {
+			entries []jetstream.KeyValueEntry
+			err     error
+		}
+		read := make(chan answer, 1)
+		go func() {
+			entries, err := history.ReadHistory(run, "history")
+			read <- answer{entries, err}
+		}()
+		reader := testwait.Receive(t, "the history read to take its watcher's updates", abandon.reading)
+		want := []jetstream.KeyValueEntry{
+			revisionEntry{fakeEntry: fakeEntry{key: "history"}, revision: 1},
+			revisionEntry{fakeEntry: fakeEntry{key: "history"}, revision: 2},
+		}
+		// The updates are unbuffered and only the read takes them until the nil entry, so each
+		// send lands in the read, in order.
+		for _, entry := range [...]jetstream.KeyValueEntry{want[0], want[1], nil} {
+			testwait.Until(t, "the history read to take each entry of its watch's first delivery", func() (jetstream.KeyValueEntry, bool) {
+				select {
+				case abandon.updates <- entry:
+					return entry, true
+				default:
+					return entry, false
+				}
+			})
+		}
+		wait(t, abandon.stopping, "the completed history read's watcher's stop to start")
+		select {
+		case got := <-read:
+			t.Fatalf("the completed history read answered %+v under its caller's live context while its watcher's stop was held, want it to wait for that stop", got)
+		default:
+		}
+		end()
+		// The watcher's stop is held until release, so a read that waited on it would not answer.
+		got := testwait.Receive(t, "the completed history read to answer its caller's end while its watcher's stop is held", read)
+		if got.err != nil || !slices.Equal(got.entries, want) {
+			t.Fatalf("a history read whose caller ended after its watch delivered every revision = %v, %v, want %v and no error", got.entries, got.err, want)
+		}
+		select {
+		case <-abandon.stopped:
+			t.Fatal("the completed history read's watcher's stop returned before its release")
+		default:
+		}
+		bound := fake.Now().Add(bus.AbandonedWatcherDrain)
+		if slices.ContainsFunc(fake.Armed(), bound.Equal) {
+			t.Fatalf("the drain armed its bound at %v while the completed history read's watcher's stop was held, want it armed once the stop returns", bound)
+		}
+		testwait.Until(t, "the completed history read's watcher to be read while its stop is held", func() (bool, bool) {
+			select {
+			case abandon.updates <- fakeEntry{key: "history"}:
+				return true, true
+			default:
+				return false, false
+			}
+		})
+		release()
+		wait(t, abandon.stopped, "the completed history read's watcher's stop to return")
+		fake.AwaitArmedAt(t, "the drain bound of the completed history read's watcher, armed once its stop returned", bound)
+		// Nothing ever closes the watcher's updates, so only the bound ends their read.
+		fake.Advance(bus.AbandonedWatcherDrain)
+		testwait.Until(t, "the goroutines the completed history read started to return", func() ([]string, bool) {
+			children := startedIn(reader, "")
+			return children, len(children) == 0
+		})
+		select {
+		case abandon.updates <- fakeEntry{key: "history"}:
+			t.Fatal("the completed history read's watcher was still read once its drain bound passed")
+		default:
+		}
+		select {
+		case again := <-abandon.reading:
+			t.Fatalf("goroutine %d took the completed history read's watcher's updates a second time", again)
+		default:
+		}
+	})
 }
+
+type revisionEntry struct {
+	fakeEntry
+	revision uint64
+}
+
+func (e revisionEntry) Revision() uint64 { return e.revision }
 
 // lateWatcher is a real watcher whose create a row held back until the create's context ended
 // (heldUntilItsContextEnds). creator is the goroutine the create ran on, and stopped closes at the

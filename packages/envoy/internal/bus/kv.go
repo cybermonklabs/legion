@@ -1216,18 +1216,20 @@ func (kv KeyValue) ReadHistory(ctx context.Context, key string) ([]jetstream.Key
 // delivery with. It is the one read of a watch's first delivery, ReadHistory's and newestWatched's
 // for HeldEntries, so the rules such a read keeps hold in one place. The watch runs in a context
 // derived from ctx and cancelled as the read returns, since nats.go parks a goroutine on the
-// watch's context until it ends (WatchKeys). At the nil entry the watch is stopped and read on a
-// goroutine of its own until its updates close or AbandonedWatcherDrain passes (drainStopped),
-// so the caller has its answer without waiting for the subscription's end: nats.go's delivery
-// blocks on a full 256-entry buffer holding the watcher's lock, so a watcher stopped and left
-// unread parks its subscription's goroutine for good. It answers WatchKeys' error unchanged, and
-// complete false with no error where the read ends before the nil entry: ctx ended, or the updates
-// closed because ctx or the watch's subscription did. The caller reads its own ctx to tell the two
-// apart, since the watch's context ends before the read returns only when ctx does, and words its
-// own error, naming what it read and how much of it arrived. The read takes ctx's end as it comes,
-// since a watch whose context ended while nats.go set it up can hand back a watcher whose updates
-// never close (AbandonedWatcherDrain), and leaves that watcher to a retirement of its own, whose
-// stop it does not wait for (retireRead).
+// watch's context until it ends (WatchKeys). The nil entry makes the read complete.
+// A watcher stop sends a consumer delete under JetStream's own wait, which ctx cannot end.
+// Stop therefore runs separately. A completed read waits for it only while ctx remains live,
+// then returns its completed result. Its drain reads while Stop runs, joins the stop and
+// keeps the bounded tail (drainAfterStop).
+//
+// nats.go's delivery blocks on a full 256-entry buffer holding the watcher's lock, so a stopped
+// watcher left unread parks its subscription's goroutine for good. A watcher whose context
+// ended during creation can also leave updates that never close (AbandonedWatcherDrain).
+//
+// WatchKeys' error is returned unchanged. Before the nil entry, ctx ending or updates closing
+// returns complete false with no error. The caller reads its own ctx to distinguish those cases
+// and name its error. Retirement owns that incomplete watch and does not hold the caller
+// (retireRead).
 func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jetstream.KeyValueEntry), opts ...jetstream.WatchOpt) (complete bool, err error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -1248,8 +1250,12 @@ func (kv KeyValue) firstDelivery(ctx context.Context, keys string, take func(jet
 			case entry != nil:
 				take(entry)
 			default:
-				_ = watcher.Stop()
-				go kv.drainStopped(updates)
+				stopped := stopAside(watcher)
+				go kv.drainAfterStop(updates, stopped)
+				select {
+				case <-stopped:
+				case <-ctx.Done():
+				}
 				return true, nil
 			}
 		}
@@ -1288,12 +1294,18 @@ func (kv KeyValue) retireWatcher(watcher jetstream.KeyWatcher) {
 // no retirement takes them a second time: it stops the watcher on a goroutine of its own and reads
 // and drops updates while the stop runs and after it (drainAfterStop).
 func (kv KeyValue) retireRead(watcher jetstream.KeyWatcher, updates <-chan jetstream.KeyValueEntry) {
+	kv.drainAfterStop(updates, stopAside(watcher))
+}
+
+// A watcher stop sends its consumer delete under JetStream's own wait, not the read's context.
+// Running it separately lets the read honor cancellation while retirement still joins the stop.
+func stopAside(watcher jetstream.KeyWatcher) <-chan struct{} {
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)
 		_ = watcher.Stop()
 	}()
-	kv.drainAfterStop(updates, stopped)
+	return stopped
 }
 
 // drainAfterStop drops updates while the stop runs, then drains the stopped watcher within its

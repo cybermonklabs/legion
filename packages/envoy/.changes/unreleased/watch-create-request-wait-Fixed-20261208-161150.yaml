@@ -10,6 +10,7 @@ body: |-
   keeps nats.go's five seconds.
   Delete-history reconciliation uses the registry's timer clock, with the production duration unchanged.
   History reads honor caller cancellation even when a discarded watcher's updates never close.
+  A completed history read returns its revisions when the caller cancels, even if the watcher's consumer deletion remains blocked.
   Discarded watchers use the existing one-second drain bound after their stop returns.
 time: 2026-12-08T16:11:50Z
 custom:
