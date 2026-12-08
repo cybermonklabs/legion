@@ -48,7 +48,7 @@ const spec = (ids: IdMap) => ({
       size: 0,
     },
   ],
-  approval: { state: "draft" as const, latest_version: 1 },
+  approval: { state: "draft" as const, latest_version: 1, carries_version: null },
 });
 
 /** The two asks: the one holding the unknown container, then the one whose typed block breaks

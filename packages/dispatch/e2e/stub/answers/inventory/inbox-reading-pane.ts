@@ -1261,6 +1261,7 @@ export const inboxReadingPaneApprovalSpec = defineGetEntry(inboxReadingPaneState
       approval: {
         state: "awaiting",
         latest_version: 4,
+        carries_version: null,
         version: 3,
         by: alice,
         at: APPROVED_AT,
@@ -1309,6 +1310,7 @@ export const inboxReadingPaneLeaseSpec = defineGetEntry(inboxReadingPaneState, {
       approval: {
         state: "awaiting",
         latest_version: 1,
+        carries_version: null,
         ask_id: ids.firstApprovalAskId,
         requested_by: SESSION,
         waiting_on: "human",

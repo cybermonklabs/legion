@@ -234,7 +234,7 @@ function document(
         size,
       },
     ],
-    approval: { state: "draft" as const, latest_version: 1 },
+    approval: { state: "draft" as const, latest_version: 1, carries_version: null },
   };
 }
 

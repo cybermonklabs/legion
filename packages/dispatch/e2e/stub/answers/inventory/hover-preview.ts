@@ -58,7 +58,7 @@ function spec(issueKey: string, specId: string, created: string, size: number) {
         size,
       },
     ],
-    approval: { state: "draft" as const, latest_version: 1 },
+    approval: { state: "draft" as const, latest_version: 1, carries_version: null },
   };
 }
 

@@ -514,7 +514,7 @@ export const keyboardPaletteInboxIssue = defineGetEntry(keyboardPaletteInboxStat
               size: 0,
             },
           ],
-          approval: { state: "draft", latest_version: 1 },
+          approval: { state: "draft", latest_version: 1, carries_version: null },
         },
       ],
       open_asks: [{ ...question(ids), last_reply: null }],

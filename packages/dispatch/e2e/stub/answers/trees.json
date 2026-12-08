@@ -1720,6 +1720,91 @@
       ]
     }
   },
+  "inbox-reading-pane-document-text": {
+    "reading": "DisplayLatest",
+    "markdown": "# Mirror runbook\n\nThe mirror replays what the ledger wrote while it was away.\n\n:::ask{#mirror-window urgency=\"med\" multiple=\"false\"}\nWhich window does the mirror replay?\n\n- The last hour\n- The last day\n:::\n",
+    "tree": {
+      "type": "doc",
+      "content": [
+        {
+          "type": "heading",
+          "content": [
+            {
+              "type": "text",
+              "text": "Mirror runbook"
+            }
+          ]
+        },
+        {
+          "type": "paragraph",
+          "content": [
+            {
+              "type": "text",
+              "text": "The mirror replays what the ledger wrote while it was away."
+            }
+          ]
+        },
+        {
+          "type": "ask",
+          "attrs": {
+            "blockId": "mirror-window",
+            "multiple": false,
+            "urgency": "med"
+          },
+          "content": [
+            {
+              "type": "paragraph",
+              "content": [
+                {
+                  "type": "text",
+                  "text": "Which window does the mirror replay?"
+                }
+              ]
+            },
+            {
+              "type": "bullet_list",
+              "content": [
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The last hour"
+                        }
+                      ]
+                    }
+                  ]
+                },
+                {
+                  "type": "list_item",
+                  "attrs": {
+                    "spread": false
+                  },
+                  "content": [
+                    {
+                      "type": "paragraph",
+                      "content": [
+                        {
+                          "type": "text",
+                          "text": "The last day"
+                        }
+                      ]
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  },
   "inbox-reading-pane-lease-question": {
     "reading": "DisplayLatest",
     "markdown": "Approve spec.md (version 1)? The first handover draft.",

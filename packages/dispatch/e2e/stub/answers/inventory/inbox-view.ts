@@ -428,7 +428,7 @@ function decisionSpecArtifact(ids: IdMap) {
         size: 192,
       },
     ],
-    approval: { state: "draft", latest_version: 1 },
+    approval: { state: "draft", latest_version: 1, carries_version: null },
   }).body;
 }
 

@@ -74,6 +74,7 @@ const WRITTEN = {
 const planApproval = {
   state: "approved" as const,
   latest_version: 1,
+  carries_version: null,
   version: 1,
   by: { kind: "session" as const, id: "e2e-seed" },
   at: at("17:56:29.530481"),

@@ -358,7 +358,7 @@ export const inboxThreadsRepliesMessageIssue = defineGetEntry(inboxThreadsReplie
               size: 0,
             },
           ],
-          approval: { state: "draft", latest_version: 1 },
+          approval: { state: "draft", latest_version: 1, carries_version: null },
         },
       ],
       open_asks: [],
@@ -956,6 +956,7 @@ function awaitingSpec(o: {
     approval: {
       state: "awaiting",
       latest_version: 1,
+      carries_version: null,
       ask_id: o.askId,
       requested_by: sessionAuthor(o.sessionId),
       waiting_on: "human",

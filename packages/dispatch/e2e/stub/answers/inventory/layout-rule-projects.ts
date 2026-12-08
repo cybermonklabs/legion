@@ -189,7 +189,7 @@ const runbook = (ids: IdMap) =>
         size: Buffer.byteLength(RUNBOOK.content),
       },
     ],
-    approval: { state: "draft", latest_version: 1 },
+    approval: { state: "draft", latest_version: 1, carries_version: null },
   }).body;
 
 const RUNBOOK_COMPARE = [

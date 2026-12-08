@@ -904,7 +904,7 @@ export const agentNameLongIssue = defineGetEntry(agentNameLongState, {
               size: 0,
             },
           ],
-          approval: { state: "draft", latest_version: 1 },
+          approval: { state: "draft", latest_version: 1, carries_version: null },
         },
       ],
       referenced_by_count: 1,

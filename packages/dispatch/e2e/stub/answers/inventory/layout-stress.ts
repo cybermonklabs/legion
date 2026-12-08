@@ -702,8 +702,8 @@ const workspaceAsks = (ids: IdMap) => {
 
 /** The reader's Inbox: the spec decision, the approval, the six stress asks newest first, then
  *  the workspace's. */
-const inboxAnswer = (ids: IdMap) =>
-  inbox([
+const inboxRows = (ids: IdMap) => {
+  return [
     decisionAsk(ids),
     approvalAsk(ids),
     stressAsk(6, ids, 181, at("17:56:30.737918")),
@@ -713,7 +713,10 @@ const inboxAnswer = (ids: IdMap) =>
     stressAsk(2, ids, 172, at("17:56:30.5902")),
     stressAsk(1, ids, 169, at("17:56:30.503284")),
     ...workspaceAsks(ids),
-  ]);
+  ];
+};
+
+const inboxAnswer = (ids: IdMap) => inbox(inboxRows(ids));
 
 export const layoutStressInbox = defineGetEntry(layoutStressState, {
   id: "layout-stress-inbox",
@@ -734,7 +737,7 @@ export const layoutStressInbox = defineGetEntry(layoutStressState, {
 
 /** CORE keeps the runbook's ask and every issue ask except the workspace's OPS-1 question. */
 const projectInboxAnswer = (ids: IdMap) =>
-  inbox(inboxAnswer(ids).body.filter((ask) => ask.id !== ids.askOps1));
+  inbox(inboxRows(ids).filter((ask) => ask.id !== ids.askOps1));
 
 export const layoutStressProjectInbox = defineGetEntry(layoutStressState, {
   id: "layout-stress-project-inbox",
@@ -787,7 +790,7 @@ export const issueDocument = (
       created_at: versionCreated,
       size,
     })),
-    approval: { state: "draft", latest_version: versions.length },
+    approval: { state: "draft", latest_version: versions.length, carries_version: null },
     ...extra,
   }).body;
 
@@ -878,6 +881,7 @@ export const stressIssueAnswer = (ids: IdMap) =>
           approval: {
             state: "approved",
             latest_version: 1,
+            carries_version: null,
             version: 1,
             by: { kind: "session", id: "e2e-seed" },
             at: at("17:56:29.282453"),
@@ -977,6 +981,7 @@ export const layoutStressIssue = defineGetEntry(layoutStressState, {
 const approvalState = (ids: IdMap) => ({
   state: "awaiting" as const,
   latest_version: 1,
+  carries_version: null,
   ask_id: ids.inboxApproval,
   requested_by: sessionAuthor(stress(4)),
   waiting_on: "human" as const,

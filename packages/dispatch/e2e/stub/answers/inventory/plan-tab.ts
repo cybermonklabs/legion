@@ -73,6 +73,7 @@ function plan(ids: IdMap) {
     approval: {
       state: "approved",
       latest_version: 1,
+      carries_version: null,
       version: 1,
       by: { kind: "session", id: "e2e-seed" },
       at: "2026-12-04T18:09:13.075824Z",

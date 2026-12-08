@@ -590,6 +590,7 @@ export const keyboardInboxPaneSpec = defineGetEntry(keyboardInboxPaneState, {
       approval: {
         state: "awaiting",
         latest_version: 1,
+        carries_version: null,
         ask_id: ids.approvalAskId,
         requested_by: SESSION,
         waiting_on: "human",

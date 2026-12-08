@@ -310,7 +310,7 @@ function blockSpec(ids: IdMap) {
         size: 271,
       },
     ],
-    approval: { state: "draft", latest_version: 2 },
+    approval: { state: "draft", latest_version: 2, carries_version: null },
   }).body;
 }
 
