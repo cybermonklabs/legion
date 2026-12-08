@@ -606,6 +606,18 @@ export const TAB_WORK_CLASSES: { readonly [T in EventType]: ClassSource<T> } = {
       ),
     "its author's resolution of an ask of A on no block writes one event (api/ask_transitions.go:460)"
   ),
+  "ask.rewrite_failed": hook(
+    "ask.rewrite_failed",
+    "subject",
+    ofAsk("ask.rewrite_failed"),
+    `${internal("api/ask_rewrite.go:679")}: it ends a person's Rewrite, whose route (POST /api/v2/asks/{id}/rewrites) writes ask.rewriting first, so the route writes two events`
+  ),
+  "ask.rewriting": hook(
+    "ask.rewriting",
+    "subject",
+    ofAsk("ask.rewriting"),
+    `${internal("api/ask_rewrite.go:183")}: the route that writes it (POST /api/v2/asks/{id}/rewrites) then ends the Rewrite with ask.edited or ask.rewrite_failed, so the route writes two events`
+  ),
   "block.invalid": hook(
     "block.invalid",
     "subject",

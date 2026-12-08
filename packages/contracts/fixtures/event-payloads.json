@@ -833,6 +833,61 @@
     }
   },
   {
+    "type": "ask.rewrite_failed",
+    "source": "writer packages/envoy/internal/dispatch/api/ask_rewrite.go:679",
+    "payload": {
+      "id": "092650be-1142-4f26-b35b-48245c86b925",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "rewrite": {
+        "state": "failed",
+        "by": "person",
+        "at": "2026-11-16T20:03:41.512309Z",
+        "original": {
+          "body": "Which build ships on Friday?",
+          "options": [
+            {
+              "label": "Ship it",
+              "description": "Release the build that passed today."
+            },
+            {
+              "label": "Hold",
+              "description": "Wait for the fix to land."
+            }
+          ]
+        },
+        "reason": "the rewrite could not be made"
+      }
+    }
+  },
+  {
+    "type": "ask.rewriting",
+    "source": "writer packages/envoy/internal/dispatch/api/ask_rewrite.go:183",
+    "payload": {
+      "id": "092650be-1142-4f26-b35b-48245c86b925",
+      "issue_key": "ACME-1",
+      "artifact_id": null,
+      "rewrite": {
+        "state": "rewriting",
+        "by": "person",
+        "at": "2026-11-16T20:02:54.807525Z",
+        "original": {
+          "body": "Which build ships on Friday?",
+          "options": [
+            {
+              "label": "Ship it",
+              "description": "Release the build that passed today."
+            },
+            {
+              "label": "Hold",
+              "description": "Wait for the fix to land."
+            }
+          ]
+        }
+      }
+    }
+  },
+  {
     "type": "block.invalid",
     "source": "writer packages/envoy/internal/dispatch/docs/ci_check.go:289",
     "payload": {

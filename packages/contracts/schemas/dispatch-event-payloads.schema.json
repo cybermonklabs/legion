@@ -4142,6 +4142,80 @@
           ],
           "additionalProperties": false
         },
+        "rewrite": {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "rewriting",
+                "rewritten",
+                "failed"
+              ]
+            },
+            "by": {
+              "type": "string",
+              "enum": [
+                "person"
+              ]
+            },
+            "at": {
+              "type": "string"
+            },
+            "original": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "multiple": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "by",
+            "at",
+            "original"
+          ],
+          "additionalProperties": false
+        },
         "references_changed": {
           "type": "array",
           "items": {
@@ -5412,6 +5486,80 @@
             "slug",
             "name",
             "primary"
+          ],
+          "additionalProperties": false
+        },
+        "rewrite": {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "rewriting",
+                "rewritten",
+                "failed"
+              ]
+            },
+            "by": {
+              "type": "string",
+              "enum": [
+                "person"
+              ]
+            },
+            "at": {
+              "type": "string"
+            },
+            "original": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "multiple": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "by",
+            "at",
+            "original"
           ],
           "additionalProperties": false
         },
@@ -6763,6 +6911,163 @@
             "slug",
             "name",
             "primary"
+          ],
+          "additionalProperties": false
+        },
+        "rewrite": {
+          "type": "object",
+          "properties": {
+            "by": {
+              "type": "string",
+              "enum": [
+                "person"
+              ]
+            },
+            "asked_by": {
+              "anyOf": [
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "user"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "act": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "session": {
+                          "type": "string"
+                        },
+                        "session_proven": {
+                          "type": "boolean",
+                          "const": true
+                        },
+                        "token_id": {
+                          "type": "string"
+                        },
+                        "token_name": {
+                          "type": "string"
+                        },
+                        "scopes": {
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "person",
+                              "approve",
+                              "p0"
+                            ]
+                          }
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "session"
+                    },
+                    "id": {
+                      "type": "string"
+                    },
+                    "origin": {
+                      "readOnly": true,
+                      "type": "object",
+                      "properties": {
+                        "host": {
+                          "type": "string"
+                        },
+                        "machine": {
+                          "type": "string"
+                        },
+                        "cwd": {
+                          "type": "string"
+                        },
+                        "tmux": {
+                          "type": "string"
+                        },
+                        "pane": {
+                          "type": "string"
+                        },
+                        "session_title": {
+                          "type": "string"
+                        }
+                      },
+                      "additionalProperties": false
+                    },
+                    "owner": {
+                      "type": "string"
+                    },
+                    "service": {
+                      "type": "string"
+                    },
+                    "project": {
+                      "type": "string"
+                    },
+                    "proven": {
+                      "type": "boolean",
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "readOnly": true,
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "const": "system"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            },
+            "reason": {
+              "type": "string"
+            },
+            "agent_answer": {
+              "type": "boolean"
+            },
+            "question_message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "by",
+            "asked_by",
+            "reason"
           ],
           "additionalProperties": false
         },
@@ -8383,6 +8688,80 @@
           ],
           "additionalProperties": false
         },
+        "rewrite": {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "rewriting",
+                "rewritten",
+                "failed"
+              ]
+            },
+            "by": {
+              "type": "string",
+              "enum": [
+                "person"
+              ]
+            },
+            "at": {
+              "type": "string"
+            },
+            "original": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "multiple": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "by",
+            "at",
+            "original"
+          ],
+          "additionalProperties": false
+        },
         "references_changed": {
           "type": "array",
           "items": {
@@ -8481,6 +8860,122 @@
         "edited_at"
       ],
       "additionalProperties": false
+    },
+    "ask.rewrite_failed": {
+      "readOnly": true,
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "issue_key": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "artifact_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "rewrite": {
+          "readOnly": true,
+          "type": "object",
+          "properties": {
+            "state": {
+              "type": "string",
+              "enum": [
+                "rewriting",
+                "rewritten",
+                "failed"
+              ]
+            },
+            "by": {
+              "type": "string",
+              "enum": [
+                "person"
+              ]
+            },
+            "at": {
+              "type": "string"
+            },
+            "original": {
+              "readOnly": true,
+              "type": "object",
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "options": {
+                  "type": "array",
+                  "items": {
+                    "readOnly": true,
+                    "type": "object",
+                    "properties": {
+                      "id": {
+                        "type": "string"
+                      },
+                      "label": {
+                        "type": "string"
+                      },
+                      "description": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "label"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "multiple": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "body"
+              ],
+              "additionalProperties": false
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "state",
+            "by",
+            "at",
+            "original"
+          ],
+          "additionalProperties": false
+        },
+        "scope_artifact_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "issue_key",
+        "artifact_id",
+        "rewrite"
+      ],
+      "additionalProperties": false
+    },
+    "ask.rewriting": {
+      "$ref": "#/$defs/ask.rewrite_failed"
     },
     "block.invalid": {
       "readOnly": true,
