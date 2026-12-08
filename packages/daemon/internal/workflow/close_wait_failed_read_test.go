@@ -231,7 +231,7 @@ func TestAnUnknownChecksReadAgainKeepsSinceAcrossAFailedRead(t *testing.T) {
 				t.Fatalf("the unknown check stands since %s, want the counted read's %s", got, since)
 			}
 			rows := issueOutboxOf(t, rig.pool, waitRoot, "close_read")
-			if want := closeReadAgain(rig.now, since); len(rows) != 1 || !rows[0].nextAt.Equal(want) {
+			if want := closeReadAgain(rig.now, since).Truncate(time.Microsecond); len(rows) != 1 || !rows[0].nextAt.Equal(want) {
 				t.Fatalf("close_read rows after recovery = %+v, want one due at %s from the kept since %s", rows, want, since)
 			}
 		})
