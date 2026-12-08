@@ -50,13 +50,13 @@ func TestAStoppedStepsRoleStaysStoppedWhenItsIssueLeavesItsTree(t *testing.T) {
 		version := record.PlanVersion{Issue: childKey, Generation: 1, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 			GivenBy: owner, GivenAt: start.Add(-time.Hour)}
 		task := record.PlanTask{Issue: childKey, Generation: 1, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 1}}
+			State: record.TaskWaiting}
 		steps := []record.PlanStep{
 			{Issue: childKey, Generation: 1, Task: "a", Position: 1, Role: "implementer", Type: "implementation"},
 			{Issue: childKey, Generation: 1, Task: "a", Position: 2, Role: "reviewer", Type: "review"},
 		}
 		// The child's plan first, so its seed finds its task where the plan puts it.
-		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, steps); err != nil {
+		if err := records.PutPlan(ctx, tx, version, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps)); err != nil {
 			return err
 		}
 		for _, seeded := range []record.Issue{root, child} {

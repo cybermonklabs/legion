@@ -701,7 +701,8 @@ func TestCatchUpAwaitingRecoversSuccessiveReviewsAtOneVersion(t *testing.T) {
 				again := *readIssue(t, pool, root.Key)
 				again.Awaiting = &record.Awaiting{GateVersion: 4, Artifact: "artifact-root", Since: record.EventMark{Seq: next()}}
 				seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, records *record.Postgres) error {
-					return records.PutIssue(ctx, tx, again)
+					_, err := seedIssueAt(ctx, tx, records, again, phase.AwaitingPerson)
+					return err
 				})
 			}
 			// Each catch-up is another boot's: a boot's own retries keep the roots it finished

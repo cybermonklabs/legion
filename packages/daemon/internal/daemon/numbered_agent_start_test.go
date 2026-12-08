@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
 const numberedIssue = "LEGION-2610"
@@ -45,13 +46,10 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 	now := time.Now().UTC()
 
 	// The stopped root, held from implementing for its stopped task, its gate approved.
-	r.put(record.Issue{Key: numberedIssue, Tree: numberedIssue, Repo: "acme/widgets", DefaultBranch: "main",
+	issue := record.Issue{Key: numberedIssue, Tree: numberedIssue, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "numbered", Generation: 1, Rank: "N",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
-		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}})
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: numberedIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
-	putOutboxTold(r.t, r.pool, r.records, numberedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}}
 
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
@@ -66,9 +64,40 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: testType, AgentKey: "a", Agent: "implementer"},
 			{Issue: numberedIssue, Generation: 1, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
-		if err := r.records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		// Version 1 ran key a's implementer before the stop and the new version. Its run owns
+		// entry 1 and keeps that worker after version 2 names another.
+		previous, prior := v, tasks[0]
+		previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
+		priorSteps := []record.PlanStep{steps[0], steps[1], steps[2]}
+		priorSteps[0].AgentKey, priorSteps[0].Agent = "a", "implementer"
+		if err := r.records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
 			return err
 		}
+		task := storedTaskID(t, tx, r.records, numberedIssue, 1, "a")
+		run, err := r.records.StartRun(ctx, tx, task, prior.Place, record.RunStart{Claim: keyA, StartedAt: now,
+			Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(numberedIssue, 1, ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep,
+					Step: 1, Role: string(claim.RoleImplementer), Agent: string(keyA), Generation: 1, StartedAt: &now}
+			}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := r.records.EndRun(ctx, tx, run.Ref); err != nil {
+			return err
+		}
+		if err := r.records.StopTask(ctx, tx, task, "the owner stopped it"); err != nil {
+			return err
+		}
+		return r.records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan: %v", err)
+	}
+	// Seed on the custom plan, never beside a synthetic default task with an independent sink.
+	r.put(issue)
+	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: numberedIssue, Step: record.DesignStepSpec,
+		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxTold(r.t, r.pool, r.records, numberedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's phases row as key a's handoff of the earlier version left it: it names
 		// key a's claim on the step, which enter must override with implementer-2's at the restart.
 		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: numberedIssue, Role: claim.RoleImplementer, Claim: keyA,
@@ -79,7 +108,7 @@ func TestANumberedStepStartsOnItsOwnClaimAndSession(t *testing.T) {
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: numberedIssue, Role: claim.RoleTester, Claim: keyA,
 			StepTask: "a", StepPlace: 2, Entry: 1, EntryRaisedAt: now})
 	}); err != nil {
-		t.Fatalf("seed the plan and phases rows: %v", err)
+		t.Fatalf("seed the phases rows: %v", err)
 	}
 
 	r.openTree(numberedIssue)
@@ -163,12 +192,9 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 	tester := r.token(crossRoleIssue, claim.RoleTester)
 	architect := r.token(crossRoleIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
-	r.put(record.Issue{Key: crossRoleIssue, Tree: crossRoleIssue, Repo: "acme/widgets", DefaultBranch: "main",
+	issue := record.Issue{Key: crossRoleIssue, Tree: crossRoleIssue, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "cross-role", Generation: 1, Rank: "R",
-		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Testing})
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: crossRoleIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
-	putOutboxTold(r.t, r.pool, r.records, crossRoleIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Testing}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
@@ -176,20 +202,26 @@ func TestAKeyedAgentOfAnotherRoleStartsOnItsRolesOwnClaim(t *testing.T) {
 		v := record.PlanVersion{Issue: crossRoleIssue, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: crossRoleIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build it.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
+			State: record.TaskWaiting}}
 		steps := []record.PlanStep{
 			{Issue: crossRoleIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, AgentKey: "a", Agent: "implementer"},
 			{Issue: crossRoleIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleTester), Type: testType, AgentKey: "a", Agent: "implementer"},
 			{Issue: crossRoleIssue, Generation: 1, Task: "a", Position: 3, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
-		if err := r.records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
+		return r.records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan: %v", err)
+	}
+	r.put(issue)
+	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: crossRoleIssue, Step: record.DesignStepSpec,
+		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxTold(r.t, r.pool, r.records, crossRoleIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: crossRoleIssue, Role: claim.RoleImplementer, Claim: keyA,
 			StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: now,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now})
 	}); err != nil {
-		t.Fatalf("seed the plan and phases rows: %v", err)
+		t.Fatalf("seed the phases row: %v", err)
 	}
 	r.openTree(crossRoleIssue)
 	r.admitClaims(supervise.Claim{Token: keyA, Project: "legion", Tree: crossRoleIssue, Issue: crossRoleIssue,
@@ -237,13 +269,10 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 	numbered := secondAgentToken(t, carriedIssue, claim.RoleImplementer)
 	architect := r.token(carriedIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
-	r.put(record.Issue{Key: carriedIssue, Tree: carriedIssue, Repo: "acme/widgets", DefaultBranch: "main",
+	issue := record.Issue{Key: carriedIssue, Tree: carriedIssue, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "carried", Generation: 1, Rank: "C",
 		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1,
-		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}})
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: carriedIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
-	putOutboxTold(r.t, r.pool, r.records, carriedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+		Phase: phase.Held, Hold: &record.Hold{From: phase.Implementing, Reason: record.HoldTaskStopped, Since: &now}}
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	reviewType := record.BuiltinDeployment.Roles[string(claim.RoleReviewer)].Type
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -255,15 +284,44 @@ func TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft(t *testing.T) {
 			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer"},
 			{Issue: carriedIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
-		if err := r.records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
+		// Keep the earlier version's numbered worker and entry on the run it started.
+		previous, prior := v, tasks[0]
+		previous.Version, prior.PlanVersion, prior.State, prior.StoppedReason = 1, 1, record.TaskRunning, ""
+		priorSteps := []record.PlanStep{steps[0], steps[1]}
+		priorSteps[0].Agent = "implementer-2"
+		if err := r.records.PutPlan(ctx, tx, previous, []record.PlanTask{prior}, priorSteps); err != nil {
 			return err
 		}
+		task := storedTaskID(t, tx, r.records, carriedIssue, 1, "a")
+		run, err := r.records.StartRun(ctx, tx, task, prior.Place, record.RunStart{Claim: numbered, StartedAt: now,
+			Entry: record.RunEntry{Entry: 1, Task: "implement"}, Record: func(ref record.StepRef) record.StepRecord {
+				return record.StepRecord{ID: workflow.StepID(carriedIssue, 1, ref.Place(), ref.Starts()), Task: "a", Kind: record.PlaceStep,
+					Step: 1, Role: string(claim.RoleImplementer), Agent: string(numbered), Generation: 1, StartedAt: &now}
+			}})
+		if err != nil {
+			return err
+		}
+		if _, _, err := r.records.EndRun(ctx, tx, run.Ref); err != nil {
+			return err
+		}
+		if err := r.records.StopTask(ctx, tx, task, "the owner stopped it"); err != nil {
+			return err
+		}
+		return r.records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan: %v", err)
+	}
+	r.put(issue)
+	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: carriedIssue, Step: record.DesignStepSpec,
+		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxTold(r.t, r.pool, r.records, carriedIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's row carries a second agent's claim from the version before.
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: carriedIssue, Role: claim.RoleImplementer, Claim: numbered,
 			StepTask: "a", StepPlace: 1, Entry: 1, EntryTask: "implement", EntryRaisedAt: now,
 			HandoffRecord: "impl-1", HandoffCommit: "c1", CompletedAt: now})
 	}); err != nil {
-		t.Fatalf("seed the plan and phases rows: %v", err)
+		t.Fatalf("seed the phases row: %v", err)
 	}
 	r.openTree(carriedIssue)
 	r.admitClaims(supervise.Claim{Token: own, Project: "legion", Tree: carriedIssue, Issue: carriedIssue,
@@ -300,12 +358,9 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 	numbered := secondAgentToken(t, ownStepIssue, claim.RoleImplementer)
 	architect := r.token(ownStepIssue, claim.RoleArchitect)
 	now := time.Now().UTC()
-	r.put(record.Issue{Key: ownStepIssue, Tree: ownStepIssue, Repo: "acme/widgets", DefaultBranch: "main",
+	issue := record.Issue{Key: ownStepIssue, Tree: ownStepIssue, Repo: "acme/widgets", DefaultBranch: "main",
 		GitHubRepo: "acme/widgets", Project: adoptionProject, Title: "own-step", Generation: 1, Rank: "O",
-		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Implementing})
-	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: ownStepIssue, Step: record.DesignStepSpec,
-		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
-	putOutboxTold(r.t, r.pool, r.records, ownStepIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+		Status: "in_progress", DispatchStatus: "in_progress", LastDispatchSeq: 1, Phase: phase.Implementing}
 	planType := record.BuiltinDeployment.Roles[string(claim.RolePlanner)].Type
 	implType := record.BuiltinDeployment.Roles[string(claim.RoleImplementer)].Type
 	testType := record.BuiltinDeployment.Roles[string(claim.RoleTester)].Type
@@ -314,22 +369,28 @@ func TestANumberedClaimCannotCompleteOrMoveBackAStepTheRolesOwnWorks(t *testing.
 		v := record.PlanVersion{Issue: ownStepIssue, Generation: 1, Version: 1, ArtifactID: "plan", Source: record.PlanSourceOwner,
 			GivenBy: architect, GivenAt: now}
 		tasks := []record.PlanTask{{Issue: ownStepIssue, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build it.",
-			State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}}}
+			State: record.TaskWaiting}}
 		steps := []record.PlanStep{
 			{Issue: ownStepIssue, Generation: 1, Task: "a", Position: 1, Role: string(claim.RolePlanner), Type: planType, Agent: "planner"},
 			{Issue: ownStepIssue, Generation: 1, Task: "a", Position: 2, Role: string(claim.RoleImplementer), Type: implType, Agent: "implementer"},
 			{Issue: ownStepIssue, Generation: 1, Task: "a", Position: 3, Role: string(claim.RoleTester), Type: testType, Agent: "tester"},
 			{Issue: ownStepIssue, Generation: 1, Task: "a", Position: 4, Role: string(claim.RoleReviewer), Type: reviewType, Agent: "reviewer"},
 		}
-		if err := r.records.PutPlan(ctx, tx, v, tasks, steps); err != nil {
-			return err
-		}
+		return r.records.PutPlan(ctx, tx, v, tasks, steps)
+	}); err != nil {
+		t.Fatalf("seed the plan: %v", err)
+	}
+	r.put(issue)
+	putOutboxGate(r.t, r.pool, r.records, record.DesignGate{Issue: ownStepIssue, Step: record.DesignStepSpec,
+		ArtifactID: "spec", LatestVersion: 1, ApprovedVersion: new(1), ApprovedMark: record.EventMark{Seq: 1, At: now}})
+	putOutboxTold(r.t, r.pool, r.records, ownStepIssue, map[record.DesignStep]int{record.DesignStepSpec: 1})
+	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		// The implementer's step runs on the role's own claim: the row names none, the "" enter
 		// writes for the role's own (TestAnEnteredStepNamesNoneOverAClaimAnEarlierStepLeft).
 		return r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: ownStepIssue, Role: claim.RoleImplementer,
 			StepTask: "a", StepPlace: 2, Entry: 1, EntryTask: "implement", EntryRaisedAt: now})
 	}); err != nil {
-		t.Fatalf("seed the plan and phases rows: %v", err)
+		t.Fatalf("seed the phases row: %v", err)
 	}
 	r.openTree(ownStepIssue)
 

@@ -364,13 +364,14 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	ctx := context.Background()
 	// A rollback past the phase entry runs, before the phase entry's own block, the ways back of
 	// the migrations above it that write step-run rows or keys the older release rejects on queued
-	// supervise start rows (`step_runs`, `task_held`'s `planTask`, and `reviewed_head`'s
-	// `roundNamed`), newest first (docs/kubernetes.md).
+	// supervise starts: step_runs, task_held's planTask and claim_session_agent's agent, newest
+	// first, as docs/kubernetes.md's phase-entry rollback requires. reviewed_head's roundNamed
+	// follows them. The frozen old decoder below must still read every remaining payload.
 	allMigrations, err := migrations.All()
 	if err != nil {
 		t.Fatalf("list the embedded migrations: %v", err)
 	}
-	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql"} {
+	for _, suffix := range []string{"_step_runs.up.sql", "_task_held.up.sql", "_claim_session_agent.up.sql"} {
 		var found string
 		for _, m := range allMigrations {
 			if strings.HasSuffix(m.Name, suffix) {
@@ -530,10 +531,11 @@ func upgradeRecoveryReadsAnswer(t *testing.T, pool *store.Pool, token claim.Toke
 	if err := pool.QueryRow(ctx, "select count(*) from schema_version").Scan(&recorded); err != nil {
 		t.Fatalf("count the versions recorded after the recovery: %v", err)
 	}
-	// The four deletes are step_runs, task_held, reviewed_head and phase_entry, run newest first.
-	if recorded != len(all)-4 {
-		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the four ways back each delete one version, and store.apply decides each migration on its own row",
-			recorded, len(all)-4)
+	// Each of step_runs, task_held, claim_session_agent, reviewed_head and phase_entry deletes
+	// its own version, so the roll-forward must apply all five again.
+	if recorded != len(all)-5 {
+		t.Fatalf("schema_version holds %d rows after the recovery, want the %d every other migration recorded: the five ways back each delete one version",
+			recorded, len(all)-5)
 	}
 }
 
@@ -621,8 +623,8 @@ func upgradeRollForwardSweepsTheLostTask(t *testing.T, st *store.Store, w *workf
 	if err != nil {
 		t.Fatalf("roll forward onto the record the older daemon left: %v", err)
 	}
-	if applied != 4 {
-		t.Fatalf("the roll-forward applied %d migrations, want the four rolled-back migrations run a second time: each way back deletes its version row, and store.apply decides each migration on its own row",
+	if applied != 5 {
+		t.Fatalf("the roll-forward applied %d migrations, want the five rolled-back migrations run a second time: each way back deletes its version row",
 			applied)
 	}
 	var entry int64

@@ -71,10 +71,10 @@ var inFlightTitles = []string{"Planner drafts outline", "Implementer writes code
 // plugin contract below the owner's plan, are migrated and walked to done on the branch's daemon.
 // Each goes on from its phase: its first worker launch is a resume of the session the release
 // before recorded for the role of that phase, and no planner starts for an issue past planning. Each
-// claim keeps its session, the counts of the issue in reviewing go on on its implementer's phases
-// row from where the release before left them, no phases row names a step, and no issue has plan
-// rows at the end. The control is an eighth issue seeded as the one in testing with its phase
-// deleted from the seed: it starts again from its first step, and the same check must say so.
+// claim keeps its session, and the counts of the issue in reviewing continue from the earlier
+// implementer's row on the backfilled default task. The run-row migration supplies that plan and
+// stamps each run with its task and worker (R21 and R17); it does not repeat completed work.
+// The control deletes the phase from an eighth issue seeded in testing: it starts at its first step.
 func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	t.Parallel()
 	r := newInFlightRig(t)
@@ -95,17 +95,28 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 	}
 	reviewing := r.walks[3]
 	r.on(reviewing.key)
-	if implementer := r.phaseOf(claim.RoleImplementer); implementer.Pass != 2 || implementer.Rounds != 2 {
-		t.Fatalf("%s's implementer row holds pass %d and rounds %d after one round that requested changes, want 2 and 2: the release before left 1 and 1 there, and an issue with no plan rows counts on that row",
-			reviewing.key, implementer.Pass, implementer.Rounds)
-	}
-	var named int
-	if err := r.st.Pool().QueryRow(ctx, `select count(*) from phases where issue = any($1) and (step_task <> '' or step_place <> 0)`,
-		keys).Scan(&named); err != nil {
+	var pass, rounds int
+	if err := r.st.Pool().QueryRow(ctx, `select pass, rounds from plan_tasks where issue = $1 and generation = 1 and task = 'default'`,
+		reviewing.key).Scan(&pass, &rounds); err != nil {
 		t.Fatal(err)
 	}
-	if named != 0 {
-		t.Fatalf("%d phases rows of the issues that ran before the release name a step, want none", named)
+	if pass != 2 || rounds != 2 {
+		t.Fatalf("%s's default task holds pass %d and rounds %d after one round that requested changes, want 2 and 2: the migration must preserve the earlier 1 and 1",
+			reviewing.key, pass, rounds)
+	}
+	// Every run names its generation, the task default, its claim and its role (R17), and every
+	// worker's phases row stands at its step of the task default, which the migration stamped on
+	// each row of no step (R21). Issues seeded in retro and merging run no step after the upgrade,
+	// so a run of a step is no requirement of each issue.
+	var invalid, unstamped int
+	if err := r.st.Pool().QueryRow(ctx, `select
+		(select count(*) from step_starts where issue = any($1) and (generation <> 1 or task <> 'default' or claim = '' or role = '')),
+		(select count(*) from phases where issue = any($1) and role <> 'architect' and step_task <> 'default')`,
+		keys).Scan(&invalid, &unstamped); err != nil {
+		t.Fatal(err)
+	}
+	if invalid != 0 || unstamped != 0 {
+		t.Fatalf("the upgraded issues hold %d runs of no full identity and %d workers' phases rows off the task default, want none of either", invalid, unstamped)
 	}
 	var plans, tasks, steps int
 	if err := r.st.Pool().QueryRow(ctx, `select (select count(*) from issue_plans where issue = any($1)),
@@ -113,8 +124,8 @@ func TestAnIssueThatRanBeforeTheReleaseGoesOn(t *testing.T) {
 		keys).Scan(&plans, &tasks, &steps); err != nil {
 		t.Fatal(err)
 	}
-	if plans+tasks+steps != 0 {
-		t.Fatalf("the issues that ran before the release hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want none", plans, tasks, steps)
+	if plans != len(keys) || tasks != len(keys) || steps != len(record.TodaysSteps)*len(keys) {
+		t.Fatalf("the upgraded issues hold %d issue_plans, %d plan_tasks and %d plan_steps rows, want one default plan and its %d steps per issue", plans, tasks, steps, len(record.TodaysSteps))
 	}
 
 	// The control: the issue seeded as the one in testing, with its phase deleted from the seed,
@@ -169,8 +180,8 @@ func (r *inFlightRig) goOn(issue *inFlightIssue) {
 // left it in. Its first launch of a worker is a resume of the session the release before recorded
 // for that phase's role (the architect's for accepting, whose first launch of a worker is the
 // implementer's retro), no planner was launched for an issue past planning, each claim the release
-// before recorded holds the same session, and the issue has no plan rows. The error names the first
-// thing that does not hold.
+// before recorded holds the same session, and R21 supplied exactly today's default task and steps.
+// The error names the first thing that does not hold.
 func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 	r.t.Helper()
 	stood := issue.stands
@@ -217,8 +228,19 @@ func (r *inFlightRig) wentOn(issue *inFlightIssue) error {
 	}); err != nil {
 		return fmt.Errorf("read the plan of %s: %w", issue.key, err)
 	}
-	if stored != nil {
-		return fmt.Errorf("%s, left in %s by the release before, holds plan rows %+v: it started again from its first step on a plan", issue.key, stood, stored.Version)
+	if stored == nil || stored.Version.Source != record.PlanSourceDefault || stored.Version.Version != 0 ||
+		len(stored.Tasks) != 1 || stored.Tasks[0].Task != "default" || stored.Tasks[0].Branch != claim.IssueBranch(issue.key) {
+		return fmt.Errorf("%s, left in %s, lacks its backfilled default plan and original branch: %+v", issue.key, stood, stored)
+	}
+	steps := stored.Steps["default"]
+	if len(steps) != len(record.TodaysSteps) {
+		return fmt.Errorf("%s's backfilled default plan has %d steps, want %d", issue.key, len(steps), len(record.TodaysSteps))
+	}
+	for i, step := range steps {
+		want := record.TodaysSteps[i]
+		if step.Position != want.Position || step.Role != want.Role || step.AgentKey != want.AgentKey || step.Type != want.Type {
+			return fmt.Errorf("%s's backfilled step %d is %+v, want today's step %+v", issue.key, i+1, step, want)
+		}
 	}
 	return nil
 }

@@ -51,13 +51,15 @@ type ownerAt struct {
 func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	t.Helper()
 	issue := ownerRoot(phase.Accepting, "needs_review")
-	base := newOwnerBase(t, issue)
-	r := &acceptanceRig{ownerBase: base, st: outboxTreeStore(t, base.pool, issue.Key), issue: issue,
+	base := newOwnerBase(t)
+	r := &acceptanceRig{ownerBase: base, issue: issue,
 		token: mustClaimToken(t, issue.Key, claim.RoleArchitect), task: "default"}
 	if at.planRows {
 		r.task = "a"
 		r.seedPlan()
 	}
+	putOutboxIssue(t, r.pool, r.records, issue)
+	r.st = outboxTreeStore(t, r.pool, issue.Key)
 	putOwnerClaim(t, r.st, r.token, issue.Tree, issue.Key, at.state, at.by, "ses-owner")
 	var reminder *time.Time
 	if !at.reminder.IsZero() {
@@ -68,14 +70,13 @@ func newOwnerRig(t *testing.T, at ownerAt) *acceptanceRig {
 	return r
 }
 
-// seedPlan writes the default steps as the plan rows of LEGION-208's run, task a, running at its
-// acceptance, step 5.
+// seedPlan writes the default steps as LEGION-208's owner-given plan, task a waiting for the
+// canonical issue seed to place it at its acceptance, step 5.
 func (r *acceptanceRig) seedPlan() {
 	r.t.Helper()
 	v := record.PlanVersion{Issue: r.issue.Key, Generation: 1, Version: 1, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: r.token, GivenAt: time.Now().UTC()}
-	task := record.PlanTask{Issue: r.issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskRunning,
-		Place: record.TaskPlace{Kind: record.PlaceStep, Position: 5}}
+	task := record.PlanTask{Issue: r.issue.Key, Generation: 1, Task: "a", PlanVersion: 1, BlockText: "Build the widget.", State: record.TaskWaiting}
 	roles := planwords.BuiltinRoles()
 	var steps []record.PlanStep
 	for i, role := range []string{"planner", "implementer", "tester", "reviewer", "acceptance"} {
@@ -86,7 +87,7 @@ func (r *acceptanceRig) seedPlan() {
 		steps = append(steps, record.PlanStep{Issue: r.issue.Key, Generation: 1, Task: "a", Position: i + 1, Role: role, AgentKey: key, Type: roles[role].Type})
 	}
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, steps)
+		return r.records.PutPlan(ctx, tx, v, []record.PlanTask{task}, record.NameAgents(nil, nil, nil, steps))
 	}); err != nil {
 		r.t.Fatalf("seed the plan rows: %v", err)
 	}
@@ -145,6 +146,25 @@ func newOwnerBase(t *testing.T, issues ...record.Issue) ownerBase {
 	return b
 }
 
+// ownerBaseBeforeRuns holds the actual schema before the run-row migration. Its callers write
+// historical issues and runs with that schema's columns, then migrate before any current reader.
+func ownerBaseBeforeRuns(t *testing.T, issues ...record.Issue) (ownerBase, *store.Store) {
+	t.Helper()
+	st, _ := storeBefore(t, "_step_runs.up.sql")
+	b := ownerBase{t: t, ctx: context.Background(), pool: st.Pool(), records: record.NewStore(),
+		at: time.Now().UTC().Truncate(time.Second)}
+	for _, issue := range issues {
+		if _, err := b.pool.Exec(b.ctx, `insert into issues
+			(key, tree, parent, project, title, phase, generation, status, rank, last_dispatch_seq, repo, default_branch, github_repo)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+			issue.Key, issue.Tree, issue.Parent, issue.Project, issue.Title, string(issue.Phase), int64(issue.Generation),
+			issue.Status, issue.Rank, issue.LastDispatchSeq, issue.Repo, issue.DefaultBranch, issue.GitHubRepo); err != nil {
+			t.Fatalf("seed %s in the pre-run-row schema: %v", issue.Key, err)
+		}
+	}
+	return b, st
+}
+
 // putOwnerClaim stores token's claim, the own architect of issue in tree, in state (suspended by by
 // where it is suspended) and in session, as the store holds a claim the daemon launched.
 func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue string, state supervise.ClaimState,
@@ -157,14 +177,50 @@ func putOwnerClaim(t *testing.T, st *store.Store, token claim.Token, tree, issue
 	}
 }
 
-// seedAcceptanceRun writes run starts of key's acceptance, step 5 of task at generation 1, begun at
-// started under agent, in state run: a run of its own, which a later count of the place follows.
-func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, run record.StepRun, started time.Time) {
+// seedAcceptanceRun dates the canonical acceptance's first run, or starts the next run after its
+// predecessor ended. It keeps the store-issued identity and the exact requested attempt and claim.
+func seedAcceptanceRun(t *testing.T, pool *store.Pool, key, task string, starts int64, agent claim.Token, mark record.StepRun, started time.Time) {
 	t.Helper()
-	if _, err := pool.Exec(context.Background(), `insert into step_starts (issue, generation, task, kind, place, starts, claim, run, started_at,
-		record, entry, branch, role)
-		values ($1, 1, $2, 'step', 5, $3, $4, $5, $6, jsonb_build_object('generation', 1), 0, 'legion/' || $1, 'architect')`,
-		key, task, starts, string(agent), string(run), started); err != nil {
+	ctx := context.Background()
+	records := record.NewStore()
+	if err := store.Transact(ctx, pool, func(ctx context.Context, tx pgx.Tx) error {
+		place := record.StepPlace{Task: task, Kind: record.PlaceStep, Place: 5}
+		run, found, err := records.LatestRun(ctx, tx, key, place)
+		if err != nil {
+			return err
+		}
+		if !found || run.Ref.Starts() != starts {
+			if found && (run.Ref.Starts()+1 != starts || run.Mark != record.RunEnded) {
+				return fmt.Errorf("before attempt %d the acceptance stands at %+v", starts, run)
+			}
+			run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, task),
+				record.TaskPlace{Kind: record.PlaceStep, Position: 5}, record.RunStart{Claim: agent, StartedAt: started,
+					Record: func(ref record.StepRef) record.StepRecord {
+						return record.StepRecord{ID: workflow.StepID(key, 1, place, ref.Starts()), Task: task, Step: 5, Kind: record.PlaceStep,
+							Role: string(claim.RoleArchitect), Agent: string(agent), Generation: 1, StartedAt: &started}
+					}})
+			if err != nil {
+				return err
+			}
+		}
+		if run.Ref.Starts() != starts || run.Claim != agent || run.Ref.Generation() != 1 {
+			return fmt.Errorf("the acceptance's run %+v does not name attempt %d under %s at generation 1", run, starts, agent)
+		}
+		ref := run.Ref
+		if _, err := tx.Exec(ctx, `update step_starts set started_at = $7, record = jsonb_set(record, '{started_at}', to_jsonb($7::timestamptz))
+			where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`,
+			ref.Issue(), int64(ref.Generation()), ref.Task().String(), ref.Kind(), ref.Position(), ref.Starts(), started); err != nil {
+			return err
+		}
+		if mark == record.RunEnded && run.Mark == record.RunOpen {
+			_, _, err = records.EndRun(ctx, tx, ref)
+			return err
+		}
+		if run.Mark != mark {
+			return fmt.Errorf("the acceptance's run %v is %s, want %s", ref, run.Mark, mark)
+		}
+		return nil
+	}); err != nil {
 		t.Fatalf("seed run %d of %s's acceptance: %v", starts, key, err)
 	}
 }
@@ -286,12 +342,17 @@ func TestTheSweepMintsAnOwnersSilenceOverItsOpenAcceptance(t *testing.T) {
 			for i := range steps {
 				steps[i].Issue, steps[i].Generation = key, 1
 			}
-			if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: start},
-				[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}},
-				record.NameAgents(nil, nil, nil, steps)); err != nil {
+			stored, err := records.Plan(ctx, tx, key, 1)
+			if err != nil {
 				return err
 			}
-			var err error
+			if stored == nil {
+				if err := records.PutPlan(ctx, tx, record.PlanVersion{Issue: key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: start},
+					[]record.PlanTask{{Issue: key, Generation: 1, Task: "default", BlockText: "The project's default steps.", StepsByDefault: true, State: record.TaskWaiting}},
+					record.NameAgents(nil, nil, nil, steps)); err != nil {
+					return err
+				}
+			}
 			run, err = records.StartRun(ctx, tx, storedTaskID(t, tx, records, key, 1, "default"), record.TaskPlace{Kind: acceptance.Kind, Position: acceptance.Place}, record.RunStart{Claim: mustClaimToken(t, key, claim.RoleArchitect),
 				StartedAt: start, Record: func(record.StepRef) record.StepRecord {
 					return record.StepRecord{Task: "default", Step: 5, Kind: "step", Generation: 1}
@@ -438,8 +499,27 @@ func TestAnOwnerReleasedByTheReleaseBeforeIsWokenAndToldOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			base := time.Now().UTC().Truncate(time.Second)
-			r := newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
-				stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour), planRows: tc.planRows})
+			var r *acceptanceRig
+			if tc.planRows {
+				r = newOwnerRig(t, ownerAt{state: supervise.StateSuspended, by: supervise.SuspendedByReleased,
+					stepped: base.Add(-3 * time.Hour), started: base.Add(-2 * time.Hour), planRows: true})
+			} else {
+				issue := ownerRoot(phase.Accepting, "needs_review")
+				legacy, old := ownerBaseBeforeRuns(t, issue)
+				token := mustClaimToken(t, issue.Key, claim.RoleArchitect)
+				if _, err := legacy.pool.Exec(legacy.ctx, `insert into step_starts
+					(issue, task, kind, place, starts, agent, run, started_at, record)
+					values ($1, 'default', 'step', 5, 1, $2, 'open', $3, jsonb_build_object('generation', 1))`,
+					issue.Key, string(token), base.Add(-2*time.Hour)); err != nil {
+					t.Fatalf("seed the released owner's run with no plan rows in the earlier schema: %v", err)
+				}
+				if _, err := old.Migrate(legacy.ctx); err != nil {
+					t.Fatalf("upgrade the released owner's run with no plan rows: %v", err)
+				}
+				r = &acceptanceRig{ownerBase: legacy, st: outboxTreeStore(t, legacy.pool, issue.Key), issue: issue, token: token, task: "default"}
+				putOwnerClaim(t, r.st, token, issue.Tree, issue.Key, supervise.StateSuspended, supervise.SuspendedByReleased, "ses-owner")
+				r.exec(`update claims set step_at = $1 where token = $2`, base.Add(-3*time.Hour), string(token))
+			}
 			at := base.Add(time.Minute)
 			w := &workflowRuntime{pool: r.pool, idleStore: r.st, projectID: "legion", log: quietLogger(),
 				handlers: []intake.Handler{ownerEngine(t, r.st, r.records, at)}}
