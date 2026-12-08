@@ -11,7 +11,7 @@ body: |-
     instance, naming every term. Migration `20261207133635_role_statement_timeout` gives the
     server's role a default `statement_timeout` of 30 s in its database, so a statement that runs
     past it fails with SQLSTATE 57014; a migration that needs longer declares
-    `-- pgmigrate:statement-timeout <Go duration>`, and a concurrent index build runs under ten
+    `-- pgmigrate:statement-timeout <Go duration>`, and a concurrent index build or drop runs under ten
     minutes or its declared bound. Each statement that Query Insights named past 30 s, or in its
     band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work
     is to take a lock, keeps a bound of its own, from 70 s to 340 s (the table in

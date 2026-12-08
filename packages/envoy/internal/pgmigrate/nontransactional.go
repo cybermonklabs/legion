@@ -230,8 +230,9 @@ func (l Locking) ExecNonTransactional(ctx context.Context, conn *pgx.Conn, migra
 	if err := l.PinSession(ctx, conn); err != nil {
 		return fmt.Errorf("migration %s: %w", migration.Name, err)
 	}
-	// Session-local, as PinSession's lock_timeout is. The deferred restore above gives the
-	// caller's values back. Only a build changes its maintenance memory and workers below.
+	// Session-local, as PinSession's lock_timeout is, which this replaces, and as the build's
+	// maintenance memory and workers are (indexBuildMemory): the deferred restore above gives the
+	// caller's values back.
 	bound, args := setConfig(false, []setting{
 		{"lock_timeout", l.indexBuildTimeoutSetting()},
 		{"statement_timeout", millisecondsSetting(migration.buildStatementTimeout())},

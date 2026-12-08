@@ -3462,10 +3462,10 @@ A copy of a database keeps none of its role settings, so `storetest` gives each 
 A transactional migration runs under that default unless it declares a bound of its own, on a line of its own before its first statement: `-- pgmigrate:statement-timeout <Go duration>`, such as `-- pgmigrate:statement-timeout 20m` (`pgmigrate.Migration.StatementTimeout`).
 `pgmigrate.Exec` sets it transaction-local for the migration's own statements alone, after its first lock, and gives the transaction the session's own `statement_timeout` back before the runner's statements after them, its insert of the version among them.
 The loader refuses the whole set, naming the file and the line, for a comment that reads as a declaration but is not written alone on its line with one Go duration, a duration that is not a whole number of milliseconds from 1 ms to 2147483647 ms (500us would be 0, which turns the bound off), and a second declaration.
-A non-transactional migration's concurrent index statement, a build or drop, runs under its declared bound or else `pgmigrate.IndexBuildStatementTimeout`.
-A build's leftover drop uses the same bound.
-The default is twice the lock bound, ten minutes, set session-local beside `lock_timeout` and restored on return.
-A statement that outlasts it fails with SQLSTATE 57014, prefixed with the migration's file name.
+A non-transactional migration's concurrent build or drop, and the drop of a build's leftover, use the same statement bound.
+The migration's declared bound applies, else `pgmigrate.IndexBuildStatementTimeout`: twice `pgmigrate.IndexBuildLockTimeout`, ten minutes.
+Either bound is set session-local beside `lock_timeout` and restored on return.
+A statement that outlasts its bound fails with SQLSTATE 57014, prefixed with the migration's file name.
 
 Each statement that Query Insights named past 30 s, or in its band of 16.8 to 67 s, and that the server still sends, other than a statement whose only work is to take a lock (below), keeps a bound of its own, set by a statement before it and given back by one after it (`store.QueueStatementTimeout`, `store.WriteBatch.QueueStatementTimeout`) or for its transaction or pipeline alone (`store.StatementTimeoutSetting`, `store.QueueBoundedRead`), at twice its longest measured statement rounded up to 10 s, or 140 s where only that band is known:
 
