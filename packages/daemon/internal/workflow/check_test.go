@@ -395,10 +395,12 @@ func TestAReportThatANewLookOvertookNamesTheCurrentLookAndTheRule(t *testing.T) 
 }
 
 // The claim of the role a check records failing inside a look ends the look as a pending report
-// would and tells the architect immediately. It holds nothing: a done issue has no phase to hold,
-// and the next wake starts the claim again. Another role's claim failing on the done issue
-// changes nothing, as before: the implementer's, which worked the issue's phases but not its
-// check.
+// would and tells the architect immediately. Only the look ends: its task retires unreported, and
+// the check stays open with one failed look and names look 2 a look bound out, which retries the
+// claim. Nothing closes or suspends the tester or releases the pod; ordinary idle release decides
+// that. It holds nothing: a done issue has no phase to hold. Another role's claim failing on the
+// done issue changes nothing, as before: the implementer's, which worked the issue's phases but
+// not its check.
 func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	t.Parallel()
 	rig := childCheckRig(t)
@@ -411,8 +413,23 @@ func TestTheTestersFailedClaimEndsItsLook(t *testing.T) {
 	if !check.Open() || check.Looks != 1 || check.LookOpen {
 		t.Fatalf("the check after the tester's claim failed = %+v, want it open at look 1 with the look ended", check)
 	}
-	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 1 {
-		t.Fatalf("issue suspensions = %+v, want one row", got)
+	retry := checkOpened.Add(CheckLookBound)
+	if check.FailedLooks != 1 || check.WakeAt == nil || !check.WakeAt.Equal(retry) {
+		t.Fatalf("the check after the tester's claim failed = %+v, want one failed look and its next look at %s, a look bound out", check, retry)
+	}
+	row := onlyWake(t, rig.pool, "LEGION-209")
+	if wake := decodeWake(t, row); !row.nextAt.Equal(retry) || wake.Look != 1 || !wake.OpenedAt.Equal(checkOpened) {
+		t.Fatalf("the check_wake row = %+v due %s, want look 1's wake of the check opened at %s, due at %s", wake, row.nextAt, checkOpened, retry)
+	}
+	retired := superviseRowsOf(t, rig.pool, "LEGION-209", "retire_look")
+	if len(retired) != 1 || retired[0].Role != claim.RoleTester || retired[0].CheckLook != 1 || !retired[0].CheckOpenedAt.Equal(checkOpened) || retired[0].Reported {
+		t.Fatalf("retire_look rows = %+v, want one, unreported, of the tester's look 1 of the check opened at %s", retired, checkOpened)
+	}
+	if suspends, closes := superviseRowsOf(t, rig.pool, "LEGION-209", "suspend"), superviseRequests(t, rig.pool, "issue_close")["LEGION-209/tester"]; len(suspends) != 0 || closes != 0 {
+		t.Fatalf("suspend rows %+v and %d issue_close rows of the tester, want neither: the failed look ends its task, not the tester's claim", suspends, closes)
+	}
+	if got := issueSuspensions(t, rig.pool, "LEGION-209"); len(got) != 0 {
+		t.Fatalf("issue suspensions = %+v, want none: ordinary idle release decides the pod", got)
 	}
 	var childPhase phase.Phase
 	if err := rig.pool.QueryRow(context.Background(), "select phase from issues where key = 'LEGION-209'").Scan(&childPhase); err != nil || childPhase != phase.Done {
