@@ -288,7 +288,8 @@ func inlineSignature(nodes []*Node) []string {
 type lineStartVerdict int
 
 const (
-	// lineStartUndecided: the character is indentation the parser skips, and a later one decides.
+	// lineStartUndecided: the character is indentation the parser skips, or whitespace the browser
+	// editor's reading of a paragraph line trims, and a later one decides.
 	lineStartUndecided lineStartVerdict = iota
 	// lineStartAsIs: the line's text begins with a character no line-wide block form begins with,
 	// or one the rules that read the text alone already escape.
@@ -298,9 +299,17 @@ const (
 	lineStartEscaped
 	// lineStartHeld: a character only the whole line decides, held until the line is written.
 	lineStartHeld
+	// lineStartRead: a paragraph line's colon after whitespace that no block form takes as
+	// indentation, a no-break space among it, but that the browser editor's reading of the line
+	// trims (paragraphDirectiveReason), so that the colon opens that reading's text. It is held
+	// until the line is written, and escaped where that reading refuses the line (endLine).
+	lineStartRead
 )
 
-func lineStartOf(value string, lineStart, offset int, char rune, escape bool) lineStartVerdict {
+// lineStartOf decides char, at offset in value, while every character of value from lineStart
+// on is undecided. paragraph reports whether the text is a paragraph's, whose lines the browser
+// editor's reading refuses where they read as a directive.
+func lineStartOf(value string, lineStart, offset int, char rune, escape, paragraph bool) lineStartVerdict {
 	switch {
 	case offset == lineStart && (char == ' ' || char == '\t') && indentedCodeRun(value, offset):
 		if escape {
@@ -311,8 +320,19 @@ func lineStartOf(value string, lineStart, offset int, char rune, escape bool) li
 		if !escape && lineStartMarker(value, offset, char) {
 			return lineStartHeld
 		}
+		if paragraph && char != '\n' && jsWhitespace(char) {
+			return lineStartUndecided
+		}
 		return lineStartAsIs
 	case !blockStart(value, lineStart, offset):
+		if paragraph && strings.TrimLeftFunc(value[lineStart:offset], jsWhitespace) == "" {
+			switch {
+			case char == ':' && !escape:
+				return lineStartRead
+			case char != '\n' && jsWhitespace(char):
+				return lineStartUndecided
+			}
+		}
 		return lineStartAsIs
 	}
 	return lineStartUndecided

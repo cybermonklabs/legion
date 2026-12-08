@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  Dispatch's Markdown writers no longer store a paragraph line that both readers refuse as a text
+  directive. Both readers refuse a line that, past the whitespace it opens with, starts with a
+  colon, a character a directive's name can start with, and holds a `{`. The browser editor's
+  writer, which saves a priority's description, wrote such a line unescaped where the colon stood
+  before a digit (`:0{x}`), after a no-break space, or before a bold word or a code span in the
+  live editor, so the server stored a description it then drew read-only as one it cannot read.
+  Go's writer, which stores a document, wrote it unescaped after a no-break space. Each writer now
+  escapes that colon, and every line that read back before keeps its bytes.
+time: 2026-12-08T08:49:20Z
+custom:
+    Issue: LINUX-3148

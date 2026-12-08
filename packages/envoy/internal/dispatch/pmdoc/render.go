@@ -40,6 +40,9 @@ type renderer struct {
 	labelBrackets labelBrackets
 	// heldLineStart is the current line's first text character, held until the line is written.
 	heldLineStart *lineCandidate
+	// textFrom is where the inline run being written begins in the markdown: its textblock's text,
+	// past the markers that open the block's first line (writeInlineRun).
+	textFrom int
 	// openers is each text `<` the inline run being written wrote as it is (angleOpener), and
 	// escapedOpeners those of them its writing again escapes (writeInlineRun).
 	openers, escapedOpeners []angleOpener
