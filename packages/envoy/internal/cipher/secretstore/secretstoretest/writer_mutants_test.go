@@ -328,21 +328,21 @@ func TestWriterContractOnMutant(t *testing.T) {
 // TestWriterContractOnMutants: each mutant of the reference writer fails the contract case whose
 // property it breaks, and the writer with no mutant passes every case.
 func TestWriterContractOnMutants(t *testing.T) {
-	for mutant, breaks := range map[string]string{
-		"none":                "",
-		"create-twice":        "a create of a held name is refused and changes nothing",
-		"lost-create-twice":   "a create whose answer is lost makes no second secret",
-		"loss-never-fires":    "a create whose answer is lost makes no second secret",
-		"lost-write-raw":      "a set whose answer is lost is unknown",
-		"race-silent":         "a raced tag write says so",
-		"prints-service-text": "an access denial prints no service text",
-		"restore-noop":        "a delete hides the secret and a restore brings it back",
+	for mutant, breaks := range map[string][]string{
+		"none":                nil,
+		"create-twice":        {"a create of a held name is refused and changes nothing"},
+		"lost-create-twice":   {"a create whose answer is lost makes no second secret"},
+		"loss-never-fires":    {"a create whose answer is lost makes no second secret"},
+		"lost-write-raw":      {"a set whose answer is lost is unknown", "a delete whose answer is lost is unknown", "a restore whose answer is lost is unknown"},
+		"race-silent":         {"a raced tag write says so"},
+		"prints-service-text": {"an access denial prints no service text"},
+		"restore-noop":        {"a delete hides the secret and a restore brings it back"},
 	} {
 		t.Run(mutant, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run", "^TestWriterContractOnMutant$", "-test.count=1")
 			cmd.Env = append(os.Environ(), writerMutantVariable+"="+mutant)
 			out, err := cmd.CombinedOutput()
-			if breaks == "" {
+			if len(breaks) == 0 {
 				if err != nil {
 					t.Fatalf("the reference writer with no mutant failed the contract: %v\n%s", err, out)
 				}
@@ -351,11 +351,7 @@ func TestWriterContractOnMutants(t *testing.T) {
 			if err == nil {
 				t.Fatalf("the reference writer with mutant %s passed the contract; want it to fail %q\n%s", mutant, breaks, out)
 			}
-			brokenCases := []string{breaks}
-			if mutant == "lost-write-raw" {
-				brokenCases = append(brokenCases, "a delete whose answer is lost is unknown", "a restore whose answer is lost is unknown")
-			}
-			for _, broken := range brokenCases {
+			for _, broken := range breaks {
 				if want := "--- FAIL: TestWriterContractOnMutant/ref/" + strings.ReplaceAll(broken, " ", "_"); !strings.Contains(string(out), want) {
 					t.Errorf("mutant %s: the output does not hold %q\n%s", mutant, want, out)
 				}

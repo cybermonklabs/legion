@@ -111,7 +111,7 @@ func assertOpenOutcome(t *testing.T, form, stdout, stderr string, code int, succ
 	if code != 1 {
 		t.Fatalf("%s whose answer was lost: exit %d stderr %q; want 1", form, code, stderr)
 	}
-	for _, said := range []string{"leaves open whether this write landed", next} {
+	for _, said := range []string{openOutcome, next} {
 		if !strings.Contains(stderr, said) {
 			t.Fatalf("%s whose answer was lost: stderr %q does not say %q", form, stderr, said)
 		}
@@ -147,7 +147,7 @@ func TestAnOpenOutcomeTheBrokerCannotRereadClaimsNothing(t *testing.T) {
 	awstest.Use(t, &stores.aws, &raceOnTag{WriterAPI: local, loseAnswer: "put"}, testAccount, adaSignIn)
 	useStdin(t, "v2")
 	stdout, stderr, code := runSecretOn(t, stores, "set", "API_KEY")
-	if code != 1 || !strings.Contains(stderr, "leaves open whether this write landed") || !strings.Contains(stderr, "could not be asked to reread API_KEY") {
+	if code != 1 || !strings.Contains(stderr, openOutcome) || !strings.Contains(stderr, "could not be asked to reread API_KEY") {
 		t.Fatalf("set whose answer was lost, its reread refused: exit %d stderr %q; want 1, the open outcome and the broker not asked", code, stderr)
 	}
 	if !strings.Contains(stderr, rereadCommand("API_KEY")) {
