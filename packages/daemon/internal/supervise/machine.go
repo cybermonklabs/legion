@@ -6495,9 +6495,10 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 //
 // The record of the process's end is durable too (Claim.ProcessEnded). A gone verdict's normal
 // decision carries it with its judgement, after the take-back, so recording the fact adds no
-// write ahead of that decision's refusal boundary. A launch already waiting writes a fresh mark
-// before returning. Any error after a fresh gone mark writes that observation if the claim still
-// records the same process. That write publishes neither a tentative judgement nor a take-back.
+// write ahead of that decision's refusal boundary. A launch already waiting logs the observation
+// it drops, as it logs every one, and writes a fresh mark before returning. Any error after a
+// fresh gone mark writes that observation if the claim still records the same process. That
+// write publishes neither a tentative judgement nor a take-back.
 // A row the store refuses still ends by rebuilding from its row: no later write of that decision
 // can make a current durable snapshot (claimWriteFailed, settleRefusal).
 func (m *Machine) judge(ctx context.Context, observation runtime.Observation, alive func(context.Context) error, again TimerKind, after time.Duration) (err error) {
@@ -6536,12 +6537,12 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		return nil
 	}
 	if m.launchWaits() {
-		if marked && gone {
-			return m.persist(ctx)
-		}
 		m.log.Info("supervise: an observation of the process a waiting launch replaces decides nothing; its turn replaces that process",
 			"incarnation", observation.Locator.Incarnation, "observed", string(observation.Kind),
 			"detail", observation.Detail, "due", m.wake.due())
+		if marked && gone {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	switch observation.Kind {
