@@ -15,6 +15,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/session"
@@ -43,7 +44,7 @@ func newSessionConsumerRig(t *testing.T, sessionOptions ...session.SessionRegist
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return newSessionConsumerRigOn(t, client, url, sessionOptions...)
 }
 

@@ -292,7 +292,7 @@ func newSenderLimitRigOnServer(t *testing.T, options ...bus.ConnectOption) (*sen
 	if err != nil {
 		t.Fatalf("connect the listener: %v", err)
 	}
-	t.Cleanup(client.Close)
+	t.Cleanup(func() { bustest.Close(t, client) })
 	return newSenderLimitRigOn(t, client, url), server
 }
 
