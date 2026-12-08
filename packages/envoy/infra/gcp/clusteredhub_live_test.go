@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"debug/buildinfo"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -44,10 +45,11 @@ import (
 )
 
 // The tests in this file run what gcp:ClusteredNatsHub deploys on this machine, so they carry the
-// natslive tag. They need no container runtime: each installs the tools it runs with go install,
-// at the versions chart 2.15.1 runs by default, into its own temporary directory, and a tool that
-// does not install fails the test. The chart is the vendored archive, so no test reaches the chart
-// repository.
+// natslive tag. They need no container runtime: helm comes from PATH only when it answers
+// helmTool's exact version, otherwise from go install in the render's own temporary directory.
+// Each test installs the NATS tools it runs with go install at chart 2.15.1's default versions
+// into its own temporary directory, and a tool that does not install fails the test. The chart
+// is the vendored archive, so no test reaches the chart repository.
 //
 // The tools are the helm pulumi-kubernetes v4.34.2's provider renders charts with (its
 // provider/go.mod), and the nats-server, config reloader and exporter chart 2.15.1 runs by default
@@ -57,7 +59,6 @@ import (
 // its place, and the clustered hub's 2.15.3 (testnats.HubImage) is run by the core natslive tests
 // of the rendered authorization, not by these.
 const (
-	helmTool       = "helm.sh/helm/v3/cmd/helm@v3.20.2"
 	natsServerTool = "github.com/nats-io/nats-server/v2@v2.15.1"
 	reloaderTool   = "github.com/nats-io/nack/cmd/nats-server-config-reloader@v0.24.0"
 	exporterTool   = "github.com/nats-io/prometheus-nats-exporter@v0.20.2"
@@ -207,22 +208,68 @@ func renderClusteredHubArgs(t *testing.T, keys liveHubKeys, args *gcp.ClusteredN
 }
 
 // helmTemplate is helm template's manifests of the chart archive under release name release in
-// namespace, from values, with helm at helmTool's version installed into a directory of its own.
+// namespace, from values. It uses helm on PATH only at helmTool's exact version, else installs
+// that version into a directory of its own and checks the executable's Go build metadata.
 func helmTemplate(t *testing.T, archive, release, namespace string, values any) []map[string]any {
 	t.Helper()
+	setupStart := time.Now()
 	dir := t.TempDir()
 	encoded, err := json.Marshal(values)
 	require.NoError(t, err)
 	valuesFile := filepath.Join(dir, "values.json")
 	require.NoError(t, os.WriteFile(valuesFile, encoded, 0o600))
-	helm, err := installTool(gcp.UntilTheTestDeadline(t), dir, helmTool, "helm")
-	require.NoError(t, err)
+	commandPath, wantVersion, _ := strings.Cut(helmTool, "@")
+	candidate, err := exec.LookPath("helm")
+	var version, cliStdout string
+	var selected bool
+	if err == nil {
+		candidate, err = filepath.Abs(candidate)
+		require.NoError(t, err)
+		version, cliStdout, selected = installedHelmVersion(gcp.ScriptContext(t), candidate, wantVersion)
+	}
+	helm := candidate
+	source, versionEvidence := "path", "cli"
+	var installSeconds float64
+	if !selected {
+		installStart := time.Now()
+		helm, err = installTool(gcp.UntilTheTestDeadline(t), dir, helmTool, "helm")
+		installSeconds = time.Since(installStart).Seconds()
+		require.NoError(t, err)
+		info, err := buildinfo.ReadFile(helm)
+		require.NoError(t, err, "read the installed Helm executable's Go build metadata")
+		require.Equal(t, commandPath, info.Path, "the installed executable is the Helm command")
+		require.Equal(t, "helm.sh/helm/v3", info.Main.Path, "the installed executable's main module is Helm")
+		require.Equal(t, wantVersion, info.Main.Version, "the installed Helm module has the pinned version")
+		require.Nil(t, info.Main.Replace, "the installed Helm module has no replacement")
+		version = info.Main.Version
+		source, versionEvidence = "go-install", "buildinfo"
+	}
 	home := filepath.Join(dir, "helm-home")
 	cmd := exec.CommandContext(gcp.ScriptContext(t), helm, "template", release, archive, "-n", namespace, "-f", valuesFile)
 	cmd.Env = append(os.Environ(), "HELM_CACHE_HOME="+home, "HELM_CONFIG_HOME="+home, "HELM_DATA_HOME="+home)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
+	setupSeconds := time.Since(setupStart).Seconds()
+	templateStart := time.Now()
 	out, err := cmd.Output()
+	templateSeconds := time.Since(templateStart).Seconds()
+	receipt, receiptErr := json.Marshal(struct {
+		Executable      string  `json:"executable"`
+		Version         string  `json:"version"`
+		VersionEvidence string  `json:"version_evidence"`
+		Source          string  `json:"source"`
+		CLIExecutable   string  `json:"cli_executable,omitempty"`
+		CLIStdout       string  `json:"cli_stdout,omitempty"`
+		SetupSeconds    float64 `json:"setup_seconds"`
+		InstallSeconds  float64 `json:"install_seconds"`
+		TemplateSeconds float64 `json:"template_seconds"`
+	}{
+		Executable: helm, Version: version, VersionEvidence: versionEvidence, Source: source,
+		CLIExecutable: candidate, CLIStdout: cliStdout,
+		SetupSeconds: setupSeconds, InstallSeconds: installSeconds, TemplateSeconds: templateSeconds,
+	})
+	require.NoError(t, receiptErr)
+	t.Logf("helm-render %s", receipt)
 	require.NoError(t, err, "helm template: %s", stderr.String())
 	return decodeManifests(t, out)
 }

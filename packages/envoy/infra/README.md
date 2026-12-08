@@ -5822,8 +5822,19 @@ under `/bin/sh` (`ENVOY_TEST_SHELL=bash` runs them under bash) and need `curl`, 
 `blkid`, `mkfs.ext4` and GNU `cmp` on the machine; without one they fail, they do not skip.
 
 The `natslive` tests run a real nats-server: those of `core` and `seed` from the published NATS
-images, on Docker, and those of `gcp` from helm and the NATS tools they `go install` first, which
-takes minutes on a cold cache.
+images, on Docker, and those of `gcp` from the NATS tools they `go install` first, which takes
+minutes on a cold cache.
+For chart renders, `gcp` uses the Helm executable on `PATH` only when
+`version --template '{{.Version}}'` succeeds and answers the exact version pinned by `helmTool`
+in `gcp/clusteredhub_helm_test.go`.
+Otherwise it installs that pin with `go install` into the render's temporary directory and
+validates the executable's command path, main module and version, with no module replacement.
+A failed template command fails the test without another attempt.
+Each actual render logs a `helm-render` JSON receipt with its executable, checked version and
+evidence, PATH or source-install selection, complete setup time (including any install), install
+time and template time.
+Raw CLI output is recorded separately from the checked version and identifies its candidate
+executable; source installs use Go build metadata, not an unstamped CLI development version.
 
 The `pulumilive` tests need the `pulumi` CLI, `ENVOY_SMOKE_HELD_PORT_IMAGE` and
 `ENVOY_INFRA_DOCKER_PLUGIN`; without them a test fails and prints the commands that build both.

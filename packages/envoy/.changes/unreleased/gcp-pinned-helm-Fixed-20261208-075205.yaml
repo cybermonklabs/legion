@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  The GCP clustered-hub live tests use Helm on PATH when its version command succeeds and
+  answers the exact pinned version, avoiding a source build for each chart render. Otherwise
+  each render retains its local source install and validates the executable's Go build metadata.
+  Each render logs a JSON receipt with the executable, checked version, version evidence, source
+  and separate setup, install and template times. A template failure fails the test without
+  another attempt.
+time: 2026-12-08T07:52:05Z
+custom:
+    Issue: gcp-pinned-helm
