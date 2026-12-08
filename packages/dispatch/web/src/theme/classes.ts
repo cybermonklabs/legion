@@ -250,9 +250,11 @@ export const focusBorder = "focus:border-focus focus:outline-hidden";
 /** `focusBorder` for a wrapper that paints the field of the control focused inside it. */
 export const focusWithinBorder = "focus-within:border-focus focus-within:outline-hidden";
 export const focusRing = "focus:ring-focus";
-/** `focusVisibleRing` drawn on a mark inside its control (a `group`): the rewrite badge's pill,
- *  whose button is a larger tap target around it. */
-export const groupFocusVisibleRing = "group-focus-visible:ring-2 group-focus-visible:ring-focus";
+/** `focusVisibleRing` drawn on a mark inside its control (a `group`), such as the rewrite
+ *  badge's pill inside its larger tap target, with `outline-hidden` for forced colours while
+ *  its control has keyboard focus, and not at rest. */
+export const groupFocusVisibleRing =
+  "group-focus-visible:outline-hidden group-focus-visible:ring-2 group-focus-visible:ring-focus";
 export const cardHoverBorder = "hover:border-accent-soft";
 /** The `cardHoverBorder` accent while the button can be pressed: `not-refused:` (`styles.css`)
  *  skips a `disabled` button and one held with `aria-disabled` alike, so it pairs with a button

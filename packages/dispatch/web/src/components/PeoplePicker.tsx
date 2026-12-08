@@ -12,9 +12,9 @@ import {
 } from "../theme/classes";
 import {
   borderDefault,
+  borderedInputClasses,
   card,
   dangerText,
-  inputClasses,
   linkText,
   pageInkText,
   pageMutedText,
@@ -108,7 +108,7 @@ export function PeoplePicker({
       <input
         aria-label={label}
         data-control={CONTROL.peoplePicker}
-        className={`mb-1 block min-h-9 w-full rounded-md border px-2.5 text-sm outline-none ${tooltips ? inputClasses(true) : ON_PAGE.field}`}
+        className={`mb-1 block min-h-9 w-full rounded-md px-2.5 text-sm ${tooltips ? borderedInputClasses(true) : `border ${ON_PAGE.field}`}`}
         onChange={(event) => setFilter(event.target.value)}
         onKeyDown={(event) => {
           const first = shown[0];
@@ -135,7 +135,7 @@ export function PeoplePicker({
           {shown.map((login) => (
             <li key={login}>
               <button
-                className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm outline-none sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
+                className={`flex min-h-11 w-full items-center justify-between gap-3 rounded-md px-2.5 text-left text-sm focus-visible:outline-hidden sm:min-h-9 ${tooltips ? `${textSecondaryOnSurface} ${menuItemActiveBg}` : ON_PAGE.person}`}
                 data-ask-hand-on-person={login}
                 onClick={() => pick(login)}
                 type="button"

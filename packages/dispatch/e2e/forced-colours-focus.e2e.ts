@@ -5,6 +5,7 @@ import { CONTROL, type ControlName } from "../web/src/components/control-names";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/page-structure";
 import { pane as agentPane, expectPane, liveAddress, seedWorkspaceAgents } from "./agent-workspace";
 import { createIssue } from "./api";
+import { pressMenuItem } from "./ask-card";
 import {
   control,
   filterPicker,
@@ -39,6 +40,7 @@ const SHOT_PADDING = 8;
 const SHARED = "a shared control";
 const BADGE_SELECT = "a wrapper ring: badge-select's list trigger over its badge";
 const NATIVE_OVERLAY = "a wrapper ring: a native select laid over its pill";
+const INNER_RING = "an inner ring: the rewrite badge's pill inside its button";
 const BORDER_FIELD = "a field marked by its border colour";
 const ROW = "a row marked by its background";
 const CLIPPED_FILL = "an element that fills a container that clips it";
@@ -46,12 +48,14 @@ type Kind =
   | typeof SHARED
   | typeof BADGE_SELECT
   | typeof NATIVE_OVERLAY
+  | typeof INNER_RING
   | typeof BORDER_FIELD
   | typeof ROW
   | typeof CLIPPED_FILL;
 const OTHER_KINDS: readonly Kind[] = [
   BADGE_SELECT,
   NATIVE_OVERLAY,
+  INNER_RING,
   BORDER_FIELD,
   ROW,
   CLIPPED_FILL,
@@ -72,9 +76,9 @@ interface Part {
   readonly what: string;
   /** What takes the focus. */
   readonly target: Locator;
-  /** What paints its indicator, where the row names it: the target itself, or the wrapper that
-   *  draws its ring. Unnamed, it is the target or its parent, whichever draws the outline, the
-   *  parent only where it lays out a box: a `display: contents` wrapper has none to paint. */
+  /** What paints its indicator, where the row names it: the target, its wrapper or a mark inside
+   *  it. Unnamed, it is the target or its parent, whichever draws the outline, the parent only
+   *  where it lays out a box: a `display: contents` wrapper has none to paint. */
   readonly carrier?: Locator;
   /** Whether it is pressed and draws a mark of that at rest, which its focus must then differ
    *  from: the issue page's pill (`forcedColorsPressedOutline`). */
@@ -286,7 +290,7 @@ async function readPart(page: Page, part: Part): Promise<boolean> {
     expect
       .soft(
         drawn(inner),
-        `${what}: the control draws an outline of its own (${inner.style} ${inner.width}px), where its wrapper paints its focus`
+        `${what}: the control draws an outline of its own (${inner.style} ${inner.width}px), where another element paints its focus`
       )
       .toBe(false);
   }
@@ -394,7 +398,9 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
   ]);
 
   // badge-select: the Snooze of the Inbox's open question, a list's trigger laid over its badge,
-  // whose wrapper paints the ring.
+  // whose wrapper paints the ring. Then the question's card: its split button, every item of the
+  // menu its chevron opens, and the people picker Hand this question to… opens, each popup
+  // closed by Escape before the next opens.
   const opened = await openSurface(page, "Inbox", scene);
   await opened.firstRow.locator("time").first().click();
   const pane = page.getByTestId("inbox-pane");
@@ -410,6 +416,43 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
         .first()
     ),
   ]);
+  const card = pane.locator("[data-ask-card]");
+  await expect(card, "the Inbox's reading pane drew no ask card").toBeVisible();
+  const split = control(card, CONTROL.splitButton);
+  const moreActions = split.getByRole("button", { exact: true, name: "More actions" });
+  await walk([
+    own(
+      CONTROL.splitButton,
+      "split-button: the Inbox's ask card's action",
+      split.locator("[data-ask-action]")
+    ),
+    own(CONTROL.splitButton, "split-button: the Inbox's ask card's More actions", moreActions),
+  ]);
+  await moreActions.click();
+  const askMenu = page.locator("[data-ask-menu]");
+  await expect(askMenu, "the ask card's More actions opened no menu").toBeVisible();
+  await walk(
+    await partsIn(askMenu, CONTROL.splitButton, "split-button: the Inbox's ask card's menu")
+  );
+  await page.keyboard.press("Escape");
+  await expect(askMenu, "Escape left the ask card's menu open").toHaveCount(0);
+  await pressMenuItem(card, "hand-on");
+  const handOn = page.getByRole("dialog", { exact: true, name: "Hand this question to" });
+  await expect(handOn, "Hand this question to… opened no picker").toBeVisible();
+  // The first render may still be loading, so wait for a person before collecting every part.
+  await expect(
+    handOn.locator("[data-ask-hand-on-person]").first(),
+    "Hand this question to… lists no person"
+  ).toBeVisible();
+  await walk(
+    await partsIn(
+      handOn,
+      CONTROL.peoplePicker,
+      "people-picker: the Inbox's ask card's Hand this question to…"
+    )
+  );
+  await page.keyboard.press("Escape");
+  await expect(handOn, "Escape left Hand this question to… open").toHaveCount(0);
 
   // The project List: its bar's Columns and every tick box it opens, every control of the
   // table's header, every control of the pager, and the Status filter's list, whose text box is
@@ -530,7 +573,7 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
     },
   ]);
 
-  // The fixture: the shared controls and shapes no page of this seed draws.
+  // The fixture: the controls and shapes no page of this seed draws.
   await openControlFixture(page);
   await expectForcedColours(page, "the fixture page");
   const fixtureBar = page.getByRole("region", { name: "A bar with a hint and an action's panel" });
@@ -549,6 +592,17 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
     CONTROL.tableShell
   );
   const pills = page.getByRole("region", { name: "The issue page's pills" });
+  const rewriteBadge = page.getByRole("region", { name: "The rewrite badge" });
+  const badge = (name: string, pressed: boolean): Part => {
+    const target = rewriteBadge.getByRole("button", { exact: true, name, pressed });
+    return {
+      carrier: target.locator("xpath=./span"),
+      control: null,
+      kind: INNER_RING,
+      target,
+      what: `the rewrite badge, ${name}${pressed ? ", pressed" : ""}: its pill draws its ring`,
+    };
+  };
   await walk([
     own(
       CONTROL.viewPanel,
@@ -602,6 +656,8 @@ test("c-forced-colours-focus: under forced colours each shared control, each par
       "chip: the issue page's pill, at rest",
       pills.getByRole("button", { name: "At rest", pressed: false })
     ),
+    badge("Rewritten", false),
+    badge("Original", true),
   ]);
   // The chips `+N more` opens, the panel's every one.
   await moreChips.click();

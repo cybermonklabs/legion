@@ -1,5 +1,5 @@
-/** The page `forced-colours-fixture.ts` builds for `forced-colours-focus.e2e.ts`: the shared
- *  controls and the shapes of them that no page of the seeded harness draws, each drawn by its own
+/** The page `forced-colours-fixture.ts` builds for `forced-colours-focus.e2e.ts`: the controls
+ *  and the shapes of them that no page of the seeded harness draws, each drawn by its own
  *  component as a page draws it, and no markup or class of one copied. It is a test fixture: no
  *  route of the app serves it.
  *
@@ -10,7 +10,9 @@
  *  - A table whose rows hold a control (`TableShell`'s `holdsControls`), and one whose rows hold
  *    none, in a box narrower than it, which the browser makes a Tab stop.
  *  - The issue page's pill (`Chip`'s `pageShape="pill"` inside `NoTooltips`), pressed and at
- *    rest. */
+ *    rest.
+ *  - The rewrite badge (`RewriteBadge`) Rewritten and Original: a button whose pill inside it
+ *    draws the ring of its focus. */
 import { type ReactNode, StrictMode, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { MemoryRouter } from "react-router-dom";
@@ -26,6 +28,7 @@ import {
   TableRow,
   TableShell,
 } from "../web/src/components/TableShell";
+import { RewriteBadge } from "../web/src/features/inbox/RewriteBadge";
 import { NoTooltips } from "../web/src/features/issue-page/NoTooltips";
 
 /** A press the fixture answers with nothing: each part is read for its focus, never pressed. */
@@ -120,6 +123,14 @@ function Fixture(): ReactNode {
               At rest
             </Chip>
           </NoTooltips>
+        </section>
+        <section aria-label="The rewrite badge" style={{ display: "flex", gap: 32 }}>
+          <RewriteBadge
+            onToggle={nothing}
+            rewrite={{ state: "rewritten" }}
+            showingOriginal={false}
+          />
+          <RewriteBadge onToggle={nothing} rewrite={{ state: "rewritten" }} showingOriginal />
         </section>
       </main>
     </MemoryRouter>
