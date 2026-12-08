@@ -207,12 +207,12 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		t.Fatalf("re-admitted check open=%t look_open=%t look=%d look_id_matches=%t; want true, true, 1, true",
 			look.Open(), look.LookOpen, look.Looks, look.CurrentLookID() == check.LookID)
 	}
-	run := readIssue(t, r.pool, issue.key)
+	generation := readIssue(t, r.pool, issue.key).GenerationOf("start", architect.role)
 	// Re-admission commits before its architect's asynchronous launch. Wait for that run's
 	// actual task to finish, not just its issue record or an earlier pod's release.
 	idleRigEventually(t, "the new run's architect task and queued starts to finish", func() bool {
 		if len(r.agents.prompts(issue.key, string(architect.role))) <= baseline ||
-			checkerWaitClaim(t, r, architect).ServingGeneration != run.GenerationOf("start", architect.role) {
+			checkerWaitClaim(t, r, architect).ServingGeneration != generation {
 			return false
 		}
 		var pending bool
@@ -222,6 +222,8 @@ func checkerWaitNewRunReleased(t *testing.T, r *idleWakeRig, issue idleRigIssue,
 		}
 		return !pending
 	})
+	// The promotion commits the standing with its starts; take the baseline after they finish.
+	run := readIssue(t, r.pool, issue.key)
 	r.awaitReleased(issue, architect)
 	idleRigEventually(t, "every launcher and role process of the new run's released pod to end", func() bool {
 		// Read completed stops first: equality with the later start count covers every pod
