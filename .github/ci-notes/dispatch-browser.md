@@ -63,7 +63,7 @@ A job budget is the backstop above the sum of its step budgets, so it never fire
 
 The alone job's browser-step limit is 6 minutes and its job limit is 22 minutes.
 [Its budget section](#the-alone-jobs-measured-steps-and-its-budget) holds both derivations,
-the retained maxima and run 48046350723's four-leg reading with `inbox-dismissed-timing` in
+the retained maxima and run 48100526008's four-leg reading with `inbox-dismissed-timing` in
 the selection.
 
 One step follows another rule: the shard job's browser step, whose budget is a hang guard set
@@ -1123,21 +1123,44 @@ API gives each leg's whole browser step and whole job, in seconds:
   webkit-alone     147420066590              63   130
   chromium-bus     147420066178              25   107
 
-The browser step's measured maximum stays 261 s, from job 146094873897 of run 47650410195:
-run 48046350723's maximum of 255 s is not more. A later run replaces that maximum only when
-it measures more; a timeout or failed assertion is not a complete measurement.
+At that reading, the browser step's measured maximum stayed 261 s, from job 146094873897
+of run 47650410195: run 48046350723's maximum of 255 s was not more.
+A later run replaces that maximum only when it measures more; a timeout or failed assertion
+is not a complete measurement.
 [The rule in this file's head](#the-suite-its-two-lanes-and-the-budget-rule-every-job-follows)
-gives 261 x 1.15 = 300.15 s, rounded up to a 6-minute browser-step limit.
+gave 261 x 1.15 = 300.15 s, rounded up to a 6-minute browser-step limit.
 
-For steps without a budget, each step keeps the larger of its retained maximum and this run's
-maximum. `actions/checkout` rose from 28 to 38 s on `firefox-alone`; no other step without a
-budget exceeded its retained maximum. Initialize containers took 38 s and stays counted at
-the busy-hour pull's 355 s. The retained sum is 435 + (38 - 28) = 445 s. The two first artifact
-downloads took at most 3 s each, inside their 2 minutes, and neither second attempt ran.
+For steps without a budget, each step keeps the larger of its retained maximum and the new
+measurement. In that run, `actions/checkout` rose from 28 to 38 s on `firefox-alone`.
+No other step without a budget exceeded its retained maximum.
+Initialize containers took 38 s and stayed counted at the busy-hour pull's 355 s.
+The retained sum became
+435 + (38 - 28) = 445 s. The two first artifact downloads took at most 3 s each, inside their
+2 minutes, and neither second attempt ran.
+
+That gave the job 360 + 4 x 120 + 445 = 1,285 s, or 21 min 25 s, rounded up to 22 minutes.
+
+Full-lane run 48100526008, at fb191023ef17f357222854dbe361e04b1452a335, measured the same
+combined selection on all four alone legs, and each leg passed:
+
+  leg              job id          browser step   job
+  chromium-alone   147611837733             291   389
+  firefox-alone    147611837700              44   156
+  webkit-alone     147611837726              50   142
+  chromium-bus     147611837753              25   124
+
+The complete whole-step maximum is now 291 s, replacing 261 s.
+The rule gives 291 x 1.15 = 334.65 s, rounded up to the same 6-minute browser-step limit.
+For steps without a budget, only `bun install --frozen-lockfile` raised a retained maximum,
+from 15 to 18 s. Initialize containers took at most 45 s, below the retained 355 s.
+Checkout took at most 26 s, below the retained 38 s.
+The retained sum is 445 + (18 - 15) = 448 s.
+The first binaries download took at most 38 s and the first dashboard download 3 s,
+inside their 2-minute budgets. Neither second attempt ran.
 
 The job counts the browser step (360 s), four bounded artifact attempts (120 s each) and
-the retained 445 s: 360 + 4 x 120 + 445 = 1,285 s, or 21 min 25 s, rounded up to 22 minutes.
-The browser step's budget still fires first.
+the retained 448 s: 360 + 4 x 120 + 448 = 1,288 s, or 21 min 28 s, rounded up to the same
+22-minute job limit. The browser step's budget still fires first.
 
 ## The bus leg, chromium-bus
 
@@ -1279,7 +1302,7 @@ goes beside the list reporter's output, so a green run reports what it ran too.
 
 The browser step's budget is 6 minutes, and the job's budget is 22 minutes.
 [The job's budget section](#the-alone-jobs-measured-steps-and-its-budget) derives both limits
-from the retained maxima and run 48046350723's four-leg reading with `inbox-dismissed-timing`
+from the retained maxima and run 48100526008's four-leg reading with `inbox-dismissed-timing`
 in the selection.
 
 ## Why the alone job's blob upload is always
