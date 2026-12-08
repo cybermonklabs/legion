@@ -163,7 +163,7 @@ for name in DEV_OIDC_ISSUER_PORT FAKE_BROKER_PORT FAKE_EMBEDDER_PORT FAKE_ENVOY_
 done
 # GITHUB_ACTIONS also changes Playwright's metadata and color handling. Enable only timing.
 if [ "${GITHUB_ACTIONS:-}" = true ]; then
-  forward="$forward -e DISPATCH_E2E_MODULE_TIMING=1"
+  forward="$forward -e DISPATCH_E2E_MODULE_TIMING=1 -e DISPATCH_E2E_MODULE_TIMING_CI=1"
 fi
 
 # `$forward` is a list of flags and must split into words, which is what the disable is for.
@@ -185,7 +185,7 @@ docker run --rm --network host --ipc=host --user "$(id -u):$(id -g)" \
   $forward \
   -e "DISPATCH_E2E_VISUAL_SEED=$seed_in_container" \
   ghcr.io/cybermonklabs/legion/ci@sha256:2f05f8a734509a7b3f26a912639488ee08f58a7b292d14d62271bcff9038768f \
-  node node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
+  node --require ./e2e/tools/module-timing-preload.cjs node_modules/@playwright/test/cli.js test --config e2e/playwright.config.ts \
   --project=visual --project=visual-phone "$@" || status=$?
 
 # A failed run says where a failed row's shots go, as what holds if a row ran and failed: the

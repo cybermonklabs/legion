@@ -124,6 +124,8 @@
         "served-hosts-proxy.ts",
         // .github/scripts/dispatch-browser-reading-rows.sh.
         "tools/leg-rows.ts",
+        // Preloaded by the browser entry commands.
+        "tools/module-timing-preload.cjs",
         // README.md gives its command.
         "tools/module-timing-records.ts",
         // __tests__/row-map.test.ts runs it as a process.
