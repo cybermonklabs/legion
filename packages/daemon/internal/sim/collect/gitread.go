@@ -967,7 +967,7 @@ func (c *collection) writeKept(name string, out *rawFile, kept *gitKept) (*os.Fi
 	}
 	prefix := io.NewSectionReader(file, 0, kept.prefix())
 	if kept.cut {
-		err = cutGitRecord(c.out, name, io.TeeReader(prefix, rawFileWriter{out}))
+		err = writeWhole(c.out, name, io.TeeReader(prefix, rawFileWriter{out}))
 	} else {
 		_, err = io.Copy(rawFileWriter{out}, prefix)
 	}

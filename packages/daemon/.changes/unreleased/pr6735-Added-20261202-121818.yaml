@@ -40,6 +40,14 @@ body: |-
     ready mark or stopped tree prove an exemption, while released link waiters still count.
     Recorded binding and owed-start state remain unknown and conservatively counted; score,
     run and forecast expose the affected issue-hours as R3 metadata, apart from R4 measures.
+    The collector writes `collect.json` and `raw.json` under a `.part` name in the same directory
+    and renames each over the record the directory held once the write is closed whole, so a
+    failed or stopped write leaves the earlier record whole; a failed write tries to remove its
+    part, and the next `--resume` removes a part of either record that a stop left. The bytes of
+    each record, mode 0644, the `collect: write <name>:` errors and the ordered `collectors` list
+    are unchanged, and neither record is among the manifest's files. The collector syncs no file
+    to disk, so a power loss can still cut a record, and a copy of a directory that a collection
+    still writes is not a whole collection.
 time: 2026-12-02T12:18:18.246887294Z
 custom:
     Issue: pr6735
