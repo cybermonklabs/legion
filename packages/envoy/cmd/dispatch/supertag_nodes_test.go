@@ -306,7 +306,10 @@ const (
 
 // TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema holds the
 // migration to bounded writes over the release before and compares the resulting block
-// schema with blocks.json. Without the migration, schemaDrift reports the difference on ask.
+// schema with blocks.json. Without this migration, the later migration
+// 20261207001559_graph_supertags_check_branches still writes ask's full attributes before
+// Migrate finishes; requireTypeNodeValuesAreTheirTuples catches the missing waits_on_person
+// tuple rather than schemaDrift.
 func TestTheAskWaitsOnPersonMigrationOverTheReleaseBeforeLeavesTheFilesSchema(t *testing.T) {
 	t.Parallel()
 	database := openAtTheBackfill(t)

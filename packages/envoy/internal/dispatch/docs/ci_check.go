@@ -210,7 +210,8 @@ func checkBlockNodes(tree *pmdoc.Node) []*pmdoc.Node {
 // rules through CheckAttributesOf, settlement and the results routes, which serve the block, and
 // the carry of an approval, which reads its id and whether it holds a mark (checkBlockMarked). The
 // rules read it through CheckAttributesOfBlock.
-// It also reads `branches` in document order and fills BranchScope with the parsed entries.
+// It also reads `branches` in document order and fills BranchScope with the parsed entries; a
+// block that omits `branches` leaves both Branches and BranchScope nil.
 func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
 	var check model.CheckBlock
 	check.BlockID = node.ID()
@@ -227,9 +228,10 @@ func CheckBlockOf(node *pmdoc.Node) model.CheckBlock {
 	subject, _ := view.Subject()
 	check.Subject = string(subject)
 	check.Program, _ = view.Program()
-	branches, _ := view.Branches()
-	check.Branches = strings.Fields(branches)
-	check.BranchScope = CheckBranchScope(check.Branches)
+	if branches, ok := view.Branches(); ok {
+		check.Branches = strings.Fields(branches)
+		check.BranchScope = CheckBranchScope(check.Branches)
+	}
 	// The results read served a blank `when` as before_merge before ci_check existed, so the
 	// served block keeps that default. It is the served shape, not the rules' reading.
 	if check.When == "" {
