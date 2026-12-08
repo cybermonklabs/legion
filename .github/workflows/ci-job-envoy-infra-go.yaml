@@ -64,8 +64,11 @@ jobs:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
       TESTCONTAINERS_RYUK_DISABLED: "true"
     steps:
+      # Proof-only baseline observation: the job tests the fixed baseline commit, not the pull
+      # request's merge commit, which holds only this workflow change on top of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ad514705991b18e8d0997ff5c80fca92e62a7c39
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -95,6 +98,445 @@ jobs:
             packages/envoy/internal/testnats/nats.go Image
             packages/envoy/internal/testnats/nats.go HubImage
             packages/envoy/internal/testpg/testpg.go Image
+      # Proof-only baseline observation: record every go command the live tests start, and for
+      # each successful go install of Helm the installed binary's hash, version answer and build
+      # information, outside the checkout. The embedded observer is held to its SHA-256.
+      - name: Install the proof-only Go observer in place of the toolchain's go command
+        env:
+          OBSERVER_SHA256: 111e095b95d8e9b2093e24f82d5ec02a68a3bc312c4458da02ee751ba470aa98
+        working-directory: packages/envoy/infra
+        run: |
+          set -euo pipefail
+          root="$RUNNER_TEMP/baseline-observation/observer"
+          mkdir -p "$root/records" "$root/self-check"
+          cat >"$root/go-observer.py" <<'OBSERVER'
+          #!/usr/bin/env python3
+          """Proof-only Go observer. Install outside the checkout, after setup-go.
+
+          REAL_GO is the absolute executable captured before this directory enters PATH.
+          GO_OBSERVER_RECORDS is an existing absolute directory outside the checkout.
+          Delegated stdout/stderr are forwarded as bytes; observation faults never replace
+          Go's exit status. The collector must reject any evidence-error.json file.
+          """
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          import signal
+          import subprocess
+          import sys
+          import tempfile
+          import threading
+
+          PUBLIC_ENV = ("GOPROXY", "GOSUMDB", "GONOSUMDB", "GOFLAGS", "GOTOOLCHAIN")
+          HELM_PREFIX = "helm.sh/helm/v3/cmd/helm@"
+
+
+          def write_json(path, value):
+              with path.open("w", encoding="utf-8") as stream:
+                  json.dump(value, stream, indent=2, ensure_ascii=True)
+                  stream.write("\n")
+
+
+          def digest(path):
+              result = hashlib.sha256()
+              with path.open("rb") as stream:
+                  for block in iter(lambda: stream.read(1024 * 1024), b""):
+                      result.update(block)
+              return result.hexdigest()
+
+
+          def evidence_error(directory, message):
+              # This message is evidence failure, never a test assertion or fault catch.
+              sys.stderr.write("GO OBSERVER EVIDENCE ERROR: " + message + "\n")
+              try:
+                  write_json(directory / "evidence-error.json", {"error": message})
+              except OSError as error:
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: cannot retain error: " + str(error) + "\n")
+
+
+          def status_record(returncode):
+              return {"returncode": returncode,
+                      "exit_status": returncode if returncode >= 0 else 128 - returncode,
+                      "signal": -returncode if returncode < 0 else None}
+
+
+          def capture(directory, name, argv):
+              """Keep uninterpreted command answers, including failed answers."""
+              write_json(directory / (name + ".argv.json"), argv)
+              with (directory / (name + ".stdout")).open("wb") as stdout:
+                  with (directory / (name + ".stderr")).open("wb") as stderr:
+                      try:
+                          process = subprocess.run(argv, stdout=stdout, stderr=stderr, check=False)
+                          status = status_record(process.returncode)
+                      except OSError as error:
+                          status = {"returncode": None, "exit_status": None,
+                                    "exec_error": str(error), "signal": None}
+              write_json(directory / (name + ".status.json"), status)
+              if status["returncode"] != 0:
+                  evidence_error(directory, name + " observation failed: " + json.dumps(status))
+              return status
+
+
+          def save_hashes(directory):
+              # Hash the raw captures, argv, status and public environment; not a normalized
+              # version answer. The hash file deliberately does not hash itself.
+              hashes = {path.name: digest(path) for path in sorted(directory.iterdir())
+                        if path.is_file() and path.name != "sha256.json"}
+              write_json(directory / "sha256.json", hashes)
+
+
+          def install_command(argv):
+              # Go's only value-taking global option is -C. Install flags are delegated;
+              # they are not interpreted, removed, or added to the real invocation.
+              index = 0
+              while index < len(argv):
+                  arg = argv[index]
+                  if arg == "-C":
+                      index += 2
+                  elif arg.startswith("-C="):
+                      index += 1
+                  else:
+                      return arg == "install" and any(
+                          item.startswith(HELM_PREFIX) and len(item) > len(HELM_PREFIX)
+                          for item in argv[index + 1:])
+              return False
+
+
+          def observe_install(root, invocation, real_go, argv):
+              directory = Path(tempfile.mkdtemp(prefix="helm-install-", dir=root))
+              try:
+                  write_json(directory / "invocation.json", {
+                      "invocation_directory": str(invocation), "argv": [real_go, *argv],
+                      "public_environment": {key: os.environ.get(key) for key in PUBLIC_ENV},
+                      "GOBIN": os.environ.get("GOBIN")})
+                  gobin = os.environ.get("GOBIN")
+                  if not gobin or not os.path.isabs(gobin):
+                      raise ValueError("successful Helm install has no explicit absolute GOBIN")
+                  # Do not resolve this to a separately installed comparison executable.
+                  # This is exactly the path installTool returns to helmTemplate.
+                  helm = os.path.join(gobin, "helm")
+                  write_json(directory / "executable.json", {
+                      "path": helm, "sha256": digest(Path(helm))})
+                  capture(directory, "helm-version", [helm, "version", "--template", "{{.Version}}"])
+                  capture(directory, "go-version-m", [real_go, "version", "-m", helm])
+              except (OSError, ValueError) as error:
+                  evidence_error(directory, str(error))
+              finally:
+                  try:
+                      save_hashes(directory)
+                  except OSError as error:
+                      evidence_error(directory, "capture hashes: " + str(error))
+
+
+          def delegate(real_go, argv, directory):
+              """Tee both streams independently without decoding or buffering by line."""
+              errors = []
+              logs = []
+              for name in ("stdout", "stderr"):
+                  try:
+                      logs.append((directory / name).open("wb"))
+                  except OSError as error:
+                      errors.append(str(error))
+                      logs.append(None)
+              try:
+                  process = subprocess.Popen([real_go, *argv], stdin=None,
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+              except OSError as error:
+                  for stream in logs:
+                      if stream is not None:
+                          stream.close()
+                  evidence_error(directory, "REAL_GO could not start: " + str(error))
+                  return 127
+
+              def forward_signal(number, _frame):
+                  # The wrapper is the PID CommandContext owns. Forward cancellation too.
+                  try:
+                      process.send_signal(number)
+                  except ProcessLookupError:
+                      pass
+
+              previous = {}
+              for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+                  previous[number] = signal.signal(number, forward_signal)
+
+              def forward(source, target, log):
+                  try:
+                      while True:
+                          data = os.read(source.fileno(), 65536)
+                          if not data:
+                              break
+                          # A capture-file failure must not truncate the real stream.
+                          if log is not None:
+                              try:
+                                  log.write(data)
+                              except OSError as error:
+                                  errors.append("capture stream: " + str(error))
+                                  try:
+                                      log.close()
+                                  except OSError:
+                                      pass
+                                  log = None
+                          view = memoryview(data)
+                          while view:
+                              try:
+                                  written = os.write(target, view)
+                              except BrokenPipeError:
+                                  # Match the child being connected to a closed pipe.
+                                  process.send_signal(signal.SIGPIPE)
+                                  return
+                              view = view[written:]
+                  except OSError as error:
+                      errors.append("forward stream: " + str(error))
+                  finally:
+                      source.close()
+                      if log is not None:
+                          try:
+                              log.close()
+                          except OSError as error:
+                              errors.append("close capture stream: " + str(error))
+
+              threads = [threading.Thread(target=forward, args=(process.stdout, 1, logs[0])),
+                         threading.Thread(target=forward, args=(process.stderr, 2, logs[1]))]
+              for thread in threads:
+                  thread.start()
+              returncode = process.wait()
+              for thread in threads:
+                  thread.join()
+              for number, handler in previous.items():
+                  signal.signal(number, handler)
+              if errors:
+                  evidence_error(directory, "; ".join(errors))
+              return returncode
+
+
+          def exit_like(returncode):
+              if returncode < 0:
+                  number = -returncode
+                  if number not in (signal.SIGKILL, signal.SIGSTOP):
+                      signal.signal(number, signal.SIG_DFL)
+                  os.kill(os.getpid(), number)
+              sys.exit(returncode)
+
+
+          def main():
+              real_go = os.environ.get("REAL_GO", "")
+              root = os.environ.get("GO_OBSERVER_RECORDS", "")
+              if not os.path.isabs(real_go) or not os.access(real_go, os.X_OK):
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: REAL_GO must name the previously captured absolute Go executable\n")
+                  sys.exit(125)
+              if os.path.realpath(real_go) == os.path.realpath(__file__):
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: REAL_GO points to the observer\n")
+                  sys.exit(125)
+              argv = sys.argv[1:]
+              try:
+                  if not os.path.isabs(root):
+                      raise ValueError("GO_OBSERVER_RECORDS must be an absolute external directory")
+                  directory = Path(tempfile.mkdtemp(prefix="go-invocation-", dir=root))
+              except (OSError, ValueError) as error:
+                  # The real command still runs. A missing record directory invalidates the
+                  # evidence and is reported, not converted into a planted-fault failure.
+                  sys.stderr.write("GO OBSERVER EVIDENCE ERROR: " + str(error) + "\n")
+                  os.execv(real_go, [real_go, *argv])
+              try:
+                  write_json(directory / "invocation.json", {
+                      "argv": [real_go, *argv], "observer_argv": sys.argv,
+                      "cwd": os.getcwd(), "REAL_GO": real_go,
+                      "real_go_resolved_path": os.path.realpath(real_go),
+                      "public_environment": {key: os.environ.get(key) for key in PUBLIC_ENV},
+                      "GOBIN": os.environ.get("GOBIN"),
+                      "GOWORK": os.environ.get("GOWORK")})
+              except OSError as error:
+                  evidence_error(directory, "invocation metadata: " + str(error))
+              returncode = delegate(real_go, argv, directory)
+              try:
+                  write_json(directory / "status.json", status_record(returncode))
+                  # Same cwd/environment and absolute executable, bypassing the observer.
+                  # Keep actual toolchain output raw, including automatic toolchain choice.
+                  capture(directory, "go-version", [real_go, "version"])
+                  capture(directory, "go-env", [real_go, "env", "-json", *PUBLIC_ENV, "GOVERSION"])
+                  if returncode == 0 and install_command(argv):
+                      observe_install(root, directory, real_go, argv)
+                  save_hashes(directory)
+              except (OSError, ValueError) as error:
+                  evidence_error(directory, "post-command observation: " + str(error))
+              exit_like(returncode)
+
+
+          if __name__ == "__main__":
+              main()
+          OBSERVER
+          got=$(sha256sum "$root/go-observer.py" | cut -d' ' -f1)
+          if [ "$got" != "$OBSERVER_SHA256" ]; then
+            echo "::error::baseline Go observer: source sha256 $got is not $OBSERVER_SHA256"
+            exit 1
+          fi
+          captured=$(command -v go)
+          real_before=$(readlink -f "$captured")
+          goroot_bin=$(dirname "$real_before")
+          "$real_before" env GOROOT >"$root/goroot-before.stdout" 2>"$root/goroot-before.stderr"
+          "$real_before" env GOTOOLCHAIN >"$root/gotoolchain-before.stdout" 2>"$root/gotoolchain-before.stderr"
+          "$real_before" version >"$root/version-before.stdout" 2>"$root/version-before.stderr"
+          goroot=$(cat "$root/goroot-before.stdout")
+          if [ "$(readlink -f "$goroot")/bin" != "$goroot_bin" ]; then
+            echo "::error::baseline Go observer: go at $real_before is not in GOROOT $goroot's bin"
+            exit 1
+          fi
+          before_sha=$(sha256sum "$real_before" | cut -d' ' -f1)
+          # go test puts GOROOT/bin first on the test binary's PATH. Observe nested go commands
+          # there, delegating to a byte-identical copy in the same bin directory.
+          real_go="$goroot_bin/go.real"
+          if [ -e "$real_go" ]; then
+            echo "::error::baseline Go observer: refusing to overwrite $real_go"
+            exit 1
+          fi
+          cp -p "$real_before" "$real_go"
+          cmp "$real_before" "$real_go"
+          python3 - "$root" "$real_before" "$real_go" "$goroot" "$before_sha" <<'PY'
+          import json, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          state = dict(original=sys.argv[2], delegate=sys.argv[3], goroot=sys.argv[4], sha256=sys.argv[5])
+          (root / "restore-source.json").write_text(json.dumps(state, indent=2) + "\n")
+          PY
+          install -m 755 "$root/go-observer.py" "$goroot_bin/go"
+          export REAL_GO="$real_go" GO_OBSERVER_RECORDS="$root/self-check"
+          go version >"$root/self-check.stdout" 2>"$root/self-check.stderr"
+          go env GOROOT >"$root/goroot-observer.stdout" 2>"$root/goroot-observer.stderr"
+          go env GOTOOLCHAIN >"$root/gotoolchain-observer.stdout" 2>"$root/gotoolchain-observer.stderr"
+          "$REAL_GO" env GOROOT >"$root/goroot-delegate.stdout" 2>"$root/goroot-delegate.stderr"
+          after=$(readlink -f "$(command -v go)")
+          python3 - "$root" "$captured" "$real_before" "$goroot" "$goroot_bin" "$real_go" "$after" "$before_sha" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          root = pathlib.Path(sys.argv[1])
+          digest = lambda path: hashlib.sha256(pathlib.Path(path).read_bytes()).hexdigest()
+          answer = lambda name: (root / name).read_text().strip()
+          receipt = {
+              "observer_sha256_expected": os.environ["OBSERVER_SHA256"],
+              "observer_source_sha256": digest(root / "go-observer.py"),
+              "captured_go": sys.argv[2], "real_go_before": sys.argv[3], "goroot": sys.argv[4],
+              "goroot_bin": sys.argv[5], "real_go": sys.argv[6], "go_on_path_after": sys.argv[7],
+              "real_go_before_sha256": sys.argv[8], "real_go_sha256": digest(sys.argv[6]),
+              "installed_go_sha256": digest(pathlib.Path(sys.argv[5]) / "go"),
+              "goroot_environment": os.environ.get("GOROOT"), "path": os.environ.get("PATH"),
+              "goroot_before": answer("goroot-before.stdout"),
+              "goroot_through_observer": answer("goroot-observer.stdout"),
+              "goroot_through_delegate": answer("goroot-delegate.stdout"),
+              "gotoolchain_before": answer("gotoolchain-before.stdout"),
+              "gotoolchain_through_observer": answer("gotoolchain-observer.stdout"),
+              "self_check_invocations": sorted(p.name for p in (root / "self-check").iterdir()),
+              "records": str(root / "records"),
+          }
+          problems = []
+          if receipt["observer_source_sha256"] != receipt["observer_sha256_expected"]:
+              problems.append("observer source hash differs")
+          if receipt["installed_go_sha256"] != receipt["observer_sha256_expected"]:
+              problems.append("installed go is not the observer")
+          if receipt["real_go_sha256"] != receipt["real_go_before_sha256"]:
+              problems.append("REAL_GO is not a byte copy of the captured toolchain go")
+          expected_root = str(pathlib.Path(sys.argv[5]).resolve().parent)
+          for key in ("goroot_before", "goroot_through_observer", "goroot_through_delegate"):
+              if str(pathlib.Path(receipt[key]).resolve()) != expected_root:
+                  problems.append(key + " names another GOROOT; stop without following it")
+          if receipt["gotoolchain_before"] != receipt["gotoolchain_through_observer"]:
+              problems.append("GOTOOLCHAIN changed")
+          if (root / "version-before.stdout").read_bytes() != (root / "self-check.stdout").read_bytes():
+              problems.append("the selected Go toolchain changed")
+          invocations = [p for p in (root / "self-check").iterdir() if p.name.startswith("go-invocation-")]
+          if len(invocations) != 3:
+              problems.append("the version and two env commands did not leave three observer records")
+          if list((root / "self-check").rglob("evidence-error.json")):
+              problems.append("the observer self-check has evidence errors")
+          receipt["problems"] = problems
+          (root / "install.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          for problem in problems:
+              print("::error::baseline Go observer: " + problem)
+          sys.exit(1 if problems else 0)
+          PY
+          printf 'REAL_GO=%s\nGO_OBSERVER_RECORDS=%s\n' "$real_go" "$root/records" >>"$GITHUB_ENV"
+      # Proof-only baseline observation: stop before the live tests unless the checkout is the fixed
+      # baseline commit and tree exactly, with no changed, untracked or ignored file, and keep the
+      # receipt outside the checkout for the observation artifact.
+      - name: Record the exact baseline source before the live tests
+        env:
+          PROVENANCE_LABEL: envoy-infra-go-live
+          EXPECTED_COMMIT: ad514705991b18e8d0997ff5c80fca92e62a7c39
+          EXPECTED_TREE: ff58f0c7375e4066f67837e5623c406ba618c10e
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/baseline-observation/provenance/$PROVENANCE_LABEL"
+          mkdir -p "$dir"
+          cd "$GITHUB_WORKSPACE"
+          export GIT_OPTIONAL_LOCKS=0
+          git rev-parse HEAD >"$dir/checkout-commit"
+          git rev-parse 'HEAD^{tree}' >"$dir/checkout-tree"
+          # A commit the checkout lacks makes git diff exit 128; that, a difference (exit 1) or any
+          # other failure is recorded and fails the receipt below, which is always written.
+          binary_status=0
+          git -c core.quotePath=false diff --no-ext-diff --binary "$EXPECTED_COMMIT" -- >"$dir/tracked.diff" 2>"$dir/tracked.diff.stderr" || binary_status=$?
+          git ls-files --others -z >"$dir/untracked-including-ignored.z"
+          git -c core.quotePath=false status --porcelain=v2 --untracked-files=all --ignored=matching >"$dir/status.txt"
+          quiet_status=0
+          git diff --no-ext-diff --quiet "$EXPECTED_COMMIT" -- 2>>"$dir/tracked.diff.stderr" || quiet_status=$?
+          python3 - "$dir" "$binary_status" "$quiet_status" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          binary_status = int(sys.argv[2])
+          quiet_status = int(sys.argv[3])
+          e = os.environ
+          read = lambda name: (d / name).read_text().strip()
+          untracked = [p for p in (d / "untracked-including-ignored.z").read_bytes().split(b"\0") if p]
+          keys = ["GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_EVENT_NAME",
+                  "GITHUB_SHA", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "RUNNER_NAME",
+                  "RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion", "PROVENANCE_LABEL", "EXPECTED_COMMIT",
+                  "EXPECTED_TREE", "CHECK_RUN_ID", "JOB_WORKFLOW_REPOSITORY", "JOB_WORKFLOW_SHA", "PR_NUMBER",
+                  "PR_HEAD_SHA", "PR_HEAD_REF", "PR_BASE_SHA", "PR_BASE_REF"]
+          receipt = {
+              "identity": {key: e.get(key) for key in keys},
+              "checkout_commit": read("checkout-commit"),
+              "checkout_tree": read("checkout-tree"),
+              "tracked_diff_bytes": (d / "tracked.diff").stat().st_size,
+              "tracked_diff_status": binary_status,
+              "tracked_quiet_diff_status": quiet_status,
+              "tracked_diff_stderr": (d / "tracked.diff.stderr").read_text(),
+              "untracked_including_ignored": [p.decode("utf-8", "surrogateescape") for p in untracked],
+              "status_lines": [line for line in (d / "status.txt").read_text().splitlines() if line],
+          }
+          problems = []
+          if receipt["checkout_commit"] != e["EXPECTED_COMMIT"]:
+              problems.append("checkout commit %s is not %s" % (receipt["checkout_commit"], e["EXPECTED_COMMIT"]))
+          if receipt["checkout_tree"] != e["EXPECTED_TREE"]:
+              problems.append("checkout tree %s is not %s" % (receipt["checkout_tree"], e["EXPECTED_TREE"]))
+          if binary_status or quiet_status:
+              problems.append("git diff against %s exited %d and %d" % (e["EXPECTED_COMMIT"], binary_status, quiet_status))
+          if receipt["tracked_diff_bytes"]:
+              problems.append("tracked files differ from %s" % e["EXPECTED_COMMIT"])
+          if untracked:
+              problems.append("%d untracked or ignored path(s) in the checkout" % len(untracked))
+          if receipt["status_lines"]:
+              problems.append("git status lists %d line(s)" % len(receipt["status_lines"]))
+          if e.get("GITHUB_EVENT_NAME") != "pull_request":
+              problems.append("event %s is not pull_request" % e.get("GITHUB_EVENT_NAME"))
+          if e.get("PR_BASE_SHA") != e["EXPECTED_COMMIT"]:
+              problems.append("pull request base %s is not %s" % (e.get("PR_BASE_SHA"), e["EXPECTED_COMMIT"]))
+          receipt["problems"] = problems
+          receipt["verdict"] = "provenance-failure" if problems else "exact-source"
+          (d / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in sorted(d.iterdir()) if p.is_file() and p.name != "sha256.json"}
+          (d / "sha256.json").write_text(json.dumps(hashes, indent=2, sort_keys=True) + "\n")
+          for problem in problems:
+              print("::error::baseline provenance: " + problem)
+          print("baseline provenance: " + receipt["verdict"] + " at " + receipt["checkout_commit"] + " tree " + receipt["checkout_tree"])
+          sys.exit(1 if problems else 0)
+          PY
       - name: Live tests of envoy-infra against nats-server (natslive)
         # why: .github/ci-notes/ci.md#the-envoy-infra-module-its-own-workspace-and-its-live-tests
         run: scripts/natslive.sh ./core ./seed ./gcp
@@ -106,6 +548,62 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # Restore only this runner's Go installation, including when setup or a test failed.
+      - name: Restore the original Go executable
+        if: always()
+        run: |
+          python3 - "$RUNNER_TEMP/baseline-observation/observer" <<'PY'
+          import hashlib, json, pathlib, shutil, sys
+          root = pathlib.Path(sys.argv[1])
+          root.mkdir(parents=True, exist_ok=True)
+          state_path = root / "restore-source.json"
+          if not state_path.exists():
+              (root / "restore.json").write_text(json.dumps({"verdict": "not-installed"}) + "\n")
+              print("baseline Go observer: no installation to restore")
+              sys.exit(0)
+          state = json.loads(state_path.read_text())
+          original, delegate = pathlib.Path(state["original"]), pathlib.Path(state["delegate"])
+          digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
+          receipt = {"original": str(original), "delegate": str(delegate), "expected_sha256": state["sha256"]}
+          try:
+              expected_bin = pathlib.Path(state["goroot"]).resolve() / "bin"
+              if original.parent != expected_bin or delegate != original.with_name("go.real"):
+                  raise ValueError("restoration paths leave the captured Go installation")
+              receipt["delegate_sha256"] = digest(delegate)
+              if receipt["delegate_sha256"] != state["sha256"]:
+                  raise ValueError("the delegate differs from the captured original")
+              shutil.copy2(delegate, original)
+              receipt["restored_sha256"] = digest(original)
+              if receipt["restored_sha256"] != state["sha256"]:
+                  raise ValueError("the restored Go executable differs")
+              receipt["verdict"] = "restored"
+          except (OSError, ValueError) as error:
+              receipt["verdict"] = "restore-failure"
+              receipt["error"] = str(error)
+          (root / "restore.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          print("baseline Go observer: " + receipt["verdict"])
+          sys.exit(0 if receipt["verdict"] == "restored" else 1)
+          PY
+
+      # Proof-only baseline observation: count what the observer kept. A reader rejects the
+      # evidence on any evidence-error.json; this step only reports and changes no result.
+      - name: Count the Go observer's records
+        if: always()
+        run: |
+          root="$RUNNER_TEMP/baseline-observation/observer"
+          echo "go invocations: $(find "$root/records" -maxdepth 1 -name 'go-invocation-*' -type d 2>/dev/null | wc -l)"
+          echo "helm installs: $(find "$root/records" -maxdepth 1 -name 'helm-install-*' -type d 2>/dev/null | wc -l)"
+          echo "evidence errors: $(find "$root" -name evidence-error.json 2>/dev/null | wc -l)"
+      # Proof-only baseline observation: the receipts and the observer's records, apart from the
+      # go test events, so no reader takes them for a test report.
+      - name: Upload the baseline observation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: baseline-observation-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/baseline-observation/
+          if-no-files-found: error
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -127,8 +625,11 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 32 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # Proof-only baseline observation: the job tests the fixed baseline commit, not the pull
+      # request's merge commit, which holds only this workflow change on top of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ad514705991b18e8d0997ff5c80fca92e62a7c39
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -175,6 +676,90 @@ jobs:
             GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
           done <<< "$flags"
         working-directory: packages/envoy/infra
+      # Proof-only baseline observation: stop before the race unit tests unless the checkout is the fixed
+      # baseline commit and tree exactly, with no changed, untracked or ignored file, and keep the
+      # receipt outside the checkout for the observation artifact.
+      - name: Record the exact baseline source before the race unit tests
+        env:
+          PROVENANCE_LABEL: envoy-infra-build-race-unit
+          EXPECTED_COMMIT: ad514705991b18e8d0997ff5c80fca92e62a7c39
+          EXPECTED_TREE: ff58f0c7375e4066f67837e5623c406ba618c10e
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/baseline-observation/provenance/$PROVENANCE_LABEL"
+          mkdir -p "$dir"
+          cd "$GITHUB_WORKSPACE"
+          export GIT_OPTIONAL_LOCKS=0
+          git rev-parse HEAD >"$dir/checkout-commit"
+          git rev-parse 'HEAD^{tree}' >"$dir/checkout-tree"
+          # A commit the checkout lacks makes git diff exit 128; that, a difference (exit 1) or any
+          # other failure is recorded and fails the receipt below, which is always written.
+          binary_status=0
+          git -c core.quotePath=false diff --no-ext-diff --binary "$EXPECTED_COMMIT" -- >"$dir/tracked.diff" 2>"$dir/tracked.diff.stderr" || binary_status=$?
+          git ls-files --others -z >"$dir/untracked-including-ignored.z"
+          git -c core.quotePath=false status --porcelain=v2 --untracked-files=all --ignored=matching >"$dir/status.txt"
+          quiet_status=0
+          git diff --no-ext-diff --quiet "$EXPECTED_COMMIT" -- 2>>"$dir/tracked.diff.stderr" || quiet_status=$?
+          python3 - "$dir" "$binary_status" "$quiet_status" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          binary_status = int(sys.argv[2])
+          quiet_status = int(sys.argv[3])
+          e = os.environ
+          read = lambda name: (d / name).read_text().strip()
+          untracked = [p for p in (d / "untracked-including-ignored.z").read_bytes().split(b"\0") if p]
+          keys = ["GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_EVENT_NAME",
+                  "GITHUB_SHA", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "RUNNER_NAME",
+                  "RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion", "PROVENANCE_LABEL", "EXPECTED_COMMIT",
+                  "EXPECTED_TREE", "CHECK_RUN_ID", "JOB_WORKFLOW_REPOSITORY", "JOB_WORKFLOW_SHA", "PR_NUMBER",
+                  "PR_HEAD_SHA", "PR_HEAD_REF", "PR_BASE_SHA", "PR_BASE_REF"]
+          receipt = {
+              "identity": {key: e.get(key) for key in keys},
+              "checkout_commit": read("checkout-commit"),
+              "checkout_tree": read("checkout-tree"),
+              "tracked_diff_bytes": (d / "tracked.diff").stat().st_size,
+              "tracked_diff_status": binary_status,
+              "tracked_quiet_diff_status": quiet_status,
+              "tracked_diff_stderr": (d / "tracked.diff.stderr").read_text(),
+              "untracked_including_ignored": [p.decode("utf-8", "surrogateescape") for p in untracked],
+              "status_lines": [line for line in (d / "status.txt").read_text().splitlines() if line],
+          }
+          problems = []
+          if receipt["checkout_commit"] != e["EXPECTED_COMMIT"]:
+              problems.append("checkout commit %s is not %s" % (receipt["checkout_commit"], e["EXPECTED_COMMIT"]))
+          if receipt["checkout_tree"] != e["EXPECTED_TREE"]:
+              problems.append("checkout tree %s is not %s" % (receipt["checkout_tree"], e["EXPECTED_TREE"]))
+          if binary_status or quiet_status:
+              problems.append("git diff against %s exited %d and %d" % (e["EXPECTED_COMMIT"], binary_status, quiet_status))
+          if receipt["tracked_diff_bytes"]:
+              problems.append("tracked files differ from %s" % e["EXPECTED_COMMIT"])
+          if untracked:
+              problems.append("%d untracked or ignored path(s) in the checkout" % len(untracked))
+          if receipt["status_lines"]:
+              problems.append("git status lists %d line(s)" % len(receipt["status_lines"]))
+          if e.get("GITHUB_EVENT_NAME") != "pull_request":
+              problems.append("event %s is not pull_request" % e.get("GITHUB_EVENT_NAME"))
+          if e.get("PR_BASE_SHA") != e["EXPECTED_COMMIT"]:
+              problems.append("pull request base %s is not %s" % (e.get("PR_BASE_SHA"), e["EXPECTED_COMMIT"]))
+          receipt["problems"] = problems
+          receipt["verdict"] = "provenance-failure" if problems else "exact-source"
+          (d / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in sorted(d.iterdir()) if p.is_file() and p.name != "sha256.json"}
+          (d / "sha256.json").write_text(json.dumps(hashes, indent=2, sort_keys=True) + "\n")
+          for problem in problems:
+              print("::error::baseline provenance: " + problem)
+          print("baseline provenance: " + receipt["verdict"] + " at " + receipt["checkout_commit"] + " tree " + receipt["checkout_tree"])
+          sys.exit(1 if problems else 0)
+          PY
       # Every package of the module except internal/textcheck, whose tests are the text-check
       # job's: a change to only what they read must not start this job, and they must not run
       # twice. scripts/race-unit.sh lists the packages, drops that one and runs go test -count=1
@@ -201,6 +786,31 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # Proof-only baseline observation: the race build's package and test-file metadata at the
+      # baseline, for the test inventory, without compiling. It changes no result.
+      - name: List the race build's test files
+        if: always()
+        working-directory: packages/envoy/infra
+        run: |
+          dir="$RUNNER_TEMP/baseline-observation/race-files"
+          mkdir -p "$dir"
+          printf '%s\n' 'go list -find -json -tags race ./...' >"$dir/command"
+          go env -json >"$dir/go-env.json"
+          status=0
+          go list -find -json -tags race ./... >"$dir/infra-race-files.json" 2>"$dir/stderr" || status=$?
+          echo "$status" >"$dir/status"
+          sha256sum "$dir"/* >"$dir/sha256.txt"
+          echo "go list exited $status"
+      # Proof-only baseline observation: the receipts and the observer's records, apart from the
+      # go test events, so no reader takes them for a test report.
+      - name: Upload the baseline observation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: baseline-observation-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/baseline-observation/
+          if-no-files-found: error
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

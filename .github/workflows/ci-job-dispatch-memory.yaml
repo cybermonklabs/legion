@@ -55,8 +55,11 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 75 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # Proof-only baseline observation: the job tests the fixed baseline commit, not the pull
+      # request's merge commit, which holds only this workflow change on top of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ad514705991b18e8d0997ff5c80fca92e62a7c39
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -90,6 +93,90 @@ jobs:
       - id: service-address
         name: Read the service's own address
         run: .github/scripts/postgres-service-address.sh "${{ job.services.postgres.id }}" >>"$GITHUB_OUTPUT"
+      # Proof-only baseline observation: stop before the Dispatch server memory tests unless the checkout is the fixed
+      # baseline commit and tree exactly, with no changed, untracked or ignored file, and keep the
+      # receipt outside the checkout for the observation artifact.
+      - name: Record the exact baseline source before the Dispatch server memory tests
+        env:
+          PROVENANCE_LABEL: dispatch-memory-server
+          EXPECTED_COMMIT: ad514705991b18e8d0997ff5c80fca92e62a7c39
+          EXPECTED_TREE: ff58f0c7375e4066f67837e5623c406ba618c10e
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/baseline-observation/provenance/$PROVENANCE_LABEL"
+          mkdir -p "$dir"
+          cd "$GITHUB_WORKSPACE"
+          export GIT_OPTIONAL_LOCKS=0
+          git rev-parse HEAD >"$dir/checkout-commit"
+          git rev-parse 'HEAD^{tree}' >"$dir/checkout-tree"
+          # A commit the checkout lacks makes git diff exit 128; that, a difference (exit 1) or any
+          # other failure is recorded and fails the receipt below, which is always written.
+          binary_status=0
+          git -c core.quotePath=false diff --no-ext-diff --binary "$EXPECTED_COMMIT" -- >"$dir/tracked.diff" 2>"$dir/tracked.diff.stderr" || binary_status=$?
+          git ls-files --others -z >"$dir/untracked-including-ignored.z"
+          git -c core.quotePath=false status --porcelain=v2 --untracked-files=all --ignored=matching >"$dir/status.txt"
+          quiet_status=0
+          git diff --no-ext-diff --quiet "$EXPECTED_COMMIT" -- 2>>"$dir/tracked.diff.stderr" || quiet_status=$?
+          python3 - "$dir" "$binary_status" "$quiet_status" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          binary_status = int(sys.argv[2])
+          quiet_status = int(sys.argv[3])
+          e = os.environ
+          read = lambda name: (d / name).read_text().strip()
+          untracked = [p for p in (d / "untracked-including-ignored.z").read_bytes().split(b"\0") if p]
+          keys = ["GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_EVENT_NAME",
+                  "GITHUB_SHA", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "RUNNER_NAME",
+                  "RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion", "PROVENANCE_LABEL", "EXPECTED_COMMIT",
+                  "EXPECTED_TREE", "CHECK_RUN_ID", "JOB_WORKFLOW_REPOSITORY", "JOB_WORKFLOW_SHA", "PR_NUMBER",
+                  "PR_HEAD_SHA", "PR_HEAD_REF", "PR_BASE_SHA", "PR_BASE_REF"]
+          receipt = {
+              "identity": {key: e.get(key) for key in keys},
+              "checkout_commit": read("checkout-commit"),
+              "checkout_tree": read("checkout-tree"),
+              "tracked_diff_bytes": (d / "tracked.diff").stat().st_size,
+              "tracked_diff_status": binary_status,
+              "tracked_quiet_diff_status": quiet_status,
+              "tracked_diff_stderr": (d / "tracked.diff.stderr").read_text(),
+              "untracked_including_ignored": [p.decode("utf-8", "surrogateescape") for p in untracked],
+              "status_lines": [line for line in (d / "status.txt").read_text().splitlines() if line],
+          }
+          problems = []
+          if receipt["checkout_commit"] != e["EXPECTED_COMMIT"]:
+              problems.append("checkout commit %s is not %s" % (receipt["checkout_commit"], e["EXPECTED_COMMIT"]))
+          if receipt["checkout_tree"] != e["EXPECTED_TREE"]:
+              problems.append("checkout tree %s is not %s" % (receipt["checkout_tree"], e["EXPECTED_TREE"]))
+          if binary_status or quiet_status:
+              problems.append("git diff against %s exited %d and %d" % (e["EXPECTED_COMMIT"], binary_status, quiet_status))
+          if receipt["tracked_diff_bytes"]:
+              problems.append("tracked files differ from %s" % e["EXPECTED_COMMIT"])
+          if untracked:
+              problems.append("%d untracked or ignored path(s) in the checkout" % len(untracked))
+          if receipt["status_lines"]:
+              problems.append("git status lists %d line(s)" % len(receipt["status_lines"]))
+          if e.get("GITHUB_EVENT_NAME") != "pull_request":
+              problems.append("event %s is not pull_request" % e.get("GITHUB_EVENT_NAME"))
+          if e.get("PR_BASE_SHA") != e["EXPECTED_COMMIT"]:
+              problems.append("pull request base %s is not %s" % (e.get("PR_BASE_SHA"), e["EXPECTED_COMMIT"]))
+          receipt["problems"] = problems
+          receipt["verdict"] = "provenance-failure" if problems else "exact-source"
+          (d / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in sorted(d.iterdir()) if p.is_file() and p.name != "sha256.json"}
+          (d / "sha256.json").write_text(json.dumps(hashes, indent=2, sort_keys=True) + "\n")
+          for problem in problems:
+              print("::error::baseline provenance: " + problem)
+          print("baseline provenance: " + receipt["verdict"] + " at " + receipt["checkout_commit"] + " tree " + receipt["checkout_tree"])
+          sys.exit(1 if problems else 0)
+          PY
       - name: Memory tests of the Dispatch server
         env:
           DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@${{ steps.service-address.outputs.address }}:5432/postgres?sslmode=disable
@@ -105,6 +192,16 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # Proof-only baseline observation: the receipts and the observer's records, apart from the
+      # go test events, so no reader takes them for a test report.
+      - name: Upload the baseline observation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: baseline-observation-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/baseline-observation/
+          if-no-files-found: error
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
@@ -123,8 +220,11 @@ jobs:
     env:
       JOB_TIMEOUT_MINUTES: 45 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
     steps:
+      # Proof-only baseline observation: the job tests the fixed baseline commit, not the pull
+      # request's merge commit, which holds only this workflow change on top of it.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ad514705991b18e8d0997ff5c80fca92e62a7c39
           persist-credentials: false
       - id: setup-go
         uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
@@ -144,6 +244,90 @@ jobs:
             ~/.cache/go-build
           key: go-envoy-test-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-envoy-test-{0}-{1}-', runner.os, runner.arch) }}
+      # Proof-only baseline observation: stop before the CI store memory tests unless the checkout is the fixed
+      # baseline commit and tree exactly, with no changed, untracked or ignored file, and keep the
+      # receipt outside the checkout for the observation artifact.
+      - name: Record the exact baseline source before the CI store memory tests
+        env:
+          PROVENANCE_LABEL: dispatch-memory-cistore
+          EXPECTED_COMMIT: ad514705991b18e8d0997ff5c80fca92e62a7c39
+          EXPECTED_TREE: ff58f0c7375e4066f67837e5623c406ba618c10e
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          JOB_WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          JOB_WORKFLOW_SHA: ${{ job.workflow_sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          set -euo pipefail
+          dir="$RUNNER_TEMP/baseline-observation/provenance/$PROVENANCE_LABEL"
+          mkdir -p "$dir"
+          cd "$GITHUB_WORKSPACE"
+          export GIT_OPTIONAL_LOCKS=0
+          git rev-parse HEAD >"$dir/checkout-commit"
+          git rev-parse 'HEAD^{tree}' >"$dir/checkout-tree"
+          # A commit the checkout lacks makes git diff exit 128; that, a difference (exit 1) or any
+          # other failure is recorded and fails the receipt below, which is always written.
+          binary_status=0
+          git -c core.quotePath=false diff --no-ext-diff --binary "$EXPECTED_COMMIT" -- >"$dir/tracked.diff" 2>"$dir/tracked.diff.stderr" || binary_status=$?
+          git ls-files --others -z >"$dir/untracked-including-ignored.z"
+          git -c core.quotePath=false status --porcelain=v2 --untracked-files=all --ignored=matching >"$dir/status.txt"
+          quiet_status=0
+          git diff --no-ext-diff --quiet "$EXPECTED_COMMIT" -- 2>>"$dir/tracked.diff.stderr" || quiet_status=$?
+          python3 - "$dir" "$binary_status" "$quiet_status" <<'PY'
+          import hashlib, json, os, pathlib, sys
+          d = pathlib.Path(sys.argv[1])
+          binary_status = int(sys.argv[2])
+          quiet_status = int(sys.argv[3])
+          e = os.environ
+          read = lambda name: (d / name).read_text().strip()
+          untracked = [p for p in (d / "untracked-including-ignored.z").read_bytes().split(b"\0") if p]
+          keys = ["GITHUB_REPOSITORY", "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_JOB", "GITHUB_EVENT_NAME",
+                  "GITHUB_SHA", "GITHUB_REF", "GITHUB_WORKFLOW_REF", "GITHUB_WORKFLOW_SHA", "RUNNER_NAME",
+                  "RUNNER_OS", "RUNNER_ARCH", "ImageOS", "ImageVersion", "PROVENANCE_LABEL", "EXPECTED_COMMIT",
+                  "EXPECTED_TREE", "CHECK_RUN_ID", "JOB_WORKFLOW_REPOSITORY", "JOB_WORKFLOW_SHA", "PR_NUMBER",
+                  "PR_HEAD_SHA", "PR_HEAD_REF", "PR_BASE_SHA", "PR_BASE_REF"]
+          receipt = {
+              "identity": {key: e.get(key) for key in keys},
+              "checkout_commit": read("checkout-commit"),
+              "checkout_tree": read("checkout-tree"),
+              "tracked_diff_bytes": (d / "tracked.diff").stat().st_size,
+              "tracked_diff_status": binary_status,
+              "tracked_quiet_diff_status": quiet_status,
+              "tracked_diff_stderr": (d / "tracked.diff.stderr").read_text(),
+              "untracked_including_ignored": [p.decode("utf-8", "surrogateescape") for p in untracked],
+              "status_lines": [line for line in (d / "status.txt").read_text().splitlines() if line],
+          }
+          problems = []
+          if receipt["checkout_commit"] != e["EXPECTED_COMMIT"]:
+              problems.append("checkout commit %s is not %s" % (receipt["checkout_commit"], e["EXPECTED_COMMIT"]))
+          if receipt["checkout_tree"] != e["EXPECTED_TREE"]:
+              problems.append("checkout tree %s is not %s" % (receipt["checkout_tree"], e["EXPECTED_TREE"]))
+          if binary_status or quiet_status:
+              problems.append("git diff against %s exited %d and %d" % (e["EXPECTED_COMMIT"], binary_status, quiet_status))
+          if receipt["tracked_diff_bytes"]:
+              problems.append("tracked files differ from %s" % e["EXPECTED_COMMIT"])
+          if untracked:
+              problems.append("%d untracked or ignored path(s) in the checkout" % len(untracked))
+          if receipt["status_lines"]:
+              problems.append("git status lists %d line(s)" % len(receipt["status_lines"]))
+          if e.get("GITHUB_EVENT_NAME") != "pull_request":
+              problems.append("event %s is not pull_request" % e.get("GITHUB_EVENT_NAME"))
+          if e.get("PR_BASE_SHA") != e["EXPECTED_COMMIT"]:
+              problems.append("pull request base %s is not %s" % (e.get("PR_BASE_SHA"), e["EXPECTED_COMMIT"]))
+          receipt["problems"] = problems
+          receipt["verdict"] = "provenance-failure" if problems else "exact-source"
+          (d / "receipt.json").write_text(json.dumps(receipt, indent=2, sort_keys=True) + "\n")
+          hashes = {p.name: hashlib.sha256(p.read_bytes()).hexdigest()
+                    for p in sorted(d.iterdir()) if p.is_file() and p.name != "sha256.json"}
+          (d / "sha256.json").write_text(json.dumps(hashes, indent=2, sort_keys=True) + "\n")
+          for problem in problems:
+              print("::error::baseline provenance: " + problem)
+          print("baseline provenance: " + receipt["verdict"] + " at " + receipt["checkout_commit"] + " tree " + receipt["checkout_tree"])
+          sys.exit(1 if problems else 0)
+          PY
       # why: .github/ci-notes/ci.md#the-real-process-memory-tests-and-why-they-are-a-job-of-their-own
       - name: Memory tests of the CI store
         run: |
@@ -158,6 +342,16 @@ jobs:
         uses: ./.github/actions/go-test-events-upload
         with:
           check-run-id: ${{ job.check_run_id }}
+
+      # Proof-only baseline observation: the receipts and the observer's records, apart from the
+      # go test events, so no reader takes them for a test report.
+      - name: Upload the baseline observation
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: baseline-observation-${{ job.check_run_id }}
+          path: ${{ runner.temp }}/baseline-observation/
+          if-no-files-found: error
 
       - name: Report ci-ok when this job decides a merge-group run
         if: always()
