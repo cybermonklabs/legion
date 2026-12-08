@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  The worker image's and CI's jj is now `v0.46.0-sami.20261207-211836` (built from `sjawhar/jj`
+  commit `ccb2d1b07a2d`), in place of `v0.46.0-sami.20261128-120945`. It keeps `sjawhar/jj#3`
+  through `#9` and adds `sjawhar/jj#15`: when git's push succeeds or fails only on rejected refs,
+  `jj git push` shows every line git wrote to standard error from its first error-looking line
+  on, which it dropped, so the lines the pre-push hook prints last (the push step's verdict and
+  its reasons) reach a role's output. The release's archives carry a build attestation, which
+  `gh attestation verify <archive> --repo sjawhar/jj --signer-workflow
+  sjawhar/jj/.github/workflows/sami-build.yml` verifies.
+time: 2026-12-08T19:24:30Z
+custom:
+    Issue: INFRA-6606
