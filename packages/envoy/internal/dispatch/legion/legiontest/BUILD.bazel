@@ -32,5 +32,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/dispatch/textversions",
         "//packages/envoy/internal/dispatch/textversions/textversionstest",
+        "//packages/envoy/internal/dispatch/versions",
     ],
 )
