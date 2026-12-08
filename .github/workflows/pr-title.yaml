@@ -84,7 +84,6 @@ run-name: >-
 on:
   pull_request:
     types: [edited]
-    branches-ignore: [main, 'scratch/infra-7843/edits/main', 'scratch/infra-7843/edits/cut']
 
 # `cancel-in-progress: false`: no run of this workflow cancels a run of it that is in progress,
 # because this job's own check run is named `pr-title`, the name main's ruleset requires, and a
@@ -117,8 +116,7 @@ jobs:
   pr-title:
     # The name's condition is the `if:` word for word (check-workflow-files.sh, rule 9). Without its
     # parentheses `&&` binds first, and a title-only edit's name would be the `changes.title` object.
-    name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
-    if: (github.event.changes.title || github.event.changes.body)
+    name: pr-title
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 10
     env:
