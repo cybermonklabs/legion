@@ -1501,26 +1501,25 @@ STEP_MODELS_CHAIN_SCRIPT = (f"go test -tags e2e -count=1 -timeout 40m -v -run {S
 
 
 # ---------------------------------------------------------------- the session client under left settings
-# internal/ompsessions' test of the session client under each setting another client can leave on
-# a server connection, `packages/daemon/internal/ompsessions/left_test.go#TestTheClientHoldsUnderEveryLeftSetting`:
-# it starts a PostgreSQL 16 server and a PgBouncer in front of it with docker, from two images
-# the daemon-go plain legs pull first: the pull step every plain leg runs pulls the PgBouncer one
-# (`packages/daemon/internal/ompsessions/searchpath_test.go#PoolImage`), and a pull step of its own
-# in the one leg that runs this test pulls the PostgreSQL 16 one
-# (`packages/daemon/internal/ompsessions/searchpath_test.go#Postgres16Image`). It reads no
-# LEGION_TEST_* variable. The verbose step prints the summary line, which counts each server's
-# cases and the client's logged statements. The plain legs' standard-quiet format keeps passing
-# output in the events file but not in the job log. Using the verbose format there would print
-# every test of every package it runs. The plain step skips this test by name, so it runs once per run of
-# the router. The step runs in the plain leg that runs its package (SESSION_CLIENT_LEFT_LEG), so
-# its build is the test build that leg's plain step compiled, and it reads nothing that step does
-# not read.
+# internal/ompsessions' owned-server proofs run on PostgreSQL 16.16 and 18.6 and PgBouncer 1.25.2.
+# They cover the full direct/pooled left-setting matrix, first-statement order, pooled timer
+# survival, physical reopen across majors and real psql -c executions. They read no LEGION_TEST_*
+# variable. The plain legs pull PoolImage; leg 2 pulls Postgres16Image and Postgres18Image.
+# The verbose step keeps each proof's output and both versions' left-setting summaries in the
+# job log as well as its test events. The ordinary plain run skips these names, so each runs once.
+# Both steps compile the same package in the same leg; no job, selector or new ci-images.yaml row is added.
 # Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
 # script, so the -skip and the -run cannot come to name different tests.
-SESSION_CLIENT_LEFT_TESTS = ["TestTheClientHoldsUnderEveryLeftSetting"]
+SESSION_CLIENT_LEFT_TESTS = [
+    "TestTheClientHoldsUnderEveryLeftSetting",
+    "TestTheOpeningRunsTheTimerStopFirst",
+    "TestTheOpeningStopsALeftTransactionTimeoutThroughAPool",
+    "TestOpeningSelectionFollowsAReopenedConnection",
+    "TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand",
+]
 SESSION_CLIENT_LEFT_PACKAGE = "internal/ompsessions"
 SESSION_CLIENT_LEFT_SOURCE = f"{DAEMON}/{SESSION_CLIENT_LEFT_PACKAGE}"
-# The leg the step's `if:` names, `matrix.leg == 2`, as the PostgreSQL 16 pull step's does: a move
+# The leg the step's `if:` names, `matrix.leg == 2`, as the PostgreSQL image pull step's does: a move
 # of the step changes all three.
 SESSION_CLIENT_LEFT_LEG = "2"
 SESSION_CLIENT_LEFT_STEP = "Test the session client under left settings"
@@ -1528,31 +1527,31 @@ SESSION_CLIENT_LEFT_PATTERN = names_pattern(SESSION_CLIENT_LEFT_TESTS)
 # The 10-minute -timeout is Go's own default written out, so the job's timeout-minutes counts it.
 SESSION_CLIENT_LEFT_SCRIPT = (f"{gotestsum_prefix('session-client-left-settings', verbose=True)} "
                               f"-count=1 -v -timeout 10m -run {SESSION_CLIENT_LEFT_PATTERN} ./{SESSION_CLIENT_LEFT_PACKAGE}/")
-# The skip belongs to the step that would otherwise run this test, and the step that runs it by
-# name to the leg that runs its package, so both are held here rather than by a reader noticing:
-# the package moved into a race leg would run the test there too, since only the plain step skips
-# it, and moved to another plain leg it would leave this step compiling the package's test build
-# again in a leg whose plain step compiles none of it.
+# The skip belongs to the step that would otherwise run these five container tests, and the step
+# that runs them by name to the leg that runs their package, so both are held here rather than by
+# a reader noticing: the package moved into a race leg would run the tests there too, since only
+# the plain step skips them, and moved to another plain leg it would leave this step compiling
+# the package's test build again in a leg whose plain step compiles none of it.
 if SESSION_CLIENT_LEFT_PACKAGE not in [p.package for p in go_legs.places(DAEMON_LEGS)[0] if p.job == DAEMON_PLAIN_JOB
                                        and str(p.leg) == SESSION_CLIENT_LEFT_LEG and p.group is None]:
-    raise ValueError(f"the session client's left-setting test is in {SESSION_CLIENT_LEFT_PACKAGE}, which leg "
+    raise ValueError(f"the session client's five container tests are in {SESSION_CLIENT_LEFT_PACKAGE}, which leg "
                      f"{SESSION_CLIENT_LEFT_LEG} of {DAEMON_PLAIN_JOB} in {GO_LEGS} does not run whole, while "
-                     f"{job_file(DAEMON_PLAIN_JOB)}'s step \"{SESSION_CLIENT_LEFT_STEP}\" runs the test in that leg "
+                     f"{job_file(DAEMON_PLAIN_JOB)}'s step \"{SESSION_CLIENT_LEFT_STEP}\" runs the tests in that leg "
                      f"alone (`if: matrix.leg == {SESSION_CLIENT_LEFT_LEG}`): in a race leg the package's step would "
-                     f"run the test a second time, since only the plain step skips it, and in another plain leg this "
+                     f"run the tests a second time, since only the plain step skips them, and in another plain leg this "
                      f"step would compile the package's test build again. Put the package back in leg "
                      f"{SESSION_CLIENT_LEFT_LEG}, or move the step's `if:` and SESSION_CLIENT_LEFT_LEG to the plain leg "
                      f"that runs it")
 
 
 def hold_session_client_left_tests():
-    """Refuse a SESSION_CLIENT_LEFT_TESTS that is no longer the truth about internal/ompsessions'
-    tests: a name this list holds that no file of the package that the daemon-go legs' runner
-    compiles declares as a test `go test` runs.
-    Held to nothing, a rename passes every other check green: the left-setting step's -run matches
-    nothing, which is a pass, and the plain step's -skip then skips nothing, so the renamed test runs
-    in the plain step without -v, where its summary line reaches no log, while the step named for it
-    runs no test at all. A test is what hold_supervise_table_tests() reads one as (declared_tests),
+    """Refuse a SESSION_CLIENT_LEFT_TESTS that no longer names internal/ompsessions' five
+    container tests across PostgreSQL 16 and 18: each name must be declared as a test `go test`
+    runs in a package file that the daemon-go legs' runner compiles.
+    Held to nothing, a rename passes every other check green: the session-client step's -run
+    misses the renamed test, and the plain step's -skip then skips none of that name, so it runs
+    in the plain step without -v, where its summary line reaches no log, while the step named for
+    these tests does not run it. A test is what hold_supervise_table_tests() reads one as (declared_tests),
     and only in a file the two steps' runner (daemon-go-legs, ubuntu-24.04, amd64) compiles with no
     -tags, since neither step passes -tags. As that hold does, it reads only the package's files
     that write one of these names, and it does not see a test of one of these names that another
@@ -1612,7 +1611,7 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
                      f"nothing skips them there; name that package's step here, or move the -skip to the step "
                      f"that runs them")
 # The plain legs' step skips both lists' tests, the supervise table's pins and the session client's
-# left-setting test, as one anchored pattern of their names, sorted as each list's own pattern is.
+# five container tests, as one anchored pattern of their names, sorted as each list's own pattern is.
 DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
                                   f"{gotestsum_prefix('daemon-unit')} -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}")

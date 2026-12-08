@@ -1,10 +1,13 @@
 kind: Fixed
 body: |-
-    The session client's openings stop a transaction_timeout another client left on a pooled
-    connection right after their first nine statements, the application_name mark, the error and
-    timeout resets and the search_path, restrict_nonsystem_relation_kind and row_security pins.
-    Before, they stopped it at their 85th statement, so where the resets between ran slowly the
-    left timer ended the opening itself and the client opened a new connection.
+    On PostgreSQL 17 and later, the session client's complete opening messages stop an inherited
+    transaction_timeout with their first SQL statement, SET LOCAL transaction_timeout = 0,
+    before BEGIN, the application_name mark, the safety pins and the other resets.
+    The final local reset restores the configured default for the transaction's work.
+    Supported older servers receive complete messages without that leading stop.
+    The client caches the startup version per physical connection and selects again after a
+    reopen, with no SQL version probe or extra round trip.
+    A stall while PostgreSQL parses the Query can still end the connection before SQL executes.
 time: 2026-12-08T00:41:05Z
 custom:
     Issue: pr7842

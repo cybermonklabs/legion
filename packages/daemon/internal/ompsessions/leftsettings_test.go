@@ -2,15 +2,10 @@ package ompsessions
 
 import (
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"maps"
 	"os"
 	"path/filepath"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -107,15 +102,15 @@ func TestLeftSettingsHoldsEveryParameterOfTheClass(t *testing.T) {
 var exemptReasons = []string{cannotChange, actsBetween}
 
 // heldSetting is what an entry must be: its kind, its form, and the text after SET LOCAL <name> in
-// OpenRead and in OpenWrite.
+// each read and write opening.
 type heldSetting struct {
 	kind        Kind
 	form        Form
 	read, write string
 }
 
-// heldSettings are the entries whose kind and values are fixed: the statements the openings start
-// with, each with its value (application_name first, then exit_on_error and the timeouts, then the
+// heldSettings are the entries whose kind and values are fixed: the statements after BEGIN,
+// each with its value (application_name first, then exit_on_error and the timeouts, then the
 // search_path, restrict_nonsystem_relation_kind and row_security pins, row_security off in a read
 // alone), the other entries the openings set by SET LOCAL to a value of their own or TO DEFAULT, the
 // ones only the set_config statement can set because a supported server lacks them, the six the
@@ -187,14 +182,14 @@ func settingFaults(setting LeftSetting) []string {
 				faults = append(faults, fmt.Sprintf("it is set by SET LOCAL, which fails the whole opening on a server that lacks it, and it is %s", setting.Servers))
 			}
 			if setting.ReadValue == "" || setting.WriteValue == "" {
-				faults = append(faults, fmt.Sprintf("it is set by SET LOCAL with no value for each opening (%q in OpenRead, %q in OpenWrite)", setting.ReadValue, setting.WriteValue))
+				faults = append(faults, fmt.Sprintf("it is set by SET LOCAL with no value for each opening (%q in reads, %q in writes)", setting.ReadValue, setting.WriteValue))
 			}
 		case SetConfig:
 			if setting.Servers == "" {
 				faults = append(faults, "it is set by set_config, the statement for a parameter some supported server lacks, and every supported server has it")
 			}
 			if setting.ReadValue != "TO DEFAULT" || setting.WriteValue != "TO DEFAULT" {
-				faults = append(faults, fmt.Sprintf("set_config sets its reset value, TO DEFAULT, and the entry names %q in OpenRead and %q in OpenWrite", setting.ReadValue, setting.WriteValue))
+				faults = append(faults, fmt.Sprintf("set_config sets its reset value, TO DEFAULT, and the entry names %q in reads and %q in writes", setting.ReadValue, setting.WriteValue))
 			}
 		default:
 			faults = append(faults, fmt.Sprintf("it is set in the opening with no form of the two (%q)", setting.Form))
@@ -248,11 +243,11 @@ func TestEveryLeftSettingHasOneKindAndItsReason(t *testing.T) {
 		want := heldSettings[name]
 		setting, ok := byName[name]
 		if !ok {
-			t.Errorf("%s: the list holds no entry, want it %s (%q, OpenRead %q, OpenWrite %q)", name, want.kind, want.form, want.read, want.write)
+			t.Errorf("%s: the list holds no entry, want it %s (%q, read %q, write %q)", name, want.kind, want.form, want.read, want.write)
 			continue
 		}
 		if got := (heldSetting{setting.Kind, setting.Form, setting.ReadValue, setting.WriteValue}); got != want {
-			t.Errorf("%s: it is %s (%q, OpenRead %q, OpenWrite %q), want %s (%q, OpenRead %q, OpenWrite %q)",
+			t.Errorf("%s: it is %s (%q, read %q, write %q), want %s (%q, read %q, write %q)",
 				name, got.kind, got.form, got.read, got.write, want.kind, want.form, want.read, want.write)
 		}
 	}
@@ -297,17 +292,13 @@ func TestEveryLeftSettingHasOneKindAndItsReason(t *testing.T) {
 		kinds[Exempt], Exempt, configured, setByConfig)
 }
 
-// The statements every opening holds: the application_name mark right after BEGIN, the statement
-// that stops a transaction_timeout timer another client's value started at BEGIN, and the start of
-// the last, which sets each entry of the set_config form to its reset value. Where the stop stands
-// is held by what it does: TestTheOpeningStopsALeftTransactionTimeout's delayed openings.
+// Shared statements and the start of the final, version-tolerant reset.
 const (
-	applicationNameLine  = "SET LOCAL application_name = 'legion-session-client';"
-	stopTransactionTimer = "SELECT pg_catalog.set_config(s.name, '0', true) FROM pg_catalog.pg_settings s WHERE s.name = 'transaction_timeout'"
-	resetPrefix          = "SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ("
+	applicationNameLine = "SET LOCAL application_name = 'legion-session-client';"
+	resetPrefix         = "SELECT pg_catalog.set_config(s.name, s.reset_val, true) FROM pg_catalog.pg_settings s WHERE s.name IN ("
 )
 
-// openingHead are the entries each opening sets first by SET LOCAL, in this order: application_name,
+// openingHead are the SET LOCAL entries after BEGIN, in this order: application_name,
 // so the server's log names every later statement; exit_on_error, so a later refusal in the opening
 // ends no backend; the three timeouts; then the search_path, restrict_nonsystem_relation_kind and
 // row_security pins. Every other SET LOCAL entry follows in the list's order.
@@ -316,147 +307,31 @@ var openingHead = []string{
 	"search_path", "restrict_nonsystem_relation_kind", "row_security",
 }
 
-// placeholder is a bind parameter, which psql sends as it stands and the server then refuses.
-var placeholder = regexp.MustCompile(`\$[0-9]`)
-
-// doBlock is a DO statement, which loads PL/pgSQL into the backend, so that its parameters of context
-// user join the class on every backend the client touched.
-var doBlock = regexp.MustCompile(`(?i)\bDO\b`)
-
-// plainSQLFaults is what keeps text, an opening as open.go writes it, from being plain SQL that a
-// reader copies and sends with psql -c as it stands, nil for nothing: a bind parameter, a % that a Go
-// format would read, a backslash, which psql reads as a meta-command, or a DO block; a line that is
-// not one statement, or that does not end in its one semicolon where it is not the last; a first line
-// other than begin, or a second other than the application_name mark; and a last statement other
-// than the set_config one.
-func plainSQLFaults(text, begin string) []string {
-	var faults []string
-	if placeholder.MatchString(text) {
-		faults = append(faults, fmt.Sprintf("it holds a bind parameter %q, which psql sends as it stands", placeholder.FindString(text)))
-	}
-	if strings.Contains(text, "%") {
-		faults = append(faults, "it holds a %, which a Go format would read")
-	}
-	if strings.Contains(text, `\`) {
-		faults = append(faults, `it holds a \, which psql reads as a meta-command`)
-	}
-	if doBlock.MatchString(text) {
-		faults = append(faults, "it holds a DO block, which loads PL/pgSQL and its parameters into the backend")
-	}
-	lines := strings.Split(text, "\n")
-	for i, line := range lines {
-		last := i == len(lines)-1
-		switch {
-		case line == "" || strings.TrimSpace(line) != line:
-			faults = append(faults, fmt.Sprintf("line %d, %q, is blank or has space around it, want one statement", i+1, line))
-		case !last && (!strings.HasSuffix(line, ";") || strings.Count(line, ";") != 1):
-			faults = append(faults, fmt.Sprintf("line %d, %q, is not one statement ending in its one ;", i+1, line))
-		case last && strings.Contains(line, ";"):
-			faults = append(faults, fmt.Sprintf("the last line, %q, holds a ;, want one statement with none", line))
-		}
-	}
-	if lines[0] != begin {
-		faults = append(faults, fmt.Sprintf("its first line is %q, want %q", lines[0], begin))
-	}
-	if len(lines) < 3 {
-		return append(faults, fmt.Sprintf("it holds %d lines, want BEGIN, the application_name mark, and at least the set_config statement", len(lines)))
-	}
-	if lines[1] != applicationNameLine {
-		faults = append(faults, fmt.Sprintf("its second line is %q, want %q", lines[1], applicationNameLine))
-	}
-	if last := lines[len(lines)-1]; !strings.HasPrefix(last, resetPrefix) || !strings.HasSuffix(last, ")") {
-		faults = append(faults, fmt.Sprintf("its last statement is %q, want %s…)", last, resetPrefix))
-	}
-	return faults
-}
-
-// Each opening is one const of open.go whose value is one raw string literal, so a reader copies it
-// from the file and sends it with psql -c as it stands, as the check that sends each under Cloud
-// SQL's locked read-only session does: plain SQL with no bind parameter, no % and no backslash, and
-// no DO block; one statement on each line, each line but the last ending in a semicolon; BEGIN
-// ISOLATION LEVEL READ COMMITTED with READ ONLY or READ WRITE first, the application_name mark second,
-// and the set_config statement last. The test reads open.go with go/parser, and the literal it reads
-// must be the constant the package compiles.
-func TestTheOpeningsArePlainSQLThatPsqlSendsAsTheyStand(t *testing.T) {
-	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "open.go", nil, parser.ParseComments)
-	if err != nil {
-		t.Fatal(err)
-	}
-	declared := map[string][]*ast.ValueSpec{}
-	for _, decl := range file.Decls {
-		general, ok := decl.(*ast.GenDecl)
-		if !ok {
-			continue
-		}
-		for _, spec := range general.Specs {
-			value, ok := spec.(*ast.ValueSpec)
-			if !ok {
-				continue
-			}
-			for _, name := range value.Names {
-				if name.Name != "OpenRead" && name.Name != "OpenWrite" {
-					continue
-				}
-				if general.Tok != token.CONST {
-					t.Errorf("%s: open.go declares it with %s, want const", fset.Position(name.Pos()), general.Tok)
-				}
-				declared[name.Name] = append(declared[name.Name], value)
-			}
-		}
-	}
-	for _, opening := range []struct{ name, constant, begin string }{
-		{"OpenRead", OpenRead, "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY;"},
-		{"OpenWrite", OpenWrite, "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE;"},
-	} {
-		t.Run(opening.name, func(t *testing.T) {
-			specs := declared[opening.name]
-			if len(specs) != 1 {
-				t.Fatalf("open.go declares %s %d times, want once", opening.name, len(specs))
-			}
-			if len(specs[0].Names) != 1 || len(specs[0].Values) != 1 {
-				t.Fatalf("%s: open.go declares %d names with %d values in its spec, want it alone with one value",
-					fset.Position(specs[0].Pos()), len(specs[0].Names), len(specs[0].Values))
-			}
-			literal, ok := specs[0].Values[0].(*ast.BasicLit)
-			if !ok || literal.Kind != token.STRING || !strings.HasPrefix(literal.Value, "`") {
-				t.Fatalf("%s: %s's value is %T, want one raw (backquoted) string literal, which a reader copies as it stands",
-					fset.Position(specs[0].Values[0].Pos()), opening.name, specs[0].Values[0])
-			}
-			text, err := strconv.Unquote(literal.Value)
-			if err != nil {
-				t.Fatalf("%s: %s's raw string literal does not unquote: %v", fset.Position(literal.Pos()), opening.name, err)
-			}
-			if text != opening.constant {
-				t.Fatalf("UNKNOWN: the literal open.go writes for %s is not the constant the package compiles", opening.name)
-			}
-			for _, fault := range plainSQLFaults(text, opening.begin) {
-				t.Errorf("%s: %s", opening.name, fault)
-			}
-			t.Logf("%s: %d lines, %d bytes", opening.name, strings.Count(text, "\n")+1, len(text))
-		})
-	}
-}
-
-// openingFaults is how opening, the text of OpenRead (read) or OpenWrite, differs from what
+// openingFaults is how one of the four whole opening messages differs from what
 // LeftSettings marks as set in the opening message, nil for nothing. It reads each SET LOCAL
 // statement's name and value, and the names of the last statement's IN list, each quoted. It names
 // each entry the list marks set by SET LOCAL that the opening does not set, or sets to a value other
 // than the list's for that opening, and each entry marked set by set_config that the IN list lacks;
 // each name the opening sets that the list does not mark so; a SET LOCAL or a name of the IN list
 // that comes twice or out of the order the openings keep (openingHead, then the list's order); and
-// any other statement, but the one that stops a transaction_timeout timer.
-func openingFaults(opening string, read bool) []string {
+// any other statement. Capable forms must put their literal timer stop before BEGIN.
+func openingFaults(opening string, read, capable bool) []string {
 	var faults []string
 	statements := strings.Split(opening, "\n")
-	if !strings.HasPrefix(statements[0], "BEGIN ") {
-		faults = append(faults, fmt.Sprintf("its first statement, %q, is no BEGIN", statements[0]))
+	begin := 0
+	if capable {
+		if statements[0] != "SET LOCAL transaction_timeout = 0;" {
+			faults = append(faults, "the capable opening does not stop transaction_timeout first")
+		}
+		begin = 1
+	}
+	if len(statements) <= begin || !strings.HasPrefix(statements[begin], "BEGIN ") {
+		return append(faults, "the opening has no BEGIN in its required position")
 	}
 	local := map[string]string{}
 	var localOrder, configOrder []string
 	config := map[string]bool{}
-	stopped := false
-	for i := 1; i < len(statements); i++ {
+	for i := begin + 1; i < len(statements); i++ {
 		statement := strings.TrimSuffix(statements[i], ";")
 		switch {
 		case strings.HasPrefix(statement, "SET LOCAL "):
@@ -466,8 +341,6 @@ func openingFaults(opening string, read bool) []string {
 			}
 			local[name] = value
 			localOrder = append(localOrder, name)
-		case statement == stopTransactionTimer:
-			stopped = true
 		case i == len(statements)-1 && strings.HasPrefix(statement, resetPrefix) && strings.HasSuffix(statement, ")"):
 			for quoted := range strings.SplitSeq(strings.TrimSuffix(strings.TrimPrefix(statement, resetPrefix), ")"), ", ") {
 				name := strings.TrimSuffix(strings.TrimPrefix(quoted, "'"), "'")
@@ -482,7 +355,7 @@ func openingFaults(opening string, read bool) []string {
 				configOrder = append(configOrder, name)
 			}
 		default:
-			faults = append(faults, fmt.Sprintf("statement %d, %q, is no SET LOCAL, no stop of the transaction_timeout timer and no last set_config statement", i+1, statements[i]))
+			faults = append(faults, fmt.Sprintf("statement %d, %q, is no SET LOCAL and no last set_config statement", i+1, statements[i]))
 		}
 	}
 	var wantLocal, wantConfig []string
@@ -544,16 +417,13 @@ func openingFaults(opening string, read bool) []string {
 	if got, want := inBoth(configOrder, wantConfig), inBoth(wantConfig, configOrder); !slices.Equal(got, want) {
 		faults = append(faults, fmt.Sprintf("the set_config statement names %v in that order, want %v", got, want))
 	}
-	if slices.Contains(wantConfig, "transaction_timeout") && !stopped {
-		faults = append(faults, "the opening does not stop the timer a left transaction_timeout starts at BEGIN before the set_config statement sets the parameter back")
-	}
 	return faults
 }
 
 // Each opening sets exactly the entries LeftSettings marks as set in the opening message, each in
-// the form the list names and with the list's value for that opening, and no other name, and stops
-// a left transaction_timeout's timer (openingFaults). Two controls show the comparison names each
-// fault: a copy of OpenWrite without its SET LOCAL lock_timeout TO DEFAULT, which must be named as
+// the form the list names and with the list's value for that opening, and no other name.
+// Capable forms stop the inherited timer first (openingFaults). Two controls show the comparison names each
+// fault: a copy of OpenWrite17 without its SET LOCAL lock_timeout TO DEFAULT, which must be named as
 // missing, and a copy with a SET LOCAL of the first entry the list marks exempt, which must be
 // named as not marked.
 func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
@@ -564,29 +434,26 @@ func TestTheOpeningsSetEachEntryTheListMarksAndNoOther(t *testing.T) {
 	}
 	added := LeftSettings[exemptIndex].Name
 	for _, control := range []struct{ name, opening, want string }{
-		{"control: OpenWrite without " + strings.TrimSuffix(dropped, ";\n"), strings.Replace(OpenWrite, dropped, "", 1),
+		{"control: OpenWrite17 without " + strings.TrimSuffix(dropped, ";\n"), strings.Replace(OpenWrite17, dropped, "", 1),
 			"lock_timeout: the list marks it set by SET LOCAL TO DEFAULT, and the opening does not set it"},
-		{"control: OpenWrite with SET LOCAL " + added + " TO DEFAULT",
-			strings.Replace(OpenWrite, applicationNameLine+"\n", applicationNameLine+"\nSET LOCAL "+added+" TO DEFAULT;\n", 1),
+		{"control: OpenWrite17 with SET LOCAL " + added + " TO DEFAULT",
+			strings.Replace(OpenWrite17, applicationNameLine+"\n", applicationNameLine+"\nSET LOCAL "+added+" TO DEFAULT;\n", 1),
 			added + ": the opening sets it by SET LOCAL, and the list does not mark it set in the opening (it is exempt)"},
 	} {
 		t.Run(control.name, func(t *testing.T) {
-			if control.opening == OpenWrite {
-				t.Fatal("UNKNOWN: the control's change found no line of OpenWrite to change, so it is OpenWrite itself")
+			if control.opening == OpenWrite17 {
+				t.Fatal("UNKNOWN: the control changed no line of OpenWrite17")
 			}
-			faults := openingFaults(control.opening, false)
+			faults := openingFaults(control.opening, false, true)
 			if !slices.Contains(faults, control.want) {
 				t.Errorf("the comparison named\n\t%s\nwant it to name\n\t%s", strings.Join(faults, "\n\t"), control.want)
 			}
 			t.Logf("the comparison named: %s", strings.Join(faults, "; "))
 		})
 	}
-	for _, opening := range []struct {
-		name, text string
-		read       bool
-	}{{"OpenRead", OpenRead, true}, {"OpenWrite", OpenWrite, false}} {
+	for _, opening := range openingForms {
 		t.Run(opening.name, func(t *testing.T) {
-			for _, fault := range openingFaults(opening.text, opening.read) {
+			for _, fault := range openingFaults(opening.text, opening.read, opening.capable) {
 				t.Errorf("%s: %s", opening.name, fault)
 			}
 		})

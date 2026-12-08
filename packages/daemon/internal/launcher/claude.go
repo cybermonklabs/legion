@@ -520,8 +520,8 @@ func (k *claudeKeeper) saveChanges(ctx context.Context, f *keptFile) error {
 }
 
 // saveRow writes content as f's row, appended to what f last saved or as the whole of it, and
-// takes the outcome: committed, f holds state; unanswered by anything but a refusal that the row
-// moved, the save may have landed and is pending until a save commits (adopt).
+// takes the outcome: committed, f holds state; refused before SQL, nothing may have landed;
+// otherwise unanswered by anything but a moved row, the save may have landed and is pending.
 func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState, appended bool, content []byte) error {
 	write, from := k.replaceRow, int64(0)
 	if appended {
@@ -532,6 +532,10 @@ func (k *claudeKeeper) saveRow(ctx context.Context, f *keptFile, state keptState
 	switch {
 	case err == nil:
 		k.commit(f, state)
+	case errors.Is(err, ompsessions.ErrOpeningMetadata):
+		// No Query was sent on the refusing physical connection. Any earlier tries failed before COMMIT,
+		// so this save cannot have landed.
+		return err
 	case !errors.As(err, &moved):
 		pending := pendingSave{saved: state.saved, from: from, sum: sha256.Sum256(content), dev: state.dev, ino: state.ino}
 		if !slices.Contains(f.pending, pending) {

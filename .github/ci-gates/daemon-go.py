@@ -11,21 +11,16 @@
 # plugin-pack.py: with them goes the Bun install, which no other test of this module needs, and with
 # that the lockfile and the workspace manifests, and with them skills/ and the prepack script
 # that stages each plugin's partition of it, which no other test of this module reads.
-# The plain step leaves three tests out as well. Two are internal/supervise's table pins
-# (SUPERVISE_TABLE_TESTS), which the text-check job runs by name: they read that package's
-# source and the source of everything it imports, which their type-checker reads from source
-# too (`packages/daemon/internal/supervise/table_test.go#importer.ForCompiler`) and which of this repository
-# is packages/daemon's own packages, so no read leaves this job with them. The third is
-# internal/ompsessions' left-setting test (SESSION_CLIENT_LEFT_TESTS), which a step of its own in
-# plain leg 2 runs by name with -v, so that its summary line reaches the log: the step runs the
-# package the plain step runs there, and starts its servers from PgBouncer, which the plain legs'
-# pull step pulls, and PostgreSQL 16, which a pull step of leg 2 alone pulls, so no read leaves
-# this gate with it.
+# The plain step leaves out internal/supervise's two table pins (SUPERVISE_TABLE_TESTS), whose
+# source-only checks run in the text-check job, and the owned-server session-client proofs
+# (SESSION_CLIENT_LEFT_TESTS). The latter run by name with -v in plain leg 2, keeping their
+# proof details and left-setting summaries in the job log. They compile that leg's own package
+# and start PgBouncer and the existing PostgreSQL 16 and 18 images, so no read leaves this gate.
 # Every step here is in a job of the file daemon-go calls whose id is not ci.yaml's, so each
 # citation names that file (DAEMON_FILE).
 DAEMON_FILE = job_file("daemon-go")
-# The pull every plain leg runs of the images their tests start, PostgreSQL 16 apart, which leg 2
-# pulls in a step of its own; the reads below cite both.
+# Every plain leg pulls its NATS and PgBouncer images. Leg 2 alone pulls the two PostgreSQL
+# images for the owned-server session-client proofs; the reads below cite both steps.
 DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
 # The forced-order steps of plain leg 2.
 DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
@@ -61,7 +56,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON, DAEMON_PLAIN_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_PLAIN_PACKAGES],
          f"go test over each plain leg's packages of {GO_LEGS}, the supervise table's two pure pins and the "
-         f"session client's left-setting test skipped by name",
+         f"session client's owned-server proofs skipped by name",
          {}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
@@ -80,13 +75,13 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_STAMPED_GATE_STEP, DAEMON, DAEMON_STAMPED_GATE_SCRIPT, [
         (DAEMON, ["./internal/api/"], "go test of internal/api's two shape tests, linked with HEAD's stamp", {}),
     ], workflow=DAEMON_FILE),
-    # The session client's left-setting test by name, with -v (SESSION_CLIENT_LEFT_TESTS), which
+    # The session client's owned-server proofs by name, with -v (SESSION_CLIENT_LEFT_TESTS), which
     # the plain step skips: pinned whole, since a -run is outside the simple form. Its Run is the
     # plain go test of the package, since the step compiles every test file of
     # internal/ompsessions whichever test the -run then selects.
     pinned_step(DAEMON_PLAIN_LEGS_JOB, SESSION_CLIENT_LEFT_STEP, DAEMON, SESSION_CLIENT_LEFT_SCRIPT, [
         (DAEMON, [f"./{SESSION_CLIENT_LEFT_PACKAGE}/"],
-         f"go test -run of the session client's left-setting test in {SESSION_CLIENT_LEFT_PACKAGE}", {}),
+         f"go test -run of the session client's owned-server proofs in {SESSION_CLIENT_LEFT_PACKAGE}", {}),
     ], workflow=DAEMON_FILE),
 ], reads=reads(
     (GO_LEGS_SCRIPT, at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PLAIN_STEP, DAEMON_FILE)),
@@ -122,8 +117,8 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
                                            f"consts HubImage, Image"),
     (f"{DAEMON}/internal/ompsessions/searchpath_test.go", f"{at(DAEMON_PLAIN_LEGS_JOB, DAEMON_PULL_STEP, DAEMON_FILE)} "
                                                           f"const PoolImage, "
-                                                          f"{at(DAEMON_PLAIN_LEGS_JOB, 'Pull the PostgreSQL 16 test container image', DAEMON_FILE)} "
-                                                          f"const Postgres16Image"),
+                                                          f"{at(DAEMON_PLAIN_LEGS_JOB, 'Pull the PostgreSQL 16 and 18 test container images', DAEMON_FILE)} "
+                                                          f"consts Postgres16Image, Postgres18Image"),
 ) + CI_SELF + job_self("daemon-go") + DAEMON_FORCED_ORDER_READS
   + ceiling_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)
   + service_settings_reads(DAEMON_PLAIN_LEGS_JOB, DAEMON_FILE) + service_settings_reads(DAEMON_RACE_LEGS_JOB, DAEMON_FILE)

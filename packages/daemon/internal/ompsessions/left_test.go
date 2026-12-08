@@ -25,9 +25,8 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// noDockerForLeftSettings is what TestTheClientHoldsUnderEveryLeftSetting says with no docker on
-// PATH (dockerFor): a skip outside CI, and a failure on GitHub Actions, whose runners have docker.
-const noDockerForLeftSettings = "no docker on PATH, so the test cannot start the PostgreSQL 16 server and the PgBouncer in front of it " +
+// Owned-server tests skip without Docker outside CI and fail without it on GitHub Actions.
+const noDockerForLeftSettings = "no docker on PATH, so the test cannot start its owned PostgreSQL 16 and 18 servers and PgBouncer " +
 	"that it runs the session client against, under each setting another client can leave on a server connection. It reads no " +
 	"LEGION_TEST_* variable: CI's daemon-go job runs it in a step of its own, and elsewhere it runs where docker is on PATH, " +
 	"starting both servers itself."
@@ -47,20 +46,20 @@ const (
 // client's Terminate went, and for the server's log to hold a line the test's own statement wrote.
 const leftBound = 10 * time.Second
 
-// leftServerPort is PostgreSQL 16's port, which names its unix socket in its directory:
+// leftServerPort is each owned PostgreSQL server's port, which names its unix socket in its directory:
 // .s.PGSQL.5432.
 const leftServerPort = 5432
 
-// postgres16Start is the command PostgreSQL 16's container runs as the test's own uid (poolUser):
+// postgresStart is the command each PostgreSQL container runs as the test's own uid (poolUser):
 // initdb, with trust for every connection, since the socket's directory is the test's alone, mode
 // 0700; then the server, on its unix socket in the mounted directory alone, with the log settings
-// the log rule reads (clientStatementsInLog), which testdata/pg16-statement-log.jsonl's capture used
+// the log rule reads (clientStatementsInLog), which the statement-log captures use
 // too: jsonlog, one file (log/server.json, never rotated), a line for each statement when it ends
 // (log_min_duration_statement = 0), and the statement's text on each ERROR line. initdb looks the
 // running user up, and the image's /etc/passwd lacks the test's uid, so where it is missing the
 // command names it postgres through the image's nss_wrapper, as the image's own entrypoint does
 // (docker_init_database_dir in docker-entrypoint.sh).
-const postgres16Start = `set -e
+const postgresStart = `set -e
 if ! getent passwd "$(id -u)" >/dev/null; then
 	for wrapper in /usr/lib/*/libnss_wrapper.so; do
 		if [ -s "$wrapper" ]; then
@@ -95,23 +94,35 @@ type leftNames struct {
 	client, lockedOut, database, readOnly string
 }
 
-// leftNamesOnPostgres16 are leftNames on the PostgreSQL 16 the test starts.
-var leftNamesOnPostgres16 = leftNames{client: "legion_client", lockedOut: "left_locked_out", database: "leftset", readOnly: "leftset_ro"}
+// leftServerNames are the roles and databases in each owned server's isolated cluster.
+var leftServerNames = leftNames{client: "legion_client", lockedOut: "left_locked_out", database: "leftset", readOnly: "leftset_ro"}
 
-// leftServer is how the case runner reaches the servers: the URLs of the test's superuser,
-// directly, on names.database (admin), on names.readOnly (adminRO) and on a database no case
-// writes (maintenance); of the client's login on names.database and on names.readOnly, and of
-// names.lockedOut on names.database, directly; of the PgBouncer entries and the admin console; and
-// the path of the server's jsonlog file.
+// leftServer holds the URLs of the test's superuser on names.database (admin), on names.readOnly
+// (adminRO) and on a database no case writes (maintenance); of the client's login on names.database
+// and names.readOnly, and of names.lockedOut on names.database, directly; and of the PgBouncer
+// entries and admin console. log is the mounted jsonlog's host path, container the owned PostgreSQL
+// container's name, docker the executable's path, socketDir the host directory mounted at /server,
+// and image the pinned PostgreSQL image.
 type leftServer struct {
-	names                              leftNames
-	admin, adminRO, maintenance        string
-	client, clientRO, lockedOut        string
-	pooled, pooled4, pooledRO, console string
-	log                                string
+	names                               leftNames
+	admin, adminRO, maintenance         string
+	client, clientRO, lockedOut         string
+	pooled, pooled4, pooledRO, console  string
+	log                                 string
+	container, docker, socketDir, image string
 }
 
-// startLeftServers starts PostgreSQL 16 (Postgres16Image) with docker, as startPool starts the
+// postgresFixture pairs the expected server version with its pinned container image.
+type postgresFixture struct {
+	version, image string
+}
+
+var (
+	postgres16 = postgresFixture{"16.16", Postgres16Image}
+	postgres18 = postgresFixture{"18.6", Postgres18Image}
+)
+
+// startLeftServers starts the selected PostgreSQL image with docker, as startPool starts the
 // pool: the test's own uid, 1 CPU and 256 MiB, removal registered before docker runs, and a unix
 // socket alone, in a directory of the test's own (testtmp.Dir) that docker mounts, with no network
 // at all. It makes the logins and databases (prepareLeftServer), and then starts PgBouncer 1.25.2
@@ -119,7 +130,7 @@ type leftServer struct {
 // max_prepared_statements = 1000, server_round_robin = 0, its three entries, and postgres both its
 // one login, which it trusts (its socket's directory is the test's alone too), and its admin, so
 // that the test reads SHOW VERSION and sends RECONNECT on its admin console.
-func startLeftServers(t *testing.T, docker string) leftServer {
+func startLeftServers(t *testing.T, docker string, fixture postgresFixture) leftServer {
 	t.Helper()
 	dir := testtmp.Dir(t, ".s.PGSQL."+strconv.Itoa(leftServerPort))
 	user, err := poolUser(os.Getuid(), os.Getgid())
@@ -133,18 +144,23 @@ func startLeftServers(t *testing.T, docker string) leftServer {
 		}
 		return address
 	}
-	names := leftNamesOnPostgres16
+	names := leftServerNames
 	server := leftServer{
 		names: names, admin: direct("postgres", names.database), adminRO: direct("postgres", names.readOnly),
 		maintenance: direct("postgres", "postgres"), client: direct(names.client, names.database),
 		clientRO: direct(names.client, names.readOnly), lockedOut: direct(names.lockedOut, names.database),
+		docker: docker, socketDir: dir, image: fixture.image,
 		log: filepath.Join(dir, "log", "server.json"),
 	}
-	name := runContainer(t, docker, "legion-ompsessions-pg16", "PostgreSQL 16", nil, "--network", "none", "--cpus", "1",
+	name := runContainer(t, docker, "legion-ompsessions-pg", "PostgreSQL "+fixture.version, nil, "--network", "none", "--cpus", "1",
 		"--memory", "256m", "--user", user, "--security-opt", "label=disable", "--mount", "type=bind,src="+dir+",dst=/server",
-		"--entrypoint", "sh", Postgres16Image, "-c", postgres16Start)
-	awaitConnection(t, docker, name, "PostgreSQL 16", server.maintenance)
+		"--entrypoint", "sh", fixture.image, "-c", postgresStart)
+	server.container = name
+	awaitConnection(t, docker, name, "PostgreSQL "+fixture.version, server.maintenance)
 	prepareLeftServer(t, server)
+	if version := postgresVersion(t, connectFor(t, server.maintenance)); version != fixture.version {
+		t.Fatalf("owned image reported PostgreSQL %s, want %s", version, fixture.version)
+	}
 
 	poolDir := startPool(t, docker, poolTarget{
 		host: dir, port: leftServerPort, auth: "trust", users: [][2]string{{"postgres", ""}}, admins: "postgres", lifo: true, ready: poolSet,
@@ -681,7 +697,7 @@ func pauseInNextTransaction(trace *tracer) {
 		case opened:
 			paused = true
 			time.Sleep(leftPause)
-		case sql == OpenRead || sql == OpenWrite || strings.HasPrefix(sql, "begin"):
+		case isOpening(sql) || strings.HasPrefix(sql, "begin"):
 			opened = true
 		}
 	})
@@ -1504,8 +1520,8 @@ func (r *leftRun) run(t *testing.T, cases []leftCase, fixed []leftFixed, control
 // holdLog holds the server's log to naming the client on each of its statements, so that a reader
 // of the log can tell them from any other client's: each statement of each transaction of the
 // client shows legion-session-client (clientStatementsInLog over the backends the client's
-// transactions ran on), and the log holds a statement for each opening the client sent at least, so
-// it logged each of its transactions. It reads the log once a statement the watcher sent after the
+// transactions ran on). The recognized opening counts, recorded per backend, must sum to exactly
+// the openings the client sent. It reads the log once a statement the watcher sent after the
 // run is in it: the log collector writes what each backend sent it in order, and every backend of
 // the client sent its lines before its answer, so by then the log holds them all.
 func (r *leftRun) holdLog(t *testing.T) {
@@ -1523,16 +1539,16 @@ func (r *leftRun) holdLog(t *testing.T) {
 	}) {
 		t.Fatalf("the server's log %s holds no line of the statement %q %s after it ran", r.server.log, mark, leftBound)
 	}
-	statements, other, problems := clientStatementsInLog(jsonlog, r.pids)
+	statements, recognized, other, problems := clientStatementsInLog(jsonlog, r.pids)
 	r.statements, r.other = statements, len(other)
 	t.Logf("left-setting %s log rule: %d statements of the client on %d backends, %d under another name, %d problems",
 		r.name, statements, len(r.pids), len(other), len(problems))
+	t.Logf("left-setting %s recognized openings by backend: %v; sent %d", r.name, recognized, r.openings)
 	for _, entry := range slices.Concat(other, problems)[:min(20, len(other)+len(problems))] {
 		t.Errorf("the server's log: %s", entry)
 	}
-	if statements < r.openings {
-		t.Errorf("the server's log holds %d statements of the client, fewer than the %d openings it sent, so it did not log each of its "+
-			"transactions on the backends the test read", statements, r.openings)
+	if failure := holdOpenings(recognized, r.openings); failure != "" {
+		t.Errorf("%s: %s", r.name, failure)
 	}
 }
 
@@ -1581,7 +1597,7 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 }
 
 // The client holds under each setting another client can leave on a server connection of the
-// session database's pool, on PostgreSQL 16 directly and again through PgBouncer 1.25.2
+// session database's pool, on PostgreSQL 16.16 and 18.6 directly and through PgBouncer 1.25.2
 // in transaction mode, each started by the test with docker (startLeftServers). Each run has one
 // case for each entry of LeftSettings the server has, role and each temporary table included,
 // which the server's own parameters of context user must not outgrow (userSettings); the pooled run
@@ -1606,7 +1622,11 @@ func postgresVersion(t *testing.T, conn *pgx.Conn) string {
 // instead (dockerFor). It reads no LEGION_TEST_* variable: it makes the servers it runs on.
 func TestTheClientHoldsUnderEveryLeftSetting(t *testing.T) {
 	docker := dockerFor(t, noDockerForLeftSettings)
-	runLeftSettings(t, startLeftServers(t, docker))
+	for _, fixture := range []postgresFixture{postgres16, postgres18} {
+		t.Run(fixture.version, func(t *testing.T) {
+			runLeftSettings(t, startLeftServers(t, docker, fixture))
+		})
+	}
 }
 
 // runLeftSettings is TestTheClientHoldsUnderEveryLeftSetting on server: the versions, the class,
