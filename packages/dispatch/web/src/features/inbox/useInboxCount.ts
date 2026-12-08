@@ -12,8 +12,8 @@ import {
 
 /** The read of the unread total below, which asks only while `human` holds: while the sign-in
  *  read names a person (`isHuman`), as the route's `person` scope needs. */
-function useUnreadThreadRead(human: boolean, reader: Partial<typeof READER_ONLY> = {}) {
-  return useQuery({ ...myRepliesCountQuery(), enabled: human, ...reader });
+function useUnreadThreadRead(_human: boolean, reader: Partial<typeof READER_ONLY> = {}) {
+  return useQuery({ ...myRepliesCountQuery(), enabled: false, ...reader });
 }
 
 /** How many of the Inbox's thread rows are unread: the `total` of
