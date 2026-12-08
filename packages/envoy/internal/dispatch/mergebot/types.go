@@ -151,6 +151,23 @@ type Outcome struct {
 	Test     string
 }
 
+// RunCause records one failed merge-group run attempt, even when no member's head ended.
+// At is when the run ended. Verdict is lands, leaves, splits, runs_again or unknown.
+// Unexplained failed jobs or unread member changes make it unknown. Named holds members
+// only for leaves or splits; Tests holds the failed targets, and Cancelled marks a
+// cancelled sibling job.
+type RunCause struct {
+	Repo      string
+	Run       int64
+	Attempt   int
+	GroupSHA  string
+	At        time.Time
+	Verdict   string
+	Named     []int
+	Tests     []string
+	Cancelled bool
+}
+
 // QueueRead is one read of Repo's merge queue that the merge window's reconcile made, begun at
 // ReadAt, with the entries it found grouped by the merge group GitHub builds for them. It keeps
 // which pull requests each merge group held, which neither the window's one record of the queue
@@ -198,4 +215,8 @@ type Store interface {
 	OutcomesBetween(ctx context.Context, repo string, from, to time.Time) ([]Outcome, error)
 	// DayQueueReads answers repo's queue reads whose ReadAt falls in day.
 	DayQueueReads(ctx context.Context, repo string, day time.Time) ([]QueueRead, error)
+	// RecordRunCause inserts once on repository, run and attempt, answering whether inserted.
+	RecordRunCause(ctx context.Context, cause RunCause) (bool, error)
+	// RunCausesBetween reads repo's causes in [from, to), oldest first.
+	RunCausesBetween(ctx context.Context, repo string, from, to time.Time) ([]RunCause, error)
 }
