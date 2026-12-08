@@ -1,0 +1,45 @@
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//.github/actions/architecture-check:all_files",
+        "//.github/actions/bun-test-reports-upload:all_files",
+        "//.github/actions/ci-ok-report:all_files",
+        "//.github/actions/dispatch-results:all_files",
+        "//.github/actions/go-cpu-report:all_files",
+        "//.github/actions/go-cpu-start:all_files",
+        "//.github/actions/go-test-events-upload:all_files",
+        "//.github/actions/harness-times-upload:all_files",
+        "//.github/actions/install-changie:all_files",
+        "//.github/actions/install-claude-code:all_files",
+        "//.github/actions/install-crane:all_files",
+        "//.github/actions/install-docker-plugin:all_files",
+        "//.github/actions/install-elan:all_files",
+        "//.github/actions/install-gotestsum:all_files",
+        "//.github/actions/install-helm:all_files",
+        "//.github/actions/install-jj:all_files",
+        "//.github/actions/install-model-tools:all_files",
+        "//.github/actions/install-omp:all_files",
+        "//.github/actions/install-pulumi:all_files",
+        "//.github/actions/install-tmux:all_files",
+        "//.github/actions/install-uv:all_files",
+        "//.github/actions/install-zsh:all_files",
+        "//.github/actions/private-names-packed-plugin:all_files",
+        "//.github/actions/private-names-release-notes:all_files",
+        "//.github/actions/pull-test-images:all_files",
+        "//.github/actions/setup-bazel:all_files",
+        "//.github/actions/setup-bun:all_files",
+        "//.github/actions/spec-check:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
