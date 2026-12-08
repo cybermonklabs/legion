@@ -310,7 +310,9 @@ Each item below names a script, then what it proves.
   ```
 
   The test empties that server's streams.
-  The server must be nats-server 2.15.3 or later: the daemon's `testnats` refuses an older one, naming the version its `/varz` reports.
+  The server must be nats-server 2.15.3 or later.
+  In the `this-build` case, this checkout's `testnats` refuses an older server and names the version that its `/varz` reports.
+  The `base-alone`, `earlier-daemon-loses` and `--legacy-case` cases use the `testnats` of the `--base-commit` tree, not this checkout's, so this refusal does not apply to them.
   Never use a shared server or a local port forward to one.
   Both URLs must use `127.0.0.1` or `[::1]` with explicit ports and no credentials, paths, queries or fragments.
 

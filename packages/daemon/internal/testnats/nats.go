@@ -76,8 +76,8 @@ const SkippingImage = "ghcr.io/cybermonklabs/legion/ci@sha256:5498ba57b9471840be
 const readinessTimeout = 30 * time.Second
 
 // externalURLEnv and externalMonitorEnv name a running NATS server for URL to serve in place of a
-// container (the package comment): its client URL, and its monitoring endpoint's base URL, which
-// the reset reads for the client connections it waits out.
+// container (the package comment): its client URL, and its monitoring endpoint's base URL, where
+// the reset reads the server's version (refuseOlderServer) and the client connections it waits out.
 const (
 	externalURLEnv     = "LEGION_TEST_NATS_URL"
 	externalMonitorEnv = "LEGION_TEST_NATS_MONITOR_URL"
