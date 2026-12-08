@@ -17,7 +17,6 @@ import (
 	"fmt"
 	"maps"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -125,18 +124,23 @@ func ordinarySupersedeScenario(t *testing.T, page string) supersedeScenario {
 	if err != nil {
 		t.Fatal(err)
 	}
-	head, err := supersedeGit(root, "rev-parse", "HEAD")
+	head, err := pgmigratetest.SupersedeGit(root, "rev-parse", "HEAD")
 	if err != nil {
 		t.Fatal(err)
 	}
-	status, err := supersedeGit(root, "status", "--porcelain", "--", "packages/envoy")
+	status, err := pgmigratetest.SupersedeGit(root, "status", "--porcelain", "--", "packages/envoy")
 	if err != nil {
 		t.Fatal(err)
 	}
-	f, err := pgmigratetest.NewSupersedeFixture(
-		supersedeTreeOf(t, baseTree, pgmigratetest.SupersedeSource{Commit: base}),
-		supersedeTreeOf(t, thisTree, pgmigratetest.SupersedeSource{Commit: head, Dirty: status != ""}),
-		nil, nil)
+	baseSide, err := pgmigratetest.ReadSupersedeTree("the base", baseTree, pgmigratetest.SupersedeSource{Commit: base})
+	if err != nil {
+		t.Fatalf("%s: %v", baseTree, err)
+	}
+	candidateSide, err := pgmigratetest.ReadSupersedeTree("this tree", thisTree, pgmigratetest.SupersedeSource{Commit: head, Dirty: status != ""})
+	if err != nil {
+		t.Fatalf("%s: %v", thisTree, err)
+	}
+	f, err := pgmigratetest.NewSupersedeFixture(baseSide, candidateSide, nil, nil)
 	if err != nil {
 		t.Fatalf("select the synthetic supersede pair of the base %s and this tree: %v", base, err)
 	}
@@ -216,33 +220,11 @@ func supersedeReleases(f pgmigratetest.SupersedeFixture, page string, binaries m
 	return releases
 }
 
-// supersedeTreeOf is what a selection reads of tree, a packages/envoy on disk whose code source
-// names: the module its go.mod declares, its migrations and its store's non-test Go files.
-func supersedeTreeOf(t *testing.T, tree string, source pgmigratetest.SupersedeSource) pgmigratetest.SupersedeTree {
-	t.Helper()
-	goMod, err := os.ReadFile(filepath.Join(tree, "go.mod"))
-	if err != nil {
-		t.Fatalf("read the go.mod of %s: %v", tree, err)
-	}
-	if source.Module, err = pgmigratetest.SupersedeModulePath(goMod); err != nil {
-		t.Fatalf("the go.mod of %s: %v", tree, err)
-	}
-	migrations, err := pgmigratetest.SupersedeMigrationFiles(os.DirFS(tree), pgmigratetest.SupersedeStoreMigrations)
-	if err != nil {
-		t.Fatalf("read the migrations of %s: %v", tree, err)
-	}
-	storeFiles, err := pgmigratetest.SupersedeStoreFiles(tree)
-	if err != nil {
-		t.Fatalf("read the store of %s: %v", tree, err)
-	}
-	return pgmigratetest.SupersedeTree{Source: source, Migrations: migrations, Store: storeFiles}
-}
-
 // migrationBase answers the checkout's root and the full sha of the commit migrationBaseVariable
 // names. Unset, it skips the test outside CI and fails it in CI (testdb.SkipOutsideCI). It fails
-// the test when the variable is empty, names no commit the checkout holds, names HEAD itself,
-// whose code is this tree's, or names a commit that is not an ancestor of HEAD, which no tree
-// landing on it ran before.
+// the test when the variable is empty, and where pgmigratetest.ResolveSupersedeBase refuses the
+// commit it names: one the checkout does not hold, HEAD itself, whose code is this tree's, or one
+// that is not an ancestor of HEAD, which no tree landing on it ran before.
 func migrationBase(t *testing.T) (string, string) {
 	t.Helper()
 	named, set := os.LookupEnv(migrationBaseVariable)
@@ -259,43 +241,16 @@ func migrationBase(t *testing.T) (string, string) {
 	if err != nil {
 		t.Fatalf("find the package's directory: %v", err)
 	}
-	root, err := supersedeGit(here, "rev-parse", "--show-toplevel")
+	root, err := pgmigratetest.SupersedeGit(here, "rev-parse", "--show-toplevel")
 	if err != nil {
 		t.Fatalf("find the checkout this test runs in: %v", err)
 	}
-	commit, err := supersedeGit(root, "rev-parse", "--verify", "--quiet", named+"^{commit}")
+	commit, head, err := pgmigratetest.ResolveSupersedeBase(root, named)
 	if err != nil {
-		t.Fatalf("%s=%s names no commit this checkout holds; fetch it first: %v", migrationBaseVariable, named, err)
-	}
-	head, err := supersedeGit(root, "rev-parse", "HEAD")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if commit == head {
-		t.Fatalf("%s=%s is HEAD itself, whose code is this tree's: name the base this tree lands onto", migrationBaseVariable, named)
-	}
-	ancestor := exec.Command("git", "merge-base", "--is-ancestor", commit, head)
-	ancestor.Dir = root
-	if out, err := ancestor.CombinedOutput(); err != nil {
-		t.Fatalf("%s=%s (%s) is not an ancestor of HEAD %s, so it is no base this tree lands onto: git merge-base --is-ancestor: %v %s",
-			migrationBaseVariable, named, commit, head, err, out)
+		t.Fatalf("%s: %v", migrationBaseVariable, err)
 	}
 	t.Logf("the base: %s=%s, commit %s, an ancestor of HEAD %s", migrationBaseVariable, named, commit, head)
 	return root, commit
-}
-
-// supersedeGit runs git in dir, which a test names (docs/testing.md, "A test that starts jj or
-// git names a working directory"), and answers its trimmed standard output.
-func supersedeGit(dir string, args ...string) (string, error) {
-	var stderr strings.Builder
-	cmd := exec.Command("git", args...)
-	cmd.Dir = dir
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
-	}
-	return strings.TrimSpace(string(out)), nil
 }
 
 // extractBase writes packages/envoy of commit, as git archive answers it, under a directory of the
@@ -308,7 +263,7 @@ func extractBase(t *testing.T, root, commit string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tree, err := supersedeGit(root, "rev-parse", commit+":packages/envoy")
+	tree, err := pgmigratetest.SupersedeGit(root, "rev-parse", commit+":packages/envoy")
 	if err != nil {
 		t.Fatal(err)
 	}

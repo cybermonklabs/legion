@@ -263,6 +263,31 @@ func SupersedeMigrationFiles(fsys fs.FS, dir string) (map[string][]byte, error) 
 	return files, nil
 }
 
+// ReadSupersedeTree reads tree, a packages/envoy on disk, as a selection reads one side
+// (NewSupersedeFixture): its migrations (SupersedeMigrationFiles), its store package's non-test Go
+// files (SupersedeStoreFiles) and the module its go.mod declares (SupersedeModulePath), which it
+// sets in source. side names the tree in its errors, as "the candidate". It runs no git, so
+// source's Commit and Dirty are the caller's, and it reads no side from a commit, as select reads
+// the base.
+func ReadSupersedeTree(side, tree string, source SupersedeSource) (SupersedeTree, error) {
+	migrations, err := SupersedeMigrationFiles(os.DirFS(tree), SupersedeStoreMigrations)
+	if err != nil {
+		return SupersedeTree{}, fmt.Errorf("read %s's migrations: %w", side, err)
+	}
+	store, err := SupersedeStoreFiles(tree)
+	if err != nil {
+		return SupersedeTree{}, fmt.Errorf("%s: %w", side, err)
+	}
+	goMod, err := os.ReadFile(filepath.Join(tree, "go.mod"))
+	if err != nil {
+		return SupersedeTree{}, fmt.Errorf("read %s's go.mod: %w", side, err)
+	}
+	if source.Module, err = SupersedeModulePath(goMod); err != nil {
+		return SupersedeTree{}, fmt.Errorf("%s's go.mod: %w", side, err)
+	}
+	return SupersedeTree{Source: source, Migrations: migrations, Store: store}, nil
+}
+
 // SupersedeMigrationsDigest is the SHA-256, in hex, over each file's name, length and bytes, in
 // name order: the identity of a tree's migrations a fixture records, which any edit, addition or
 // removal moves.
@@ -357,14 +382,11 @@ func supersedeSourceCommit(tree string) (string, error) {
 		if _, rootErr := os.Lstat(filepath.Join(root, ".git")); rootErr != nil {
 			return "", fmt.Errorf("the source tree %s has neither an extracted COMMIT nor a checkout at %s: %w", tree, root, rootErr)
 		}
-		command := exec.Command("git", "rev-parse", "--verify", "HEAD^{commit}")
-		command.Dir = tree
-		var stderr strings.Builder
-		command.Stderr = &stderr
-		text, err = command.Output()
+		head, err := SupersedeGit(tree, "rev-parse", "--verify", "HEAD^{commit}")
 		if err != nil {
-			return "", fmt.Errorf("read the source commit of %s: %w: %s", tree, err, strings.TrimSpace(stderr.String()))
+			return "", fmt.Errorf("read the source commit of %s: %w", tree, err)
 		}
+		text = []byte(head)
 	} else if err != nil {
 		return "", fmt.Errorf("read the extracted source's COMMIT: %w", err)
 	}
@@ -373,6 +395,49 @@ func supersedeSourceCommit(tree string) (string, error) {
 		return "", fmt.Errorf("the source tree %s holds no commit identity", tree)
 	}
 	return commit, nil
+}
+
+// SupersedeGit runs git with args in dir and answers its standard output with the trailing
+// newlines trimmed, or an error carrying its standard error. dir must be named: an empty dir is
+// refused, so no call runs wherever the process stands
+// (docs/testing/a-test-that-starts-jj-or-git-names-a-working-directory.md). It sets no
+// environment and no deadline of its own: git inherits the process's environment, its GIT_*
+// variables among them, which a test's own setup decides.
+func SupersedeGit(dir string, args ...string) (string, error) {
+	if dir == "" {
+		return "", fmt.Errorf("git %s names no directory to run in", strings.Join(args, " "))
+	}
+	var stderr strings.Builder
+	command := exec.Command("git", args...)
+	command.Dir, command.Stderr = dir, &stderr
+	out, err := command.Output()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return strings.TrimRight(string(out), "\n"), nil
+}
+
+// ResolveSupersedeBase resolves base, a revision, in the checkout at root, and answers its full
+// commit and HEAD's: the commit a candidate at HEAD lands onto, whose code a fixture's old side
+// is. It refuses, naming base, a revision that names no commit the checkout holds, HEAD itself,
+// whose code is the candidate's, and a commit that is not an ancestor of HEAD. It fetches
+// nothing and reads no variable: where the revision comes from, and what its absence means, are
+// the caller's.
+func ResolveSupersedeBase(root, base string) (commit, head string, err error) {
+	commit, err = SupersedeGit(root, "rev-parse", "--verify", "--quiet", base+"^{commit}")
+	if err != nil {
+		return "", "", fmt.Errorf("the base %s names no commit this checkout holds; fetch it first: %w", base, err)
+	}
+	if head, err = SupersedeGit(root, "rev-parse", "HEAD"); err != nil {
+		return "", "", err
+	}
+	if commit == head {
+		return "", "", fmt.Errorf("the base %s is HEAD itself, whose code is the candidate's: name the commit the candidate lands onto", base)
+	}
+	if _, err := SupersedeGit(root, "merge-base", "--is-ancestor", commit, head); err != nil {
+		return "", "", fmt.Errorf("the base %s (%s) is not an ancestor of HEAD %s, so the candidate does not land onto it: %w", base, commit, head, err)
+	}
+	return commit, head, nil
 }
 
 // supersedeTreeEnv is the environment a build of tree, a packages/envoy holding its own go.work,

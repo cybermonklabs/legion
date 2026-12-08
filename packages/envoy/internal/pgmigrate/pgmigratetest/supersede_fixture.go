@@ -390,6 +390,61 @@ func (f SupersedeFixture) Files(variant string) (map[string]string, error) {
 	return files, nil
 }
 
+// SupersedeFileState is what a migrations directory holds of one synthetic file of a fixture,
+// against the files one variant holds (SupersedeFixture.StagedFiles).
+type SupersedeFileState int
+
+// The states of a synthetic file in a migrations directory.
+const (
+	// SupersedeFileAbsent is a file the variant holds and the directory does not.
+	SupersedeFileAbsent SupersedeFileState = iota + 1
+	// SupersedeFilePresent is a file the variant holds and the directory holds with the
+	// fixture's text.
+	SupersedeFilePresent
+	// SupersedeFileOtherText is a file the variant holds and the directory holds with other text.
+	SupersedeFileOtherText
+	// SupersedeFileNotHeld is a file the variant does not hold and the directory holds, with any
+	// text.
+	SupersedeFileNotHeld
+)
+
+// SupersedeStagedFile is one synthetic file of a fixture as a migrations directory holds it: its
+// name, the fixture's text of it and its state.
+type SupersedeStagedFile struct {
+	Name  string
+	Text  string
+	State SupersedeFileState
+}
+
+// StagedFiles classifies each synthetic file of f, in name order, against held, the files one
+// variant holds (Files), and files, a migrations directory's files by name
+// (SupersedeMigrationFiles). A synthetic file that neither holds is left out, as is every real
+// migration. It reads no directory and writes, adds or refuses nothing: what each state calls for
+// is the caller's, as stage writes an absent file, Build adds it to its overlay and the two-build
+// suite refuses it.
+func (f SupersedeFixture) StagedFiles(held map[string]string, files map[string][]byte) []SupersedeStagedFile {
+	var staged []SupersedeStagedFile
+	for _, name := range slices.Sorted(maps.Keys(f.Synthetic)) {
+		text, there := files[name]
+		want, holds := held[name]
+		file := SupersedeStagedFile{Name: name, Text: f.Synthetic[name]}
+		switch {
+		case !holds && !there:
+			continue
+		case !holds:
+			file.State = SupersedeFileNotHeld
+		case !there:
+			file.State = SupersedeFileAbsent
+		case string(text) != want:
+			file.State = SupersedeFileOtherText
+		default:
+			file.State = SupersedeFilePresent
+		}
+		staged = append(staged, file)
+	}
+	return staged
+}
+
 // Source is the side whose code variant is built from: the base for the old variants, the
 // candidate for head-driver and head.
 func (f SupersedeFixture) Source(variant string) SupersedeSource {
@@ -461,7 +516,7 @@ type SupersedeBuild struct {
 // not Source's expected commit. A real pair's landed is the base's own build, which no fixture
 // build makes again: Build refuses it.
 func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, error) {
-	holds, err := f.Holds(variant)
+	held, err := f.Files(variant)
 	if err != nil {
 		return SupersedeBuild{}, err
 	}
@@ -489,18 +544,18 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 		return SupersedeBuild{}, fmt.Errorf("read the %s tree's migrations: %w", variant, err)
 	}
 	add := map[string]string{}
-	for name := range f.Synthetic {
-		text, held := files[name]
-		delete(files, name)
-		switch {
-		case !slices.Contains(holds, name) && held:
-			return SupersedeBuild{}, fmt.Errorf("the %s tree holds the synthetic file %s, which the %s build does not hold", variant, name, variant)
-		case !slices.Contains(holds, name):
-		case !held:
-			add[filepath.Join(migrations, name)] = f.Synthetic[name]
-		case string(text) != f.Synthetic[name]:
-			return SupersedeBuild{}, fmt.Errorf("the %s tree holds %s with other text than the fixture's", variant, name)
+	for _, file := range f.StagedFiles(held, files) {
+		switch file.State {
+		case SupersedeFileNotHeld:
+			return SupersedeBuild{}, fmt.Errorf("the %s tree holds the synthetic file %s, which the %s build does not hold", variant, file.Name, variant)
+		case SupersedeFileOtherText:
+			return SupersedeBuild{}, fmt.Errorf("the %s tree holds %s with other text than the fixture's", variant, file.Name)
+		case SupersedeFileAbsent:
+			add[filepath.Join(migrations, file.Name)] = file.Text
 		}
+	}
+	for name := range f.Synthetic {
+		delete(files, name)
 	}
 	if digest := SupersedeMigrationsDigest(files); digest != source.Migrations {
 		return SupersedeBuild{}, fmt.Errorf("the %s tree's real migrations digest to %s, and select read %s at %s: build from the tree select read", variant, digest, source.Migrations, source.Commit)
@@ -525,7 +580,7 @@ func (f SupersedeFixture) Build(variant, tree, scratch string) (SupersedeBuild, 
 			pkg = supersedeHeadDriverPackage
 		}
 		add[filepath.Join(tree, filepath.FromSlash(pkg), "main.go")] = supersedeDriverSource(source.Module, head)
-		build.Target, build.Binary = "./"+pkg, "supersede-migrate"
+		build.Target, build.Binary = "./"+pkg, SupersedeDriverBinary
 	default:
 		build.Flags = []string{"-ldflags", "-X main.buildCommit=" + build.Commit}
 	}
@@ -681,7 +736,7 @@ var SupersedeServerParts = []string{
 // SupersedeServerParts, and a COMMIT naming the base. A record that names none of them, as an empty
 // directory's would, is no build.
 func (f SupersedeFixture) requireBuildParts(dir, variant string, files map[string]string) error {
-	binary, parts := "supersede-migrate", []string{"supersede-migrate"}
+	binary, parts := SupersedeDriverBinary, []string{SupersedeDriverBinary}
 	server := variant == SupersedeLanded || variant == SupersedePlain
 	if server {
 		binary, parts = "envoy-dispatch", SupersedeServerParts

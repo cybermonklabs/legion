@@ -65,7 +65,6 @@
 package main
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -73,7 +72,6 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net/http"
 	"os"
 	"os/exec"
@@ -203,23 +201,13 @@ func selectFixture(args []string, stdout, stderr io.Writer) error {
 	if err := parse(flags, args, stderr, "base", "out"); err != nil {
 		return err
 	}
-	root, err := git("", "rev-parse", "--show-toplevel")
-	if err != nil {
-		return fmt.Errorf("find the candidate's checkout: %w", err)
-	}
-	commit, err := git(root, "rev-parse", "--verify", "--quiet", *base+"^{commit}")
-	if err != nil {
-		return fmt.Errorf("the base %s names no commit this checkout holds; fetch it first: %w", *base, err)
-	}
-	head, err := git(root, "rev-parse", "HEAD")
+	root, err := checkout()
 	if err != nil {
 		return err
 	}
-	if commit == head {
-		return fmt.Errorf("the base %s is HEAD itself, whose code is the candidate's: name the commit the candidate lands onto", *base)
-	}
-	if _, err := git(root, "merge-base", "--is-ancestor", commit, head); err != nil {
-		return fmt.Errorf("the base %s (%s) is not an ancestor of HEAD %s, so the candidate does not land onto it: %w", *base, commit, head, err)
+	commit, head, err := pgmigratetest.ResolveSupersedeBase(root, *base)
+	if err != nil {
+		return err
 	}
 	baseTree, err := gitTree(root, commit)
 	if err != nil {
@@ -261,7 +249,7 @@ func gitTree(root, commit string) (pgmigratetest.SupersedeTree, error) {
 	}
 	store := map[string][]byte{}
 	storeDir := envoyDir + "/internal/dispatch/store"
-	listing, err := git(root, "ls-tree", "-z", commit+":"+storeDir)
+	listing, err := pgmigratetest.SupersedeGit(root, "ls-tree", "-z", commit+":"+storeDir)
 	if err != nil {
 		return pgmigratetest.SupersedeTree{}, fmt.Errorf("list the base's store package: %w", err)
 	}
@@ -270,13 +258,13 @@ func gitTree(root, commit string) (pgmigratetest.SupersedeTree, error) {
 		if !strings.Contains(meta, " blob ") || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
 			continue
 		}
-		text, err := git(root, "cat-file", "blob", commit+":"+storeDir+"/"+name)
+		text, err := pgmigratetest.SupersedeGit(root, "cat-file", "blob", commit+":"+storeDir+"/"+name)
 		if err != nil {
 			return pgmigratetest.SupersedeTree{}, fmt.Errorf("read the base's store %s: %w", name, err)
 		}
 		store[name] = []byte(text)
 	}
-	goMod, err := git(root, "cat-file", "blob", commit+":"+envoyDir+"/go.mod")
+	goMod, err := pgmigratetest.SupersedeGit(root, "cat-file", "blob", commit+":"+envoyDir+"/go.mod")
 	if err != nil {
 		return pgmigratetest.SupersedeTree{}, fmt.Errorf("read the base's go.mod: %w", err)
 	}
@@ -289,31 +277,16 @@ func gitTree(root, commit string) (pgmigratetest.SupersedeTree, error) {
 
 // diskTree is the candidate's side as the checkout holds it on disk at HEAD, head.
 func diskTree(root, head string) (pgmigratetest.SupersedeTree, error) {
-	tree := filepath.Join(root, envoyDir)
-	migrations, err := pgmigratetest.SupersedeMigrationFiles(os.DirFS(tree), pgmigratetest.SupersedeStoreMigrations)
-	if err != nil {
-		return pgmigratetest.SupersedeTree{}, fmt.Errorf("read the candidate's migrations: %w", err)
-	}
-	store, err := pgmigratetest.SupersedeStoreFiles(tree)
-	if err != nil {
-		return pgmigratetest.SupersedeTree{}, fmt.Errorf("the candidate: %w", err)
-	}
-	goMod, err := os.ReadFile(filepath.Join(tree, "go.mod"))
-	if err != nil {
-		return pgmigratetest.SupersedeTree{}, fmt.Errorf("read the candidate's go.mod: %w", err)
-	}
-	module, err := pgmigratetest.SupersedeModulePath(goMod)
-	if err != nil {
-		return pgmigratetest.SupersedeTree{}, fmt.Errorf("the candidate's go.mod: %w", err)
-	}
-	status, err := git(root, "status", "--porcelain", "--", envoyDir)
+	tree, err := pgmigratetest.ReadSupersedeTree("the candidate", filepath.Join(root, envoyDir), pgmigratetest.SupersedeSource{Commit: head})
 	if err != nil {
 		return pgmigratetest.SupersedeTree{}, err
 	}
-	return pgmigratetest.SupersedeTree{
-		Source:     pgmigratetest.SupersedeSource{Commit: head, Module: module, Dirty: status != ""},
-		Migrations: migrations, Store: store,
-	}, nil
+	status, err := pgmigratetest.SupersedeGit(root, "status", "--porcelain", "--", envoyDir)
+	if err != nil {
+		return pgmigratetest.SupersedeTree{}, err
+	}
+	tree.Source.Dirty = status != ""
+	return tree, nil
 }
 
 func stage(args []string, stdout, stderr io.Writer) error {
@@ -349,20 +322,17 @@ func stage(args []string, stdout, stderr io.Writer) error {
 	for name, text := range present {
 		result["migrations/"+name] = &fstest.MapFile{Data: text}
 	}
-	for _, name := range slices.Sorted(maps.Keys(f.Synthetic)) {
-		text, there := present[name]
-		want, holds := held[name]
-		switch {
-		case !holds && there:
-			return fmt.Errorf("%s holds the synthetic file %s, which the %s variant does not hold: stage into a directory of the variant's own", *into, name, *variant)
-		case !holds:
-		case there && string(text) != want:
-			return fmt.Errorf("%s holds %s with other text than the fixture's: it writes over no file", *into, name)
-		case there:
-			answer = append(answer, staged{name, pgmigrate.Checksum(text), "present"})
-		default:
-			answer = append(answer, staged{name, pgmigrate.Checksum([]byte(want)), "written"})
-			result["migrations/"+name] = &fstest.MapFile{Data: []byte(want)}
+	for _, file := range f.StagedFiles(held, present) {
+		switch file.State {
+		case pgmigratetest.SupersedeFileNotHeld:
+			return fmt.Errorf("%s holds the synthetic file %s, which the %s variant does not hold: stage into a directory of the variant's own", *into, file.Name, *variant)
+		case pgmigratetest.SupersedeFileOtherText:
+			return fmt.Errorf("%s holds %s with other text than the fixture's: it writes over no file", *into, file.Name)
+		case pgmigratetest.SupersedeFilePresent:
+			answer = append(answer, staged{file.Name, pgmigrate.Checksum([]byte(file.Text)), "present"})
+		case pgmigratetest.SupersedeFileAbsent:
+			answer = append(answer, staged{file.Name, pgmigrate.Checksum([]byte(file.Text)), "written"})
+			result["migrations/"+file.Name] = &fstest.MapFile{Data: []byte(file.Text)}
 		}
 	}
 	set, err := pgmigrate.Load(result, "migrations")
@@ -411,9 +381,9 @@ func build(args []string, stdout, stderr io.Writer) error {
 		}
 		variants = []string{*only}
 	}
-	root, err := git("", "rev-parse", "--show-toplevel")
+	root, err := checkout()
 	if err != nil {
-		return fmt.Errorf("find the candidate's checkout: %w", err)
+		return err
 	}
 	scratch, err := os.MkdirTemp("", "supersede-fixture-build-")
 	if err != nil {
@@ -624,7 +594,7 @@ func prepare(args []string, stdout, stderr io.Writer) error {
 		if _, err := f.VerifyBuild(dir, variant); err != nil {
 			return "", err
 		}
-		return filepath.Join(dir, "supersede-migrate"), nil
+		return filepath.Join(dir, pgmigratetest.SupersedeDriverBinary), nil
 	}
 	head, err := driver(pgmigratetest.SupersedeHeadDriver)
 	if err != nil {
@@ -642,18 +612,10 @@ func prepare(args []string, stdout, stderr io.Writer) error {
 		return err
 	}
 	defer conn.Close(context.Background())
-	steps := pgmigratetest.SupersedeSteps{
-		Through: func(ctx context.Context, version int) error {
-			return runDriver(ctx, stderr, "the base "+f.Base.Commit+"'s migration-only program", old, url, strconv.Itoa(version))
-		},
-		Head: func(ctx context.Context) error {
-			return runDriver(ctx, stderr, "the candidate "+f.Candidate.Commit+"'s migration-only program", head, url)
-		},
-		Exec: func(ctx context.Context, statement string) error {
-			_, err := conn.Exec(ctx, statement)
-			return err
-		},
-	}
+	// Every fixture history migrates its prefix with the base's own program (candidatePrefix false).
+	steps := f.DriverSteps(old, head, false, url, conn, func(line string) {
+		fmt.Fprintf(stderr, "supersede-fixture prepare: %s\n", line)
+	})
 	w, err := pgmigratetest.PrepareSupersedeWitness(ctx, f, *history, steps, conn)
 	if err != nil {
 		return err
@@ -781,22 +743,6 @@ func connect(ctx context.Context, loopbackOnly bool) (string, *pgx.Conn, error) 
 	return url, conn, nil
 }
 
-// runDriver runs a migration-only program over url, with arguments, its environment DATABASE_URL
-// alone, and logs the line it printed.
-func runDriver(ctx context.Context, stderr io.Writer, what, binary, url string, arguments ...string) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
-	command := exec.CommandContext(ctx, binary, arguments...)
-	command.Dir, command.Env = filepath.Dir(binary), []string{"DATABASE_URL=" + url}
-	started := time.Now()
-	output, err := command.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s %v: %w: %s", what, arguments, err, strings.TrimSpace(string(output)))
-	}
-	fmt.Fprintf(stderr, "supersede-fixture prepare: %s %v: %s (%s)\n", what, arguments, strings.TrimSpace(string(output)), time.Since(started).Round(time.Millisecond))
-	return nil
-}
-
 func readFixture(path string) (pgmigratetest.SupersedeFixture, error) {
 	text, err := os.ReadFile(path)
 	if err != nil {
@@ -853,16 +799,16 @@ func writeJSON(w io.Writer, value any) error {
 	return err
 }
 
-// git runs git with args in dir (the working directory where empty) and answers its trimmed
-// standard output, or an error carrying its standard error.
-func git(dir string, args ...string) (string, error) {
-	var stderr bytes.Buffer
-	command := exec.Command("git", args...)
-	command.Dir = dir
-	command.Stderr = &stderr
-	out, err := command.Output()
+// checkout is the root of the git checkout the command was started in, which select and build
+// read as the candidate's.
+func checkout() (string, error) {
+	here, err := os.Getwd()
 	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
+		return "", fmt.Errorf("find the candidate's checkout: %w", err)
 	}
-	return strings.TrimRight(string(out), "\n"), nil
+	root, err := pgmigratetest.SupersedeGit(here, "rev-parse", "--show-toplevel")
+	if err != nil {
+		return "", fmt.Errorf("find the candidate's checkout: %w", err)
+	}
+	return root, nil
 }

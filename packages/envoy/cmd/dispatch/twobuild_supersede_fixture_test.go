@@ -28,10 +28,8 @@ import (
 	"maps"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -50,10 +48,6 @@ const (
 	supersedeBuildsVariable   = "DISPATCH_SUPERSEDE_BUILDS"
 	supersedeHistoryVariable  = "DISPATCH_SUPERSEDE_HISTORY"
 )
-
-// supersedeDriverBinary is the executable a migration-only variant's directory holds (the
-// supersede-fixture command's "build").
-const supersedeDriverBinary = "supersede-migrate"
 
 // supersedeSelection is an explicit run's fixture: the manifest, read and held to its own
 // identity (pgmigratetest.ReadSupersedeFixture), the history it prepares the lane's database in,
@@ -172,14 +166,15 @@ func requireStagedHead(f pgmigratetest.SupersedeFixture, manifest string) error 
 	if err != nil {
 		return err
 	}
-	for _, name := range slices.Sorted(maps.Keys(staged)) {
-		text, held := files[name]
-		switch {
-		case !held:
+	for _, file := range f.StagedFiles(staged, files) {
+		switch file.State {
+		case pgmigratetest.SupersedeFileAbsent:
 			return fmt.Errorf("this tree's %s holds no %s, which the head of the supersede fixture %s holds: stage it before the test binary compiles: supersede-fixture stage --manifest %s --variant %s --into %s",
-				dir, name, f.ID, manifest, pgmigratetest.SupersedeHead, dir)
-		case string(text) != staged[name]:
-			return fmt.Errorf("this tree's %s holds %s with other text than the supersede fixture %s's", dir, name, f.ID)
+				dir, file.Name, f.ID, manifest, pgmigratetest.SupersedeHead, dir)
+		case pgmigratetest.SupersedeFileOtherText:
+			return fmt.Errorf("this tree's %s holds %s with other text than the supersede fixture %s's", dir, file.Name, f.ID)
+		case pgmigratetest.SupersedeFileNotHeld:
+			return fmt.Errorf("this tree's %s holds %s, a synthetic file the head of the supersede fixture %s does not hold", dir, file.Name, f.ID)
 		}
 	}
 	for name := range f.Synthetic {
@@ -200,8 +195,8 @@ func (s *supersedeSelection) path(variant string, parts ...string) string {
 // drivers are the fixture's two migration-only programs.
 func (s *supersedeSelection) drivers() supersedeDrivers {
 	return supersedeDrivers{
-		old:  s.path(pgmigratetest.SupersedeOldDriver, supersedeDriverBinary),
-		head: s.path(pgmigratetest.SupersedeHeadDriver, supersedeDriverBinary),
+		old:  s.path(pgmigratetest.SupersedeOldDriver, pgmigratetest.SupersedeDriverBinary),
+		head: s.path(pgmigratetest.SupersedeHeadDriver, pgmigratetest.SupersedeDriverBinary),
 	}
 }
 
@@ -234,23 +229,6 @@ type supersedeDrivers struct {
 	candidatePrefix bool
 }
 
-// runSupersedeDriver runs binary, a migration-only program, over url with arguments, its
-// environment DATABASE_URL alone, and logs the line it printed under name.
-func runSupersedeDriver(ctx context.Context, t *testing.T, name, what, binary, url string, arguments ...string) error {
-	t.Helper()
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, binary, arguments...)
-	cmd.Dir, cmd.Env = t.TempDir(), []string{"DATABASE_URL=" + url}
-	started := time.Now()
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("%s (%s %v): %w\n%s", what, binary, arguments, err, out)
-	}
-	t.Logf("%s: %s %v: %s (%s)", name, what, arguments, strings.TrimSpace(string(out)), time.Since(started).Round(time.Millisecond))
-	return nil
-}
-
 // supersedeRun is one database prepared in one history of a fixture, and its witness
 // (pgmigratetest.SupersedeWitness): every check of the preparation and of each release observed
 // on it, each a pass or a failure that stops nothing, until the verdict. name is what its log
@@ -266,12 +244,12 @@ type supersedeRun struct {
 }
 
 // prepareSupersedeRun prepares the database url names, reached through conn, in f's history with
-// drivers (pgmigratetest.PrepareSupersedeWitness): the base's program through the version before L
-// (the candidate's, where drivers.candidatePrefix is set), the seed, and the head's, over before-l;
-// the head's and the seed over from-empty; no release starts. Each program's log line names the
-// side and commit whose program it ran. It answers an error only where the database cannot be
-// prepared, since then N is not installed and no release may boot on it; a check that failed is
-// logged and kept for the verdict.
+// drivers (SupersedeFixture.DriverSteps, pgmigratetest.PrepareSupersedeWitness): the base's
+// program through the version before L (the candidate's, where drivers.candidatePrefix is set),
+// the seed, and the head's, over before-l; the head's and the seed over from-empty; no release
+// starts. Each program's log line names the side and commit whose program it ran. It answers an
+// error only where the database cannot be prepared, since then N is not installed and no release
+// may boot on it; a check that failed is logged and kept for the verdict.
 //
 // The extra previous-release row sets drivers.candidatePrefix in every ordinary run, using the
 // candidate's own reader and real migrations for the prefix. The previous release migrated the
@@ -279,22 +257,9 @@ type supersedeRun struct {
 // refuse after a permitted edit or rename. The fixture histories keep the base's program.
 func prepareSupersedeRun(t *testing.T, f pgmigratetest.SupersedeFixture, history, name string, drivers supersedeDrivers, url string, conn *pgx.Conn) (*supersedeRun, error) {
 	t.Helper()
-	prefix, prefixSource := drivers.old, "the base "+f.Base.Commit
-	if drivers.candidatePrefix {
-		prefix, prefixSource = drivers.head, "the candidate "+f.Candidate.Commit
-	}
-	steps := pgmigratetest.SupersedeSteps{
-		Through: func(ctx context.Context, version int) error {
-			return runSupersedeDriver(ctx, t, name, prefixSource+"'s migration-only program", prefix, url, strconv.Itoa(version))
-		},
-		Head: func(ctx context.Context) error {
-			return runSupersedeDriver(ctx, t, name, "the candidate "+f.Candidate.Commit+"'s migration-only program", drivers.head, url)
-		},
-		Exec: func(ctx context.Context, statement string) error {
-			_, err := conn.Exec(ctx, statement)
-			return err
-		},
-	}
+	steps := f.DriverSteps(drivers.old, drivers.head, drivers.candidatePrefix, url, conn, func(line string) {
+		t.Logf("%s: %s", name, line)
+	})
 	witness, err := pgmigratetest.PrepareSupersedeWitness(context.Background(), f, history, steps, conn)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", name, err)
