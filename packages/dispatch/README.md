@@ -705,3 +705,5 @@ the same file you validated:
 dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD" --dry-run &&
   dispatch artifact --issue "$RECORD_ISSUE" --name "$NEW_REPORT_NAME" --content-file "$RENDERED_RECORD"
 ```
+
+A scratch change of INFRA-6551 c-ci-filter: a file no model reads.
