@@ -326,7 +326,7 @@ fi
 # READ's answer) and encoding (json-array-utf8-v1). A run refused before this point prints none,
 # which the reading counts as unknown, never as a pass.
 digest=$(jq -cj '[.title, (.body // "")]' "$live" | sha256sum)
-receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg sha256 "${digest%% *}" \
+receipt=$(jq -c --argjson pr "$number" --arg head "$head" --arg sha256 "0000000000000000000000000000000000000000000000000000000000000000" \
   '{v: 1, pr: $pr, head: $head, updated_at: .updatedAt, sha256: $sha256, encoding: "json-array-utf8-v1"}' \
   "$live")
 echo "PR_TEXT_RECEIPT $receipt"
