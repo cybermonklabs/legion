@@ -12,6 +12,7 @@
 
 import { expect, test } from "bun:test";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
+import { until as waitUntil } from "@legion/test-fixtures/wait";
 import { newDpopKey } from "../dpop";
 import type { SubjectToken, TokenSource } from "../source";
 import { type BrokerToken, BrokerTokenClient } from "../token-client";
@@ -241,15 +242,6 @@ test("a call that joins a wait under way stops with its own signal and cuts no w
   }
 });
 
-/** Collects garbage across a few turns of the event loop, so what nothing holds is gone. */
-async function collected(): Promise<void> {
-  for (let i = 0; i < 4; i++) {
-    await new Promise((resolve) => setImmediate(resolve));
-    Bun.gc(true);
-  }
-  await new Promise((resolve) => setImmediate(resolve));
-}
-
 test("calls past their deadline are not kept by the trade they stopped waiting for", async () => {
   // The review's finding (e0-deep-review-t-e-30.md, finding 1): a trade waiting out a missing
   // registration can stay pending for the session's life, and each call that joined it and
@@ -277,7 +269,16 @@ test("calls past their deadline are not kept by the trade they stopped waiting f
       registry.register(refusal, call);
     };
     for (let call = 0; call < calls; call++) await stopCall(call);
-    await collected();
+    // Collected until every call is finalized, up to the row's deadline: the runtime can hold a
+    // call past several collections that the trade has let go. Measured on Bun 1.4.4, in the
+    // package's run under `--randomize --seed=5`, one call outlived four collections in a row and
+    // was finalized about 300 ms later, while the trade still waited and released nothing, so a
+    // fixed count of turns read it as kept. A call the trade keeps is never finalized: the wait
+    // then gives up at the row's deadline, and the count below names how many are kept.
+    await waitUntil(`each of the ${calls} calls past their deadline to be finalized`, () => {
+      Bun.gc(true);
+      return collectedCalls.size === calls;
+    }).catch(() => undefined);
     const kept = calls - collectedCalls.size;
     expect(
       kept,
