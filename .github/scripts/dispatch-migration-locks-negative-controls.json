@@ -1,0 +1,62 @@
+{
+  "implementation_commit": "d0aa68ea2391c54c1ccd550b6775b6842a16220e",
+  "mutations": [
+    {
+      "id": "M2",
+      "behavior": "Omit row-lock targets from observed and typed locks, retaining writes",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "func locksRows(mode string) bool { return mode == \"RowExclusiveLock\" || mode == \"RowShareLock\" }",
+          "new": "func locksRows(mode string) bool { return mode == \"RowExclusiveLock\" }"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "for _, name := range slices.Concat(s.Writes, s.RowLocks) {",
+          "new": "for _, name := range s.Writes {"
+        }
+      ],
+      "failures": {
+        "TestTheControls/two_table_row_locks": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fill_a, control_fill_b, ROW SHARE and \\[\\]: \\[\\]"
+        ]
+      },
+      "survivors": []
+    },
+    {
+      "id": "M12",
+      "behavior": "Disable all one-table row counting: typed writes, row locks and trigger effects, plus observed ROW EXCLUSIVE and ROW SHARE; retain SHARE-or-stronger counting",
+      "edits": [
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "\tstaticRows := j.staticRowTables()",
+          "new": "\tstaticRows := []string{}"
+        },
+        {
+          "path": "packages/envoy/cmd/dispatch-migration-locks/report.go",
+          "old": "func locksRows(mode string) bool { return mode == \"RowExclusiveLock\" || mode == \"RowShareLock\" }",
+          "new": "func locksRows(mode string) bool { return false }"
+        }
+      ],
+      "failures": {
+        "TestTheControls/two_table_fill": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fill_a, control_fill_b, ROW EXCLUSIVE and \\[\\]: \\[\\]"
+        ],
+        "TestTheControls/trigger_writes_second": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_sink, control_source, ROW EXCLUSIVE and \\[\\]: \\[\\]"
+        ],
+        "TestTheControls/two_table_row_locks": [
+          "one-table passed true \\(judged true, failures \\[\\]\\), want F",
+          "no one-table failure names control_fill_a, control_fill_b, ROW SHARE and \\[\\]: \\[\\]"
+        ]
+      },
+      "survivors": [
+        "TestTheControls/question_map_original",
+        "TestTheControls/held_while_waiting"
+      ]
+    }
+  ]
+}
