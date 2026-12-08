@@ -106,17 +106,16 @@ func assertStartAgent(t *testing.T, pool *pgxpool.Pool, key string, role claim.R
 	}
 }
 
-// Each of the four starts of a step's worker the daemon makes outside a transition names the
-// agent of the step the issue stands in (record.SuperviseRequest.Agent, stepAgent): the send of
-// the work an entry owes (sendOwedEntry), the phase's task a ready worker level with its entry is
-// given (readyWorkerTask), the boot's resume of a suspended owner (startSuspendedOwner) and the
-// silence repair (repairSilence). In `implementer reviewer tester` the implementer's starts name
-// step:1:a and the tester's step:3:a, so the claim each start reaches records that agent as its
-// session's and resumes its session where it holds that agent already, beginning one of its own
-// where its session is another agent's; that end is driven through the outbox by the daemon
-// package's TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim. The fault the new behaviour fixes:
-// each of these starts named no agent, so the claim took whatever session it held. The control:
-// naming "" again in any one of the four fails that start's case at assertStartAgent.
+// Each of the four resume paths names the agent of the worker's own step:
+// sendOwedEntry, readyWorkerTask, startSuspendedOwner and repairSilence.
+// The non-joined cases name step:1:a for the implementer and step:3:a for the tester.
+// Both roles of tester+reviewer and reviewer+tester keep their own identities.
+// Each queued start keeps the join's leading phase, including a start of its later step.
+// Each joined case seeds a claim whose session already names the intended step's agent.
+// These assertions inspect the queued start, not a session after delivery.
+// The daemon package's TestAnOwedEntryStartCarriesItsStepsAgentToTheClaim exercises delivery and session reuse.
+// Clearing Agent fails the non-joined cases.
+// Selecting the agent from the original scope gives the later joined step its leading step's identity.
 func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 	t.Parallel()
 
@@ -179,24 +178,104 @@ func TestEachResumeStartNamesItsStepsAgent(t *testing.T) {
 		}
 		assertStartAgent(t, pool, silenceIssue, claim.RoleTester, "step:3:a")
 	})
+
+	for _, join := range []struct {
+		words string
+		at    phase.Phase
+		roles []claim.Role
+	}{
+		{words: "tester+reviewer", at: phase.Testing, roles: []claim.Role{claim.RoleTester, claim.RoleReviewer}},
+		{words: "reviewer+tester", at: phase.Reviewing, roles: []claim.Role{claim.RoleReviewer, claim.RoleTester}},
+	} {
+		for i, role := range join.roles {
+			for _, path := range []string{"owed entry", "ready", "boot resume", "silence repair"} {
+				t.Run(join.words+"/"+string(role)+"/"+path, func(t *testing.T) {
+					t.Parallel()
+					pool := migratedPool(t)
+					engine := testEngine(config.DesignGateRootIssues, nil)
+					issue := record.Issue{Key: silenceIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
+						Tree: silenceIssue, Project: "LEGION", Title: "a joined task", Phase: join.at, Generation: 1,
+						Status: "in_progress", Rank: "U", HandedOver: true}
+					seedIssue(t, pool, issue)
+					seedRunningPlan(t, pool, issue.Key, issue.Generation, 2, "implementer", join.words)
+					token := claim.Token(treeRoleToken(t, issue.Key, role))
+					switch path {
+					case "silence repair":
+						seedSilentWorker(t, pool, issue, role)
+					case "boot resume":
+						seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
+						seedSuspendedClaim(t, pool, issue.Key, role)
+					default:
+						seedSlot(t, pool, record.Slot{Issue: issue.Key, Index: 0})
+						seedPhaseWorker(t, pool, issue.Key, role, "")
+					}
+					wantAgent := plan.Agent{Task: "a", Place: i + 2}.ID()
+					var heldAgent string
+					if err := pool.QueryRow(t.Context(), `update claims set session_agent = $2 where token = $1 returning session_agent`,
+						string(token), string(wantAgent)).Scan(&heldAgent); err != nil {
+						t.Fatalf("record the %s session's agent: %v", role, err)
+					}
+					var entry int64
+					if path == "owed entry" {
+						entry = 4
+						seedPhase(t, pool, record.PhaseRow{Issue: issue.Key, Role: role, Claim: token, StepTask: "a", StepPlace: i + 2,
+							Entry: entry, EntryTask: "Continue the current step."})
+					}
+					switch path {
+					case "owed entry", "ready":
+						// The owed case reaches sendOwedEntry through the ready handler's behind-entry branch.
+						if _, err := intake.ApplyFact(t.Context(), pool, "supervise", "supervise:ready",
+							intake.ClaimReady{Issue: issue.Key, Role: role, Launch: 2}, engine, admissionStub{}); err != nil {
+							t.Fatalf("apply the ready: %v", err)
+						}
+					case "boot resume":
+						if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1",
+							intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+							t.Fatalf("apply the boot: %v", err)
+						}
+					case "silence repair":
+						if err := applySilence(t, pool, engine, aSilenceOf(role, issue.Generation)); err != nil {
+							t.Fatalf("apply the silence: %v", err)
+						}
+					}
+					starts := roleStartsOf(t, pool, issue.Key, role)
+					if len(starts) != 1 {
+						t.Fatalf("the %s queued %d starts for %s, want one", path, len(starts), role)
+					}
+					start := starts[0]
+					if start.Agent != plan.AgentID(heldAgent) {
+						t.Errorf("the %s start names agent %q, want its session's agent %q at step %d",
+							role, start.Agent, heldAgent, i+2)
+					}
+					if start.Phase != join.at {
+						t.Errorf("the %s start names phase %q, want the join's leading phase %q", role, start.Phase, join.at)
+					}
+					if start.PlanTask != "a" || start.Entry != entry || start.ResumeTask != (path != "owed entry") ||
+						start.RuleResume != (path == "boot resume") {
+						t.Errorf("the %s start has task %q, entry %d, resumeTask %t and ruleResume %t, want a, %d, %t and %t",
+							role, start.PlanTask, start.Entry, start.ResumeTask, start.RuleResume,
+							entry, path != "owed entry", path == "boot resume")
+					}
+				})
+			}
+		}
+	}
 }
 
-// seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does,
-// with its one task a running at place, so the issue reads the step at that place as its running
-// step (record.Issue.Running) and a reader of the issue's phase finds that step's worker.
+// seedRunningPlan writes the plan key's owner gave for its run generation as seedStepsPlan does.
+// It parses words with plan.ParseSteps, including joins, and stores their Together metadata through planSteps.
+// Its one task a runs at place, so readers of the issue find each running step there.
 func seedRunningPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64, place int, words ...string) {
 	t.Helper()
 	v := record.PlanVersion{Issue: key, Generation: generation, Version: 2, ArtifactID: "plan-artifact", Source: record.PlanSourceOwner,
 		GivenBy: claim.Token(treeRoleToken(t, key, claim.RoleArchitect)), GivenAt: stepClock}
 	task := record.PlanTask{Issue: key, Generation: generation, Task: "a", PlanVersion: 2, BlockText: "Build the widget.",
 		State: record.TaskRunning, Place: record.TaskPlace{Kind: record.PlaceStep, Position: place}}
-	roles := plan.BuiltinRoles()
-	steps := make([]record.PlanStep, 0, len(words))
-	for i, word := range words {
-		role, agentKey, _ := strings.Cut(word, ":")
-		steps = append(steps, record.PlanStep{Issue: key, Generation: generation, Task: "a", Position: i + 1, Role: role,
-			AgentKey: agentKey, Type: roles[role].Type})
+	parsed, err := plan.ParseSteps(strings.Join(words, " "))
+	if err != nil {
+		t.Fatalf("parse the running plan's steps: %v", err)
 	}
+	steps := planSteps(plan.Deployment{Roles: plan.BuiltinRoles()}, key, generation, "a", parsed)
 	seedRecord(t, pool, func(tx pgx.Tx) error {
 		return record.NewStore().PutPlan(t.Context(), tx, v, []record.PlanTask{task}, steps)
 	})

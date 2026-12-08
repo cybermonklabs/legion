@@ -1212,9 +1212,9 @@ type startMarks struct {
 // own marks. It is the one place a start of a phase worker is built, so a reader
 // asking what such a row carries reads this request and no other, and a field added here
 // reaches every one of those starts. The agent of the step the start is a run of
-// (record.SuperviseRequest.Agent, plan.AgentID) is worked out by its builder (startRequest) from
-// s's walk, the walk of the task's run, at the place the issue stands in (stepAgent), so a start
-// of a phase worker is never built without it. It is
+// (record.SuperviseRequest.Agent, plan.AgentID) comes from role's own step on s's task.
+// startRequest uses s.of(role) and stepAgent, including a later joined step.
+// The same rule applies to every phase-worker start. Its agent is
 // "" only where stepAgent names none: an issue whose key records no steps, a walk with
 // no plan rows, the merge, and a step of the key owner. The claim a named start reaches records
 // that agent as its session's, resuming its session where it holds that agent already and beginning
@@ -1331,16 +1331,17 @@ func startAtOf(s TaskScope) *record.StartAt {
 // Store.EnqueueStart matches a pending start by, and the generation its start serves
 // (record.Issue.GenerationOf), as every writer of a start reads it. It names worker, the claim of
 // the worker on role's step as a supervise row names it (claimNamed: none for the role's own
-// token), which each caller reads, and the agent of the step the start is a run of
-// (record.SuperviseRequest.Agent, stepAgent of s's walk at the place s's issue stands in), so a
-// start of a phase worker is never built without either. Its phase is the phase the issue stands
-// in: the copy's, or, for a later step of a join started on its own view (stepView), the join's.
+// token), which each caller reads. The agent comes from role's own step (s.of(role), stepAgent).
+// This includes a later step of a join.
+// The queued phase stays on the original scope: the copy's phase, or TaskScope.join
+// when stepView represents a later joined step.
 func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string, entry int64, marks startMarks) record.SuperviseRequest {
 	issue := s.issue
+	view := s.of(role)
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: cmp.Or(s.join, issue.Phase), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, Agent: stepAgent(s.walk, issue), Readmission: marks.readmission}
+		FreshSession: marks.freshSession, Agent: stepAgent(view.walk, view.issue), Readmission: marks.readmission}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks

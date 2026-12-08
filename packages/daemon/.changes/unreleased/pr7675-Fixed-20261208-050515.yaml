@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+    A resumed step of a tester and reviewer join names its own agent, not the join's leading agent.
+    The queued start keeps the join's leading phase and can resume the session that already holds that agent.
+time: 2026-12-08T05:05:15Z
+custom:
+    Issue: pr7675
