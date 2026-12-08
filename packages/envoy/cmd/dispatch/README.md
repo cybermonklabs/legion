@@ -1724,7 +1724,7 @@ cd packages/envoy
 
 It prints the `DATABASE_URL` to use for development and tests.
 Run again, it starts or reuses the same `dispatch-pg` container, which runs its pinned image:
-pgvector on PostgreSQL 18 with `pg_textsearch` 1.3.1 preloaded, whose `vector` and `pg_textsearch` extensions the migrations need.
+pgvector on PostgreSQL 18 with `pg_textsearch` 1.5.1 preloaded, whose `vector` and `pg_textsearch` extensions the migrations need.
 The migrations also need `btree_gin`, a contrib extension that PostgreSQL includes.
 A migration creates each of the three extensions.
 `pg_textsearch` is the BM25 index search's keyword half ranks by; a server that does not load it in `shared_preload_libraries` fails that migration, and the boot says so (`explainMigrateError`): on Cloud SQL the database flag `cloudsql.enable_pg_textsearch` loads it, which restarts the instance.
