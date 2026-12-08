@@ -144,8 +144,8 @@ type SupersedeTree struct {
 // that real N alone (SelectSupersedePair, over cases), and a refusal never falls back to the
 // synthetic pair. It refuses, naming the cause, a set pgmigrate.Load refuses, a store whose
 // migration-only program cannot be built (checkSupersedeStoreAPI: the base's needs store.Open and
-// Store.MigrateThrough, the candidate's store.Open and Store.Migrate), and a set that already holds
-// a synthetic file, whose versions then are no real set's: select before staging.
+// Store.MigrateThrough, the candidate's those and Store.Migrate), and a set that already holds a
+// synthetic file, whose versions then are no real set's: select before staging.
 func NewSupersedeFixture(base, candidate SupersedeTree, version *int, cases fs.FS) (SupersedeFixture, error) {
 	if err := checkSupersedeStoreAPI(base.Store, false); err != nil {
 		return SupersedeFixture{}, fmt.Errorf("the base %s: %w", base.Source.Commit, err)

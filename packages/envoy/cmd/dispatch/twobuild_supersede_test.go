@@ -32,12 +32,17 @@ import (
 // releases, then the head again (supersedeBootOrder).
 //
 // In an ordinary run the previous release also migrates the empty database first, the skip then
-// runs over that, and the previous release and the head boot again. If a shared real migration
-// version has different forward text in the two trees, even after a rename, an ordinary run skips
-// history (c) alone, naming the candidate's files: the base's reader may refuse the head's text for
-// a cause no supersede has. An explicit run fails that history instead (SupersedeFixture.History).
-// With DISPATCH_MIGRATION_BASE unset an ordinary run skips outside CI and fails in CI
-// (migrationBase); the previous-release row also skips when DISPATCH_PREVIOUS_BUILD is unset.
+// runs over that, and the previous release and the head boot again. The base's migration-only
+// program migrates that database through the version before L, but where the previous release is
+// this tree's own commit, as in dispatch-two-builds-same, this tree's own program does, with its
+// own reader and real migrations: that database records this tree's text of each migration, which
+// the base's reader may refuse after an edit or a rename the statement rule allows. If a shared
+// real migration version has different forward text in the two trees, even after a rename, an
+// ordinary run skips history (c) alone, naming the candidate's files: the base's reader may refuse
+// the head's text for a cause no supersede has. An explicit run fails that history instead
+// (SupersedeFixture.History). With DISPATCH_MIGRATION_BASE unset an ordinary run skips outside CI
+// and fails in CI (migrationBase); the previous-release row also skips when DISPATCH_PREVIOUS_BUILD
+// is unset.
 func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 	page := lanePage(t)
 	scenario := supersedeScenarioOf(t, page)
@@ -88,7 +93,11 @@ func TestTheReleaseBeforeBootsOnBothSupersededHistories(t *testing.T) {
 			binary: previous.path("envoy-dispatch"), webDist: previous.path("web"), commit: previous.commit,
 		}
 		supersedeRowsBoot(t, kind, url, nats, release, nil)
-		run, err := prepareSupersedeRun(t, f, pgmigratetest.SupersedeBeforeL, kind, scenario.drivers, url, conn)
+		// A previous release of this tree's own commit recorded this tree's texts, which the base's
+		// reader may refuse: this tree's own program migrates the prefix over them.
+		drivers := scenario.drivers
+		drivers.candidatePrefix = previous.commit == f.Candidate.Commit
+		run, err := prepareSupersedeRun(t, f, pgmigratetest.SupersedeBeforeL, kind, drivers, url, conn)
 		if err != nil {
 			t.Fatal(err)
 		}

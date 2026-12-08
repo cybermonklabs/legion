@@ -222,8 +222,16 @@ func (s *supersedeSelection) key() string {
 
 // supersedeDrivers are the two migration-only programs a fixture's database is prepared with:
 // old, the base's, which migrates through a version, and head, the candidate's, which migrates
-// with every migration the head holds. Neither starts a server.
-type supersedeDrivers struct{ old, head string }
+// with every migration the head holds, or, given a version, through that version alone. Neither
+// starts a server. candidatePrefix has head migrate through the version before L in old's place,
+// with the candidate's own reader and real migrations: the previous-release row
+// (twobuild_supersede_test.go) sets it where the previous release is the candidate's own build,
+// whose database records the candidate's text of each migration. Every fixture history leaves it
+// unset, so the base's program migrates the prefix there.
+type supersedeDrivers struct {
+	old, head       string
+	candidatePrefix bool
+}
 
 // runSupersedeDriver runs binary, a migration-only program, over url with arguments, its
 // environment DATABASE_URL alone, and logs the line it printed under name.
@@ -257,15 +265,21 @@ type supersedeRun struct {
 }
 
 // prepareSupersedeRun prepares the database url names, reached through conn, in f's history with
-// drivers (pgmigratetest.PrepareSupersedeWitness): the base's program through the version before L,
-// the seed, and the head's, over before-l; the head's and the seed over from-empty; no release
-// starts. It answers an error only where the database cannot be prepared, since then N is not
-// installed and no release may boot on it; a check that failed is logged and kept for the verdict.
+// drivers (pgmigratetest.PrepareSupersedeWitness): the base's program through the version before L
+// (the candidate's, where drivers.candidatePrefix is set), the seed, and the head's, over before-l;
+// the head's and the seed over from-empty; no release starts. Each program's log line names the
+// side and commit whose program it ran. It answers an error only where the database cannot be
+// prepared, since then N is not installed and no release may boot on it; a check that failed is
+// logged and kept for the verdict.
 func prepareSupersedeRun(t *testing.T, f pgmigratetest.SupersedeFixture, history, name string, drivers supersedeDrivers, url string, conn *pgx.Conn) (*supersedeRun, error) {
 	t.Helper()
+	prefix, prefixSource := drivers.old, "the base "+f.Base.Commit
+	if drivers.candidatePrefix {
+		prefix, prefixSource = drivers.head, "the candidate "+f.Candidate.Commit
+	}
 	steps := pgmigratetest.SupersedeSteps{
 		Through: func(ctx context.Context, version int) error {
-			return runSupersedeDriver(ctx, t, name, "the base "+f.Base.Commit+"'s migration-only program", drivers.old, url, strconv.Itoa(version))
+			return runSupersedeDriver(ctx, t, name, prefixSource+"'s migration-only program", prefix, url, strconv.Itoa(version))
 		},
 		Head: func(ctx context.Context) error {
 			return runSupersedeDriver(ctx, t, name, "the candidate "+f.Candidate.Commit+"'s migration-only program", drivers.head, url)

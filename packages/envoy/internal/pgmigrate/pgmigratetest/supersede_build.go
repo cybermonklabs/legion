@@ -47,8 +47,10 @@ const (
 // its build's overlay adds it: no server, only that tree's own store over DATABASE_URL, so no
 // release whose code reads what L makes has to start before L exists. The old side's (head false)
 // takes one argument, the version store.Open and Store.MigrateThrough migrate through, the prefix
-// an earlier release left; the head's takes none, and runs store.Open and Store.Migrate over every
-// migration it embeds. Each prints one line naming what it did and exits 0, or names the failure,
+// an earlier release left. The head's takes none, and runs store.Open and Store.Migrate over every
+// migration it embeds; or one, a version, which it migrates through with Store.MigrateThrough as
+// the old side's does, with the head's own reader and migrations, for a database the candidate's
+// own build migrated. Each prints one line naming what it did and exits 0, or names the failure,
 // which the store words without the URL's password, on stderr and exits 1, or 2 for a wrong
 // argument.
 func supersedeDriverSource(module string, head bool) string {
@@ -101,15 +103,17 @@ func run() int {
 }
 `
 
-const supersedeHeadDriverSource = `// Command dispatch-supersede-migrate migrates DATABASE_URL with every migration the store of the
-// tree it is built in embeds, and starts nothing else (pgmigratetest.supersedeDriverSource writes
-// it; a build's overlay adds it).
+const supersedeHeadDriverSource = `// Command dispatch-supersede-migrate migrates DATABASE_URL with the store of the tree it is built
+// in, and starts nothing else (pgmigratetest.supersedeDriverSource writes it; a build's overlay
+// adds it). With no argument it applies every migration the store embeds; with one, a version, it
+// applies the embedded migrations numbered that version or below alone.
 package main
 
 import (
 	"context"
 	"fmt"
 	"os"
+	"strconv"
 
 	{{store}}
 )
@@ -117,9 +121,18 @@ import (
 func main() { os.Exit(run()) }
 
 func run() int {
-	if len(os.Args) != 1 {
-		fmt.Fprintln(os.Stderr, "usage: dispatch-supersede-migrate")
+	if len(os.Args) > 2 {
+		fmt.Fprintln(os.Stderr, "usage: dispatch-supersede-migrate [<version>]")
 		return 2
+	}
+	through := len(os.Args) == 2
+	version := 0
+	if through {
+		var err error
+		if version, err = strconv.Atoi(os.Args[1]); err != nil {
+			fmt.Fprintf(os.Stderr, "version %q: %v\n", os.Args[1], err)
+			return 2
+		}
 	}
 	ctx := context.Background()
 	database, err := store.Open(ctx, os.Getenv("DATABASE_URL"))
@@ -128,6 +141,14 @@ func run() int {
 		return 1
 	}
 	defer database.Pool.Close()
+	if through {
+		if err := database.MigrateThrough(ctx, version); err != nil {
+			fmt.Fprintf(os.Stderr, "migrate through %d: %v\n", version, err)
+			return 1
+		}
+		fmt.Printf("migrated through %d\n", version)
+		return 0
+	}
 	if err := database.Migrate(ctx); err != nil {
 		fmt.Fprintf(os.Stderr, "migrate: %v\n", err)
 		return 1
@@ -151,13 +172,13 @@ func SupersedeModulePath(goMod []byte) (string, error) {
 }
 
 // checkSupersedeStoreAPI holds a store package, its non-test Go files by name, to what its
-// migration-only program calls: the function Open and, for the old side (head false), the method
-// MigrateThrough of Store, or, for the head, the method Migrate. It names each one missing, so a
-// base too old for the fixture is refused before any build, naming the function.
+// migration-only program calls: the function Open and the method MigrateThrough of Store, and, for
+// the head (head true), the method Migrate of Store too. It names each one missing, so a tree too
+// old for the fixture is refused before any build, naming the function.
 func checkSupersedeStoreAPI(files map[string][]byte, head bool) error {
 	want := []string{"store.Open", "Store.MigrateThrough"}
 	if head {
-		want = []string{"store.Open", "Store.Migrate"}
+		want = append(want, "Store.Migrate")
 	}
 	found := map[string]bool{}
 	fileSet := token.NewFileSet()
