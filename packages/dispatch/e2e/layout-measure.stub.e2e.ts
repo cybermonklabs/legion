@@ -803,35 +803,26 @@ test("a layout reading reports each breach once and fails where it must @pr", as
     }
   );
 
-  // The settle wait counts the Inbox number's reads of the document the page shows, and of no
-  // document the page replaced: a replaced document's reads stay in `page.requests()` answered by
-  // nothing and failed by nothing, and a wait that counted them never settled (dispatch://INFRA-5200:
-  // 10 of 80 repeats of the issue-spec-outline row under address changes). The replaced document
-  // here leaves two such reads: one sent before its successor's navigation request, and one sent
-  // after it and before the successor commits. The shown document's own read is held, and the wait
-  // settles only once that read has its answer.
+  // The settle wait of a page answered from routes holds while an element carries the Inbox
+  // number's mark (`data-inbox-count-pending`), and while a read of the number that the document the
+  // page shows sent is in flight, and never for a read of a document the page replaced: such a read
+  // stays in `page.requests()` answered by nothing and failed by nothing, and a wait that counted
+  // it would never settle. The replaced document here leaves two such reads: one sent before its
+  // successor's navigation request, and one sent after it and before the successor commits. The
+  // shown document's own read is held first, with no mark on the page; then, with no read in
+  // flight, the page's one element carries the mark. The wait must hold through each.
   //
-  // The bound. The wait polls every 100 ms, and one poll - reading `inFlight` and the Inbox number
-  // - costs d, measured on this box at a load average of about 500 over 934 polls of these rows:
-  // a median of 9-14 ms, a 90th percentile of 24-28, a 99th of 57-73 and a maximum of 93. The wait
-  // restarts its 500 ms window at the end of the last poll that saw the shown read in flight. That
-  // poll began before the read's answer reached the tracker, and the next one, at most 100 + d
-  // later, saw no read; so the window starts after answeredAt - 100 - d, and a wait that counts the
-  // read settles no earlier than answeredAt + 400 - d. A wait that did not count it would settle
-  // 500 ms and at most one poll after it starts, about 600 + d ms into the 1,500 ms hold, so about
-  // 900 ms before the answer. The bound of 250 stands between the two: it holds for every d up to
-  // 150 ms, well past the slowest poll measured, and a wait that ignored the read would miss it by
-  // about 1,150 ms. (A hold of 600 ms with a bound of 500 put the bound at the top of the first
-  // range, 400 + 4d to 500 + 5d as the poll's phase falls: CI read 492, dispatch-browser-pr shard 2
-  // of run 45450047809.)
+  // The bound. The wait has no window, so each half's bound is the moment the row lets the read or
+  // the mark go: a wait that reads it returns after that moment, and one that ignored it would
+  // return in its second poll, which reads the number final again, about `HOLD_MS` before it.
   //
   // Run on every pull request, as every stubbed row is (`e2e/__tests__/pull-request-lane.test.ts`:
   // a stubbed row the pull-request lane does not schedule is a row whose cost was paid and whose
   // feedback was given away), as a step of this row, which is how the lane holds the 350 rows
-  // dispatch://INFRA-1407's R1 allows. A page held mid-reload, then its read held 1,500 ms and
-  // the 500 ms quiet after it, which is most of this row's time.
+  // dispatch://INFRA-1407's R1 allows. A page held mid-reload, then its read held 1 s and
+  // the Inbox mark held 1 s, which is most of this row's time.
   await step(
-    "the settle wait waits on the shown document's Inbox reads and on no replaced one's",
+    "the settle wait of a page answered from routes waits on the Inbox mark and on the shown document's Inbox reads, and on no replaced one's",
     async (page) => {
       const origin = "http://layout-settle.test";
       const html = (read: string) =>
@@ -851,7 +842,7 @@ test("a layout reading reports each breach once and fails where it must @pr", as
         reads.push(route);
       });
 
-      const inFlight = await trackDocumentRequests(page);
+      const requests = await trackDocumentRequests(page);
       await page.goto(`${origin}/`);
       await expect.poll(() => reads.length).toBe(1);
       // The replaced document reloads, and sends its second read 50 ms later from a timer of its own,
@@ -878,21 +869,34 @@ test("a layout reading reports each breach once and fails where it must @pr", as
       }
       expect(listed.indexOf(held.request())).toBeLessThan(listed.indexOf(after.request()));
 
+      const drawn = { ready: (current: Page) => [current.getByRole("main")] };
+
       let answeredAt = 0;
       const answer = (async () => {
         // Held long enough that a wait which ignored the read would settle well before it is answered.
-        await page.waitForTimeout(SHOWN_READ_HOLD_MS);
+        await page.waitForTimeout(HOLD_MS);
         answeredAt = Date.now();
         await shown.fulfill({ json: [] });
       })();
-      await waitForRouteSettled(
-        page,
-        { ready: (current) => [current.getByRole("main")] },
-        inFlight
-      );
-      const settledAt = Date.now();
+      await waitForRouteSettled(page, drawn, requests);
+      const settledOnRead = Date.now();
       await answer;
-      expect(settledAt - answeredAt).toBeGreaterThanOrEqual(250);
+      expect(settledOnRead).toBeGreaterThanOrEqual(answeredAt);
+
+      // The mark, with nothing in flight: the shown read has had its answer.
+      const marked = page.getByRole("main");
+      await marked.evaluate((element) => element.setAttribute("data-inbox-count-pending", ""));
+      let unmarkedAt = 0;
+      const unmark = (async () => {
+        // Held as the read was, so a wait which ignored the mark would settle well before it goes.
+        await page.waitForTimeout(HOLD_MS);
+        unmarkedAt = Date.now();
+        await marked.evaluate((element) => element.removeAttribute("data-inbox-count-pending"));
+      })();
+      await waitForRouteSettled(page, drawn, requests);
+      const settledOnMark = Date.now();
+      await unmark;
+      expect(settledOnMark).toBeGreaterThanOrEqual(unmarkedAt);
     }
   );
 
@@ -1249,8 +1253,9 @@ async function checkIssueBoxFixture(page: Page): Promise<void> {
   });
 }
 
-/** How long the settle row holds the shown document's own Inbox read before it answers it. */
-const SHOWN_READ_HOLD_MS = 1500;
+/** How long the settle row holds the shown document's own Inbox read, and then the Inbox mark,
+ *  before it lets each go. */
+const HOLD_MS = 1000;
 
 /** `count` closed groups of eleven, each with a "+1" control as `CappedGroup` draws it: it reads
  *  `aria-expanded="false"`, names its group in `aria-controls`, and opens it when pressed. */

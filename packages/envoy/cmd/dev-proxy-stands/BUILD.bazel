@@ -1,0 +1,59 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "dev-proxy-stands_lib",
+    srcs = [
+        "anthropic.go",
+        "enroll.go",
+        "front.go",
+        "github.go",
+        "load.go",
+        "main.go",
+        "probe.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/cmd/dev-proxy-stands",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/cipher/githubname",
+        "//packages/envoy/internal/cipher/proof",
+        "//packages/envoy/internal/cipher/proxy",
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/record",
+        "//packages/envoy/internal/cipherclient",
+        "//packages/envoy/internal/redirects",
+    ],
+)
+
+go_binary(
+    name = "dev-proxy-stands",
+    embed = [":dev-proxy-stands_lib"],
+    visibility = ["//visibility:public"],
+)
+
+go_test(
+    name = "dev-proxy-stands_test",
+    srcs = [
+        "anthropic_test.go",
+        "ca_test.go",
+        "front_test.go",
+        "github_test.go",
+        "load_test.go",
+        "main_test.go",
+    ],
+    embed = [":dev-proxy-stands_lib"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/cipher/proxyrules/proxyrulestest",
+        "//packages/envoy/internal/cipher/secrets",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/clock",
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/cmdtest",
+        "//packages/envoy/internal/googleidentity",
+        "//packages/envoy/internal/testwait",
+    ],
+)

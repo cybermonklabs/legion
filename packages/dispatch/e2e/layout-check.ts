@@ -27,7 +27,11 @@ import {
   type LayoutState,
   openNewIssueDetails,
 } from "./layout-routes";
-import { type InFlightRequests, trackDocumentRequests, waitForRouteSettled } from "./review-routes";
+import {
+  type RouteAnsweredRequests,
+  trackDocumentRequests,
+  waitForRouteSettled,
+} from "./review-routes";
 import { stubRecording } from "./stub/selection";
 
 /** The fewest elements a page's own region (`[data-testid="main-content"]`) holds once it has
@@ -468,15 +472,15 @@ export async function loadRetryingNetworkChange(
   }
 }
 
-/** Loads `address` fresh and waits until `route` has settled, reading requests in flight from
- *  `inFlight`. The layout sheet is already in every document the page loads
+/** Loads `address` fresh and waits until `route` has settled, reading the page's requests from
+ *  `requests`. The layout sheet is already in every document the page loads
  *  (`installLayoutSheet`), so a document the page replaces on its own after the load has it too,
  *  and the settle wait follows the page to that document. */
 async function loadSettled(
   page: Page,
   route: LayoutRoute,
   address: string,
-  inFlight: InFlightRequests
+  requests: RouteAnsweredRequests
 ): Promise<void> {
   await loadRetryingNetworkChange(
     () => page.goto(address),
@@ -486,7 +490,7 @@ async function loadSettled(
         .at(-1)
         ?.failure()?.errorText
   );
-  await waitForRouteSettled(page, route, inFlight);
+  await waitForRouteSettled(page, route, requests);
 }
 
 /** A document's reads must stay quiet this long to allow requests chained on earlier answers
@@ -497,7 +501,7 @@ const READS_QUIET_MS = 250;
  *  or at `timeout`. The CDP tracker counts a read until loadingFinished or loadingFailed,
  *  not just until its headers arrive, and leaves out replaced documents' reads. */
 export async function waitForQuietRequests(
-  inFlight: InFlightRequests,
+  inFlight: RouteAnsweredRequests["inFlight"],
   timeout = expectTimeout
 ): Promise<void> {
   const deadline = performance.now() + timeout;
@@ -519,7 +523,7 @@ export async function waitForQuietRequests(
 
 /** Before a recording row leaves a document, gives its reads time to finish their bodies for
  *  the HAR recorder. Replay does not write a recording and skips this wait. */
-async function drainLayoutRequests(inFlight: InFlightRequests): Promise<void> {
+async function drainLayoutRequests(inFlight: RouteAnsweredRequests["inFlight"]): Promise<void> {
   if (stubRecording()) await waitForQuietRequests(inFlight);
 }
 
@@ -535,7 +539,10 @@ async function waitForLayoutFonts(page: Page): Promise<void> {
  *  boxes across two documents. Late reads for header controls or pull request checks can change
  *  those boxes. Resizing, including when Details opens, makes header labels measure and wrap
  *  across frames (`IssuePropertiesRow.tsx`). */
-async function settleForComparison(page: Page, inFlight: InFlightRequests): Promise<void> {
+async function settleForComparison(
+  page: Page,
+  inFlight: RouteAnsweredRequests["inFlight"]
+): Promise<void> {
   await waitForQuietRequests(inFlight);
   await expect
     .poll(
@@ -668,7 +675,8 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
   await installLayoutSheet(page);
   // The page answers from routes, so its settle wait reads requests by the document that sent
   // them (`trackDocumentRequests` says why), from before the first load.
-  const inFlight = await trackDocumentRequests(page);
+  const requests = await trackDocumentRequests(page);
+  const { inFlight } = requests;
   // A minute after the seed, held there: a relative time ("just now", "2 minutes ago", "3 weeks
   // ago") widens its column with the gap between the seed and the read, which moves with the
   // run's pace on the stack and with the recording's age in a replay. `setFixedTime` keeps the
@@ -687,13 +695,15 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
     let stage = "the page";
     try {
       if (viewportWidth !== width) {
+        // Do not resize under the pointer left by the last click.
+        await page.mouse.move(0, 0);
         await page.setViewportSize({ height: HEIGHT, width });
         // A resize can start requests from the current document. In a recording, let those
         // requests finish before the next load. The first resize has no route document yet.
         if (viewportWidth !== undefined) await drainLayoutRequests(inFlight);
         viewportWidth = width;
       }
-      await loadSettled(page, route, address, inFlight);
+      await loadSettled(page, route, address, requests);
       if (detailsOpen) {
         // The outline lands on its row a frame after it draws it, and a press in between ends
         // that landing (`landOnRow`, `abortOnReaderAct` in `IssueTree.tsx`): the reference, which
@@ -702,7 +712,7 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
         await openNewIssueDetails(page);
       }
       await state?.act?.(page, seed);
-      if (state !== undefined) await waitForRouteSettled(page, route, inFlight);
+      if (state !== undefined) await waitForRouteSettled(page, route, requests);
       await waitForLayoutFonts(page);
       if (detailsOpen && width > 761) await settleForComparison(page, inFlight);
       failures.push(
@@ -737,14 +747,15 @@ export async function checkLayout(page: Page, route: LayoutRoute, seed: LayoutSe
       if (reference === undefined || open.snapshot === undefined) continue;
 
       stage = `the Details-closed reference at ${reference.width} px`;
+      await page.mouse.move(0, 0);
       await page.setViewportSize({ height: HEIGHT, width: reference.width });
       viewportWidth = reference.width;
       await drainLayoutRequests(inFlight);
-      await loadSettled(page, route, address, inFlight);
+      await loadSettled(page, route, address, requests);
       if (reference.style !== "") await page.addStyleTag({ content: reference.style });
       await expect(page.locator('[data-testid="desktop-margin-shell"][data-details]')).toBeHidden();
       await state.act?.(page, seed);
-      if (state.act !== undefined) await waitForRouteSettled(page, route, inFlight);
+      if (state.act !== undefined) await waitForRouteSettled(page, route, requests);
       await waitForLayoutFonts(page);
       await settleForComparison(page, inFlight);
       // The comparison wait lets reads and boxes settle before sampling the Details-closed reference.
