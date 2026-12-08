@@ -732,6 +732,28 @@ export const layoutStressInbox = defineGetEntry(layoutStressState, {
   path: "/api/v1/inbox",
 });
 
+/** CORE keeps the runbook's ask and every issue ask except the workspace's OPS-1 question. */
+const projectInboxAnswer = (ids: IdMap) =>
+  inbox(inboxAnswer(ids).body.filter((ask) => ask.id !== ids.askOps1));
+
+export const layoutStressProjectInbox = defineGetEntry(layoutStressState, {
+  id: "layout-stress-project-inbox",
+  answer: projectInboxAnswer,
+  compare: [
+    { kind: "length", pointer: "" },
+    ...each(projectInboxAnswer(FIXED).body, "/*/id", "value"),
+    ...each(projectInboxAnswer(FIXED).body, "/*/issue/title", "value"),
+    ...each(projectInboxAnswer(FIXED).body, "/*/options", "length"),
+    ...trees(projectInboxAnswer(FIXED).body),
+  ],
+  minted: [
+    ...places(projectInboxAnswer(FIXED).body, "/*/opened_event_id"),
+    ...places(projectInboxAnswer(FIXED).body, "/*/created_at"),
+  ],
+  path: "/api/v1/inbox",
+  query: { project: "CORE" },
+});
+
 // --- The stress issue ----------------------------------------------------------------------
 
 /** A document of an issue, by default written once by the reader and still a draft. */
@@ -1048,6 +1070,7 @@ export const layoutStressInventory: readonly InventoryEntry[] = [
   layoutStressLatestReply,
   layoutStressRepliesInbox,
   layoutStressUnknownSummary,
+  layoutStressProjectInbox,
   layoutStressInbox,
   layoutStressIssue,
   layoutStressApprovalSpec,

@@ -33,7 +33,13 @@ const PAGE = [
 ];
 
 /** The project's Board and List. */
-const PROJECT = [...PAGE, "agent-name-issues"];
+const PROJECT = [
+  "agent-name-project-inbox",
+  ...PAGE,
+  "agent-name-project-issues",
+  "agent-name-project-open-issues",
+  "agent-name-issues",
+];
 
 export const agentNameRows: readonly RowSpec[] = [
   {

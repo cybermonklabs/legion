@@ -273,8 +273,7 @@ export const agentNameArchitectureSources = defineGetEntry(agentNameState, {
   path: "/api/v1/projects/AGT/architecture-sources",
 });
 
-/** The reader's Inbox, under any project filter (`?project=AGT` among them): the two open asks,
- *  the stopped agent's newest. */
+/** The reader's unfiltered Inbox: the two open asks, the stopped agent's newest. */
 export const agentNameInbox = defineGetEntry(agentNameState, {
   id: "agent-name-inbox",
   answer: (ids) =>
@@ -304,6 +303,16 @@ export const agentNameInbox = defineGetEntry(agentNameState, {
     "/1/thread/followers/0/since",
   ],
   path: "/api/v1/inbox",
+});
+
+/** Both asks belong to AGT, so the project's Inbox has the same rows and order. */
+export const agentNameProjectInbox = defineGetEntry(agentNameState, {
+  id: "agent-name-project-inbox",
+  answer: agentNameInbox.answer,
+  compare: agentNameInbox.compare,
+  minted: agentNameInbox.minted,
+  path: "/api/v1/inbox",
+  query: { project: "AGT" },
 });
 
 /** The project's issues, open or not: both claimed and todo, so the Board puts them under Todo. */
@@ -352,6 +361,25 @@ export const agentNameIssues = defineGetEntry(agentNameState, {
     "/1/claim/at",
   ],
   path: "/api/v1/issues",
+});
+
+export const agentNameProjectIssues = defineGetEntry(agentNameState, {
+  id: "agent-name-project-issues",
+  answer: agentNameIssues.answer,
+  compare: agentNameIssues.compare,
+  minted: agentNameIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "AGT" },
+});
+
+/** Both claimed issues are open, so the Board reads the same two rows. */
+export const agentNameProjectOpenIssues = defineGetEntry(agentNameState, {
+  id: "agent-name-project-open-issues",
+  answer: agentNameIssues.answer,
+  compare: agentNameIssues.compare,
+  minted: agentNameIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "AGT", open: "true" },
 });
 
 export const agentNameRunIssue = defineGetEntry(agentNameState, {
@@ -1029,7 +1057,10 @@ export const agentNameInventory: readonly InventoryEntry[] = [
   agentNameAgents,
   agentNameProjects,
   agentNameArchitectureSources,
+  agentNameProjectInbox,
   agentNameInbox,
+  agentNameProjectIssues,
+  agentNameProjectOpenIssues,
   agentNameIssues,
   agentNameRunIssue,
   agentNameRunIssueAsks,

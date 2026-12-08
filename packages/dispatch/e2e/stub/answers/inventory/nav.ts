@@ -287,6 +287,33 @@ export const navIssueEvents = defineGetEntry(navState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
 });
 
+export const navIssueEventsFirst = defineGetEntry(navState, {
+  id: "nav-issue-events-first",
+  answer: navIssueEvents.answer,
+  compare: navIssueEvents.compare,
+  minted: navIssueEvents.minted,
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
+  query: { after: "0", limit: "1" },
+});
+
+export const navIssueEventsHead = defineGetEntry(navState, {
+  id: "nav-issue-events-head",
+  answer: navIssueEvents.answer,
+  compare: navIssueEvents.compare,
+  minted: navIssueEvents.minted,
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
+  query: { limit: "1", order: "desc" },
+});
+
+export const navIssueEventsActivity = defineGetEntry(navState, {
+  id: "nav-issue-events-activity",
+  answer: navIssueEvents.answer,
+  compare: navIssueEvents.compare,
+  minted: navIssueEvents.minted,
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
+  query: { limit: "200", order: "desc" },
+});
+
 export const navIssueCollaborators = defineGetEntry(navState, {
   id: "nav-issue-collaborators",
   answer: (ids) => issueCollaborators({ issue_key: ids.issueKey }),
@@ -439,6 +466,9 @@ export const navInventory: readonly InventoryEntry[] = [
   navIssueAsks,
   navIssueAskThreads,
   navIssueCoverage,
+  navIssueEventsFirst,
+  navIssueEventsHead,
+  navIssueEventsActivity,
   navIssueEvents,
   navIssueCollaborators,
   navArtifact,

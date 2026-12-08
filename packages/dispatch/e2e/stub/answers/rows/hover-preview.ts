@@ -18,6 +18,7 @@ const SHELL = [
   "smoke-whoami",
   "smoke-credential-requests",
   "smoke-pinned-issues",
+  "keyboard-board-project-inbox",
   "smoke-inbox",
   "smoke-me-agents-state",
   "smoke-me-replies-count",
@@ -69,6 +70,8 @@ export const hoverPreviewRows: readonly RowSpec[] = [
     state: "hover-preview",
     entries: [
       ...SHELL,
+      "hover-preview-project-issues",
+      "hover-preview-project-open-issues",
       "hover-preview-issues",
       ...CARD,
       "strikethrough-issue-asks",

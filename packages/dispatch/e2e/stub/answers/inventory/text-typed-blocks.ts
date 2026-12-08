@@ -170,8 +170,28 @@ export const textTypedBlocksIssueEvents = defineGetEntry(textTypedBlocksState, {
   path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
 });
 
+export const textTypedBlocksIssueEventsFirst = defineGetEntry(textTypedBlocksState, {
+  id: "text-typed-blocks-issue-events-first",
+  answer: textTypedBlocksIssueEvents.answer,
+  compare: textTypedBlocksIssueEvents.compare,
+  minted: textTypedBlocksIssueEvents.minted,
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
+  query: { after: "0", limit: "1" },
+});
+
+export const textTypedBlocksIssueEventsHead = defineGetEntry(textTypedBlocksState, {
+  id: "text-typed-blocks-issue-events-head",
+  answer: textTypedBlocksIssueEvents.answer,
+  compare: textTypedBlocksIssueEvents.compare,
+  minted: textTypedBlocksIssueEvents.minted,
+  path: (ids) => `/api/v1/issues/${ids.issueKey}/events`,
+  query: { limit: "1", order: "desc" },
+});
+
 export const textTypedBlocksInventory: readonly InventoryEntry[] = [
   textTypedBlocksIssue,
   textTypedBlocksIssueComments,
+  textTypedBlocksIssueEventsFirst,
+  textTypedBlocksIssueEventsHead,
   textTypedBlocksIssueEvents,
 ];

@@ -129,6 +129,25 @@ export const hoverPreviewIssues = defineGetEntry(hoverPreviewState, {
   path: "/api/v1/issues",
 });
 
+export const hoverPreviewProjectIssues = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-project-issues",
+  answer: hoverPreviewIssues.answer,
+  compare: hoverPreviewIssues.compare,
+  minted: hoverPreviewIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "CORE" },
+});
+
+/** The source and target are both open issues of CORE. */
+export const hoverPreviewProjectOpenIssues = defineGetEntry(hoverPreviewState, {
+  id: "hover-preview-project-open-issues",
+  answer: hoverPreviewIssues.answer,
+  compare: hoverPreviewIssues.compare,
+  minted: hoverPreviewIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "CORE", open: "true" },
+});
+
 export const hoverPreviewTarget = defineGetEntry(hoverPreviewState, {
   id: "hover-preview-target",
   answer: (ids) =>
@@ -398,6 +417,8 @@ export const hoverPreviewSourceReadMark = defineHttpEntry(hoverPreviewState, {
 });
 
 export const hoverPreviewInventory: readonly InventoryEntry[] = [
+  hoverPreviewProjectIssues,
+  hoverPreviewProjectOpenIssues,
   hoverPreviewIssues,
   hoverPreviewTarget,
   hoverPreviewTargetSummary,

@@ -98,11 +98,8 @@ const ASK_COMPARE = [
   { kind: "value", pointer: "/0/options/1/label_tree" },
 ] as const;
 
-/** The project's list and board: the one issue, under any filter the page asks it with.
- *
- *  The page asks for `?project=CORE`, `?project=CORE&label=frontend` and `?project=CORE&open=true`,
- *  each of which the one issue satisfies, so the answer is the same and one entry serves the three:
- *  it names no query. The row's list names the pinned issues' entry before it. */
+/** The unfiltered issue list. The measured project, label and open filters below keep its one
+ *  todo issue, labelled `frontend`. The row lists the pinned issues before this wildcard. */
 export const polishProjectIssues = defineGetEntry(polishState, {
   id: "polish-project-issues",
   answer: (ids) =>
@@ -132,7 +129,34 @@ export const polishProjectIssues = defineGetEntry(polishState, {
   path: "/api/v1/issues",
 });
 
-/** The Inbox, under any project filter the page asks it with (`?project=CORE` among them). */
+export const polishProjectFilteredIssues = defineGetEntry(polishState, {
+  id: "polish-project-filtered-issues",
+  answer: polishProjectIssues.answer,
+  compare: polishProjectIssues.compare,
+  minted: polishProjectIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "CORE" },
+});
+
+export const polishProjectFrontendIssues = defineGetEntry(polishState, {
+  id: "polish-project-frontend-issues",
+  answer: polishProjectIssues.answer,
+  compare: polishProjectIssues.compare,
+  minted: polishProjectIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "CORE", label: "frontend" },
+});
+
+export const polishProjectOpenIssues = defineGetEntry(polishState, {
+  id: "polish-project-open-issues",
+  answer: polishProjectIssues.answer,
+  compare: polishProjectIssues.compare,
+  minted: polishProjectIssues.minted,
+  path: "/api/v1/issues",
+  query: { project: "CORE", open: "true" },
+});
+
+/** The reader's unfiltered Inbox. */
 export const polishInbox = defineGetEntry(polishState, {
   id: "polish-inbox",
   answer: (ids) =>
@@ -164,6 +188,16 @@ export const polishInbox = defineGetEntry(polishState, {
   ],
   minted: ["/0/created_at", "/0/opened_event_id", "/0/thread/followers/0/since"],
   path: "/api/v1/inbox",
+});
+
+/** The one ask belongs to CORE, so the project filter keeps it. */
+export const polishProjectInbox = defineGetEntry(polishState, {
+  id: "polish-project-inbox",
+  answer: polishInbox.answer,
+  compare: polishInbox.compare,
+  minted: polishInbox.minted,
+  path: "/api/v1/inbox",
+  query: { project: "CORE" },
 });
 
 export const polishIssue = defineGetEntry(polishState, {
@@ -321,7 +355,11 @@ export const polishDocumentReadMark = defineHttpEntry(polishState, {
 });
 
 export const polishInventory: readonly InventoryEntry[] = [
+  polishProjectFilteredIssues,
+  polishProjectFrontendIssues,
+  polishProjectOpenIssues,
   polishProjectIssues,
+  polishProjectInbox,
   polishInbox,
   polishIssue,
   polishIssueAsks,

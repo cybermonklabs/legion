@@ -14,6 +14,7 @@ const FILE = "project.stub.e2e.ts";
 const PROJECT_PAGE = [
   "smoke-whoami",
   "smoke-credential-requests",
+  "keyboard-board-project-inbox",
   "smoke-inbox",
   "smoke-me-agents-state",
   "smoke-me-replies-count",
