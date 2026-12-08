@@ -849,8 +849,8 @@ function asSubreaper(): string[] {
  *  its `2>` does not open, or where its read fails, before or after a part of the list: `c` then
  *  keeps `unread`, a word no list holds, and the list counts as one that could not be read.
  *  A task list that lists no thread while its pid's directory is there counts as one that could
- *  not be read too, unless the process has ended (`ended`): an exited or exiting process can
- *  still have its pid directory with no task entry before it is reaped.
+ *  not be read too, unless the process's stat reads state Z or X: a killed process that is not
+ *  yet reaped (state Z) can still have its pid directory with no task entry.
  *
  *  It fails closed, printing `left behind: unknown: <why>`, wherever it could not tell: `capable`,
  *  before the driver starts anything, where the driver's own status has no `ShdPnd:` line, as
@@ -911,7 +911,14 @@ children() {
   kids=""
   for d in "$proc/$1"/task/*; do
     if [ "$d" = "$proc/$1/task/*" ]; then
-      [ -e "$proc/$1" ] && ! ended "$1" && hidden+=("$proc/$1/task")
+      if [ -e "$proc/$1" ]; then
+        local stat fields
+        if read -r stat 2>/dev/null <"$proc/$1/stat"; then
+          fields=(\${stat##*) })
+          case \${fields[0]} in Z | X) return ;; esac
+        fi
+        hidden+=("$proc/$1/task")
+      fi
       return
     fi
     c=unread
@@ -1820,9 +1827,9 @@ bashRow(
 );
 
 bashRow(
-  "the walk reads an exiting process whose task list is empty as ended",
+  "the walk reads an exiting process whose task list is empty as unreadable",
   async () => {
-    // The lie: a process already exiting makes the walk unreadable once its task list is empty.
+    // The lie: an exiting process with no task entry is counted as though its children were known.
     const exiting = join(scratch(), "exiting");
     stubTree(exiting, { driver: "0000000000000000", below: "0000000000000000" });
     rmSync(join(exiting, "9000003", "task", "9000003"), { recursive: true });
@@ -1833,8 +1840,8 @@ bashRow(
       env: { PATH: process.env.PATH ?? "", PROC_ROOT: exiting, WALK_ROOT: "9000001" },
       from: import.meta.url,
     });
-    expect(stdout).not.toContain("could not read");
-    expect(leftOf(stdout, "")).toEqual(["9000005 stub 9000005 ", "9000006 stub 9000006 "]);
+    expect(stdout).toContain(`left behind: unknown: could not read ${exiting}/9000003/task\n`);
+    expect(() => leftOf(stdout, "")).toThrow("could not list what the leg left behind");
   },
   rowLimit("short")
 );
