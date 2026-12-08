@@ -44,8 +44,9 @@ fetches main's history to find it; and the `plan` step and the Bazel steps after
 whether each job and step runs, here and under --steps, --jobs and --ci-jobs. It evaluates the
 subset of GitHub's expression language those use:
 string, boolean, number and null literals; the contexts `github.event_name`, `github.ref`,
-`github.sha`, `github.run_id`, `github.run_attempt`, `github.event.pull_request.number`,
-`github.event.pull_request.draft` (false), `github.event.pull_request.base.sha`,
+`github.sha`, `github.run_id`, `github.run_attempt`, `github.repository`,
+`github.event.pull_request.number`, `github.event.pull_request.draft` (false),
+`github.event.pull_request.base.sha`, `github.event.pull_request.head.repo.full_name`,
 `github.event.merge_group.base_sha`, `runner.temp` (the runner's temporary directory,
 /home/runner/work/_temp), `inputs.<name>` (a workflow_dispatch input this workflow declares, and
 under --steps and --jobs an input of the called workflow), `vars.<name>` (a repository variable,
@@ -143,21 +144,23 @@ class Refused(Exception):
     pass
 
 
-# The contexts an expression may read, whole: the event's name, the run's ref, commit, id and
-# attempt, the pull request's number, draft and base commit, the merge group's base commit, the
-# runner's temporary directory, an input, a repository variable, and a
-# step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
+# The contexts an expression may read, whole: the event's name, the run's ref, commit, id, attempt
+# and repository, the pull request's number, draft, base commit and head repository full_name, the
+# merge group's base commit, the runner's temporary directory, an input, a repository variable, and
+# a step's outputs, one of them or its outcome; and under --steps, --jobs, --ci-jobs and
 # --verdict-event the changes job's result and outputs, and under the first three any other needed
 # job's result and outputs (read as a job that succeeded and wrote none), which only those modes'
-# context holds. Matrix readers may supply matrix and its properties. A read of anything else,
-# `github.event.pull_request` or `github.event`
+# context holds. Matrix readers may supply matrix and its properties, and cache-save checks may
+# supply `github.repository` and `github.event.pull_request.head.repo.full_name`. A read of anything
+# else, `github.event.pull_request` or `github.event`
 # as a whole among them, is refused. The pull request's labels are refused too: an output reads
 # them only from the event step (LABELS_READ), which reads them, or a dispatch's
 # as-pull-request-labels, off the payload, so no expression decides a second way which labels a
 # run selects with.
 MODELLED = re.compile(r"github\.event_name|github\.ref|github\.sha|github\.run_id|github\.run_attempt"
-                      r"|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
-                      r"|github\.event\.pull_request\.base\.sha|github\.event\.merge_group\.base_sha"
+                      r"|github\.repository|github\.event\.pull_request\.number|github\.event\.pull_request\.draft"
+                      r"|github\.event\.pull_request\.base\.sha|github\.event\.pull_request\.head\.repo\.full_name"
+                      r"|github\.event\.merge_group\.base_sha"
                       r"|runner\.temp|inputs\.[A-Za-z0-9_-]+|vars\.[A-Za-z0-9_-]+|matrix(?:\.[A-Za-z0-9_-]+)*"
                       r"|steps\.[A-Za-z0-9_-]+\.outputs(?:\.[A-Za-z0-9_-]+)?|steps\.[A-Za-z0-9_-]+\.outcome"
                       r"|needs\.[A-Za-z0-9_-]+(?:\.result|\.outputs(?:\.[A-Za-z0-9_-]+)?)?", re.I)

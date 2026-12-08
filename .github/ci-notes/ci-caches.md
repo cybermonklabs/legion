@@ -22,8 +22,9 @@ ci-caches.yaml is it.
 
 Why the filler runs on a push: a run reads the cache scope of its own branch and that of the default
 branch, and only an event that writes the default branch's scope - a push to main among them -
-leaves an entry every later run can read. A save made in a merge group or on a pull request lands in
-that run's own scope, which the next pull request's run cannot read, so it would reach nobody.
+leaves an entry every later run can read.
+A merge-group save reaches no later run; a pull request's save can be restored by that same pull request's later runs, but not by main or another pull request.
+The per-job Bazel disk cache uses that pull-request scope for branches of this repository, while fork pull requests restore only.
 
 A leg of a matrix that fails leaves the other running (`fail-fast: false`, in every matrix of the
 workflow): a cancelled leg saves nothing, and one architecture's fill has no reason to cost the
@@ -413,8 +414,8 @@ fill built the two test binaries with `go test -c`, which leaves out the compile
 (the section below): the one stale package of each test on that entry was its test main
 (`internal/smoke.test` and `host.test`, `build ID mismatch`, read again with `go list -f
 '{{.StaleReason}}'` on a cache built the same way), and the fill's `-run '^$'` start compiles it
-too. The plugin's one stale package is the command itself, which no build installs. The entry holds no test result for a job to report as cached:
-the fill's `-count=1` records none, and no run of ci.yaml saves a cache.
+too. This host-Go entry holds no test result for a job to report as cached:
+the fill's `-count=1` records none, and native Go test readers also use `-count=1`.
 
 ## Why the go-envoy-test fill starts each test binary
 
@@ -879,13 +880,43 @@ the same mode deletes every other.
 
 ## The Bazel caches
 
-Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and a disk cache (`--disk_cache`) at `/tmp/legion-bazel/disk-cache` and restores both from the Actions cache without saving.
+Every job of ci.yaml that runs Bazel sets it up through `.github/actions/setup-bazel`, which configures a repository cache (`--repository_cache`) at `/tmp/legion-bazel/repository-cache` and a disk cache (`--disk_cache`) at `/tmp/legion-bazel/disk-cache` and restores both from the Actions cache.
 [Why the caches are at /tmp/legion-bazel](#why-the-caches-are-at-tmplegion-bazel), at the end of this section, says why that path and not one under `runner.temp`.
 `.github/workflows/ci-caches.yaml` fills both on every push to main (and on a workflow_dispatch with `only: all` or `only: bazel`) in four jobs: `bazel-units`, `bazel-repository`, `bazel` and `bazel-superseded`.
 
 The repository cache is shared per OS and architecture, one entry per platform (`bazel-repository-<os>-<arch>-<sha>`, restored with prefix `bazel-repository-<os>-<arch>-`), while the disk cache is per job and architecture (`bazel-disk-<os>-<arch>-[<job>]-<sha>`, restored with prefix `bazel-disk-<os>-<arch>-[<job>]-`).
 Every job on a platform resolves its external repositories from the same `MODULE.bazel` and `MODULE.bazel.lock` (the Go SDK, Go modules, Bun binary and workspace packages, `rules_go` and `gazelle`), so one repository cache per OS and architecture serves them all: two entries (`Linux/ARM64` and `Linux/X64`, ~0.46 GB together), where one for each of the 49 jobs would repeat the same archives (~7.62 GB).
 A job whose build needs an external repository the shared entry lacks downloads it.
+
+A pull request whose head repository equals `github.repository` also uses `actions/cache` for the disk cache, rather than the restore-only action.
+It registers a post-job save under that same per-job, platform and commit key after a successful job and an exact-key miss.
+An exact hit still runs every Bazel command; Bazel alone decides which actions have matching inputs.
+GitHub confines the saved entry to that pull request's merge ref.
+Same-repository identity equality (`github.event.pull_request.head.repo.full_name == github.repository`) is the trust boundary: a branch of this repository saves even if the base repository itself is a fork, while fork pull requests, merge groups, schedules and dispatches restore only.
+Main's shared fill continues unchanged, and the repository cache stays shared and restore-only outside the fill.
+Concurrent legs of one job share an immutable key: the first successful save wins, so a later run can reuse that leg's results and builds, not necessarily every leg's.
+Rule 14's `check_action_restores` reads both restore-only and post-save cache actions, and refuses a disk save outside the shared fill if its condition admits anything but a same-repository pull request.
+
+### Test-result inputs and execution evidence
+
+The ci configuration no longer disables Bazel's test-result cache.
+The Go, shell and Bun test macros add `external` to every `no-sandbox` or `requires-network` target, so those tests execute on every invocation.
+This also covers the network-only image-package check, both moves-tool suites, the sessions Bun suite and envoy-client's long suite, whose remote dependencies are not represented by the sandbox.
+An ordinary sandboxed service test may reuse results: `.github/actions/bazel-test` supplies `LEGION_TEST_RUNTIME_ID`, and `.bazelrc` passes it through `--test_env`.
+It hashes every checked-out workflow file plus `.github/ci-images.yaml` and `.github/ci-tools.yaml`, which contain the service images' immutable digests and runtime-tool versions.
+Thus changing a service image, even at the same connection address, changes the test action key.
+The deliberately broad workflow hash also invalidates unrelated jobs' results when their setup changes; it does not include a run id or a service container id that changes on every run.
+Linked NATS server code and its version are already Go dependencies in the test action key.
+Job-managed NATS services use the image digest in the workflow hash.
+Tests that install or reach a standalone server outside those declared inputs remain `external`; no installed server is run or silently substituted while forming the key.
+The service addresses, normal test environment, flags, sources, dependencies and declared data remain Bazel inputs as before.
+This boundary assumes the repository's immutable image pins and isolated test services, not an arbitrary mutable server behind the same address.
+
+The BEP artifact retains reused logs but records their provenance in `test-results.jsonl`.
+Only results with neither `cachedLocally` nor `executionInfo.cachedRemotely` become this run's Go execution events.
+The CPU wrapper is not executed on a cache hit, and its old CPU evidence is not replayed.
+`docs/testing/which-tests-a-ci-job-ran.md` explains the distinction.
+No workflow-level verdict cache is introduced.
 
 `bazel-units` runs `bazel/cache-fill.sh matrix` (the 48 `(job, runner, os, arch)` pairs that restore a disk cache; `changes` runs only queries with `restore-disk-cache: 'false'` and gets no disk leg) and `bazel/cache-fill.sh platforms` (one `(os, arch, runner)` leg per distinct OS and architecture across those jobs and `changes`).
 `bazel-repository` runs one leg per platform via `bazel/cache-fill.sh repository <os> <arch>`, which runs `bazel build --config=ci --keep_going --nobuild //...` and `--nobuild` for every distinct `--config=<x>` batch used by jobs on that platform, then prunes `$REPOSITORY_CACHE` to entries touched or written during that fill.

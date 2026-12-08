@@ -45,12 +45,15 @@ filegroup(
 filegroup(
     name = "action_bazel_test",
     srcs = [
+        "//:.github/ci-images.yaml",
+        "//:.github/ci-tools.yaml",
         "//.github/actions/bazel-test:all_files",
         "//.github/scripts:ci-ok-classes.jq",
         "//.github/scripts:ci_ok_classes.py",
         "//.github/scripts:ci_router_outputs.py",
         "//bazel:bazel-select.sh",
         "//bazel:bazel_patterns.py",
+        "//:github_workflows",
     ],
 )
 

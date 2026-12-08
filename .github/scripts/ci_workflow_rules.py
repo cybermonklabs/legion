@@ -563,10 +563,10 @@ def path_lines(value) -> list:
 
 
 def job_cache_steps(job: dict, action: str) -> list:
-    """Every actions/cache/<action> step of one job, as (its family, its with:)."""
+    """Every cache restore/save of one job, including actions/cache's post-job save."""
     return [(cache_family(str((step.get("with") or {}).get("key", ""))), step.get("with") or {})
             for step in ((job or {}).get("steps") or [])
-            if str((step or {}).get("uses", "")).split("@")[0] == f"actions/cache/{action}"]
+            if str((step or {}).get("uses", "")).split("@")[0] in (f"actions/cache/{action}", "actions/cache")]
 
 
 def cache_steps(document: dict, action: str) -> list:
@@ -837,9 +837,17 @@ def cache_text(value, inputs: dict, matrix: dict) -> str:
 
 
 def cache_condition_runs(holder: dict, values: dict) -> bool:
-    """Skip only a condition the shared evaluator proves false from these inputs. A condition
-    that also reads an event or a step remains a possible restore and is checked."""
+    """Skip only conditions proved false from the action's inputs.
+
+    A leading false input conjunct still disables a restore when later conjuncts read GitHub
+    fields unavailable to this static reader. Never apply that shortcut across an OR."""
     try:
+        condition = one_line(str(holder.get("if", ""))).removeprefix("${{").removesuffix("}}").strip()
+        if "||" not in condition:
+            while match := re.fullmatch(r"(inputs\.[\w-]+\s*(?:==|!=)\s*'(?:[^']|'')*')\s*&&\s*(.+)", condition, re.I):
+                if not runs({"if": match[1]}, Evaluator({"inputs": values}), "cache input gate"):
+                    return False
+                condition = match[2]
         return runs(holder, Evaluator({"inputs": values}), "cache reader")
     except Refused:
         return True
@@ -852,7 +860,7 @@ def cache_jobs(documents: dict):
     cache_actions = {
         action_path.rsplit("/", 1)[0]
         for action_path, action in local_actions().items()
-        if any(str((inner or {}).get("uses", "")).split("@")[0].startswith("actions/cache/")
+        if any(str((inner or {}).get("uses", "")).split("@")[0] in ("actions/cache", "actions/cache/restore", "actions/cache/save")
                for inner in ((action.get("runs") or {}).get("steps") or []))
     }
     for path, document in documents.items():
@@ -886,7 +894,7 @@ def cache_jobs(documents: dict):
                         action_name = used.split("@")[0]
                         if action_name == "actions/cache/save":
                             return True
-                        if action_name == "actions/cache/restore":
+                        if action_name in ("actions/cache/restore", "actions/cache"):
                             key = resolved(str((step.get("with") or {}).get("key", "")), values)
                             return path in CACHE_WORKFLOWS or bool(cache_family(key))
                         return False
@@ -924,7 +932,7 @@ def action_restores(documents: dict) -> dict:
             action_path, action = actions[used]
             values = input_values(action, call)
             for step in ((action.get("runs") or {}).get("steps") or []):
-                if (str((step or {}).get("uses", "")).split("@")[0] != "actions/cache/restore"
+                if (str((step or {}).get("uses", "")).split("@")[0] not in ("actions/cache/restore", "actions/cache")
                         or not cache_condition_runs(step, values)):
                     continue
                 given = step.get("with") or {}
@@ -1154,6 +1162,48 @@ def serves(key: str, restored: dict) -> bool:
     return key in (restored_key, restored_key + COMMIT_SUFFIX)
 
 
+def check_pr_disk_cache_saves(problems: list) -> None:
+    """Outside the shared fills, Bazel disk saves belong only to same-repository pull requests.
+
+    Evaluate the actual condition with the shared Actions reader. Same-repository equality
+    (`head.repo.full_name == github.repository`) is the trust boundary, so a branch of this
+    repository saves even if the base repository itself is a fork, while fork PRs, deleted forks
+    (null head repo), non-PR events and unmodelled contexts are refused. A post-job `actions/cache`
+    save is checked alongside `actions/cache/save`, including computed keys."""
+    holders = [(path, action.get("runs") or {}, input_values(action, {}))
+               for path, action in local_actions().items()]
+    holders += [(path, job or {}, {}) for path, workflow in directory_workflows().items()
+                if path not in CACHE_WORKFLOWS for job in (workflow.get("jobs") or {}).values()]
+    for path, holder, inputs in holders:
+        steps = holder.get("steps") or []
+        for step in steps:
+            if str((step or {}).get("uses", "")).split("@")[0] not in ("actions/cache/save", "actions/cache"):
+                continue
+            key = str((step.get("with") or {}).get("key", "")).strip()
+            named = COMPUTED_KEY.fullmatch(key)
+            if named:
+                restore = next((s for s in steps if str((s or {}).get("id", "")) == named.group(1)
+                                and str((s or {}).get("uses", "")).split("@")[0] in ("actions/cache/restore", "actions/cache")), None)
+                key = str((restore.get("with") or {}).get("key", "")).strip() if restore is not None else ""
+            if cache_family(key) != "bazel-disk":
+                continue
+            try:
+                for event, head_repo in product(
+                        ("pull_request", "merge_group", "push", "schedule", "workflow_dispatch",
+                         "pull_request_target", "pull_request_review", "issue_comment", "workflow_run",
+                         "repository_dispatch", "workflow_call"),
+                        ("example/project", "other/project", "cybermonklabs/legion", None)):
+                    context = {"inputs": inputs, "github": {
+                        "event_name": event, "repository": "example/project",
+                        "event": {"pull_request": {"head": {"repo": {"full_name": head_repo}}}}}}
+                    if runs(step, Evaluator(context), "Bazel disk cache save") and (
+                            event != "pull_request" or head_repo != "example/project"):
+                        raise Refused(f"admits event={event}, head_repo={head_repo!r} for repository='example/project'")
+            except Refused as failure:
+                problems.append(error(path, f"Bazel disk cache save outside its shared fill must admit only "
+                                            f"same-repository pull requests: {failure}"))
+
+
 def check_action_restores(saves: list, calls: dict, problems: list) -> None:
     """The fill workflows' saves, as check_cache_round_trip has them (the fill workflow, the job, the
     family, the key, its with:), against the calls of composite actions that restore a family
@@ -1169,6 +1219,7 @@ def check_action_restores(saves: list, calls: dict, problems: list) -> None:
     left to name it. A call of a family a fill workflow saves whose key or paths still read an
     input (INPUT_READ) is refused, since this check cannot say which entry it asks for, and no save
     is held to it; the calls of a family no fill workflow saves are not read here."""
+    check_pr_disk_cache_saves(problems)
     for family, found in calls.items():
         filled = [(where, job_id, key, given) for where, job_id, saved, key, given in saves if saved == family]
         if not filled:
