@@ -48,7 +48,7 @@ func TestOnChangeReportsWritesDeletesAndAnotherListenersWrites(t *testing.T) {
 	client := setupNATS(t)
 	// No TTL: nothing expires, so a change is reported live however long the machine takes to
 	// deliver it.
-	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(0))
+	writer, err := OpenSessionRegistry(t.Context(), client.Conn, WithSessionReplicas(1), WithSessionTTL(time.Minute))
 	if err != nil {
 		t.Fatalf("open the writing registry: %v", err)
 	}
