@@ -23,16 +23,16 @@
  * (./progressive-build.ts, `change`). A change a person makes in a live editor already carries
  * that editor's repair, so only a writer with no live editor, such as an agent writing through
  * the API, sends a header-only table, and every editor open on the document would otherwise
- * write the same repair, each as a version nobody made. y-prosemirror marks a local undo or redo
- * `isChangeOrigin` too, with `isUndoRedoOperation` beside it, so the skip reads both: a table a
- * local undo or redo brings back, such as one the reader deleted, is repaired as after any local
- * change. Another writer's change waits for this reader's edit only where each table the change
- * changed (`eachChangedTable`) lacks nothing but cells, in which `TableMap` finds no problem but a
- * `missing` slot: a table it changed and left broken otherwise, with no column or with two cells in
- * one slot, is repaired as it arrives, as `tableEditing` alone repairs it, which ./table-repair.ts
- * relies on to remove a table whose columns concurrent deletes took. A table the change did not
- * change decides nothing, however broken, since the walk of the changed tables never visits it
- * (`eachChangedTable`).
+ * write the same repair, each as a version nobody made. y-prosemirror marks this reader's shared
+ * undo or redo (./shared-undo.ts) `isChangeOrigin` too, with `isUndoRedoOperation` beside it, so
+ * the skip reads both: a table such an undo or redo brings back, such as one the reader deleted,
+ * is repaired as after any local change. Another writer's change waits for this reader's edit
+ * only where each table the change changed (`eachChangedTable`) lacks nothing but cells, in which
+ * `TableMap` finds no problem but a `missing` slot: a table it changed and left broken otherwise,
+ * with no column or with two cells in one slot, is repaired as it arrives, as `tableEditing` alone
+ * repairs it, which ./table-repair.ts relies on to remove a table whose columns concurrent deletes
+ * took. A table the change did not change decides nothing, however broken, since the walk of the
+ * changed tables never visits it (`eachChangedTable`).
  *
  * ProseMirror calls `appendTransaction` again with only the transactions appended since its last
  * call, each naming the transaction it was appended to as `appendedTransaction`
@@ -63,14 +63,22 @@
  * is the table's header with its cells cut away, so a deletion from the block before a table into
  * a body row keeps that row's remaining cells over their columns. Every other short row takes its
  * missing cells at its end, as Markdown reads a short row and Go's parse pads it: a row that was
- * short before the edit, as a load keeps one, and a row the edit brought in whole, as a pasted
- * Markdown table's. prosemirror-tables' own `fixTables` reads every short row as one the edit
- * cut, so the repair runs its `fixTable`, which the same patch exports, told which rows the edit
- * cut. y-prosemirror applies another writer's change, and a shared undo, as one replacement of the
- * whole document, so each row such a change brings counts as brought in whole.
+ * short before the edit, as a load keeps one, a row the edit brought in whole, as a pasted
+ * Markdown table's, and each short row an Undo or a Redo gives back. An Undo or a Redo cuts no
+ * row, whether prosemirror-history's (`isHistoryTransaction`) or y-prosemirror's shared one
+ * (`isUndoRedoOperation`), and neither does a transaction appended to one: it gives back each row
+ * as an earlier edit left it, though the row can hold fewer cells than it did before the Undo, as
+ * a row a paste filled out does. So one Undo of a paste into a table with a short row gives each
+ * cell back the column it held before the paste, and since prosemirror-history keeps the repair
+ * appended to the Undo in the Undo's event, one Redo takes that repair back with the Undo and
+ * gives back the table the paste wrote. prosemirror-tables' own `fixTables` reads every short row
+ * as one the edit cut, so the repair runs its `fixTable`, which the same patch exports, told which
+ * rows the edit cut. y-prosemirror applies another writer's change as one replacement of the whole
+ * document, so each row such a change brings counts as brought in whole.
  */
 
 import { $prose } from "@milkdown/kit/utils";
+import { isHistoryTransaction } from "@milkdown/prose/history";
 import { keydownHandler } from "@milkdown/prose/keymap";
 import type { Node as ProseMirrorNode, ResolvedPos } from "@milkdown/prose/model";
 import {
@@ -262,9 +270,10 @@ function keptFrom(
  * prosemirror-tables' `fixTables` for the tables that `transactions`, which took `before` to
  * `state`'s document, changed (`eachTableOfChangedDescendants`, its walk), each repaired by its
  * `fixTable` with the rows the edit made shorter (`keptFrom`): those keep prosemirror-tables'
- * placement, and every other short row takes its missing cells at its end. `fixTable` asks only
- * about a row that misses cells (`wasCut`), so only such a row is traced back to `before`, and the
- * map back is made at the first such question.
+ * placement, and every other short row takes its missing cells at its end. An Undo or a Redo,
+ * read off each transaction or off the transaction it was appended to, made no row shorter.
+ * `fixTable` asks only about a row that misses cells (`wasCut`), so only such a row is traced back
+ * to `before`, and the map back is made at the first such question.
  */
 function repairChangedTables(
   transactions: readonly Transaction[],
@@ -272,6 +281,11 @@ function repairChangedTables(
   state: EditorState
 ): Transaction | undefined {
   if (before === state.doc) return undefined;
+  const undoesOrRedoes = transactions.some((transaction) => {
+    const root: Transaction = transaction.getMeta("appendedTransaction") ?? transaction;
+    const sync = root.getMeta(ySyncPluginKey) as { isUndoRedoOperation?: boolean } | undefined;
+    return isHistoryTransaction(root) || sync?.isUndoRedoOperation === true;
+  });
   let back: Mapping | undefined;
   let tr: Transaction | undefined;
   eachTableOfChangedDescendants(before, state.doc, 0, (table, pos) => {
@@ -282,6 +296,7 @@ function repairChangedTables(
       at += table.child(index).nodeSize;
     }
     tr = __fixTable(state, table, pos, tr, (index) => {
+      if (undoesOrRedoes) return false;
       back ??= mappingBack(transactions);
       const row = table.child(index);
       // A table's header row has one place, its first. Where the edit kept neither token of that

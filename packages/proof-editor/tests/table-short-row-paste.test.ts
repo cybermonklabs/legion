@@ -19,13 +19,18 @@
  *
  * A short row that the edit did not make shorter takes its missing cells at its end, as Markdown
  * reads a short row and Go's parse pads it: one the table held as loaded, and one the edit brought
- * in whole, as a paste of Markdown text or a transaction that inserts rows does. A row that the
- * edit made shorter keeps prosemirror-tables' placement: a deletion from the paragraph before a
- * table into its first header cell puts the header row's missing cell at its start, as Go's
- * reject of the same cut does (`TestRejectSuggestionDeletesTheInsertsText`), so `b` stays over
- * its column. A deletion from that paragraph into the first body row removes the header row, and
- * the empty header row ProseMirror's fitting puts back is that header with its cells cut away, so
- * the body row it cut keeps `D` over its column.
+ * in whole, as a paste of Markdown text or a transaction that inserts rows does. An Undo or a
+ * Redo, local or shared, makes no row shorter, though a row it gives back can hold fewer cells
+ * than before it: one Undo of a paste into a table with a short row gives each cell back the
+ * column it held before the paste, and one Redo gives back the table the paste wrote. Those rows
+ * run two editors on one document, and the other editor loads the table, so that the history of
+ * the one that pastes holds the paste alone. A row that the edit made shorter keeps
+ * prosemirror-tables' placement: a deletion from the paragraph before a table into its first
+ * header cell puts the header row's missing cell at its start, as Go's reject of the same cut does
+ * (`TestRejectSuggestionDeletesTheInsertsText`), so `b` stays over its column. A deletion from
+ * that paragraph into the first body row removes the header row, and the empty header row
+ * ProseMirror's fitting puts back is that header with its cells cut away, so the body row it cut
+ * keeps `D` over its column.
  */
 
 import { expect, test } from "bun:test";
@@ -37,7 +42,7 @@ import { yXmlFragmentToProseMirrorRootNode } from "y-prosemirror";
 import type * as Y from "yjs";
 import { BLOCK_ID_ATTR } from "../src/lib-headless.js";
 import { serverBlockSchema } from "./block-schema-fixture";
-import { withMarksEditor } from "./marks-editor";
+import { pressKey, withMarksEditor } from "./marks-editor";
 import {
   type Clipboard,
   pasteHtml,
@@ -47,6 +52,7 @@ import {
   tableRows,
   withDomGlobals,
 } from "./paste";
+import { SHARED_UNDO, withTwoEditors } from "./two-editors";
 
 /** A table a test loads with `setMarkdown`, which keeps its short rows as written, and what the
  *  editor's repair makes of it. */
@@ -464,3 +470,92 @@ test("a short header row inserted whole keeps its first cell in column one", asy
     EDITING
   );
 });
+
+/** A table loaded with its short rows as written and pasted into: the cells `1` to `6` of the
+ *  clipboard (`theClipboard`) with the caret at the end of `caret`'s text. `pasted` is each row of
+ *  the table the paste writes, and `undone` each row of the table one Undo of the paste gives back,
+ *  with every cell in the column it held before the paste and each missing cell at the end of its
+ *  row. */
+interface PastedFixture {
+  name: string;
+  markdown: string;
+  /** The cells each row holds as loaded. */
+  loaded: number[];
+  caret: string;
+  pasted: string[][];
+  undone: string[][];
+}
+
+const PASTED_TABLES: PastedFixture[] = [
+  {
+    caret: "y",
+    loaded: [3, 3, 1, 2, 3],
+    markdown:
+      "| h1 | h2 | h3 |\n| --- | --- | --- |\n| a | b | c |\n| x |\n| y | z |\n| d | e | f |\n",
+    name: "a row missing two cells above a row missing one, pasted into with the caret in the second",
+    pasted: [
+      header("h1", "h2", "h3"),
+      row("a", "b", "c"),
+      row("x", "", ""),
+      row("1", "2", ""),
+      row("3", "4", "f"),
+      row("5", "6", ""),
+    ],
+    undone: [
+      header("h1", "h2", "h3"),
+      row("a", "b", "c"),
+      row("x", "", ""),
+      row("y", "z", ""),
+      row("d", "e", "f"),
+    ],
+  },
+  {
+    caret: "x",
+    loaded: [2, 1, 1],
+    markdown: "| h1 | h2 |\n| --- | --- |\n| x |\n| y |\n",
+    name: "two rows missing one cell each, pasted into with the caret in the first",
+    pasted: [header("h1", "h2"), row("1", "2"), row("3", "4"), row("5", "6")],
+    undone: [header("h1", "h2"), row("x", ""), row("y", "")],
+  },
+];
+
+const UNDO_MODES = [
+  { name: "local Undo", options: { awareness: true, undo: "local" } },
+  { name: "shared Undo", options: SHARED_UNDO },
+] as const;
+
+for (const table of PASTED_TABLES) {
+  for (const mode of UNDO_MODES) {
+    test(`${table.name}, with ${mode.name}: one Undo gives each cell back the column it held before the paste, and one Redo gives back the table the paste wrote`, async () => {
+      const clipboard = await theClipboard();
+      await withTwoEditors(
+        "",
+        ({ alice, bobHandle, sync }) => {
+          // The other editor loads the table, so that Alice's history holds her paste alone.
+          bobHandle.setMarkdown(table.markdown);
+          sync();
+          expect(
+            firstTable(alice.state.doc).map((cells) => cells.length),
+            "the load did not leave the table's short rows as written"
+          ).toEqual(table.loaded);
+          // Focused, as the reader who pastes is, so that the cursor plugin publishes her caret
+          // after each step as it does in a browser.
+          alice.dom.focus();
+          placeCaret(alice, endOfText(alice.state.doc, table.caret));
+          withDomGlobals(DOM_GLOBALS, () => pasteHtml(alice, clipboard.html, clipboard.text));
+          sync();
+          expect(firstTable(alice.state.doc), "the paste").toEqual(table.pasted);
+          expect(pressKey(alice, "Mod-z").defaultPrevented, "the Undo was not taken").toBe(true);
+          sync();
+          expect(firstTable(alice.state.doc), "one Undo of the paste").toEqual(table.undone);
+          expect(pressKey(alice, "Mod-Shift-z").defaultPrevented, "the Redo was not taken").toBe(
+            true
+          );
+          sync();
+          expect(firstTable(alice.state.doc), "one Redo after the Undo").toEqual(table.pasted);
+        },
+        { ...mode.options, blockSchema: serverBlockSchema }
+      );
+    });
+  }
+}
