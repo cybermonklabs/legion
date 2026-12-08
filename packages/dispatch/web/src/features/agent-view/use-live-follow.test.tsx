@@ -25,6 +25,9 @@ const VIEWPORT_TESTID = "live-viewport";
 const VIEWPORT_TOP = 50;
 
 interface Geometry {
+  /** Height above every turn that changes with no change to the DOM, as a picture loading in a
+   *  row there does: it moves every turn down. */
+  aboveHeight: number;
   /** The fractional fixtures model the browser's limit at the last whole device pixel. */
   deviceScale?: number;
   /** Content beyond the rendered turns: the text a turn is streaming, or a fold collapsing when
@@ -72,7 +75,9 @@ function box(top: number, height: number): DOMRect {
 function transcriptHeight(node: HTMLElement, geometry: Geometry): number {
   return Math.max(
     0,
-    node.querySelectorAll(TURN_SELECTOR).length * TURN_HEIGHT + geometry.extraHeight
+    node.querySelectorAll(TURN_SELECTOR).length * TURN_HEIGHT +
+      geometry.aboveHeight +
+      geometry.extraHeight
   );
 }
 
@@ -125,7 +130,10 @@ function installRects(geometry: Geometry): () => void {
     const index = [...viewport.querySelectorAll(TURN_SELECTOR)].indexOf(this);
     return index === -1
       ? box(0, 0)
-      : box(VIEWPORT_TOP + index * TURN_HEIGHT - viewport.scrollTop, TURN_HEIGHT);
+      : box(
+          VIEWPORT_TOP + geometry.aboveHeight + index * TURN_HEIGHT - viewport.scrollTop,
+          TURN_HEIGHT
+        );
   });
   return () => spy.mockRestore();
 }
@@ -140,7 +148,8 @@ function installHitTest(geometry: Geometry): () => void {
       return null;
     }
     const turns = [...viewport.querySelectorAll<HTMLElement>(TURN_SELECTOR)];
-    return turns[Math.floor((y - VIEWPORT_TOP + viewport.scrollTop) / TURN_HEIGHT)] ?? null;
+    const offset = y - VIEWPORT_TOP - geometry.aboveHeight + viewport.scrollTop;
+    return turns[Math.floor(offset / TURN_HEIGHT)] ?? null;
   });
   return () => spy.mockRestore();
 }
@@ -233,7 +242,12 @@ function startHarness(
   initialPlace: LivePlace | null = null,
   storedPending = false
 ): LiveFollowHarness {
-  const geometry: Geometry = { extraHeight: 0, scrollTop: 0, viewportHeight: VIEWPORT_HEIGHT };
+  const geometry: Geometry = {
+    aboveHeight: 0,
+    extraHeight: 0,
+    scrollTop: 0,
+    viewportHeight: VIEWPORT_HEIGHT,
+  };
   const control: { current: LiveFollowControl | null } = { current: null };
   const places: (LivePlace | null)[] = [];
   const restoreRects = installRects(geometry);
@@ -498,11 +512,16 @@ test("a reader inside a long pending Send keeps their line when the row above it
     expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
 
     // The runtime draws the new row a commit after the ids that carry it, in a commit that need
-    // not render the hook: the transcript's resize is what says the row is there.
+    // not render the hook: the row reaching the DOM is what says it is there.
     const next = [...SIX, "g", "send:k1"];
     live.update({ contentIds: next, renderedIds: [...SIX, "send:k1"] });
     expect(live.position()).toBe(650);
     await live.updateRendered(next);
+    // The hook holds the line as the row reaches the DOM, before any resize reports it, and moves
+    // the box as the page's own move.
+    expect(live.position()).toBe(750);
+    expect(thePageLeftItThere(live.viewport())).toBe(true);
+    expect(offsetOf(live, "send:k1")).toBe(-50);
     live.resize();
 
     expect(live.position()).toBe(750);
@@ -540,8 +559,7 @@ test("a resize that arrives before the reader's own scroll leaves that scroll th
   }
 });
 
-test("the scroll event of the hook's own hold, arriving after another row was drawn, leaves the reader's line theirs", async () => {
-  jest.useFakeTimers();
+test("the scroll event of the hook's own hold, arriving after a row above grew, leaves the reader's line theirs", () => {
   const live = startHarness([...SIX, "send:k1"]);
 
   try {
@@ -549,18 +567,17 @@ test("the scroll event of the hook's own hold, arriving after another row was dr
     live.scroll({ scrollTop: 650 });
     expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
 
-    // Two rows arrive above the Send, and the runtime draws only the first in this commit. The
-    // hook holds the reader's line against that one, and the browser queues a scroll event for
-    // the move.
-    const next = [...SIX, "g", "h", "send:k1"];
-    live.update({ contentIds: next, renderedIds: [...SIX, "g", "send:k1"] });
+    // A row arrives above the Send. The hook holds the reader's line against it, and the browser
+    // queues a scroll event for the move.
+    live.update({ contentIds: [...SIX, "g", "send:k1"] });
     expect(live.position()).toBe(750);
     expect(offsetOf(live, "send:k1")).toBe(-50);
 
-    // The second row is drawn before that event is dispatched, so it arrives with the box where
-    // the hook left it and the Send 100 px lower. It is the page's own move, not the reader's:
-    // their place stays the Send's line, and the resize puts that line back.
-    await live.updateRendered(next);
+    // A row above grows before that event is dispatched, with no change to the DOM, as a picture
+    // loads: the event arrives with the box where the hook left it and the Send 100 px lower. It
+    // is the page's own move, not the reader's: their place stays the Send's line, and the resize
+    // puts that line back.
+    live.layout({ aboveHeight: 100 });
     live.scroll();
     expect(live.position()).toBe(750);
     expect(live.reported().at(-1)).toEqual({ id: "send:k1", top: -50 });
@@ -570,7 +587,6 @@ test("the scroll event of the hook's own hold, arriving after another row was dr
     expect(live.atEnd()).toBe(false);
     expect(offsetOf(live, "send:k1")).toBe(-50);
   } finally {
-    realClock();
     live.stop();
   }
 });

@@ -666,8 +666,8 @@ export function useLiveFollow({
       if (observe(element, "resize")) {
         moveToLiveEnd(element, true);
       } else {
-        // A row can reach the DOM a commit after the ids that carried it, in a commit that need
-        // not render this hook: this resize is then the first sight of it.
+        // A size can change with no DOM change for the observer below to see, as a picture or a
+        // font loads above the reader: this resize is then the first sight of it.
         holdPlace(element);
       }
     });
@@ -677,8 +677,18 @@ export function useLiveFollow({
     if (content !== null) {
       sizes.observe(content);
     }
+    // A row above the reader can change in a commit that does not render this hook, as a turn
+    // drops its `writing…` line. The resize observer sees that at the next frame at the earliest,
+    // and never where the transcript's height comes out the same, so a task that runs before then
+    // would read the reader's text moved. The place is held in the microtask after the task that
+    // changed the rows instead, as `keepTheReadersPlace` (`features/doc/readers-place.ts`) holds a
+    // document's. No attributes: the hook writes styles of its own (`setScrollFloor`,
+    // `padForLanding`).
+    const rows = new MutationObserver(() => holdPlace(element));
+    rows.observe(element, { characterData: true, childList: true, subtree: true });
     return () => {
       sizes.disconnect();
+      rows.disconnect();
       resizeWatcher.current = null;
     };
   }, [holdPlace, moveToLiveEnd, observe, settleRebuild, viewport]);

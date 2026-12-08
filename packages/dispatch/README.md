@@ -26,6 +26,13 @@ opening a thread uses a full-height view with a bottom-pinned composer. Below th
 is coarse. A touch screen is a coarse pointer. With only a mouse, each control keeps the size set
 by its own classes.
 
+In the agent live view, a scrolled-back reader's line stays in place while rows above it arrive or change.
+Such rows include the ones a session writes above a waiting Send.
+The view turns off the browser's scroll anchoring and moves the scroll itself.
+It moves the scroll in the microtask after a row or text update, before any later task or paint.
+It answers a size change with no DOM change, such as a picture that loads, in the `ResizeObserver` callback.
+It never undoes a scroll of the reader's own.
+
 An upload replaces whatever document the owner already holds under the name being uploaded, so it names the token of the version it replaces.
 It reads that document's token when the person chooses the file to upload (`GET /api/v1/issues/{key}/artifacts/{slug}/text`, which resolves a slug or a filename) and sends it as the upload's `precondition`, so a write landing between that choice and the upload is refused `409 PRECONDITION_FAILED` instead of writing over the text it left.
 That is the whole window the dashboard guards: a change made before the file was chosen is replaced without a refusal, since the upload names the token the document held at the choice.
