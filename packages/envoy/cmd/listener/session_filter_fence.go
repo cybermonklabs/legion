@@ -308,6 +308,12 @@ const (
 	filterAfterTakeover               = "role takeover"
 )
 
+// unanswered reports whether the bus could not answer a call because its connection was
+// reconnecting or was lost before the reply came.
+func unanswered(err error) bool {
+	return errors.Is(err, bus.ErrReconnecting) || errors.Is(err, bus.ErrRequestLostWithConnection)
+}
+
 // storedFilterWrite holds the filter of sessionID's consumer to the topics the bucket's newest
 // row holds, every pass of it fenced on the revision that row was read at (fenceFilterWrite,
 // storedFilterStep). after names what the write follows, for the log.
@@ -331,13 +337,13 @@ const (
 // It answers nil when the consumer filters on what the bucket's newest row asks, or there is no
 // consumer to filter, and otherwise why it may not: a listener with no session-consumer
 // connection, a lock that was not free within the budget, or the end the fence answered
-// (fenceFilterWrite). When its last pass could not write the filter because NATS is reconnecting
-// (bus.ErrReconnecting), the answer is that pass's failure, followed by the fence's end where the
-// fence answered one: the fence judges the revision a pass was built from, not whether the
-// pass's call reached the server, so it can answer nil for a write nats.go refused. The pass or
-// the fence has logged what it met (storedFilterStep, fenceFilterWrite). A caller whose client
-// waits answers the reconnect alone (refollow), and a caller that must say what the filter left
-// standing costs it logs that itself (narrowFormerHolder).
+// (fenceFilterWrite). When its last pass could not answer because NATS is reconnecting or the
+// request was lost with its connection (unanswered), the answer is that pass's failure, followed
+// by the fence's end where the fence answered one: the fence judges the revision a pass was built
+// from, not whether the pass's call reached the server, so it can answer nil for an unanswered
+// call. The pass or the fence has logged what it met (storedFilterStep, fenceFilterWrite).
+// A caller whose client waits returns that unanswered failure (refollow), and a caller that must
+// say what the filter left standing costs it logs that itself (narrowFormerHolder).
 // Its budget uses the delivery's clock and covers both the lock wait and the fence's passes.
 func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store.Registry, sessionID, after string) error {
 	if m == nil || m.consumers == nil {
@@ -360,7 +366,7 @@ func (m *sessionDelivery) storedFilterWrite(ctx context.Context, registry *store
 		return revision, outcome
 	})
 	switch {
-	case !errors.Is(last, bus.ErrReconnecting):
+	case !unanswered(last):
 		return end
 	case end == nil:
 		return last

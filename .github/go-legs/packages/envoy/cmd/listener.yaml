@@ -295,6 +295,7 @@
   - TestAnUnreadableInterestRecordIsAnsweredAsUnreadable  # 0.3 s
   - TestAnUnsignedWebhookBodyIsRefusedBeforeItIsParsed  # 0.0 s
   - TestAnUnsubscribeNamesEveryFormItRemoved  # 0.3 s
+  - TestAnUnsubscribePreservesTheLossOfItsInterruptedFilterRead
   - TestAnotherSessionsDoneMovesNoFrameAndTheSessionIsStillDeliveredIt  # 0.7 s
   - TestAwaitDurableBoundEndsAtTheGrantsRefusal  # 0.0 s
   - TestBindListenerDurableGivesUpAtTheDeadline  # 0.2 s
