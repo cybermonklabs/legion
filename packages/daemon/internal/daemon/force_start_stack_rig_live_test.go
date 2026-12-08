@@ -166,6 +166,9 @@ func newForceStackRig(t *testing.T) *forceStackRig {
 			}
 		},
 	}, nil)
+	// Dispatch records a Force start request only for a project that names its daemon
+	// (legion.GetSettings), so the rig names this daemon's API as a deployment does.
+	r.broker.call(http.MethodPut, "/api/v2/projects/"+rigP+"/legion/daemon", true, map[string]any{"state_url": r.daemon.api.base}, http.StatusOK, nil)
 	r.js = workflowJetStream(t, url)
 	t.Cleanup(func() {
 		r.daemon.stopDaemon()
