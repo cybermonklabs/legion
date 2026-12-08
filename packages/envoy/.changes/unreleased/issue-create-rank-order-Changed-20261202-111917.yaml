@@ -2,8 +2,12 @@ kind: Changed
 body: |-
   Dispatch prepares a new issue's spec before opening its transaction. It holds the project's
   owner lock through commit for the issue number, work that needs the issue's key, and the
-  inserts. The spec's parsing, rendering, first update encoding, task counting and mention
-  scan no longer hold that lock. A create under a parent checks the parent's priority chain,
+  inserts. The spec's parsing, rendering, first update encoding, task counting, mention
+  scan, and its blocks' hashes and excerpt cuts no longer hold that lock; each mentioned
+  target's excerpt is still cut under it. The inline index skips
+  six stored-state reads only for the artifact UUID minted in that transaction, while
+  preserving earlier queued index plans and the address-keyed block-parent read.
+  Mention resolution still runs under the existing locks. A create under a parent checks the parent's priority chain,
   its architect, the depth cap and the spec writer before it takes that lock, and reads the
   project's controller row under it only to make an issue P0. Its advice is read before the
   lock too, and the work that stays under it goes to Postgres in fewer round trips. A create

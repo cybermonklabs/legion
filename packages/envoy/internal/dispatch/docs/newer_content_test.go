@@ -220,7 +220,7 @@ func TestDocumentSocketClosesARoomHoldingNewerContentWithItsOwnCode(t *testing.T
 // process behind a type migration takes exactly such writes until it reinstalls.
 func TestAWriteOfATypedBlockThisBuildDoesNotKnowIsRefused(t *testing.T) {
 	t.Parallel()
-	_, err := PrepareSeed("# Notes\n\n:::nosuch{#n1}\nA block of no declared type.\n:::\n")
+	_, err := PrepareSeed("# Notes\n\n:::nosuch{#n1}\nA block of no declared type.\n:::\n", testOrigins)
 	if !errors.Is(err, ErrInvalidMarkdown) || !strings.Contains(err.Error(), `unknown typed block "nosuch"`) {
 		t.Fatalf("a write of the typed block nosuch answered %v, want ErrInvalidMarkdown naming the unknown typed block nosuch", err)
 	}

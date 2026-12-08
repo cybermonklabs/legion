@@ -59,8 +59,8 @@ type keySource struct {
 	scoped, refuseUnkeyed           bool
 }
 
-// Compile the statements once for each source. Only last takes the project argument, after the
-// row to leave out. No caller supplies SQL fragments.
+// newKeySource compiles each source's statements once. Only a scoped last statement takes
+// the project argument, after the row to leave out. No caller supplies SQL fragments.
 func newKeySource(s keySource) keySource {
 	key, id := s.key, s.id
 	ascending, descending := key, key+" desc"
@@ -80,8 +80,7 @@ func newKeySource(s keySource) keySource {
 	s.next = gap + within(s.rows) + key + ` > $2::text and ($3::text = '' or ` + key + ` < $3::text) order by ` + ascending + ` limit 1`
 	s.previous = gap + within(s.rows) + key + ` < $2::text order by ` + descending + ` limit 1`
 	s.last = gap + within(strings.ReplaceAll(own, "$n", "$2")) + key + ` is not null order by ` + descending + ` limit 1`
-	// Look for an eligible neighbour first. Only on a miss, check for a row of the same id
-	// outside the collection. The priority lookup uses its (kind, id) primary key on a hit.
+	// The priority lookup uses its (kind, id) primary key on a hit.
 	joined := ""
 	if s.neighbours != "" {
 		joined = ` and ` + s.neighbours
@@ -518,10 +517,14 @@ func (e *ContendedError) Error() string {
 }
 
 // LockPlacement takes the last advisory locks of a move. Ordinary moves keep Lock's blocking
-// take. Equal-rank rewrites try each distinct numeric key in ascending order and return Held
-// only when every key is granted. They never wait for rank locks while holding issue owners.
-// On contention, roll back owners, dependency locks, granted rank locks and queued writes before
-// waiting separately. The early older-process probe is a rollout refusal, not this safety rule.
+// take. Equal-rank rewrites try the distinct numeric keys in ascending order, stop at the first
+// one not granted, and return Held only when every key is granted. They never wait for rank locks
+// while holding issue owners. On contention, roll back owners, dependency locks, granted rank
+// locks and queued writes before waiting separately for the contended key. An attempt so holds
+// only keys below the one it waits for: of two moves whose keys meet, the one that gets the
+// lowest shared key gets each key after it, and the other waits for that key until the first
+// ends, so each move finishes. The early older-process probe is a rollout refusal, not this
+// safety rule.
 func LockPlacement(ctx context.Context, tx pgx.Tx, placement Placement) (Held, error) {
 	board := Board(placement.project)
 	if !placement.Equal() {
@@ -557,7 +560,6 @@ func LockPlacement(ctx context.Context, tx pgx.Tx, placement Placement) (Held, e
 // WaitRankLock waits only for contended's existing issue-rank key in its own transaction, with
 // no owner or dependency locks. The write attempt must already have rolled back. The request
 // context bounds the wait; rollback releases the waiting transaction before the caller retries.
-// This changes neither ordinary moves' nor creates' blocking lock behaviour.
 func WaitRankLock(ctx context.Context, pool *store.Pool, contended *ContendedError) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
@@ -698,13 +700,22 @@ func AllocateNewIssue(ctx context.Context, tx pgx.Tx, held Held, parent string, 
 	return key, err
 }
 
+// belowParentStatement puts a child right after the lowest-ranked open (not done) issue of its
+// parent's subtree in the project, else right after the parent, and before the issue that
+// followed that place. The walk goes through done issues, so an open issue under a done one
+// still anchors; only the anchor skips them. No issue already ranked moves.
+//
+// Keep this read to one statement: it runs inside create's xid window, which
+// TestXidWindowsUnderTheParentStatusRule bounds at 12 statements.
 const belowParentStatement = `
-		with recursive under (key, project_key, rank) as (
-			select key, project_key, rank from issues where parent_key = $1
+		with recursive under (key, project_key, status, rank) as (
+			select key, project_key, status, rank from issues where parent_key = $1
 			union
-			select i.key, i.project_key, i.rank from issues i join under u on i.parent_key = u.key
+			select i.key, i.project_key, i.status, i.rank from issues i join under u on i.parent_key = u.key
 		), anchor (rank) as materialized (
-			select coalesce((select max(u.rank) from under u where u.project_key = $2), p.rank)
+			select coalesce((
+				select max(u.rank) from under u where u.project_key = $2 and u.status <> 'done'
+			), p.rank)
 			from issues p
 			where p.key = $1 and p.project_key = $2
 		)

@@ -163,8 +163,8 @@ var itemRowWriters = map[string]map[string]string{
 			"that hands it back (lockArtifactOwner, api's lockIssue, requireOpenOwner)",
 	},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":     "the document's owner lock, which settlement holds (lockArtifactOwner)",
-		"reconcileAskBlocks": "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"createMintedAskBlock": "the document's owner lock, which settlement holds (lockArtifactOwner)",
+		"reconcileAskBlocks":   "the document's owner lock, which settlement holds (lockArtifactOwner)",
 	},
 	"internal/dispatch/docs/decided_wording.go": {
 		"restoreWordings": "none at boot, which is the boot restoration's exception: " +
@@ -439,8 +439,8 @@ var itemRowLockNoRow = map[string]map[string]string{
 	"internal/dispatch/docs/anchor_refresh.go": {"refreshAnchors": itemRowCallersTransaction},
 	"internal/dispatch/docs/approval_ask.go":   {"rewriteApprovalAsk": itemRowCallersTransaction},
 	"internal/dispatch/docs/ask_blocks.go": {
-		"createAskBlock":     itemRowCallersTransaction,
-		"reconcileAskBlocks": itemRowCallersTransaction,
+		"createMintedAskBlock": itemRowCallersTransaction,
+		"reconcileAskBlocks":   itemRowCallersTransaction,
 	},
 	"internal/dispatch/docs/decision_restore.go": {
 		"moveRows": "runs in the decisions step's restore of one issue, a background pass no " +

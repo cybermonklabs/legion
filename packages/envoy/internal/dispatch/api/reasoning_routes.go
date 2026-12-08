@@ -425,13 +425,6 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// The node the lens is invoked on may be a block of the issue's new spec, whose index the
-	// settlement still owes: the write pays it first (payOwedSpecIndexes).
-	published, err := s.payOwedSpecIndexes(ctx, tx, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -493,7 +486,6 @@ func (s *server) invokeLens(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	published()
 	invoked := written[0]
 	answer := lensInvoked{
 		Address: address, ID: id, Kind: kind.ID, On: cmp.Or(on.Ref, input.On),
@@ -555,13 +547,6 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// {id} may name a block of the issue's new spec, whose index the settlement still owes: the
-	// write pays it first (payOwedSpecIndexes), so such a block is refused as the block it is.
-	published, err := s.payOwedSpecIndexes(ctx, tx, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -592,7 +577,6 @@ func (s *server) addLensFinding(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	published()
 	WriteJSON(w, http.StatusCreated, findingWritten(written[0], input.Text))
 }
 
@@ -678,18 +662,8 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback(ctx)
-	// A risk's check stands under any issue of the project: the spec of each issue whose lock the
-	// write takes for it that still owes its create's index is paid under those locks first
-	// (payOwedSpecIndexes), so the check is read as it is after the settlement. Its lens is a node
-	// of its own, which no index holds.
-	published := func() {}
 	if input.PreventedBy != nil {
-		issues, err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy})
-		if err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-		if published, err = s.payOwedSpecIndexes(ctx, tx, issues...); err != nil {
+		if err := lockReasoningOwners(ctx, tx, key, []string{*input.PreventedBy}); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -731,7 +705,6 @@ func (s *server) writeRisk(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	published()
 	node := written[0]
 	WriteJSON(w, http.StatusCreated, riskWritten{
 		Address: refs.StoreRef(graphstore.KindRisk, id), ID: id, Lens: cmp.Or(lens.Ref, input.Lens),

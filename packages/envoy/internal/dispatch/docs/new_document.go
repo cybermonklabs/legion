@@ -243,7 +243,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 	var err error
 	var prepared PreparedSeed
 	if created {
-		prepared, err = PrepareSeed(markdown)
+		prepared, err = PrepareSeed(markdown, ledger.service.origins)
 		if err != nil {
 			return WrittenText{}, err
 		}

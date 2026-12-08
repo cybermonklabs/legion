@@ -411,7 +411,7 @@ const (
 	childP0UnprovenArchitect
 )
 
-// decideNewChildP0 checks a create that inherits its parent's priority (J2 of dispatch://INFRA-5793).
+// decideNewChildP0 checks a create that inherits its parent's priority.
 // If it inherits P0, the writer needs the p0 scope, the written project's controller authority,
 // or the parent's architect exception. The architect is a session in one of the parent's own
 // issue_role_session_holders rows with the role architect, which the daemon of the parent's project

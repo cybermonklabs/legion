@@ -576,6 +576,9 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 	t.Helper()
 	for {
 		release, err := s.relay.hold(t, end)
+		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
+		// release below; this one runs then, and is a no-op after it (sync.OnceFunc).
+		defer release()
 		if err == nil {
 			err = s.relay.barrier(t, end)
 		}

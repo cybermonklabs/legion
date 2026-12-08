@@ -25,11 +25,18 @@ import (
 )
 
 // blockIndexService is a document service whose settle delay is an hour, so no timer settles a
-// document during a test, on a database holding project CORE and its issues CORE-1, where the
-// documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+// document during a test, on a database of its own (blockIndexServiceOn).
 func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	t.Helper()
 	database := storetest.Open(t)
+	return database, blockIndexServiceOn(t, database)
+}
+
+// blockIndexServiceOn is a document service whose settle delay is an hour, so no timer settles a
+// document during a test, on database, which it seeds with project CORE and its issues CORE-1,
+// where the documents live unless a test puts one on CORE-2, and CORE-2, which they cite.
+func blockIndexServiceOn(t *testing.T, database *store.Store) *Service {
+	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into projects (key, name, default_assignee) values ('CORE', 'Core', 'alice');
 		insert into issues (key, project_key, number, title, created_by, rank) values
@@ -38,27 +45,7 @@ func blockIndexService(t *testing.T) (*store.Store, *Service) {
 	`); err != nil {
 		t.Fatalf("seed project CORE: %v", err)
 	}
-	return database, blockIndexProcess(t, database, "")
-}
-
-func TestBlockIndexPromptlyRevisitsDebtBehindItsCursor(t *testing.T) {
-	t.Parallel()
-	database, service := blockIndexService(t)
-	document := createOwedDocument(t, database, service, "CORE-1",
-		"00000000-0000-0000-0000-000000000001", "behind-cursor", "A new spec.\n", "")
-	liveAhead := liveAheadDocuments{}
-	var logged BlockIndexTick
-	wait, cursor := service.blockIndexTick(t.Context(), BlockIndexCursors{
-		Documents: "ffffffff-ffff-ffff-ffff-ffffffffffff",
-	}, liveAhead, &logged)
-	if cursor.Documents != "" || wait != blockIndexWakeGap {
-		t.Fatalf("pass at the end of the keyset returned cursor %q and wait %s, want a prompt pass from the start",
-			cursor.Documents, wait)
-	}
-	service.blockIndexTick(t.Context(), cursor, liveAhead, &logged)
-	if indexed := blockIndexAt(t, database, document); indexed == nil || *indexed != 1 {
-		t.Fatalf("the pass from the start left the earlier document indexed at %v; want version 1", indexed)
-	}
+	return blockIndexProcess(t, database, "")
 }
 
 // blockIndexProcess is one process's document service on database, serving the build of commit
@@ -267,7 +254,7 @@ func TestBlockIndexIndexesAnOwedDocument(t *testing.T) {
 		}
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
-	seq := int64(7)
+	seq := indexSettlementEvent(t, database, spec)
 	want := []blockPair{{BlockID: holder, ToKind: "issue", ToID: "CORE-2", CreatedVersion: 1, CreatedAt: written, SourceSeq: &seq}}
 	if pairs := blockPairsOf(t, database, spec); len(pairs) != 1 || pairs[0].BlockID != holder || pairs[0].ToID != "CORE-2" ||
 		!pairs[0].CreatedAt.Equal(written) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != seq {
@@ -674,7 +661,7 @@ func indexedSpec(t *testing.T, database *store.Store, service *Service) string {
 
 // A version a build without the block index writes during a roll is indexed by the next tick, with
 // no command run: the trigger on artifact_versions marked the document owed. The mention the version
-// added is dated by the version and the event that recorded it.
+// added is dated by the version and stamped by the event the tick's first index of it appends.
 func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
@@ -691,10 +678,14 @@ func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 		t.Fatalf("blocks indexed at %v, want version %d", indexed, version.Number)
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
+	stamp := indexSettlementEvent(t, database, spec)
+	if stamp <= eventID {
+		t.Fatalf("settlement event %d did not follow version event %d", stamp, eventID)
+	}
 	pairs := blockPairsOf(t, database, spec)
 	if len(pairs) != 1 || pairs[0].BlockID != holder || pairs[0].ToID != "CORE-2" || pairs[0].CreatedVersion != version.Number ||
-		!pairs[0].CreatedAt.Equal(version.CreatedAt) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != eventID {
-		t.Fatalf("block_refs = %#v, want the mention from %s created by version %d at %s, event %d", pairs, holder, version.Number, version.CreatedAt, eventID)
+		!pairs[0].CreatedAt.Equal(version.CreatedAt) || pairs[0].SourceSeq == nil || *pairs[0].SourceSeq != stamp {
+		t.Fatalf("block_refs = %#v, want the mention from %s created by version %d at %s, settlement event %d", pairs, holder, version.Number, version.CreatedAt, stamp)
 	}
 	var changed int
 	if err := database.Pool.QueryRow(context.Background(), `
@@ -704,9 +695,23 @@ func TestAnOlderBuildsVersionWriteIsIndexedWithNoCommand(t *testing.T) {
 	}
 }
 
-// The link a tick moves from the document onto its block keeps its place in an incremental read:
-// GET /api/v1/references?since= lists it past the event before its version's, and not past its own.
-func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
+// indexSettlementEvent is the id of the newest ReferencesIndexedEvent naming artifactID.
+func indexSettlementEvent(t *testing.T, database *store.Store, artifactID string) int64 {
+	t.Helper()
+	var id int64
+	if err := database.Pool.QueryRow(t.Context(), `
+		select id from events where type = $1 and payload->>'artifact_id' = $2
+		order by id desc limit 1
+	`, ReferencesIndexedEvent, artifactID).Scan(&id); err != nil {
+		t.Fatalf("read the index settlement event of %s: %v", artifactID, err)
+	}
+	return id
+}
+
+// The link a tick's first index of a version moves from the document onto its block appears in an
+// incremental read past the version's own event: GET /api/v1/references?since= lists it past that
+// event, stamped with the event the tick appended, and not past that one.
+func TestAReconciledLinkAppearsAfterItsVersionEventInSince(t *testing.T) {
 	t.Parallel()
 	database, service := blockIndexService(t)
 	ctx := context.Background()
@@ -717,22 +722,335 @@ func TestAReconciledLinkKeepsItsPlaceInSince(t *testing.T) {
 	}
 	holder := holderOf(t, service, spec, "dispatch://CORE-2")
 
-	before := eventID - 1
-	edges, err := refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &before})
+	stamp := indexSettlementEvent(t, database, spec)
+	edges, err := refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
 	if err != nil {
-		t.Fatalf("read the references to CORE-2 since %d: %v", before, err)
+		t.Fatalf("read the references to CORE-2 since %d: %v", eventID, err)
 	}
 	if len(edges) != 1 || edges[0].Node.Kind != "block" || edges[0].Node.ID != "CORE-1/spec#"+holder ||
-		edges[0].SourceSeq == nil || *edges[0].SourceSeq != eventID {
-		t.Fatalf("references to CORE-2 since %d = %#v, want the block %s's mention from event %d", before, edges, holder, eventID)
+		edges[0].SourceSeq == nil || *edges[0].SourceSeq != stamp {
+		t.Fatalf("references to CORE-2 since %d = %#v, want the block %s's mention from settlement event %d", eventID, edges, holder, stamp)
 	}
-	edges, err = refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &eventID})
+	edges, err = refs.Edges(ctx, database.Pool, model.Actor{}, refs.Query{Direction: "in", Kind: "issue", ID: "CORE-2", Since: &stamp})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(edges) != 0 {
-		t.Fatalf("references to CORE-2 since its own event %d = %#v, want none", eventID, edges)
+		t.Fatalf("references to CORE-2 since the settlement event %d = %#v, want none", stamp, edges)
 	}
+}
+
+// A late index whose pass is its version's first index, and announces it, writes each mention row
+// it inserts once: its artifact.references_indexed comes first, right after the pass's revision
+// fence, and each new block_refs row takes that event's id as its source_seq in its insert, as
+// each new refs row does, so no update stamps a row after it. A row an earlier write stamped
+// keeps its stamp and takes no write, but a refs row's excerpt, which the pass records. Two
+// versions are indexed late, each by a tick of its own. One is past the inline bound and uploaded
+// through the helpers that record each version as the upload route does (writeIndexedDocument,
+// uploadDocumentVersion): the upload inserted and stamped its references, and its first block,
+// which it leaves unchanged, keeps the mention version 1 wrote and stamped. The other is a version
+// an older build wrote, with the artifact.created that recorded it and none of its references
+// indexed, so the pass inserts its refs rows itself. A clone-local trigger on block_refs and on
+// refs records every insert and update of a row of either (installMentionWritesTrigger).
+//
+// Negative control: with the announced pass inserting its rows with no source_seq and stamping
+// them in updates after them, each new row is written twice, and the test fails
+// first on the uploaded version's mention of CORE-3.
+func TestALateFirstIndexWritesEachNewMentionRowOnceStampedByItsAnnouncement(t *testing.T) {
+	t.Parallel()
+	database, service := blockIndexService(t)
+	ctx := context.Background()
+	if _, err := database.Pool.Exec(ctx, `
+		insert into issues (key, project_key, number, title, created_by, rank)
+		values ('CORE-3', 'CORE', 3, 'Three', '{"kind":"user","id":"alice"}', 'W')
+	`); err != nil {
+		t.Fatalf("seed issue CORE-3: %v", err)
+	}
+	installMentionWritesTrigger(t, database)
+
+	uploaded := writeIndexedDocument(t, database, service, "late-once-uploaded", "Kept block cites dispatch://CORE-2.\n")
+	settle(t, database, uploaded)
+	uploadDocumentVersion(t, database, service, uploaded,
+		"Kept block cites dispatch://CORE-2.\n\nNew block cites dispatch://CORE-3.\n\n"+largeListSuffix(deferBlockIndexBlocks))
+	if version := blockIndexAt(t, database, uploaded); version != nil {
+		t.Fatalf("the upload past the bound left the blocks of %s indexed at %d, want them owed to the late index", uploaded, *version)
+	}
+	requireTheLatePassWritesEachNewRowOnce(t, database, service, "a version uploaded past the bound", uploaded, latePassWant{keepsStamped: true})
+
+	older := createOwedDocument(t, database, service, "CORE-1", "", "late-once-older", shipItSpec, "")
+	settle(t, database, older)
+	created, err := json.Marshal(map[string]any{"artifact": map[string]any{"id": older}})
+	if err != nil {
+		t.Fatalf("encode the artifact.created of %s: %v", older, err)
+	}
+	if _, err := recordIssueEvent(ctx, database.Pool, "CORE-1", "artifact.created", aliceActor, created); err != nil {
+		t.Fatalf("record the artifact.created of %s: %v", older, err)
+	}
+	requireTheLatePassWritesEachNewRowOnce(t, database, service, "a version an older build wrote", older, latePassWant{insertsRefs: true})
+}
+
+// latePassWant is what requireTheLatePassWritesEachNewRowOnce holds a pass to beyond each row's
+// writes, so neither half of what it reads goes unread: insertsRefs, that the pass inserts a refs
+// row, where no write before it indexed the version's references; keepsStamped, that a block_refs
+// row an earlier write stamped stands through the pass with its stamp.
+type latePassWant struct {
+	insertsRefs, keepsStamped bool
+}
+
+// requireTheLatePassWritesEachNewRowOnce runs one block-index tick, which has to index document,
+// and holds the pass to what TestALateFirstIndexWritesEachNewMentionRowOnceStampedByItsAnnouncement
+// says, reading the writes of the document's rows that installMentionWritesTrigger recorded: one
+// artifact.references_indexed about the document; each block_refs row the pass inserted written
+// once, by that insert, with the event's id as its source_seq; each refs row it inserted inserted
+// with that id, and written after it only where the pass records its excerpt; and each row the
+// document held before the pass, every one of which an earlier write stamped, not written, but a
+// refs row's excerpt.
+func requireTheLatePassWritesEachNewRowOnce(t *testing.T, database *store.Store, service *Service, what, document string, want latePassWant) {
+	t.Helper()
+	before := mentionStamps(t, database, document)
+	for row, stamp := range before {
+		if stamp == nil {
+			t.Fatalf("%s: the writes before the pass left the row %q with no source_seq, want each row they wrote stamped with the event that recorded its version", what, row)
+		}
+	}
+	seq := latestMentionWriteSeq(t, database)
+	if tick := reconcileBlockIndex(t, service, ""); tick.Documents != 1 {
+		t.Fatalf("%s: tick = %#v, want the late index of its version", what, tick)
+	}
+	var announcements []int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select array(select id from events where type = $1 and payload->>'artifact_id' = $2 order by id)
+	`, ReferencesIndexedEvent, document).Scan(&announcements); err != nil || len(announcements) != 1 {
+		t.Fatalf("%s: %s has %d %s events (%v), want one", what, document, len(announcements), ReferencesIndexedEvent, err)
+	}
+	announcement := announcements[0]
+	writes := map[string][]mentionWrite{}
+	var written []string
+	for _, write := range mentionWritesSince(t, database, seq, document) {
+		row := write.relation + " " + write.key
+		if _, seen := writes[row]; !seen {
+			written = append(written, row)
+		}
+		writes[row] = append(writes[row], write)
+	}
+	inserted := map[string]int{}
+	for _, row := range written {
+		rowWrites := writes[row]
+		first := rowWrites[0]
+		relation, key := first.relation, first.key
+		stamped := first.operation == "INSERT" && first.sourceSeq != nil && *first.sourceSeq == announcement
+		stamp, stood := before[row]
+		switch {
+		case stood && relation == "block_refs":
+			t.Errorf("%s: the pass wrote the block_refs row %q, which an earlier write stamped %s, %s; want it left as it stands",
+				what, key, sourceSeqText(stamp), mentionWritesText(rowWrites))
+		case stood:
+			if !excerptWritesOnly(rowWrites) {
+				t.Errorf("%s: the pass wrote the refs row %q, which an earlier write stamped %s, %s; want no write of it but its excerpt's",
+					what, key, sourceSeqText(stamp), mentionWritesText(rowWrites))
+			}
+		case relation == "block_refs":
+			inserted[relation]++
+			if !stamped || len(rowWrites) != 1 {
+				t.Errorf("%s: the pass wrote the new block_refs row %q %s, want one write, its insert, with source_seq %d, the id of its announcement",
+					what, key, mentionWritesText(rowWrites), announcement)
+			}
+		default:
+			inserted[relation]++
+			if !stamped || !excerptWritesOnly(rowWrites[1:]) {
+				t.Errorf("%s: the pass wrote the new refs row %q %s, want its insert with source_seq %d, the id of its announcement, and no write after it but its excerpt's",
+					what, key, mentionWritesText(rowWrites), announcement)
+			}
+		}
+	}
+	after := mentionStamps(t, database, document)
+	kept := 0
+	for row, stamp := range after {
+		prior, stood := before[row]
+		switch {
+		case !stood && len(writes[row]) == 0:
+			t.Errorf("%s: the row %q stands after the pass, which recorded no insert of it", what, row)
+		case stood && strings.HasPrefix(row, "block_refs ") && stamp != nil && *stamp == *prior:
+			kept++
+		}
+	}
+	if inserted["block_refs"] == 0 {
+		t.Errorf("%s: the pass inserted no block_refs row, want the mention its version's new block holds", what)
+	}
+	if want.insertsRefs && inserted["refs"] == 0 {
+		t.Errorf("%s: the pass inserted no refs row, want the version's references, which no write before it indexed", what)
+	}
+	if want.keepsStamped && kept == 0 {
+		t.Errorf("%s: no block_refs row an earlier write stamped stands through the pass with its stamp, want the kept block's mention (rows before %v, after %v)",
+			what, stampsText(before), stampsText(after))
+	}
+}
+
+// mentionWrite is one write of a block_refs or refs row that the trigger of
+// installMentionWritesTrigger recorded: the table, the row's key within its document (a
+// block_refs row's block, kind and target, a refs row's target), INSERT or UPDATE, the source_seq
+// the row holds after the write, and for an update the columns whose value it moved.
+type mentionWrite struct {
+	relation, key, operation string
+	sourceSeq                *int64
+	changed                  []string
+}
+
+func (w mentionWrite) String() string {
+	if w.operation == "INSERT" {
+		return "insert with source_seq " + sourceSeqText(w.sourceSeq)
+	}
+	return fmt.Sprintf("update of %v", w.changed)
+}
+
+// mentionWritesText is a row's writes, in order, as a failure prints them.
+func mentionWritesText(writes []mentionWrite) string {
+	texts := make([]string, len(writes))
+	for index, write := range writes {
+		texts[index] = write.String()
+	}
+	times := "once"
+	if len(writes) != 1 {
+		times = fmt.Sprintf("%d times", len(writes))
+	}
+	return times + ": " + strings.Join(texts, "; ")
+}
+
+// excerptWritesOnly says each of writes is an update that moved a refs row's excerpt columns and
+// nothing else, as the record of a mention's excerpt does (refs.QueueRecordExcerpts).
+func excerptWritesOnly(writes []mentionWrite) bool {
+	for _, write := range writes {
+		if write.operation != "UPDATE" {
+			return false
+		}
+		for _, column := range write.changed {
+			switch column {
+			case "excerpt_block_id", "excerpt_text", "excerpt_version":
+			default:
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// stampsText is the stamps of mentionStamps as a failure prints them.
+func stampsText(stamps map[string]*int64) string {
+	texts := make([]string, 0, len(stamps))
+	for row, stamp := range stamps {
+		texts = append(texts, fmt.Sprintf("%q: %s", row, sourceSeqText(stamp)))
+	}
+	slices.Sort(texts)
+	return "{" + strings.Join(texts, ", ") + "}"
+}
+
+// installMentionWritesTrigger installs in the test's own clone, as installRefsUpdateTrigger does
+// for the updates of refs, an after-insert-or-update trigger on block_refs and on refs that
+// records each row a statement inserts or updates, as it stands after the write and, for an
+// update, before it. The rows are kept whole (to_jsonb), so a column a later migration adds is
+// recorded with the rest.
+func installMentionWritesTrigger(t *testing.T, database *store.Store) {
+	t.Helper()
+	if _, err := database.Pool.Exec(context.Background(), `
+		create table test_mention_writes (
+			seq bigserial primary key,
+			relation text not null,
+			operation text not null,
+			old_row jsonb,
+			new_row jsonb not null
+		);
+		create function test_record_mention_write() returns trigger language plpgsql as $$
+		begin
+			if tg_op = 'UPDATE' then
+				insert into test_mention_writes (relation, operation, old_row, new_row)
+				values (tg_table_name, tg_op, to_jsonb(old), to_jsonb(new));
+			else
+				insert into test_mention_writes (relation, operation, new_row)
+				values (tg_table_name, tg_op, to_jsonb(new));
+			end if;
+			return null;
+		end $$;
+		create trigger test_record_mention_write after insert or update on block_refs
+			for each row execute function test_record_mention_write();
+		create trigger test_record_mention_write after insert or update on refs
+			for each row execute function test_record_mention_write();
+	`); err != nil {
+		t.Fatalf("install the mention writes trigger: %v", err)
+	}
+}
+
+// latestMentionWriteSeq is the seq of the last write installMentionWritesTrigger recorded, 0 for
+// none.
+func latestMentionWriteSeq(t *testing.T, database *store.Store) int64 {
+	t.Helper()
+	var seq int64
+	if err := database.Pool.QueryRow(context.Background(), `select coalesce(max(seq), 0) from test_mention_writes`).Scan(&seq); err != nil {
+		t.Fatalf("read the last recorded mention write: %v", err)
+	}
+	return seq
+}
+
+// mentionWritesSince is each write of a block_refs or refs row of document artifactID that
+// installMentionWritesTrigger recorded after afterSeq, in the order they ran.
+func mentionWritesSince(t *testing.T, database *store.Store, afterSeq int64, artifactID string) []mentionWrite {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select relation, operation,
+		       case when relation = 'block_refs'
+		            then concat_ws(' ', new_row->>'block_id', new_row->>'kind', new_row->>'to_kind', new_row->>'to_id')
+		            else concat_ws(' ', new_row->>'to_kind', new_row->>'to_id') end,
+		       (new_row->>'source_seq')::bigint,
+		       array(select moved.key from jsonb_each(new_row) as moved
+		             where old_row is not null and moved.value is distinct from old_row->moved.key
+		             order by moved.key)
+		from test_mention_writes
+		where seq > $1
+		  and (relation = 'block_refs' and new_row->>'artifact_id' = $2::text
+		       or relation = 'refs' and new_row->>'from_kind' = 'artifact' and new_row->>'from_id' = $2::text)
+		order by seq
+	`, afterSeq, artifactID)
+	if err != nil {
+		t.Fatalf("read the mention writes of %s after %d: %v", artifactID, afterSeq, err)
+	}
+	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mentionWrite, error) {
+		var write mentionWrite
+		err := row.Scan(&write.relation, &write.operation, &write.key, &write.sourceSeq, &write.changed)
+		return write, err
+	})
+	if err != nil {
+		t.Fatalf("scan the mention writes of %s: %v", artifactID, err)
+	}
+	return writes
+}
+
+// mentionStamps is the source_seq of each block_refs and refs row of document artifactID, keyed
+// by its table and its key as mentionWritesSince reads them.
+func mentionStamps(t *testing.T, database *store.Store, artifactID string) map[string]*int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select 'block_refs ' || concat_ws(' ', block_id, kind, to_kind, to_id), source_seq
+		from block_refs where artifact_id = $1::text::uuid
+		union all
+		select 'refs ' || concat_ws(' ', to_kind, to_id), source_seq
+		from refs where from_kind = 'artifact' and from_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the mention rows of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	stamps := map[string]*int64{}
+	for rows.Next() {
+		var row string
+		var stamp *int64
+		if err := rows.Scan(&row, &stamp); err != nil {
+			t.Fatalf("scan a mention row of %s: %v", artifactID, err)
+		}
+		stamps[row] = stamp
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the mention rows of %s: %v", artifactID, err)
+	}
+	return stamps
 }
 
 // A comment and an issue message an older build wrote cite a block: the comment by its dashboard

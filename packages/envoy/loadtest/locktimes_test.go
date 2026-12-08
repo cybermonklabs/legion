@@ -66,12 +66,12 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	got := summarizeAdvisoryLocks(s.advisoryLocks())
 	ms := func(v float64) *float64 { return &v }
 	want := map[string]advisoryLockTimes{
-		"owner-lock/project": {Wait: lockTimer{Count: 2, P50Ms: ms(2), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}},
-		"issue-rank":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(100), P99Ms: ms(200)}},
-		"owner-lock/issue":   {Wait: lockTimer{Count: 2, P50Ms: ms(50), P99Ms: ms(50)}, Hold: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(2)}},
-		"document-room":      {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(5)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}},
-		"duty-lease":         {Wait: lockTimer{Count: 3, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 4, P50Ms: ms(20), P99Ms: ms(100)}},
-		"search-items":       {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(5), P99Ms: ms(5)}},
+		"owner-lock/project": {Wait: lockTimer{Count: 2, P50Ms: ms(2), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}, WaitsAtMost50Ms: ms(1), WaitShareAtMost50Ms: ms(0.5)},
+		"issue-rank":         {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(2000)}, Hold: lockTimer{Count: 2, P50Ms: ms(100), P99Ms: ms(200)}, WaitsAtMost50Ms: ms(1), WaitShareAtMost50Ms: ms(0.5)},
+		"owner-lock/issue":   {Wait: lockTimer{Count: 2, P50Ms: ms(50), P99Ms: ms(50)}, Hold: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(2)}, WaitsAtMost50Ms: ms(2), WaitShareAtMost50Ms: ms(1)},
+		"document-room":      {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(5)}, Hold: lockTimer{Count: 2, P50Ms: ms(200), P99Ms: ms(2000)}, WaitsAtMost50Ms: ms(2), WaitShareAtMost50Ms: ms(1)},
+		"duty-lease":         {Wait: lockTimer{Count: 3, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 4, P50Ms: ms(20), P99Ms: ms(100)}, WaitsAtMost50Ms: ms(3), WaitShareAtMost50Ms: ms(1)},
+		"search-items":       {Wait: lockTimer{Count: 2, P50Ms: ms(1), P99Ms: ms(1)}, Hold: lockTimer{Count: 2, P50Ms: ms(5), P99Ms: ms(5)}, WaitsAtMost50Ms: ms(2), WaitShareAtMost50Ms: ms(1)},
 	}
 	gotJSON, _ := json.Marshal(got)
 	wantJSON, _ := json.Marshal(want)
@@ -82,9 +82,9 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	md := renderTables([]stepData{{name: "fixture", sum: summary{Config: summaryConfig{Step: "fixture"}, AdvisoryLocks: got}}, {name: "none", sum: summary{Config: summaryConfig{Step: "none"}}}})
 	text := section(md, "Advisory locks")
 	for _, row := range []string{
-		"| fixture | owner-lock/project | 2 | 2 / 2,000 | 2 | 200 / 2,000 |",
-		"| fixture | duty-lease | 3 | 1 / 1 | 4 | 20 / 100 |",
-		"| none | - | - | - | - | - |",
+		"| fixture | owner-lock/project | 2 | 2 / 2,000 | 50.00% | 2 | 200 / 2,000 |",
+		"| fixture | duty-lease | 3 | 1 / 1 | 100.00% | 4 | 20 / 100 |",
+		"| none | - | - | - | - | - | - |",
 	} {
 		if !strings.Contains(text, row+"\n") {
 			t.Errorf("the Advisory locks table lacks %q:\n%s", row, text)
@@ -95,6 +95,77 @@ func TestTheReportSummarizesLockWaitsAndHoldsByName(t *testing.T) {
 	// One scrape gives no delta, so no reading.
 	if one := summarizeAdvisoryLocks(lockScrapes{first: s.locks.first}); one != nil {
 		t.Errorf("one in-window scrape reads %v, want none", one)
+	}
+}
+
+// The report gives each lock's share of waits at most 50 ms from the wait histogram's 50 ms bucket
+// over its +Inf bucket. The percentage is rounded down from the two counts: 98,999 of 100,000
+// reads 98.99%, never 99.00%, and 57 of 100 reads 57.00%, where 0.57 × 10,000 in floating point
+// would floor to 56.99. A lock with no wait, or whose wait histogram has no 50 ms bucket, omits
+// the share in summary.json and shows `-` in the table. On the real capture the report's share is
+// one lockHoldReading gives, since both read the window through the same functions.
+func TestTheAdvisoryLocksTableGivesTheShareOfWaitsAtMost50msFromTheBuckets(t *testing.T) {
+	bucket := func(metric, lock, le string) string {
+		return metricKey(metric+"_bucket", map[string]string{"lock": lock, "le": le})
+	}
+	first := map[string]float64{
+		bucket(advisoryLockWaitMetric, "owner-lock/project", "0.05"): 10,
+		bucket(advisoryLockWaitMetric, "owner-lock/project", "+Inf"): 10,
+	}
+	last := map[string]float64{
+		bucket(advisoryLockWaitMetric, "owner-lock/project", "0.05"): 10 + 98_999,
+		bucket(advisoryLockWaitMetric, "owner-lock/project", "+Inf"): 10 + 100_000,
+		bucket(advisoryLockWaitMetric, "issue-rank", "0.05"):         57,
+		bucket(advisoryLockWaitMetric, "issue-rank", "+Inf"):         100,
+		bucket(advisoryLockHoldMetric, "document-room", "0.01"):      5,
+		bucket(advisoryLockHoldMetric, "document-room", "+Inf"):      5,
+		bucket(advisoryLockWaitMetric, "duty-lease", "0.1"):          3,
+		bucket(advisoryLockWaitMetric, "duty-lease", "+Inf"):         3,
+	}
+	got := summarizeAdvisoryLocks(lockScrapes{first: first, last: last})
+	share := func(lock string) string {
+		data, err := json.Marshal(got[lock])
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	for lock, want := range map[string]string{
+		"owner-lock/project": `"waits_at_most_50ms":98999,"wait_share_at_most_50ms":0.98999}`,
+		"issue-rank":         `"waits_at_most_50ms":57,"wait_share_at_most_50ms":0.57}`,
+	} {
+		if data := share(lock); !strings.HasSuffix(data, want) {
+			t.Errorf("advisory_locks.%s = %s, want it to end %s", lock, data, want)
+		}
+	}
+	for _, lock := range []string{"document-room", "duty-lease"} {
+		if data := share(lock); strings.Contains(data, "at_most_50ms") {
+			t.Errorf("advisory_locks.%s = %s, want no share of waits at most 50 ms", lock, data)
+		}
+	}
+
+	md := renderTables([]stepData{{name: "share", sum: summary{Config: summaryConfig{Step: "share"}, AdvisoryLocks: got}}})
+	text := section(md, "Advisory locks")
+	for _, row := range []string{
+		"| share | document-room | 0 | - | - | 5 | 10 / 10 |",
+		"| share | duty-lease | 3 | 100 / 100 | - | 0 | - |",
+		"| share | issue-rank | 100 | 50 / >50 | 57.00% | 0 | - |",
+		"| share | owner-lock/project | 100,000 | 50 / >50 | 98.99% | 0 | - |",
+	} {
+		if !strings.Contains(text, row+"\n") {
+			t.Errorf("the Advisory locks table lacks %q:\n%s", row, text)
+		}
+	}
+	checkRowWidths(t, md)
+
+	locks := fixtureLocks(t).advisoryLocks()
+	reported := summarizeAdvisoryLocks(locks)["owner-lock/project"].WaitShareAtMost50Ms
+	reading, err := lockHoldReading(locks.first, locks.last, "owner-lock/project")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reported == nil || *reported != reading.WaitShareWithinBound || *reported != 0.5 {
+		t.Errorf("the report's share of owner-lock/project waits at most 50 ms is %v and lockHoldReading's %g; want both 0.5", reported, reading.WaitShareWithinBound)
 	}
 }
 

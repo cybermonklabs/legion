@@ -344,7 +344,7 @@ pid_of() {
   [[ $pid =~ ^[0-9]+$ ]] || return 1
   [ -d "/proc/$pid" ] || return 1
   # A binary rebuilt while its process runs shows as "<path> (deleted)".
-  # A read of /proc can fail transiently. Still require a verified executable before using the PID.
+  # A read of /proc can fail transiently.
   if ! exe=$(readlink "/proc/$pid/exe" 2>/dev/null); then
     [ -d "/proc/$pid" ] || return 1
     exe=$(readlink "/proc/$pid/exe" 2>/dev/null) || return 1
@@ -430,17 +430,6 @@ wait_for() {
   done
 }
 
-# pid_alive PID: true while PID names a process that has not exited. spawn's setsid -f leaves each
-# stack process a child of the PID namespace's init, and an init that reaps nothing (a container
-# whose first process is a script, as a build Job's is) leaves it a zombie, whose /proc entry stays
-# until something reaps it. A zombie has exited and holds no socket, so it counts as gone.
-pid_alive() {
-  local stat
-  { read -r stat <"/proc/$1/stat"; } 2>/dev/null || return 1
-  stat=${stat##*) }
-  [ "${stat%% *}" != Z ]
-}
-
 stop_one() {
   local name=$1 pid
   if ! pid=$(pid_of "$name"); then
@@ -452,16 +441,20 @@ stop_one() {
   local sig=TERM
   [ "$name" = postgres ] && sig=INT
   kill -s "$sig" "$pid" 2>/dev/null || true
+  # lock_pid_alive (common.sh) counts a zombie as gone: spawn's setsid -f leaves each stack process
+  # a child of the PID namespace's init, and an init that reaps nothing (a container whose first
+  # process is a script, as a build Job's is) leaves it a zombie, which has exited and holds no
+  # socket.
   local deadline=$((SECONDS + 60))
-  while pid_alive "$pid" && ((SECONDS < deadline)); do
+  while lock_pid_alive "$pid" && ((SECONDS < deadline)); do
     sleep 0.2
   done
-  if pid_alive "$pid"; then
+  if lock_pid_alive "$pid"; then
     note "$name (pid $pid) still running after 60 s; sending SIGKILL"
     kill -s KILL "$pid" 2>/dev/null || true
     deadline=$((SECONDS + 10))
-    while pid_alive "$pid" && ((SECONDS < deadline)); do sleep 0.2; done
-    pid_alive "$pid" && die "$name (pid $pid) still running 10 s after SIGKILL"
+    while lock_pid_alive "$pid" && ((SECONDS < deadline)); do sleep 0.2; done
+    lock_pid_alive "$pid" && die "$name (pid $pid) still running 10 s after SIGKILL"
   fi
   note "stopped $name (pid $pid)"
   rm -f -- "$(pidfile "$name")"

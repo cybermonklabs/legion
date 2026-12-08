@@ -472,6 +472,12 @@ func (q queuedDocument) PendingIssue(string) bool { return false }
 
 func (q queuedDocument) PendingArtifact(string) (string, string, bool) { return "", "", false }
 
+func (q queuedDocument) PendingArtifactAddress(string) (DocumentAddress, bool) {
+	return DocumentAddress{}, false
+}
+
+func (q queuedDocument) ReferenceReads() *ReferenceReads { return nil }
+
 func (q queuedDocument) PendingMarkdown(artifactID string) (string, bool) {
 	if artifactID != q.id {
 		return "", false
@@ -500,10 +506,10 @@ func (q queuedDocument) PendingAsk(id string) (PendingBlockAsk, bool) {
 // version's blocks, are only queued (Pending). That read sends no statement for a queued text that
 // declares no question block, one for the blocks of a stored document, and two for a document
 // whose row the same write creates and whose text copies a block, whose ask is read from the
-// document it was copied from. A queued ask wins over the stored ask of its block, and an ask
-// counts only for a block the queued text declares and only on a document whose row is stored. A
-// read that answered nothing for a document with no stored row would lose the copy's ask, the
-// `#id` a new document's own text writes.
+// document it was copied from. A queued ask wins over the stored ask of its block, and it counts
+// only for a block the queued text declares, on a stored document and on a document whose row the
+// same write creates. A read that answered nothing for a document with no stored row would lose
+// the copy's ask, the `#id` a new document's own text writes.
 func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 	t.Parallel()
 	database := storetest.Open(t)
@@ -560,7 +566,7 @@ func TestAQueuedVersionsQuestionMapSendsOnlyWhatItNeeds(t *testing.T) {
 				markdown: `:::ask{#decision copied_from="` + source + `"}` + "\nWhich?\n:::\n\n:::ask{#fresh}\nWhich?\n:::\n",
 				asks:     []PendingBlockAsk{{BlockID: "fresh", ID: fresh, IssueKey: &issueKey}}},
 			statements: 2,
-			want:       map[string]text.Ref{"decision": issueAsk(source)},
+			want:       map[string]text.Ref{"decision": issueAsk(source), "fresh": issueAsk(fresh)},
 		},
 	} {
 		t.Run(row.name, func(t *testing.T) {

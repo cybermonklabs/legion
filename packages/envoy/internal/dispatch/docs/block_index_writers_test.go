@@ -616,7 +616,7 @@ var indexPasses = map[string]string{
 	// The node of every ask and message a request or a settlement creates, before its row, in the
 	// project or between the parties it belongs to, and caused by the event the create appends.
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
-	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement or issue create opens and the document that holds it",
+	"docs/ask_blocks.go#createMintedAskBlock":    "the ask block the settlement or issue create opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",
@@ -707,12 +707,12 @@ var indexPasses = map[string]string{
 	// projection and mends nothing.
 	"api/artifacts.go#storeArtifact":                "the facts the upload's index pass stated, the uploaded document and the event the upload appended",
 	"api/artifacts.go#commitArtifactVersionEvent":   "the facts the version's index pass stated and the event that recorded the version",
-	"api/issue_create.go#createIssueFrom":           "the issue and spec nodes, the spec's typed-node facts and the issue's own event",
+	"api/issue_create.go#createIssueFrom":           "the facts the spec's index pass stated, the issue the request creates and the issue's own event",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "the facts the seeded version's index pass stated and the seed's own plan",
-	// The one payment of an owed block index, the tick's and the edit's that supersedes a created
-	// spec's first version (payOwedIndex), and the created spec's requirement, check and plan-task
-	// pass, appended under issue.created (QueueCausedStart).
-	"docs/block_index.go#payOwedIndex":            "the facts the payment's index pass stated and the event that recorded the version",
+	"docs/block_index.go#indexOwedDocument":         "the facts the tick's index pass stated and the event that recorded the version",
+	// The pass of a create past the inline bound over its spec's requirements, checks and plan
+	// tasks, whose blocks its index leaves to the reconciliation, appended under issue.created
+	// (QueueCausedStart).
 	"docs/reference_excerpts.go#QueueCausedStart": "the facts the created spec's requirement, check and plan-task pass stated and the issue's own event",
 	// The seed's comments: their nodes, their author's person node and each comment's
 	// authored_by tuple, all drawn from the plan before any row is written (commentStoreWrite).

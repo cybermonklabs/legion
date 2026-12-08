@@ -79,14 +79,14 @@ type RefsFormsTick struct {
 // pass (RunBlockIndexReconciliation), which drains refs_grammar_owed: during a rolling update a
 // period the older process served there would drain nothing of these queues. One tick at start,
 // then every blockIndexStep while a batch of any queue is full and every
-// BlockIndexReconcileInterval once none is, until ctx ends (duty.RunLeasedAfterEachPass). A tick
-// is one pass of each queue, the forms queue first and the bootstrap queue last, so a row the
-// older release relays while the first pass runs is listed by the passes after it. Each queue
-// keeps the block index's two pieces of state across its passes: the keyset cursor each pass
-// starts from, and the documents its passes found live ahead (formsLiveAhead), apart from the
-// others', since a cursor is a row of one queue's order. The passes run on the one connection of
-// the lease pool the loop reserves ("refs forms", cmd/dispatch's main), whichever of them was
-// full or failed.
+// BlockIndexReconcileInterval once none is, until ctx ends, as the block-index pass is paced
+// (duty.RunLeasedAfterEachPass). A tick is one pass of each queue, the forms queue first and the
+// bootstrap queue last, so a row the older release relays while the first pass runs is listed by
+// the passes after it. Each queue keeps the block index's two pieces of state across its passes:
+// the keyset cursor each pass starts from, and the documents its passes found live ahead
+// (formsLiveAhead), apart from the others', since a cursor is a row of one queue's order. The
+// passes run on the one connection of the lease pool the loop reserves ("refs forms",
+// cmd/dispatch's main), whichever of them was full or failed.
 func (s *Service) RunRefsFormsReconciliation(ctx context.Context, leases duty.Leases) {
 	ctx = store.WithTransactionTracking(ctx)
 	drains := newFormsDrains()

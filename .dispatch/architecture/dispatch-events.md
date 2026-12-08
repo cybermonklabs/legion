@@ -42,13 +42,13 @@ It is one id, the ask's own document, not every document whose map holds a copy 
 Readers take it as optional: an event written before the field, or by a process of the release before during a rollout, holds none, and neither does an event of an ask on no document (an issue's ask whose issue holds no spec, which only raw SQL makes).
 `model.Ask`, `/api/v1`'s ask answer, never carries it.
 
-Settling an issue's unpaid spec-index create debt appends a quiet `artifact.references_indexed` on that issue's stream.
+The block-index reconciliation's first index of a version whose write left its block index to it (a version of more than 2,000 blocks, or one whose tree does not render as its markdown), or of a version an older build wrote, appends a quiet `artifact.references_indexed` on the version's own stream: its issue's for an issue document, the document's own for a project document.
 Its payload identifies the document by `artifact_id` and names the references ready for backlink panels in `references_changed`.
-It supplies the spec mentions' `source_seq`, including mentions an older build indexed while create debt remained.
-The graph facts keep `issue.created` as their cause.
+It supplies the `source_seq` of the mentions that index writes, so a mention feed whose cursor passed the version's own event still reads them.
+The graph facts keep the version's own event as their cause.
 This is not a saved version or an approval action.
 
-Other deferred versions and re-indexes append no settlement event and preserve existing provenance.
+A rebuild or re-index of a version already indexed appends no settlement event and preserves existing provenance.
 Newly indexed mentions with no stamp take the original version event's id when one exists, otherwise no stamp.
 
 `Stream[T]` is the in-process fan-out: `Subscribe(buffer)` gives each subscriber a channel of the size it chooses, and a subscriber whose channel is full is dropped and its channel closed rather than waited for.

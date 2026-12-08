@@ -460,8 +460,8 @@ async function writeCopy(shape: CopyShape): Promise<WrittenCopy> {
     name: "plan.md",
   });
   const roles = [issue.primary_artifact_id ?? "", verification.artifact.id, plan.artifact.id];
-  // The blocks endpoint reads each live document, so these counts do not wait for the new
-  // spec's deferred block index.
+  // The census total includes the three role documents, so count their blocks before sizing
+  // the other documents.
   const roleBlocks = (await Promise.all(roles.map((id) => getArtifactBlocks(id)))).reduce(
     (sum, blocks) => sum + blocks.length,
     0

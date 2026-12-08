@@ -38,6 +38,31 @@ func TestADashboardURLOfEitherOriginIsAReference(t *testing.T) {
 	}
 }
 
+// Two lists are equal only where they read the same origins in the same order, each compared by
+// its canonical string; equal host names alone are not equal origins.
+func TestOriginsEqualComparesEachOriginInOrder(t *testing.T) {
+	for _, row := range []struct {
+		name  string
+		other Origins
+		equal bool
+	}{
+		{"the same list", NewOrigins("https://a.example.test", "https://b.example.test"), true},
+		{"the server list with its trailing slash trimmed", ServerOrigins("https://a.example.test/", []string{"https://b.example.test"}, nil), true},
+		{"the same origins in another order", NewOrigins("https://b.example.test", "https://a.example.test"), false},
+		{"another scheme on the same hosts", NewOrigins("http://a.example.test", "https://b.example.test"), false},
+		{"another port on the same hosts", NewOrigins("https://a.example.test:8443", "https://b.example.test"), false},
+		{"one origin fewer", NewOrigins("https://a.example.test"), false},
+		{"no origins", Origins{}, false},
+	} {
+		if got := twoOrigins.Equal(row.other); got != row.equal || row.other.Equal(twoOrigins) != row.equal {
+			t.Errorf("%s: Equal = %t, want %t both ways", row.name, got, row.equal)
+		}
+	}
+	if !(Origins{}).Equal(NewOrigins("")) {
+		t.Error("two lists that name no origin are not equal")
+	}
+}
+
 // A URL of a host that is no origin of this Dispatch is an ordinary link, kept as a URL reference,
 // however Dispatch-shaped its path; and so is one of an origin's host under another scheme.
 func TestAURLOfAnotherHostIsNoReference(t *testing.T) {

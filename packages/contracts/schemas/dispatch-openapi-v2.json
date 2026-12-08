@@ -101,7 +101,7 @@
     },
     "/api/v2/_test/agents/{session_id}/stream/publish": {
       "post": {
-        "description": "Test hook: publish one frame to a session's conversation viewers on every process.",
+        "description": "Test hook: publish one frame or seed an earlier page on every process's in-memory agent relay.",
         "operationId": "postApiV2TestAgentsBySessionIdStreamPublish",
         "parameters": [
           {
@@ -120,6 +120,13 @@
             }
           },
           {
+            "name": "before",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "name": "session",
             "in": "query",
             "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
@@ -129,7 +136,7 @@
           }
         ],
         "requestBody": {
-          "description": "the frame to publish, read whole and published unparsed; under ?as=responder it is read as {\"responding\": bool} instead",
+          "description": "the frame or history page, read whole without parsing; under ?as=responder it is read as {\"responding\": bool} instead",
           "content": {
             "application/json": {
               "schema": {
@@ -1933,6 +1940,110 @@
           "UNAUTHORIZED": 401
         },
         "x-write-scope": "session"
+      }
+    },
+    "/api/v2/agents/{session_id}/stream/history": {
+      "get": {
+        "description": "Relay one page of earlier conversation frames from the named session, oldest first. Send the opaque before cursor, or before=probe to check for history support without reading turns. A successful probe returns an empty frames array. Dispatch does not store or cache the page. A missing, timed-out or invalid reply is 409 AGENT_HISTORY_NO_ANSWER. A relay failure is 503 STREAM_UNAVAILABLE. Like the live socket, this route does not accept read-only credentials.",
+        "operationId": "getApiV2AgentsBySessionIdStreamHistory",
+        "parameters": [
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AgentStreamHistoryResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad Request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/QueryKeyUnknownBody"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ErrorBody"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-refusal-codes": {
+          "ACTOR_SESSION_MISMATCH": 403,
+          "AGENT_HISTORY_NO_ANSWER": 409,
+          "APPROVE_ONLY_TOKEN": 403,
+          "AS_OF_TOKEN_NOT_SERVED": 403,
+          "BROKER_TOKEN_KEY_MISMATCH": 401,
+          "BROKER_TOKEN_NOT_ACTIVE": 401,
+          "BROKER_TOKEN_NOT_A_SESSION": 401,
+          "BROKER_TOKEN_PROOF_INVALID": 401,
+          "BROKER_TOKEN_RATE_LIMITED": 429,
+          "BROKER_UNAVAILABLE": 503,
+          "IDENTITY_ERROR": 500,
+          "INTERNAL": 500,
+          "INVALID_QUERY": 400,
+          "INVALID_UTF8": 400,
+          "NO_IDENTITY": 401,
+          "NUL_CHARACTER": 400,
+          "OAUTH_SCOPE_REQUIRED": 403,
+          "OIDC_ISSUER_UNAVAILABLE": 503,
+          "OIDC_TOKEN_INVALID": 401,
+          "QUERY_KEY_UNKNOWN": 400,
+          "READ_ONLY_TOKEN": 403,
+          "RESULTS_ONLY_TOKEN": 403,
+          "SESSION_ID_INPUT": 400,
+          "SIGNIN_UNAVAILABLE": 503,
+          "STREAM_UNAVAILABLE": 503,
+          "TOKEN_REVOKED": 401,
+          "UNAUTHORIZED": 401
+        }
       }
     },
     "/api/v2/artifacts/{id}": {
@@ -4665,7 +4776,7 @@
     },
     "/api/v2/artifacts/{id}/versions/{number}": {
       "get": {
-        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
+        "description": "One version of a document, a file or an image, of any owner. A document version answers as JSON; a file or an image version answers its bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, so no upload runs as a script (a browser may still reuse unasked, for up to a year, a copy it stored under a JavaScript type from an earlier release, but not a download=true copy, which it asks for again), with Content-Disposition: attachment naming the artifact's name, -v\u003cnumber\u003e before the extension for an older version (report-v2.pdf), and Cache-Control: private, max-age=31536000, immutable. download=true answers with Content-Disposition: attachment under that name and Cache-Control: private, no-cache, and a document as its Markdown, text/markdown, its name ending in .md when the stored name has no Markdown extension. A version's author carries proven: true only when the credential of every write that author made to the version proved it. include=blocks adds to a document version's JSON that version's typed blocks, each under the id its opening line writes, with byte ranges into the markdown of the same answer: the version as this build renders it. 404 VERSION_NOT_FOUND for a number that names no version of it, 404 ARTIFACT_NOT_FOUND.",
         "operationId": "getApiV2ArtifactsByIdVersionsByNumber",
         "parameters": [
           {
@@ -4726,7 +4837,7 @@
             }
           },
           "200": {
-            "description": "a file version answers that file's bytes under its own content type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
+            "description": "a file version answers that file's bytes under its own content type, or text/plain; charset=utf-8 where that type is a JavaScript type, named by Content-Disposition (serveFileVersion); with download=true a document version answers its Markdown as text/markdown; only a document version read without that parameter carries the JSON above",
             "content": {
               "*/*": {},
               "application/json": {
@@ -9170,7 +9281,7 @@
     },
     "/api/v2/going-actions": {
       "get": {
-        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
+        "description": "The catalogue of operations an agent may propose on Dispatch's graph, at their /api/v2 routes: every tool spec agents operate Dispatch with that writes but dispatch_review, dispatch_answer, dispatch_settle, dispatch_state, dispatch_premortem_convert, dispatch_project_update, dispatch_spec_source, dispatch_architecture_source and dispatch_api, and not dispatch_lens, dispatch_finding, dispatch_risk, dispatch_constraint and dispatch_pointer, whose /api/v1 routes have no /api/v2 route yet, each carried whole - its own name (action), its own description, the arguments it takes (request), each with the bounds its spec states, min and max (a text's length in UTF-16 units, a list's count of items or a number's value, both left out where it states none), with an example call, the /api/v2 rows it writes in the order a call is matched against them (routes), and the graph relations its verbs write. A route's body is the fixed part of the body a call of it sends beside the action's arguments, such as {\"state\": \"resolved\"} on PUT /api/v2/asks/{id}/state; an argument that picks between two routes of one action is sent to neither. It leaves them out on purpose: a review records an approval or a changes request in a person's name, an answer records a person's answer to an ask in their name, dispatch_settle, written by a person's credential, records that the person settled a proposal, which is the person's own call, dispatch_state moves a node out of settled, which undoes a settle, or into gone, which is final, dispatch_premortem_convert retires a document once and moves its address to the lens it writes in its place, dispatch_project_update turns a check of a project on or off (its proven-sessions setting), dispatch_spec_source names which repositories' approved spec a project holds (its spec sources), dispatch_architecture_source names which repositories' architecture model a project holds (its architecture sources), dispatch_api sends a request of any route of the table under /api/v1, the writes the catalogue leaves out among them, and the loop that proposes operations must never propose any of them. The actions are on one page unless the request names a limit (any of 1 or more) or an offset; {items, total, limit, offset}.",
         "operationId": "getApiV2GoingActions",
         "parameters": [
           {
@@ -10182,7 +10293,7 @@
         }
       },
       "patch": {
-        "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside status-change options) or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. rank names before, after, or both: visible issues of any project in board order (rank bytes, created_at, key). A missing or hidden neighbour is 400 RANK_INPUT, rank neighbor does not exist; self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet issue.updated on each rewritten issue with this move as its cause. A move whose placement changes at each of three attempts, or a move next to equal ranks while an earlier release still serves, is retryable 409 RANK_CONTENDED with nothing applied. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND.",
+        "description": "Change an issue, a bearer naming its session in actor: title (over 1000 characters is 400 CAP_EXCEEDED), status, priority, labels (or labels_add, which adds to the labels the issue holds when the write commits rather than replacing them; not with labels), route, parent, blocked_by, advances (with advances_revision, the revision the read gave, for a whole-set write), rank, assignee (the email of a person who has signed in, or null; anyone may reassign), external_links, repo, due_date (YYYY-MM-DD, 0001-01-01 to 9999-12-31, or null to clear; a day in the past is taken; any other value is 400 DUE_DATE_INPUT; refused 409 ISSUE_CLOSED on a closed issue and 400 STATUS_CHANGE_INPUT beside status-change options) or components; design_gates, the whole set of documents its design-gate steps record, step one of decisions, criteria and spec, artifact_id the document that step's gate recorded and holds whether the deployment's gate holds the issue's tree on that step (left out or null, stored as null, which the superseded_approval advice answers by the project's gated_steps), or [] for none; a design_gates write of any set appends no event and notifies nobody; and refuse_open_foreign_children, true beside a status of retro or done, which the Legion daemon's acceptance writes send: while a child of another project is open (any status but done and icebox), the write changes nothing and is 409 FOREIGN_CHILD_OPEN, naming in issues, in key order, each such child but one of a private project that the request's credential, naming one project, does not name, so issues can be empty. A design_gates step named twice, or an empty artifact_id, and refuse_open_foreign_children beside any other status, are 400 INVALID_ISSUE. rank names before, after, or both: visible issues of any project in board order (rank bytes, created_at, key). An existing neighbour in the moved issue's own project counts as seen; only a neighbour of another project uses the writer's visibility rule. A missing neighbour or an unseen neighbour of another project is 400 RANK_INPUT, rank neighbor does not exist; self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet issue.updated on each rewritten issue with this move as its cause. A move whose placement changes at each of three attempts, or a move next to equal ranks while an earlier release still serves, is retryable 409 RANK_CONTENDED with nothing applied. Closing the issue (status done) withdraws the open asks it holds, each recorded resolved with resolution kind withdrawn naming the closer, and releases its claim; reopening it opens those asks again. expected_sequence makes the write conditional: 409 ISSUE_CHANGED when the issue's last event is no longer that sequence. A parent that would make the issue its own ancestor, and a parent or blocked_by that would make it wait on itself, are 409 ISSUE_CYCLE. With the parent-status rule on, a change that breaks it is 409 PARENT_STATUS_CONFLICT. Without status-change options, answers the issue with advice; a patch that changes nothing appends no event. With include_children, unlink_children, include_parent or dry_run true, send status and optionally expected_sequence and actor; an option sent as false asks for nothing and is taken as absent. The server checks the plan, then changes each affected issue in a separate transaction, keeping the sequence fence and the progress of a keyed attempt. A dry run returns the plan without writing. A refusal of the status change carries the changes that committed before it, but one answered before the options are read carries no changed. Closing with include_children requires a browser sign-in. On an issue Legion runs, a close, a reopen and a labels or parent write that takes the issue out of Legion (unlink_children among them) are 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person, no architect of the issue or of an issue above it, and not the session of the project's Legion daemon. A move under a parent, after which Legion runs the issue, is 403 DOCUMENT_WRITER_NOT_ARCHITECT from a session that is no person and no architect of the new parent or of an issue above it; a move under a parent of another project is judged as a root of the issue's own project, which this check does not judge. When Legion runs the issue, or an issue under it, before the move, the move is 403 DOCUMENT_WRITER_NOT_ARCHITECT too, wherever the new parent is, from a session that is no person and no architect of each such issue or of an issue above it where it stands. Neither check of a move passes the session of the project's Legion daemon. These checks hold only once a role-holder publication has marked the issue's project, and while the project's proven_sessions is on it also refuses an architect's or the daemon's session on a credential that does not prove it. With DISPATCH_LEGION_STATUS_SCOPE on, writes of a Legion issue (one that carries the legion label in any case, or is under an issue of its own project that does) need a credential that holds the person scope or legion-status: a status write (the status the issue holds included) where the issue is a Legion issue before the call or after it, the removal of its legion label, and a move after which it is no longer a Legion issue. A credential that holds neither is 403 LEGION_STATUS_SCOPE_REQUIRED, with an insufficient_scope challenge naming legion-status, decided before PARENT_STATUS_CONFLICT and before the write's first field or event (in the status-change form, before its first step), though in the plain form a refused close can still have settled the issue's documents. The exception is the owning architect's status write: a broker-issued token whose session the Legion daemon's own token published as the architect of an issue above, of the issue's own project, before the call and after it, writes done, backlog, icebox or triage, with neither unlink_children nor include_parent and not done with include_children. When the request's credential names one project, the status-change form leaves out each issue of a private project that the credential does not name, and each issue that it reaches only through such an issue (a descendant below it, or an ancestor above it): it does not move or unlink those issues, and neither its answer nor its dry run names them, and the issues of a 409 PARENT_STATUS_CONFLICT leave out such an issue, so they can be empty. A priority of 0 needs the p0 scope or the project's registered controller on its own broker credential when the write makes the issue's own priority 0. Without either, the write is 403 OAUTH_SCOPE_REQUIRED naming p0, under a WWW-Authenticate challenge for p0, before the refusals that read the issue (409 ISSUE_CHANGED and 409 ISSUE_CLOSED among them), and writes no field of the issue and no event of it. An issue with no priority of its own takes the priority of the nearest issue above it that has one (resolved_priority). A move under a parent that changes the issue from non-P0 to inherited P0 needs the p0 scope unless the written project's registered controller uses its own broker credential. A clear of the issue's own priority (priority null) needs the p0 scope when the issue goes from non-P0 to inherited P0, unless the written project's registered controller uses its own broker credential. Non-P0 means a resolved priority of 1 to 3 or none. Each descendant that takes its priority through the issue also becomes P0. The controller's credential must prove the registered session. Without either authority, Dispatch refuses such a move or clear at the same step as setting priority 0. It returns 403 OAUTH_SCOPE_REQUIRED with a WWW-Authenticate challenge for p0 and writes no issue field or event. The check reads the whole chain above the issue as the write leaves it, its issues of projects the credential cannot see included. A move that leaves each resolved priority as it was needs no scope, as a move of an issue that keeps a priority of its own does, and a move that sets no parent (parent null) needs no p0 either, since a detach only turns a priority that the issue took from above into none; nor does unlink_children, since a child it makes a root keeps its own priority and a child with none then takes none. For a close that names priority 0, clears the issue's own priority or names a parent, from a credential without p0, the write checks the issue's priorities and controller authority before it settles the issue's documents. If the priority or controller changes after that read, a close can settle the documents and then be refused. A write that keeps priority 0 on an issue that holds it, lowers it or sets 1 to 3 needs no scope; a priority that an issue above the issue has is none of its own. 404 ISSUE_NOT_FOUND.",
         "operationId": "patchApiV2IssuesByKey",
         "parameters": [
           {
@@ -25027,6 +25138,37 @@
         ],
         "type": "object"
       },
+      "AgentStreamHistoryResponse": {
+        "additionalProperties": false,
+        "properties": {
+          "earlier": {
+            "type": "string"
+          },
+          "frames": {
+            "items": {},
+            "type": "array"
+          },
+          "kind": {
+            "enum": [
+              "history"
+            ],
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "v": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "kind",
+          "session_id",
+          "frames"
+        ],
+        "type": "object"
+      },
       "AgentToken": {
         "additionalProperties": false,
         "properties": {
@@ -25228,6 +25370,35 @@
         },
         "required": [
           "installed"
+        ],
+        "type": "object"
+      },
+      "ApprovalGateLine": {
+        "additionalProperties": false,
+        "properties": {
+          "approval": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ArtifactApproval"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "artifact_id": {
+            "type": [
+              "null",
+              "string"
+            ]
+          },
+          "step": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "artifact_id",
+          "approval"
         ],
         "type": "object"
       },
@@ -25939,6 +26110,61 @@
           "not_architectural",
           "components_without_work",
           "retired_links"
+        ],
+        "type": "object"
+      },
+      "ArtifactApproval": {
+        "additionalProperties": false,
+        "properties": {
+          "ask_id": {
+            "type": "string"
+          },
+          "at": {
+            "type": "string"
+          },
+          "by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "content_sha256": {
+            "type": "string"
+          },
+          "content_sha256_source": {
+            "type": "string"
+          },
+          "documents": {
+            "items": {
+              "$ref": "#/components/schemas/AskApprovalDocument"
+            },
+            "type": "array"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "latest_version": {
+            "type": "integer"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "requested_by": {
+            "$ref": "#/components/schemas/Actor"
+          },
+          "seq": {
+            "type": "integer"
+          },
+          "state": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer"
+          },
+          "waiting_on": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "state",
+          "latest_version"
         ],
         "type": "object"
       },
@@ -39599,6 +39825,12 @@
           "anchor": {
             "$ref": "#/components/schemas/Anchor"
           },
+          "approval_gate": {
+            "items": {
+              "$ref": "#/components/schemas/ApprovalGateLine"
+            },
+            "type": "array"
+          },
           "deleted_at": {
             "format": "date-time",
             "type": "string"
@@ -46510,6 +46742,7 @@
       "ACTOR_SESSION_MISMATCH": 403,
       "ADVANCES_INPUT": 400,
       "ADVANCES_REVISION": 409,
+      "AGENT_HISTORY_NO_ANSWER": 409,
       "AGENT_NO_ANSWER": 409,
       "AGENT_SECRETS_ACCOUNT_TOKEN_UNREADABLE": 500,
       "AGENT_SECRETS_REFUSAL_UNDECLARED": 502,

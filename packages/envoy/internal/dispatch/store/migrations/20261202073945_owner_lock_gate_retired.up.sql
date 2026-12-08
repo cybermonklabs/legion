@@ -2,8 +2,13 @@
 -- Refuse protocol-0 builds at registration and publish, and retire the owner lock gate.
 -- Protocol-1 releases still publish and register, and still call owner_lock with the old
 -- signature and result columns, so an image rollback to a protocol-1 release needs no SQL.
--- The migration locks both small fleet tables against writes until commit. Dropping a trigger
--- takes its table's ACCESS EXCLUSIVE lock; dropping the old mark table takes its own.
+-- The last release's api.retiredBuild SELECT reads dashboard_builds then server_processes in
+-- ACCESS SHARE. Its Deregister/prune DELETE takes server_processes then updates dashboard_builds
+-- through server_processes_last_live in ROW EXCLUSIVE (20261130115613). SHARE ROW EXCLUSIVE
+-- permits the reader and follows the writer's order. Keep the existing protocol-0 WHEN triggers
+-- and replace their functions below, so no statement needs ACCESS EXCLUSIVE or a lock upgrade.
+-- A heartbeat's UPDATE waits behind the migration while its SELECT's ACCESS SHARE remains
+-- compatible; its 2-second transaction timeout and next 5-second beat still apply.
 lock table public.server_processes, public.dashboard_builds in share row exclusive mode;
 
 -- A process with a lapsed heartbeat can try to register again and keeps serving even if that
@@ -44,29 +49,26 @@ select public.owner_lock_gate_retirement_refuse();
 
 drop function public.owner_lock_gate_retirement_refuse();
 
-drop trigger dashboard_builds_owner_lock_legacy_arrival on public.dashboard_builds;
-drop trigger server_processes_owner_lock_legacy_arrival on public.server_processes;
-drop function public.owner_lock_legacy_arrival();
-drop function public.owner_lock_legacy_registration();
-
-create function public.owner_lock_protocol_refused() returns trigger language plpgsql as $$
+-- Keep both BEFORE INSERT ... WHEN (new.owner_lock_protocol = 0) triggers permanently: replacing
+-- their functions needs no stronger table lock. Default 0 still catches an earlier build that
+-- omits the protocol, including an upsert before conflict handling, without changing history.
+create or replace function public.owner_lock_legacy_arrival() returns trigger language plpgsql as $$
 begin
   raise exception using
     errcode = 'check_violation',
-    message = pg_catalog.format('%s refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later', tg_table_name);
+    message = pg_catalog.format('%s refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)', tg_table_name);
 end $$;
 
--- Keep default 0 so the trigger sees an earlier build even when it omits the protocol. The
--- BEFORE INSERT triggers also catch upserts before conflict handling, and leave history alone.
-create trigger dashboard_builds_owner_lock_protocol_refused before insert on public.dashboard_builds
-  for each row when (new.owner_lock_protocol = 0) execute function public.owner_lock_protocol_refused();
+-- This refusal takes no gate lock, writes no mark and needs no lock_timeout setting.
+create or replace function public.owner_lock_legacy_registration() returns trigger language plpgsql as $$
+begin
+  raise exception using
+    errcode = 'check_violation',
+    message = pg_catalog.format('%s refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)', tg_table_name);
+end $$;
 
-create trigger server_processes_owner_lock_protocol_refused before insert on public.server_processes
-  for each row when (new.owner_lock_protocol = 0) execute function public.owner_lock_protocol_refused();
-
--- Exclusive and shared take each hash once in hash order and return one row. Try visits the
--- keys in caller order and returns a row for each lock it took. The old window arguments are
--- unused, and the old fleet flag is always false.
+-- The previous release still passes the two window arguments and reads legacy_fleet, so the
+-- arguments and the result columns stay.
 create or replace function public.owner_lock(lock_mode text, lock_namespace integer, lock_keys text[],
     legacy_window_secs double precision, mark_window_secs double precision)
 returns table (locked_key text, legacy_fleet boolean)
@@ -104,6 +106,8 @@ begin
   return next;
 end $$;
 
-drop function public.owner_lock_fleet(double precision, double precision);
-drop function public.owner_lock_fleet_read(double precision, double precision);
-drop table public.owner_lock_legacy_mark;
+-- Keep owner_lock_fleet, owner_lock_fleet_read and owner_lock_legacy_mark unchanged for one
+-- release. An in-flight call of the last release's owner_lock body can resume after this
+-- migration commits and still needs all three objects. This build's owner_lock above uses none
+-- of them. A later release drops them once this release is the last release (expand, then
+-- contract).

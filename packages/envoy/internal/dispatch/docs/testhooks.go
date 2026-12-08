@@ -9,7 +9,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	"github.com/reearth/ygo/crdt"
 
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -59,14 +58,16 @@ func (s *Service) InjectUnknownElementForTest(ctx context.Context, artifactID st
 // the document stamps none and writes nothing. It is mounted only through Dispatch's test-hook
 // route.
 func (s *Service) InjectEmptiedTaskForTest(ctx context.Context, artifactID string) error {
-	list := &pmdoc.Node{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+	item := pmdoc.Attrs{Core: pmdoc.ListItemAttrs{Checked: pmdoc.Some(false), Label: pmdoc.Some("•"), ListType: pmdoc.Some("bullet"), Spread: pmdoc.Some(false)}}
+	tight := pmdoc.Attrs{Core: pmdoc.BulletListAttrs{Spread: pmdoc.Some(false)}}
+	list := &pmdoc.Node{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
 		Type:  "list_item",
-		Attrs: pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+		Attrs: item,
 		Children: []*pmdoc.Node{
 			{Type: "paragraph"},
-			{Type: "bullet_list", Attrs: pmdoc.Attrs{"spread": false}, Children: []*pmdoc.Node{{
+			{Type: "bullet_list", Attrs: tight, Children: []*pmdoc.Node{{
 				Type:     "list_item",
-				Attrs:    pmdoc.Attrs{"checked": false, "label": "•", "listType": "bullet", "spread": false},
+				Attrs:    item,
 				Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "B"}}}},
 			}}},
 		},
@@ -118,16 +119,6 @@ func (s *Service) AfterSettleVersionWriteForTest(hook func(room string) error) {
 // reads it unlocked.
 func (s *Service) BeforeSettleStartForTest(hook func(room string)) {
 	s.beforeSettleStart = hook
-}
-
-// ObserveCreateDebtPaymentsForTest sets observe, which each payment of a created spec's first
-// index (payFirstIndex: an edit's, payCreatedSpecDebt, and a write route's, PayCreatedSpecIndex)
-// runs in the payment's own transaction before it reads the debt, and the function observe
-// answers, which runs in that transaction once the payment has returned, with whether it indexed
-// the spec. Tests in package api read there what the payment wrote, beside the write it pays for.
-// It is set before the service pays anything, since a payment reads it unlocked.
-func (s *Service) ObserveCreateDebtPaymentsForTest(observe func(ctx context.Context, tx pgx.Tx) func(indexed bool)) {
-	s.createDebtPayment = observe
 }
 
 // ResumeOwedSettlementsForTest runs one pass of the settlement resumption
@@ -246,7 +237,7 @@ func AppendRenderOnlySchemaViolationForTest(ctx context.Context, database *store
 	fragment := doc.GetXmlFragment(fragmentName)
 	tree := &pmdoc.Node{Type: "doc", Children: []*pmdoc.Node{{
 		Type:     "callout",
-		Attrs:    pmdoc.Attrs{"kind": "note"},
+		Attrs:    pmdoc.Attrs{Block: pmdoc.BlockValues{"kind": "note"}},
 		Children: []*pmdoc.Node{{Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "Unreadable callout"}}}},
 	}}}
 	if err := doc.TransactE(func(transaction *crdt.Transaction) error {

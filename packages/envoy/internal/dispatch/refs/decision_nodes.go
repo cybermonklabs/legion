@@ -16,13 +16,17 @@ import (
 )
 
 // The block types the typed-node pass reads: a decision and a reading, whose blocks are nodes of
-// their own type's supertag, and an ask, whose block's shaped
-// hangs on the ask's node and whose answer is the decision a reading in it reads.
+// their own type's supertag, and an ask, a type that waits on a person (pmdoc.TypeWaitsOnPerson),
+// whose block's shaped hangs on the ask's node and whose answer is the decision a reading in it
+// reads.
 const (
 	decisionType = "decision"
 	readingType  = "reading"
-	askType      = "ask"
 )
+
+// askRefKind is the kind of a `dispatch://KEY/ask/<id>` reference (text.Ref.Kind), which names an
+// ask and is no block type.
+const askRefKind = "ask"
 
 // DecisionSupertag and ReadingSupertag are the supertags of a decision's and a reading's block
 // node, their types' own, where every other block's node carries BlockSupertag
@@ -229,7 +233,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 	var readingAsks []string
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != decisionType && node.Type != askType {
+		if node.Type != decisionType && !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		id := TypedBlockID(node)
@@ -254,13 +258,13 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 			readings = append(readings, heldReading{id: reading, holder: id, holderType: node.Type})
 			holds = true
 		}
-		if holds && node.Type == askType {
+		if holds && pmdoc.TypeWaitsOnPerson(node.Type) {
 			readingAsks = append(readingAsks, id)
 		}
 		return true
 	})
 	for _, pointer := range pointers {
-		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && pointer.BlockType != askType) {
+		if pointer.Kind != TupleShaped || (pointer.BlockType != decisionType && !pmdoc.TypeWaitsOnPerson(pointer.BlockType)) {
 			continue
 		}
 		facts.shaped = append(facts.shaped, pointer)
@@ -280,7 +284,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 		facts.supertags[decision.id] = decisionType
 	}
 	for _, reading := range readings {
-		if reading.holderType == askType {
+		if pmdoc.TypeWaitsOnPerson(reading.holderType) {
 			ask, shows := shown[reading.holder]
 			if !shows || !ask.Answered {
 				continue
@@ -311,8 +315,7 @@ func DecisionFacts(ctx context.Context, q Queryer, artifactID string, record Ind
 // reading or an ask.
 func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 	for _, block := range blocks {
-		switch block.Type {
-		case decisionType, readingType, askType:
+		if block.Type == decisionType || block.Type == readingType || pmdoc.TypeWaitsOnPerson(block.Type) {
 			return true
 		}
 	}
@@ -325,19 +328,14 @@ func HoldsTypedBlocks(blocks []model.ArtifactBlock) bool {
 const TupleServes = "serves"
 
 // createdBlockTypes are the block types, beside the typed-node pass's, whose nodes an issue create
-// writes in its own transaction (PlanCreatedBlocks): a requirement, a check and a plan task. Each
-// is a node of the supertag block (TypedFacts.supertag), as the block index writes it.
+// past the inline bound writes in its own transaction (PlanCreatedBlocks): a requirement, a check
+// and a plan task. Each is a node of the supertag block (TypedFacts.supertag), as the block index
+// writes it.
 var createdBlockTypes = []string{"requirement", "check", "plan_task"}
 
 // CreatedBlockType reports whether a block of type typ is one whose node an issue create writes
 // (createdBlockTypes).
 func CreatedBlockType(typ string) bool { return slices.Contains(createdBlockTypes, typ) }
-
-// HoldsCreatedBlocks reports whether blocks hold a block whose node an issue create writes: a
-// requirement, a check or a plan task (CreatedBlockType).
-func HoldsCreatedBlocks(blocks []model.ArtifactBlock) bool {
-	return slices.ContainsFunc(blocks, func(block model.ArtifactBlock) bool { return CreatedBlockType(block.Type) })
-}
 
 // DecisionWords is a decision's own words, the text its text sum covers: decision, a decision
 // block node, rendered alone with the readings it closes with left out
@@ -354,15 +352,14 @@ func DecisionWords(decision *pmdoc.Node) (string, error) {
 
 // TypedBlockID is a typed block's id as the block index keys it (storedBlockID).
 func TypedBlockID(node *pmdoc.Node) string {
-	id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-	return storedBlockID(id)
+	return storedBlockID(node.ID())
 }
 
 // decisionOf is decision block node as decisionFact holds it.
 func decisionOf(id string, node *pmdoc.Node) decisionFact {
 	fact := decisionFact{id: id}
 	for index, name := range decisionValues {
-		switch value := node.Attrs[name].(type) {
+		switch value := node.Attrs.Block[name].(type) {
 		case string:
 			if value != "" {
 				fact.values[index] = &value
@@ -386,13 +383,13 @@ func decisionOf(id string, node *pmdoc.Node) decisionFact {
 func writtenTies(id string, node *pmdoc.Node, attributes pmdoc.BlockAttributes) []Pointer {
 	var ties []Pointer
 	for _, attribute := range attributes {
-		written, _ := node.Attrs[attribute.Name].(string)
+		written, _ := node.Attrs.Block[attribute.Name].(string)
 		if attribute.Server || written == "" {
 			continue
 		}
 		switch attribute.Kind {
 		case pmdoc.BlockAttributeAsk:
-			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askType {
+			if ref, ok := text.ParseRef(written, text.Origins{}); ok && ref.Kind == askRefKind {
 				ties = append(ties, Pointer{Block: id, BlockType: decisionType, Kind: attribute.Name, Target: ref})
 			}
 		case pmdoc.BlockAttributeActor:
@@ -437,6 +434,10 @@ func foreignTies(issue string, ties ...[]Pointer) map[tieKey]struct{} {
 // (TypedFacts.pairs). A block no row holds, or whose row names no node yet, is absent.
 func namedAskRows(ctx context.Context, q Queryer, artifactID string, blocks map[string]string) (map[string]string, error) {
 	if len(blocks) == 0 {
+		return nil, nil
+	}
+	if _, pending := pendingArtifactAddress(ctx, artifactID); pending {
+		// Only the ledger's queued opening can name an ask of this new document.
 		return nil, nil
 	}
 	ids := make([]string, 0, len(blocks))
@@ -676,8 +677,9 @@ func (b BlockIndexing) heldAfter(index BlockIndex, links []indexedLink, placed m
 	return BlockIndex{blocks: blocks, respellable: index.respellable, links: links, stand: index.stand, placed: placed}
 }
 
-// PlanCreatedBlocks plans, for the first version of a spec an issue create writes (docs'
-// CreatedSpecNodes), the node of each requirement, check and plan task the version holds
+// PlanCreatedBlocks plans, for the first version of a spec an issue create writes past the inline
+// bound, whose blocks it leaves to the reconciliation (docs' CreatedSpecNodes), the node of each
+// requirement, check and plan task the version holds
 // (createdBlockTypes), its part_of and each serves it holds with that tie's block_refs row, in the
 // read phase of the create, which holds the project's owner lock: index is what the document's
 // block index holds, the Held of the transaction's typed-node pass (PlanDecisionNodes) or one

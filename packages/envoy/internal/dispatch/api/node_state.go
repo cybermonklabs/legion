@@ -58,6 +58,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 )
 
@@ -134,11 +135,12 @@ type stateTarget struct {
 }
 
 // askBlockQuery answers the document and the block id of the `:::ask` block whose block node the
-// store keys by kind $1 and address $2: its row of type ask in the document's block index, which
-// document_blocks_node_address (migration 20261111043000) finds. Any other node has no such row.
+// store keys by kind $1 and address $2: its row in the document's block index of a type that waits
+// on a person ($3, pmdoc.WaitingTypes), which document_blocks_node_address (migration
+// 20261111043000) finds. Any other node has no such row.
 const askBlockQuery = `
 	select artifact_id::text, block_id from document_blocks
-	where node_kind = $1 and node_address = $2 and type = 'ask'`
+	where node_kind = $1 and node_address = $2 and type = any($3)`
 
 // askHoldsState refuses a write on the block node of an `:::ask` block with 409 ASK_HOLDS_STATE
 // and returns nil for other nodes. It reads in the write's transaction (q), and only for nodes the
@@ -160,7 +162,7 @@ func askHoldsState(ctx context.Context, q refs.Queryer, who model.Actor, target 
 		return nil
 	}
 	var document, blockID string
-	err := q.QueryRow(ctx, askBlockQuery, target.end.kind, target.end.id).Scan(&document, &blockID)
+	err := q.QueryRow(ctx, askBlockQuery, target.end.kind, target.end.id, pmdoc.WaitingTypes()).Scan(&document, &blockID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -304,14 +306,6 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		return
 	}
 	defer tx.Rollback(ctx)
-	// The node may be a block of the issue's new spec, whose index the settlement still owes: the
-	// write pays it first (payOwedSpecIndexes), so the block is found, held and refused as it is
-	// after the settlement.
-	published, err := s.payOwedSpecIndexes(ctx, tx, key)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
 	at, err := transactionNow(ctx, tx)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
@@ -343,7 +337,6 @@ func (s *server) writeNodeStateAs(w http.ResponseWriter, r *http.Request, suppli
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	published()
 	WriteJSON(w, http.StatusOK, stateWritten(target, node, previous))
 }
 

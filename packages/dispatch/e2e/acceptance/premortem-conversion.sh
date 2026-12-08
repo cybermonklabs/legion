@@ -30,11 +30,9 @@
 # here and never printed), PROJECT (an existing project key), STORE_DSN (the server's own database,
 # which the command writes and psql reads; never DATABASE_URL, which a local Dispatch reads too) and
 # optionally DISPATCH_E2E_SERVER_BIN (the envoy-dispatch binary to run premortem-convert with,
-# default $TMPDIR/bin/envoy-dispatch, this head's build) and DISPATCH_E2E_SERVER_URL (the
-# server's own DISPATCH_SERVER_URL, which the command needs, default DISPATCH_URL). Every route
-# write is the agent bearer's, acting for a session of this run's own; the command writes as the
-# server's own credential. It closes the issues it wrote when the run ends, also when a check
-# fails. The other project it
+# default $TMPDIR/bin/envoy-dispatch, this head's build). Every route write is the agent bearer's,
+# acting for a session of this run's own; the command writes as the server's own credential. It
+# closes the issues it wrote when the run ends, also when a check fails. The other project it
 # creates takes PROJECT's default assignee as its own, and stays on the server, since no route
 # removes a project. Each unmet input is exit 2.
 #
@@ -54,9 +52,7 @@ usage() {
   cat >&2 <<'USAGE'
 Usage: DISPATCH_URL=http://127.0.0.1:8777 DISPATCH_TOKEN=e2e-token PROJECT=CORE \
          STORE_DSN=postgres://…/premortem?sslmode=disable \
-         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] \
-         [DISPATCH_E2E_SERVER_URL=<the server's DISPATCH_SERVER_URL, default DISPATCH_URL>] \
-         premortem-conversion.sh
+         [DISPATCH_E2E_SERVER_BIN=$TMPDIR/bin/envoy-dispatch] premortem-conversion.sh
        (DISPATCH_TOKEN_FILE=<file holding the bearer> in place of DISPATCH_TOKEN; STORE_DSN names
        the database the server at DISPATCH_URL serves, which the command writes and psql reads)
 USAGE
@@ -78,10 +74,6 @@ readonly database_url="$STORE_DSN"
 server_bin="${DISPATCH_E2E_SERVER_BIN:-${TMPDIR:-/tmp}/bin/envoy-dispatch}"
 [[ "$server_bin" == /* ]] || server_bin="$PWD/$server_bin"
 readonly server_bin
-# The command reads a dashboard link as a reference only at the server's own origins, so it refuses
-# to run without the server's URL; the server's DISPATCH_SERVER_URL is the origin run-server.sh
-# serves at, DISPATCH_URL, unless DISPATCH_E2E_SERVER_URL names the one it was given.
-readonly server_url="${DISPATCH_E2E_SERVER_URL:-$base}"
 [[ -x "$server_bin" ]] || {
   printf 'DISPATCH_E2E_SERVER_BIN names %s, which is not an executable file\n' "$server_bin" >&2
   usage
@@ -195,12 +187,12 @@ create_issue() {
   keys+=("$key")
 }
 
-# run_convert ARGS…: runs `envoy-dispatch premortem-convert ARGS` with DATABASE_URL=$STORE_DSN and
-# DISPATCH_SERVER_URL=$server_url as prefixes of that one command, what it prints in
-# $work/command.out and its errors in $work/command.err, and sets code to its exit status.
+# run_convert ARGS…: runs `envoy-dispatch premortem-convert ARGS` with DATABASE_URL=$STORE_DSN as a
+# prefix of that one command, what it prints in $work/command.out and its errors in
+# $work/command.err, and sets code to its exit status.
 run_convert() {
   code=0
-  DATABASE_URL="$database_url" DISPATCH_SERVER_URL="$server_url" "$server_bin" premortem-convert "$@" >"$work/command.out" 2>"$work/command.err" || code=$?
+  DATABASE_URL="$database_url" "$server_bin" premortem-convert "$@" >"$work/command.out" 2>"$work/command.err" || code=$?
 }
 
 # premortem_convert SECTION WHAT ARGS…: runs the command (run_convert); it exits 0 and prints its

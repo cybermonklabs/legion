@@ -17,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -331,6 +332,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
+	case row == &OwnerLockGate:
+		// Exercise the retained SQL helper, not a new Go take: the try is shared and
+		// exists only for an in-flight last-release owner_lock body.
+		var legacy bool
+		must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
+		if legacy {
+			t.Fatal("the compatibility fleet helper found an earlier build in an empty fleet")
+		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)
@@ -452,7 +461,8 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 }
 
 // Nonblocking tries cannot prove acquisition order with a wait deadline. The actual PostgreSQL
-// plan must sort and deduplicate numeric keys before evaluating the volatile try function.
+// plan must number the deduplicated numeric keys in ascending order and call the volatile try
+// function on each next key only after the one before it was granted.
 func TestTheIssueRanksTryTakesEachKeyOnceInKeyOrder(t *testing.T) {
 	t.Parallel()
 	pool := testPool(t, false)
@@ -467,7 +477,6 @@ func TestTheIssueRanksTryTakesEachKeyOnceInKeyOrder(t *testing.T) {
 	must(t, pool.QueryRow(ctx, "explain (verbose, format json) "+sql, args...).Scan(&plan))
 	// The full JSON is retained in verbose test output as PostgreSQL-version evidence.
 	t.Logf("PostgreSQL try-lock plan: %s", plan)
-	// This query deliberately leaves a Subquery Scan over a sorted grouped relation.
 	// Check the structural order below, rather than relying on the returned row order alone.
 	requireRankTryPlan(t, plan)
 	type grant struct {
@@ -493,13 +502,26 @@ func TestTheIssueRanksTryTakesEachKeyOnceInKeyOrder(t *testing.T) {
 			must(t, err)
 			defer tx.Rollback(context.Background())
 			got := read(tx, []string{high, low, high})
-			if len(got) != 2 || got[0].Project != low || got[1].Project != high || got[0].Key >= got[1].Key {
-				t.Fatalf("tries = %+v, want distinct ascending numeric keys", got)
+			// The try stops at the held key: holding the higher key, it gets the lower one first;
+			// holding the lower key, it never tries the higher one.
+			want := []grant{{Project: low, Granted: blocked != low}}
+			if blocked == high {
+				want = append(want, grant{Project: high})
 			}
-			for _, row := range got {
-				if row.Granted != (row.Project != blocked) {
-					t.Fatalf("held %s: %+v", blocked, got)
+			if len(got) != len(want) || len(got) == 2 && got[0].Key >= got[1].Key {
+				t.Fatalf("held %s: tries = %+v, want ascending numeric keys up to the held one", blocked, got)
+			}
+			for i := range got {
+				if got[i].Project != want[i].Project || got[i].Granted != want[i].Granted {
+					t.Fatalf("held %s: tries = %+v, want %+v", blocked, got, want)
 				}
+			}
+			var locks int
+			must(t, pool.QueryRow(ctx, `select count(*) from pg_locks
+				where pid = $1 and database = (select oid from pg_database where datname = current_database())
+					and locktype = 'advisory'`, tx.Conn().PgConn().PID()).Scan(&locks))
+			if locks != len(got)-1 {
+				t.Fatalf("held %s: the try holds %d advisory locks, want the %d it was granted", blocked, locks, len(got)-1)
 			}
 		})
 	}
@@ -517,35 +539,12 @@ func TestTheIssueRanksTryTakesEachKeyOnceInKeyOrder(t *testing.T) {
 	}
 }
 
+// requireRankTryPlan holds the try-lock plan to taking each distinct numeric key once, in
+// ascending order, up to its first refused key.
 func requireRankTryPlan(t *testing.T, raw []byte) {
 	t.Helper()
-	type node struct {
-		Type     string   `json:"Node Type"`
-		Strategy string   `json:"Strategy"`
-		Output   []string `json:"Output"`
-		SortKey  []string `json:"Sort Key"`
-		GroupKey []string `json:"Group Key"`
-		Plans    []node   `json:"Plans"`
-	}
-	var plans []struct{ Plan node }
-	must(t, json.Unmarshal(raw, &plans))
-	valid := false
-	if len(plans) == 1 && len(plans[0].Plan.Plans) == 1 {
-		root := plans[0].Plan
-		keys := root.Plans[0]
-		numeric := func(terms []string) bool {
-			return len(terms) == 1 && strings.Contains(terms[0], "hashtext(") &&
-				strings.Contains(terms[0], IssueRank.Key.First.Text) && strings.Contains(terms[0], "::bigint")
-		}
-		if strings.Count(strings.Join(root.Output, " "), "pg_try_advisory_xact_lock") == 1 && len(keys.Plans) == 1 {
-			child := keys.Plans[0]
-			valid = keys.Type == "Aggregate" && keys.Strategy == "Sorted" && numeric(keys.GroupKey) &&
-				child.Type == "Sort" && slices.Equal(keys.GroupKey, child.SortKey) ||
-				keys.Type == "Sort" && numeric(keys.SortKey) && child.Type == "Aggregate" && slices.Equal(keys.SortKey, child.GroupKey)
-			valid = valid && !strings.Contains(strings.Join(keys.Output, " ")+strings.Join(child.Output, " "), "pg_try_advisory_xact_lock")
-		}
-	}
-	if !valid {
-		t.Fatalf("try-lock call must consume sorted distinct bigint keys: %s", raw)
+	plan := explaintest.OnePlan(t, raw)
+	if problem := explaintest.RankTryPlanProblem(t, plan, IssueRank.Key.First.Text, "pg_try_advisory_xact_lock"); problem != "" {
+		t.Fatalf("the try-lock plan does not take each distinct numeric key in ascending order up to the first refused one: %s: %s", problem, raw)
 	}
 }

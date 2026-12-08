@@ -19,6 +19,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -44,6 +45,7 @@ func TestRankAcrossProjects(t *testing.T) {
 	t.Run("l", testCrossRankHiddenRun)
 	t.Run("m", testCrossRankEarlierProcess)
 	t.Run("n", testCrossRankContention)
+	t.Run("o", testCrossRankOwnPrivateProject)
 	t.Run("j", func(t *testing.T) {
 		handler, database, settle := newIssueAtCutServer(t)
 		priority := createTestPriority(t, handler, map[string]any{
@@ -892,6 +894,15 @@ func testCrossRankEqualRun(t *testing.T) {
 			r := newCrossRankRig(t, nil)
 			// Equal creation times make key, not creation order, decide the first two.
 			a, b := r.issue("AA", "M", 1), r.issue("BB", "M", 1)
+			// B, which the move rewrites, stands under a two-level chain of its own project whose
+			// cards rank before the M run and so stay out of it.
+			parent, grandparent := r.issue("BB", "L", 3), r.issue("BB", "K", 4)
+			reparentFormIssue(t, r.h, b, parent)
+			reparentFormIssue(t, r.h, parent, grandparent)
+			chain := []string{parent, grandparent}
+			if got := ancestorsOf(t, r.h, b); !slices.Equal(got, chain) {
+				t.Fatalf("the fixture's chain above %s is %v, want %v", b, got, chain)
+			}
 			if third {
 				r.issue("CC", "M", 2)
 			}
@@ -902,6 +913,16 @@ func testCrossRankEqualRun(t *testing.T) {
 			r.between(moved, a, b, true)
 			r.keepsOthers(before, moved)
 			r.events(before, moved)
+			// B's rewrite carries B's chain, parent first, as its ancestors.
+			var carried [][]string
+			for _, event := range resolvedLogEventsAfter(t, r.db, before.cursor) {
+				if event.key == b && event.kind == "issue.updated" {
+					carried = append(carried, event.payload.Ancestors)
+				}
+			}
+			if len(carried) != 1 || !slices.Equal(carried[0], chain) {
+				t.Errorf("the rewrite of %s carries ancestors %v, want one issue.updated carrying %v", b, carried, chain)
+			}
 			// The rank-v prefix before B must not be rewritten.
 			var rank string
 			if err := r.db.Pool.QueryRow(t.Context(), `select rank from issues where key = $1`, a).Scan(&rank); err != nil {
@@ -1157,7 +1178,7 @@ func testCrossRankOneNeighbour(t *testing.T) {
 func crossRankRunPause(name string) *storetest.StatementPause {
 	return storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
 		// EarlierRankLockOrder is read after the unlocked run and before any lock.
-		return s.Request == name && strings.Contains(s.SQL, "where rank_lock_order = 0")
+		return s.Request == name && strings.Contains(s.SQL, "from server_process_rank_lock_order")
 	})
 }
 
@@ -1284,7 +1305,7 @@ type crossRankChurn struct {
 type crossRankChurnRead struct{}
 
 func (c *crossRankChurn) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if strings.Contains(data.SQL, "where rank_lock_order = 0") {
+	if strings.Contains(data.SQL, "from server_process_rank_lock_order") {
 		return context.WithValue(ctx, crossRankChurnRead{}, true)
 	}
 	return ctx
@@ -1392,18 +1413,6 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 		t.Fatalf("find a real hash collision: %v", err)
 	}
 	p, q := pair[0], pair[1]
-	tried := []string{p, q, p + "A", p}
-	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, tried)
-	// The control: the same statement trying its keys in project-name order fails the plan
-	// check, whether or not its nonblocking tries could deadlock.
-	byKey := storetest.RankTrySQL()
-	byName := strings.Replace(byKey, "order by k", "order by p", 1)
-	if byName == byKey {
-		t.Fatalf("the equal-path try statement has no `order by k` to put in project-name order: %s", byKey)
-	}
-	explaintest.RequireControlFails(t, "the equal-path try statement ordered by project name", "the control",
-		"tries in numeric key order from tries in project-name order", nil,
-		func(tb testing.TB) { storetest.CheckRankTryKeyOrder(tb, t.Context(), r.db.Pool, byName, tried) })
 	middle := p + "A"
 	if !projectKeyPattern.MatchString(p) || !projectKeyPattern.MatchString(q) || !projectKeyPattern.MatchString(middle) || !(p < middle && middle < q) {
 		t.Fatalf("collision names cannot form P < R < T: %v, %s", pair, middle)
@@ -1411,11 +1420,25 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 	a, b := r.issue("ANCHOR", "M", 1), r.issue(middle, "M", 2)
 	c, d := r.issue("ANCHOR", "U", 3), r.issue(q, "U", 4)
 	x, y := r.issue(p, "z", 5), r.issue(middle, "y", 6)
+	guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
+	requireRankTryStopsAtTheLowestKey(t, r, guards, p, x, a, b)
+	tried := []string{p, q, middle, p}
+	storetest.RequireRankTryKeyOrder(t, t.Context(), r.db.Pool, tried)
+	// The control: the same statement numbering its keys by their projects' names, so that it
+	// tries them in project-name order, fails the plan check, whether or not its nonblocking tries
+	// could deadlock.
+	byKey := storetest.RankTrySQL()
+	byName := strings.Replace(byKey, "over (order by ", "over (order by min(p), ", 1)
+	if byName == byKey {
+		t.Fatalf("the equal-path try statement has no window `over (order by` to put in project-name order: %s", byKey)
+	}
+	explaintest.RequireControlFails(t, "the equal-path try statement ordered by project name", "the control",
+		"tries in numeric key order from tries in project-name order", nil,
+		func(tb testing.TB) { storetest.CheckRankTryKeyOrder(tb, t.Context(), r.db.Pool, byName, tried) })
 	ctx, cancel := crossRankContext(t)
 	defer cancel()
 	// Hold both numeric keys. Each move must abandon its owners and enter a separate wait
 	// on the lower key. EXPLAIN above, not this nonblocking schedule, proves try-call order.
-	guards := storetest.Reopened(t, r.db, func(config *pgxpool.Config) { config.ConnConfig.Tracer = nil })
 	one, err := guards.Pool.Begin(ctx)
 	if err != nil {
 		t.Fatal(err)
@@ -1453,6 +1476,76 @@ func testCrossRankCollidingProjectKeys(t *testing.T) {
 	requireCrossRankAnswer(t, trace, cy, ay)
 	r.between(x, a, b, true)
 	r.between(y, c, d, true)
+}
+
+// requireRankTryStopsAtTheLowestKey holds, on a connection of its own, the lowest of the rank
+// keys that the move of moved between after and before on project's board takes, and requires the
+// move's try of its rank locks (LockPlacement) to answer that key contended and to hold no key
+// above it: a try that went on past the refused key would hold a key that a move waiting for the
+// refused one then needs.
+func requireRankTryStopsAtTheLowestKey(t *testing.T, r *crossRankRig, guards *store.Store, project, moved, after, before string) {
+	t.Helper()
+	ctx := t.Context()
+	placement, err := rankorder.PlaceOnBoard(ctx, r.db.Pool, project, moved, rankorder.Place{After: &after, Before: &before})
+	if err != nil || !placement.Equal() {
+		t.Fatalf("equal placement of %s = %+v, %v", moved, placement, err)
+	}
+	type rankKey struct {
+		Project string
+		Key     int64
+	}
+	rows, err := r.db.Pool.Query(ctx, `select min(p), hashtext('issue-rank:' || p)::bigint as k
+		from unnest($1::text[]) as p group by k order by k`, placement.Projects())
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, err := pgx.CollectRows(rows, pgx.RowToStructByPos[rankKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(keys) < 2 {
+		t.Fatalf("the move of %s takes the rank keys %+v; want a key above the lowest", moved, keys)
+	}
+	holder, err := guards.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.Background())
+	if _, err := rankorder.Lock(ctx, holder, rankorder.Board(keys[0].Project)); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := guards.Pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	_, err = rankorder.LockPlacement(ctx, tx, placement)
+	var contended *rankorder.ContendedError
+	if !errors.As(err, &contended) || contended.Key != keys[0].Key {
+		t.Fatalf("the move's try with %s's key %d held answered %v; want that key contended", keys[0].Project, keys[0].Key, err)
+	}
+	rows, err = guards.Pool.Query(ctx, `select (classid::bigint << 32) | objid::bigint from pg_locks
+		where pid = $1 and database = (select oid from pg_database where datname = current_database())
+			and locktype = 'advisory' and objsubid = 1`, tx.Conn().PgConn().PID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	locked, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range keys[1:] {
+		if slices.Contains(locked, key.Key) {
+			t.Errorf("the try refused %s's key %d and went on to lock %s's key %d above it (it locks %v)",
+				keys[0].Project, keys[0].Key, key.Project, key.Key, locked)
+		}
+	}
+	if err := tx.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := holder.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
 }
 
 func testCrossRankHiddenRun(t *testing.T) {
@@ -1531,6 +1624,81 @@ func testCrossRankHiddenRun(t *testing.T) {
 	}
 }
 
+// An agent credential that lists no project sees no private project under the access rule, yet
+// withinProjectScope lets it write every project. The owner's personal token still moves an issue
+// next to a neighbour of its own private project, and is refused a self neighbour as before, while
+// an issue of another private project it may not see answers as a key that does not exist.
+func testCrossRankOwnPrivateProject(t *testing.T) {
+	const sealed = "SEALED"
+	rig := newPrivateProjectRig(t, testServerOptions{settle: time.Hour})
+	createTestProject(t, rig.handler, sealed)
+	first := rig.issue(t, privateTestProject, "Own neighbour", nil)
+	moved := rig.issue(t, privateTestProject, "Own move", nil)
+	later := rig.issue(t, privateTestProject, "Own later issue", nil)
+	public := rig.issue(t, brokerTestProject, "Public issue next to the neighbour", nil)
+	hidden := rig.issue(t, sealed, "Another private project's issue", nil)
+	rig.makePrivate(t)
+	// The token's owner owns both private projects, so only the token's empty list hides them.
+	seedExec(t, rig.database, "make another project private", `update projects set owner = $2, visibility = 'private' where key = $1`, sealed, brokerTestPerson)
+	r := &crossRankRig{t: t, h: rig.handler, db: rig.database}
+	for _, seed := range []struct{ key, rank string }{{first, "M"}, {public, "N"}, {later, "P"}, {hidden, "Q"}} {
+		seedExec(t, r.db, "own-project board", `update issues set rank = $2 where key = $1`, seed.key, seed.rank)
+	}
+	token := personalTokenOwnedBy(t, rig.database, brokerTestPerson)
+	// Resolve the writer as writeIssue does before its move, so no row below passes on a
+	// credential that the access rule lets see the private project.
+	resolving := httptest.NewRequestWithContext(t.Context(), http.MethodPatch, "/api/v1/issues/"+moved, nil)
+	resolving.Header.Set("Authorization", "Bearer "+token)
+	writer, err := rig.served.requestWriter(resolving, &model.Actor{Kind: "session", ID: actingSession})
+	if err != nil {
+		t.Fatalf("resolve the owner's personal token: %v", err)
+	}
+	caller := writer.actor
+	caller.Credential = writer.credential
+	viewer, err := access.Resolve(t.Context(), rig.database.Pool, caller)
+	if err != nil {
+		t.Fatalf("resolve what the owner's personal token sees: %v", err)
+	}
+	if writer.credential == nil || len(writer.credential.Projects) != 0 || writer.callerProject != "" || viewer.Person != brokerTestPerson ||
+		viewer.All || slices.Contains(viewer.Sees, privateTestProject) || slices.Contains(viewer.Sees, sealed) || !slices.Contains(viewer.Sees, brokerTestProject) {
+		t.Fatalf("the owner's personal token resolves as credential %+v and viewer %+v; want a list of no project that sees %s and neither private project",
+			writer.credential, viewer, brokerTestProject)
+	}
+	patch := func(version string, place map[string]string) *httptest.ResponseRecorder {
+		t.Helper()
+		return agentRequest(t, rig.handler, http.MethodPatch, "/api/"+version+"/issues/"+moved, personalTokenActorBody(map[string]any{"rank": place}), token)
+	}
+	for _, version := range []string{"v1", "v2"} {
+		seedExec(t, r.db, "move from the end of the board", `update issues set rank = 'y' where key = $1`, moved)
+		before := r.snapshot()
+		if keys := crossRankKeys(before.cards); slices.Index(keys, moved) == slices.Index(keys, first)+1 {
+			t.Fatalf("%s: %s already stands right after %s: %v", version, moved, first, keys)
+		}
+		answer := patch(version, map[string]string{"after": first})
+		if answer.Code != http.StatusOK {
+			t.Fatalf("%s: the owner's token moves %s after %s of its own private project: %d %s, want 200", version, moved, first, answer.Code, answer.Body)
+		}
+		r.between(moved, first, "", true)
+		r.keepsOthers(before, moved)
+		r.events(before, moved)
+		self := patch(version, map[string]string{"after": moved})
+		if code, text := refusalOf(t, self); self.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor must name another issue" {
+			t.Fatalf("%s: the owner's token names %s itself: %d %s, want 400 RANK_INPUT rank neighbor must name another issue", version, moved, self.Code, self.Body)
+		}
+		for _, side := range []string{"after", "before"} {
+			unseen := patch(version, map[string]string{side: hidden})
+			missing := patch(version, map[string]string{side: missingIssue})
+			if code, text := refusalOf(t, missing); missing.Code != http.StatusBadRequest || code != "RANK_INPUT" || text != "rank neighbor does not exist" {
+				t.Fatalf("%s %s: a key that does not exist: %d %s, want 400 RANK_INPUT rank neighbor does not exist", version, side, missing.Code, missing.Body)
+			}
+			if unseen.Code != missing.Code || unseen.Body.String() != missing.Body.String() {
+				t.Fatalf("%s %s: another private project's issue answers %d %s, and a key that does not exist %d %s, want one answer",
+					version, side, unseen.Code, unseen.Body, missing.Code, missing.Body)
+			}
+		}
+	}
+}
+
 func (r *crossRankRig) written() string {
 	r.t.Helper()
 	var state string
@@ -1551,9 +1719,14 @@ func testCrossRankEarlierProcess(t *testing.T) {
 	r := newCrossRankRig(t, trace)
 	a, b, moved := r.issue("AA", "M", 1), r.issue("BB", "M", 2), r.issue("PP", "z", 3)
 	low, high, other := r.issue("TT", "A", 4), r.issue("TT", "G", 5), r.issue("QQ", "y", 6)
-	seedExec(t, r.db, "current live build", `insert into server_processes
-		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, rank_lock_order, heartbeat_at)
-		values (gen_random_uuid(), 'this-build', '', '{}', $1, $2, now() + interval '1 hour')`, store.OwnerLockProtocol, processes.RankLockOrder)
+	seedExec(t, r.db, "current live build", `with registered as (
+		insert into server_processes
+			(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
+		values (gen_random_uuid(), 'this-build', '', '{}', $1, now() + interval '1 hour')
+		returning instance
+	)
+	insert into server_process_rank_lock_order (instance, rank_lock_order)
+	select instance, $2::integer from registered`, store.OwnerLockProtocol, processes.RankLockOrder)
 	var earlier string
 	if err := r.db.Pool.QueryRow(t.Context(), `insert into server_processes
 		(instance, commit, dashboard_build, signing_keys, owner_lock_protocol, heartbeat_at)
@@ -1604,7 +1777,7 @@ func testCrossRankContention(t *testing.T) {
 			reads := 0
 			target := index + 2
 			pauses[index] = storetest.NewStatementPause(func(s storetest.TracedStatement) bool {
-				if s.Request != name || !strings.Contains(s.SQL, "where rank_lock_order = 0") {
+				if s.Request != name || !strings.Contains(s.SQL, "from server_process_rank_lock_order") {
 					return false
 				}
 				reads++

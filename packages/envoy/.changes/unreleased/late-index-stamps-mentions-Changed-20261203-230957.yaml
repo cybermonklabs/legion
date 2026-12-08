@@ -1,0 +1,29 @@
+kind: Changed
+body: |-
+  When Dispatch's block-index reconciliation writes the index of a document version that its
+  write left to it (a version of more than 2,000 blocks, or one whose tree does not render as its
+  markdown), it appends a quiet `artifact.references_indexed` event about the document on the
+  version's own stream: its issue's for an issue document, the document's own for a project
+  document. The event names the version's new references in `references_changed`, and the
+  version's mentions take its id as their `source_seq`, so a reader of
+  `GET /api/v1/references?since=` or `GET /api/v2/references?after=` whose cursor passed the
+  version's own event still reads them. Before, those mentions carried the version's own event
+  id, older than the index, and such a reader missed them.
+  A rebuild or re-index of a version already indexed appends no event. It preserves existing
+  provenance and fills missing stamps on newly indexed mentions from the original version event,
+  or leaves them empty without one.
+  During a rolling release, a version an older build wrote and left to the reconciliation is
+  announced the same way when this build's reconciliation indexes it first: one
+  `artifact.references_indexed` right after the pass's revision fence, whose id each new mention
+  row takes in its insert. A version the older build indexed itself is no first index: this
+  build appends no event for it, and a mention row that holds a stamp keeps it. Both builds read
+  the current block-link stamp through the shared graph view. The immutable graph facts keep the
+  version's own event as their cause.
+  An issue create whose spec holds 2,000 blocks or fewer indexes it whole in its own
+  transaction, as before. A create past that bound still leaves the spec's blocks to the
+  reconciliation, and now writes the spec's requirement, check and plan task nodes, with their
+  `part_of` and `serves` tuples, in its own transaction, so a write against one of them finds it
+  right after the create.
+time: 2026-12-03T23:09:57Z
+custom:
+    Issue: pr6825

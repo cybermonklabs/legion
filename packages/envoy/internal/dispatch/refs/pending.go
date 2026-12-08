@@ -4,8 +4,7 @@ import "context"
 
 // Pending is what one transaction's write phase writes and no read of it can answer yet
 // (INFRA-636: a route decides everything in its read phase and sends every statement at Commit).
-// A write that indexes text naming a row it creates in the same transaction - the issue it opens
-// (an issue create with its index deferral off, which indexes its spec in its own transaction),
+// A write that indexes text naming a row it creates in the same transaction - the issue it opens,
 // the document it seeds, the ask settlement makes for a new question block, the version it writes
 // over a document - answers for that row here, so the reference resolves exactly as it will once
 // the batch has run. It is the ledger's overlays read from this side: docs.Ledger is the one
@@ -33,6 +32,12 @@ type Pending interface {
 	// PendingAsk is the same entries read by ask id rather than by document: the ask of id
 	// whose row this transaction writes, false when it writes none.
 	PendingAsk(id string) (PendingBlockAsk, bool)
+	// PendingArtifactAddress identifies only artifact UUIDs minted by this transaction.
+	// Stored documents whose versions or asks are queued are not pending artifacts.
+	PendingArtifactAddress(artifactID string) (DocumentAddress, bool)
+	// ReferenceReads is the stored-target reading made before a create's owner lock.
+	// Pending rows are merged when a target is used, never frozen into that reading.
+	ReferenceReads() *ReferenceReads
 }
 
 // PendingBlockAsk is one question block's ask whose row a transaction has queued, named by the
@@ -61,4 +66,18 @@ func WithPending(ctx context.Context, pending Pending) context.Context {
 func pendingOf(ctx context.Context) Pending {
 	pending, _ := ctx.Value(pendingContextKey{}).(Pending)
 	return pending
+}
+
+func referenceReadsOf(ctx context.Context) *ReferenceReads {
+	if pending := pendingOf(ctx); pending != nil {
+		return pending.ReferenceReads()
+	}
+	return nil
+}
+
+func pendingArtifactAddress(ctx context.Context, id string) (DocumentAddress, bool) {
+	if pending := pendingOf(ctx); pending != nil {
+		return pending.PendingArtifactAddress(id)
+	}
+	return DocumentAddress{}, false
 }

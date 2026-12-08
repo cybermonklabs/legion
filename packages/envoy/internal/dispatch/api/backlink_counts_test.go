@@ -10,7 +10,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -748,68 +747,6 @@ func TestIssueCreateNamesWhatItsSpecCited(t *testing.T) {
 	}
 	if !reflect.DeepEqual(created.Payload.ReferencesChanged, want) {
 		t.Fatalf("issue.created references_changed = %#v, want %#v", created.Payload.ReferencesChanged, want)
-	}
-
-	// The move the event reports is real: the cited ask's own count carries it.
-	asks := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+target.Key+"/asks", nil, "alice")
-	if asks.Code != http.StatusOK {
-		t.Fatalf("read asks: status=%d body=%s", asks.Code, asks.Body.String())
-	}
-	requireAskBacklinkCount(t, countsByAskID(decodeBody[[]askBacklinkCount](t, asks)), askID, 1)
-}
-
-// With the create's index deferral on, the create's spec moves counted edges when its index
-// settles, not when issue.created commits: issue.created names none of them, and the settlement's
-// event names what the spec cited (Verification v19, c-index-after-commit part (3)).
-func TestADeferredCreatesSettlementNamesWhatItsSpecCited(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{createIndexDeferral: true})
-	createReferenceAPIProject(t, handler, "CORE")
-	createReferenceAPIProject(t, handler, "OPS")
-	target := createReferenceAPIIssue(t, handler, "CORE")
-	targetKey := target.Key
-	askResponse := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+target.Key+"/asks", map[string]any{
-		"question": "Which rollout does the new work wait on?",
-	}, "alice")
-	if askResponse.Code != http.StatusCreated {
-		t.Fatalf("create ask: status=%d body=%s", askResponse.Code, askResponse.Body.String())
-	}
-	askID := decodeBody[writtenRecord](t, askResponse).ID
-
-	response := dispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]any{
-		"project": "OPS",
-		"title":   "Ship the rollout",
-		"spec": "# Ship the rollout\n\nBlocked on dispatch://" + target.Key + "/ask/" + askID +
-			" and dispatch://" + target.Key + ".\n",
-	}, "alice")
-	if response.Code != http.StatusCreated {
-		t.Fatalf("create citing issue: status=%d body=%s", response.Code, response.Body.String())
-	}
-	source := decodeBody[model.Issue](t, response)
-
-	events := dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+source.Key+"/events", nil, "alice")
-	if events.Code != http.StatusOK {
-		t.Fatalf("read events: status=%d body=%s", events.Code, events.Body.String())
-	}
-	created := referenceWriteEvent{}
-	for _, event := range decodeBody[[]referenceWriteEvent](t, events) {
-		if event.Type == "issue.created" && event.Seq >= created.Seq {
-			created = event
-		}
-	}
-	if created.Type == "" {
-		t.Fatalf("no issue.created event in %s", events.Body.String())
-	}
-	if got := created.Payload.ReferencesChanged; len(got) != 0 {
-		t.Fatalf("issue.created named spec references: %v", got)
-	}
-	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
-	want := []model.ChangedReference{
-		{Kind: "ask", ID: askID, IssueKey: &targetKey},
-		{Kind: "issue", ID: target.Key},
-	}
-	if got := createdSpecEventTargets(t, database, source); !reflect.DeepEqual(got, want) {
-		t.Fatalf("settlement references_changed = %#v, want %#v", got, want)
 	}
 
 	// The move the event reports is real: the cited ask's own count carries it.

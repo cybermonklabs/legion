@@ -291,22 +291,18 @@ const queueRecordExcerptsStatement = `
 // already. The previous build alone has the same window between its own version write's phases
 // and its own reconciliation.
 func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, held []Target, excerpts map[Target]model.GraphExcerpt) ([]Target, error) {
-	type storedExcerpt struct {
-		version     *int
-		block, text *string
-	}
 	rows, err := q.Query(ctx, excerptsMovedQuery, fromID, version)
 	if err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
 	defer rows.Close()
-	stored := make(map[Target]storedExcerpt)
+	stored := make(map[Target]storedReferenceExcerpt)
 	// unchecked is whether rule 3 applies, and owedWhole whether the document is owed whole; a
 	// document with no row reads neither, and then holds no stamped row either would apply to.
 	unchecked, owedWhole := false, false
 	for rows.Next() {
 		var target Target
-		var row storedExcerpt
+		var row storedReferenceExcerpt
 		if err := rows.Scan(&target.Kind, &target.ID, &row.version, &row.block, &row.text, &unchecked, &owedWhole); err != nil {
 			return nil, fmt.Errorf("scan a reference excerpt of %s: %w", fromID, err)
 		}
@@ -315,10 +311,71 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("read the reference excerpts of %s: %w", fromID, err)
 	}
+	return excerptsMoved(version, held, excerpts, stored, unchecked, owedWhole), nil
+}
+
+// ExcerptIndex is the stored excerpt state a transaction's queued writes leave on a pending
+// document. Its zero value is the known-empty state of a UUID minted in that transaction.
+// Moved uses the same verdict as ExcerptsMoved; Replaced applies the queued record or owe.
+type ExcerptIndex struct {
+	rows            map[Target]storedReferenceExcerpt
+	freshness, owed int
+}
+
+// Moved is ExcerptsMoved against this pending document's queued records.
+func (i ExcerptIndex) Moved(version int, held []Target, excerpts map[Target]model.GraphExcerpt) []Target {
+	return excerptsMoved(version, held, excerpts, i.rows, i.freshness < version, i.owed > i.freshness)
+}
+
+// Replaced is the state after the reference replacement and QueueRecordExcerpts, or OweExcerpts
+// for nil excerpts with ClearExcerpts when clear is true. A same-version replay keeps each
+// stamped row, and an unchanged cut keeps its earlier stamp, as recordRuleWrites does.
+func (i ExcerptIndex) Replaced(version int, held []Target, excerpts map[Target]model.GraphExcerpt, clear bool) ExcerptIndex {
+	next := ExcerptIndex{rows: make(map[Target]storedReferenceExcerpt, len(held)), freshness: i.freshness, owed: i.owed}
+	var stamp *int
+	for _, target := range held {
+		row := i.rows[target]
+		if excerpts == nil {
+			if clear {
+				row.version = nil
+			}
+		} else {
+			cut, found := excerpts[target]
+			same := !found && row.block == nil && row.text == nil ||
+				found && row.block != nil && row.text != nil && *row.block == cut.BlockID && *row.text == cut.Text
+			if row.version == nil || *row.version < version && i.freshness < version && !same {
+				if stamp == nil {
+					stamp = new(version)
+				}
+				row = storedReferenceExcerpt{version: stamp}
+				if found {
+					row.block, row.text = &cut.BlockID, &cut.Text
+				}
+			}
+		}
+		next.rows[target] = row
+	}
+	if excerpts == nil {
+		next.owed = max(next.owed, version)
+	} else {
+		next.freshness = max(next.freshness, version)
+		if version >= next.owed {
+			next.owed = 0
+		}
+	}
+	return next
+}
+
+type storedReferenceExcerpt struct {
+	version     *int
+	block, text *string
+}
+
+func excerptsMoved(version int, held []Target, excerpts map[Target]model.GraphExcerpt, stored map[Target]storedReferenceExcerpt, unchecked, owedWhole bool) []Target {
 	// servedFrom is the excerpt row serves from what it stores, and whether it serves one: its
 	// block and text where its version is set and its text is not null, as StoredExcerpts serves
 	// a row of a document not owed whole.
-	servedFrom := func(row storedExcerpt) (model.GraphExcerpt, bool) {
+	servedFrom := func(row storedReferenceExcerpt) (model.GraphExcerpt, bool) {
 		if row.version == nil || row.text == nil {
 			return model.GraphExcerpt{}, false
 		}
@@ -358,7 +415,7 @@ func ExcerptsMoved(ctx context.Context, q Queryer, fromID string, version int, h
 	slices.SortFunc(moved, func(a, b Target) int {
 		return cmp.Or(strings.Compare(a.Kind, b.Kind), strings.Compare(a.ID, b.ID))
 	})
-	return moved, nil
+	return moved
 }
 
 // excerptsMovedQuery is ExcerptsMoved's read: each mention row of the document $1 with its

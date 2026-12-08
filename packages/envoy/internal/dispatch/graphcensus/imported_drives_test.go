@@ -143,14 +143,7 @@ func newWritersRig(t *testing.T) *writersRig {
 	// document's room is admitted by the same header the API reads (emptyAskQuestion).
 	caller := identity.HeaderIdentity{People: people}
 	broker := events.NewBroker()
-	// The creates defer their spec's index (DISPATCH_CREATE_INDEX_DEFERRAL=on), so the create's
-	// drive counts the issue's and its spec's nodes alone, the drive after it the payment of the
-	// spec's create debt (payOwedIndex, for a newly created spec), and QueueCausedStart's drive the
-	// requirement node the deferred create writes beside its debt; with the deferral off each create
-	// would write its spec's whole block index in its own transaction and none of those three
-	// sites would run as its drive says.
-	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL),
-		Settle: time.Hour, CreateIndexDeferral: true})
+	rig.documents = docs.New(docs.Deps{Store: rig.database, Events: broker, Identity: caller, Origins: text.NewOrigins(writersServerURL), Settle: time.Hour})
 	t.Cleanup(func() {
 		if err := rig.documents.Shutdown(context.Background()); err != nil {
 			t.Errorf("shut down the document service: %v", err)
@@ -312,12 +305,17 @@ func (r *writersRig) settledAttempts(t *testing.T, of, id, state string) {
 	})
 }
 
+// itemsPastTheBlockBound is how many list items put a spec past the 2,000 blocks a write indexes
+// in its own transaction (docs' deferBlockIndexBlocks): the list's block and its items, beside the
+// spec's other blocks, are more than that.
+const itemsPastTheBlockBound = 2_000
+
 // importedDrives are the drives of every site the register of the store's writers lists in api,
 // docs and asks, each the real site reached as its own lock-step driver reaches it: the API's
 // through its HTTP routes, the settle of a delivery through the send the stand-in listener
 // answers, and the settlement and the block-index tick through the document service. They run in
 // this order over one database, each needing what the ones before it wrote: an issue with its
-// spec, the spec's block index, an upload and an edit of a document, a comment on the issue and one anchored to the
+// spec, an upload and an edit of a document, a comment on the issue and one anchored to the
 // document mentioning a session whose send is held, that send's settle, a reply to a mention whose
 // send was refused, a targeted message's delivery, an ask a session opens, a follow of it, the
 // spec's approval request renewed on a retry and handed back, a settlement opening an ask a
@@ -354,7 +352,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 	}
 	return append([]graphcensus.StoreDrive{{
 		Name: "api/issue_create.go#createIssueFrom", Database: r.database,
-		Sites: []string{"api/issue_create.go#createIssueFrom"},
+		Sites: []string{"api/issue_create.go#createIssueFrom", "refs/blocks.go#Queue"},
 		Drive: func(t *testing.T) {
 			created := decoded[struct {
 				Key     string `json:"key"`
@@ -364,21 +362,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			}, "alice", http.StatusCreated))
 			r.issue, r.spec = created.Key, created.Primary
 		},
-		Counts: merged(objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
-	}, {
-		Name:     "docs/block_index.go#payOwedIndex, for a newly created spec",
-		Database: r.database,
-		Sites:    []string{"docs/block_index.go#payOwedIndex", "refs/blocks.go#Queue"},
-		Drive: func(t *testing.T) {
-			tick, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil)
-			if err != nil {
-				t.Fatalf("run the block-index tick for the new spec: %v", err)
-			}
-			if tick.Documents != 1 {
-				t.Fatalf("the tick indexed %d documents (%d live ahead), want the new spec alone", tick.Documents, tick.LiveAhead)
-			}
-		},
-		Counts: newBlockCounted,
+		Counts: merged(newBlockCounted, objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact)),
 	}, {
 		Name: "api/artifacts.go#storeArtifact", Database: r.database,
 		Sites: []string{"api/artifacts.go#storeArtifact", "docs/new_document.go#QueueNewArtifact", "refs/blocks.go#Queue"},
@@ -611,7 +595,7 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// the version holding it, and the settlement opens the ask, in the notes and part of them,
 		// and follows it for that session.
 		Name: "docs/settlement.go#appendCausedEvents", Database: r.database,
-		Sites: []string{"docs/settlement.go#appendCausedEvents", "docs/ask_blocks.go#createAskBlock", "asks/followers.go#Queue",
+		Sites: []string{"docs/settlement.go#appendCausedEvents", "docs/ask_blocks.go#createMintedAskBlock", "asks/followers.go#Queue",
 			"asks/followers.go#queueFollow"},
 		Ready: func(t *testing.T) {
 			r.request(t, http.MethodPost, "/api/v1/artifacts/"+r.notes+"/edits", map[string]any{
@@ -635,8 +619,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 		// version of its own: the version's insert owes the document its index (migration 0122's
 		// trigger), and the tick's pass indexes it. A tick first runs through whatever the drives
 		// before left owed, so the one that is read indexes this document alone.
-		Name: "docs/block_index.go#payOwedIndex", Database: r.database,
-		Sites: []string{"docs/block_index.go#payOwedIndex", "refs/blocks.go#Queue"},
+		Name: "docs/block_index.go#indexOwedDocument", Database: r.database,
+		Sites: []string{"docs/block_index.go#indexOwedDocument", "refs/blocks.go#Queue"},
 		Ready: func(t *testing.T) {
 			if _, err := r.documents.ReconcileBlockIndex(ctx, docs.BlockIndexCursors{}, nil); err != nil {
 				t.Fatalf("run the block-index tick over what the drives before left owed: %v", err)
@@ -858,10 +842,12 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindRisk, graphstore.TupleAuthoredBy}:       {graphstore.KindRisk},
 		},
 	}, {
-		// An issue whose spec holds a requirement, whose node, with its base attributes and its
-		// part_of, the create writes in its own transaction (refs.PlanCreatedBlocks, through
-		// DecisionIndexing.Queue) and states under issue.created (docs' QueueCausedStart); the
-		// drives after this one write a constraint under the issue and point the requirement at it.
+		// An issue whose spec holds a requirement and more blocks than a create indexes in its own
+		// transaction (a list of itemsPastTheBlockBound items): its create leaves the spec's blocks to
+		// the block-index reconciliation and writes the requirement's node, with its base attributes
+		// and its part_of, in its own transaction (refs.PlanCreatedBlocks, through
+		// DecisionIndexing.Queue), stated under issue.created (docs' QueueCausedStart); the drives
+		// after this one write a constraint under the issue and point the requirement at it.
 		Name: "docs/reference_excerpts.go#QueueCausedStart", Database: r.database,
 		Sites: []string{"docs/reference_excerpts.go#QueueCausedStart", "api/issue_create.go#createIssueFrom", "refs/decision_nodes.go#Queue"},
 		Drive: func(t *testing.T) {
@@ -869,7 +855,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 				Key string `json:"key"`
 			}](t, r.request(t, http.MethodPost, "/api/v1/issues", map[string]any{
 				"project": "SIZE", "title": "What forces the writers",
-				"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n",
+				"spec": "An opening paragraph.\n\n:::requirement{#r1}\nEvery write is idempotent.\n:::\n\n" +
+					strings.Repeat("- x\n", itemsPastTheBlockBound),
 			}, "alice", http.StatusCreated)).Key
 		},
 		Counts: merged(objectNodeCounted(graphstore.KindIssue), objectNodeCounted(graphstore.KindArtifact),
@@ -898,9 +885,8 @@ func importedDrives(t *testing.T) []graphcensus.StoreDrive {
 			{graphstore.KindConstraint, graphstore.TupleAuthoredBy}:     {graphstore.KindConstraint},
 		},
 	}, {
-		// The requirement's constrained_by appended to that constraint. The spec's index, which its
-		// create left owed, is paid first, so the write pays nothing (api's payOwedSpecIndexes) and
-		// appends only its own tuple.
+		// The requirement's constrained_by appended to that constraint. The spec past the bound is
+		// indexed first, so the pointer reads the requirement's type off the spec's block index.
 		Name: "api/reasoning_write.go#writeReasoningPointer, an append", Database: r.database,
 		Sites: []string{"api/reasoning_write.go#writeReasoningPointer"},
 		Ready: func(t *testing.T) {

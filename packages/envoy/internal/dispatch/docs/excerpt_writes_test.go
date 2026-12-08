@@ -8,12 +8,16 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -175,6 +179,72 @@ func readStoredRefs(t *testing.T, database *store.Store, artifactID string) map[
 	return out
 }
 
+// versionEventStamps is, for each refs row of document artifactID, the ids of the events that
+// recorded the first version of the document written at or after the row: the version whose write
+// inserted the row, which dates the row with that version's own time (IndexDocumentReferences), or,
+// for a row a test inserted itself, the next version, whose write stamps each row of the document
+// that holds no source_seq yet (refs.QueueStamp). An event records a version where it is that
+// version's artifact.version, or version 1's artifact.created, as the upload route appends them
+// (api's storeArtifact).
+func versionEventStamps(t *testing.T, database *store.Store, artifactID string) map[refs.Target][]int64 {
+	t.Helper()
+	rows, err := database.Pool.Query(context.Background(), `
+		select r.to_kind, r.to_id, array(
+			select e.id from events e
+			where e.type = 'artifact.version' and e.payload->>'artifact_id' = r.from_id
+			      and e.payload->'version'->>'number' = v.number::text
+			   or v.number = 1 and e.type = 'artifact.created' and e.payload->'artifact'->>'id' = r.from_id
+			order by e.id)
+		from refs r
+		cross join lateral (
+			select min(number) as number from artifact_versions
+			where artifact_id = r.from_id::uuid and created_at >= r.created_at
+		) v
+		where r.from_kind = 'artifact' and r.from_id = $1
+	`, artifactID)
+	if err != nil {
+		t.Fatalf("read the version events of the refs of %s: %v", artifactID, err)
+	}
+	defer rows.Close()
+	out := map[refs.Target][]int64{}
+	for rows.Next() {
+		var target refs.Target
+		var events []int64
+		if err := rows.Scan(&target.Kind, &target.ID, &events); err != nil {
+			t.Fatalf("scan the version events of a ref of %s: %v", artifactID, err)
+		}
+		out[target] = events
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterate the version events of the refs of %s: %v", artifactID, err)
+	}
+	return out
+}
+
+// versionEventOf is the id of the one artifact.version that recorded version number of document
+// artifactID, as the upload route appends it (api's storeArtifact, uploadDocumentVersion).
+func versionEventOf(t *testing.T, database *store.Store, artifactID string, number int) int64 {
+	t.Helper()
+	var events []int64
+	if err := database.Pool.QueryRow(context.Background(), `
+		select array(
+			select id from events
+			where type = 'artifact.version' and payload->>'artifact_id' = $1 and (payload->'version'->>'number')::int = $2
+			order by id)
+	`, artifactID, number).Scan(&events); err != nil || len(events) != 1 {
+		t.Fatalf("the artifact.version events of version %d of %s are %v (%v), want one", number, artifactID, events, err)
+	}
+	return events[0]
+}
+
+// sourceSeqText is a source_seq as a failure prints it: the event's id, or null for none.
+func sourceSeqText(seq *int64) string {
+	if seq == nil {
+		return "null"
+	}
+	return fmt.Sprint(*seq)
+}
+
 func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *Service, artifactID string, version int, requireStamp int) {
 	t.Helper()
 	ctx := context.Background()
@@ -189,6 +259,7 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 	reader := refs.NewReader(ctx, database.Pool, record.Writer, "artifact", artifactID, service.origins)
 	want := refs.MentionExcerpts(markdown, blocks, reader.Mentions(markdown), service.origins)
 	got := readStoredRefs(t, database, artifactID)
+	recorded := versionEventStamps(t, database, artifactID)
 	if len(got) != len(want) {
 		t.Fatalf("document %s has %d refs rows, want %d from MentionExcerpts", artifactID, len(got), len(want))
 	}
@@ -204,8 +275,10 @@ func assertStoredExcerptsEqualCut(t *testing.T, database *store.Store, service *
 		if requireStamp > 0 && *row.ExcerptVersion != requireStamp {
 			t.Fatalf("document %s target %v excerpt_version = %d, want %d", artifactID, target, *row.ExcerptVersion, requireStamp)
 		}
-		if row.SourceSeq != nil {
-			t.Fatalf("document %s target %v source_seq = %d, want nil (uploadDocumentVersion appends no event)", artifactID, target, *row.SourceSeq)
+		if stamps := recorded[target]; len(stamps) != 1 {
+			t.Fatalf("document %s target %v: the first version written at or after the row is recorded by the events %v, want one", artifactID, target, stamps)
+		} else if row.SourceSeq == nil || *row.SourceSeq != stamps[0] {
+			t.Fatalf("document %s target %v source_seq = %s, want %d, the event that recorded the first version written at or after the row", artifactID, target, sourceSeqText(row.SourceSeq), stamps[0])
 		}
 		expected, ok := want[target]
 		if !ok {
@@ -256,8 +329,9 @@ func largeListSuffix(items int) string {
 
 // A rendered version write touches only the mention rows whose excerpt changed. A large version,
 // with no process of the release before in the fleet, owes its document in one row
-// (refs.OweExcerpts) and writes no mention row in the upload request; its drains, in either order,
-// write the row whose excerpt changed and the new edge once each and the unchanged row not at all,
+// (refs.OweExcerpts) and writes no excerpt in the upload request, whose one update of a mention
+// row is its stamp of the new edge it inserted; its drains, in either order, write the row whose
+// excerpt changed and the new edge once each and the unchanged row not at all,
 // with zero writes on a forms replay. An unrendered identical upload writes no mention row, and
 // neither do its drains: every cut is the one each row holds. Each owed row is gone once the
 // drains record the version. TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes
@@ -359,10 +433,24 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 		if version := blockIndexAt(t, database, doc); version != nil {
 			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, deferBlockIndexBlocks)
 		}
+		// The large upload updates the version's one new edge, CORE-104, once, and changes its
+		// source_seq alone, to the id of the upload's own artifact.version: the upload inserts
+		// the new row with no source_seq (refs.Replacement.Queue) and stamps it in the same
+		// transaction once it appends that event (api/artifacts.go's storeArtifact, through
+		// queueStampedEvent and queueLoggedEventOn in api/write_queue.go, to refs.QueueStamp in
+		// refs/refs.go), as uploadDocumentVersion does (recordVersionEvent). It writes no excerpt
+		// column: it owes the document's excerpts in one row.
 		uploadUpdates, nextSeq := refsUpdatesSince(t, database, seq)
 		seq = nextSeq
-		if len(uploadUpdates) != 0 {
-			t.Fatalf("%s: large upload updated %d rows, want none: it owes the document in one row: %+v", order.name, len(uploadUpdates), uploadUpdates)
+		if len(uploadUpdates) != 1 || uploadUpdates[0].FromKind != "artifact" || uploadUpdates[0].FromID != doc ||
+			uploadUpdates[0].ToKind != "issue" || uploadUpdates[0].ToID != "CORE-104" ||
+			!slices.Equal(uploadUpdates[0].ChangedColumns, []string{"source_seq"}) {
+			t.Fatalf("%s: large upload updated %+v, want one update, of its new edge CORE-104, changing source_seq alone: it stamps the row it inserted with its event and owes the document's excerpts in one row",
+				order.name, uploadUpdates)
+		}
+		uploadEvent := versionEventOf(t, database, doc, 2)
+		if row := readStoredRefs(t, database, doc)[refs.Target{Kind: "issue", ID: "CORE-104"}]; row.SourceSeq == nil || *row.SourceSeq != uploadEvent {
+			t.Fatalf("%s: the large upload stamped CORE-104 with %s, want %d, the id of the upload's own artifact.version", order.name, sourceSeqText(row.SourceSeq), uploadEvent)
 		}
 		if owed := owedVersionOfDocument(t, database, doc); owed != 2 {
 			t.Fatalf("%s: large upload left the owed row at %d, want 2", order.name, owed)
@@ -514,59 +602,128 @@ func owedVersionOfDocument(t *testing.T, database *store.Store, document string)
 	return version
 }
 
-// registerProcessOwingExcerptsByRow writes the registry row of a live server process of the
-// release before the owed row, as that release's registration writes it: it names no
-// excerpts_owed_by_document, so the row holds null (processes.ExcerptsOwedByRow). It holds the
-// commit, the document schema, the owner lock protocol and the Legion state intake of the test's
-// own process (blockIndexProcess, an unstamped build), so it changes nothing else a write reads,
-// and its heartbeat lies an hour ahead, so it stays live for the test.
+// signingKeyFingerprints parses the key shared by registerProcess and the earlier-build fixtures:
+// processestest.MainProcessSigningKey, which the upgraded fixture's process holds too, so
+// processes.Register admits these processes beside one another.
+func signingKeyFingerprints(t *testing.T) []string {
+	t.Helper()
+	keys, err := auth.ParseSigningKeys(processestest.MainProcessSigningKey)
+	if err != nil {
+		t.Fatalf("parse signing key %q: %v", processestest.MainProcessSigningKey, err)
+	}
+	return keys.Fingerprints()
+}
+
+// registerProcessOwingExcerptsByRow writes the registry row of a live server process of an earlier
+// build: it writes no row in server_process_excerpts_owed_by_document (processes.ExcerptsOwedByRow).
+// It holds the commit, signing keys, document schema, owner lock protocol and Legion state intake
+// of the test's own process (blockIndexProcess, an unstamped build), so it changes nothing else a
+// write reads, and its heartbeat lies an hour ahead, so it stays live for the test.
 func registerProcessOwingExcerptsByRow(t *testing.T, database *store.Store) {
 	t.Helper()
 	if _, err := database.Pool.Exec(context.Background(), `
 		insert into server_processes (instance, commit, signing_keys, schema_version, schema_creatable, owner_lock_protocol, legion_state_intake, heartbeat_at)
-		values (gen_random_uuid(), '', '{fingerprint}', $1, $2, $3, $4, now() + interval '1 hour')`,
-		pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.LegionStateIntake); err != nil {
+		values (gen_random_uuid(), '', $1, $2, $3, $4, $5, now() + interval '1 hour')`,
+		signingKeyFingerprints(t), pmdoc.SchemaVersion(), pmdoc.SchemaCreatable(), store.OwnerLockProtocol, processes.LegionStateIntake); err != nil {
 		t.Fatalf("register a process of the release before the owed row: %v", err)
 	}
 }
 
 // The check that a version too large to cut writes no mention row and its drains write only the
 // rows whose excerpt changed (dispatch://INFRA-7808/artifact/verification-md#b-cf-large-once, in
-// docs), on two databases. One is served by this build alone; the other holds a live process of
-// the release before the owed row as well (registerProcessOwingExcerptsByRow). On each, a document
-// of 2,052 blocks, 50 of them each citing one issue, is written through the upload path
-// (writeIndexedDocument) and drained, then two more versions of more than 2,000 blocks are
-// uploaded (uploadDocumentVersion), each followed by both drains: version 2 changes no excerpt,
-// its drains the reconciliation and then the block-index pass; version 3 rewrites the paragraph
-// citing CORE-107, its drains in the other order. The updates of refs are the rows a clone-local
-// trigger records (installRefsUpdateTrigger).
+// docs), on both a fresh head database (absent server_processes.excerpts_owed_by_document) and a
+// database upgraded from main 8684184e's original 20261205112557 migration where main's code
+// registered a process before the head's carry migration ran. On each schema, one database is
+// served by a real registered head process alone; the other holds a live earlier build beside it:
+// on the fresh schema a process that registers no server_process_excerpts_owed_by_document row,
+// on the upgraded schema main's pre-upgrade process, whose old column is true and which has no
+// registration-table row. On each, a document of 2,052 blocks, 50 of them each citing one issue,
+// is written through the upload path (writeIndexedDocument) and drained, then two more versions of
+// more than 2,000 blocks are uploaded (uploadDocumentVersion), each followed by both drains:
+// version 2 changes no excerpt, its drains the reconciliation and then the block-index pass;
+// version 3 rewrites the paragraph citing CORE-107, its drains in the other order. The updates of
+// refs are the rows a clone-local trigger records (installRefsUpdateTrigger).
 //
 // Alone, each upload updates no row of refs and holds the document's owed row at its version;
 // version 2's drains update none, and version 3's update the one row, once, with its excerpt.
-// Beside the release before, each upload sets the 50 rows null, as that release's does, and the
-// drains write them again. On both, every target is answered alike (refs.StoredExcerpts, the read
-// of the references routes), by its text: the document's name between an upload and its drains,
-// and the cut of the version once they ran, every row holding it (assertStoredExcerptsEqualCut),
-// the freshness at the version and the owed row gone.
+// Beside an earlier build (or main's column-only registration), each upload sets the 50 rows null,
+// as that release's does, and the drains write them again. On every side, every target is answered
+// alike (refs.StoredExcerpts, the read of the references routes), by its text: the document's name
+// between an upload and its drains, and the cut of the version once they ran, every row holding it
+// and the stamp of the event that recorded version 1, which wrote every row
+// (assertStoredExcerptsEqualCut), the freshness at the version and the owed row gone.
 //
-// Negative control: with replaceVersionRefs queuing refs.ClearExcerpts whatever the fleet holds,
-// the uploads on the database served alone update 50 rows each; with fleetOwesExcerptsByRow
-// answering false whatever the fleet holds, the uploads beside the release before update none and
-// leave every row stamped, which that release would serve.
+// Negative control: with admit writing no server_process_excerpts_owed_by_document row, the head
+// process's registration fails on that missing row (registerProcess) before any upload, and
+// without that check the check of fleetOwesExcerptsByRow fails on the database served alone, also
+// before any upload; with replaceVersionRefs queuing refs.ClearExcerpts whatever
+// fleetOwesExcerptsByRow answers, the uploads on the database served alone update 50 rows each;
+// with it never queuing refs.ClearExcerpts, the uploads beside an earlier build update none and
+// leave every row stamped.
 func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testing.T) {
 	t.Parallel()
+	for _, schema := range []struct {
+		name  string
+		open  func(t testing.TB) *store.Store
+		sides []*largeVersionSide
+	}{
+		{
+			name: "fresh head schema",
+			open: storetest.Open,
+			sides: []*largeVersionSide{
+				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
+					registerProcess(t, database, "")
+				}},
+				{name: "beside a process of the release before", byRow: true, stage: func(t *testing.T, database *store.Store) {
+					registerProcess(t, database, "")
+					registerProcessOwingExcerptsByRow(t, database)
+				}},
+			},
+		},
+		{
+			name: "upgraded from original 20261205112557",
+			open: func(t testing.TB) *store.Store {
+				t.Helper()
+				return storetest.OpenFrom(t, processestest.UpgradedFromMain8684184eKey, processestest.MigrateUpgradedFromMain8684184e)
+			},
+			sides: []*largeVersionSide{
+				{name: "served by this build alone", stage: func(t *testing.T, database *store.Store) {
+					processestest.DeregisterMainProcess(t, database)
+					registerProcess(t, database, "")
+				}},
+				{name: "beside main's column-only registered process", byRow: true, stage: func(t *testing.T, database *store.Store) {
+					processestest.SetMainProcessHeartbeat(t, database, time.Hour)
+					registerProcess(t, database, "")
+				}},
+			},
+		},
+	} {
+		t.Run(schema.name, func(t *testing.T) {
+			t.Parallel()
+			largeVersionsOnEachSide(t, schema.open, schema.sides)
+		})
+	}
+}
+
+// largeVersionSide is one database of TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes:
+// stage registers its fleet, byRow is whether that fleet owes excerpts by row
+// (fleetOwesExcerptsByRow), and the other fields are what the test writes there.
+type largeVersionSide struct {
+	name     string
+	byRow    bool
+	stage    func(t *testing.T, database *store.Store)
+	database *store.Store
+	service  *Service
+	doc      string
+	seq      int64
+}
+
+// largeVersionsOnEachSide is TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes on
+// one schema: on a database of open for each side, which the side stages, it writes the three
+// versions and runs their drains, and checks each side's writes and that the sides answer alike.
+func largeVersionsOnEachSide(t *testing.T, open func(t testing.TB) *store.Store, sides []*largeVersionSide) {
 	ctx := context.Background()
 	const mentions = 50
-	type side struct {
-		name     string
-		byRow    bool
-		database *store.Store
-		service  *Service
-		doc      string
-		seq      int64
-	}
-	alone, beside := &side{name: "served by this build alone"}, &side{name: "beside a process of the release before", byRow: true}
-	sides := []*side{alone, beside}
 	targets := make([]string, mentions)
 	for i := range targets {
 		targets[i] = fmt.Sprintf("CORE-%d", 101+i)
@@ -583,10 +740,13 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 		}
 		return b.String() + largeListSuffix(deferBlockIndexBlocks)
 	}
+	v1 := build("Uncited paragraph one.", "")
+	alone := sides[0]
+
 	// answers is what the references routes serve of each target for the side's document: its
-	// excerpt's text, "" for the document's name. Block ids are drawn per document, so the two
-	// sides are compared by text.
-	answers := func(s *side) map[string]string {
+	// excerpt's text, "" for the document's name. Block ids are drawn per document, so sides are
+	// compared by text.
+	answers := func(s *largeVersionSide) map[string]string {
 		t.Helper()
 		served := make(map[string]string, len(targets))
 		for _, target := range targets {
@@ -600,13 +760,15 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 	}
 	answersAlike := func(step string) map[string]string {
 		t.Helper()
-		ours, previous := answers(alone), answers(beside)
-		if !maps.Equal(ours, previous) {
-			t.Errorf("after %s the two databases answer apart: alone %v, beside the release before %v", step, ours, previous)
+		ours := answers(alone)
+		for _, other := range sides[1:] {
+			if got := answers(other); !maps.Equal(ours, got) {
+				t.Errorf("after %s the databases answer apart: %s %v, %s %v", step, alone.name, ours, other.name, got)
+			}
 		}
 		return ours
 	}
-	drain := func(s *side, blockFirst bool) {
+	drain := func(s *largeVersionSide, blockFirst bool) {
 		t.Helper()
 		reconcile := func() {
 			if _, _, err := s.service.ReconcileReferenceExcerpts(ctx); err != nil {
@@ -627,12 +789,13 @@ func TestALargeVersionWritesNoMentionRowAndItsDrainsOnlyTheChangedOnes(t *testin
 		}
 	}
 
-	v1 := build("Uncited paragraph one.", "")
 	for _, s := range sides {
-		s.database, s.service = blockIndexService(t)
+		s.database = open(t)
+		s.service = blockIndexServiceOn(t, s.database)
 		installRefsUpdateTrigger(t, s.database)
-		if s.byRow {
-			registerProcessOwingExcerptsByRow(t, s.database)
+		s.stage(t, s.database)
+		if got, err := fleetOwesExcerptsByRow(ctx, s.database.Pool); err != nil || got != s.byRow {
+			t.Fatalf("%s: fleetOwesExcerptsByRow = %t (%v), want %t", s.name, got, err, s.byRow)
 		}
 		s.doc = writeIndexedDocument(t, s.database, s.service, "large-fifty", v1)
 		settle(t, s.database, s.doc)

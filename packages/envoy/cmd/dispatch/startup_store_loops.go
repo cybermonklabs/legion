@@ -13,7 +13,7 @@ func (startup *startupState) startStoreLoops() {
 	boot, embedder, decisionStep, appCtx := startup.boot, startup.embedder, startup.decisionStep, startup.appCtx
 	listenerHub, wakes, leases := startup.listenerHub, startup.wakes, startup.leases
 	embeddingsWake, schemaWake := wakes.embeddings, wakes.schema
-	excerptsWake, blockIndexWake, editNoticesWake := wakes.excerpts, wakes.blockIndex, wakes.editNotices
+	excerptsWake, editNoticesWake := wakes.excerpts, wakes.editNotices
 	settlementResumptionLeases, searchTermStatsLeases := leases.settlementResumption, leases.searchTermStats
 	referenceExcerptLeases, documentCompactionLeases, editNoticesLeases := leases.referenceExcerpt, leases.documentCompaction, leases.editNotices
 	blockIndexLeases, refsFormsLeases, issueAskRepairLeases := leases.blockIndex, leases.refsForms, leases.issueAskRepair
@@ -173,7 +173,7 @@ func (startup *startupState) startStoreLoops() {
 	// migration 0121, each version a build without the block index writes during a roll, and each
 	// rebuild-refs marks - and each comment, ask and issue message citing a block (`#b-`) that such
 	// a build indexed without the block grammar.
-	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases, blockIndexWake)
+	go documentService.RunBlockIndexReconciliation(ctx, blockIndexLeases)
 	// The reference forms drain: each comment, ask, issue message and document a build that
 	// predates an issue's tab addresses and a document's dashboard URLs indexed without them
 	// (refs_forms_owed), each one the release before settled that reads an issue's Decisions

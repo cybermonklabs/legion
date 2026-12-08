@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -110,6 +111,15 @@ type storedExcerptRow struct {
 	Text    *string
 	Version *int
 	Seq     *int64
+}
+
+// String prints the nullable values, not their pointer addresses, in failure diagnostics.
+func (row storedExcerptRow) String() string {
+	encoded, err := json.Marshal(row)
+	if err != nil {
+		return fmt.Sprintf("encode stored excerpt row: %v", err)
+	}
+	return string(encoded)
 }
 
 func readArtifactRefRows(t *testing.T, database *store.Store, artifactID string) map[refs.Target]storedExcerptRow {
@@ -636,21 +646,14 @@ func latestArtifactEventID(t *testing.T, database *store.Store, issueKey, eventT
 	return id
 }
 
-// TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites proves that a mention
-// rebuild-refs or a re-index inserts has no source_seq and that the next write of the document
-// stamps it once, as the last step of that mention's creation: the one write of another column
-// that a version may make to a mention row whose excerpt it leaves as it was. It does so across
-// all three paths that insert a mention of a bare issue key created after the document:
-//  1. refs.RebuildAll inserts the mention with no source_seq and null excerpt_version; excerpt
-//     reconciliation records its excerpt; the next rendered version upload that leaves its excerpt
-//     unchanged updates that row once, changing source_seq alone (and no other row), and a ?since=
-//     read before that version's event lists the block edge holding the bare key in place of the
-//     document's artifact mention.
-//  2. A document version over 2,000 blocks leaves its block index and forms queue owed; after the
-//     target issue is created, the forms drain (ReconcileRefsForms) inserts and stamps the mention
-//     with the version's event in its own transaction, so the next rendered version leaving its
-//     excerpt unchanged changes no column of that row.
-//  3. Same as (2), using a block-index pass (ReconcileBlockIndex) instead of the forms drain.
+// TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites covers the provenance and
+// excerpt a reader sees when a target issue is created after the document that names it:
+//  1. RebuildAll inserts an unstamped mention. Excerpt reconciliation records its excerpt, and
+//     the next rendered version stamps source_seq alone when it leaves that excerpt unchanged.
+//  2. The forms drain's first late index stamps a newly resolved mention with its own
+//     artifact.references_indexed event. Both mention feeds reach it after their cursors passed
+//     the version's original event. A later edit keeps that stamp and the unchanged excerpt.
+//  3. The block-index pass keeps the same late-index contract as (2).
 func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -749,10 +752,10 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		}
 		afterV2 := readArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
 		if afterV2.Seq == nil || *afterV2.Seq != v2EventID {
-			t.Fatalf("after version 2 source_seq = %v, want %d", afterV2.Seq, v2EventID)
+			t.Fatalf("after version 2 row = %s, want source_seq %d", afterV2, v2EventID)
 		}
 		if afterV2.Version == nil || *afterV2.Version != 1 {
-			t.Fatalf("after version 2 excerpt_version = %v, want 1 (unchanged)", afterV2.Version)
+			t.Fatalf("after version 2 row = %s, want excerpt_version 1 (unchanged)", afterV2)
 		}
 
 		// After version 2, a ?since= read before its event lists the target once, through the
@@ -776,8 +779,11 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		if edge.Node.BlockID != holdingBlock {
 			t.Fatalf("since edge block_id = %q, want %q", edge.Node.BlockID, holdingBlock)
 		}
-		if edge.SourceSeq == nil || *edge.SourceSeq != v2EventID {
-			t.Fatalf("since edge source_seq = %v, want %d", edge.SourceSeq, v2EventID)
+		if edge.SourceSeq == nil {
+			t.Fatalf("since edge source_seq is nil, want %d", v2EventID)
+		}
+		if *edge.SourceSeq != v2EventID {
+			t.Fatalf("since edge source_seq = %d, want %d", *edge.SourceSeq, v2EventID)
 		}
 	})
 
@@ -785,8 +791,8 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 		name      string
 		formsPass bool
 	}{
-		{name: "forms drain stamps inserted mention so next version writes no column", formsPass: true},
-		{name: "block-index pass stamps inserted mention so next version writes no column", formsPass: false},
+		{name: "forms drain stamps late mentions and keeps unchanged excerpts", formsPass: true},
+		{name: "block-index pass stamps late mentions and keeps unchanged excerpts", formsPass: false},
 	} {
 		t.Run(drain.name, func(t *testing.T) {
 			handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
@@ -824,9 +830,12 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if rows := readArtifactRefRows(t, database, doc.ID); len(rows) != 0 {
 				t.Fatalf("after %s created and before drain, refs = %+v, want none", targetKey, rows)
 			}
+			targetRef := "dispatch://" + targetKey
+			later := createReferenceAPIComment(t, handler, targetKey, "Later: see "+targetRef+".")
+			feeds := mentionFeeds(t, handler, targetRef, later.ID, v1EventID)
 
-			// Run the selected drain: it re-indexes the document at v1, inserts the mention,
-			// records its excerpt and stamps its source_seq with v1's event (stampVersionEvent).
+			// The first late index inserts the now-resolved mention and records its excerpt.
+			// Its own event stamps the feed position; the version's event remains the graph cause.
 			if drain.formsPass {
 				tick, err := service.ReconcileRefsForms(ctx, refs.RefsFormsOwed, refs.Owed{}, zeroFormsMemo(service.ReconcileRefsForms))
 				if err != nil {
@@ -845,21 +854,31 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 				}
 			}
 			requireIndexedAt(t, database, doc.ID, 1)
+			stamp := requireIndexSettlementStream(t, database, doc.ID, &holder.Key, nil)
+			if stamp <= v1EventID {
+				t.Fatalf("settlement event %d does not follow the version's original event %d", stamp, v1EventID)
+			}
 			afterDrain := readArtifactRefRows(t, database, doc.ID)
 			row, ok := afterDrain[refs.Target{Kind: "issue", ID: targetKey}]
 			if !ok {
 				t.Fatalf("after drain, %s mention missing from %+v", targetKey, afterDrain)
 			}
-			if row.Seq == nil || *row.Seq != v1EventID {
-				t.Fatalf("after drain, source_seq = %v, want v1 event %d", row.Seq, v1EventID)
+			if row.Seq == nil || *row.Seq != stamp {
+				t.Fatalf("after drain row = %s, want source_seq from settlement event %d", row, stamp)
 			}
 			if row.Version == nil || *row.Version != 1 || row.Text == nil || *row.Text != citedLine {
-				t.Fatalf("after drain, excerpt = (%v, %v), want (1, %q)", row.Version, row.Text, citedLine)
+				t.Fatalf("after drain row = %s, want excerpt_version 1 and text %q", row, citedLine)
+			}
+			documentRef := refs.ArtifactRef(doc.IssueKey, doc.Project, doc.SessionID, doc.Slug, doc.Kind, doc.Primary)
+			requireNewBlockMentions(t, feeds, documentRef, stamp)
+			if changed := settlementReferencesChanged(t, database, doc.ID); !slices.ContainsFunc(changed, func(reference model.ChangedReference) bool {
+				return reference.Kind == "issue" && reference.ID == targetKey
+			}) {
+				t.Fatalf("settlement references_changed = %+v, want the newly referenced issue %s", changed, targetKey)
 			}
 
-			// Next rendered version leaving the mention's excerpt as it was (edit the uncited
-			// paragraph through POST /api/v1/artifacts/{id}/edits, which renders at any size):
-			// no column of that row is changed.
+			// Editing an uncited paragraph must update no refs row and preserve the served excerpt
+			// and its feed stamp.
 			seq := latestAPIRefsUpdateSeq(t, database)
 			edited := editDocument(t, handler, doc.ID, map[string]any{
 				"ops":     []map[string]any{{"op": "replace", "find": "Uncited paragraph one.", "with": "Uncited paragraph two."}},
@@ -872,8 +891,28 @@ func TestARebuiltMentionsSourceSeqIsTheOneColumnTheNextVersionWrites(t *testing.
 			if len(updates) != 0 {
 				t.Fatalf("next rendered version updated %d refs rows, want 0: %+v", len(updates), updates)
 			}
-			if fresh := readExcerptFreshness(t, database, doc.ID); fresh == nil || *fresh != 2 {
-				t.Fatalf("freshness after rendered edit = %v, want 2", fresh)
+			afterEdit := readArtifactRefRows(t, database, doc.ID)[refs.Target{Kind: "issue", ID: targetKey}]
+			if !reflect.DeepEqual(afterEdit, row) {
+				t.Fatalf("uncited edit changed the mention: before=%s after=%s", row, afterEdit)
+			}
+			if got := requireIndexSettlementStream(t, database, doc.ID, &holder.Key, nil); got != stamp {
+				t.Fatalf("uncited edit replaced settlement event %d with %d", stamp, got)
+			}
+			for position, edges := range requireNewBlockMentions(t, feeds, documentRef, stamp) {
+				feed := feeds[position]
+				if len(edges) == 1 && (edges[0].Excerpt == nil || edges[0].Excerpt.Text != citedLine) {
+					t.Errorf("%s unchanged mention excerpt = %+v, want %q", feed.path, edges[0].Excerpt, citedLine)
+				}
+				if replayed := feed.read(stamp); len(replayed) != 0 {
+					t.Errorf("%s after settlement cursor %d returned %+v, want no unchanged mention replayed", feed.path, stamp, replayed)
+				}
+			}
+			fresh := readExcerptFreshness(t, database, doc.ID)
+			if fresh == nil {
+				t.Fatal("freshness after rendered edit is nil, want 2")
+			}
+			if *fresh != 2 {
+				t.Fatalf("freshness after rendered edit = %d, want 2", *fresh)
 			}
 		})
 	}

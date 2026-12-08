@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
@@ -145,7 +146,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// respondWithExistingExternalIssue would also record a related-check outcome on. A key that is
 	// empty or not a project key is left to its 400 below. callerProject is empty for a credential
 	// that names none, which is answered as before. The dependency lock step, the parent's read
-	// and writeBlockedBy below read it again, because neither a blocked_by target's project nor
+	// and readCreateBlockerTargets below read it again. Neither a blocked_by target's project nor
 	// the parent's is part of this address.
 	callerProject := caller.callerProject
 	if callerProject != "" && projectKeyPattern.MatchString(input.Project) {
@@ -339,7 +340,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if hasSpec {
 		markdown = *input.Spec
 	}
-	prepared, err := docs.PrepareSeed(markdown)
+	prepared, err := docs.PrepareSeed(markdown, s.deps.Origins)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -367,6 +368,23 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		return
 	}
 	defer tx.Rollback(r.Context())
+	// The spec's document work joins the transaction before any lock, so what that work needs and
+	// neither the new issue's key nor the project's owner lock does is read here, before the
+	// locks: the transaction's now(), which dates the spec's version, its index and its asks and
+	// which the ledger keeps (docs.Ledger.Now), and, for a spec that holds an ask, the fleet and an
+	// id for each ask (docs.Ledger.ReadAskOpening). now() is the time the transaction started, so
+	// the time read here is the one every later read of it in this transaction gives.
+	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
+	defer ledger.Discard()
+	if _, err := ledger.Now(documentCtx); err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
+	askOpening, err := ledger.ReadAskOpening(documentCtx, prepared)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	// A create with blockers can close a wait cycle, and a create with a parent adds a link the
 	// depth cap counts (refuseParentTooDeep): both take the dependency locks before the project's
 	// owner lock, the number and the rank (lockIssueDependencyWrite). A new issue with neither
@@ -431,12 +449,27 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	needsController := makesP0WithoutScope(caller.credential, priority, nil) || inheritedP0From != ""
 	advice := s.newIssueAdvice(r.Context(), tx, routeName(r.Context()), actor,
 		adviceIssueRow{project: input.Project, parent: parentRef, labels: labels})
+	// These targets name no new issue and the project owner lock protects neither priorities
+	// nor architecture imports. Read them before that lock, but deliver their refusals at the
+	// existing positions below so project, spec and blocker refusals keep their order.
+	var advancesErr error
+	for _, id := range advances {
+		if advancesErr = requireLivePriority(r.Context(), tx, id); advancesErr != nil {
+			break
+		}
+	}
+	var componentsErr error
+	if componentsProvided && components.Mode == "explicit" {
+		componentsErr = checkIssueComponents(r.Context(), tx, input.Project, *components)
+	}
+	blockerTargets := readCreateBlockerTargets(r.Context(), tx, input.Project, callerProject, blockers)
+	artifactID := uuid.NewString()
+	ledger.ReadCreatedSpecReferences(documentCtx, prepared, askOpening, artifactID, parentKey, actor)
 	var number int
-	var artifactID string
 	var provenSessions, private bool
 	if err := store.LockOwnerAndRead(r.Context(), tx, store.ProjectOwner(input.Project), `
-		select next_number, gen_random_uuid()::text, proven_sessions, visibility = 'private' from projects where key = $1
-	`, []any{input.Project}, &number, &artifactID, &provenSessions, &private); err != nil {
+		select next_number, proven_sessions, visibility = 'private' from projects where key = $1
+	`, []any{input.Project}, &number, &provenSessions, &private); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
@@ -464,20 +497,19 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, specWriterIfProvenRequired.refuse())
 		return
 	}
-	// The create's read phase (INFRA-636) holds no transaction id. The spec's text checks,
-	// rendering, encoding and task count finish before BEGIN (PrepareSeed).
-	// The dependency locks and parent checks precede the project owner lock. The number read
-	// checks whether the project now requires proven sessions and supplies the pending address.
-	// Only a create that needs controller authority for P0 reads the binding under that lock,
-	// which orders the read against a publication or clear.
-	// Only then does the create update next_number, its first write, using the protected number.
-	// The queued document writes run after the artifact's insert. An issue created
-	// without a spec gets an empty primary document.
+	// The read phase holds no transaction id. Only a create that needs controller authority for
+	// P0 reads the binding under the project owner lock, which orders the read against a
+	// publication or clear. The queued document writes run after the artifact's insert. An issue
+	// created without a spec gets an empty primary document.
 	key := fmt.Sprintf("%s-%d", input.Project, number)
-	// No other transaction can hold the new issue's owner lock, or the lock of its spec, which the
-	// issue owns, or the room of that spec, whose id the read above made (gen_random_uuid): the
-	// lock-order recorder takes their takes as classes of their own.
-	r = r.WithContext(advisorystore.CreatedRoom(advisorystore.CreatedOwner(r.Context(), store.IssueOwner(key).LockKey()), artifactID))
+	// No other transaction can hold the new issue's owner lock or the room of its spec:
+	// this create minted that UUID before taking the project owner lock. The lock-order
+	// recorder records those newly created addresses as classes of their own.
+	markCreated := func(ctx context.Context) context.Context {
+		return advisorystore.CreatedRoom(advisorystore.CreatedOwner(ctx, store.IssueOwner(key).LockKey()), artifactID)
+	}
+	r = r.WithContext(markCreated(r.Context()))
+	documentCtx = markCreated(documentCtx)
 	// The spec's row and its node are dated with one time read from the database's clock under
 	// the project's owner lock this create holds (graphstore.StatementTime), as every create of a
 	// document dates them. It is read here, in the read phase, so it holds no transaction id.
@@ -487,15 +519,16 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	documentCtx, ledger := s.deps.Docs.Join(r.Context(), tx)
-	defer ledger.Discard()
-	// The create's index deferral (DISPATCH_CREATE_INDEX_DEFERRAL, read once at boot) decides where
-	// the spec's block index, references and block graph are written: off, the default, in this
-	// transaction, as every version write writes its own; on, after the commit, by the settlement
-	// of the debt this transaction records. The spec's typed nodes are written here either way.
-	deferred := ledger.CreateIndexDeferral()
-	// The spec's row is inserted below. Its pending address lets SeedText validate the
-	// block pointers it introduces, including a spec that points into itself or an ancestor.
+	// The issue's row and its spec's artifacts row are both written below, after the document
+	// work, so what they will hold is recorded for the reads of this transaction that need it.
+	// The address is the key the spec's insert names - the issue's key and the 'spec' slug -
+	// the issue itself, whose own row this transaction writes in the same phase, which is why
+	// the parent goes with it, and the spec's own dispatch:// address
+	// (refs.DocumentAddress). A block pointer of the seeded spec is held to that address
+	// (docs.addressOfDocument), and a spec citing the issue it opens, by key or at that
+	// address, resolves to the two rows (refs.Pending). parentKey is "" for a root issue, the
+	// null parent_key the insert below writes.
+	ledger.RegisterPendingIssue(key)
 	ledger.RegisterPendingArtifact(artifactID, refs.DocumentAddress{
 		RefKey:        key + "/spec",
 		IssueKey:      key,
@@ -503,28 +536,14 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		PendingParent: parentKey,
 		Project:       input.Project,
 	})
-	if deferred {
-		// Record the spec's create debt before opening its asks or inserting version 1, so neither
-		// trigger enqueues the same work in the separate reference queues.
-		if err := ledger.OweCreatedSpecIndex(artifactID); err != nil {
-			s.writeHandlerError(w, r, err)
-			return
-		}
-	} else {
-		// The issue's row is written below, after the document work, and the spec this
-		// transaction indexes may cite the issue it opens by its bare key: the reads of this
-		// transaction answer for the row (refs.Pending).
-		ledger.RegisterPendingIssue(key)
-	}
-	// The spec's typed nodes are written in this transaction, under the project's owner lock,
-	// from the prepared seed, whatever the deferral. A spec with no decision, reading, ask,
-	// requirement, check or plan task block has no pass and costs no statement for it. Its asks
-	// open first, through settlement's own opening, so the seed stored below holds their blocks as
-	// that opening writes them.
+	// The spec's asks open in this transaction, under the project's owner lock, from the prepared
+	// seed, through settlement's own opening, so the seed stored below holds their blocks as that
+	// opening writes them. A spec with no ask, requirement, check or plan task block has no pass
+	// and costs no statement for it.
 	specNodes := ledger.CreatedSpecNodes(artifactID, prepared)
 	defer specNodes.Report("aborted")
 	if specNodes != nil {
-		if prepared, err = specNodes.OpenAsks(documentCtx, actor); err != nil {
+		if prepared, err = specNodes.OpenAsks(documentCtx, actor, askOpening); err != nil {
 			specNodes.Report("failed")
 			s.writeHandlerError(w, r, err)
 			return
@@ -548,18 +567,12 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// With the deferral on, the spec's typed nodes are the one part of its index this transaction
-	// writes; its ordinary blocks, references and block graph stay owed to the settlement after the
-	// commit. With it off, the spec's whole index, typed nodes among them, is the index every
-	// version write makes of its own (docs.Ledger.IndexCreatedSpec), which answers the targets it
-	// moved, which issue.created names, and what it states, which issue.created causes.
-	var specChanges model.ReferenceChanges
-	var specBlocks graphstore.Uncaused
-	if deferred {
-		err = specNodes.IndexTypedNodes(documentCtx, specVersion)
-	} else {
-		specChanges, specBlocks, err = ledger.IndexCreatedSpec(documentCtx, artifactID, specVersion, markdown, specNodes)
-	}
+	// The spec's whole index, typed nodes among them, is the index every version write makes of
+	// its own (docs.Ledger.IndexCreatedSpec), which answers the targets it moved, which
+	// issue.created names, and what it states, which issue.created causes. A spec past the inline
+	// bound leaves its blocks to the block-index reconciliation, as a seed or upload past it
+	// does, and its requirements', checks' and plan tasks' nodes are written here beside it.
+	specChanges, specBlocks, err := ledger.IndexCreatedSpec(documentCtx, artifactID, specVersion, markdown, specNodes)
 	if err != nil {
 		specNodes.Report("failed")
 		s.writeHandlerError(w, r, err)
@@ -646,7 +659,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 			s.writeHandlerError(w, r, err)
 			return
 		}
-		if err := checkBlockedBy(r.Context(), tx, key, input.Project, callerProject, blockers); err != nil {
+		if err := blockerTargets.check(r.Context(), tx, key, blockers); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
@@ -654,25 +667,27 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	queueBlockedBy(&batch, key, blockers)
 	// The new issue holds no relation, so every id it names is stated and none is retracted.
 	if len(advances) > 0 {
-		if err := batch.Send(r.Context(), tx); err != nil {
-			s.writeHandlerError(w, r, err)
+		if advancesErr != nil {
+			if err := batch.Send(r.Context(), tx); err != nil {
+				s.writeHandlerError(w, r, err)
+				return
+			}
+			s.writeHandlerError(w, r, advancesErr)
 			return
 		}
-		if err := queueNewIssueAdvances(r.Context(), tx, &batch, key, advances, actor, s.clock().Now().UTC()); err != nil {
+		if err := queueNewIssueAdvances(&batch, key, advances, actor, s.clock().Now().UTC()); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
 		}
 	}
 	if componentsProvided {
-		if components.Mode == "explicit" {
+		if componentsErr != nil {
 			if err := batch.Send(r.Context(), tx); err != nil {
 				s.writeHandlerError(w, r, err)
 				return
 			}
-			if err := checkIssueComponents(r.Context(), tx, input.Project, *components); err != nil {
-				s.writeHandlerError(w, r, err)
-				return
-			}
+			s.writeHandlerError(w, r, componentsErr)
+			return
 		}
 		queueIssueComponents(&batch, key, input.Project, *components)
 	}
@@ -711,26 +726,22 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	`, artifactID, key, input.Project, actorJSON, createdAt)
 	var issue model.Issue
 	queueLoadIssue(r.Context(), &batch, key, &issue)
-	// The blocker keys are those just inserted. Publish them in the order the issue read
-	// returns, not request order. The ancestor read needs only the key and a non-null parent.
-	var blockerChanges model.ReferenceChanges
-	refs.QueueCountedIssueChanges(&batch, blockers, &issue.BlockedBy, &blockerChanges)
-	ancestors := []string{}
-	if parentRef != nil {
-		refs.QueueIssueAncestors(&batch, key, &ancestors)
-	}
 	if err := batch.Send(r.Context(), tx); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	issue.LastSeq++
-	// With the deferral off, issue.created names the spec's new edges beside the blockers', as
-	// main's create names them; with it on, the settlement's event names the spec's.
-	changes := blockerChanges
-	if !deferred {
-		changes = refs.MergeChanges(specChanges, blockerChanges)
+	// Reuse the stored blocker values, in the response projection's order.
+	// MergeChanges below applies the ordinary deduplication and limit together
+	// with the spec's changed targets.
+	blockerChanges := blockerTargets.references(issue.BlockedBy)
+	ancestors, err := ledger.ReferenceReads().CreatedAncestors()
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
 	}
-	payload := issueEventPayload(issue, changes, issueChangedFields(unsetIssue, issue), ancestors)
+	issue.LastSeq++
+	// issue.created names the spec's new edges beside the blockers'.
+	payload := issueEventPayload(issue, refs.MergeChanges(specChanges, blockerChanges), issueChangedFields(unsetIssue, issue), ancestors)
 	payload.Forced = outcome.Forced
 	payload.P0Role = p0Role
 	created := issueOwner(key).event("issue.created", actor, payload)
@@ -738,29 +749,21 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 		if err := s.deps.Events.QueueAppendForNewIssue(b, created, input.Project, nil, ledger.RecordEvent); err != nil {
 			return err
 		}
-		// The spec's new edges this transaction indexed, with the deferral off, carry
-		// issue.created's id as their stamp, the stamp right after the event's insert
-		// (refs.QueueStamp); with it on, the settlement stamps them with its own event's.
-		if !deferred {
-			refs.QueueStamp(b, "artifact", artifactID)
-		}
+		// The spec's new edges this transaction indexed carry issue.created's id as their stamp,
+		// the stamp right after the event's insert (refs.QueueStamp).
+		refs.QueueStamp(b, "artifact", artifactID)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	// The issue/spec nodes, what the spec's own index stated with the deferral off, and the spec's
-	// typed facts carry issue.created. Each ask's own facts instead carry its native ask.opened
-	// queued below.
+	// The issue/spec nodes, what the spec's own index stated and what the pass over its
+	// requirements, checks and plan tasks stated past the inline bound carry issue.created. Each
+	// ask's own facts instead carry its native ask.opened queued below.
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
 		graphstore.QueueCaused(b, issueNodes, graphstore.LatestEvent)
-		if !deferred {
-			graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
-		}
-		if specNodes != nil {
-			specNodes.QueueCausedStart(b)
-			graphstore.QueueCaused(b, specNodes.Stated, graphstore.LatestEvent)
-		}
+		graphstore.QueueCaused(b, specBlocks, graphstore.LatestEvent)
+		specNodes.QueueCausedStart(b)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -795,8 +798,7 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	specNodes.Report("committed")
 	issue.LastSeq += specNodes.EventCount()
 	// The document closer still repairs block ids and settles the spec's room; it finds each ask
-	// the create opened open and its block written. With the deferral on, the ordinary spec index
-	// stays owed to the block-index settlement the commit woke.
+	// the create opened open and its block written.
 	s.deps.Docs.ScheduleSettlement(artifactID)
 	if !recordInTx {
 		s.recordNearCopyCheck(r.Context(), nearCopyRecord, outcome.Check)

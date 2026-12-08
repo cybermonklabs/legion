@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The Dispatch event contracts add `artifact.references_indexed`, the quiet event Dispatch appends
+  when its block-index reconciliation first indexes a document version whose write left the index
+  to it, such as a version of more than 2,000 blocks. Its payload
+  (`ArtifactReferencesIndexedEventPayload`) holds the document's `artifact_id` and the reference
+  change fields of every event that moves references: `references_changed`,
+  `references_changed_truncated` and `references_changed_truncated_kinds`. `DispatchEvent` and
+  `EVENT_TYPE_MEMBERS` list the new type.
+time: 2026-12-08T00:02:46Z
+custom:
+    Issue: pr6825

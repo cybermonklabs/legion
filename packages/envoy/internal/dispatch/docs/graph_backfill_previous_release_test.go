@@ -408,16 +408,8 @@ func TestEveryMarkingStatementKeepsOrRaisesTheRuleAsR13States(t *testing.T) {
 // word added, which are #4173's branch's with the word,
 // c5a0294efa51da0e1fa6da286c3ec33c8020b2a7e807acd39bdb064022f72af3, with the supertag read added,
 // and nothing else.
-//
-// Rule 2 is this change's, which raised the rule for its own statements (digest
-// 4276ae81881e73eab91ea1718da975249d0e8d948ff1c7893a3c0b8c8784ce59 before main's supertag read
-// joined them). No build of rule 2 has shipped, and the supertag read moves no row in or out of
-// what a pass owes, as above, so rule 2 keeps its number and its digest is re-recorded over its
-// statements with that read added before the node write of refs.CommentWrite.Queue, and nothing
-// else.
 var markingStatementDigests = map[int]string{
 	1: "2d31bf086bf3f1960b792517ad5744f180da731f220cb4c48a838b2bf8a03700",
-	2: "8c1cfb54ded18da52d8517a8785a9258db189e3e5cb36c187d9ae2f7d489b32d",
 }
 
 // The marking rule is held to the statements whose results decide which documents a build marks

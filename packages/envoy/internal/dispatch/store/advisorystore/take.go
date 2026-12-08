@@ -148,9 +148,10 @@ func LockIssueRank(project string) Take {
 	return take(&IssueRank, Exclusive, Transaction, project, project)
 }
 
-// TryLockIssueRanks tries each distinct issue-rank key once in ascending numeric key order.
-// Query returns its representative project, bigint key and grant boolean. A false grant requires
-// rolling back the complete write attempt before waiting for that project's key.
+// TryLockIssueRanks tries the distinct issue-rank keys of projects once each, in ascending numeric
+// key order, and stops at the first key it does not get. Query answers a row for each key it
+// tried, in key order: its representative project, bigint key and grant boolean, a refused key
+// being the last row. rankorder.LockPlacement says what its caller does with a refusal.
 func TryLockIssueRanks(projects []string) Take {
 	keys := projects
 	if keys == nil {

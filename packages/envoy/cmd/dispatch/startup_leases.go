@@ -21,7 +21,7 @@ func (startup *startupState) openLeasePool() {
 	// here.
 	//
 	// The loops come in these shapes, so that a database nobody writes costs them nothing except
-	// where GitHub gives them nothing to wake on, and the seven timers of the last shape:
+	// where GitHub gives them nothing to wake on, and the eight timers of the last shape:
 	//   - woken loops, which run a pass at start and then only when a Postgres notification on the
 	//     shared listener (configureWakes) says their work may have changed, or when a due time
 	//     their last pass asked for comes round: the embedding queue (embedqueue.WakeChannel), the
@@ -63,9 +63,9 @@ func (startup *startupState) openLeasePool() {
 	//     than: that is what makes it run once per period rather than once per process, and
 	//     never refuses a lone process's tick. Two tickers started minutes apart almost never
 	//     meet inside a pass, so the lease alone would exclude nothing.
-	//   - timers that poll the database: the reference forms drain
-	//     (docs.Service.RunRefsFormsReconciliation, every 30 s, 2 s while a batch is full),
-	//     the repair of closed and reopened issues' asks
+	//   - timers that poll the database: the block-index reconciliation (every 30 s, 2 s while a
+	//     batch is full), the reference forms drain (docs.Service.RunRefsFormsReconciliation, at
+	//     the same pace under a lease of its own), the repair of closed and reopened issues' asks
 	//     (api.RunIssueAskRepair, every 10 minutes on a plain ticker, after the boot's own
 	//     unleased pass), the prune of the server process registry (processes.RunPrune, every
 	//     minute, which joinRegistry starts in serve), the keyed writes' maintenance sweep
@@ -76,12 +76,10 @@ func (startup *startupState) openLeasePool() {
 	//     each recording its passes in duty_passes like the timers above; each tick sends its
 	//     statements whether or not anything is owed. The search items worker
 	//     (api.RunSearchItemsWorker, every second, at once again while a batch is full) is the
-	//     one not leased: it runs in every process and records no pass, because
+	//     eighth, and the one not leased: it runs in every process and records no pass, because
 	//     each of its batches takes the one transaction-scoped advisory lock the search items
 	//     fill's batches take too, so two processes' workers and the fill write search_items one
 	//     batch at a time.
-	//     The block-index reconciliation is woken by create debt, with a 100 ms minimum
-	//     gap, a 30 s backstop and a 2 s retry while a batch is full.
 	//
 	// The shared listener is one pglisten.Hub per process, on one held connection of the store's
 	// listener pool, carrying every woken loop's channel and the document rooms' room-sync

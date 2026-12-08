@@ -1,10 +1,13 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -22,10 +25,6 @@ dispatch_doc_writer_queued 0
 dispatch_label_escapes{path="a\"b\\c\nd"} 1
 envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} 2
 envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="issue-rank",le="+Inf"} 4
-envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"} 2
-envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"} 3
-envoy_dispatch_created_spec_index_lag_seconds_sum 0.375
-envoy_dispatch_created_spec_index_lag_seconds_count 3
 envoy_dispatch_http_requests_total 9
 go_goroutines 42
 process_cpu_seconds_total 1.25
@@ -46,10 +45,6 @@ func TestParseMetricsKeepsTheDispatchSeries(t *testing.T) {
 		`dispatch_label_escapes{path="a\"b\\c\nd"}`:                                     1,
 		`envoy_dispatch_advisory_lock_wait_seconds_bucket{le="+Inf",lock="issue-rank"}`: 4,
 		`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`:    2,
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"}`:               2,
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"}`:               3,
-		`envoy_dispatch_created_spec_index_lag_seconds_sum`:                             0.375,
-		`envoy_dispatch_created_spec_index_lag_seconds_count`:                           3,
 	}
 	if len(m) != len(want) {
 		t.Fatalf("parsed %d series %v, want %d", len(m), m, len(want))
@@ -80,31 +75,21 @@ func TestScrapeMetricsFailsWithoutTheEndpoint(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case strings.HasPrefix(r.URL.Path, "/ok/"):
-			fmt.Fprint(w, metricsText)
+			_, _ = fmt.Fprint(w, metricsText)
 		case strings.HasPrefix(r.URL.Path, "/locks/"):
-			fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
+			_, _ = fmt.Fprint(w, "envoy_dispatch_advisory_lock_hold_seconds_count{lock=\"issue-rank\"} 2\n")
 		case strings.HasPrefix(r.URL.Path, "/other/"):
-			fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
+			_, _ = fmt.Fprint(w, "go_goroutines 3\nenvoy_dispatch_http_requests_total 9\n")
 		default:
 			http.NotFound(w, r)
 		}
 	}))
 	defer srv.Close()
 	m, err := scrapeMetrics(srv.URL + "/ok")
-	if err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 13 {
+	if err != nil || m[`dispatch_doc_writer_queued`] != 0 || m[`envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"}`] != 2 || len(m) != 9 {
 		t.Fatalf("scrapeMetrics = %v, %v", m, err)
 	}
-	// The created spec's index lag histogram is kept whole, and no other envoy_dispatch_* series.
-	for key, want := range map[string]float64{
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="0.05"}`: 2,
-		`envoy_dispatch_created_spec_index_lag_seconds_bucket{le="+Inf"}`: 3,
-		`envoy_dispatch_created_spec_index_lag_seconds_sum`:               0.375,
-		`envoy_dispatch_created_spec_index_lag_seconds_count`:             3,
-	} {
-		if got, ok := m[key]; !ok || got != want {
-			t.Errorf("scrapeMetrics kept %s = %v (present %t), want %v", key, got, ok, want)
-		}
-	}
+	// No envoy_dispatch_* series but the advisory-lock timers is kept.
 	if _, kept := m[`envoy_dispatch_http_requests_total`]; kept {
 		t.Errorf("scrapeMetrics kept envoy_dispatch_http_requests_total, which no reader of the scrape reads")
 	}
@@ -139,6 +124,136 @@ func TestHistogramPctIsTheUpperBoundOfThePercentilesBucket(t *testing.T) {
 			t.Errorf("%s: %v, %t; want %v, %t", c.name, got, found, c.want, c.found)
 		}
 	}
+}
+
+func TestLockHoldReadingCountsEachCreateOnceAndGivesItsPercentiles(t *testing.T) {
+	// Use hand-made scrapes so this test needs no server with the advisory-lock histogram.
+	const beforeText = `envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.01"} 10
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.02"} 20
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.05"} 50
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="+Inf"} 50
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} 50
+envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/project"} 0.75
+envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="owner-lock/project",le="0.05"} 40
+envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="owner-lock/project",le="+Inf"} 50
+envoy_dispatch_advisory_lock_wait_seconds_count{lock="owner-lock/project"} 50
+envoy_dispatch_advisory_lock_wait_seconds_sum{lock="owner-lock/project"} 0.5
+`
+	const afterText = `envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.01"} 70
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.02"} %d
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="0.05"} 150
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/project",le="+Inf"} %d
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/project"} %d
+envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/project"} 2
+envoy_dispatch_advisory_lock_hold_seconds_count{lock="owner-lock/issue"} 1000
+envoy_dispatch_advisory_lock_hold_seconds_bucket{lock="owner-lock/issue",le="+Inf"} 1000
+envoy_dispatch_advisory_lock_hold_seconds_sum{lock="owner-lock/issue"} 42
+envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="owner-lock/project",le="+Inf"} 150
+envoy_dispatch_advisory_lock_wait_seconds_count{lock="owner-lock/project"} 150
+envoy_dispatch_advisory_lock_wait_seconds_sum{lock="owner-lock/project"} 3
+`
+	const afterWait50 = `envoy_dispatch_advisory_lock_wait_seconds_bucket{lock="owner-lock/project",le="0.05"} %d
+`
+	before, err := parseMetrics(strings.NewReader(beforeText), metricsPrefixes...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                string
+		after20, afterTotal int
+		// afterWait50 is the after scrape's cumulative count of waits at most 50 ms; -1 leaves
+		// that bucket out.
+		afterWait50        int
+		wantP99, wantShare float64
+		wantErr            string
+	}{
+		// Of 100 observed creates, the 99th is either in the 20 ms bucket (99 there
+		// cumulatively) or in the next one (only 98 at or under 20 ms). Of their 100 waits, 99 or
+		// 98 took at most 50 ms.
+		{"p99 below 20ms boundary", 119, 150, 139, 0.02, 0.99, ""},
+		{"p99 above 20ms boundary", 118, 150, 138, 0.05, 0.98, ""},
+		{"zero count refused", 20, 50, 139, 0, 0, "non-positive"},
+		{"negative count refused", 20, 49, 139, 0, 0, "non-positive"},
+		{"no 50 ms wait bucket refused", 119, 150, -1, 0, 0, "no wait bucket"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			text := fmt.Sprintf(afterText, tc.after20, tc.afterTotal, tc.afterTotal)
+			if tc.afterWait50 >= 0 {
+				text += fmt.Sprintf(afterWait50, tc.afterWait50)
+			}
+			after, err := parseMetrics(strings.NewReader(text), metricsPrefixes...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := lockHoldReading(before, after, "owner-lock/project")
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("lockHoldReading error = %v, want one naming %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.Count != 100 || got.Sum != 1.25 || got.P50 != 0.01 || got.P95 != 0.02 || got.P99 != tc.wantP99 {
+				t.Errorf("lock hold = %+v, want count 100, sum 1.25 s, p50 0.01 s, p95 0.02 s, p99 %g s", got, tc.wantP99)
+			}
+			wantBuckets := []histBucket{{0.01, 60}, {0.02, float64(tc.after20 - 20)}, {0.05, 100}, {math.Inf(1), 100}}
+			if !slices.Equal(got.Buckets, wantBuckets) {
+				t.Errorf("buckets = %v, want %v", got.Buckets, wantBuckets)
+			}
+			if got.Waits != 100 || got.WaitsWithinBound != float64(tc.afterWait50-40) || got.WaitShareWithinBound != tc.wantShare {
+				t.Errorf("lock waits = %g, %g of them at most 50 ms (share %g); want 100, %d and %g",
+					got.Waits, got.WaitsWithinBound, got.WaitShareWithinBound, tc.afterWait50-40, tc.wantShare)
+			}
+		})
+	}
+
+	// The JSON fixture copies the owner-lock/project series from the two real scrapes in
+	// testdata/metrics_advisory_locks.txt, with metricKey's sorted labels and unchanged values.
+	// The capture records no timestamps, so the fixture omits them. Its two creates move the
+	// project's owner lock from one hold and one wait to three of each.
+	// Worked by hand: the two holds fall in the 0.2 s and 2 s buckets, so p50 (rank
+	// ceil(0.5 × 2) = 1) is 0.2 s and p95 and p99 (rank 2) are 2 s. One of the two waits is
+	// in the 2 ms bucket and the other in the 2 s bucket: the share at most 50 ms is 0.5.
+	t.Run("the captured scrapes", func(t *testing.T) {
+		data, err := os.ReadFile("testdata/metrics-bracket-lock-hold.json")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var fixture struct {
+			Creates int `json:"creates"`
+			replayMetricsBracket
+		}
+		if err := json.Unmarshal(data, &fixture); err != nil {
+			t.Fatal(err)
+		}
+		captured := fixtureLocks(t).locks
+		for _, scrape := range []struct{ source, derived map[string]float64 }{
+			{captured.first, fixture.Before.Metrics},
+			{captured.last, fixture.After.Metrics},
+		} {
+			for key, value := range scrape.source {
+				_, labels := splitMetricKey(key)
+				if labels["lock"] == "owner-lock/project" {
+					if got, ok := scrape.derived[key]; !ok || got != value {
+						t.Errorf("derived fixture %s = %g (present %t), want captured value %g", key, got, ok, value)
+					}
+				}
+			}
+		}
+		got, err := lockHoldReading(fixture.Before.Metrics, fixture.After.Metrics, "owner-lock/project")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got.Count != float64(fixture.Creates) || got.Count != 2 || got.P50 != 0.2 || got.P95 != 2 || got.P99 != 2 || math.Abs(got.Sum-1.967507839) > 1e-9 {
+			t.Errorf("lock hold = %+v, want count 2, sum 1.967507839 s, p50 0.2 s, p95 and p99 2 s", got)
+		}
+		if got.Waits != 2 || got.WaitsWithinBound != 1 || got.WaitShareWithinBound != 0.5 {
+			t.Errorf("lock waits = %g, %g of them at most 50 ms (share %g); want 2, 1 and 0.5",
+				got.Waits, got.WaitsWithinBound, got.WaitShareWithinBound)
+		}
+	})
 }
 
 func metricsSample(at int, series map[string]float64) sample {

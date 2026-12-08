@@ -25,7 +25,9 @@ const rankMoveAttempts = 3
 
 // issuePatchRankText is what the PATCH of an issue says of rank on /api/v1 and /api/v2 alike.
 const issuePatchRankText = "rank names before, after, or both: visible issues of any project in board order (rank bytes, " +
-	"created_at, key). A missing or hidden neighbour is 400 RANK_INPUT, rank neighbor does not exist; " +
+	"created_at, key). An existing neighbour in the moved issue's own project counts as seen; only a neighbour of " +
+	"another project uses the writer's visibility rule. A missing neighbour or an unseen neighbour of another " +
+	"project is 400 RANK_INPUT, rank neighbor does not exist; " +
 	"self, empty and unordered neighbours remain 400 RANK_INPUT. A move next to equal ranks rewrites " +
 	"only the suffix of that equal-rank run, keeping every other issue's place and appending a quiet " +
 	"issue.updated on each rewritten issue with this move as its cause. A move whose placement changes " +
@@ -68,8 +70,10 @@ func readBoardPlacement(ctx context.Context, tx pgx.Tx, key string, input rankIn
 		key, input.After, input.Before).Scan(&project, &afterProject, &beforeProject); err != nil {
 		return read, err
 	}
-	visible := func(project string) bool {
-		return project != "" && (viewer.All || slices.Contains(viewer.Sees, project))
+	// A neighbour of the moved issue's own project counts as seen: the write gate has already
+	// admitted the writer to that project. The access rule judges only another project's.
+	visible := func(neighbourProject string) bool {
+		return neighbourProject != "" && (neighbourProject == project || viewer.All || slices.Contains(viewer.Sees, neighbourProject))
 	}
 	missingAfter := input.After != nil && *input.After != "" && !visible(afterProject)
 	missingBefore := input.Before != nil && *input.Before != "" && !visible(beforeProject)
@@ -105,8 +109,7 @@ func readBoardPlacement(ctx context.Context, tx pgx.Tx, key string, input rankIn
 	read.placement = placement
 	if placement.Equal() {
 		// This is the early rollout refusal, not a lock-safety guarantee: an older process
-		// can register later or keep serving with a lapsed heartbeat. LockPlacement tries
-		// rank keys without blocking; a failed attempt releases its owners before waiting.
+		// can register later or keep serving with a lapsed heartbeat.
 		earlier, err := processes.EarlierRankLockOrder(ctx, tx)
 		if err != nil {
 			return read, err

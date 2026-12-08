@@ -510,7 +510,7 @@ func assertCreateParentChecks(t *testing.T, tx []storetest.TracedStatement, requ
 	parentCheck("read parent depth", "with recursive up as (")
 	parentCheck("read spec writer standing", strings.Join(strings.Fields(strings.ToLower(specWriterOfRowSQL)), " "))
 
-	number := index("select next_number, gen_random_uuid()::text")
+	number := index("select next_number, proven_sessions, visibility = 'private'")
 	var reads []int
 	for i, s := range tx {
 		if strings.Contains(s.String(), "project_controllers") {
@@ -965,8 +965,10 @@ func TestACreateARankMoveAndAReadMarkOfOneProjectAllCommit(t *testing.T) {
 	moved := move.start(t, ctx, h)
 	patch := awaitRankRacePause(t, ctx, move, moved, movePause.Arrived())
 	marked := fixture.mark.start(t, ctx, h)
-	// With the old order the PATCH holds the rank lock, so the mark gets the
-	// issue lock and waits on the create instead. Let both schedules finish.
+	// The PATCH's first lock decides whom the mark waits on: the PATCH, while that lock is the
+	// issue's owner lock. The negative control is a PATCH that takes the rank lock first: the mark
+	// then takes the issue lock and waits on the create, and the three close a cycle. The test
+	// runs both schedules to their answers, so that order fails on its 40P01.
 	holder, issueOwner := patch.PID, patch.PID
 	if storetest.ClassifyStatement(patch).Class == storetest.RankLock {
 		holder, issueOwner = project.PID, 0

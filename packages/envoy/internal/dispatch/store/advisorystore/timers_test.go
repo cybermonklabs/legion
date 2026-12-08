@@ -263,8 +263,10 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&OwnerProject, 1, 1)
 		}},
 		{"rank tries time only granted keys", func(r timerTest) {
+			// ACME's key is below OTHER's, and the try stops at the first key it does not get, so
+			// the holder holds OTHER's for the try to get ACME's and then be refused.
 			holder, tx := r.tx(), r.tx()
-			sql, args := LockIssueRank("ACME").SQL()
+			sql, args := LockIssueRank("OTHER").SQL()
 			r.sql(holder, sql, args...)
 			rows, err := TryLockIssueRanks([]string{"ACME", "OTHER"}).Query(r.ctx, tx)
 			must(r.t, err)
@@ -276,7 +278,7 @@ func TestTheHoldTable(t *testing.T) {
 				grants[project] = granted
 			}
 			must(r.t, rows.Err())
-			if len(grants) != 2 || grants["ACME"] || !grants["OTHER"] {
+			if len(grants) != 2 || !grants["ACME"] || grants["OTHER"] {
 				r.t.Fatalf("rank try grants = %v", grants)
 			}
 			r.counts(&IssueRank, 1, 0)

@@ -65,7 +65,7 @@ func TestLockOwnersTakesEachKindInItsOwnStatement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer tx.Rollback(context.Background())
+	defer func() { _ = tx.Rollback(context.Background()) }()
 
 	if err := LockOwners(ctx, tx, owners.project, owners.issueA, owners.document); err != nil {
 		t.Fatal(err)
@@ -110,7 +110,7 @@ func TestAMixedLockAndAnInboxMarkOnOneIssueAndOneDocumentBothCommit(t *testing.T
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer inbox.Rollback(context.Background())
+	defer func() { _ = inbox.Rollback(context.Background()) }()
 	if err := LockOwnersShared(ctx, inbox, document); err != nil {
 		t.Fatalf("Inbox locks the document: %v", err)
 	}
@@ -125,7 +125,7 @@ func TestAMixedLockAndAnInboxMarkOnOneIssueAndOneDocumentBothCommit(t *testing.T
 	var writerErr error
 	go func() {
 		defer close(finished)
-		defer writer.Rollback(context.Background())
+		defer func() { _ = writer.Rollback(context.Background()) }()
 		writerErr = LockOwners(writerCtx, writer, issue, document)
 		if writerErr == nil {
 			writerErr = writer.Commit(writerCtx)

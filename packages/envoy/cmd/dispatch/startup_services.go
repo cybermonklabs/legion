@@ -54,18 +54,9 @@ func (startup *startupState) prepareServices() {
 	documentService, documentOrigins := newDocumentService(boot, serverURL, docs.Deps{
 		Store:       database,
 		Events:      broker,
-		Metrics:     startup.met,
 		Identity:    requestIdentity,
 		BuildCommit: buildCommit,
 	})
-	// DISPATCH_CREATE_INDEX_DEFERRAL, read once at boot (createIndexDeferral) and handed to the
-	// document service (documentDeps), is logged once here, with the value the creates of this
-	// process take.
-	createIndexDeferralValue := "off"
-	if boot.CreateIndexDeferral {
-		createIndexDeferralValue = "on"
-	}
-	slog.Info(createIndexDeferralLine, "setting", "DISPATCH_CREATE_INDEX_DEFERRAL", "value", createIndexDeferralValue)
 	// The restoration main runs after this stage (restoreDecidedWordings) schedules settlements,
 	// whose version writes carry approvals, before the API is built: the form of The Spec is built
 	// first, and sets its gate on the service, so no carry passes it (api.NewSpecForm). The form
@@ -231,7 +222,6 @@ func documentDeps(boot bootConfig, serverURL string, built docs.Deps) docs.Deps 
 	built.MaxLiveRooms = boot.MaxLiveRooms
 	built.MaxDocConnections = boot.MaxDocConnections
 	built.TestHooks = boot.TestHooksEnabled
-	built.CreateIndexDeferral = boot.CreateIndexDeferral
 	built.Origins = text.ServerOrigins(serverURL, boot.ServedOrigins, boot.FormerOrigins)
 	return built
 }
@@ -353,6 +343,7 @@ func appContextOptions(boot bootConfig, built routes.AppContextOptions) routes.A
 	built.NewIssueSession = boot.NewIssueSession
 	built.ServedOrigins = boot.ServedOrigins
 	built.FormerOrigins = boot.FormerOrigins
+	built.ConversationFrameOrigins = boot.ConversationFrameOrigins
 	built.TrustedProxyRanges = boot.TrustedProxyRanges
 	built.InsecureCookie = boot.InsecureCookie
 	built.EnvoyURL = boot.EnvoyURL

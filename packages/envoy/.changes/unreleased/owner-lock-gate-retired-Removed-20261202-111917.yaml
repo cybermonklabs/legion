@@ -10,10 +10,20 @@ body: |-
   It lists the blocking rows and when their windows end. Stop the named processes and boot
   again after the latest window end. A late deregistration or prune starts the build's hour
   at the time it deletes the process row.
+  The migration locks `server_processes`, then `dashboard_builds`, in `SHARE ROW EXCLUSIVE`
+  mode and takes no `ACCESS EXCLUSIVE` lock on either table. It keeps the two existing
+  protocol-0 arrival triggers permanently and drops or creates no trigger. Their functions,
+  `owner_lock_legacy_arrival` and `owner_lock_legacy_registration`, become protocol-0 refusals
+  that set no `lock_timeout` and use no gate lock or arrival mark.
+  The migration keeps the functions `owner_lock_fleet` and `owner_lock_fleet_read` and the
+  table `owner_lock_legacy_mark` for one more release: a last-release `owner_lock` call that
+  waited behind the migration resumes with its old body, which reads them. After retirement,
+  the server's owner-lock statements use none of these three helper objects; a later release
+  drops them.
 
   After the migration, a protocol-0 build cannot publish its dashboard or register its process,
   even if the row already exists. The database returns SQLSTATE `23514` with
-  `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
+  `<table> refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)`.
   Do not deploy or roll back to a build older than `91be99d7ce57`, the rollback floor.
   Use a build at or above that floor for operator subcommands too, and fix forward rather
   than rolling back farther.

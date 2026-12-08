@@ -26,28 +26,41 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 			}
 		}
 	})
-	t.Run("retired objects", func(t *testing.T) {
-		rows, err := database.Pool.Query(t.Context(), `
-			select proname from pg_proc join pg_namespace on pg_namespace.oid = pronamespace
-			where nspname = 'public' and proname in ('owner_lock_fleet', 'owner_lock_fleet_read',
-				'owner_lock_legacy_arrival', 'owner_lock_legacy_registration')
-			order by proname`)
-		if err != nil {
-			t.Fatalf("look up retired fleet functions: %v", err)
-		}
-		names, err := pgx.CollectRows(rows, pgx.RowTo[string])
-		if err != nil {
-			t.Fatalf("read retired fleet functions: %v", err)
-		}
-		for _, name := range names {
-			t.Errorf("public.%s still exists", name)
-		}
-		var exists bool
-		if err := database.Pool.QueryRow(t.Context(), `select to_regclass('public.owner_lock_legacy_mark') is not null`).Scan(&exists); err != nil {
-			t.Fatalf("look up the legacy mark table: %v", err)
-		}
-		if exists {
-			t.Error("public.owner_lock_legacy_mark still exists")
+	t.Run("retained protocol-zero refusals", func(t *testing.T) {
+		for _, row := range []struct{ table, trigger, function string }{
+			{"public.dashboard_builds", "dashboard_builds_owner_lock_legacy_arrival", "public.owner_lock_legacy_arrival()"},
+			{"public.server_processes", "server_processes_owner_lock_legacy_arrival", "public.owner_lock_legacy_registration()"},
+		} {
+			var definition, trigger string
+			var settings []string
+			if err := database.Pool.QueryRow(t.Context(), `
+				select pg_get_functiondef(p.oid), coalesce(p.proconfig, '{}'::text[]),
+					pg_get_triggerdef(t.oid)
+				from pg_proc p join pg_trigger t on t.tgfoid = p.oid
+				where p.oid = $1::regprocedure and t.tgrelid = $2::regclass and t.tgname = $3
+					and not t.tgisinternal and t.tgenabled = 'O'
+			`, row.function, row.table, row.trigger).Scan(&definition, &settings, &trigger); err != nil {
+				t.Fatalf("read retained refusal %s: %v", row.trigger, err)
+			}
+			definition = strings.ToLower(definition)
+			for _, forbidden := range []string{"pg_advisory", "pg_try_advisory", "owner_lock_legacy_mark", "owner_lock_fleet"} {
+				if strings.Contains(definition, forbidden) {
+					t.Errorf("%s still names %s", row.function, forbidden)
+				}
+			}
+			for _, required := range []string{"check_violation", "use a build that carries 91be99d7ce57 or later"} {
+				if !strings.Contains(definition, required) {
+					t.Errorf("%s does not name %s", row.function, required)
+				}
+			}
+			if len(settings) != 0 {
+				t.Errorf("%s still has function settings %v, want none", row.function, settings)
+			}
+			for _, required := range []string{"before insert", "for each row", "when ((new.owner_lock_protocol = 0))"} {
+				if !strings.Contains(strings.ToLower(trigger), required) {
+					t.Errorf("%s definition %q lacks %q", row.trigger, trigger, required)
+				}
+			}
 		}
 	})
 	t.Run("held gate", func(t *testing.T) {
@@ -76,6 +89,68 @@ func TestTheOwnerLockReadsNoFleetAndTakesNoGate(t *testing.T) {
 			t.Fatalf("a third session could not lock %s's row while LockOwner and the old gate were held", owners.issueA.Key)
 		}
 	})
+}
+
+func TestTheGateRetirementKeepsTheLastReleasesFleetObjects(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openMigratedTestStore(t, ownerLockGateRetiredVersion-1)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into public.owner_lock_legacy_mark (singleton, seen_at) values (true, now())`); err != nil {
+		t.Fatalf("seed the last release's mark: %v", err)
+	}
+	type fleetObjects struct {
+		fleet, read string
+		markOID     uint32
+		seenAt      time.Time
+		triggers    [2]uint32
+	}
+	snapshot := func() fleetObjects {
+		t.Helper()
+		var objects fleetObjects
+		if err := database.Pool.QueryRow(ctx, `
+			select pg_get_functiondef('public.owner_lock_fleet(double precision,double precision)'::regprocedure),
+				pg_get_functiondef('public.owner_lock_fleet_read(double precision,double precision)'::regprocedure),
+				'public.owner_lock_legacy_mark'::regclass::oid, seen_at,
+				(select oid from pg_trigger where tgrelid = 'public.dashboard_builds'::regclass
+					and tgname = 'dashboard_builds_owner_lock_legacy_arrival'),
+				(select oid from pg_trigger where tgrelid = 'public.server_processes'::regclass
+					and tgname = 'server_processes_owner_lock_legacy_arrival')
+			from public.owner_lock_legacy_mark where singleton
+		`).Scan(&objects.fleet, &objects.read, &objects.markOID, &objects.seenAt, &objects.triggers[0], &objects.triggers[1]); err != nil {
+			t.Fatalf("read the last release's fleet objects: %v", err)
+		}
+		return objects
+	}
+	before := snapshot()
+	if err := database.migrate(ctx, migrationsThrough(t, ownerLockGateRetiredVersion)); err != nil {
+		t.Fatalf("retire the gate: %v", err)
+	}
+	after := snapshot()
+	if after.fleet != before.fleet || after.read != before.read {
+		t.Error("the gate retirement changed a retained fleet function")
+	}
+	if after.markOID != before.markOID || !after.seenAt.Equal(before.seenAt) {
+		t.Errorf("the gate retirement changed the mark: oid %d at %v became oid %d at %v",
+			before.markOID, before.seenAt, after.markOID, after.seenAt)
+	}
+	if after.triggers != before.triggers {
+		t.Errorf("the gate retirement replaced the protocol-zero trigger objects: %v became %v", before.triggers, after.triggers)
+	}
+	var fleetRead, fleet, legacy bool
+	if err := database.Pool.QueryRow(ctx, `
+		select public.owner_lock_fleet_read(600.0, 3600.0), public.owner_lock_fleet(600.0, 3600.0),
+			legacy_fleet
+		from public.owner_lock('exclusive', $1, array['issue:TEST-1'], 600.0, 3600.0)
+	`, OwnerLockNamespace).Scan(&fleetRead, &fleet, &legacy); err != nil {
+		t.Fatalf("call the retained fleet functions and the gate-free owner_lock: %v", err)
+	}
+	if !fleetRead || !fleet {
+		t.Errorf("the retained functions ignored the live mark: fleet_read=%t, fleet=%t", fleetRead, fleet)
+	}
+	if legacy {
+		t.Error("the gate-free owner_lock read the retained fleet")
+	}
 }
 
 func TestTheLastReleasesOwnerLockStatementsRunOnTheNewSchema(t *testing.T) {

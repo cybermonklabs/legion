@@ -85,6 +85,14 @@ var (
 	InterruptUnavailable    = Condition{"agent stream relay unavailable or control request failed"}
 )
 
+// The conditions of an earlier page of an agent's conversation.
+var (
+	HistorySessionNotUUID = Condition{"agent history session id is not a UUID"}
+	HistoryCursorInvalid  = Condition{"agent history cursor missing or invalid"}
+	HistoryUnanswered     = Condition{"session did not answer with a valid history page"}
+	HistoryUnavailable    = Condition{"agent history relay unavailable"}
+)
+
 // The conditions of what the object a request's path names is, where the route serves another.
 var (
 	// DocumentOfIssue is an issue's document on a route of a project document's comments, asks,
@@ -452,8 +460,7 @@ var (
 	// or one it cannot land beside.
 	RankInvalid = Condition{"rank invalid"}
 	// RankPlacementContended is the early older-live-process rollout refusal or three changed
-	// placements, with nothing applied. Rank-lock contention alone rolls back, waits in a
-	// separate transaction with no owner or dependency locks, releases it, and retries.
+	// placements, with nothing applied.
 	RankPlacementContended = Condition{"rank placement contended"}
 	IssueRouteInvalid      = Condition{"issue route invalid"}
 	AdvancesFilterInvalid  = Condition{"advances filter invalid"}

@@ -100,7 +100,7 @@ type settlementReconciliation struct {
 // kept for one release: roll-window-attributes
 type answerInStep struct {
 	node            *pmdoc.Node
-	found           pmdoc.Attrs
+	found           pmdoc.BlockValues
 	write, withheld func(*pmdoc.Node) bool
 	repair, event   int
 }
@@ -391,19 +391,18 @@ func (r *settlementReconciliation) planRemovalRetractions(ctx context.Context, t
 	}, nil
 }
 
-// blockRepair is one attribute repair settlement made to the block of type blockType carrying
-// blockID in the tree it read, which set makes again on that block in the live document
-// (repairLive): a server-owned attribute of an ask, or the ci_check or ci_repo of a check that
-// breaks a rule (reconcileCICheckBlocks).
+// blockRepair repeats an attribute repair on the live block with blockID (repairLive): a
+// server-owned attribute of a waiting block, or ci_check or ci_repo on a check that breaks a rule.
 type blockRepair struct {
 	blockID   string
 	blockType string
+	waiting   bool
 	set       func(*pmdoc.Node) bool
 }
 
 // askRepair is the repair set makes to the ask block carrying blockID.
 func askRepair(blockID string, set func(*pmdoc.Node) bool) blockRepair {
-	return blockRepair{blockID: blockID, blockType: "ask", set: set}
+	return blockRepair{blockID: blockID, waiting: true, set: set}
 }
 
 // copiedBlock is one block settlement wrote a copy's attributes into: its id and its source.
@@ -462,7 +461,7 @@ func (r *settlementReconciliation) repairAsk(node *pmdoc.Node, blockID string, s
 // goes with the roll window.
 func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID string, twoBuilds bool, ask model.Ask, copied string, event *model.Event) bool {
 	// kept for one release: roll-window-attributes
-	found := maps.Clone(node.Attrs)
+	found := maps.Clone(node.Attrs.Block)
 	// kept for one release: roll-window-attributes
 	repair, eventAt := len(r.repairs), len(r.events)
 	if event == nil {
@@ -482,22 +481,20 @@ func (r *settlementReconciliation) repairAskInStep(node *pmdoc.Node, blockID str
 	return true
 }
 
-// wroteAnswerWords reports whether node, an ask block a write left, holds an answer's words
-// (answerWords) that found, its attributes before the write, did not: a selection or words found
-// held none of, or held another value of.
+// wroteAnswerWords reports whether the block holds a selection or answer text that
+// was absent or different before the write.
 //
 // kept for one release: roll-window-attributes
-func wroteAnswerWords(found pmdoc.Attrs, node *pmdoc.Node) bool {
-	for _, name := range answerWords {
-		value, held := node.Attrs[name]
-		if !held {
-			continue
-		}
-		if was, had := found[name]; !had || !sameAskAttribute(was, value) {
+func wroteAnswerWords(found pmdoc.BlockValues, node *pmdoc.Node) bool {
+	before, after := pmdoc.AskOfValues(&found), pmdoc.AskOf(node)
+	if selected, held := after.Selected(); held {
+		if was, had := before.Selected(); !had || !slices.Equal(was, selected) {
 			return true
 		}
 	}
-	return false
+	answer, held := after.Answer()
+	was, had := before.Answer()
+	return held && (!had || answer != was)
 }
 
 // withholdAnswersWithoutRoom keeps out of the document each answer this settlement wrote into its
@@ -530,7 +527,7 @@ func (r *settlementReconciliation) withholdAnswersWithoutRoom(logger *slog.Logge
 	}
 	changes := make([]bool, len(r.inStep))
 	for index, answer := range r.inStep {
-		answer.node.Attrs = maps.Clone(answer.found)
+		answer.node.Attrs.Block = maps.Clone(answer.found)
 		changes[index] = answer.withheld(answer.node)
 	}
 	returned := make([]bool, len(r.inStep))
@@ -574,14 +571,14 @@ func (r *settlementReconciliation) returnAnswersWithRoom(tree *pmdoc.Node, befor
 	document, was := renderingOf(left), renderingOf(before)
 	for index, answer := range r.inStep {
 		withheld := *answer.node
-		withheld.Attrs = maps.Clone(answer.node.Attrs)
+		withheld.Attrs.Block = maps.Clone(answer.node.Attrs.Block)
 		answer.write(answer.node)
 		grown, err := grownBy(document, &withheld, answer.node)
 		if err == nil {
 			err = weigh(was, grown)
 		}
 		if err != nil {
-			answer.node.Attrs = withheld.Attrs
+			answer.node.Attrs.Block = withheld.Attrs.Block
 			continue
 		}
 		document, returned[index] = grown, true
@@ -599,8 +596,8 @@ func (r *settlementReconciliation) changedTree() bool {
 // repairLive makes the reconciliation's repairs on live, the document as it stands when settlement
 // writes them, which a peer may have edited since settlement read the tree it reconciled, and
 // reports whether any changed it. A repair lands on the first block carrying its id - the holder
-// EnsureBlockIDs keeps the id for - while that block has the type the repair was made on: one
-// removed or retyped since takes none, and the settlement its removal scheduled reconciles it.
+// EnsureBlockIDs keeps the id for - while that block still matches the repair. One removed or
+// retyped away from the repair's target takes none, and the next settlement reconciles it.
 func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	holders := make(map[string]*pmdoc.Node, len(r.repairs))
 	for _, repair := range r.repairs {
@@ -608,7 +605,7 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	}
 	unfound := len(holders)
 	pmdoc.Walk(live, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if holder, wanted := holders[id]; id != "" && wanted && holder == nil {
 			holders[id] = node
 			unfound--
@@ -617,7 +614,15 @@ func (r *settlementReconciliation) repairLive(live *pmdoc.Node) bool {
 	})
 	changed := false
 	for _, repair := range r.repairs {
-		if holder := holders[repair.blockID]; holder != nil && holder.Type == repair.blockType && repair.set(holder) {
+		holder := holders[repair.blockID]
+		if holder == nil {
+			continue
+		}
+		matches := holder.Type == repair.blockType
+		if repair.waiting {
+			matches = pmdoc.TypeWaitsOnPerson(holder.Type)
+		}
+		if matches && repair.set(holder) {
 			changed = true
 		}
 	}
@@ -1130,7 +1135,7 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 		if refusal != nil || walkErr != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		reason := check(node)
@@ -1147,7 +1152,7 @@ func refuseChangedAsks(before, after *pmdoc.Node, check func(*pmdoc.Node) error,
 			walkErr = err
 			return false
 		}
-		if id, _ := node.Attrs[pmdoc.BlockIDAttr].(string); held[id] == value {
+		if held[node.ID()] == value {
 			return true
 		}
 		refusal = reason
@@ -1166,11 +1171,10 @@ func askFingerprints(tree *pmdoc.Node, fingerprint func(*pmdoc.Node) (string, er
 		if err != nil {
 			return false
 		}
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		held[id], err = fingerprint(node)
+		held[node.ID()], err = fingerprint(node)
 		return true
 	})
 	return held, err
@@ -1189,22 +1193,21 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 	typed := map[string]string{}
 	pmdoc.Walk(before, func(node *pmdoc.Node) bool {
 		if node.Type == "decision" || node.Type == "reading" {
-			id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-			typed[id] = node.Type
+			typed[node.ID()] = node.Type
 		}
 		return true
 	})
 	added := map[string]struct{}{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-		switch node.Type {
-		case "ask":
+		id := node.ID()
+		switch {
+		case pmdoc.TypeWaitsOnPerson(node.Type):
 			if _, err := parseAskBlock(node); err == nil {
 				if _, kept := held[id]; !kept {
 					added[id] = struct{}{}
 				}
 			}
-		case "decision", "reading":
+		case node.Type == "decision" || node.Type == "reading":
 			if id != "" && typed[id] != node.Type {
 				added[id] = struct{}{}
 			}
@@ -1217,10 +1220,9 @@ func addedAskBlockIDs(before, after *pmdoc.Node) map[string]struct{} {
 func readableAskBlockIDs(tree *pmdoc.Node) map[string]struct{} {
 	ids := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type == "ask" {
+		if pmdoc.TypeWaitsOnPerson(node.Type) {
 			if _, err := parseAskBlock(node); err == nil {
-				id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-				ids[id] = struct{}{}
+				ids[node.ID()] = struct{}{}
 			}
 		}
 		return true
@@ -1232,7 +1234,7 @@ func addedAskBlocks(before, after *pmdoc.Node) []AddedAskBlock {
 	held := readableAskBlockIDs(before)
 	added := []AddedAskBlock{}
 	pmdoc.Walk(after, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
 		block, err := parseAskBlock(node)
@@ -1285,10 +1287,10 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 	seen := map[string]struct{}{}
 	var collectErr error
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		if _, duplicate := seen[id]; duplicate {
 			collectErr = fmt.Errorf("duplicate ask block id %q", id)
 			return false
@@ -1315,10 +1317,10 @@ func collectAskBlocksForSettlement(tree *pmdoc.Node) ([]askBlock, []invalidAskBl
 func askReadability(tree *pmdoc.Node, visit func(id string, reason error) bool) {
 	seen := map[string]struct{}{}
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
-		if node.Type != "ask" {
+		if !pmdoc.TypeWaitsOnPerson(node.Type) {
 			return true
 		}
-		id, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
+		id := node.ID()
 		var reason error
 		if _, duplicate := seen[id]; duplicate {
 			reason = fmt.Errorf("duplicate ask block id %q", id)
@@ -1402,9 +1404,10 @@ func parseAskBlock(node *pmdoc.Node) (askBlock, error) {
 // differ in their question alone. The ask-edit route reads a block leniently to repair it, since
 // an ask edit carrying a question writes one into the block (SetAskBlockText).
 func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
-	blockID, _ := node.Attrs[pmdoc.BlockIDAttr].(string)
-	urgency, _ := node.Attrs["urgency"].(string)
-	multiple, _ := node.Attrs["multiple"].(bool)
+	blockID := node.ID()
+	view := pmdoc.AskOf(node)
+	urgency, _ := view.Urgency()
+	multiple, _ := view.Multiple()
 	if blockID == "" || urgency == "" {
 		return askBlock{}, fmt.Errorf("ask block is missing required attributes")
 	}
@@ -1433,7 +1436,7 @@ func parseAskBlockLeniently(node *pmdoc.Node) (askBlock, error) {
 		}
 	}
 	question := strings.TrimSpace(strings.Join(questionParts, "\n\n"))
-	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: urgency}, nil
+	return askBlock{node: node, id: blockID, question: question, options: options, multiple: multiple, urgency: string(urgency)}, nil
 }
 
 // loadAskBlocks reads every ask anchored to a block of this document, as the transaction's queued
@@ -1492,13 +1495,25 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 // openAskBlock initializes a new block ask in its writing transaction: its node, row, author's
 // follow, question references and parts, the ask.opened that causes its facts, and the write of
 // its block's server attributes for the fleet as it stands (askReadableWrite, twoBuilds), recorded
-// for repairLive. Both document settlement and an issue create (CreatedSpecNodes.OpenAsks) open a
-// new ask through it.
+// for repairLive. Document settlement opens a new ask through it, the ask's id and its time read
+// where it opens it (createAskBlock). An issue create opens its spec's asks through the same two
+// halves, createMintedAskBlock and indexOpenedAskBlock, with each ask's id and the transaction's
+// time read before its project's owner lock (CreatedSpecNodes.OpenAsks).
 func (s *Service) openAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, block askBlock, author model.Actor, twoBuilds bool, reconciled *settlementReconciliation) error {
-	ask, opening, err := createAskBlock(ctx, tx, artifactID, owner, block, author)
+	ask, follow, err := createAskBlock(ctx, tx, artifactID, owner, block, author)
 	if err != nil {
 		return err
 	}
+	return s.indexOpenedAskBlock(ctx, tx, artifactID, owner, block, ask, follow, author, twoBuilds, reconciled)
+}
+
+// indexOpenedAskBlock is the second half of openAskBlock, for ask, the ask of block that
+// createMintedAskBlock queued: its question references and parts, its author's follow and its
+// ask.opened for the event the caller appends, and the write of its block's server attributes. Its
+// `#id`s resolve against the question map of the ask's own document as the transaction leaves it
+// (refs.QuestionMap), which holds every ask the transaction queued on a block of that document
+// before this call.
+func (s *Service) indexOpenedAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, block askBlock, ask model.Ask, follow openedFollow, author model.Actor, twoBuilds bool, reconciled *settlementReconciliation) error {
 	reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 	// The question and parts share one reference reading. The queued ask's own document
 	// supplies the scope of its #ids before its row exists.
@@ -1517,7 +1532,7 @@ func (s *Service) openAskBlock(ctx context.Context, tx pgx.Tx, artifactID string
 	if err := write(ctx, tx, parts); err != nil {
 		return fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
 	}
-	reconciled.follows = append(reconciled.follows, opening)
+	reconciled.follows = append(reconciled.follows, follow)
 	if reconciled.opened == nil {
 		reconciled.opened = map[string]string{}
 	}
@@ -1529,17 +1544,9 @@ func (s *Service) openAskBlock(ctx context.Context, tx pgx.Tx, artifactID string
 	return nil
 }
 
-// createAskBlock opens the ask of block, a new ask block of artifactID: its id and its created_at,
-// the transaction's now() its column's default would give it, are taken where it is called, and
-// its node, its insert and its author's follow go through write, so the ask it returns is the row
-// as the insert leaves it before the insert has run. The node goes in first, in the project of the
-// document that holds the block: the owner's where the caller read it with the document's own row
-// (lockArtifactOwner), so the node costs no read of its own, and otherwise read off the document
-// here (graphstore.ScopeOf). The node and its relations are dated by that created_at, as
-// graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
-// host's. The ask.opened that records this ask is appended with the settlement's other events,
-// after this, so the ask's node and the author's node are made at the sentinel and learn it then
-// (causedByEvent).
+// createAskBlock is createMintedAskBlock for an ask whose id and created_at it reads itself: an id
+// minted by the database, and the transaction's now(), the time its column's default would give
+// it.
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1547,6 +1554,39 @@ func createAskBlock(
 	owner artifactOwner,
 	block askBlock,
 	author model.Actor,
+) (model.Ask, openedFollow, error) {
+	var id string
+	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
+		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
+	}
+	createdAt, err := transactionNow(ctx, tx)
+	if err != nil {
+		return model.Ask{}, openedFollow{}, err
+	}
+	return createMintedAskBlock(ctx, tx, artifactID, owner, block, author, id, createdAt)
+}
+
+// createMintedAskBlock opens the ask of block, a new ask block of artifactID, as ask id, created at
+// createdAt, the transaction's now(): its node, its insert and its author's follow go through
+// write, so the ask it returns is the row as the insert leaves it before the insert has run, and
+// the ask is recorded on the transaction's ledger (recordAskBlock), so every later read of the
+// document's question map in the transaction holds it. The node goes in first, in the project of
+// the document that holds the block: the owner's where the caller read it with the document's own
+// row (lockArtifactOwner), so the node costs no read of its own, and otherwise read off the
+// document here (graphstore.ScopeOf). The node and its relations are dated by that created_at, as
+// graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
+// host's. The ask.opened that records this ask is appended with the settlement's other events,
+// after this, so the ask's node and the author's node are made at the sentinel and learn it then
+// (causedByEvent).
+func createMintedAskBlock(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	owner artifactOwner,
+	block askBlock,
+	author model.Actor,
+	id string,
+	createdAt time.Time,
 ) (model.Ask, openedFollow, error) {
 	options, err := json.Marshal(block.options)
 	if err != nil {
@@ -1560,14 +1600,7 @@ func createAskBlock(
 	if owner.IssueKey == nil {
 		ownerArtifactID = new(artifactID)
 	}
-	var ask model.Ask
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
-		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
-	}
-	if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
-		return model.Ask{}, openedFollow{}, err
-	}
-	id, createdAt := ask.ID, ask.CreatedAt
+	ask := model.Ask{ID: id, CreatedAt: createdAt}
 	project, parties := owner.Project, []string(nil)
 	if project == "" {
 		if project, parties, err = graphstore.ScopeOf(ctx, tx, owner.IssueKey, &artifactID); err != nil {
@@ -1682,10 +1715,11 @@ func stateBeforeRetraction(ctx context.Context, tx pgx.Tx, askID string) (model.
 }
 
 func setAskInvalidAttribute(node *pmdoc.Node, reason string) bool {
-	if current, present := node.Attrs["invalid"]; present && current == reason {
+	view := pmdoc.AskOf(node)
+	if current, present := view.Invalid(); present && current == reason {
 		return false
 	}
-	node.Attrs["invalid"] = reason
+	view.SetInvalid(reason)
 	return true
 }
 
@@ -1698,11 +1732,7 @@ func askInvalidAttribute(reason string) func(*pmdoc.Node) bool {
 // clearAskInvalidAttribute takes `invalid` off node, an ask block settlement reads again, and
 // reports whether it held one, so a repaired block shows no old reason (G1).
 func clearAskInvalidAttribute(node *pmdoc.Node) bool {
-	if _, present := node.Attrs["invalid"]; !present {
-		return false
-	}
-	delete(node.Attrs, "invalid")
-	return true
+	return pmdoc.AskOf(node).ClearInvalid()
 }
 
 // unindexedAskWrite is settlement's write to a readable ask block of a closed issue's document

@@ -624,8 +624,10 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 	}
 	links := make([]indexedLink, 0, len(kept)+len(b.pairs))
 	links = append(links, kept...)
+	// A pass that appends its own event right after its fence stamps each new link with that
+	// event, its tuple as its row (VersionBlocks.Stamp).
 	var settlement *int64
-	if b.deferredLinkStamp {
+	if b.stamp == graphstore.LatestEvent {
 		stamp := graphstore.LatestEvent
 		settlement = &stamp
 	}
@@ -651,7 +653,7 @@ func (b *BlockIndexing) planBlockRefs(ctx context.Context, q Queryer, index Bloc
 		link = indexedLink{blockPair: pair, createdAt: b.versionAt, named: fits}
 		if ref, found := cited[pair.target]; found {
 			link.createdAt = ref.createdAt
-			if !b.deferredLinkStamp {
+			if settlement == nil {
 				link.sourceSeq = ref.sourceSeq
 			}
 		}
@@ -743,6 +745,10 @@ type citedRef struct {
 // documentRefs reads the document's own refs rows, by target, as the insert of a first
 // indexing's pairs joins them.
 func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target]citedRef, error) {
+	if _, pending := pendingArtifactAddress(ctx, artifactID); pending {
+		// Its first refs writes are still in the ledger's batch, not in this table.
+		return nil, nil
+	}
 	rows, err := q.Query(ctx, `
 		select to_kind, to_id, created_at, source_seq from refs
 		where from_kind = 'artifact' and from_id = $1::uuid::text
@@ -767,8 +773,10 @@ func documentRefs(ctx context.Context, q Queryer, artifactID string) (map[Target
 // link out of the node the row names (blockPair.from) under the pair's own kind, dated from the
 // row's created_at and stated by the version's writer. Its legacy_source_seq is the row's
 // source_seq, and a row that holds none takes the cause's (LegacyFromCause): outside a first
-// indexing the insert leaves source_seq null and the version's event fills it in this same
-// transaction.
+// indexing the insert of a pass with no stamp of its own leaves source_seq null and the version's
+// event fills it in this same transaction (QueueStamp), and the insert of a pass stamping with
+// the event that recorded the version takes that event, the cause, in the insert itself
+// (VersionBlocks.Stamp).
 func assertedLink(refKey string, link indexedLink, writer model.Actor) graphstore.UncausedTuple {
 	fromKind, address := link.from(refKey)
 	return graphstore.UncausedTuple{
@@ -829,7 +837,10 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 	// reaches it here; PlanBlocks named the targets it moves. Adding the node columns to the
 	// conflict update would rewrite a surviving row no version changed, so a surviving row that
 	// names no node learns its node in the statement after this one, and only where the pass names
-	// surviving rows (namesSurvivingRows).
+	// surviving rows (namesSurvivingRows). The pass's own stamp ($15, VersionBlocks.Stamp) goes in
+	// each row it inserts, and in each row of this version the conflict update writes that holds no
+	// source event; a first indexing's new pair takes the source event of the document's own refs
+	// row for its target first, unless the pass appended its own event for its rows ($14).
 	batch.Queue(fmt.Sprintf("record the block mentions of version %d of %s", b.version, b.artifactID), `
 		insert into block_refs (artifact_id, block_id, from_node, node_kind, node_address, to_kind, to_id, kind, to_types, created_version, created_at, source_seq)
 		select $1::uuid, p.block_id, a.ref_key || '#' || p.block_id,
@@ -840,35 +851,39 @@ func (b BlockIndexing) queueBlockRefs(batch *store.WriteBatch) {
 		            when p.node_kind is not null then p.node_address
 		            when octet_length(a.ref_key || '#' || p.block_id) <= $11 then a.ref_key || '#' || p.block_id end,
 		       p.to_kind, p.to_id, p.kind, string_to_array(p.to_types, ' '), $6,
-		       coalesce(case when $8 then r.created_at end, $7), case when $8 and not $14 then r.source_seq end
+		       coalesce(case when $8 then r.created_at end, $7), coalesce(case when $14 then r.source_seq end, `+graphstore.CauseOf("$15::bigint")+`)
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $12::text[], $13::text[])
 		     as p (block_id, kind, to_kind, to_id, to_types, node_kind, node_address)
 		cross join (select ref_key from artifacts where id = $1::uuid) a
 		left join refs r on r.from_kind = 'artifact' and r.from_id = $1::uuid::text
 		                and r.to_kind = p.to_kind and r.to_id = p.to_id
-		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types
+		on conflict (artifact_id, block_id, to_kind, to_id, kind) do update set to_types = excluded.to_types,
+			source_seq = `+updatedStampSQL("block_refs", "$6", "$15")+`
 		where block_refs.to_types is distinct from excluded.to_types
 	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, b.version, b.versionAt, b.firstIndexing, toTypes, BlockNodeKind, MaxBlockNodeBytes,
-		nodeKinds, nodeAddresses, b.deferredLinkStamp)
+		nodeKinds, nodeAddresses, b.firstIndexing && b.stamp != graphstore.LatestEvent, ownStampArg(b.stamp))
 	b.queueRehomed(batch)
 	if !b.namesSurvivingRows {
 		return
 	}
 	batch.Queue(fmt.Sprintf("name the nodes of the block mentions of %s that name none at version %d", b.artifactID, b.version), `
 		update block_refs r
-		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id)
+		set node_kind = coalesce(p.node_kind, $6), node_address = coalesce(p.node_address, $7 || '#' || r.block_id),
+		    source_seq = `+updatedStampSQL("r", "$11", "$12")+`
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $9::text[], $10::text[])
 		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
 		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
 		  and r.to_kind = p.to_kind and r.to_id = p.to_id and r.node_kind is null
 		  and (p.node_kind is not null or octet_length($7 || '#' || r.block_id) <= $8)
 		  and octet_length(r.to_id) <= $8
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses)
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, BlockNodeKind, b.refKey, MaxBlockNodeBytes, nodeKinds, nodeAddresses,
+		b.version, ownStampArg(b.stamp))
 }
 
 // queueRehomed queues the move of each surviving row whose pair hangs on another node now
 // (rehome) to that node, or to none where that node's address is past the store's bound, matching
-// on the five columns of the row's key.
+// on the five columns of the row's key. A row of this version that holds no source event takes
+// the pass's own stamp in the move (VersionBlocks.Stamp).
 func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 	if len(b.rehomed) == 0 {
 		return
@@ -888,12 +903,21 @@ func (b BlockIndexing) queueRehomed(batch *store.WriteBatch) {
 	}
 	batch.Queue(fmt.Sprintf("move the block mentions of version %d of %s to the node each hangs on now", b.version, b.artifactID), `
 		update block_refs r
-		set node_kind = p.node_kind, node_address = p.node_address
+		set node_kind = p.node_kind, node_address = p.node_address,
+		    source_seq = `+updatedStampSQL("r", "$8", "$9")+`
 		from unnest($2::text[], $3::text[], $4::text[], $5::text[], $6::text[], $7::text[])
 		     as p (block_id, kind, to_kind, to_id, node_kind, node_address)
 		where r.artifact_id = $1 and r.block_id = p.block_id and r.kind = p.kind
 		  and r.to_kind = p.to_kind and r.to_id = p.to_id
-	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses)
+	`, b.artifactID, blockIDs, kinds, toKinds, toIDs, nodeKinds, nodeAddresses, b.version, ownStampArg(b.stamp))
+}
+
+// updatedStampSQL is the source_seq a block_refs row, which row qualifies, takes in an update the
+// pass makes of it: the one it holds, else, where it is a row of the version at versionParam, the
+// pass's own stamp at stampParam (ownStampArg).
+func updatedStampSQL(row, versionParam, stampParam string) string {
+	return `coalesce(` + row + `.source_seq, case when ` + row + `.created_version = ` + versionParam +
+		` then ` + graphstore.CauseOf(stampParam+`::bigint`) + ` end)`
 }
 
 // PlaceBlocks is where the block index places each block of a version of the document refKey

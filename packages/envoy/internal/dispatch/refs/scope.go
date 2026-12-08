@@ -381,6 +381,13 @@ const pendingMessageScopeQuery = `
 func pendingScope(ctx context.Context, q Queryer, kind string, source PendingSource) (string, error) {
 	switch kind {
 	case "ask":
+		if source.BlockArtifactID != nil {
+			if _, pending := pendingArtifactAddress(ctx, *source.BlockArtifactID); pending {
+				if id, valid := canonicalUUID(*source.BlockArtifactID); valid {
+					return id, nil
+				}
+			}
+		}
 		return scopeRow(q.QueryRow(ctx, pendingAskScopeQuery,
 			source.BlockArtifactID, source.AnchorArtifactID, source.ArtifactID, source.IssueKey))
 	case "comment":

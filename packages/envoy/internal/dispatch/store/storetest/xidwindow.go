@@ -1059,15 +1059,14 @@ func (r *XidReport) Err() error {
 	return nil
 }
 
-// XidShape is what the windows of a measured operation must hold, which every measurement
-// declares: the most statements one of its windows may run while it holds its transaction id,
-// and what those statements are, for a failure to quote. A count of statements is the one
-// reading of a window no scheduling can move, so the rig holds every window to it in every
-// build - it is the whole of what a race build judges (XidJudgesGaps), and it stands beside D6's
-// bound in a plain one.
+// XidShape is what the xid windows of a measured operation must hold: the most statements one
+// window may run while it holds its transaction id, and what those statements are, for a failure
+// to quote. A count of statements is the one reading no scheduling can move, so AssertXidWindows
+// holds each xid window to it in every build, beside D6's bound in a plain one. A lock-to-commit
+// measurement instead uses AssertXidGaps, which declares no statement shape.
 //
-// The declaration is a parameter rather than a default so that a window test cannot be written
-// without it: a measurement that declares no shape does not compile, and one that declares an
+// The declaration is a parameter rather than a default so that an xid-window assertion cannot be
+// written without it: a call that declares no shape does not compile, and one that declares an
 // empty shape fails as a rig problem.
 type XidShape struct {
 	// Statements is the most statements one window may hold.
@@ -1095,14 +1094,7 @@ func XidWindowOf(statements int, want string) XidShape {
 // in a build that judges a window's time.
 func AssertXidWindows(t testing.TB, report *XidReport, shape XidShape) {
 	t.Helper()
-	if reason := XidNoGapJudgment(); reason != "" {
-		t.Logf("xid rig: this run judges window shape alone, not statement-free gaps: %s", reason)
-	}
-	t.Logf("xid rig: operation took %s, %d polls, longest poll interval %s, %d window(s), %d committed transaction(s) never seen with an xid, %d unjudged",
-		XidMillis(report.Duration), report.Polls, XidMillis(report.LongestPoll), len(report.Windows), len(report.Unsighted), len(report.Unjudged))
-	for _, window := range report.Windows {
-		t.Logf("xid rig: %s", window.Summary())
-	}
+	logXidReport(t, report, "this run judges window shape alone, not statement-free gaps")
 	if shape.Statements < 1 || shape.Want == "" {
 		t.Fatalf("XID RIG PROBLEM (not a finding about the code): the measurement declared no window shape (%+v)", shape)
 	}
@@ -1112,6 +1104,40 @@ func AssertXidWindows(t testing.TB, report *XidReport, shape XidShape) {
 				window.Summary(), len(window.Statements), shape.Statements, shape.Want, window.Detail())
 		}
 	}
+	assertXidReport(t, report)
+}
+
+// AssertXidGaps checks one measured lock-to-commit window without imposing a statement count.
+// It logs the complete split even on a pass, and says explicitly when gaps could not be judged.
+// MeasureFromStatement still refuses an unavailable gap judgment when XidRequireGapsEnv is set.
+func AssertXidGaps(t testing.TB, report *XidReport) {
+	t.Helper()
+	logXidReport(t, report, "this run checks the window's presence, not statement-free gaps")
+	for _, window := range report.Windows {
+		t.Logf("xid rig:\n%s", window.Detail())
+	}
+	if len(report.Windows) != 1 {
+		invalid := *report
+		invalid.Problems = append(slices.Clone(report.Problems), fmt.Sprintf("the lock measurement recorded %d windows, want one", len(report.Windows)))
+		report = &invalid
+	}
+	assertXidReport(t, report)
+}
+
+func logXidReport(t testing.TB, report *XidReport, unjudged string) {
+	t.Helper()
+	if reason := XidNoGapJudgment(); reason != "" {
+		t.Logf("xid rig: %s: %s", unjudged, reason)
+	}
+	t.Logf("xid rig: operation took %s, %d polls, longest poll interval %s, %d window(s), %d committed transaction(s) never seen with an xid, %d unjudged",
+		XidMillis(report.Duration), report.Polls, XidMillis(report.LongestPoll), len(report.Windows), len(report.Unsighted), len(report.Unjudged))
+	for _, window := range report.Windows {
+		t.Logf("xid rig: %s", window.Summary())
+	}
+}
+
+func assertXidReport(t testing.TB, report *XidReport) {
+	t.Helper()
 	if err := report.Err(); err != nil {
 		if len(report.problems()) > 0 {
 			t.Fatal(err)

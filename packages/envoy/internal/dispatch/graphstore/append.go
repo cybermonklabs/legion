@@ -250,7 +250,7 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 		based as (
 			select marked.kind as from_kind, marked.id as from_id, attribute.kind, '`+KindValue+`' as to_kind,
 			       attribute.value as to_id, marked.made_at as at, marked.made_by as who,
-			       `+causeOf("marked.cause")+` as source_event, null::bigint as legacy_source_seq, true as asserted,
+			       `+CauseOf("marked.cause")+` as source_event, null::bigint as legacy_source_seq, true as asserted,
 			       `+baseParam+`::bigint as major, marked.position * `+strconv.Itoa(len(baseAttributes))+` + attribute.ordinal as minor
 			from marked
 			cross join lateral (values
@@ -259,7 +259,7 @@ func queueAppendStatement(b *store.WriteBatch, order []int, majors []int64, node
 			where marked.attributes & attribute.bit <> 0
 		),
 		settled as (
-			update graph_nodes set source_event = `+causeOf("moved.cause")+`
+			update graph_nodes set source_event = `+CauseOf("moved.cause")+`
 			from (
 				select written.kind, written.id, written.cause
 				from written

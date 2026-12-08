@@ -1,6 +1,7 @@
 package api
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/url"
 	"slices"
@@ -15,146 +16,108 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// With the create's index deferral on, the mention feeds read a created spec's mentions once its
-// settlement stamps them with its own event (Verification v19, c-index-after-commit part (2a)).
-func TestTheMentionFeedsReadACreatedSpecsMentionsAfterTheSettlement(t *testing.T) {
+// The reconciliation that pays the owed index of a version of more than 2,000 blocks -
+// an issue's spec created past the bound, and a project document uploaded past it - appends one
+// artifact.references_indexed on the version's own stream,
+// the issue's for the spec and the document's own for the project document, whose
+// references_changed names the target the new block mention points at, and stamps that version's
+// new block_refs row, and the tuple it projects, with the event's id, while the tuple's graph
+// cause stays the version's own event. A reader of GET /api/v1/references?since= and one of GET
+// /api/v2/references?after= whose cursors passed the version's own event before the payment (a
+// later comment's mention moved them past it) read the block mention on their next read. The
+// version's references in refs are its write's own, stamped with its own event, which both readers
+// read before their cursors passed it.
+func TestALateIndexStampsItsNewMentionsWithAnEventOnTheVersionsStream(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held(), createIndexDeferral: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held()})
 	createReferenceAPIProject(t, handler, "DEBT")
-	target := createReferenceAPIIssue(t, handler, "DEBT")
-	targetRef := "dispatch://" + target.Key
-	spec := createSpecForIndex(t, handler, "A spec owing an index", "See "+targetRef+".\n")
-	created := eventHead(t, database)
-	later := createReferenceAPIComment(t, handler, target.Key, "A later mention of "+targetRef+".\n")
-	feeds := mentionFeeds(t, handler, targetRef, later.ID, created)
-	for _, feed := range feeds {
-		if edges := feed.read(0); len(edges) != 1 || !blockOf(edges[0].Node, "comment", later.ID) {
-			t.Fatalf("%s during the lag = %+v; want only the later comment's mention", feed.path, edges)
-		}
-	}
-
-	runCreatedSpecIndexPass(t, deps.Docs.(*docs.Service))
-	stamp := requireIndexSettlementStream(t, database, spec.PrimaryArtifactID, &spec.Key, nil)
-	requireNewBlockMentions(t, feeds, "dispatch://"+spec.Key+"/spec", stamp)
-}
-
-// Only a created spec's settlement of its create debt appends artifact.references_indexed. Other
-// deferred versions and re-indexes append no settlement event. They preserve existing provenance
-// and fill missing stamps on newly indexed mentions from the original version event, or leave
-// them empty without one. So the reconciliation that indexes an upload past the inline bound
-// appends no event, and stamps the version's new block mention, in block_refs and in its tuple's
-// legacy_source_seq, with the version's own artifact.version, which is the tuple's graph cause
-// too. An upload that supersedes a created spec's first version while the create's debt stands,
-// the create's index deferral on, first pays that debt in the upload's transaction where the
-// first version is within the bound (payCreatedSpecDebt; spec v27, "A version that an edit
-// supersedes first"): the spec's one settlement event is that payment's, and the upload's own
-// version, past the bound, is left to the reconciliation as any version past it is.
-//
-// The mention feeds promise a reader whose cursor passed the version event nothing about such a
-// mention: its stamp is older than that cursor, and the README promises a cursor past the
-// original event only the mentions a create debt's settlement stamps. That is main's rule for a
-// deferred version, which the spec leaves as it is, so this test reads no feed.
-func TestADeferredVersionStampsItsNewBlockMentionsWithItsVersionEvent(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, clock: clocktest.Held(), createIndexDeferral: true})
-	createReferenceAPIProject(t, handler, "DEBT")
-	issue := createReferenceAPIIssue(t, handler, "DEBT")
 	service := deps.Docs.(*docs.Service)
 
 	for _, row := range []struct {
-		name, owner     string
-		issueKey        *string
-		supersedeCreate bool
+		name    string
+		project bool
 	}{
-		{name: "an issue document past the bound appends no settlement event", owner: "/api/v1/issues/" + issue.Key, issueKey: &issue.Key},
-		{name: "a project document past the bound appends no settlement event", owner: "/api/v1/projects/DEBT"},
-		{name: "an upload superseding a created spec's first version pays its create debt", supersedeCreate: true},
+		{name: "an issue's spec created past the bound"},
+		{name: "a project document uploaded past the bound", project: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			target := createSpecForIndex(t, handler, "Mention target: "+row.name, "")
-			large := deferralList(itemsOverTheBlockBound, "dispatch://"+target.Key)
-			var artifactID string
-			var version model.Version
-			var paid int64
-			if row.supersedeCreate {
-				created := createSpecForIndex(t, handler, "An unindexed spec with a deferred edit", "Initial text.\n")
-				row.issueKey, artifactID = &created.Key, created.PrimaryArtifactID
-				if blockIndexVersion(t, database, artifactID) != nil {
-					t.Fatal("create did not defer version 1")
-				}
-				edited := uploadDocument(t, handler, "/api/v1/issues/"+created.Key, "spec.md", large)
-				version = edited.Version
-				if edited.Artifact.ID != artifactID {
-					t.Fatalf("upload wrote a new document %s, want the primary spec %s", edited.Artifact.ID, artifactID)
-				}
-				// Before any pass of the reconciliation, the upload has paid version 1's create
-				// debt, and that payment appended the spec's settlement event on its issue's stream.
-				if n := countRows(t, database, `
-					select count(*) from document_indexed_versions where artifact_id = $1 and version = 1
-				`, artifactID); n != 1 {
-					t.Fatalf("the upload left version 1 unindexed (%d rows), want its create debt paid first", n)
-				}
-				paid = requireIndexSettlementStream(t, database, artifactID, row.issueKey, nil)
-			} else {
-				original := uploadDocument(t, handler, row.owner, "heavy.md", "Start with a short document.\n")
-				requireIndexedAt(t, database, original.Artifact.ID, 1)
-				edited := uploadDocument(t, handler, row.owner, "heavy.md", large)
-				artifactID, version = edited.Artifact.ID, edited.Version
-				if artifactID != original.Artifact.ID {
-					t.Fatalf("edit wrote a new document %s, want %s", artifactID, original.Artifact.ID)
-				}
-			}
-			if version.Number != 2 || blockIndexVersion(t, database, artifactID) != nil {
-				t.Fatalf("write = %s version %d; want deferred version 2", artifactID, version.Number)
-			}
+			targetRef := "dispatch://" + target.Key
+			large := deferralList(itemsOverTheBlockBound, targetRef)
+			var artifactID, documentRef string
+			var number int
+			var issueKey, streamArtifact *string
 			var versionEvent int64
-			var issueKey, eventArtifact *string
-			if err := database.Pool.QueryRow(t.Context(), `
-				select id, issue_key, artifact_id::text from events
-				where type = 'artifact.version' and payload->>'artifact_id' = $1 and payload->'version'->>'number' = '2'
-			`, artifactID).Scan(&versionEvent, &issueKey, &eventArtifact); err != nil {
-				t.Fatalf("read the version event: %v", err)
+			if row.project {
+				original := uploadDocument(t, handler, "/api/v1/projects/DEBT", "heavy.md", "Start with a short document.\n")
+				requireIndexedAt(t, database, original.Artifact.ID, 1)
+				edited := uploadDocument(t, handler, "/api/v1/projects/DEBT", "heavy.md", large)
+				if edited.Artifact.ID != original.Artifact.ID || edited.Version.Number != 2 {
+					t.Fatalf("the upload wrote %s version %d, want %s version 2", edited.Artifact.ID, edited.Version.Number, original.Artifact.ID)
+				}
+				artifactID, number, streamArtifact = edited.Artifact.ID, 2, &edited.Artifact.ID
+				documentRef = refs.ArtifactRef(nil, "DEBT", nil, edited.Artifact.Slug, "doc", false)
+			} else {
+				spec := createSpecForIndex(t, handler, "A spec past the bound", large)
+				artifactID, number, issueKey = spec.PrimaryArtifactID, 1, &spec.Key
+				documentRef = "dispatch://" + spec.Key + "/spec"
 			}
-			if row.issueKey == nil && (issueKey != nil || eventArtifact == nil || *eventArtifact != artifactID) ||
-				row.issueKey != nil && (issueKey == nil || *issueKey != *row.issueKey || eventArtifact != nil) {
-				t.Fatalf("the version event's stream is issue %q, artifact %q; want its owner's: the issue's, or a project document's own", deref(issueKey), deref(eventArtifact))
+			if blockIndexVersion(t, database, artifactID) != nil {
+				t.Fatalf("the write left %s's blocks indexed, want version %d's block index owed", artifactID, number)
 			}
+			versionEvent = versionWrittenBy(t, database, artifactID, number).event
+			if versionEvent == 0 {
+				t.Fatalf("no event recorded version %d of %s", number, artifactID)
+			}
+			later := createReferenceAPIComment(t, handler, target.Key, "Later: see "+targetRef+".")
+			feeds := mentionFeeds(t, handler, targetRef, later.ID, versionEvent)
 
 			runCreatedSpecIndexPass(t, service)
-			requireIndexedAt(t, database, artifactID, 2)
-			if row.supersedeCreate {
-				if got := requireIndexSettlementStream(t, database, artifactID, issueKey, eventArtifact); got != paid {
-					t.Fatalf("the spec's settlement event is %d after the reconciliation, want the upload's payment's %d", got, paid)
-				}
-			} else if n := countRows(t, database, `
-				select count(*) from events where type = $1 and payload->>'artifact_id' = $2
-			`, docs.ReferencesIndexedEvent, artifactID); n != 0 {
-				t.Fatalf("%d settlement events name the document after the reconciliation, want none", n)
+			requireIndexedAt(t, database, artifactID, number)
+			stamp := requireIndexSettlementStream(t, database, artifactID, issueKey, streamArtifact)
+			if stamp <= versionEvent {
+				t.Fatalf("the settlement event %d does not follow the version's own event %d", stamp, versionEvent)
+			}
+			requireNewBlockMentions(t, feeds, documentRef, stamp)
+			if changed := settlementReferencesChanged(t, database, artifactID); !slices.ContainsFunc(changed, func(reference model.ChangedReference) bool {
+				return reference.Kind == "issue" && reference.ID == target.Key
+			}) {
+				t.Errorf("the settlement event's references_changed = %+v, want the issue %s its new block mention points at", changed, target.Key)
 			}
 			if n := countRows(t, database, `
 				select count(*) from block_refs b join graph_tuples g
 				  on g.from_kind = 'block' and g.from_id = b.from_node and g.kind = b.kind and g.to_kind = b.to_kind and g.to_id = b.to_id
-				where b.artifact_id = $1 and b.kind = 'mentions' and b.to_id = $2 and b.created_version = 2 and b.source_seq = $3
-				  and g.asserted and g.legacy_source_seq = $3 and g.source_event = $3
+				where b.artifact_id = $1 and b.kind = 'mentions' and b.to_id = $2 and b.created_version = $3 and b.source_seq = $4
+				  and g.asserted and g.legacy_source_seq = $4 and g.source_event = $5
+			`, artifactID, target.Key, number, stamp, versionEvent); n != 1 {
+				t.Errorf("found %d block mentions of %s new in version %d stamped with the settlement event %d and caused by the version's event %d, want one",
+					n, target.Key, number, stamp, versionEvent)
+			}
+			if n := countRows(t, database, `
+				select count(*) from refs where from_kind = 'artifact' and from_id = $1 and to_kind = 'issue' and to_id = $2
+				  and source_seq = $3
 			`, artifactID, target.Key, versionEvent); n != 1 {
-				t.Fatalf("found %d block mentions of %s new in version 2 stamped with and caused by its version event %d, want one", n, target.Key, versionEvent)
+				t.Errorf("the document's reference to %s has %d rows stamped with its version's own event %d, want its write's one", target.Key, n, versionEvent)
 			}
 		})
 	}
 }
 
-// With the create's index deferral on, a rebuild of a created spec's settled index keeps the
-// settlement's event and stamp, and appends no second one.
+// A rebuild of a version a late index already indexed re-indexes it: it keeps the settlement's
+// event and the block mention's stamp, and appends no second artifact.references_indexed.
 func TestRebuildingAnIndexedVersionAppendsNoReferencesIndexedEvent(t *testing.T) {
 	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour, createIndexDeferral: true})
+	handler, database, deps := newTestServer(t, testServerOptions{settle: time.Hour})
 	createReferenceAPIProject(t, handler, "DEBT")
 	target := createReferenceAPIIssue(t, handler, "DEBT")
-	spec := createSpecForIndex(t, handler, "Rebuild this index", "See dispatch://"+target.Key+".\n")
+	spec := createSpecForIndex(t, handler, "Rebuild this index", deferralList(itemsOverTheBlockBound, "dispatch://"+target.Key))
 	service := deps.Docs.(*docs.Service)
 	runCreatedSpecIndexPass(t, service)
 	requireIndexedAt(t, database, spec.PrimaryArtifactID, 1)
 	stamp := requireIndexSettlementStream(t, database, spec.PrimaryArtifactID, &spec.Key, nil)
+	if edge := mentionOf(t, handler, "dispatch://"+target.Key); edge.SourceSeq == nil || *edge.SourceSeq != stamp {
+		t.Fatalf("the late index's mention = %+v, want the settlement's stamp %d", edge, stamp)
+	}
 
 	if _, err := refs.RebuildAll(t.Context(), database.Pool, deps.Origins); err != nil {
 		t.Fatalf("rebuild refs: %v", err)
@@ -172,6 +135,9 @@ func TestRebuildingAnIndexedVersionAppendsNoReferencesIndexedEvent(t *testing.T)
 	}
 }
 
+// requireIndexSettlementStream fails unless artifactID has exactly one
+// artifact.references_indexed, on the stream issueKey and streamArtifact name (an issue's, or a
+// document's own where no issue owns it), and answers its id.
 func requireIndexSettlementStream(t *testing.T, database *store.Store, artifactID string, issueKey, streamArtifact *string) int64 {
 	t.Helper()
 	var id int64
@@ -189,6 +155,23 @@ func requireIndexSettlementStream(t *testing.T, database *store.Store, artifactI
 		t.Fatalf("%s has %d settlement events, want one", artifactID, n)
 	}
 	return id
+}
+
+// settlementReferencesChanged is the references_changed of artifactID's one
+// artifact.references_indexed.
+func settlementReferencesChanged(t *testing.T, database *store.Store, artifactID string) []model.ChangedReference {
+	t.Helper()
+	var payload []byte
+	if err := database.Pool.QueryRow(t.Context(), `
+		select payload from events where type = $1 and payload->>'artifact_id' = $2
+	`, docs.ReferencesIndexedEvent, artifactID).Scan(&payload); err != nil {
+		t.Fatalf("read the settlement event of %s: %v", artifactID, err)
+	}
+	var changes model.ReferenceChangesPayload
+	if err := json.Unmarshal(payload, &changes); err != nil {
+		t.Fatalf("decode the settlement event of %s: %v", artifactID, err)
+	}
+	return changes.ReferencesChanged
 }
 
 type mentionFeed struct {
@@ -234,13 +217,19 @@ func mentionFeeds(t *testing.T, handler http.Handler, target, comment string, ol
 	return feeds
 }
 
-func requireNewBlockMentions(t *testing.T, feeds []mentionFeed, document string, stamp int64) {
+// requireNewBlockMentions fails unless each feed, read past its cursor, answers exactly one block
+// mention from document, stamped with the settlement event stamp. It answers the edges each feed
+// read, in feeds' order.
+func requireNewBlockMentions(t *testing.T, feeds []mentionFeed, document string, stamp int64) [][]model.GraphEdge {
 	t.Helper()
-	for _, feed := range feeds {
+	read := make([][]model.GraphEdge, len(feeds))
+	for position, feed := range feeds {
 		edges := feed.read(feed.cursor)
+		read[position] = edges
 		if len(edges) != 1 || edges[0].Kind != "mentions" || edges[0].Node.Kind != "block" || edges[0].Node.Document != document ||
 			edges[0].SourceSeq == nil || *edges[0].SourceSeq != stamp || stamp <= feed.cursor {
 			t.Errorf("%s after cursor %d = %+v; want one block mention from %s stamped with settlement event %d", feed.path, feed.cursor, edges, document, stamp)
 		}
 	}
+	return read
 }

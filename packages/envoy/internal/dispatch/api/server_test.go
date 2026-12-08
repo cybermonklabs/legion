@@ -87,17 +87,6 @@ func TestMain(m *testing.M) {
 	os.Exit(code)
 }
 
-// createIndexDeferralFlag turns the create's index deferral on in every test server the run builds
-// (testServerOptions.createIndexDeferral, docs.Deps.CreateIndexDeferral), so that a test of main's
-// that the deferral must leave unchanged runs, unchanged, with it on: Verification v19's
-// c-index-after-commit names main's TestTheDecisionsReadAnswersEveryDecisionInOrder (part (1a))
-// and TestAVersionWrittenForARunNamesTheBlocksItChanged (part (2b)), which a run names with
-// `-run` and `-args -create-index-deferral` beside the package's run at the default. A test that
-// reads what a create writes with the deferral off (createIndexDeferral false, which the flag
-// overrides) fails under it, so a run with the flag names the tests it runs.
-var createIndexDeferralFlag = flag.Bool("create-index-deferral", false,
-	"run every test server with the create's index deferral on (DISPATCH_CREATE_INDEX_DEFERRAL=on)")
-
 // sharedAgentTokens is a DISPATCH_AGENT_TOKEN setting parsed as the server parses it at boot.
 func sharedAgentTokens(t testing.TB, setting string) *auth.SharedAgentTokens {
 	t.Helper()
@@ -180,18 +169,6 @@ type testServerOptions struct {
 	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
 	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
-	// settleCreatedSpecs runs the block-index pass for creates before returning to tests that
-	// use the index, for a server whose creates leave their spec's index to the reconciliation:
-	// one whose creates defer it (createIndexDeferral), or one whose bound a spec passes
-	// (deferBlockIndexBlocks).
-	settleCreatedSpecs bool
-	// createIndexDeferral is the document service's DISPATCH_CREATE_INDEX_DEFERRAL
-	// (docs.Deps.CreateIndexDeferral): true, a create leaves its spec's block index, references
-	// and block graph owed to the settlement after its commit, as every test of the deferral
-	// needs; false, the default and production's, the create writes them in its own transaction,
-	// as on main. A run with -create-index-deferral turns it on for every server
-	// (createIndexDeferralFlag).
-	createIndexDeferral bool
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
@@ -545,8 +522,7 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks, Metrics: options.metrics,
-		CreateIndexDeferral: options.createIndexDeferral || *createIndexDeferralFlag,
+		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake
@@ -660,9 +636,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
-	if options.settleCreatedSpecs {
-		return withSettledSpecIndexes(t, mux, database, documentService), database, deps, served
-	}
 	return mux, database, deps, served
 }
 

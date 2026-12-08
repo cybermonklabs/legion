@@ -345,6 +345,13 @@ type ItemIndex struct {
 	refsRead bool
 }
 
+// NewItemIndex is the index of an item whose id was minted by the running transaction and whose
+// row it has not written yet. No stored state, block or reference can predate that id. Its first
+// block is b1, as ReadItemIndex reads a missing item; the zero ItemIndex does not set that counter.
+func NewItemIndex() ItemIndex {
+	return ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+}
+
 // itemBlockLink is one stored block mention of an item: the block holding it, the edge kind and
 // the target, the columns the reconciliation matches a link on.
 type itemBlockLink struct {
@@ -471,7 +478,7 @@ type NewItemPlan struct {
 // (BlockExcerpt), and the extraction located came from - is all of the index's, so binding the
 // plan does none.
 func PlanNewItemIndex(kind ItemKind, body string, origins text.Origins, located []text.Located) (NewItemPlan, error) {
-	fresh := ItemIndex{state: itemState{nextBlock: 1}, stored: []itemblocks.Stored{}}
+	fresh := NewItemIndex()
 	indexing, err := planItemBlocks(fresh, kind, "", time.Time{}, itemBodySource(kind, body, origins, located, nil))
 	if err != nil {
 		return NewItemPlan{}, err

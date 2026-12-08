@@ -235,7 +235,7 @@ func markedBefore(mark, _ string) explaintest.Part {
 // updated from the batch joined to it, written with the helpers the append is written with.
 func settledBefore(mark, sentinel string) explaintest.Part {
 	return explaintest.Part{Name: "the move", Opens: "settled as (", Closes: "insert into graph_tuples", Text: `settled as (
-			update graph_nodes set source_event = ` + causeOf("written.cause") + `
+			update graph_nodes set source_event = ` + CauseOf("written.cause") + `
 			from written
 			where graph_nodes.kind = written.kind and graph_nodes.id = written.id
 			  and (` + markedBy("graph_nodes", mark) + `
@@ -251,7 +251,7 @@ func settledBefore(mark, sentinel string) explaintest.Part {
 func claimArmsBefore(first int) string {
 	return `graph_claims as (
 	select claim.from_kind, claim.from_id, claim.kind, claim.to_kind, claim.to_id, claim.at, claim.who,
-	       ` + causeOf("claim.source_event") + ` as source_event, claim.position
+	       ` + CauseOf("claim.source_event") + ` as source_event, claim.position
 	from unnest(` + claimArrays(first) + `)
 		with ordinality as claim(from_kind, from_id, kind, to_kind, to_id, at, who, source_event, position)
 ),

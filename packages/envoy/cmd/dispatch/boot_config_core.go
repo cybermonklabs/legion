@@ -70,15 +70,12 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 	if boot.EnvoyAccountTokenFile != "" && boot.EnvoyGoogleAudience != "" {
 		return bootConfig{}, errors.New("ENVOY_ACCOUNT_TOKEN_FILE and ENVOY_ACCOUNT_GOOGLE_AUDIENCE each name Dispatch's identity at the Envoy listener; set one of them")
 	}
-	agentTokens := env.get("DISPATCH_AGENT_TOKEN")
-	if strings.TrimSpace(agentTokens) == "" {
-		return bootConfig{}, errors.New("DISPATCH_AGENT_TOKEN required")
+	var err error
+	if agentTokens := env.get("DISPATCH_AGENT_TOKEN"); strings.TrimSpace(agentTokens) != "" {
+		if boot.AgentTokens, err = auth.ParseSharedAgentTokens(agentTokens); err != nil {
+			return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
+		}
 	}
-	tokens, err := auth.ParseSharedAgentTokens(agentTokens)
-	if err != nil {
-		return bootConfig{}, fmt.Errorf("DISPATCH_AGENT_TOKEN %w", err)
-	}
-	boot.AgentTokens = tokens
 	if setting := env.get("DISPATCH_SIGNING_KEY"); strings.TrimSpace(setting) != "" {
 		if boot.SigningKey, err = auth.ParseSigningKeys(setting); err != nil {
 			return bootConfig{}, fmt.Errorf("DISPATCH_SIGNING_KEY %w", err)
@@ -115,9 +112,6 @@ func resolveBootCore(env settingValues) (bootConfig, error) {
 		return bootConfig{}, err
 	}
 	if boot.SearchHedgeAfter, err = searchHedgeAfter(env); err != nil {
-		return bootConfig{}, err
-	}
-	if boot.CreateIndexDeferral, err = createIndexDeferral(env); err != nil {
 		return bootConfig{}, err
 	}
 	return boot, nil
@@ -235,21 +229,6 @@ func searchFillOff(env settingValues) (bool, error) {
 		return true, nil
 	default:
 		return false, fmt.Errorf("DISPATCH_SEARCH_FILL=%q (expected on or off)", value)
-	}
-}
-
-// createIndexDeferral reads DISPATCH_CREATE_INDEX_DEFERRAL: on defers an issue create's index of
-// its new spec to the block-index reconciliation after its commit, and off, or unset, writes that
-// index in the create's own transaction (docs.Deps.CreateIndexDeferral). Any other value refuses
-// the boot, naming the variable.
-func createIndexDeferral(env settingValues) (bool, error) {
-	switch value := env.get("DISPATCH_CREATE_INDEX_DEFERRAL"); value {
-	case "", "off":
-		return false, nil
-	case "on":
-		return true, nil
-	default:
-		return false, fmt.Errorf("DISPATCH_CREATE_INDEX_DEFERRAL=%q (expected on or off)", value)
 	}
 }
 

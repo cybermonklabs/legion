@@ -289,11 +289,49 @@ type VersionBlocks struct {
 	Located    []text.Located
 	Pointers   []Pointer
 	Origins    text.Origins
-	// DeferredLinkStamp dates new links' feed position to the settlement event, not the
-	// version event or a document mention they inherit their time from.
-	DeferredLinkStamp bool
-	Typed             TypedFacts
-	Beside            graphstore.Uncaused
+	// Texts is the text-only block work PrepareBlockTexts prepared from this same markdown,
+	// blocks and origins; nil makes PlanBlocks compute it.
+	Texts *PreparedBlockTexts
+	// Stamp is the source event the pass writes into its rows where it has a stamp of its own (a
+	// late index of a version whose write left its blocks to it, docs' indexOwedDocument): each
+	// block_refs row it inserts takes Stamp as its source_seq in that insert, and each row of this
+	// version it updates that holds none takes it in that same update (queueBlockRefs), so no
+	// statement after them stamps a row again. It is an event's id, or graphstore.LatestEvent for
+	// an event the caller appends right after the revision fence (BlockIndexing.QueueAnnounced),
+	// which each new link's tuple then takes as its legacy_source_seq too. graphstore.NoEvent, the
+	// zero value, is a pass with none: a version write, whose rows its route stamps once it appends
+	// the version's event (QueueStamp). On the document's first indexing a new pair takes the source
+	// event of the document's own refs row for its target where that row holds one, unless Stamp is
+	// graphstore.LatestEvent, and Stamp where it holds none.
+	Stamp  int64
+	Typed  TypedFacts
+	Beside graphstore.Uncaused
+}
+
+// PreparedBlockTexts holds a render's indexable blocks, hashes and excerpt cuts. It depends on
+// no document address or database state. A changed render must prepare a new value.
+type PreparedBlockTexts struct {
+	nodes         []model.ArtifactBlock
+	texts         []preparedBlockText
+	long, longest int
+}
+
+type preparedBlockText struct {
+	sum     blockSumHex
+	excerpt string
+}
+
+// PrepareBlockTexts does the text-only work planBlockTexts consumes, using the same unique-block
+// rule and excerpt cutter as an index with no prepared input.
+func PrepareBlockTexts(markdown string, blocks []model.ArtifactBlock, origins text.Origins) *PreparedBlockTexts {
+	nodes, long, longest := uniqueBlocks(blocks)
+	prepared := &PreparedBlockTexts{nodes: nodes, texts: make([]preparedBlockText, len(nodes)), long: long, longest: longest}
+	for position, block := range nodes {
+		body := markdown[block.From:block.To]
+		blockTextSum(&prepared.texts[position].sum, body)
+		prepared.texts[position].excerpt = BlockExcerpt(body, origins)
+	}
+	return prepared
 }
 
 // BlockIndexing is one version's block index, planned against what the index holds
@@ -303,13 +341,17 @@ type VersionBlocks struct {
 // nothing at all - no projection row and no tuple - since what it would state is what the winning
 // version already stated.
 type BlockIndexing struct {
-	artifactID        string
-	refKey            string
-	version           int
-	versionAt         time.Time
-	firstIndexing     bool
-	deferredLinkStamp bool
-	won               bool
+	artifactID    string
+	refKey        string
+	version       int
+	versionAt     time.Time
+	firstIndexing bool
+	// stamp is the pass's own stamp (VersionBlocks.Stamp).
+	stamp int64
+	won   bool
+	// fenced says the caller has queued the revision fence already (QueueAnnounced), so Queue
+	// does not queue it again.
+	fenced bool
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -505,10 +547,10 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 		return indexing, nil
 	}
 	stale := index.stand.stale()
-	indexing.deferredLinkStamp = version.DeferredLinkStamp
+	indexing.stamp = version.Stamp
 	indexing.won, indexing.namesSurvivingRows = true, index.stand.owed || stale
 	writer := version.Record.Writer
-	nodes, fits := indexing.indexedNodes(version.Blocks)
+	nodes, fits := indexing.indexedNodes(version)
 	texts := indexing.planBlockTexts(index, version, nodes, fits, now)
 	if err := indexing.planTextSince(ctx, q, index); err != nil {
 		return BlockIndexing{}, err
@@ -542,17 +584,23 @@ func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now 
 // version's unique blocks (uniqueBlocks) and, beside each, whether its address fits the store's
 // key (blockFits), which every later step reads rather than asking again, and it logs a warning
 // naming the document and the version for the blocks past either bound.
-func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.ArtifactBlock, []bool) {
-	artifactID, version, refKey := b.artifactID, b.version, b.refKey
-	nodes, long, longest := uniqueBlocks(blocks)
+func (b *BlockIndexing) indexedNodes(version VersionBlocks) ([]model.ArtifactBlock, []bool) {
+	artifactID, number, refKey := b.artifactID, b.version, b.refKey
+	var nodes []model.ArtifactBlock
+	var long, longest int
+	if version.Texts != nil {
+		nodes, long, longest = version.Texts.nodes, version.Texts.long, version.Texts.longest
+	} else {
+		nodes, long, longest = uniqueBlocks(version.Blocks)
+	}
 	if long > 0 {
 		slog.Warn("dispatch: block ids past the bound are not graph nodes; a mention inside one of their blocks starts at the block holding it",
-			"artifact", artifactID, "version", version, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
+			"artifact", artifactID, "version", number, "blocks", long, "longest_bytes", longest, "bound_bytes", text.MaxBlockIDBytes)
 	}
 	fits, unaddressable := blockFits(refKey, nodes)
 	if unaddressable > 0 {
 		slog.Warn("dispatch: block addresses past the bound are no nodes of the store; their rows carry no node address and the pass states no fact about them",
-			"artifact", artifactID, "version", version, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
+			"artifact", artifactID, "version", number, "blocks", unaddressable, "ref_key_bytes", len(refKey), "bound_bytes", MaxBlockNodeBytes)
 	}
 	return nodes, fits
 }
@@ -587,7 +635,7 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 	// A block whose text no version moved needs no string of its sum: the comparison against
 	// the sum the index holds reads the hex out of one buffer this loop keeps, and only a
 	// block this version writes a row for takes a string of its own.
-	var sum blockSumHex
+	var buffer blockSumHex
 	for position, block := range nodes {
 		body := version.Markdown[block.From:block.To]
 		previous, kept := stored[block.ID]
@@ -595,14 +643,24 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, version VersionBlocks, 
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
-		blockTextSum(&sum, body)
+		sum := &buffer
+		if version.Texts != nil {
+			sum = &version.Texts.texts[position].sum
+		} else {
+			blockTextSum(sum, body)
+		}
 		same := kept && previous.sum == string(sum[:])
 		if same {
 			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position])}
 			continue
 		}
 		hexSum := string(sum[:])
-		excerpt := BlockExcerpt(body, version.Origins)
+		var excerpt string
+		if version.Texts != nil {
+			excerpt = version.Texts.texts[position].excerpt
+		} else {
+			excerpt = BlockExcerpt(body, version.Origins)
+		}
 		joined := now
 		if kept {
 			joined = previous.joined
@@ -804,6 +862,47 @@ func (b BlockIndexing) Cited(ctx context.Context, q Queryer) ([]Target, error) {
 	return citedBlocks(ctx, q, b.artifactID, b.textIDs)
 }
 
+// CitedBy is Cited against the reference and block-index records a transaction's queued writes
+// leave. A pending UUID starts with no stored rows, but earlier plans can already cite its
+// blocks; those targets must remain visible to a later index in the same transaction.
+func (b BlockIndexing) CitedBy(referenced map[Target][]Target, indexes map[string]BlockIndex) []Target {
+	if len(b.textIDs) == 0 {
+		return nil
+	}
+	var cited map[Target]struct{}
+	hold := func(target Target) {
+		rest, ours := strings.CutPrefix(target.ID, b.refKey)
+		if target.Kind != "block" || !ours || !strings.HasPrefix(rest, "#") {
+			return
+		}
+		if cited == nil {
+			cited = make(map[Target]struct{})
+		}
+		cited[target] = struct{}{}
+	}
+	for _, targets := range referenced {
+		for _, target := range targets {
+			hold(target)
+		}
+	}
+	for _, index := range indexes {
+		for _, link := range index.links {
+			hold(link.target)
+		}
+	}
+	if len(cited) == 0 {
+		return nil
+	}
+	var changed []Target
+	for _, id := range b.textIDs {
+		target := Target{Kind: "block", ID: blockNodeAddress(b.refKey, id)}
+		if _, found := cited[target]; found {
+			changed = append(changed, target)
+		}
+	}
+	return changed
+}
+
 // Held is what the document's block index holds once the indexing is written.
 func (b BlockIndexing) Held() BlockIndex {
 	return b.held
@@ -825,17 +924,22 @@ func (b BlockIndexing) Held() BlockIndex {
 // after it reads the mark, so a pass whose stand leaves a mark of a higher rule writes what it
 // writes otherwise and no statement of it assumes the mark gone.
 //
-// A pair (block, target) that survives keeps its created version, time and source event. A new
-// pair takes this version and versionAt, and the source event QueueStamp gives it. On the
-// document's first indexing (no block rows yet), a new pair dates instead from the document's own
-// refs row for that target, when one exists.
+// A pair (block, target) that survives keeps its created version, time and source event, but a
+// row of this version holding no source event, which takes the pass's own stamp in the update the
+// pass makes of it where it makes one (VersionBlocks.Stamp). A new pair takes this version and
+// versionAt, and the pass's own stamp in its insert, or where the pass has none, the source event
+// QueueStamp gives it after the version's event. On the document's first indexing (no block rows
+// yet), a new pair dates instead from the document's own refs row for that target, when one
+// exists.
 func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 	if !b.won {
 		graphstore.QueueNodes(batch, b.stated)
 		return
 	}
 	artifactID, version := b.artifactID, b.version
-	b.queueStand(batch)
+	if !b.fenced {
+		b.queueStand(batch)
+	}
 	graphstore.QueueNodes(batch, b.stated)
 	if len(b.respelledIDs) > 0 {
 		batch.Queue(fmt.Sprintf("record the blocks version %d of %s holds respelled", version, artifactID), `
@@ -880,6 +984,29 @@ func (b BlockIndexing) Queue(batch *store.WriteBatch) {
 		insert into document_indexed_versions (artifact_id, version) values ($1, $2)
 		on conflict (artifact_id, version) do nothing
 	`, artifactID, version)
+}
+
+// QueueAnnounced is Queue for a pass whose rows take the id of an event the pass appends itself
+// (VersionBlocks.Stamp's graphstore.LatestEvent): announce queues that event's append right after
+// the revision fence, so the fence stays the pass's first write and the event comes before every
+// row the pass writes, each of which names it as store.LatestEventID in its own statement. A pass
+// that lost the fence queues announce before the node write of what it states beside it. Where
+// announce fails, nothing after it is queued and QueueAnnounced answers its error. A nil announce
+// is Queue.
+func (b BlockIndexing) QueueAnnounced(batch *store.WriteBatch, announce func(*store.WriteBatch) error) error {
+	if announce == nil {
+		b.Queue(batch)
+		return nil
+	}
+	if b.won {
+		b.queueStand(batch)
+		b.fenced = true
+	}
+	if err := announce(batch); err != nil {
+		return err
+	}
+	b.Queue(batch)
+	return nil
 }
 
 // IndexBlocks indexes version's blocks of artifactID in tx at once: the document's index read
@@ -1812,13 +1939,11 @@ func BlockTypes(written []model.ArtifactBlock) map[string]string {
 	return types
 }
 
-// ResolveBlockTargets reports where a write to artifactID lands and the block each target names,
-// by node id (text.TargetID). A target in the writing document takes its type from own
-// (BlockTypes). Other targets use the current block index. Only a miss can read another
-// document's latest version, and only while its index is owed. readVersionBlocks supplies that
-// version's block IDs and types without locking the other document. A target no block has is
-// absent. The issue's ancestors are read only if a target is in another document, starting
-// from PendingParent when the issue's row is still pending.
+// ResolveBlockTargets reports where a write to artifactID lands and the indexed block each
+// target names, by node id (text.TargetID). A target in the writing document takes its type
+// from own (BlockTypes). Other targets are read from the current block index in one query.
+// A target no block has is absent. The issue's ancestors are read only if a target is in
+// another document, starting from PendingParent when the issue's row is still pending.
 func ResolveBlockTargets(
 	ctx context.Context,
 	q Queryer,
@@ -1826,7 +1951,6 @@ func ResolveBlockTargets(
 	address DocumentAddress,
 	own map[string]string,
 	targets []text.Ref,
-	readVersionBlocks func(artifactID, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error),
 ) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 	writing := pmdoc.BlockWriting{Document: address.RefKey, Issue: address.IssueKey}
 	found := make(map[string]pmdoc.BlockTarget, len(targets))
@@ -1843,135 +1967,75 @@ func ResolveBlockTargets(
 	if len(elsewhere) == 0 {
 		return writing, found, nil
 	}
-	if err := resolveExternalBlockTargets(ctx, q, elsewhere, found, readVersionBlocks); err != nil {
-		return pmdoc.BlockWriting{}, nil, fmt.Errorf("read the blocks %s points at: %w", artifactID, err)
+	unknown := elsewhere
+	reads := referenceReadsOf(ctx)
+	if reads != nil {
+		unknown = nil
+		for _, id := range elsewhere {
+			if !reads.blockKeys[id] {
+				unknown = append(unknown, id)
+			} else if reads.blockErr != nil {
+				return pmdoc.BlockWriting{}, nil, reads.blockErr
+			} else if target, exists := reads.blocks[id]; exists {
+				found[id] = target
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		external, err := readBlockTargets(ctx, q, artifactID, unknown)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		maps.Copy(found, external)
 	}
 	// Only a target in another document can sit in another issue, so the ancestor walk is paid
 	// for only here. A pending parent stands at the head of the answer, the walk starting there
 	// (DocumentAddress.PendingParent).
-	above := writing.Issue
-	if address.PendingParent != "" {
-		above = address.PendingParent
-		writing.Ancestors = append(writing.Ancestors, address.PendingParent)
+	if reads != nil && address.PendingParent != "" && reads.parent == address.PendingParent {
+		ancestors, err := reads.CreatedAncestors()
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		writing.Ancestors = ancestors
+	} else if pending := pendingOf(ctx); pending == nil || !pending.PendingIssue(writing.Issue) || address.PendingParent != "" {
+		above := writing.Issue
+		if address.PendingParent != "" {
+			above = address.PendingParent
+			writing.Ancestors = append(writing.Ancestors, address.PendingParent)
+		}
+		ancestors, err := IssueAncestors(ctx, q, above)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		writing.Ancestors = append(writing.Ancestors, ancestors...)
 	}
-	ancestors, err := IssueAncestors(ctx, q, above)
-	if err != nil {
-		return pmdoc.BlockWriting{}, nil, err
-	}
-	writing.Ancestors = append(writing.Ancestors, ancestors...)
 	return writing, found, nil
 }
 
-// resolveExternalBlockTargets reads indexed blocks and checks debt for misses in one snapshot.
-// Settlement cannot fill an index miss and clear its debt between the two reads. The lateral
-// lookup runs only for documents with misses and reads each owed version's markdown once.
-func resolveExternalBlockTargets(
-	ctx context.Context,
-	q Queryer,
-	targets []string,
-	found map[string]pmdoc.BlockTarget,
-	readVersionBlocks func(artifactID, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error),
-) error {
+// readBlockTargets is ResolveBlockTargets' stored half, shared with its pre-lock read.
+// Own-document types and the writing issue's scope are still bound by ResolveBlockTargets.
+func readBlockTargets(ctx context.Context, q Queryer, artifactID string, ids []string) (map[string]pmdoc.BlockTarget, error) {
 	rows, err := q.Query(ctx, `
-		with indexed as materialized (
-			select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, '') as issue
-			from document_blocks d join artifacts a on a.id = d.artifact_id
-			where d.node_id = any($1::text[])
-		),
-		missing_documents as (
-			select distinct split_part(target.node_id, '#', 1) as ref_key
-			from unnest($1::text[]) as target(node_id)
-			where not exists (select from indexed i where i.node_id = target.node_id)
-		)
-		select i.node_id, i.type, i.ref_key, i.issue, '', '', 0::bigint, null::integer
-		from indexed i
-		union all
-		select '', '', v.ref_key, v.issue, v.id, v.markdown, v.doc_update_version, v.renderer_version
-		from missing_documents m
-		cross join lateral (
-			select a.ref_key, coalesce(a.issue_key, '') as issue, a.id::text,
-			       latest.markdown, latest.doc_update_version, latest.renderer_version
-			from artifacts a
-			join document_block_versions b on b.artifact_id = a.id
-			join lateral (
-				select number, markdown, doc_update_version, renderer_version
-				from artifact_versions where artifact_id = a.id and markdown is not null
-				order by number desc limit 1
-			) latest on b.version is null or b.version < latest.number
-			where a.ref_key = m.ref_key
-			limit 1
-		) v
-	`, targets)
+		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, '')
+		from document_blocks d join artifacts a on a.id = d.artifact_id
+		where d.node_id = any($1)
+	`, ids)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("read the blocks %s points at: %w", artifactID, err)
 	}
 	defer rows.Close()
-	type owedVersion struct {
-		artifactID, document, issue, markdown string
-		cursor                                int64
-		renderer                              *int
-	}
-	var owed []owedVersion
+	found := make(map[string]pmdoc.BlockTarget, len(ids))
 	for rows.Next() {
-		var nodeID, typ string
-		var version owedVersion
-		if err := rows.Scan(&nodeID, &typ, &version.document, &version.issue, &version.artifactID, &version.markdown, &version.cursor, &version.renderer); err != nil {
-			return err
+		var nodeID, typ, document, issue string
+		if err := rows.Scan(&nodeID, &typ, &document, &issue); err != nil {
+			return nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
 		}
-		if nodeID != "" {
-			target := found[nodeID]
-			target.Types = append(target.Types, typ)
-			target.Document, target.Issue = version.document, version.issue
-			found[nodeID] = target
-		} else {
-			owed = append(owed, version)
-		}
+		target := found[nodeID]
+		target.Types = append(target.Types, typ)
+		target.Document, target.Issue = document, issue
+		found[nodeID] = target
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(owed) == 0 {
-		return nil
-	}
-	byDocument := make(map[string]map[string]string, len(owed))
-	for _, nodeID := range targets {
-		if _, indexed := found[nodeID]; indexed {
-			continue
-		}
-		document, blockID, _ := strings.Cut(nodeID, "#")
-		if blockID == "" || len(blockID) > text.MaxBlockIDBytes || !text.Storable(blockID) {
-			continue
-		}
-		wanted := byDocument[document]
-		if wanted == nil {
-			wanted = make(map[string]string)
-			byDocument[document] = wanted
-		}
-		wanted[blockID] = nodeID
-	}
-	for _, version := range owed {
-		wanted := byDocument[version.document]
-		if len(wanted) == 0 {
-			continue
-		}
-		blocks, err := readVersionBlocks(version.artifactID, version.markdown, version.cursor, version.renderer)
-		if err != nil {
-			return err
-		}
-		for _, block := range blocks {
-			if nodeID, ok := wanted[block.ID]; ok {
-				found[nodeID] = pmdoc.BlockTarget{
-					Types: []string{block.Type}, Document: version.document, Issue: version.issue,
-				}
-				// Like uniqueBlocks, keep the first holder of an ID.
-				delete(wanted, block.ID)
-				if len(wanted) == 0 {
-					break
-				}
-			}
-		}
-	}
-	return nil
+	return found, rows.Err()
 }
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block
