@@ -28,6 +28,10 @@ import { stacksVariable } from "./harness-ports";
 import { runPassed } from "./run-outcome";
 
 export default async function globalTeardown(): Promise<void> {
-  await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
-  delete process.env[stacksVariable];
+  try {
+    await stopStacks(!runPassed() || process.env.DISPATCH_E2E_KEEP_LOGS === "1");
+  } finally {
+    // A fixture's post-suite verdict can fail after all stacks have stopped.
+    delete process.env[stacksVariable];
+  }
 }

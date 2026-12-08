@@ -3459,7 +3459,10 @@ It stops with the two delivery intakes, under the same 15 s from the signal, bef
 
 ## Database migrations
 
-Boot applies `internal/dispatch/store/migrations/*.up.sql` in version order and records each version in `schema_migrations`, which it creates under the runner's advisory lock, so processes booting together against an empty database migrate one after the other.
+Boot processes `internal/dispatch/store/migrations/*.up.sql` in version order.
+For each unrecorded version, it applies the file or records it as skipped when a later file supersedes it.
+It creates `schema_migrations` under the runner's advisory lock, so processes booting together serialize their migration work.
+"A migration that supersedes a landed one" below describes the skip.
 Version 8 is an empty file: that version was recorded from Go by the one-time conversion of pre-Proof `Y.Text` rooms and offset anchors into Proof trees and mark anchors, which every deployed database has already run.
 
 After migrations succeed, Dispatch logs `dispatch: pg_textsearch` with the server's default version (`offered`) and this database's installed version (`installed`).
@@ -3469,7 +3472,7 @@ If the catalog read fails, Dispatch logs a warning and continues to start.
 
 **A migration must leave the release before it able to read and write the schema.**
 A rolling update runs the old build and the new build against one database at once (Running more than one process, above), and the old build applies no compatibility shim:
-nothing at boot refuses a schema newer than the binary knows, since the runner applies the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/store.go`, `migrate`).
+nothing at boot refuses a schema newer than the binary knows, since the runner applies or skips the versions it has not recorded and judges only the versions it has a file of (`internal/dispatch/store/store.go`, `migrate`).
 A later release records the identity of each version's first file (`pgmigrate.Migration.RecordedIdentity`, "A recorded version under another file" below), so what it records of a version the old build has a file of is an identity that file accepts.
 So a schema change is expand-then-contract across two releases.
 The expanding migration adds, with a default or a backfill, and the release that ships it writes both shapes;
@@ -3510,19 +3513,22 @@ A database created before the change keeps its `integer` column until a boot who
 a boot with no timestamped migration leaves it alone, because the release before this change reads `max(version)` uncast and would fail that read once on every connection that prepared it while it still serves.
 So this release is rolled out before any release that carries a timestamped migration:
 a deployment that skips it costs the release it replaces one failed `/healthz` schema read on each connection that prepared the uncast read, which pgx then drops.
-`schema_version` in `/healthz` is still `max(version)`, the highest version applied
-— which is not proof that every version below it is applied, since a migration can merge below one a database already has.
-The auto-deployer's rollback guard compares the whole set of recorded versions for that reason, rather than `max(version)` (`packages/envoy/deploy/README.md`, "Auto-deployer").
+`schema_version` in `/healthz` is still `max(version)`: the highest recorded version, whether applied or skipped.
+This proves neither that every lower version is recorded nor that a recorded version's text ran.
+The auto-deployer's rollback guard therefore compares the whole recorded set (`packages/envoy/deploy/README.md`, "Auto-deployer").
 
-A migration that merges below one a database has already applied still runs there, exactly once, at the next boot:
-the runner applies every version `schema_migrations` does not record, not only those above the highest it does, normally in its own transaction with its version row (`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied` and the proofs beside it in `internal/dispatch/store/migrate_out_of_order_test.go`).
-Within one boot the runner applies the versions the database lacks in version order, so a fresh database applies the whole set in that order;
-but a deployed database applies a migration when the release carrying it deploys.
+An unsuperseded migration that merges below an already recorded version still runs once at the next boot.
+The runner processes every unrecorded version in version order, not only those above the highest recorded version.
+It normally applies each unsuperseded file in one transaction with its version row.
+`TestMigrateAppliesAMigrationThatArrivedBelowOneAlreadyApplied` and the proofs beside it in `internal/dispatch/store/migrate_out_of_order_test.go` exercise out-of-order application.
+
+A fresh database skips superseded files and applies the rest in that order.
+A deployed database applies or skips a migration when the release carrying it deploys.
 If T2 deploys before T1 merges, that database applies T2 then T1 while a fresh one applies T1 then T2.
 So a migration must not depend on its order relative to one written in a concurrent pull request, another branch open at the same time;
 one that needs another's effect is written after that one has merged.
 
-The runner applies every version it has not recorded, so before it touches the database it reads the whole directory the binary embeds (`pgmigrate.LoadBuilt`, every check `pgmigrate.Load` makes but the parse of non-transactional migrations below) and refuses to start, applying nothing and naming every file concerned, when two migrations share a version (it would apply the first and skip the rest as already applied;
+The runner applies or skips every version it has not recorded, so before it touches the database it reads the whole directory the binary embeds (`pgmigrate.LoadBuilt`, every check `pgmigrate.Load` makes but the parse of non-transactional migrations below) and refuses to start, applying nothing and naming every file concerned, when two migrations share a version (it would apply the first and skip the rest as already applied;
 keep the version on the file that merged to `main` first, since a database may already have applied it, and give each of the rest the UTC moment it was created), when a file is named other than `<version>_<name>.up.sql`, `<version>_<name>.down.sql` or `<version>_<name>.census.sql` (a `.down.sql` is a rollback script an operator runs by hand, and a `.census.sql` is the migration's census, "Pre-deploy census" below;
 each needs its `.up.sql`), when a census is not one `select` or calls a function it may not (below), when a version is not decimal digits of a positive number the `bigint` column holds, and when a file cannot be read.
 The directory is embedded with `all:`, which keeps a name beginning with `_` or `.`, so such a name is refused like any other.
@@ -3532,11 +3538,14 @@ What no directive embeds, such as a symlink, a `.git` or a hidden name Go's modu
 Versions are applied by their number, not by file name, and the store's tests require every file on disk to be embedded (`TestEveryMigrationFileIsEmbedded`) and the identifiers to be the numbered migrations 1 to the number the series closed at (recorded once in `migrationid`), each taken once with none above it, and a real UTC instant above them (`TestMigrationSetTakesNumbersThenTimestamps`, `migrationid.Check`), both reading file names alone.
 
 **A recorded version under another file.**
-`schema_migrations` records three facts of each applied migration beside its version.
+`schema_migrations` records identities for both applied and skipped migrations.
 `name` and `checksum` hold an identity: a file's name, without its directory, and the sha256 of its whole text, in lower-case hex.
 For a file with no `-- replaces:` line that identity is the file's own; for one with them it is the one its first line names, the version's first file (`pgmigrate.Migration.RecordedIdentity`), so every release whose file of the version is in the chain accepts it.
 `applied_checksum` holds the sha256 of the text the runner applied, so a database that ran an edit of the file this build does not hold, such as another branch's, is told apart from one that ran this build's text.
 A row the runner fills, which an earlier runner wrote, records no applied text, since nothing says which text ran.
+A skipped row uses the same recorded identity and leaves `applied_checksum` null.
+The nullable column `superseded_by bigint` records the superseding version and has no default.
+It is null on applied and backfilled rows ("A migration that supersedes a landed one" below).
 The runner adds the nullable columns itself to a table an earlier runner made, in the locked transaction that creates the table (`prepareVersionTable`), reading the columns first so that the `alter table` runs once per database:
 it takes `ACCESS EXCLUSIVE` on `schema_migrations`, and its wait is bounded by `pgmigrate.LockTimeout`, five seconds.
 A wait that outlasts it, behind a `pg_dump` or a census, rolls the transaction back and tries it again, up to `pgmigrate.LockTimeoutAttempts` times with a pause between, as a migration is tried (`pgmigrate.RetryVersionTableLockTimeouts`); a holder that outlives every attempt fails the boot with the lock-timeout error, not a refusal.
@@ -3568,7 +3577,10 @@ The runner gives the key back between that judgment and each migration, so anoth
 Such a refusal reads `apply migration <version>: check migration: version …`, and the migrations the boot applied before it stay applied.
 A lock timeout, or a failed read or write of the table, reads `read or record what schema_migrations records, none applied: …` instead, and asks for no reset.
 The runner takes that step only for a migration the judgment above did not read as recorded.
-A version that judgment read, in the transaction that judged every row of the table against the whole set, is applied, so the runner takes no locked transaction or connection of its own for it, where before it took one for every migration of the set: a boot of a migrated database now takes the prepare's transaction alone, and a deployment's boot takes it plus the migrations the release brings.
+The prepare transaction accepts recorded rows, whether applied or skipped.
+The runner therefore takes no separate locked transaction or connection for those versions.
+A boot with every version recorded needs only the prepare transaction.
+A deployment also processes the unrecorded versions its release brings.
 A migration the judgment did not read as recorded still goes through the whole path above, so a version another process records in between is still found there (`TestABootJudgesOnlyTheMigrationsItsPrepareDidNotReadAsRecorded` counts the judgments, and `TestMigrateAppliesNothingWhileAnotherBootRecordsAConflictingVersion` holds the refusal).
 What the operator does:
 
@@ -3576,7 +3588,7 @@ What the operator does:
   This includes a fresh preview or development database that a newer build created and an older build then boots: the older build refuses it, and you reset it.
   It includes too a development or preview database whose rows recorded no name when a branch's build first booted it under this runner, where that branch edits a migration in place and its file does not yet declare main's identity of it in a replaces line: the boot filled the row with the branch's own identity, not main's, and main refuses that identity, so you reset it.
   A branch whose edited file already declares main's identity, as the pre-merge check requires, fills the row with main's identity, and main boots on it.
-  A production database meets this refusal only on a rollback by hand to a release it never ran, one older than the release that first applied a migration it holds; roll back only to a release the database ran, as the auto-deployer does, which rolls back to the image that was running, and only when the deploy applied no version.
+  A production database meets this refusal only on a rollback by hand to a release it never ran, one older than the release that first applied a migration it holds; roll back only to a release the database ran, as the auto-deployer does, which rolls back to the image that was running, and only when the deploy recorded no version, applied or skipped.
 
 - A file renamed, or edited on purpose in a way that changes no statement (a comment, or the space between tokens), whose schema the database already holds, takes the line the refusal names, alone on a line of its own and outside every literal; in a `-- pgmigrate:non-transactional` file it goes after the marker, which stays the first line, and the loader refuses a file whose marker stands on any other line, naming it, since such a file would run in a transaction.
   A replaces line accepts the database as it is and repairs no schema.
@@ -3588,8 +3600,10 @@ What the operator does:
   Before the merge, the `envoy-go-build` job compares every migration the base already holds with the head's file of the same version, building `./internal/pgmigrate/cmd/edited-migrations` and running it with `--base <commit>` (built and run, it exits 2 when the check could not be taken; `go run` reports every failure as exit 1), in the step "Check that no landed migration changes a statement and none is edited without its replaces line".
   Dispatch's store is held to the statement rule there (`pgmigrate.StatementRule`): a head file that changes a statement of the base's file, token for token as Postgres reads it (a string, a quoted identifier and a dollar-quoted body each one token), or one of its `-- pgmigrate:` directive lines, the whole line byte for byte with each carriage return in it, or the line it stands on, is refused whatever replaces lines it holds, naming the file, the line, and the token or directive line that differs, with the base's where it has one, and the refusal asks for a new migration and offers no replaces line.
   So a marker line that changes from a line feed to CRLF is refused, although the runner reads both as marked: it reads line 1 up to its line feed less one carriage return (`nonTransactionalHeader`), so a second carriage return, or another byte after one on that line, makes it read the file as unmarked.
-  The broker's store keeps the replaces rule alone (`pgmigrate.ReplacesRule`), so an edit there passes with its replaces lines as below.
-  The base is the first parent of the commit the run tests, on a pull request and in the merge queue; on the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
+  The broker's store uses the replaces rule (`pgmigrate.ReplacesRule`).
+  Its replaces lines cannot permit adding, removing or changing a supersedes line ("A migration that supersedes a landed one" below).
+  On a pull request, the base is the first parent of the commit the run tests; in the merge queue, it is that commit's merge base with main, so the check includes every queued entry above main.
+  On the bypass check's run at main's tip (`main-bypass-check.yaml`, whose push can carry several commits) it is the commit main pointed at before that push, passed as ci.yaml's `migration-base` input, and a dispatch on main that names none fails the check.
   On a dispatch of another branch that names none, the base is the branch's merge base with main (`.github/scripts/edited-migrations-base.sh` picks the base for each run).
   It fails a head file whose first replaces line is not the base's first identity, a head file whose replaces lines do not begin with the base's, in the base's order, then one naming the base's file itself, name and checksum, since each of those is an identity or a text a database the base accepts may record, and a base file whose version the head no longer has a file of, each naming the lines to begin with, so the pull request that edits an applied migration, a comment included, meets the refusal before any database does.
   A revert of an edit is refused there too, since a database the edited release created applied the edit's text: the revert keeps the replaces lines.
@@ -3633,10 +3647,136 @@ A migration edited in place after this runner's first release needs its replaces
 `envoy-broker versions` is the broker's, signing in as a broker pod does (`docs/site/src/content/docs/broker/operate.md`).
 The pre-deploy census (`envoy-dispatch census`) reads only which versions are recorded, and judges no identity.
 
-A file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
+**A migration that supersedes a landed one.**
+Use a new migration N to supersede landed migration L when a database must not run L's pending text.
+For example, L might take a lock that conflicts with the previous release's reads or writes during a rolling release.
+A later migration alone cannot prevent that lock, since the runner reaches L first.
+Keep L unchanged, even when no deployed database has applied it.
+N holds one directive line (`pgmigrate.Migration.Supersedes`):
+
+```text
+-- pgmigrate:supersedes <version>_<name>.up.sql sha256:<hex>
+```
+
+Replace `<version>_<name>.up.sql` with L's file name and `<hex>` with the sha256 of L's complete, unchanged text.
+The checksum has 64 lower-case hex digits.
+L must belong to the same migration set and have a lower version than N.
+Write the directive alone at the start of a line, outside every literal or block comment.
+Both `pgmigrate.Load` and `pgmigrate.LoadBuilt` refuse the whole set for these errors, naming the file and line:
+
+- A malformed directive or a second supersedes line in one file.
+
+- A directive inside a string literal, dollar-quoted body, continued string or `/* */` comment.
+
+- A `-- supersedes:` comment without the `pgmigrate:` prefix.
+
+- A missing target file, a checksum mismatch, or a target of the same or a higher version.
+
+- Two files that supersede the same migration, or a superseded migration that itself supersedes another.
+
+When `schema_migrations` has no row for L, `pgmigrate.SkipSuperseded` records L as skipped and runs none of L's text.
+The skip takes none of the locks L's text would take.
+Dispatch rechecks recorded rows and writes the skip in one transaction under its migration advisory lock.
+This also skips a superseded non-transactional file without executing its concurrent index statement.
+The broker skips in its existing transaction.
+It still refuses every non-transactional file before applying anything, superseded or not.
+
+The skipped row records L's `RecordedIdentity`, a null `applied_checksum`, and N's version in the nullable `superseded_by bigint` column.
+After commit, one INFO log line names both files and versions (`pgmigrate.LogSkips`).
+If L's row already exists, the runner leaves it unchanged.
+N runs at its own position in version order in either case.
+
+A pending migration whose version is above L's and below N's runs after L's skip and before N, so it runs without L's effects.
+If such a migration depends on L's effects, it must also be superseded, by a new superseding file of its own, or L cannot be superseded.
+The loader does not check whether such a migration depends on L.
+
+N must work whether L was applied or skipped.
+Preserve existing data in both cases, including rows still in the schema from before L.
+Where L already ran, move its data into the new schema rather than replacing it with an empty table.
+Both paths must produce the same schema and seeded rows as a database migrated from empty with the head set.
+
+For each real N, register `internal/pgmigrate/pgmigratetest/supersede_cases/<N-version>.json`.
+Share its three seed forms and new-form assertions with the three-way migration proof and both rollback histories.
+List every effect of L: each schema object it creates or changes and each data write.
+For each effect, state whether the L-only release reads it and cite that release's reading code.
+N keeps every effect that code reads until a later contract step no longer needs those reads.
+
+Probe each such effect through the actual L-only application's API with named expected data.
+An effect no old code reads, such as an index, needs no retention.
+Its probe still reads named rows of the affected table through that application's API, never a health endpoint.
+Several effects may share one named probe.
+
+Run migration-data assertions before consumer setup.
+Consumer setup must create no object and repair no missing migrated row.
+
+A temporary N that omits a read effect must fail its probe.
+For an unread effect, a temporary N that drops a column the probe reads must fail that probe.
+In each fixture proof, prepare the pending-L prefix with the base's migration-only driver.
+In an ordinary run, the extra previous-release row always migrates its prefix with the candidate's own driver, since the previous release, not the base, migrated that database first.
+Do not start a proof application until the head's migration-only driver has installed N.
+
+The pull request that adds N dispatches both real-pair histories, `before-l` and `from-empty`, at its head.
+Select N's version and a base that holds L's exact identity but not N.
+Record both complete Go/browser CI passes.
+A synthetic pair's pass does not prove that real pair.
+
+From the repository root, dispatch both histories at the candidate branch or tag:
+
+```bash
+: "${CANDIDATE_REF:?Set the candidate branch or tag}"
+: "${BASE_COMMIT:?Set the full base commit holding L but not N}"
+: "${N_VERSION:?Set N's version}"
+for history in before-l from-empty; do
+  gh workflow run ci.yaml --ref "$CANDIDATE_REF" \
+    -f two-builds-previous="$BASE_COMMIT" \
+    -f two-builds-supersede-history="$history" \
+    -f two-builds-supersedes-version="$N_VERSION"
+done
+```
+
+Each real-pair job is named `dispatch-two-builds / dispatch-two-builds-supersede-real-<N-version>-<history>`.
+Record both run links and conclusions.
+Each run executes the complete tagged Go step and both cross-build browser steps.
+The independently pinned first-rollout cases keep their own build and normal preparation.
+`../../scripts/README.md` ("build-dispatch-supersede-fixture.sh") describes the shared preparation command and its evidence files.
+
+A rollback reads the skip's row through `pgmigrate.Reconcile`:
+
+- A build holding L but not N accepts L's skipped row as recorded and runs none of L's text, whether or not the table records N.
+  The row has the recorded identity that L accepts and no applied text to refuse.
+  The build does not need to read `superseded_by`.
+  Dispatch commits L's skip in L's own transaction, before N's separate transaction, while the broker commits both in one transaction.
+  So in Dispatch such a build can boot between those two commits, or after a head boot that recorded the skip and failed before N applied.
+  It then accepts the skip and serves without L's effects.
+
+- A build holding neither file leaves both rows unchanged.
+
+These builds must still read and write the schema N leaves.
+That rule covers the schema after N has applied.
+In Dispatch, L's skip and N are not one atomic step.
+The expand-then-contract requirement above still applies.
+A later head boot finds the recorded versions and applies neither file twice.
+
+`envoy-dispatch versions` prints recorded skips with the superseding version (`pgmigrate.VersionCheck.Write`).
+Its `versions: pending, applied at the next boot:` list excludes files the next boot skips.
+It prints those pairs as `versions: skipped at the next boot, superseded: <file> by <file>, …`.
+The migration census also excludes those files from pending ("Pre-deploy census" below).
+
+The pre-merge check protects supersedes lines under both store rules:
+
+- Dispatch's statement rule preserves each directive byte for byte on the same line (`pgmigrate.StatementRule`).
+
+- The broker's replaces rule preserves the supersedes lines byte for byte and in order, but permits their line numbers to change (`pgmigrate.ReplacesRule`).
+
+Both rules refuse an added, removed or changed supersedes line, even with a valid replaces chain.
+A new migration that supersedes a landed file passes either rule.
+For a changed statement, the statement rule's refusal gives the supersedes line to put in the new migration.
+Where another supersede or a chain would prevent that replacement, the refusal explains why no such directive can name L.
+
+An unrecorded, unsuperseded file whose first line is exactly `-- pgmigrate:non-transactional` runs outside a transaction (`pgmigrate.ExecNonTransactional`).
 The store's test `TestTheEmbeddedMigrationsPassEveryCheckLoadMakes` holds the embedded set to `pgmigrate.Load`, which accepts that marker only on one statement, parsed as PostgreSQL parses it: one non-unique `CREATE INDEX CONCURRENTLY IF NOT EXISTS`, or one `DROP INDEX CONCURRENTLY IF EXISTS` of one index with `RESTRICT`, the default.
 UNIQUE indexes, a drop without `CONCURRENTLY` or without `IF EXISTS`, a drop with `CASCADE`, a drop of two or more objects or of anything but an index, multiple statements and other commands refuse the whole set there.
-A start does not repeat that parse, which compiles libpg_query's WebAssembly (about 1.7 s of CPU and 220 MiB of heap, ten times that time under `-race`), for a set that cannot change after the build: a marked migration the database has not applied is read when its turn comes by the repository's own scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`).
+A start does not repeat that parse, which compiles libpg_query's WebAssembly (about 1.7 s of CPU and 220 MiB of heap, ten times that time under `-race`), for a set that cannot change after the build: a pending marked migration is read when its turn comes by the repository's own scanner of Postgres's SQL (`pgmigrate.scanConcurrentIndex`).
 For a build it reads the statement's head and takes the index's name and table from it; a drop runs as written and needs no name fields.
 `pgmigrate.ExecNonTransactional` refuses an empty file or a file with multiple statements before it runs SQL.
 The scanner requires either the build head `CREATE INDEX CONCURRENTLY IF NOT EXISTS <name> ON [ONLY] <table>` or one `DROP INDEX CONCURRENTLY IF EXISTS <one index> [RESTRICT]`.
@@ -3693,8 +3833,8 @@ On a holder Postgres does not cancel (a manual `VACUUM`, an `ANALYZE`, another s
 Before it, each attempt's statements waited five seconds on such a holder, or the migration's own bound, so at five seconds the runner waited in the windows 0-5 s, 7-12 s and 14-19 s and outwaited a holder that ended within about 19 s.
 The first lock waits two seconds an attempt, in the windows 0-2 s, 4-6 s and 10-12 s after the first attempt starts, so a holder that ends between 12 s and 19 s now fails the boot.
 A migration's own `SET LOCAL lock_timeout` no longer lengthens its wait on these holders, because it bounds the statements after the first lock and not the first lock.
-The secrets broker's runner applies every migration in one transaction, so it does not try again:
-rolling one attempt back would roll back the migrations before it too.
+The secrets broker applies or skips every unrecorded migration in one transaction.
+It does not retry a migration: rolling one attempt back would roll back the migrations before it too.
 On a holder Postgres does not cancel (above), its one attempt now waits two seconds, the first lock's, where it waited five.
 
 The runner also applies each migration with `standard_conforming_strings` on, `backslash_quote` at `safe_encoding` and `client_encoding` at `UTF8` (`textSettings` in `internal/pgmigrate/lock.go`), set in the statement that sets `lock_timeout`: transaction-local in `pgmigrate.Exec`, or session-local and restored on return in `pgmigrate.ExecNonTransactional`.
@@ -3896,7 +4036,7 @@ Its own deploy stopped the earlier release, or scaled it to zero, before the new
 A failed deploy recovers forward, not by rolling the image back.
 Only the new release's API holds the limit; nothing in the database does.
 Boot has no check that refuses a schema newer than the binary knows:
-the runner applies the versions it has not recorded and reads no other (`internal/dispatch/store/store.go`, `migrate`).
+the runner reads every recorded row and judges identities only for versions this build has a file for, leaving other versions unchanged; it applies or skips its own unrecorded versions (`internal/dispatch/store/store.go`, `migrateThrough`; `pgmigrate.ReconcileRecorded`).
 So an earlier release left serving after `0113`, or started again over it by a rollback, writes as it always did, and can build a chain past the limit again.
 Such a chain, or one written by direct SQL, fails every read of its issues with `500`, a project's list included.
 The API repairs an acyclic one: `PATCH` an ancestor that still reads (its `GET` answers `200`) with `{"parent": null}`.
@@ -5635,11 +5775,20 @@ as a Kubernetes Job from the new image, or by hand as the one-off pod in `packag
 DATABASE_URL=postgres://... envoy-dispatch census
 ```
 
-The census is one `repeatable read, read only` transaction over the migrations this binary carries that the database has not applied:
-every migration whose version `schema_migrations` does not record, the rule the runner applies them by (a database without that table records none, so everything is pending).
+The census uses one `repeatable read, read only` transaction to check pending migrations in this binary.
+A pending migration has no row in `schema_migrations` and is not superseded by this binary's set.
+A database without that table records no version.
 For each it prints the tables the migration locks above ACCESS SHARE (`pgmigrate.CensusTables`), with each table's total size, its row count and the sessions holding locks on it;
 the transactions open longer than a minute anywhere in the database, and those whose age it cannot see (another role's without `pg_read_all_stats`, any with `track_activities` off, or a WAL sender's), which it tells from a session in no transaction by the virtual transaction id every transaction locks;
 and the count the migration's own census answers.
+A superseded, unrecorded file is skipped, not pending.
+The census reads nothing of it and runs none of its census query.
+On a non-fresh database, the report names the file and its superseder (`pgmigrate.Report.Write`):
+
+```text
+census: <file> is skipped, not pending: <superseding file> supersedes it, so the runner runs none of its text, it locks nothing and its census is not run
+```
+
 Postgres reads `pg_stat_activity` once per transaction and serves that copy until the transaction ends, while `pg_locks` is read anew each time, so before each read of lock holders and of long transactions the census discards that copy (`pg_stat_clear_snapshot()`), and it measures a transaction's age at that read (`clock_timestamp()`), not at its own start.
 The transaction gives `session_authorization`, `role` and `search_path` the values that `reset` gives them, as the runner does for each migration ("Database migrations" above), so a name resolves for the census as it resolves for the runner.
 Those tables are:
@@ -6169,7 +6318,7 @@ The kinds are:
 
 It passes only when it checked more than zero rows of every kind it covers and found zero differences in both directions, and every store-only far end resolves.
 A total over the kinds is no such proof: two empty sides of one kind agree, so a kind that checked no row prints `census: store kind=<kind> checked no row` and the verdict refuses naming it, but for a tie kind of decisions, readings and asks that holds no row, no node and no unmarked row, and for a kind a deployment can hold none of (a run, its frames, and each `<kind>_visibility_state`), whose line adds that it refuses nothing.
-A database that is not a store of this build holds no kind to read: where `graph_nodes` does not exist, or a migration this binary embeds is not yet applied (an earlier release's store, before this build migrates it), the census prints `census: store absent (<reason>)` and refuses, since it read nothing; with `--sizing` it runs the growth pass all the same and exits 0.
+A database that is not a store of this build holds no kind to read: where `graph_nodes` does not exist, or an embedded migration's version has no row in `schema_migrations` (an earlier release's store, before this build migrates it), the census prints `census: store absent (<reason>)` and refuses, since it read nothing; with `--sizing` it runs the growth pass all the same and exits 0.
 
 Two writes can state one fact twice by design and nothing reads wrong for it — a tuple at the `source_event` sentinel is outside both repeat keys, and the backfill writes every fact it cannot date from a row's own event at that sentinel — so the census counts nodes and projection rows, and of a kind held triple by triple each relation the store states now once, never tuple rows.
 

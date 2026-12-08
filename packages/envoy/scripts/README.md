@@ -1858,6 +1858,86 @@ its cache of the build by before it builds.
 packages/envoy/scripts/build-dispatch-build.sh --previous-release --resolve
 ```
 
+## build-dispatch-supersede-fixture.sh
+
+Builds the source-identified bundles for a migration-supersede proof.
+Run the full bundle build in CI, not an issue pod.
+The base supplies its own code and real migrations.
+The head supplies the preparation command, case data and superseding migration N.
+An omitted `--supersedes-version` selects the synthetic pair.
+A supplied version selects only that real N and refuses an invalid selection before any application build.
+
+From the repository root on a CI runner:
+
+```bash
+: "${BASE_COMMIT:?Set the full base commit}"
+: "${RUNNER_TEMP:?Set the runner's scratch directory}"
+fixture=$(mktemp -d "$RUNNER_TEMP/dispatch-supersede.XXXXXX")
+packages/envoy/scripts/build-dispatch-supersede-fixture.sh \
+  --base "$BASE_COMMIT" \
+  --assets "$RUNNER_TEMP/dispatch-previous" \
+  --out "$fixture"
+```
+
+For a real pair, add `--supersedes-version "$N_VERSION"`, with `N_VERSION` set to N's version.
+The base must hold L's exact identity and not N.
+The script reuses an unchanged complete ordinary base bundle from `--assets`, or builds it with `build-dispatch-build.sh`.
+
+The output directory holds `supersede-fixture`, `manifest.json` and one directory per variant.
+`old-driver` and `head-driver` contain their source's migration-only `supersede-migrate` program.
+`landed` contains the L-only base application and matching web, CLI, manifest and corpus assets.
+The synthetic pair also has `plain`, whose application holds neither L nor N.
+Each variant ends with `SUPERSEDE_FIXTURE.json`, which binds its files to its source and fixture identity.
+The extracted source keeps the commit from `git archive`'s own header in a `COMMIT` beside `packages/`, outside the unchanged source.
+A build reads that identity, or the candidate checkout's own `HEAD`, for its binary stamp and build record.
+The fixture's expected base commit remains separate: substituting candidate code for an old build reports the candidate commit and fails the old-build check.
+Variant cache identities include this source-identity scheme, so a bundle made with an expected-value stamp is not reused.
+An ordinary directory with only a matching `COMMIT` is not a fixture bundle.
+A missing archive `COMMIT` is refused, even when the extracted source sits below another checkout.
+The command reuses complete immutable base variants, but always reruns `go build` for `head-driver`.
+Go's native cache decides what to compile again, so a second run uses current dirty candidate code.
+Candidate fixture overlays compose `ENVOY_TEST_GO_OVERLAY`; base-source overlays do not.
+
+Stage a synthetic head's files before compiling the Go test binary or browser server:
+
+```bash
+"$fixture/supersede-fixture" stage \
+  --manifest "$fixture/manifest.json" --variant head \
+  --into packages/envoy/internal/dispatch/store/migrations
+```
+
+A real pair stages no synthetic file.
+Do not run `stage` for it.
+Use an owned checkout for staging.
+The command only adds files or accepts identical files, and never replaces a real migration.
+
+The callers share these command operations:
+
+- `prepare --manifest M --history before-l|from-empty --builds D --witness W` prepares a database and writes its witness.
+
+- `probe --manifest M --witness W --release landed|plain|head --url U [--host H]` checks a running application and adds its observation.
+  `--host H` changes the HTTP request's `Host` without changing the connection destination set by `--url U`.
+
+- `finalize --manifest M --witness W` checks the final migration snapshot and all recorded failures.
+
+Set `SUPERSEDE_FIXTURE_DATABASE_URL` to the caller's isolated test database.
+Set `SUPERSEDE_FIXTURE_TOKEN` when the application requires a test bearer token.
+Neither value is a command-line argument.
+The browser adapter always adds `prepare --loopback-only`.
+Before opening a connection or running a driver, the command uses the server's pgx-parsed database policy to check every primary and fallback host.
+Only local socket directories, `localhost` and loopback IP literals without a zone or IPv4 mapping are accepted.
+Generic isolated-test preparation without that flag can still use a remote database.
+The `from-empty` compatibility guard compares shared forward migration text, not census or down companions.
+Every companion still contributes to the whole-directory source digest.
+The command writes one JSON value to stdout and logs to stderr.
+
+For `prepare` and `probe`, exit 3 records failed evidence without stopping the later application boots.
+The caller must continue those boots and call `finalize`, which fails while any recorded check failed.
+Other nonzero exits stop the operation.
+
+Capture the witness before browser scenario resets.
+Those resets must retain `schema_migrations` and the fixture's marker evidence.
+
 ## Measuring the related-item check on a project's duplicates
 
 `related-recall.sh` copies one project's pairs of issues closed one into the other, and every other

@@ -1747,11 +1747,51 @@ legion-envoy-v30.11.0, and prints the release tags at it. The previous build's c
 one ci-caches.yaml saved in main's scope when that release was tagged. The `if:` of
 dispatch-two-builds-same admits no dispatch, so the run skips it.
 
+Both jobs that run the complete tagged Go step receive `DISPATCH_MIGRATION_BASE`.
+In the primary job, a revision named by `two-builds-previous` wins over `migration-base`,
+also at a release tag. Otherwise .github/scripts/edited-migrations-base.sh selects the base.
+The same-build job runs only on merge groups, approval runs and the daily schedule,
+so it always uses that selector and still pairs its suite with this tree's own build.
+
+An explicit fixture dispatch adds `-f two-builds-supersede-history=before-l` or `from-empty`
+on the candidate's branch or tag, with `two-builds-previous` naming the base where needed.
+The default history, `ordinary`, preserves the real-release pairing.
+Only an explicit dispatch selects a fixture, and it selects the existing two-build caller alone.
+The caller stays named `dispatch-two-builds`; its running primary job becomes
+`dispatch-two-builds-supersede-before-l` or `dispatch-two-builds-supersede-from-empty`.
+These produce the distinct check contexts
+`dispatch-two-builds / dispatch-two-builds-supersede-before-l` and
+`dispatch-two-builds / dispatch-two-builds-supersede-from-empty`.
+An optional `-f two-builds-supersedes-version=<N>` selects a real superseding migration,
+and names that job `dispatch-two-builds-supersede-real-<N>-<history>`.
+Omitting the version selects the synthetic pair; a supplied `0` or invalid text is refused by
+the real selector, never treated as omission. Supplying a version with `ordinary` history is refused.
+The concurrency key includes the base selection, pair, history, candidate ref and head,
+keeping fixture modes separate from one another and from ordinary runs without changing ordinary cancellation.
+
+The fixture wrapper, packages/envoy/scripts/build-dispatch-supersede-fixture.sh, compiles the
+head-owned selector and refuses invalid selections before building the old bundles.
+It reuses the restored ordinary previous bundle only when its commit is the selected base;
+otherwise it builds an ordinary base bundle in a separate temporary directory.
+Its source-bound fixture variants and manifest stay outside the ordinary release cache.
+The command stages the synthetic head migrations before the tagged Go binary and browser
+server compile; a real selection stages none.
+The complete tagged step retains its source-derived test pattern and runs on every explicit
+fixture dispatch, even when its ordinary Go filter is false.
+The Go step and ordinary browser pair share the absolute `DISPATCH_SUPERSEDE_MANIFEST`,
+`DISPATCH_SUPERSEDE_BUILDS` and selected `DISPATCH_SUPERSEDE_HISTORY`.
+Their `DISPATCH_PREVIOUS_BUILD` names the fixture's `landed` bundle, and
+`DISPATCH_MIGRATION_BASE` agrees with the manifest.
+The browser additionally receives `DISPATCH_SUPERSEDE_COMMAND` and uses that landed bundle's
+server and dashboard, alongside its matching CLI and schema corpus.
+The independently pinned first-rollout browser pairing receives no fixture variables and
+keeps its normal preparation and build.
+
 ## A dispatch can run the formal models at deep depth
 
 Dispatch `ci.yaml` with `formal-models-deep=true` on a branch. Set `formal-models-models`
 to space-separated model IDs, or leave it empty for every model. The scope step refuses
-tags and combinations with `every-job` or `two-builds-previous`.
+tags and combinations with `every-job`, `two-builds-previous` or a supersede fixture history.
 A deep dispatch skips the base step, the paths filter and the slow-suite statement.
 It selects only `formal_models` among filtered jobs.
 The router's always-run jobs and final checks still run.
@@ -2066,6 +2106,16 @@ through GitHub's GraphQL API. `contents: read`, `actions: read` and `checks: wri
 ci-ok-report step's, the step every job ci-ok judges ends with. The script's fetch needs no
 token: this repository is public, and the script fetches it anonymously, as the ci-ok job's hold
 step reads the queue's refs.
+
+## What the priority-conflicts job checks out
+
+The job reads nothing of the tree but priority-conflicts.sh, the gh-read.sh it sources, the
+merge-group-entries.sh it runs on a merge group for the group's pull requests, with the
+edited-migrations-base.sh that one runs for main's commit under the group and its fetch helper
+(.github/ci-notes/ci.md#the-commit-a-change-is-measured-against), and the ci-ok-report action, so
+the .github cone is the whole checkout it needs. On a merge group,
+`.github/scripts/merge-group-entries.sh#base_seconds` bounds the base script's fetch as the
+changes job's base step is bounded, so the step's other reads keep the rest of the job's 10.
 
 ## What the changes job selects, and the two terms every job carries
 
@@ -4380,6 +4430,28 @@ get a database of their own, since they truncate it. The called file's dispatch-
 job also runs the Go suite with this tree's own build as the previous build, beside this job and
 not after it, on the runs its own `if:` admits (that job's comment says why).
 
+Both jobs write the migration base to `steps.migration-base.outputs.sha` and pass it
+directly to their tagged Go step as `DISPATCH_MIGRATION_BASE`, not through `$GITHUB_ENV`.
+The primary job uses the resolved `previous` commit when supplied, before consulting
+the optional `migration-base` input. Otherwise `.github/scripts/edited-migrations-base.sh`
+selects and fetches the base, as envoy-go-race's apply-order test does.
+An ordinary browser-only run fetches no migration base; an explicit supersede fixture
+dispatch fetches it for both its Go and browser preparation.
+The fixture step receives the base too, and the ordinary browser pair's fixture preparation
+gets that same base with its selected manifest.
+The same-build job fetches the base whenever its condition admits it:
+on a merge group, approval run or schedule, never a dispatch. It uses the selector alone.
+`.github/scripts/ci_job_reads.py#two_builds_go_reads` declares the selector and its
+`fetch-depth-if-shallow.sh` helper for both existing two-build filters, and lists real-pair
+JSON case files individually when the checkout holds them, with no read of an absent directory.
+
+The selector keeps its event rules: the checked commit's first parent on a pull request,
+approval run or schedule, and its complete merge base with main on a merge group.
+On `workflow_dispatch` without `previous`, the primary job passes `migration-base` as
+`MIGRATION_BASE`; with none, a dispatch on main fails and another ref uses its merge base with main.
+The existing dispatch caller also carries the explicit supersede histories described in
+[the dispatch mode section](#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone).
+
 ## Why the two-builds jobs restore go-envoy-test
 
 Both jobs of ci-job-dispatch-two-builds.yaml restore go-envoy-test and save nothing, as
@@ -4821,6 +4893,11 @@ header). The deployment's own list is checked on each pull request's head and te
 `private-names` (.github/ci-notes/private-names.md). The step runs pr-title-check.sh by the
 checkout's own path, which runs the other two from its own directory, and check-pr-text.sh runs
 check-private-names.sh from its own directory.
+
+pr-title-check.sh checks the text of every pull request the run lands: on a merge group the
+entries ahead of the group's own among them, which merge-group-entries.sh lists with the base
+script's fetch bounded by `.github/scripts/merge-group-entries.sh#base_seconds`, as the changes
+job's base step is bounded. The step fails when any fails.
 
 ## The merge queue's cancel act. Main's queue builds each group on top
 

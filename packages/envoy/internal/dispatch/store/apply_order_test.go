@@ -108,7 +108,9 @@ type afterApply func(ctx context.Context, order string, store *Store) error
 //  4. In each clone, each version's applied_checksum must be the sha256 of the text of the file
 //     that clone applied for it (appliedChecksumMismatches): in the deployed order the base's file
 //     for each version of the base and the head's for each added one, in the fresh order the
-//     base's file for each version of the prefix and the head's for every other.
+//     base's file for each version of the prefix and the head's for every other. A version the
+//     clone skipped instead records no applied_checksum and the superseding file's version as
+//     superseded_by, judged against the set that clone reached the version under.
 //  5. The run-varying columns are those whose values differ between the two clones of the deployed
 //     order (runVaryingOf); each is logged as <table>.<column>.
 //  6. It compares a clone of the deployed order with the fresh one (applyOrderDifference): the
@@ -183,16 +185,22 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 		}
 	}
 
+	prefix := baseSet
+	for len(prefix) > 0 && prefix[len(prefix)-1].Version >= lowestAdded {
+		prefix = prefix[:len(prefix)-1]
+	}
 	deployedFiles, freshFiles := map[int]appliedFile{}, map[int]appliedFile{}
 	for _, migration := range baseSet {
-		deployedFiles[migration.Version] = appliedFileOf(t, base, migration)
 		if migration.Version < lowestAdded {
-			freshFiles[migration.Version] = deployedFiles[migration.Version]
+			file := appliedFileOf(t, base, prefix, migration)
+			deployedFiles[migration.Version], freshFiles[migration.Version] = file, file
+		} else {
+			deployedFiles[migration.Version] = appliedFileOf(t, base, baseSet, migration)
 		}
 	}
 	for _, migration := range headSet {
 		if migration.Version >= lowestAdded {
-			freshFiles[migration.Version] = appliedFileOf(t, head, migration)
+			freshFiles[migration.Version] = appliedFileOf(t, head, headSet, migration)
 		}
 	}
 	for _, migration := range added {
@@ -217,52 +225,77 @@ func compareApplyOrders(t *testing.T, ctx context.Context, base, head fs.FS, see
 	return result
 }
 
-// appliedFile is the file a database applied for a version, and the sha256 of its text
-// (pgmigrate.Checksum), read from the set's own file rather than from the loader.
+// appliedFile is the file a database reached for a version, and the sha256 of its text
+// (pgmigrate.Checksum), read from the set's own file rather than from the loader. supersededBy is
+// the superseding version where that database skipped the file, and zero where it applied it.
 type appliedFile struct {
 	name, checksum string
+	supersededBy   int
 }
 
-// appliedFileOf is migration's file in fsys, the set it was loaded from.
-func appliedFileOf(t *testing.T, fsys fs.FS, migration pgmigrate.Migration) appliedFile {
+// appliedFileOf is migration's file in fsys, judged against migrations, the set the database
+// reached it under: where that set supersedes it, the database recorded it skipped.
+func appliedFileOf(t *testing.T, fsys fs.FS, migrations []pgmigrate.Migration, migration pgmigrate.Migration) appliedFile {
 	t.Helper()
 	text, err := fs.ReadFile(fsys, "migrations/"+migration.Name)
 	if err != nil {
 		t.Fatalf("read %s: %v", migration.Name, err)
 	}
-	return appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
+	file := appliedFile{name: migration.Name, checksum: pgmigrate.Checksum(text)}
+	if by, superseded := pgmigrate.SupersededBy(migrations, migration); superseded {
+		file.supersededBy = by.Version
+	}
+	return file
 }
 
-// appliedChecksumMismatches is one line for each version store's schema_migrations records whose
+// appliedChecksumMismatches names each missing expected version and each recorded version whose
 // applied_checksum is not the checksum of the file that database applied for it (applied, by
-// version), each naming the database (which), the version, the file and the two checksums. The
-// two orders may apply two texts of one version, a prose-only edit with its replaces line, so this
-// is held in each database apart, and the comparison across the orders leaves applied_checksum
-// out (comparedRows).
+// version), each naming the database (which), the version and the expected file. A
+// version that database skipped instead must record a null applied_checksum and the superseding
+// version in superseded_by; every other null applied_checksum is refused. An applied row must
+// record no superseded_by. Each database's history is judged apart, since the orders may apply two
+// texts of one version, a prose-only edit with its replaces line, or one may skip a migration the
+// other applied. The comparison across the orders leaves these columns out (comparedRows).
 func appliedChecksumMismatches(t *testing.T, ctx context.Context, store *Store, which string, applied map[int]appliedFile) []string {
 	t.Helper()
-	read, err := store.Pool.Query(ctx, "select version, applied_checksum from schema_migrations order by version")
+	read, err := store.Pool.Query(ctx, "select version, applied_checksum, superseded_by from schema_migrations order by version")
 	if err != nil {
 		t.Fatalf("read the applied checksums of %s: %v", which, err)
 	}
 	var mismatches []string
+	seen := make(map[int]bool, len(applied))
 	var version int
 	var checksum *string
-	if _, err := pgx.ForEachRow(read, []any{&version, &checksum}, func() error {
+	var supersededBy *int
+	if _, err := pgx.ForEachRow(read, []any{&version, &checksum, &supersededBy}, func() error {
+		seen[version] = true
 		file, ok := applied[version]
 		switch {
 		case !ok:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d, and it applied no file of that version", which, version))
+		case file.supersededBy != 0:
+			if checksum != nil || supersededBy == nil || *supersededBy != file.supersededBy {
+				mismatches = append(mismatches, fmt.Sprintf("%s records version %d with applied_checksum %s and superseded_by %s; want %s skipped with a null applied_checksum and superseded_by %d",
+					which, version, pointed(checksum), pointed(supersededBy), file.name, file.supersededBy))
+			}
 		case checksum == nil:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with no applied_checksum, and the file it applied, %s, has the checksum %s",
 				which, version, file.name, file.checksum))
 		case *checksum != file.checksum:
 			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with the applied_checksum %s, and the file it applied, %s, has the checksum %s",
 				which, version, *checksum, file.name, file.checksum))
+		case supersededBy != nil:
+			mismatches = append(mismatches, fmt.Sprintf("%s records version %d with superseded_by %d, and it applied the file %s; want superseded_by null",
+				which, version, *supersededBy, file.name))
 		}
 		return nil
 	}); err != nil {
 		t.Fatalf("read the applied checksums of %s: %v", which, err)
+	}
+	for _, version := range slices.Sorted(maps.Keys(applied)) {
+		if !seen[version] {
+			mismatches = append(mismatches, fmt.Sprintf("%s records no row for version %d; want the expected file %s", which, version, applied[version].name))
+		}
 	}
 	return mismatches
 }
@@ -348,8 +381,8 @@ func migrateSubset(t *testing.T, ctx context.Context, store *Store, fsys fs.FS, 
 // now() or gen_random_uuid() does. The multiset is read as the md5 of the column's values, each as
 // its row's jsonb holds it (null as null), sorted and joined; a column one database's table holds
 // and the other's does not is run-varying too. schema_migrations is no application table: the
-// comparisons leave its applied_at and applied_checksum out (comparedRows), and read its version
-// and recorded identity whole.
+// comparisons leave its applied_at, applied_checksum and superseded_by out (comparedRows), and
+// read its version and recorded identity whole.
 func runVaryingOf(t *testing.T, ctx context.Context, first, second *Store) runVaryingColumns {
 	t.Helper()
 	tables, err := comparedTableNames(ctx, first.Pool)
@@ -2041,6 +2074,62 @@ func TestTheApplyOrderTestChecksEachAppliedChecksumAgainstItsOwnText(t *testing.
 				if other != order && strings.Contains(result.difference, "the "+other+" order's clone") {
 					t.Errorf("the difference names the %s order, whose applied checksums are its texts':\n%s", other, result.difference)
 				}
+			}
+		})
+	}
+}
+
+// The apply-order comparison accepts a skip only in a clone that reached the version under a
+// supersede. The base applied 0003, while the fresh order skips it for 0004, which leaves the same
+// column. The controls give the fresh clone a wrong or missing superseding version or an applied
+// checksum, and give the deployed clones a null applied checksum: each fails on that clone's
+// history, though the schemas and rows still compare equal.
+func TestTheApplyOrderTestChecksEachSkipAgainstItsOwnSet(t *testing.T) {
+	t.Parallel()
+	const landed = "alter table t add column m integer not null default 0"
+	base := map[string]string{
+		"0001_t.up.sql":      "create table t (n integer not null)",
+		"0003_landed.up.sql": landed,
+	}
+	head := craftedSet(base, map[string]string{
+		"0002_one.up.sql": "update t set n = n + 1",
+		"0004_superseding.up.sql": "-- pgmigrate:supersedes 0003_landed.up.sql sha256:" + pgmigrate.Checksum([]byte(landed)) +
+			"\nalter table t add column if not exists m integer not null default 0",
+	})
+	for _, row := range []struct {
+		name, order, change, want string
+	}{
+		{name: "each clone's own applied text or skip passes"},
+		{name: "a wrong superseding version fails", order: "fresh",
+			change: "update schema_migrations set superseded_by = 9 where version = 3",
+			want:   "records version 3 with applied_checksum null and superseded_by 9; want 0003_landed.up.sql skipped with a null applied_checksum and superseded_by 4"},
+		{name: "a missing superseding version fails", order: "fresh",
+			change: "update schema_migrations set superseded_by = null where version = 3",
+			want:   "records version 3 with applied_checksum null and superseded_by null; want 0003_landed.up.sql skipped with a null applied_checksum and superseded_by 4"},
+		{name: "a skip that records applied text fails", order: "fresh",
+			change: "update schema_migrations set applied_checksum = checksum where version = 3",
+			want:   "want 0003_landed.up.sql skipped with a null applied_checksum and superseded_by 4"},
+		{name: "a null applied checksum without a skip fails", order: "deployed",
+			change: "update schema_migrations set applied_checksum = null where version = 3",
+			want:   "records version 3 with no applied_checksum, and the file it applied, 0003_landed.up.sql, has the checksum " + pgmigrate.Checksum([]byte(landed))},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			result := compareApplyOrders(t, context.Background(), craftedSet(base), head,
+				seedStatements("insert into t (n) values (1)"), func(ctx context.Context, order string, store *Store) error {
+					if row.change == "" || order != row.order {
+						return nil
+					}
+					_, err := store.Pool.Exec(ctx, row.change)
+					return err
+				})
+			requirePairs(t, result, [2]string{"0002_one.up.sql", "0003_landed.up.sql"})
+			if row.want == "" {
+				if result.difference != "" {
+					t.Errorf("the two orders with their own histories differ: %s", result.difference)
+				}
+			} else {
+				requireDifferenceNames(t, result, "the "+row.order+" order's clone", row.want)
 			}
 		})
 	}

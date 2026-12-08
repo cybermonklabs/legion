@@ -135,6 +135,11 @@ var envoySupportList = []supportListEntry{
 		reason: "Runs the independent check of stored Legion facts against production's database after a deploy.",
 	},
 	{
+		kind:   entryNamedMain,
+		entry:  "internal/pgmigrate/cmd/supersede-fixture",
+		reason: "Prepares and checks CI's supersede fixture databases for the two-build suites.",
+	},
+	{
 		kind:   entryKeptImport,
 		entry:  "internal/dispatch/docs/testhooks.go",
 		target: "internal/dispatch/pmdoc/pmdoctest/crafted",

@@ -2122,6 +2122,17 @@ ENV_ALLOWED = frozenset({
     # compiles the same files and runs the same tests with it set as without.
     "DISPATCH_MIGRATION_BASE",
     "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
+    # The explicit two-build fixture's manifest, source-bound bundles, history and browser
+    # preparation command. They choose runtime preparation, not Go files or test selection.
+    "DISPATCH_SUPERSEDE_MANIFEST", "DISPATCH_SUPERSEDE_BUILDS",
+    "DISPATCH_SUPERSEDE_HISTORY", "DISPATCH_SUPERSEDE_COMMAND",
+    # The ordinary browser step's intermediate names for the fixture step's runtime outputs and
+    # the migration base. They choose neither the Go files compiled nor the tests selected.
+    "SUPERSEDE_MANIFEST", "SUPERSEDE_BUILDS", "SUPERSEDE_HISTORY", "SUPERSEDE_COMMAND",
+    "SUPERSEDE_MIGRATION_BASE",
+    # The fixture wrapper forwards a supplied real migration version to its selector. Go reads
+    # this workflow variable nowhere; the selector refuses invalid values without fallback.
+    "SUPERSEDES_VERSION",
     # Read at run time by storetest's xid window rig (XidRequireGapsEnv): it turns a run that
     # cannot judge gaps from shape alone into a failure, and go compiles the same files and runs
     # the same tests with it set as without.

@@ -273,12 +273,15 @@ func declaresPoolSize(databaseURL string) (bool, error) {
 // polls, for the reason lockMigrations gives. It refuses a set pgmigrate.LoadBuilt refuses before
 // touching the database, refuses a database whose schema_migrations records a version under
 // another file's identity before applying anything (prepareVersionTable), and bounds every
-// migration's lock waits by the store's lock discipline (locking): each of a transactional
-// migration by pgmigrate.LockTimeout and each of a concurrent build or drop and of the drop of a
-// build's leftover by pgmigrate.IndexBuildLockTimeout, in every deployment. A marked migration
-// whose statement is not one idempotent concurrent index build or drop is refused at its turn,
-// after the pending migrations before it have been applied (pgmigrate.LoadBuilt says why the
-// start reads the set that way).
+// migration's lock waits by the store's lock discipline (locking): transactional statements and
+// the runner's own statements by pgmigrate.LockTimeout, first locks by pgmigrate.FirstLockTimeout,
+// and concurrent builds or drops and the drop of a build's leftover by
+// pgmigrate.IndexBuildLockTimeout, in every deployment. An unsuperseded marked migration whose
+// statement is not one idempotent concurrent index build or drop is refused at its turn, after the
+// pending migrations before it have been applied (pgmigrate.LoadBuilt says why the start reads the
+// set that way). A migration the set supersedes (pgmigrate.SupersededBy) whose version
+// schema_migrations does not record, marked or not, runs none of its text: it is recorded skipped
+// in a transaction under the key (applyMigrationOnce).
 func (s *Store) Migrate(ctx context.Context) error {
 	return s.migrate(ctx, migrationFiles)
 }
@@ -373,6 +376,9 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	return s.migrateThrough(ctx, fsys, math.MaxInt)
 }
 
+// migrateThrough runs the set through version alone, or the whole set for math.MaxInt. The
+// selected prefix is also the set that judges recorded rows and supersedes migrations: a later
+// superseding file must not make an earlier release's schema omit a migration that release ran.
 func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) error {
 	if s == nil || s.Pool == nil {
 		return fmt.Errorf("migrate: store pool required")
@@ -381,24 +387,26 @@ func (s *Store) migrateThrough(ctx context.Context, fsys fs.FS, version int) err
 	if err != nil {
 		return fmt.Errorf("migrations refused, none applied: %w", err)
 	}
-	if version != math.MaxInt && !slices.ContainsFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version }) {
-		return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
+	if version != math.MaxInt {
+		last := slices.IndexFunc(migrations, func(m pgmigrate.Migration) bool { return m.Version == version })
+		if last < 0 {
+			return fmt.Errorf("migrate through %d: no embedded migration carries that version, none applied", version)
+		}
+		migrations = migrations[:last+1]
 	}
 	recorded, err := s.prepareVersionTable(ctx, migrations)
 	if err != nil {
 		return err
 	}
 	for _, migration := range migrations {
-		if migration.Version > version {
-			break
-		}
 		// The prepare read these as recorded under the key, in the transaction that judged every
-		// row of the table against this whole set, so this runner applies them no second time and
+		// row of the table against this selected prefix, so this runner applies them no second time and
 		// would otherwise only recheck each one (applyMigrationOnce and
 		// applyNonTransactionalMigration, pgmigrate.RecheckRecorded). Each migration it did not
 		// read as recorded still goes through applyMigration, which judges the table again under
 		// the key before it applies anything, so a version another runner recorded in between is
-		// still found there.
+		// still found there. A version recorded skipped is read as recorded too, and a migration the
+		// set supersedes is recorded skipped there, never applied.
 		if recorded[migration.Version] {
 			continue
 		}
@@ -611,11 +619,12 @@ func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
 // and judges every version it records against the set.
 //
 // It creates the table, as the broker's runner creates its own, with the columns that hold what a
-// runner records of each applied migration (pgmigrate.IdentityColumns). Created outside the lock,
-// two processes booting at once against an empty database race `create table if not exists` on
-// the catalog, and the loser exits on pg_type's unique index.
+// runner records of each migration it applied or skipped (pgmigrate.IdentityColumns: the identity
+// columns, and superseded_by, the version of the migration that supersedes a skipped one). Created
+// outside the lock, two processes booting at once against an empty database race `create table if
+// not exists` on the catalog, and the loser exits on pg_type's unique index.
 //
-// On a table an earlier runner created, it adds the identity columns the table lacks and, when
+// On a table an earlier runner created, it adds the columns the table lacks and, when
 // widen is set, widens the version column of a table from before the versions became timestamps,
 // in one ALTER TABLE (pgmigrate.EnsureIdentityColumns), so the table's ACCESS EXCLUSIVE lock is
 // taken once, and only where a column is owed. Pin's lock_timeout bounds that lock's wait at the
@@ -640,7 +649,7 @@ func (s *Store) freeKeyThenClose(ctx context.Context, conn *pgx.Conn) error {
 // rule pgmigrate.Reconcile states): a refusal writes nothing and applies nothing. The fills commit
 // with the table, and each is logged once they have (pgmigrate.LogFixes). It answers the versions
 // that judgment read as recorded, which the runner applies nothing for (migrateThrough). This
-// transaction gives the table each identity column it lacks before that judgment
+// transaction gives the table each column it lacks before that judgment
 // (pgmigrate.EnsureIdentityColumns), so that judgment, and each migration's recheck after the
 // commit (pgmigrate.RecheckRecorded, in applyMigrationOnce), select the columns by name: a boot
 // reads the table's columns from information_schema.columns here alone, not again before each
@@ -715,9 +724,26 @@ func (s *Store) applyMigration(ctx context.Context, migrations []pgmigrate.Migra
 	})
 }
 
+// applyMigrationOnce is one attempt at migration, of migrations, the boot's whole set. An unmarked
+// migration runs in a transaction of its own under the key (inMigrationLockTx), where the recheck
+// of the version table (pgmigrate.RecheckRecorded), the migration's statements (Locking.Exec) and
+// its version record (pgmigrate.Record) commit together. A marked one runs on a connection of its
+// own (applyNonTransactionalMigration), unless the set supersedes it.
+//
+// A migration the set supersedes (pgmigrate.SupersededBy) takes the transactional path whatever
+// its mode, so a marked one never reaches that connection and never runs its CREATE INDEX
+// CONCURRENTLY. Where the recheck finds its version unrecorded, the transaction records it skipped
+// in place of Exec and Record (pgmigrate.SkipSuperseded): it runs none of the migration's text and
+// takes no lock that text would take, and the migration that supersedes it makes the schema at its
+// own place in the set. The skip is logged once the transaction has committed
+// (pgmigrate.LogSkips), as the fixes are. Where the recheck finds the version recorded, as on a
+// database that applied the migration before a later set superseded it, the row stays as it is
+// and nothing runs.
 func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) error {
 	if migration.NonTransactional {
-		return s.applyNonTransactionalMigration(ctx, migrations, migration)
+		if _, superseded := pgmigrate.SupersededBy(migrations, migration); !superseded {
+			return s.applyNonTransactionalMigration(ctx, migrations, migration)
+		}
 	}
 	// A migration is a transaction like any other, so it is marked like any other: nothing it
 	// runs may take a second pooled connection while it is open. The key is taken first, on the
@@ -725,6 +751,8 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 	// version record still commit together, and it is released before RetryLockTimeouts pauses
 	// between attempts.
 	var fixes []pgmigrate.Fix
+	var skip pgmigrate.Skip
+	var skipped bool
 	err := s.inMigrationLockTx(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		// The check below and the insert of the version name schema_migrations without its
 		// schema. Pin gives the transaction the values that RESET gives session_authorization,
@@ -749,6 +777,12 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		if applied {
 			return nil
 		}
+		// In place of the migration's text, a migration the set supersedes is recorded skipped,
+		// in this transaction, so the skip commits with the recheck that found it unrecorded.
+		skip, skipped, err = pgmigrate.SkipSuperseded(ctx, tx, versionTable, migrations, migration)
+		if err != nil || skipped {
+			return err
+		}
 		if err := s.locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 			return fmt.Errorf("execute migration: %w", err)
 		}
@@ -758,6 +792,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 		return err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
+	if skipped {
+		pgmigrate.LogSkips(versionTable, skip)
+	}
 	return nil
 }
 
@@ -779,6 +816,10 @@ func (s *Store) applyMigrationOnce(ctx context.Context, migrations []pgmigrate.M
 //
 // The key is taken by polling here too (lockMigrations), and this is the site whose build the
 // polling exists for: it holds the key while CREATE INDEX CONCURRENTLY runs.
+//
+// applyMigrationOnce calls it only for a marked migration the set does not supersede: one the set
+// supersedes is recorded skipped in a transaction under the key instead (pgmigrate.SkipSuperseded),
+// so its CREATE INDEX CONCURRENTLY never runs, and this connection records no skip.
 func (s *Store) applyNonTransactionalMigration(ctx context.Context, migrations []pgmigrate.Migration, migration pgmigrate.Migration) (err error) {
 	pooled, err := s.Pool.Acquire(ctx)
 	if err != nil {

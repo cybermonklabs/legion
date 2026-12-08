@@ -1,0 +1,10 @@
+kind: Added
+body: |-
+  New migrations can supersede one lower-version landed migration with `-- pgmigrate:supersedes <name> sha256:<hex>`.
+  Dispatch and the broker record unrecorded superseded versions as skipped instead of running their text.
+  A skipped row keeps the recorded identity, a null `applied_checksum`, and the superseding version in `superseded_by`.
+  `versions` and the migration census report skips, and both edit rules protect landed supersedes directives.
+  Superseding migrations must preserve existing data whether the earlier migration ran or was skipped, and remain compatible with rollback builds.
+time: 2026-12-07T18:11:55Z
+custom:
+  Issue: pr7794

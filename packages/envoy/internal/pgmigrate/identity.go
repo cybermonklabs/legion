@@ -11,6 +11,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -66,14 +67,34 @@ func Checksum(text []byte) string {
 // refused and not read as prose.
 const replacesMarker = "replaces:"
 
+// identityLinePattern is how a replaces line and a supersedes line end (replacesForm,
+// supersedesForm): a forward migration's file and its sha256 in lower-case hex, to the line's end.
+const identityLinePattern = `([^\s/]+\.up\.sql) sha256:([0-9a-f]{64})$`
+
 // replacesForm is the one form a replaces line takes: the comment alone on its line, from the
 // line's first byte, naming a forward migration's file and its sha256 in lower-case hex. A line
 // ending is not part of it: readReplaces reads the comment without a trailing carriage return.
-var replacesForm = regexp.MustCompile(`^-- replaces: ([^\s/]+\.up\.sql) sha256:([0-9a-f]{64})$`)
+var replacesForm = regexp.MustCompile(`^-- replaces: ` + identityLinePattern)
+
+// commentBody is text, a -- comment from its dashes on, after the two dashes and any space after
+// them, and whether text begins with the dashes at all.
+func commentBody(text string) (string, bool) {
+	if !strings.HasPrefix(text, "--") {
+		return "", false
+	}
+	return strings.TrimLeft(text[2:], " \t\f\v"), true
+}
 
 // isReplacesComment says whether text, from a -- on, reads as a replaces line, well formed or not.
 func isReplacesComment(text string) bool {
-	return strings.HasPrefix(text, "--") && hasPrefixFold(strings.TrimLeft(text[2:], " \t\f\v"), replacesMarker)
+	body, ok := commentBody(text)
+	return ok && hasPrefixFold(body, replacesMarker)
+}
+
+// aloneOnItsLine says whether the -- comment at offset start of sql begins its line: such a
+// comment runs to the line's end, so it stands alone on the line.
+func aloneOnItsLine(sql string, start int) bool {
+	return start == 0 || sql[start-1] == '\n'
 }
 
 // replacesLineFor is the replaces line that declares id for a file of version, and whether Load
@@ -116,7 +137,7 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 		// The line is counted only for a refusal, which is the only place it is printed.
 		line := func() int { return 1 + strings.Count(sql[:token.start], "\n") }
 		match := replacesForm.FindStringSubmatch(text)
-		if match == nil || token.start > 0 && sql[token.start-1] != '\n' {
+		if match == nil || !aloneOnItsLine(sql, token.start) {
 			problems = append(problems, fmt.Errorf(
 				"migration %s line %d: %q is not a replaces line: write it alone on its line, as -- replaces: <version>_<name>.up.sql sha256:<64 lower-case hex digits>, naming the file and checksum the database records",
 				name, line(), text))
@@ -132,18 +153,10 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 		replaces = append(replaces, Identity{Name: match[1], Checksum: match[2]})
 		return nil
 	})
-	for start, line := 0, 1; start < len(sql); line++ {
-		end := len(sql)
-		if newline := strings.IndexByte(sql[start:], '\n'); newline >= 0 {
-			end = start + newline
-		}
-		text := strings.TrimLeft(sql[start:end], " \t\f\v")
-		if at := end - len(text); isReplacesComment(text) && !replacesCommentStarts[at] {
-			problems = append(problems, fmt.Errorf(
-				"migration %s line %d reads as a replaces line, but Postgres reads it as part of a string literal, a dollar-quoted body or a continued string, where it declares nothing: put it on a line of its own outside every literal",
-				name, line))
-		}
-		start = end + 1
+	for _, line := range linesInsideLiterals(sql, replacesCommentStarts, isReplacesComment) {
+		problems = append(problems, fmt.Errorf(
+			"migration %s line %d reads as a replaces line, but Postgres reads it as part of a string literal, a dollar-quoted body or a continued string, where it declares nothing: put it on a line of its own outside every literal",
+			name, line))
 	}
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
@@ -151,9 +164,50 @@ func readReplaces(name string, version int, sql string) ([]Identity, error) {
 	return replaces, nil
 }
 
-// containsFold says whether s holds substr in any case, allocating nothing.
+// linesInsideLiterals is the number of each line of sql whose text, from its first byte that is
+// not space, reads as a directive by reads, but where no comment Postgres reads as its own begins:
+// commentStarts holds the offset of each -- comment scanSQL read that reads as one. Postgres reads
+// such a line as part of a string literal, a dollar-quoted body, a continued string or a /* */
+// comment, so it declares nothing. readReplaces and readSupersedes refuse each one: read as
+// declaring nothing, the line would neither do what its author meant nor be refused when it is
+// malformed.
+func linesInsideLiterals(sql string, commentStarts map[int]bool, reads func(text string) bool) []int {
+	var lines []int
+	for start, line := 0, 1; start < len(sql); line++ {
+		end := len(sql)
+		if newline := strings.IndexByte(sql[start:], '\n'); newline >= 0 {
+			end = start + newline
+		}
+		text := strings.TrimLeft(sql[start:end], " \t\f\v")
+		if at := end - len(text); reads(text) && !commentStarts[at] {
+			lines = append(lines, line)
+		}
+		start = end + 1
+	}
+	return lines
+}
+
+// containsFold says whether s holds substr in any case, allocating nothing. Where substr begins
+// with an ASCII byte, an offset of s whose byte is ASCII and is neither case of that byte is passed
+// over without strings.EqualFold, which would refuse it on that byte; an offset whose byte is not
+// ASCII is still compared, since a rune of more than one byte can fold to an ASCII letter (U+212A
+// KELVIN SIGN to K, U+017F LATIN SMALL LETTER LONG S to S).
 func containsFold(s, substr string) bool {
+	ascii := len(substr) > 0 && substr[0] < utf8.RuneSelf
+	var lower, upper byte
+	if ascii {
+		lower, upper = substr[0], substr[0]
+		switch {
+		case 'a' <= lower && lower <= 'z':
+			upper -= 'a' - 'A'
+		case 'A' <= upper && upper <= 'Z':
+			lower += 'a' - 'A'
+		}
+	}
 	for i := 0; i+len(substr) <= len(s); i++ {
+		if ascii && s[i] < utf8.RuneSelf && s[i] != lower && s[i] != upper {
+			continue
+		}
 		if strings.EqualFold(s[i:i+len(substr)], substr) {
 			return true
 		}
@@ -166,14 +220,30 @@ func hasPrefixFold(s, prefix string) bool {
 	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
-// IdentityColumnNames are the columns of a version table that hold what a runner records of an
-// applied migration: the name and checksum of its RecordedIdentity, and the checksum of the text it
+// IdentityColumnNames are the text columns of a version table that hold what a runner records of a
+// migration: the name and checksum of its RecordedIdentity, and the checksum of the text it
 // applied. Each is nullable text with no default, so a row an earlier runner wrote, and one an
-// earlier release still writes while it rolls, records none of them.
+// earlier release still writes while it rolls, records none of them, and a row a runner recorded
+// for a migration it skipped records no applied text. The reads scan each as a string;
+// SupersededByColumn, the one other column a runner records in, is a bigint.
 var IdentityColumnNames = []string{"name", "checksum", "applied_checksum"}
 
-// IdentityColumns is IdentityColumnNames as a create table statement declares them.
-var IdentityColumns = strings.Join(IdentityColumnNames, " text, ") + " text"
+// SupersededByColumn is the column of a version table that records, on the row of a migration a
+// runner skipped in place of applying it (SkipSuperseded), the version of the migration that
+// supersedes it. It is a nullable bigint with no default, as wide as the version column, so every
+// row a runner applied or filled, a row an earlier runner wrote, and one an earlier release still
+// writes while it rolls, records none. A release from before the column reads only the columns it
+// names, so it reads a skip's row as a row that records the file's identity and no applied text,
+// which Reconcile leaves as it is.
+const SupersededByColumn = "superseded_by"
+
+// IdentityColumns is every column a runner records in as a create table statement declares them:
+// each of IdentityColumnNames as text, and SupersededByColumn as a bigint.
+var IdentityColumns = strings.Join(IdentityColumnNames, " text, ") + " text, " + SupersededByColumn + " bigint"
+
+// RecordedColumns are the columns IdentityColumns declares, in the order readRecorded selects them
+// after the version.
+var RecordedColumns = slices.Concat(IdentityColumnNames, []string{SupersededByColumn})
 
 // VersionTableColumns reads the data type of each column of table, in the schema the runner
 // creates its tables in (current_schema()); none where the table is not there.
@@ -194,11 +264,11 @@ func VersionTableColumns(ctx context.Context, q Querier, table string) (map[stri
 	return columns, nil
 }
 
-// EnsureIdentityColumns gives the version table table on q, where it exists, the identity columns
-// it lacks (IdentityColumnNames), and the clauses extra answers for its columns, nil for none, in
-// one ALTER TABLE. It reads the columns first and alters only where a clause is owed, because
-// ALTER TABLE takes ACCESS EXCLUSIVE on the table even where IF NOT EXISTS would leave it as it
-// is. Where the table does not exist it does nothing.
+// EnsureIdentityColumns gives the version table table on q, where it exists, the columns of
+// IdentityColumns it lacks, each of IdentityColumnNames and SupersededByColumn, and the clauses
+// extra answers for its columns, nil for none, in one ALTER TABLE. It reads the columns first and
+// alters only where a clause is owed, because ALTER TABLE takes ACCESS EXCLUSIVE on the table even
+// where IF NOT EXISTS would leave it as it is. Where the table does not exist it does nothing.
 func EnsureIdentityColumns(ctx context.Context, q versionTable, table string, extra func(columns map[string]string) []string) error {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
@@ -209,6 +279,9 @@ func EnsureIdentityColumns(ctx context.Context, q versionTable, table string, ex
 		if _, ok := columns[column]; !ok {
 			clauses = append(clauses, "add column "+column+" text")
 		}
+	}
+	if _, ok := columns[SupersededByColumn]; !ok {
+		clauses = append(clauses, "add column "+SupersededByColumn+" bigint")
 	}
 	if extra != nil {
 		clauses = append(clauses, extra(columns)...)
@@ -226,12 +299,17 @@ func EnsureIdentityColumns(ctx context.Context, q versionTable, table string, ex
 // every row a runner wrote before the runners recorded identities, and one written by hand. A
 // name that is not null, the empty string included, is an identity like any other. Applied is
 // the sha256 of the text the runner applied under the version, empty where the row records none:
-// a row an earlier runner wrote, and one a runner filled, since nothing says which text ran.
+// a row an earlier runner wrote, one a runner filled, since nothing says which text ran, and one
+// a runner recorded for a migration it skipped, since it ran none of its text. SupersededBy is the
+// version of the migration that supersedes the row's, where a runner recorded the row in place of
+// applying its migration (SkipSuperseded), and 0 where the row records none, as every row a runner
+// applied or filled does, or the table has no SupersededByColumn.
 type Recorded struct {
-	Version  int
-	Identity Identity
-	Unnamed  bool
-	Applied  string
+	Version      int
+	Identity     Identity
+	Unnamed      bool
+	Applied      string
+	SupersededBy int
 }
 
 // recordedRow is the row of version whose identity columns read name, checksum and applied, nil
@@ -282,7 +360,12 @@ type Fix struct {
 //   - left as it is otherwise. A row that records an identity the file replaces keeps it, so the
 //     release that recorded it still finds its own file's identity there and boots, as a rolling
 //     update and a rollback to a release the database ran need; a row a later release filled has
-//     no applied text, so the release before boots on it too.
+//     no applied text, so the release before boots on it too. So does a row a runner recorded for
+//     a migration it skipped (SkipSuperseded): it records the file's RecordedIdentity and no
+//     applied text, and its superseded_by is no part of the judgment, so a set that holds the
+//     skipped file and not the one that supersedes it accepts the row as the file's and runs none
+//     of the file's text, since the table records its version, and a set that holds neither leaves
+//     it, and the superseding file's row, as they are.
 //
 // The refusals come back joined, each a *Refusal, which IsRefusal finds.
 func Reconcile(migrations []Migration, recorded []Recorded) ([]Fix, error) {
@@ -402,42 +485,51 @@ type versionTable interface {
 }
 
 // ReadRecorded reads every row of the version table table on q, in version order, in the schema
-// the runner creates its tables in (VersionTableColumns). A table without an identity column, as
-// every runner before identities left it, reads null for that column, so its rows record no name,
-// and a table that does not exist reads as no row, so a read-only check can read any database; the
-// runners add the columns before they read (each store's migrate), and judge the rows with
-// ReconcileRecorded, which reads no column list.
+// the runner creates its tables in (VersionTableColumns). A table without a column of
+// IdentityColumns, as every runner before identities, and every runner before skips, left it,
+// reads null for that column, so its rows record no name, or no skip, and a table that does not
+// exist reads as no row, so a read-only check can read any database; the runners add the columns
+// before they read (each store's migrate), and judge the rows with ReconcileRecorded, which reads
+// no column list.
 func ReadRecorded(ctx context.Context, q Querier, table string) ([]Recorded, error) {
 	columns, err := VersionTableColumns(ctx, q, table)
 	if err != nil || len(columns) == 0 {
 		return nil, err
 	}
-	selected := make([]string, len(IdentityColumnNames))
-	for i, column := range IdentityColumnNames {
-		selected[i] = "null::text"
+	selected := slices.Clone(RecordedColumns)
+	for i, column := range selected {
 		if _, ok := columns[column]; ok {
-			selected[i] = column
+			continue
+		}
+		selected[i] = "null::text"
+		if column == SupersededByColumn {
+			selected[i] = "null::bigint"
 		}
 	}
 	return readRecorded(ctx, q, table, selected)
 }
 
 // readRecorded reads every row of the version table table on q, in version order, selecting
-// for each of IdentityColumnNames, in its order, the expression of selected at its index: the
-// column, or null::text where the table lacks it (ReadRecorded). It sends the read with
+// for each of RecordedColumns, in its order, the expression of selected at its index: the column,
+// or a null of its type where the table lacks it (ReadRecorded). It sends the read with
 // QueryExecModeExec, as RecheckRecorded sends its statements.
 func readRecorded(ctx context.Context, q Querier, table string, selected []string) ([]Recorded, error) {
 	rows, err := q.Query(ctx, "select version, "+strings.Join(selected, ", ")+" from "+pgx.Identifier{table}.Sanitize()+" order by version", pgx.QueryExecModeExec)
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
 	}
-	recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (Recorded, error) {
+	recorded, err := pgx.CollectRows(rows, func(scanned pgx.CollectableRow) (Recorded, error) {
 		var version int
 		var name, checksum, applied *string
-		if err := row.Scan(&version, &name, &checksum, &applied); err != nil {
+		var supersededBy *int
+		if err := scanned.Scan(&version, &name, &checksum, &applied, &supersededBy); err != nil {
 			return Recorded{}, err
 		}
-		return recordedRow(version, name, checksum, applied), nil
+		row := recordedRow(version, name, checksum, applied)
+		if supersededBy != nil {
+			row.SupersededBy = *supersededBy
+		}
+		return row, nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("read %s: %w", table, err)
@@ -451,7 +543,7 @@ func readRecorded(ctx context.Context, q Querier, table string, selected []strin
 // table recorded before the fixes, and the fixes it wrote, for LogFixes once that transaction
 // commits. A refusal writes nothing.
 //
-// It reads the rows with the identity columns named (IdentityColumnNames), not through
+// It reads the rows with the columns of IdentityColumns named (RecordedColumns), not through
 // ReadRecorded's read of the table's columns from information_schema.columns: each runner creates
 // the table and gives it the columns it lacks (EnsureIdentityColumns) in the same transaction
 // before it calls this, so every column it names is one the table holds, as RecheckRecorded's
@@ -462,11 +554,12 @@ func readRecorded(ctx context.Context, q Querier, table string, selected []strin
 // Dispatch's does, takes them as the versions it applies nothing for, after this transaction has
 // ended: a row answered here is one this judgment accepted under the rule the per-version
 // recheck (RecheckRecorded) applies, and no runner deletes or renames a recorded row of a version
-// in its set - the only writes are Record's insert of a version it has just applied and the fill
-// of a null name, both under the advisory lock. A row an operator deletes by hand, as a `.down`
-// file's text does, is applied again at the next boot, which is what that text promises.
+// in its set - the only writes are Record's insert of a version it has just applied,
+// SkipSuperseded's insert of a version it has just skipped and the fill of a null name, all under
+// the advisory lock. A row an operator deletes by hand, as a `.down` file's text does, is applied
+// again at the next boot, which is what that text promises.
 func ReconcileRecorded(ctx context.Context, q versionTable, table string, migrations []Migration) ([]Recorded, []Fix, error) {
-	recorded, err := readRecorded(ctx, q, table, IdentityColumnNames)
+	recorded, err := readRecorded(ctx, q, table, RecordedColumns)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -493,21 +586,23 @@ func reconcileRows(ctx context.Context, q versionTable, table string, migrations
 // (ReconcileRecorded) and each migration, as Dispatch's does: another process may have recorded
 // any version in between, this one or another. Where the table records migration's version, that
 // row is judged as Reconcile judges it, applied is true, and nothing else is read: the runner
-// applies nothing. Where it does not, the runner is about to apply migration, so every row is
-// read and judged again against migrations, the runner's whole set, as ReconcileRecorded judges
-// them, and a refusal of any of them is the error: no migration is applied while the table records
-// a version under an identity the set refuses. Either way a fix is written and answered, for
-// LogFixes once q's transaction commits.
+// applies nothing. Where it does not, the runner is about to apply migration, or to record it
+// skipped where the set supersedes it (SkipSuperseded), so every row is read and judged again
+// against migrations, the runner's whole set, as ReconcileRecorded judges them, and a refusal of
+// any of them is the error: no migration is applied or skipped while the table records a version
+// under an identity the set refuses. Either way a fix is written and answered, for LogFixes once
+// q's transaction commits.
 //
-// The table holds every identity column (IdentityColumnNames) by the time a runner rechecks it:
-// its first judgment added each one the table lacked, under the key, before it read the table
+// The table holds every column of IdentityColumns by the time a runner rechecks it: its first
+// judgment added each one the table lacked, under the key, before it read the table
 // (EnsureIdentityColumns, in each store's migrate), and no runner drops a column. So both reads
 // here select the columns by name and read no list of the table's columns (VersionTableColumns),
 // a read that cost each migration about 2 ms on CI. The read of every row is the one ReadRecorded
-// sends on a table that has every identity column, so it judges every row as a read that listed
-// the columns again would: each identity column that read would find is one the first judgment
-// added and no runner has dropped since, and a column another release adds is one this release
-// selects in neither case.
+// sends on a table that has every such column, so it judges every row as a read that listed the
+// columns again would: each column that read would find is one the first judgment added and no
+// runner has dropped since, and a column another release adds is one this release selects in
+// neither case. The read of migration's own row names no SupersededByColumn: Reconcile's rule
+// reads none, so the row it judges records no skip.
 //
 // Its statements, like writeFixes' and Record's, go with QueryExecModeExec: one round trip each
 // and no named statement, so none is prepared again for each migration after the reset that ends
@@ -521,7 +616,7 @@ func RecheckRecorded(ctx context.Context, q versionTable, table string, migratio
 	err = q.QueryRow(ctx, "select name, checksum, applied_checksum from "+pgx.Identifier{table}.Sanitize()+" where version = $1::bigint", pgx.QueryExecModeExec, migration.Version).Scan(&name, &checksum, &text)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var recorded []Recorded
-		if recorded, err = readRecorded(ctx, q, table, IdentityColumnNames); err != nil {
+		if recorded, err = readRecorded(ctx, q, table, RecordedColumns); err != nil {
 			return false, nil, err
 		}
 		fixes, err = reconcileRows(ctx, q, table, migrations, recorded)
@@ -561,12 +656,71 @@ func Record(ctx context.Context, q versionTable, table string, migration Migrati
 	return nil
 }
 
+// Skip is a migration a runner skipped in place of applying it, or, for a check that writes
+// nothing (CheckVersions, Census), one the runner's next boot skips: Migration, which By
+// supersedes (SupersededBy). The row a runner records of it holds Migration's version and
+// RecordedIdentity, no applied text, and By's version in SupersededByColumn (SkipSuperseded).
+type Skip struct {
+	Migration Migration
+	By        Migration
+}
+
+// String names the skip as the version check prints it: Migration's name, by By's name.
+func (s Skip) String() string { return s.Migration.Name + " by " + s.By.Name }
+
+// SkipSuperseded is what a runner does on q in place of applying migration, once it has found
+// that table does not record migration's version (RecheckRecorded or ReconcileRecorded, under its
+// advisory lock). Where a migration of migrations, the runner's whole set, supersedes migration
+// (SupersededBy), it inserts migration's row: its version, the identity a runner records of it
+// (RecordedIdentity), no applied text, and the superseding migration's version in
+// SupersededByColumn; it answers true and the Skip it recorded, for LogSkips once q's transaction
+// commits. Where none does, it writes nothing and answers false, and the runner applies migration.
+//
+// The skip runs none of migration's text and takes no lock that text would take: the one
+// statement it sends is that insert, which locks table alone, in ROW EXCLUSIVE, as Record's insert
+// does. So a landed migration whose text would lock a table that the release before reads or
+// writes while the release rolls, or would build an index, costs that release nothing on a
+// database that has not applied it, and the superseding migration makes the schema there, at its
+// own place in the set. A runner never calls this for a version its table records, so on a
+// database that applied migration its row stays as it is, and the superseding migration moves what
+// that text made.
+//
+// The row is one every release whose set holds migration's file accepts (Reconcile): it records
+// the file's RecordedIdentity and no applied text, so such a release reads the version as applied
+// and runs none of the text either. The insert is sent as Record sends its own, the version cast
+// as it casts it.
+func SkipSuperseded(ctx context.Context, q versionTable, table string, migrations []Migration, migration Migration) (Skip, bool, error) {
+	by, superseded := SupersededBy(migrations, migration)
+	if !superseded {
+		return Skip{}, false, nil
+	}
+	recorded := migration.RecordedIdentity()
+	if _, err := q.Exec(ctx, "insert into "+pgx.Identifier{table}.Sanitize()+" (version, name, checksum, "+SupersededByColumn+") values ($1::bigint, $2, $3, $4::bigint)",
+		pgx.QueryExecModeExec, migration.Version, recorded.Name, recorded.Checksum, by.Version); err != nil {
+		return Skip{}, false, fmt.Errorf("record migration %s as skipped, since %s supersedes it: %w", migration.Name, by.Name, err)
+	}
+	return Skip{Migration: migration, By: by}, true, nil
+}
+
 // LogFixes logs one line for each fix a runner wrote to table, once the transaction that wrote
 // them has committed, naming the version and the identity it recorded.
 func LogFixes(table string, fixes []Fix) {
 	for _, fix := range fixes {
 		slog.Info("pgmigrate: recorded the identity of a migration applied before the runners recorded identities",
 			"table", table, "version", fix.Version, "name", fix.To.Name, "checksum", fix.To.Checksum)
+	}
+}
+
+// SkipMessage is the message of each line LogSkips logs, which a runner's tests count.
+const SkipMessage = "pgmigrate: recorded a superseded migration as skipped, running none of its text"
+
+// LogSkips logs one line at INFO for each skip a runner recorded in table, once the transaction
+// that recorded it has committed: the table, the skipped migration's version and name, and the
+// version and name of the migration that supersedes it.
+func LogSkips(table string, skips ...Skip) {
+	for _, skip := range skips {
+		slog.Info(SkipMessage, "table", table, "version", skip.Migration.Version, "name", skip.Migration.Name,
+			"superseded_by", skip.By.Version, "superseded_by_name", skip.By.Name)
 	}
 }
 
@@ -586,8 +740,18 @@ type VersionCheck struct {
 	Replaced []Recorded
 	// NoFile is each recorded version no file of the set has, which the runner leaves as it is.
 	NoFile []int
-	// Pending is each file of the set whose version the table does not record.
+	// Skipped are the rows that record a migration a runner skipped in place of applying it
+	// (Recorded.SupersededBy). Each is judged as any other row too: one the set's file accepts
+	// counts as matching, or replaced, as an applied row does, and one of a version no file of the
+	// set has is in NoFile.
+	Skipped []Recorded
+	// Pending is each file of the set whose version the table does not record and that no file of
+	// the set supersedes: the next boot applies it.
 	Pending []string
+	// ToSkip is each file of the set whose version the table does not record and that a file of
+	// the set supersedes: the next boot records it skipped and runs none of its text
+	// (SkipSuperseded).
+	ToSkip []Skip
 	// Refusals are the rows the next boot refuses, each a *Refusal, and so the boot.
 	Refusals []error
 }
@@ -603,7 +767,12 @@ func (c *VersionCheck) OK() bool {
 // Write prints the check, one fact to a line, ending with its verdict.
 func (c *VersionCheck) Write(w io.Writer) {
 	if c.Recorded == 0 {
-		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; the next boot would apply every migration\n", c.Table)
+		next := "the next boot would apply every migration"
+		if len(c.ToSkip) > 0 {
+			next = "the next boot would apply every migration that no other supersedes, and skip each one another supersedes"
+		}
+		fmt.Fprintf(w, "versions: NOTHING CHECKED: %s records no version or does not exist on this connection's search_path, so no row was compared with a file; %s\n", c.Table, next)
+		c.writeToSkip(w)
 		fmt.Fprintln(w, "versions: NOT OK")
 		return
 	}
@@ -611,6 +780,9 @@ func (c *VersionCheck) Write(w io.Writer) {
 		c.Table, c.Recorded, c.Matching, len(c.Backfills), len(c.Replaced), len(c.NoFile), len(c.Refusals))
 	for _, row := range c.Replaced {
 		fmt.Fprintf(w, "versions: version %d records %s, which its file accepts\n", row.Version, row.Identity)
+	}
+	for _, row := range c.Skipped {
+		fmt.Fprintf(w, "versions: version %d records %s as skipped: version %d supersedes it, so the runner that recorded it ran none of its text\n", row.Version, row.Identity, row.SupersededBy)
 	}
 	for _, version := range c.NoFile {
 		fmt.Fprintf(w, "versions: NO FILE version %d: this build has no migration of that version; the database ran one this build does not hold\n", version)
@@ -621,6 +793,7 @@ func (c *VersionCheck) Write(w io.Writer) {
 	if len(c.Pending) > 0 {
 		fmt.Fprintf(w, "versions: pending, applied at the next boot: %s\n", strings.Join(c.Pending, ", "))
 	}
+	c.writeToSkip(w)
 	if c.OK() {
 		fmt.Fprintln(w, "versions: ok")
 		return
@@ -628,13 +801,27 @@ func (c *VersionCheck) Write(w io.Writer) {
 	fmt.Fprintln(w, "versions: NOT OK")
 }
 
+// writeToSkip prints, on one line, each file the next boot skips (ToSkip) with the file that
+// supersedes it, and nothing where the next boot skips none.
+func (c *VersionCheck) writeToSkip(w io.Writer) {
+	if len(c.ToSkip) == 0 {
+		return
+	}
+	pairs := make([]string, len(c.ToSkip))
+	for i, skip := range c.ToSkip {
+		pairs[i] = skip.String()
+	}
+	fmt.Fprintf(w, "versions: skipped at the next boot, superseded: %s\n", strings.Join(pairs, ", "))
+}
+
 // CheckVersions reads the version table table on conn's database, in a read-only transaction of
 // its own, and says what the runner would do with each row at its next boot against migrations
-// (VersionCheck). It writes nothing, and needs no column the runners add, so it reads a database
-// that a runner from before identities migrated as well as one this runner did. A connection
-// whose search_path names no schema that exists cannot be checked, since neither the table nor
-// anything else resolves there, and the runner could create nothing on it: that is an error, not
-// an empty check.
+// (VersionCheck), with the rows that record a skip, and which unrecorded files that boot applies
+// and which it skips. It writes nothing, and needs no column the runners add, so it reads a
+// database that a runner from before identities migrated as well as one this runner did. A
+// connection whose search_path names no schema that exists cannot be checked, since neither the
+// table nor anything else resolves there, and the runner could create nothing on it: that is an
+// error, not an empty check.
 func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, table string) (*VersionCheck, error) {
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -657,11 +844,19 @@ func CheckVersions(ctx context.Context, conn *pgx.Conn, migrations []Migration, 
 	versions := make(map[int]bool, len(recorded))
 	for _, row := range recorded {
 		versions[row.Version] = true
+		if row.SupersededBy != 0 {
+			check.Skipped = append(check.Skipped, row)
+		}
 	}
 	for _, migration := range migrations {
-		if !versions[migration.Version] {
-			check.Pending = append(check.Pending, migration.Name)
+		if versions[migration.Version] {
+			continue
 		}
+		if by, superseded := SupersededBy(migrations, migration); superseded {
+			check.ToSkip = append(check.ToSkip, Skip{Migration: migration, By: by})
+			continue
+		}
+		check.Pending = append(check.Pending, migration.Name)
 	}
 	return check, nil
 }

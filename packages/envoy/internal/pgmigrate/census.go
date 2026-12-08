@@ -195,10 +195,15 @@ type Report struct {
 	// refuse or wait on, so Census checks nothing else.
 	Fresh bool
 	// SchemaVersion is the highest version VersionTable records, 0 when it records none.
-	SchemaVersion    int
-	TableLimit       int64
-	LongTransaction  time.Duration
-	Pending          []MigrationCensus
+	SchemaVersion   int
+	TableLimit      int64
+	LongTransaction time.Duration
+	Pending         []MigrationCensus
+	// Skipped is each migration of the set, in its order, whose version VersionTable does not
+	// record and that another migration of the set supersedes (SupersededBy). The runner records
+	// it skipped and runs none of its text (SkipSuperseded), so it locks nothing, its census is
+	// not run, and it is not in Pending.
+	Skipped          []Skip
 	LongTransactions []Session
 }
 
@@ -227,9 +232,11 @@ func Census(ctx context.Context, conn *pgx.Conn, migrations []Migration, version
 // it locks above ACCESS SHARE (CensusTables), with their total size, row count and the sessions
 // holding locks on them, and the count its own census answers; and every transaction open longer
 // than LongTransaction, or of an age it cannot see. A pending migration is one whose version
-// versionTable does not record, the rule the runners apply it by; a database without that table
-// records none. A fresh database, one that records no version and holds no table, has no row to
-// refuse and no holder to wait on, so Census checks nothing there (Report.Fresh).
+// versionTable does not record, the rule the runners apply it by, and that no migration of the set
+// supersedes; a database without that table records none. The runner skips a migration the set
+// supersedes (SkipSuperseded), running none of its text, so Census names it (Report.Skipped) and
+// reads nothing of it. A fresh database, one that records no version and holds no table, has no
+// row to refuse and no holder to wait on, so Census checks nothing there (Report.Fresh).
 //
 // It refuses (MigrationCensus.Refusals, not an error):
 //   - a table the migration names above TableLimit, unless its statements only change the
@@ -357,7 +364,8 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	// laterReadsOff says it does, and from there on no migration reads the catalog for what a name
 	// resolves to. For every migration, the classifier can still ask whether a relation that a
 	// statement names is of pg_catalog or reads one, since that read resolves no name
-	// (catalogRelation). A recorded migration, which the loop skips, changes nothing.
+	// (catalogRelation). A recorded migration, and a skipped one, which the loop leaves out, change
+	// nothing.
 	catalogTrusted := true
 	// pendingMigration is a pending migration with its statements as parseStatements read them,
 	// parsed false where they do not parse, so the loop below classifies it without parsing again.
@@ -371,6 +379,10 @@ func (l Locking) Census(ctx context.Context, conn *pgx.Conn, migrations []Migrat
 	for i := range migrations {
 		migration := &migrations[i]
 		if recorded[migration.Version] {
+			continue
+		}
+		if by, superseded := SupersededBy(migrations, *migration); superseded {
+			report.Skipped = append(report.Skipped, Skip{Migration: *migration, By: by})
 			continue
 		}
 		statements, parsed := parseStatements(migration.SQL)
@@ -1469,6 +1481,9 @@ func (r *Report) Write(w io.Writer) {
 		pending = "pending: " + strings.Join(names, ", ")
 	}
 	fmt.Fprintf(w, "census: schema version %d (%s); %s\n", r.SchemaVersion, r.VersionTable, pending)
+	for _, skip := range r.Skipped {
+		fmt.Fprintf(w, "census: %s is skipped, not pending: %s supersedes it, so the runner runs none of its text, it locks nothing and its census is not run\n", skip.Migration.Name, skip.By.Name)
+	}
 	for _, entry := range r.Pending {
 		name := entry.Migration.Name
 		if len(entry.Tables) == 0 {

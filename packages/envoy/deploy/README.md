@@ -206,13 +206,13 @@ emits exactly `$DISPATCH_SERVER_URL/auth/callback`. It persists the new
 `ENVOY_IMAGE_TAG` only after both checks. A pull that fails changes nothing; the previous image
 keeps serving. A deploy that fails after the new image started restores the
 previous tag and restarts only `dispatch`, unless the failed image changed the
-set of migrations the database has applied. Before each deploy the deployer
+set of versions the database has recorded, whether applied or skipped. Before each deploy the deployer
 reads every version in `schema_migrations` and records, as
 `ENVOY_IMAGE_SCHEMA=<tag>:<max>-<count>-<digest>` in `compose/.env`, the set the
-deployed tag runs against: the highest version applied, how many are applied,
-and the SHA-256 of the versions, ascending, one per line. It is the set and not
+deployed tag runs against: the highest recorded version, how many versions are recorded,
+and the SHA-256 of those versions, ascending, one per line. It is the set and not
 `max(version)` alone because a migration whose version is below one already
-applied, a numbered migration merged after a timestamped one deployed, leaves
+recorded, such as a numbered migration merged after a timestamped one deployed, leaves
 the max where it was. The deployer keeps that record until the tag changes, so a
 retry of a failed image compares against the set the previous tag runs against,
 not the one the failed attempt left. When a deploy fails, it first stops the
@@ -224,6 +224,7 @@ nothing, logs `refusing to roll back to <previous>` with both values, each as
 `<max> (<count> applied)`, and exits 1. Recovery is then forward: deploy an image
 that fixes the failure, or start the failed one by hand once its failure is
 understood. Never start the previous tag against the newer schema.
+The literal `<count> applied` label counts recorded versions, including skipped migrations.
 
 A record the deployer before this one wrote is `<tag>:<version>`, a bare
 `max(version)`. While the tag that wrote it is still deployed it is compared the

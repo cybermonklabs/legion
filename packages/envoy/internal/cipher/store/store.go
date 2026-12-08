@@ -6,10 +6,12 @@
 // bounded by the lock_timeout of the Store's pgmigrate.Locking, pgmigrate.LockTimeout in
 // production. Migrate runs two transactions, each under the broker's pg_advisory_xact_lock, so
 // concurrent callers serialize instead of racing on `create table if not exists`: a short one that
-// gives an earlier runner's broker_schema_migrations the identity columns and commits, and one that
-// judges every recorded row and applies every pending migration, recording each with what
-// pgmigrate.Record records of it, and holds the key until it commits. Once they end, it resets the
-// session of the connection they ran on before that connection goes back to the pool.
+// gives an earlier runner's broker_schema_migrations the columns of pgmigrate.IdentityColumns and
+// commits, and one that judges every recorded row and applies every pending migration, recording
+// each with what pgmigrate.Record records of it, or, for one the set supersedes, records it
+// skipped and runs none of its text (pgmigrate.SkipSuperseded), and holds the key until it
+// commits. Once they end, it resets the session of the connection they ran on before that
+// connection goes back to the pool.
 package store
 
 import (
@@ -234,20 +236,24 @@ func MigrationsDigest() (string, error) {
 // versionTable is the table this runner records each applied migration in.
 const versionTable = "broker_schema_migrations"
 
-// migrate applies every pending migration of fsys in one transaction, on a connection it takes
-// from the pool for itself (Acquire), and resets that connection's session before it gives it back
-// (releaseMigrationConn). Every lock wait it makes runs under the Store's Locking (s.locking).
+// migrate applies every pending migration of fsys, or records it skipped where the set supersedes
+// it, in one transaction, on a connection it takes from the pool for itself (Acquire), and resets
+// that connection's session before it gives it back (releaseMigrationConn). Every lock wait it
+// makes runs under the Store's Locking (s.locking).
 //
 // It loads fsys with pgmigrate.LoadBuilt, not pgmigrate.Load, and then refuses every migration
 // marked non-transactional before it takes a connection: this runner applies its whole set in one
-// transaction, so it applies no such file, well formed or not. LoadBuilt makes every check Load
-// makes but one, the libpg_query parse of a non-transactional statement, which compiles its
-// WebAssembly module at its first use (about 1.7 s of CPU and 220 MiB of heap) and could only
-// refuse a file that this runner refuses anyway. The embedded set is still held to Load whole by
-// the package's tests, as LoadBuilt asks, and CheckVersions loads it with Load.
+// transaction, so it applies no such file, well formed or not. It refuses one the set supersedes
+// too, though the runner would skip it and run none of its text: the refusal reads the files
+// alone, before any connection, and no release of this runner could have applied such a file, so
+// the broker's set holds none to supersede and the runner has no non-transactional skip. LoadBuilt
+// makes every check Load makes but one, the libpg_query parse of a non-transactional statement,
+// which compiles its WebAssembly module at its first use (about 1.7 s of CPU and 220 MiB of heap)
+// and could only refuse a file that this runner refuses anyway. The embedded set is still held to
+// Load whole by the package's tests, as LoadBuilt asks, and CheckVersions loads it with Load.
 //
 // Each of its two transactions takes the broker's migration lock first (lockAndPin). The first
-// gives a broker_schema_migrations an earlier runner created the identity columns
+// gives a broker_schema_migrations an earlier runner created the columns this runner records in
 // (pgmigrate.EnsureIdentityColumns) and commits: its ALTER TABLE takes ACCESS EXCLUSIVE on the
 // table, Pin's lock_timeout bounds its wait at the Locking's Timeout (pgmigrate.LockTimeout, 5 s,
 // in production), and the lock is held to that short transaction's commit, so a request that
@@ -263,15 +269,18 @@ const versionTable = "broker_schema_migrations"
 // The second creates the table with those columns where there is none, judges every row before it
 // applies anything, reading the identity columns by name once they are ensured
 // (pgmigrate.ReconcileRecorded, whose rule pgmigrate.Reconcile states: a refusal rolls the whole
-// transaction back, nothing applied), and applies the pending migrations (Locking.Exec). It adds
-// the columns again where they are missing, for one case alone: on a fresh
+// transaction back, nothing applied), and applies the pending migrations (Locking.Exec). A pending
+// migration the set supersedes (pgmigrate.SupersededBy) runs none of its text: the transaction
+// records it skipped in place of Exec and Record (pgmigrate.SkipSuperseded), taking no lock that
+// text would take, and the migration that supersedes it makes the schema at its own place in the
+// set. It adds the columns again where they are missing, for one case alone: on a fresh
 // database, a pod of the release before can create the table without them between the two
 // transactions, and the ALTER then holds ACCESS EXCLUSIVE until this transaction commits, after
 // the pending migrations. That pod serves at once, so its request's read of the table
 // (requests.writtenBeforeMigration13) waits behind the ALTER until this transaction commits, a
-// wait the pending migrations bound. Each fill is logged once the transaction has committed
-// (pgmigrate.LogFixes). A fresh database commits nothing, its table included, until every
-// migration has applied.
+// wait the pending migrations bound. Each fill and each skip is logged once the transaction has
+// committed (pgmigrate.LogFixes, pgmigrate.LogSkips). A fresh database commits nothing, its table
+// included, until every migration has applied or been recorded skipped.
 func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 	migrations, err := pgmigrate.LoadBuilt(fsys, "migrations")
 	if err != nil {
@@ -298,6 +307,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 		return err
 	}
 	var fixes []pgmigrate.Fix
+	var skips []pgmigrate.Skip
 	// BeginFunc commits when the callback returns nil and rolls the whole set back when it returns
 	// an error, so a failed migration leaves none of the set applied.
 	err = pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
@@ -327,6 +337,16 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 			if applied[migration.Version] {
 				continue
 			}
+			// In place of the migration's text, a migration the set supersedes is recorded
+			// skipped, in this transaction.
+			skip, skipped, err := pgmigrate.SkipSuperseded(ctx, tx, versionTable, migrations, migration)
+			if err != nil {
+				return err
+			}
+			if skipped {
+				skips = append(skips, skip)
+				continue
+			}
 			if err := s.locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect); err != nil {
 				return err
 			}
@@ -340,6 +360,7 @@ func (s *Store) migrate(ctx context.Context, fsys fs.FS) error {
 		return err
 	}
 	pgmigrate.LogFixes(versionTable, fixes)
+	pgmigrate.LogSkips(versionTable, skips...)
 	return nil
 }
 

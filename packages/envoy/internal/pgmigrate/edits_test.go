@@ -236,13 +236,15 @@ func requireNoReplacesLine(t *testing.T, report string) {
 // applies the head's. A changed word, a keyword in capitals (no case is folded), a changed string
 // literal, a changed quoted identifier, an added statement and a removed one are each refused,
 // naming the file, the line and the two tokens, or the one a side lacks, and asking for a new
-// migration, with no replaces line offered. The changed word with no replaces line meets that
-// refusal too, not the chain's. The control is the base's own file.
+// migration that names the base's file in a -- pgmigrate:supersedes line where a database must
+// not run its text, with no replaces line offered. The changed word with no replaces line meets
+// that refusal too, not the chain's. The control is the base's own file.
 func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
 	t.Parallel()
 	const name = "0002_second.up.sql"
 	const baseText = "create table \"Second\" (id integer, note text);\ninsert into \"Second\" (id, note) values (1, 'one');\n"
-	declares := "-- replaces: " + Identity{Name: name, Checksum: sha256Hex(baseText)}.String() + "\n"
+	baseIdentity := Identity{Name: name, Checksum: sha256Hex(baseText)}
+	declares := "-- replaces: " + baseIdentity.String() + "\n"
 	base := map[string]string{name: baseText}
 	changedWord := `its line 1 has the token "bigint" where the base's line 1 has "integer"`
 	for rowName, tc := range map[string]struct{ head, difference string }{
@@ -262,8 +264,7 @@ func TestAChangedStatementOfALandedMigrationIsRefused(t *testing.T) {
 			}
 			report := checkEdits(t, StatementRule, base, map[string]string{name: tc.head}, 0, 0,
 				name+" changes a statement of a landed migration: "+tc.difference,
-				"a database that applied the base's text keeps what that text made, while a fresh database applies this head's",
-				"leave the file as the base has it, and write the change as a new migration")
+				"-- pgmigrate:supersedes "+baseIdentity.String())
 			requireNoReplacesLine(t, report)
 		})
 	}

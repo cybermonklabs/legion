@@ -5,7 +5,8 @@
 # job runs under this filter too (its if: reads the input dispatch_two_builds_go), so its ceiling
 # step's go run is this gate's as well as dispatch_two_builds'.
 GATE = gate("dispatch_two_builds_go", TWO_BUILDS_JOB, step=TWO_BUILDS_STEP,
-     runs=[ceiling_run(TWO_BUILDS_JOB), ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB))],
+     runs=[ceiling_run(TWO_BUILDS_JOB), ceiling_run(TWO_BUILDS_SAME_JOB, job_file(TWO_BUILDS_JOB)),
+           two_builds_fixture_run()],
      exact=[two_builds_go_step(), two_builds_same_step()], reads=two_builds_go_reads())
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/**', "filter dispatch_two_builds_go held packages/envoy/internal/dispatch/** by hand before the filters were computed: it selected 687 file(s) no other read of this gate declares", but=('**/*_test.go',)),

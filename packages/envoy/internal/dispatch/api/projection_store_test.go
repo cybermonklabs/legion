@@ -558,11 +558,13 @@ var runtimeTableSites = map[string]runtimeTableSite{
 	"packages/envoy/internal/dispatch/store/cursor_fill.go#store.*CursorFill.batch: update f.table": {},
 	// A migration runner's version table, which its caller names: schema_migrations for
 	// Dispatch's store (store.versionTable) and the broker's own for the broker. pgmigrate records
-	// each migration it applies and fills the identity of a row an earlier runner wrote; its test
-	// helper package, which every runner's tests share, writes rows of that table to drive the
-	// refusals. Neither reaches a projected table.
+	// each migration it applies, records each migration it skips in place of applying it because
+	// another of its set supersedes it, and fills the identity of a row an earlier runner wrote;
+	// its test helper package, which every runner's tests share, writes rows of that table to
+	// drive the refusals. Neither reaches a projected table.
 	"packages/envoy/internal/pgmigrate/identity.go#pgmigrate.writeFixes: update pgx.Identifier{…}.Sanitize()":                     {},
 	"packages/envoy/internal/pgmigrate/identity.go#pgmigrate.Record: insert into pgx.Identifier{…}.Sanitize()":                    {},
+	"packages/envoy/internal/pgmigrate/identity.go#pgmigrate.SkipSuperseded: insert into pgx.Identifier{…}.Sanitize()":            {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: insert into table":              {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.RunIdentityChecks: update table":                   {},
 	"packages/envoy/internal/pgmigrate/pgmigratetest/identity.go#pgmigratetest.CheckVersionsOfAnEarlierRunner: update table":      {},

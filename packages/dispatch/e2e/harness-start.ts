@@ -87,7 +87,7 @@ export interface Harness {
   /** Rejects as soon as one of the processes exits by itself, naming it. */
   firstExit(): Promise<never>;
   /** SIGTERM to every process group, SIGKILL to whatever still runs 10 s later; resolves once
-   *  every leader has exited. */
+   *  every leader has exited. Concurrent calls await the same stop and keeper-directory cleanup. */
   stop(): Promise<void>;
 }
 
@@ -100,6 +100,12 @@ export interface HarnessOptions {
   /** Listener table to start instead of `targetedListeners()`: a test seam for harness tests that
    *  run stand-in listeners (`e2e/__tests__/harness-control.test.ts`). */
   readonly listeners?: readonly HarnessListener[];
+  /** The first application of a database already prepared by the supersede command. Unset,
+   *  listener construction retains the ordinary earlier-build-first order. */
+  readonly firstDispatch?: DispatchProcess;
+  /** Runs immediately after each listener is healthy, before the next one starts. The supersede
+   *  consumer records each actual application's observation here, before scenario resets. */
+  readonly onServing?: (listener: HarnessListener, port: number) => Promise<void>;
   /** A directory for each process's output, as `<id>.log`; unset, it goes to this process's
    *  stderr. */
   readonly logDir?: string;
@@ -233,17 +239,19 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   const environment: NodeJS.ProcessEnv = { ...process.env, ...options.env };
   // Refuses a malformed or duplicated port before anything starts.
   const given = harnessPorts(environment);
-  const listeners = options.listeners ?? targetedListeners();
+  const listeners = options.listeners ?? targetedListeners(options.firstDispatch);
   if (options.logDir !== undefined) mkdirSync(options.logDir, { recursive: true });
   const supervisor = new Supervisor();
   const interrupt = () => supervisor.interrupt();
   options.signal?.addEventListener("abort", interrupt, { once: true });
   if (options.signal?.aborted) interrupt();
   let keeperDir: string | undefined;
-  const stop = async () => {
-    await supervisor.stop();
-    if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
-  };
+  let stopping: Promise<void> | undefined;
+  const stop = (): Promise<void> =>
+    (stopping ??= (async () => {
+      await supervisor.stop();
+      if (keeperDir !== undefined) rmSync(keeperDir, { force: true, recursive: true });
+    })());
   const env: Record<string, string> = {};
   const kept = new Map<HarnessListener, Kept>();
   const processes: Watched[] = [];
@@ -273,9 +281,9 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
       const running = supervisor.startPiped(listener.name, listener.argv, dispatchPackage, baseEnv);
       const watched = watch(running, listener, options.logDir);
       processes.push(watched);
-      env[harnessVariables[listener.key]] = String(
-        await serving(watched, given[listener.key].port, supervisor)
-      );
+      const port = await serving(watched, given[listener.key].port, supervisor);
+      env[harnessVariables[listener.key]] = String(port);
+      await options.onServing?.(listener, port);
       if (listener.key === "dispatchA" || listener.key === "dispatchB") {
         managedByTarget[listener.key === "dispatchA" ? "a" : "b"] = {
           baseEnv,
@@ -308,7 +316,7 @@ export async function startHarness(options: HarnessOptions = {}): Promise<Harnes
   return {
     env,
     firstExit: () => supervisor.firstExit(),
-    processControl,
+    ...(processControl === undefined ? {} : { processControl }),
     processes,
     stop,
   };

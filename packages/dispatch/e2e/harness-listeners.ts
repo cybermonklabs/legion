@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url";
 import { usesFakeBroker } from "./harness-broker";
 import { usesFakeEmbedder } from "./harness-embedder";
 import type { HarnessListenerKey } from "./harness-ports";
-import { binaryB, harnessProcessCount } from "./harness-processes";
+import { binaryB, type DispatchProcess, harnessProcessCount } from "./harness-processes";
 import { usesRealBroker } from "./harness-real-broker";
 import { harnessSignIn, oidcSignIn } from "./harness-signin";
 
@@ -76,7 +76,9 @@ const dispatchServer = {
 // servers hands its own to them.
 const clientSecret = randomBytes(32).toString("base64url");
 
-function dispatchListeners(): HarnessListener[] {
+function dispatchListeners(
+  firstDispatch: DispatchProcess = binaryB === undefined ? "a" : "b"
+): HarnessListener[] {
   if (harnessProcessCount === 1) {
     return [{ ...dispatchServer, id: "dispatch", key: "dispatch", name: "the Dispatch server" }];
   }
@@ -136,13 +138,10 @@ function dispatchListeners(): HarnessListener[] {
       name: "the round-robin proxy",
       report: /^round-robin proxy on http:\/\/127\.0\.0\.1:(\d+) for /,
     },
-    // The first server to start migrates the empty database, and each listener starts once the one
-    // before it serves (e2e/harness-start.ts). Where B is an earlier build, it starts first and A,
-    // this tree, migrates the database forward: production's order. A database this tree migrated
-    // from empty records this tree's text of each migration as applied, which an earlier build that
-    // judges the applied text refuses wherever this tree edits a migration it holds
-    // (packages/envoy/cmd/dispatch/README.md, "A recorded version under another file").
-    ...(binaryB === undefined ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
+    // Ordinary runs migrate at the first application boot: an earlier B goes first, then A
+    // migrates forward. A supersede run has already installed N with migration-only drivers
+    // before this table is constructed, and names its history's first application explicitly.
+    ...(firstDispatch === "a" ? [dispatchA, dispatchB] : [dispatchB, dispatchA]),
   ];
 }
 
@@ -225,7 +224,7 @@ function realBrokerListeners(): HarnessListener[] {
 // e2e/harness-start.ts is the only starter: the stack pool (e2e/harness-pool.ts, which
 // Playwright's globalSetup runs), `bun run dispatch:local` (e2e/local-instance.ts) and the docs
 // media harness all start this table through it.
-export const harnessListeners: readonly HarnessListener[] = [
+export const harnessListeners = (firstDispatch?: DispatchProcess): readonly HarnessListener[] => [
   {
     argv: ["bun", script("fake-envoy.ts")],
     bootMs: listenerBootMs,
@@ -280,7 +279,7 @@ export const harnessListeners: readonly HarnessListener[] = [
       ]
     : []),
   ...signInIssuerListeners(),
-  ...dispatchListeners(),
+  ...dispatchListeners(firstDispatch),
   ...realBrokerListeners(),
   {
     argv: ["bun", script("plain-http-proxy.ts")],
@@ -293,10 +292,11 @@ export const harnessListeners: readonly HarnessListener[] = [
   },
 ];
 
-/** The rows a run targets: every one for a local run, the `deployed` ones for a deployed run
- *  (`PLAYWRIGHT_BASE_URL`, read when this is called). */
-export function targetedListeners(): readonly HarnessListener[] {
+/** Construct the rows only when the database is ready: a supersede fixture must prepare it before
+ *  any application listener is constructed. Deployed runs keep only the `deployed` rows. */
+export function targetedListeners(firstDispatch?: DispatchProcess): readonly HarnessListener[] {
+  const listeners = harnessListeners(firstDispatch);
   return process.env.PLAYWRIGHT_BASE_URL
-    ? harnessListeners.filter((listener) => listener.deployed)
-    : harnessListeners;
+    ? listeners.filter((listener) => listener.deployed)
+    : listeners;
 }

@@ -10,8 +10,6 @@ import (
 	"net/url"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
-
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/cipher/netaddr"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -362,24 +360,17 @@ func devSignInLoadedFence(boot bootConfig, serverURL string, app *auth.AppConfig
 	return nil
 }
 
-// loopbackDatabase refuses a DATABASE_URL with a host that is not this machine: the data a
-// dev-sign-in server serves to any local process must be a scratch database here. pgx parses
-// both the URL and the key=value forms, multi-host lists included, exactly as store.Open will. A
-// DSN pgx cannot parse is named through pgdsn.ConnectError, never by pgx's text, which quotes it;
-// resolveBootConfig has refused one whose host would hold part of a password (pgdsn.Refusal).
+// loopbackDatabase refuses a DATABASE_URL any of whose hosts, the primary or a fallback, as pgx
+// parses them for store.Open (pgdsn.LoopbackConfig), is not a socket directory, localhost or an
+// unzoned, unmapped loopback IP literal: the data a dev-sign-in server serves to any local process
+// must be a scratch database on this machine. A DSN pgx cannot parse, or whose host could hold a
+// credential, is refused without printing it, as is one pgdsn.Refusal refuses.
 func loopbackDatabase(databaseURL string) error {
-	config, err := pgx.ParseConfig(databaseURL)
-	if err != nil {
-		return pgdsn.ConnectError(store.DSNSetting, databaseURL, err)
-	}
-	hosts := []string{config.Host}
-	for _, fallback := range config.Fallbacks {
-		hosts = append(hosts, fallback.Host)
-	}
-	for _, host := range hosts {
-		if !strings.HasPrefix(host, "/") && !routes.LoopbackName(host) {
-			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 serves a loopback database only: DATABASE_URL names host %q", host)
+	if _, err := pgdsn.LoopbackConfig(store.DSNSetting, databaseURL); err != nil {
+		if pgdsn.IsLoopbackHostError(err) {
+			return fmt.Errorf("DISPATCH_DEV_SIGNIN=1 serves a loopback database only: %w", err)
 		}
+		return err
 	}
 	return nil
 }

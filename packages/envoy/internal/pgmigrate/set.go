@@ -12,7 +12,10 @@
 // the file replaces; Exec applies each migration with its lock waits bounded by LockTimeout, and
 // names the lock a migration gave up on and the sessions that held it; Census reads, before a
 // deployment applies the migrations a database has not, what they would lock and the rows their
-// own censuses count, and writes nothing.
+// own censuses count, and writes nothing. A migration may supersede one landed migration of a lower
+// version, naming its identity in a -- pgmigrate:supersedes line (Migration.Supersedes): a runner
+// then applies none of the superseded text on a database that has not applied it (SupersededBy),
+// and Load refuses every such line that names anything but one such migration.
 package pgmigrate
 
 import (
@@ -42,6 +45,16 @@ type Migration struct {
 	// one an earlier text or name of this version had: a database that records one of them is
 	// accepted, and its row left as it is, so the release that recorded it still boots (Reconcile).
 	Replaces []Identity
+	// Supersedes is the identity the file names in its -- pgmigrate:supersedes <name> sha256:<hex>
+	// line, nil where it holds none: that of a landed migration of the set with a lower version,
+	// whose text a runner runs none of on a database that has not applied it (SupersededBy). This
+	// file's text makes the new schema on a database of either kind, and moves that migration's
+	// data into it where a database applied it. The superseded file stays as it landed, since a
+	// database that applied it records its text.
+	Supersedes *Identity
+	// supersedesLine is the line of the file that its supersedes line stands on, for Load's
+	// refusals of what the line names; 0 where Supersedes is nil.
+	supersedesLine int
 	// NonTransactional says the file's first line is -- pgmigrate:non-transactional, which selects
 	// execution outside a transaction. Load checks that the statement is a single idempotent
 	// concurrent index statement, a non-unique CREATE INDEX CONCURRENTLY IF NOT EXISTS or a DROP
@@ -95,6 +108,14 @@ type Migration struct {
 //   - a -- replaces: line is not written as `-- replaces: <version>_<name>.up.sql sha256:<hex>`,
 //     alone on its line with 64 lower-case hex digits, names a file of another version, or stands
 //     where Postgres reads it as part of a literal rather than as a comment (readReplaces);
+//   - a -- pgmigrate:supersedes line is not written as
+//     `-- pgmigrate:supersedes <version>_<name>.up.sql sha256:<hex>`, alone on its line with 64
+//     lower-case hex digits, is a file's second, or stands where Postgres reads it as part of a
+//     literal rather than as a comment, or a -- supersedes: comment lacks the directive prefix and
+//     would read as prose that a landed file may change (readSupersedes);
+//   - a supersedes line names no file of the set, a file of the same or a higher version, or a text
+//     other than its file's; two files supersede one migration; or a superseded migration
+//     supersedes another (checkSupersedes);
 //   - a forward migration, a rollback script or a census cannot be read.
 //
 // It reports every problem it finds and returns no migration when it finds one, so a runner that
@@ -208,6 +229,10 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 			problems = append(problems, err)
 			continue
 		}
+		if migration.Supersedes, migration.supersedesLine, err = readSupersedes(name, migration.SQL); err != nil {
+			problems = append(problems, err)
+			continue
+		}
 		if err := misplacedMarker(name, migration.SQL); err != nil {
 			problems = append(problems, err)
 			continue
@@ -250,6 +275,7 @@ func load(fsys fs.FS, dir string, parse bool) ([]Migration, error) {
 		}
 		start = end
 	}
+	problems = append(problems, checkSupersedes(migrations, present)...)
 	if len(problems) > 0 {
 		return nil, errors.Join(problems...)
 	}
@@ -313,6 +339,11 @@ func joinNames(migrations []Migration) string {
 	for i, migration := range migrations {
 		names[i] = migration.Name
 	}
-	last := len(names) - 1
-	return strings.Join(names[:last], ", ") + " and " + names[last]
+	return joinList(names)
+}
+
+// joinList lists items for a sentence: a and b, or a, b and c.
+func joinList(items []string) string {
+	last := len(items) - 1
+	return strings.Join(items[:last], ", ") + " and " + items[last]
 }
