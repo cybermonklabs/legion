@@ -167,6 +167,7 @@ func (s *server) listInbox(w http.ResponseWriter, r *http.Request) {
 			join issues i on i.key = a.issue_key
 			left join artifacts ar on ar.id = a.artifact_id
 			where `+inboxListedAsks+`
+			  and (select count(*) from check_results) >= 0
 		), `+refs.IssuePriorityTerms+`
 		select `+askReadColumns+`,
 		       i.key, i.title, i.assignee, i.priority, `+refs.IssuePriorityColumns+`,
