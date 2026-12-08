@@ -791,6 +791,9 @@ narrowing removes it after a live focus loss; see the module doc of
 `issue-page-h`'s 21-pin row removes the focused Unpin and draws the held-back pin's Unpin in
 one commit, checking the item identity used by the keeper; see the module doc of
 `web/src/components/focus-place.ts`.
+`issue-page-threads`'s stored-page-choice row removes New thread at the same Threads address
+when a second tab turns the new issue page off, then reads the body focus and scroll offsets;
+see the module doc of `web/src/components/focus-place.ts`.
 Delayed margin disclosures, whose focus and scroll frames the engine schedules: `issue-page-h`'s
 marked card reaching Details after the reader's first act, and `deep-links`' document item reaching
 the phone review sheet after that act, each keeping the closed disclosure and the reader's focus;

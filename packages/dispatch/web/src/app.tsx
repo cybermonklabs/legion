@@ -737,7 +737,6 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   // indicator or the connection pill. An empty corner has no box, so it counts nothing.
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
-  const isFirstRender = useRef(true);
   // In the frame the navigation's sheet is what the rail's foot control and the header's `☰`
   // open over the page at every width, as the Menu control opens it below `xl` on every page.
   const drawer = useDialog<HTMLElement>({
@@ -958,23 +957,25 @@ function AppShell({ user }: { user: AuthenticatedUser }): ReactNode {
   //
   // Whether the page is asking the other tabs what a sign-out would discard there.
   const [askingTabs, setAskingTabs] = useState(false);
-  // Tabs within the same issue manage their own focus (roving tabindex); only a
-  // genuine page change — a different issue, or a different top-level route —
-  // should move focus to the main region.
+  // Track each page identity with its router entry, so another tab's stored preference cannot
+  // trigger a landing at an unchanged location. The module doc of `components/focus-place.ts`
+  // gives the focus rule.
   const pageIdentity =
     (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
 
-  // biome-ignore lint/correctness/useExhaustiveDependencies: re-run only to move focus to main on a real page change
+  const previousPage = useRef(pageIdentity);
+  const previousLocation = useRef(location.key);
   useEffect(() => {
-    if (isFirstRender.current) {
-      isFirstRender.current = false;
-      return;
-    }
+    const pageChanged = previousPage.current !== pageIdentity;
+    const navigated = previousLocation.current !== location.key;
+    previousPage.current = pageIdentity;
+    previousLocation.current = location.key;
+    if (!pageChanged || !navigated) return;
     if (workspace.shown && hasPaneFocus()) return;
     mainRef.current?.focus();
-  }, [pageIdentity]);
+  }, [location.key, pageIdentity, workspace.shown]);
 
   const navigation = (
     <NavigationContents

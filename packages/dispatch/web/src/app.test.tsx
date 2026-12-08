@@ -25,6 +25,8 @@ import "./features/issue-page/IssuePage";
 import "./features/margin/Margin";
 import "./features/project/ProjectPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
+import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
+import { userPreferenceStorageKey } from "./features/shell/userPreference";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { plainWrite, writesOf } from "./features/writes/write-store";
 import * as browserTimings from "./lib/browser-timings";
@@ -972,6 +974,86 @@ test("a whoami 401 drops every other read the page holds", async () => {
     listIssues.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
+    window.matchMedia = originalMatchMedia;
+  }
+});
+
+// A stored choice removes the rail at the same Threads address, then a link changes the page;
+// see the module doc of `components/focus-place.ts`.
+test("a page identity change at an unchanged location leaves the focus on the body, while navigation focuses main", async () => {
+  const user = userEvent.setup();
+  const storageKey = userPreferenceStorageKey("alice", "issue.page");
+  const originalMatchMedia = window.matchMedia;
+  window.matchMedia = ((query: string) =>
+    ({
+      addEventListener: () => {},
+      addListener: () => {},
+      dispatchEvent: () => true,
+      matches: query === MD_VIEWPORT_QUERY,
+      media: query,
+      onchange: null,
+      removeEventListener: () => {},
+      removeListener: () => {},
+    }) as MediaQueryList) as typeof window.matchMedia;
+  window.localStorage.setItem(storageKey, "outline");
+  const sockets = installFakeLiveSockets();
+  const reads = [
+    spyOn(api, "whoAmI").mockResolvedValue({
+      event_head: "0",
+      kind: "user",
+      login: "alice",
+    }),
+    spyOn(api, "listIssues").mockResolvedValue([]),
+    spyOn(api, "listProjects").mockResolvedValue([]),
+    spyOn(api, "getMyState").mockResolvedValue({}),
+    spyOn(api, "getInbox").mockResolvedValue([]),
+    spyOn(api, "getIssue").mockRejectedValue(new ApiError(404, { error: "not_found" })),
+    spyOn(api, "listComments").mockResolvedValue([]),
+    spyOn(api, "listIssueAsks").mockResolvedValue([]),
+  ];
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const view = render(
+    <MemoryRouter initialEntries={["/issues/CORE-1/threads"]}>
+      <QueryClientProvider client={queryClient}>
+        <AuthGate />
+        <RouterAddress />
+      </QueryClientProvider>
+    </MemoryRouter>
+  );
+  try {
+    await screen.findByRole("heading", { name: "Issue not found" });
+    expect(screen.getByTestId("main-content")).not.toHaveFocus();
+    const navigation = within(screen.getByRole("navigation", { name: "App" })).getByRole(
+      "button",
+      { name: "Open navigation" }
+    );
+    act(() => navigation.focus());
+    expect(navigation).toHaveFocus();
+    await act(async () => {
+      window.localStorage.setItem(storageKey, "tabs");
+      window.dispatchEvent(
+        new StorageEvent("storage", {
+          key: storageKey,
+          newValue: "tabs",
+          oldValue: "outline",
+          storageArea: window.localStorage,
+        })
+      );
+    });
+    await screen.findByRole("heading", { name: "Page not found" });
+    expect(routerAddress.pathname).toBe("/issues/CORE-1/threads");
+    expect(navigation.isConnected).toBe(false);
+    expect(document.body).toHaveFocus();
+
+    await user.click(screen.getByRole("link", { name: "Back to inbox" }));
+    await waitFor(() => expect(routerAddress.pathname).toBe("/"));
+    expect(screen.getByTestId("main-content")).toHaveFocus();
+  } finally {
+    view.unmount();
+    liveSocketFor(queryClient).close();
+    sockets.restore();
+    for (const read of reads) read.mockRestore();
+    window.localStorage.removeItem(storageKey);
     window.matchMedia = originalMatchMedia;
   }
 });
