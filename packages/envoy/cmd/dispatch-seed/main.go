@@ -12,18 +12,18 @@
 // writes leave owed: the block index, the item blocks, the task counts, the reference excerpts,
 // the search table's queue (drained with the server's own batch, store.DrainSearchItemsQueue),
 // the document_search fill's record (store.FillDocumentSearch, the server's own pass) and the
-// keyword fill's cursor (settleKeywordFill, which runs the server's own fill,
-// textversions.FillToHorizon, to the newest seeded event). A Dispatch server started on the seeded
-// database rewrites none of those; a server that rewrote them would make the two sides of a
-// before-and-after measurement two different data sets. Each asks and ask_followers row names its
-// ask's node, and no issue holds an ask api.RepairIssueAsks would withdraw or restore, so a
-// server's boot runs neither the decisions step's first phase (graphcensus.BackfillAsks) nor that
-// repair over a seeded row. No block ask names its issue's spec (planAsks), so the step's ticks
-// find no work for its restore (graphcensus.ReadRestoreWork) and /healthz answers
-// decisions_step_owed 0. A server's first boot on the default data set still runs, from their
-// start, the boot passes the seed does not settle - among them the session_titles fill, the
-// embeddings project_key fill, the text tree fill, the refs forms index and the coverage counts
-// fill - and none of them writes a document_search or search table row.
+// keyword fill's cursor (settleKeywordFill, which runs the batches of the server's own fill with
+// no rest between them, textversions.FillToHorizonUnpaced, to the newest seeded event). A Dispatch
+// server started on the seeded database rewrites none of those; a server that rewrote them would
+// make the two sides of a before-and-after measurement two different data sets. Each asks and
+// ask_followers row names its ask's node, and no issue holds an ask api.RepairIssueAsks would
+// withdraw or restore, so a server's boot runs neither the decisions step's first phase
+// (graphcensus.BackfillAsks) nor that repair over a seeded row. No block ask names its issue's
+// spec (planAsks), so the step's ticks find no work for its restore (graphcensus.ReadRestoreWork)
+// and /healthz answers decisions_step_owed 0. A server's first boot on the default data set still
+// runs, from their start, the boot passes the seed does not settle - among them the session_titles
+// fill, the embeddings project_key fill, the text tree fill, the refs forms index and the coverage
+// counts fill - and none of them writes a document_search or search table row.
 //
 // With --counts <file> it seeds one named shape in place of that data set (shape.go,
 // write_shape.go, write_shape_parts.go): the resolved counts a measure of the web app's work runs

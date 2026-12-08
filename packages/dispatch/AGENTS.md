@@ -14,12 +14,9 @@ The Go server's guide: `packages/envoy/cmd/dispatch/AGENTS.md`.
 
 - Every content write goes through the store in `features/writes/`.
 
-- `bun run census:data` counts the data layer's breaches, and `api/data-census-baseline.json` holds each count, which only goes down.
-
 - Order server timestamps with `compareTimestamps` (`lib/timestamps.ts`), never as text or `Date.parse`.
 
 - Query keys are literal arrays, reused for the same data.
-  The census counts each literal key as `query-key-literal` until key factories replace them.
 
 - Keys: `useKeymap` (`features/shell/keymap.ts`).
 

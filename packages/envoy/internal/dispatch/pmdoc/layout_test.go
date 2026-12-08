@@ -151,7 +151,7 @@ var insertions = []string{
 func insertionsFor(doc *Node) []string {
 	texts := slices.Clone(insertions)
 	for _, definition := range collect(doc, func(n *Node) bool { return n.Type == "footnote_definition" }) {
-		if label, ok := definition.Attrs["label"].(string); ok {
+		if label, ok := attrsOf[FootnoteAttrs](definition.Attrs.Core).Label.Get(); ok {
 			texts = append(texts, "[^"+label+"]", "[^"+strings.ToUpper(label)+"]")
 		}
 	}
@@ -233,11 +233,11 @@ func mutate(block *Node, kind string, rng *rand.Rand, texts []string) {
 		}
 		var mark Mark
 		if kind == "anchor" {
-			mark = Mark{Type: "proofComment", Attrs: Attrs{"id": fmt.Sprintf("comment-%d", rng.IntN(1000))}}
+			mark = Mark{Type: "proofComment", Attrs: MarkAttrs{Core: RecordMarkAttrs{ID: Some(fmt.Sprintf("comment-%d", rng.IntN(1000)))}}}
 		} else {
 			mark = []Mark{
 				{Type: "strong"}, {Type: "emphasis"}, {Type: "strike_through"}, {Type: "inlineCode"},
-				{Type: "link", Attrs: Attrs{"href": "https://example.com/x", "title": nil}},
+				{Type: "link", Attrs: MarkAttrs{Core: LinkAttrs{Href: Some("https://example.com/x"), Title: Null[string]()}}},
 			}[rng.IntN(5)]
 		}
 		toggleMarkOnPart(text, mark, rng)
@@ -250,7 +250,7 @@ func mutate(block *Node, kind string, rng *rand.Rand, texts []string) {
 		}
 		textblock := textblocks[rng.IntN(len(textblocks))]
 		at := rng.IntN(len(textblock.Children) + 1)
-		textblock.Children = slices.Insert(textblock.Children, at, &Node{Type: "hardbreak", Attrs: Attrs{"isInline": rng.IntN(2) == 0}})
+		textblock.Children = slices.Insert(textblock.Children, at, &Node{Type: "hardbreak", Attrs: Attrs{Core: HardbreakAttrs{IsInline: Some(rng.IntN(2) == 0)}}})
 	}
 }
 
@@ -344,29 +344,38 @@ func changeAttribute(block *Node, rng *rand.Rand, texts []string) {
 	node := nodes[rng.IntN(len(nodes))]
 	switch node.Type {
 	case "heading":
-		node.Attrs = withAttr(node.Attrs, "level", float64(1+rng.IntN(6)))
+		core := attrsOf[HeadingAttrs](node.Attrs.Core)
+		core.Level = Some(float64(1 + rng.IntN(6)))
+		node.Attrs.Core = core
 	case "code_block":
-		node.Attrs = withAttr(node.Attrs, "language", []any{nil, "go", "", "a`b"}[rng.IntN(4)])
+		node.Attrs.Core = CodeBlockAttrs{Language: []Attr[string]{Null[string](), Some("go"), Some(""), Some("a`b")}[rng.IntN(4)]}
 	case "ordered_list":
-		node.Attrs = withAttr(node.Attrs, "order", float64(rng.IntN(12)))
+		core := attrsOf[OrderedListAttrs](node.Attrs.Core)
+		core.Order = Some(float64(rng.IntN(12)))
+		node.Attrs.Core = core
 	case "bullet_list":
-		node.Attrs = withAttr(node.Attrs, "spread", rng.IntN(2) == 0)
+		setListSpread(node, Some(rng.IntN(2) == 0))
 	case "list_item":
 		if rng.IntN(2) == 0 {
-			node.Attrs = withAttr(node.Attrs, "checked", []any{nil, true, false}[rng.IntN(3)])
+			core := attrsOf[ListItemAttrs](node.Attrs.Core)
+			core.Checked = []Attr[bool]{Null[bool](), Some(true), Some(false)}[rng.IntN(3)]
+			node.Attrs.Core = core
 		} else {
-			node.Attrs = withAttr(node.Attrs, "spread", rng.IntN(2) == 0)
+			setListSpread(node, Some(rng.IntN(2) == 0))
 		}
 	case "table_cell", "table_header":
+		core := attrsOf[TableCellAttrs](node.Attrs.Core)
 		if rng.IntN(2) == 0 {
-			node.Attrs = withAttr(node.Attrs, "alignment", []any{nil, "left", "center", "right"}[rng.IntN(4)])
+			core.Alignment = []Attr[string]{Null[string](), Some("left"), Some("center"), Some("right")}[rng.IntN(4)]
 		} else {
-			node.Attrs = withAttr(node.Attrs, "colspan", float64(1+rng.IntN(3)))
+			core.Colspan = Some(float64(1 + rng.IntN(3)))
 		}
+		node.Attrs.Core = core
 	case "callout":
-		node.Attrs = withAttr(node.Attrs, "title", texts[rng.IntN(len(texts))]+" title")
+		node.Attrs = cloneAttrs(node.Attrs)
+		node.Attrs.Block["title"] = texts[rng.IntN(len(texts))] + " title"
 	case "ask":
-		node.Attrs = withAttr(node.Attrs, BlockIDAttr, fmt.Sprintf("ask-changed-%d", rng.IntN(1000)))
+		node.Attrs.BlockID = Some(fmt.Sprintf("ask-changed-%d", rng.IntN(1000)))
 	}
 }
 
@@ -526,21 +535,14 @@ func generatedDocument(t *testing.T, minBytes int) *Node {
 			continue
 		}
 		if tables%4 == 0 {
-			block.Children[1].Children[0].Attrs = withAttr(block.Children[1].Children[0].Attrs, "colspan", float64(2))
-			block.Children[2].Children[1].Attrs = withAttr(block.Children[2].Children[1].Attrs, "rowspan", float64(3))
+			wide, tall := block.Children[1].Children[0], block.Children[2].Children[1]
+			wideCore, tallCore := attrsOf[TableCellAttrs](wide.Attrs.Core), attrsOf[TableCellAttrs](tall.Attrs.Core)
+			wideCore.Colspan, tallCore.Rowspan = Some(2.0), Some(3.0)
+			wide.Attrs.Core, tall.Attrs.Core = wideCore, tallCore
 		}
 		tables++
 	}
 	return doc
-}
-
-func withAttr(attrs Attrs, name string, value any) Attrs {
-	attrs = cloneAttrs(attrs)
-	if attrs == nil {
-		attrs = Attrs{}
-	}
-	attrs[name] = value
-	return attrs
 }
 
 // TestIncrementalRenderMatchesTheWholeRenderOnALargeDocument runs the splice differential over a
@@ -706,21 +708,25 @@ func paragraph(text string) *Node {
 }
 
 func bulletList(spread bool, items ...*Node) *Node {
-	return &Node{Type: "bullet_list", Attrs: Attrs{"spread": spread}, Children: items}
+	return &Node{Type: "bullet_list", Attrs: Attrs{Core: BulletListAttrs{Spread: Some(spread)}}, Children: items}
 }
 
 func listItem(spread bool, children ...*Node) *Node {
-	return &Node{Type: "list_item", Attrs: Attrs{"checked": nil, "label": "•", "listType": "bullet", "spread": spread}, Children: children}
+	return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: Null[bool](), Label: Some("•"), ListType: Some("bullet"), Spread: Some(spread)}}, Children: children}
 }
 
 // taskItem is a tight list item whose checked is checked: a task item for true or false, and a
 // plain item for nil.
 func taskItem(checked any, children ...*Node) *Node {
-	return &Node{Type: "list_item", Attrs: Attrs{"checked": checked, "label": "•", "listType": "bullet", "spread": false}, Children: children}
+	state := Null[bool]()
+	if value, ok := checked.(bool); ok {
+		state = Some(value)
+	}
+	return &Node{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Checked: state, Label: Some("•"), ListType: Some("bullet"), Spread: Some(false)}}, Children: children}
 }
 
 func footnoteDefinition(label string, children ...*Node) *Node {
-	return &Node{Type: "footnote_definition", Attrs: Attrs{"label": label}, Children: children}
+	return &Node{Type: "footnote_definition", Attrs: Attrs{Core: FootnoteAttrs{Label: Some(label)}}, Children: children}
 }
 
 // spliceCase renders doc whole, then splices changes into it, asserting that Splice answers as
@@ -741,14 +747,14 @@ func spliceCase(t *testing.T, name string, doc *Node, changes map[int]*Node, wan
 // to them that splice.
 func TestIncrementalRenderGuards(t *testing.T) {
 	t.Parallel()
-	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}
+	reference := &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}
 	t.Run("G4 a footnote definition in the block", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("[^b] stays text"), reference, footnoteDefinition("a", paragraph("Note."))}}
 		// Relabelled, the definition makes the first paragraph's `[^b]` a reference to escape.
 		spliceCase(t, "relabel", doc, map[int]*Node{2: footnoteDefinition("b", paragraph("Note."))}, false)
 		spliceCase(t, "definition text", doc, map[int]*Node{2: footnoteDefinition("a", paragraph("Note, longer."))}, false)
 		spliceCase(t, "definition into a paragraph's place", doc, map[int]*Node{0: &Node{Type: "blockquote", Children: []*Node{footnoteDefinition("b", paragraph("x"))}}}, false)
-		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{"label": "a"}}}}}, true)
+		spliceCase(t, "the reference's paragraph", doc, map[int]*Node{1: &Node{Type: "paragraph", Children: []*Node{{Type: "text", Text: "See [^a] and "}, {Type: "footnote_reference", Attrs: Attrs{Core: FootnoteAttrs{Label: Some("a")}}}}}}, true)
 	})
 	t.Run("G3 a rule first", func(t *testing.T) {
 		doc := &Node{Type: "doc", Children: []*Node{{Type: "hr"}, paragraph("text"), bulletList(false, listItem(false, paragraph("item")))}}
@@ -769,7 +775,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		spliceCase(t, "the empty paragraph written", doc, map[int]*Node{1: paragraph("between")}, false)
 		spliceCase(t, "text in the second list", doc, map[int]*Node{2: bulletList(false, listItem(false, paragraph("two, more")))}, true)
 		spliceCase(t, "text in the first list", doc, map[int]*Node{0: bulletList(false, listItem(false, paragraph("one"), bulletList(false, listItem(false, paragraph("nested")))))}, true)
-		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{"order": float64(1), "spread": false}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
+		spliceCase(t, "a list becoming another kind", doc, map[int]*Node{2: {Type: "ordered_list", Attrs: Attrs{Core: OrderedListAttrs{Order: Some(1.0), Spread: Some(false)}}, Children: []*Node{listItem(false, paragraph("two"))}}}, false)
 		spliceCase(t, "a written paragraph emptied", &Node{Type: "doc", Children: []*Node{
 			bulletList(false, listItem(false, paragraph("one"))), paragraph("between"), bulletList(false, listItem(false, paragraph("two"))),
 		}}, map[int]*Node{1: paragraph("")}, false)
@@ -777,7 +783,7 @@ func TestIncrementalRenderGuards(t *testing.T) {
 	t.Run("G6 the span budget", func(t *testing.T) {
 		row := func(kind string, cells ...*Node) *Node { return &Node{Type: kind, Children: cells} }
 		cell := func(kind, text string, colspan, rowspan int) *Node {
-			return &Node{Type: kind, Attrs: Attrs{"alignment": nil, "colspan": float64(colspan), "colwidth": nil, "rowspan": float64(rowspan)}, Children: []*Node{paragraph(text)}}
+			return &Node{Type: kind, Attrs: Attrs{Core: TableCellAttrs{Alignment: Null[string](), Colspan: Some(float64(colspan)), Colwidth: Null[[]float64](), Rowspan: Some(float64(rowspan))}}, Children: []*Node{paragraph(text)}}
 		}
 		table := func(colspan, rowspan, rows int) *Node {
 			children := []*Node{row("table_header_row", cell("table_header", "h", 1, 1))}
@@ -798,9 +804,9 @@ func TestIncrementalRenderGuards(t *testing.T) {
 		spliceCase(t, "beside a block that charged spans", nearly, map[int]*Node{1: paragraph("text, more")}, true)
 	})
 	t.Run("G7 a blank empty code block in a typed block in a spread list", func(t *testing.T) {
-		emptyCode := &Node{Type: "code_block", Attrs: Attrs{"language": nil}}
+		emptyCode := &Node{Type: "code_block", Attrs: Attrs{Core: CodeBlockAttrs{Language: Null[string]()}}}
 		callout := func(children ...*Node) *Node {
-			return &Node{Type: "callout", Attrs: Attrs{BlockIDAttr: "c1", "kind": "note", "title": ""}, Children: children}
+			return &Node{Type: "callout", Attrs: Attrs{BlockID: Some("c1"), Block: BlockValues{"kind": "note", "title": ""}}, Children: children}
 		}
 		blank := bulletList(false, listItem(true, paragraph("item"), callout(emptyCode)))
 		doc := &Node{Type: "doc", Children: []*Node{paragraph("text"), blank}}

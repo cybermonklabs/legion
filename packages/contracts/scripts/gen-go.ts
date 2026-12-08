@@ -2,8 +2,11 @@ import { mkdirSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 
 import {
+  AGENT_STREAM_HISTORY_CURSOR_BYTES,
   AGENT_STREAM_INTERRUPT_ANSWER_MS,
+  AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS,
   AGENT_STREAM_LIMITS,
+  AGENT_STREAM_PROTOCOL,
   AGENT_STREAM_SUBJECT_PREFIX,
 } from "../src/agent-stream";
 import {
@@ -1260,10 +1263,18 @@ func GhostWisprSubject(sessionId string, kind string) string {
 // frame travels over core NATS and the bus retains none of it.
 const AgentStreamSubjectPrefix = ${JSON.stringify(AGENT_STREAM_SUBJECT_PREFIX)}
 
+const (
+	AgentStreamProtocol = ${AGENT_STREAM_PROTOCOL}
+	AgentStreamHistoryCursorBytes = ${AGENT_STREAM_HISTORY_CURSOR_BYTES}
+	AgentStreamHistoryMessages = ${AGENT_STREAM_LIMITS.historyMessages}
+	AgentStreamHistoryBytes = ${AGENT_STREAM_LIMITS.historyBytes}
+)
+
 // The live stream's stop timeout and limits, shared with the session and the viewer.
 // Turn IDs and reasons are counted as Unicode code points.
 const (
 	AgentStreamInterruptAnswerMS = ${AGENT_STREAM_INTERRUPT_ANSWER_MS}
+	AgentStreamInterruptLateAnswerMS = ${AGENT_STREAM_INTERRUPT_LATE_ANSWER_MS}
 	AgentStreamTurnIDChars = ${AGENT_STREAM_LIMITS.turnIdChars}
 	AgentStreamStopReasonChars = ${AGENT_STREAM_LIMITS.stopReasonChars}
 	AgentStreamWithdrawnMessages = ${AGENT_STREAM_LIMITS.withdrawnMessages}

@@ -83,15 +83,13 @@ func FillToHorizon(ctx context.Context, db *store.Store, horizon *events.Horizon
 	return newFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
 }
 
-// FillToHorizonUnpaced is FillToHorizon with no rest after a batch, for a process that owns the
-// database it fills: the seed of a shape (cmd/dispatch-seed), which settles every finite fill a
-// server starts on stored data. It writes the same batches, reads the horizon as FillToHorizon
-// does, and writes the same rows, each batch as soon as the batch before it commits.
-//
-// FillToHorizon rests after each batch for as long as the batch ran (filler.rest), so that the
-// fill of a process that serves readers takes at most half of one backend's time. A seed serves no
-// reader from the database while it fills it, so the rest only delays it: the keyword fill of a
-// production-10x seed took 1,679 s, and each of its rests was as long as the batch before it.
+// FillToHorizonUnpaced is FillToHorizon with no rest between batches: it runs the same batches,
+// with the same bounds and rules, to the same horizon, and writes the same rows, but starts each
+// batch once the one before it commits rather than after waiting as long as that one ran. The
+// rest keeps a fill to at most half of one backend's time on a database a server serves; this is
+// for a database no server serves, where the rest protects nothing and about doubles the fill's
+// time. Its callers are the seed's keyword fill step (cmd/dispatch-seed's settleKeywordFill), the
+// settled start of a shape (cmd/dispatch-seed's initialFills) and tests.
 func FillToHorizonUnpaced(ctx context.Context, db *store.Store, horizon *events.Horizon) error {
 	return newUnpacedFiller(db.Pool, horizon, clock.Real(), db.TextVersionsReachMargin).toHorizon(ctx)
 }
@@ -121,8 +119,9 @@ type filler struct {
 	// the pass with it.
 	pause func(ctx context.Context) error
 	// rest waits after each batch that read events for as long as the batch ran, so the fill
-	// takes at most half of one backend's time: clock.Sleep, which newUnpacedFiller and a test
-	// replace.
+	// takes at most half of one backend's time: clock.Sleep, which newUnpacedFiller replaces
+	// with no wait and a test may replace with its own, such as testFiller's, which waits for
+	// nothing, or a fake clock's Sleep.
 	rest func(ctx context.Context, d time.Duration) error
 	// maxEvents and maxBytes are the bounds of one batch (batchEvents, batchBytes).
 	maxEvents int

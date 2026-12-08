@@ -26,7 +26,7 @@
  * 6. It reads `verdict.json`, prints the report (`e2e/tab-work/report.ts`) and exits 0, 1 or 2;
  *    a run that wrote no verdict is UNKNOWN, exit 2.
  * 7. Whatever the outcome, a SIGTERM or SIGINT included, and a SIGHUP it was not started ignoring
- *    (`scripts/signal-ignores.ts`), it stops the stack, its Postgres and the Playwright run, and
+ *    (`e2e/signal-ignores.ts`), it stops the stack, its Postgres and the Playwright run, and
  *    removes its scratch directory; the run directory stays, with what the row wrote.
  */
 
@@ -34,9 +34,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { armsStopListener } from "../../scripts/signal-ignores";
 import { startStacks, stopStacks } from "../harness-pool";
 import { shapeVariable, stackSubjectsFile } from "../harness-shape";
+import { armsStopListener } from "../signal-ignores";
 import { parseTabWorkArgs, TAB_WORK_USAGE, USAGE_EXIT } from "../tab-work/args";
 import { exitOf, readGitRun, readVerdict, reportLines } from "../tab-work/report";
 
@@ -105,7 +105,7 @@ process.on("exit", stopLeftovers);
 // stack is up, the harness pool answers SIGTERM and SIGHUP itself (`e2e/harness-pool.ts`): it
 // stops the stack and sends the signal again, which then finds this listener alone. A signal this
 // process was started with ignored gets no listener, as the pool arms none
-// (`scripts/signal-ignores.ts`), and a repeat while the stop runs changes nothing.
+// (`e2e/signal-ignores.ts`), and a repeat while the stop runs changes nothing.
 const endSignals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
 let ending = false;
 const onEndSignal = (signal: (typeof endSignals)[number]): void => {

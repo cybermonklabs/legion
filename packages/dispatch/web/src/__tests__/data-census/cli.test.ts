@@ -1,28 +1,33 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, type Mock, spyOn, test } from "bun:test";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { hostTool } from "@legion/test-fixtures/host-tools";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { versionControlEnvironment } from "@legion/test-fixtures/version-control-environment";
 
-import { runCensus } from "../../../scripts/data-census/kinds";
+import { FETCH_URL_NOT_READ, kindsForGroup, runCensus } from "../../../scripts/data-census/kinds";
 import { formatReport, parseCliArgs, runCli, USAGE } from "../../../scripts/data-census/main";
 import { quietConsoleError } from "../act-warnings";
 import { createVirtualTree } from "./virtual-tree";
 
 const scratch = temporaryDirectories("data-census-cli");
-const GIT = hostTool("git");
-const AGAINST = join(import.meta.dir, "../../../scripts/data-census/against.ts");
+
+/** The line the plain report prints right after the count of files it read. */
+const BREACH_LINE =
+  "breach: a place where the web app reads server data in a way that INFRA-7103 removes";
+
+/** What `spy` printed: each call's arguments joined by spaces, one line per call. */
+function printedText(spy: Mock<typeof console.log>): string {
+  return spy.mock.calls.map((call) => call.join(" ")).join("\n");
+}
 
 /** Runs the command and returns its exit code with what it printed to stdout. */
-async function runPrinting(
+function runPrinting(
   argv: readonly string[],
   packageDir: string
-): Promise<{ readonly code: number; readonly out: string }> {
+): { readonly code: number; readonly out: string } {
   const printed = spyOn(console, "log").mockImplementation(() => {});
   try {
-    const code = await runCli(argv, packageDir);
-    return { code, out: printed.mock.calls.map((call) => call.join(" ")).join("\n") };
+    const code = runCli(argv, packageDir);
+    return { code, out: printedText(printed) };
   } finally {
     printed.mockRestore();
   }
@@ -46,14 +51,14 @@ function writePackage(root: string, openapi: Readonly<Record<string, string>>): 
 }
 
 describe("data census CLI arguments and formatting", () => {
-  test("parseCliArgs requires --group wire|reads and refuses unknown flags or groups, which runCli prints with the usage and exits 2", async () => {
+  test("parseCliArgs requires --group wire|reads and refuses unknown flags or groups, which runCli prints with the usage and exits 2", () => {
     expect(parseCliArgs(["--group", "wire"])).toEqual({
       ok: true,
-      options: { against: undefined, baseline: false, group: "wire", json: false },
+      options: { group: "wire", json: false },
     });
-    expect(parseCliArgs(["--group=reads", "--baseline", "--against", "main", "--json"])).toEqual({
+    expect(parseCliArgs(["--group=reads", "--json"])).toEqual({
       ok: true,
-      options: { against: "main", baseline: true, group: "reads", json: true },
+      options: { group: "reads", json: true },
     });
 
     const missing = parseCliArgs([]);
@@ -62,17 +67,38 @@ describe("data census CLI arguments and formatting", () => {
     expect(badGroup.ok).toBe(false);
     const badFlag = parseCliArgs(["--group", "wire", "--bogus"]);
     expect(badFlag.ok).toBe(false);
-    const missingAgainst = parseCliArgs(["--group", "wire", "--against"]);
-    expect(missingAgainst.ok).toBe(false);
 
     const errors = quietConsoleError();
-    expect(await runCli(["--group", "other"])).toBe(2);
-    const printed = errors.mock.calls.map((call) => call.join(" ")).join("\n");
+    expect(runCli(["--group", "other"])).toBe(2);
+    const printed = printedText(errors);
     expect(printed).toContain('error: invalid --group "other"');
     expect(printed).toContain(USAGE);
   });
 
-  test("formatReport prints file count, hits with file/line/symbol, count lines, inventory, and exits 1 when a breach is above 0", () => {
+  test("--baseline and --against, with a value or without and in their = forms, are usage errors: runCli says the flag is gone and why, prints the usage and no report, and exits 2", () => {
+    const packageDir = scratch();
+    const errors = quietConsoleError();
+    for (const [flag, ...rest] of [
+      ["--baseline"],
+      ["--baseline=true"],
+      ["--against"],
+      ["--against", "HEAD"],
+      ["--against=HEAD"],
+    ]) {
+      errors.mockClear();
+      const { code, out } = runPrinting(["--group", "wire", flag, ...rest], packageDir);
+      const printed = printedText(errors);
+
+      expect({ code, flag, out }).toEqual({ code: 2, flag, out: "" });
+      expect(printed).toStartWith(`error: ${flag.split("=")[0]} is gone: no file keeps the counts`);
+      expect(printed).toContain(
+        "a pull request shows the counts of this same command run in a checkout of its base and in its head"
+      );
+      expect(printed).toContain(USAGE);
+    }
+  });
+
+  test("formatReport prints the files read, then what a breach is, then each hit with its file, line and symbol, then the count lines and the inventory, and exits 1 when a breach is above 0", () => {
     const tree = createVirtualTree({
       files: {
         "web/src/main.tsx": `
@@ -88,18 +114,59 @@ describe("data census CLI arguments and formatting", () => {
     const report = formatReport(census, { json: false });
 
     expect(report.exitCode).toBe(1);
-    const text = report.lines.join("\n");
-    expect(text).toContain("files read: 1");
-    expect(text).toContain("assertion-of-any-or-unknown");
-    expect(text).toContain("web/src/main.tsx:3");
-    expect(text).toContain("x as string");
-    expect(text).toContain("count assertion-of-any-or-unknown 1");
-    expect(text).toContain("count zod-import 0");
-    expect(text).toContain("fetch-url-not-read");
-    expect(text).toContain("web/src/main.tsx:4");
+    expect(report.lines.slice(0, 3)).toEqual([
+      "files read: 1 (1 production, 1 package)",
+      BREACH_LINE,
+      "assertion-of-any-or-unknown web/src/main.tsx:3 x as string",
+    ]);
+    expect(report.lines).toContain("count zod-import 0: A production import of zod or zod/*.");
+    const inventory = report.lines.findIndex((line) =>
+      line.startsWith("inventory fetch-url-not-read (1): ")
+    );
+    expect(inventory).toBeGreaterThan(-1);
+    expect(report.lines[inventory + 1]).toBe("  web/src/main.tsx:4 fetch(url)");
   });
 
-  test("formatReport exits 0 when only inventory hits (timer-read) are above 0 and no breach kind is above 0", () => {
+  test("each count line and each inventory header of the plain report says, after its count, in its kind's sentence what it counts", () => {
+    const tree = createVirtualTree({ files: { "web/src/main.tsx": "export const ok = 1;\n" } });
+    for (const group of ["wire", "reads"] as const) {
+      const { lines } = formatReport(runCensus(tree, group), { json: false });
+      const kinds = kindsForGroup(group);
+      const inventories = [
+        ...kinds.filter((kind) => kind.role === "inventory"),
+        ...(group === "wire" ? [FETCH_URL_NOT_READ] : []),
+      ];
+
+      expect(lines[1]).toBe(BREACH_LINE);
+      expect(lines.filter((line) => line.startsWith("count "))).toEqual(
+        kinds.map((kind) => `count ${kind.id} 0: ${kind.description}`)
+      );
+      expect(lines.filter((line) => line.startsWith("inventory "))).toEqual(
+        inventories.map((inventory) => `inventory ${inventory.id} (0): ${inventory.description}`)
+      );
+    }
+  });
+
+  test("the --json report says what a breach is and gives each kind of the group its role, sentence and count", () => {
+    const tree = createVirtualTree({
+      files: { "web/src/main.tsx": `export const route = "/api/v1/issues";\n` },
+    });
+    const report = formatReport(runCensus(tree, "wire"), { json: true });
+    const parsed = JSON.parse(report.lines.join("\n")) as Record<string, unknown>;
+
+    expect(report.exitCode).toBe(1);
+    expect(parsed.breach).toBe(BREACH_LINE.slice("breach: ".length));
+    expect(parsed.kinds).toEqual(
+      kindsForGroup("wire").map((kind) => ({
+        count: kind.id === "api-path-literal" ? 1 : 0,
+        description: kind.description,
+        id: kind.id,
+        role: kind.role,
+      }))
+    );
+  });
+
+  test("formatReport lists a timer read alone under its inventory and exits 0, since no breach kind is above 0", () => {
     const tree = createVirtualTree({
       files: {
         "web/src/main.tsx": `
@@ -113,7 +180,11 @@ describe("data census CLI arguments and formatting", () => {
     const report = formatReport(census, { json: false });
     expect(census.counts["timer-read"]).toBe(1);
     expect(report.exitCode).toBe(0);
-    expect(report.lines.join("\n")).toContain("count timer-read 1");
+    const inventory = report.lines.findIndex((line) =>
+      line.startsWith("inventory timer-read (1): ")
+    );
+    expect(inventory).toBeGreaterThan(-1);
+    expect(report.lines[inventory + 1]).toStartWith("  web/src/main.tsx:3 setInterval");
   });
 
   test("formatReport prints UNKNOWN and exits 2 when no files were read or an import is unresolved", () => {
@@ -132,17 +203,16 @@ describe("data census CLI arguments and formatting", () => {
     expect(brokenReport.lines.join("\n")).toContain("UNKNOWN");
   });
 
-  test("runCli prints UNKNOWN and exits 2, before it builds anything, when the baseline file cannot be read", async () => {
-    const { code, out } = await runPrinting(["--group", "wire", "--baseline"], scratch());
+  test("runCli prints UNKNOWN and exits 2 where it reads no file", () => {
+    const { code, out } = runPrinting(["--group", "reads"], scratch());
 
     expect(code).toBe(2);
-    expect(out).toContain("UNKNOWN: data census (wire) could not complete");
-    expect(out).toContain("web/src/api/data-census-baseline.json");
-    expect(out).not.toContain("no TypeScript files found");
+    expect(out).toContain("UNKNOWN: data census (reads) could not complete");
+    expect(out).toContain("census read 0 files");
   });
 
-  test("runCli prints UNKNOWN and exits 2 when an OpenAPI document is missing, does not parse or is not an object, rather than counting hand-written-wire-type 0", async () => {
-    const unread = await runPrinting(
+  test("runCli prints UNKNOWN and exits 2 when an OpenAPI document is missing, does not parse or is not an object, rather than counting hand-written-wire-type 0", () => {
+    const unread = runPrinting(
       ["--group", "wire"],
       writePackage(scratch(), { "dispatch-openapi.json": "{ not json" })
     );
@@ -152,7 +222,7 @@ describe("data census CLI arguments and formatting", () => {
     expect(unread.out).toMatch(/cannot read OpenAPI document \S*\/dispatch-openapi-v2\.json: /);
     expect(unread.out).not.toContain("count hand-written-wire-type");
 
-    const notObject = await runPrinting(
+    const notObject = runPrinting(
       ["--group", "wire"],
       writePackage(scratch(), { "dispatch-openapi-v2.json": "null", "dispatch-openapi.json": "{}" })
     );
@@ -161,49 +231,11 @@ describe("data census CLI arguments and formatting", () => {
       /OpenAPI document \S*\/dispatch-openapi-v2\.json is not a JSON object/
     );
 
-    const read = await runPrinting(
+    const read = runPrinting(
       ["--group", "wire"],
       writePackage(scratch(), { "dispatch-openapi-v2.json": "{}", "dispatch-openapi.json": "{}" })
     );
     expect(read.code).toBe(0);
-    expect(read.out).toContain("count hand-written-wire-type 0");
-  });
-
-  test("verifyRef refuses HEAD in a directory of no repository, though its process starts with a GIT_DIR naming one", () => {
-    if (GIT === null) throw new Error("this host has no git");
-    const repo = scratch();
-    const env = { PATH: process.env.PATH ?? "", ...versionControlEnvironment(scratch()) };
-    for (const args of [
-      ["init", "-q"],
-      [
-        "-c",
-        "user.name=Legion Test",
-        "-c",
-        "user.email=legion-test@example.invalid",
-        "commit",
-        "--allow-empty",
-        "-qm",
-        "base",
-      ],
-    ]) {
-      const ran = Bun.spawnSync([GIT, ...args], { cwd: repo, env, stderr: "pipe" });
-      if (!ran.success) throw new Error(`git ${args.join(" ")}: ${ran.stderr.toString()}`);
-    }
-    // Bun.spawnSync with no `env` hands its child the environment this process started with, and
-    // no later write to `process.env`, so verifyRef runs in a process started with the GIT_DIR.
-    const [accepted, refused] = [repo, scratch()].map((dir) =>
-      Bun.spawnSync(
-        [
-          process.execPath,
-          "-e",
-          `import { verifyRef } from ${JSON.stringify(AGAINST)}; verifyRef("HEAD", ${JSON.stringify(dir)});`,
-        ],
-        { env: { ...process.env, GIT_DIR: join(repo, ".git") }, stderr: "pipe", stdout: "pipe" }
-      )
-    );
-    expect(accepted?.stderr.toString()).toBe("");
-    expect(accepted?.exitCode).toBe(0);
-    expect(refused?.stderr.toString()).toContain('--against: git cannot resolve "HEAD"');
-    expect(refused?.exitCode).toBe(1);
+    expect(read.out).toContain("count hand-written-wire-type 0: ");
   });
 });

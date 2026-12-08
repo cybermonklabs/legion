@@ -15,6 +15,8 @@ export interface CensusKindSpec {
   readonly id: string;
   readonly group: CensusGroup;
   readonly role: KindRole;
+  /** One sentence that says what the kind counts, which the report gives after its count. */
+  readonly description: string;
 }
 
 export interface CensusHit {
@@ -37,49 +39,138 @@ export interface CensusResult {
 
 export const CENSUS_KINDS: readonly CensusKindSpec[] = [
   // wire (12)
-  // A type assertion whose operand is typed as any, unknown, or a Promise of either.
-  { group: "wire", id: "assertion-of-any-or-unknown", role: "breach" },
-  // An interface or object type literal matching an OpenAPI schema or operation parameters
-  // without deriving from a generated type.
-  { group: "wire", id: "hand-written-wire-type", role: "breach" },
-  // A /api/v1 or /api/v2 string or template literal in a production file outside web/src/api.
-  { group: "wire", id: "api-path-literal", role: "breach" },
-  // A /api/ or /auth/ string or template literal in e2e/api.ts.
-  { group: "wire", id: "e2e-api-route-literal", role: "breach" },
-  // A fetch call targeting /api/ or /auth/ outside web/src/api/client.ts, across the package.
-  { group: "wire", id: "fetch-to-dispatch", role: "breach" },
-  // A non-private method of DispatchApiClient other than send.
-  { group: "wire", id: "client-route-method", role: "breach" },
-  // A name exported by web/src/api/types.ts.
-  { group: "wire", id: "api-types-export", role: "breach" },
-  // An import of shape from features/writes/tab-storage.ts outside that file.
-  { group: "wire", id: "tab-storage-shape-import", role: "breach" },
-  // A production import of zod or zod/*.
-  { group: "wire", id: "zod-import", role: "breach" },
-  // A production import of an ajv package entry point.
-  { group: "wire", id: "ajv-import", role: "breach" },
-  // The existence of web/src/api/types.ts (1 or 0).
-  { group: "wire", id: "api-types-file", role: "breach" },
-  // The existence of web/src/api/hand-written-shapes.md (1 or 0).
-  { group: "wire", id: "hand-written-shapes-file", role: "breach" },
+  {
+    description: "A type assertion whose operand is typed as any, unknown, or a Promise of either.",
+    group: "wire",
+    id: "assertion-of-any-or-unknown",
+    role: "breach",
+  },
+  {
+    description:
+      "An interface or object type literal that matches an OpenAPI schema or an operation's parameters without deriving from a generated type.",
+    group: "wire",
+    id: "hand-written-wire-type",
+    role: "breach",
+  },
+  {
+    description:
+      "A /api/v1 or /api/v2 string or template literal in a production file outside web/src/api.",
+    group: "wire",
+    id: "api-path-literal",
+    role: "breach",
+  },
+  {
+    description: "A /api/ or /auth/ string or template literal in e2e/api.ts.",
+    group: "wire",
+    id: "e2e-api-route-literal",
+    role: "breach",
+  },
+  {
+    description:
+      "A fetch call to a path under /api/ or /auth/ outside web/src/api/client.ts, in any file of the package, tests included.",
+    group: "wire",
+    id: "fetch-to-dispatch",
+    role: "breach",
+  },
+  {
+    description: "A non-private method of DispatchApiClient other than send.",
+    group: "wire",
+    id: "client-route-method",
+    role: "breach",
+  },
+  {
+    description: "A name exported by web/src/api/types.ts.",
+    group: "wire",
+    id: "api-types-export",
+    role: "breach",
+  },
+  {
+    description: "An import of shape from features/writes/tab-storage.ts outside that file.",
+    group: "wire",
+    id: "tab-storage-shape-import",
+    role: "breach",
+  },
+  {
+    description: "A production import of zod or zod/*.",
+    group: "wire",
+    id: "zod-import",
+    role: "breach",
+  },
+  {
+    description:
+      "A production import of an entry point of the ajv package, not of a checker generated from it.",
+    group: "wire",
+    id: "ajv-import",
+    role: "breach",
+  },
+  {
+    description: "The file web/src/api/types.ts, counted 1 while it exists and 0 once it is gone.",
+    group: "wire",
+    id: "api-types-file",
+    role: "breach",
+  },
+  {
+    description:
+      "The file web/src/api/hand-written-shapes.md, counted 1 while it exists and 0 once it is gone.",
+    group: "wire",
+    id: "hand-written-shapes-file",
+    role: "breach",
+  },
   // reads (7, timer-read is inventory)
-  // A queryKey property whose value is an array literal in a production file.
-  { group: "reads", id: "query-key-literal", role: "breach" },
-  // An import of api from web/src/api/client.ts outside write-kind modules.
-  { group: "reads", id: "api-singleton-import", role: "breach" },
-  // A refresh rule in web/src/api/event-refresh.ts.
-  { group: "reads", id: "event-refresh-rule", role: "breach" },
-  // An import of web/src/features/* by a file under web/src/api.
-  { group: "reads", id: "api-imports-feature", role: "breach" },
-  // A read of property event_head in a production file.
-  { group: "reads", id: "event-head-read", role: "breach" },
-  // A use of SharedWorker in a production file.
-  { group: "reads", id: "shared-worker", role: "breach" },
-  // A read that refetches on a timer (refetchInterval, or a timer callback starting a read: a call
-  // of a client method whose every request is a GET, so a timer that starts only a write is none),
-  // with its route.
-  { group: "reads", id: "timer-read", role: "inventory" },
+  {
+    description: "A queryKey property whose value is an array literal in a production file.",
+    group: "reads",
+    id: "query-key-literal",
+    role: "breach",
+  },
+  {
+    description:
+      "An import of api from web/src/api/client.ts in a production file that defines no write kind.",
+    group: "reads",
+    id: "api-singleton-import",
+    role: "breach",
+  },
+  {
+    description:
+      "A refresh rule in web/src/api/event-refresh.ts: an entry of a record keyed by EventType, a comparison of event.type or a case label with an event type, or an object with a queryKey.",
+    group: "reads",
+    id: "event-refresh-rule",
+    role: "breach",
+  },
+  {
+    description: "An import of a module under web/src/features by a file under web/src/api.",
+    group: "reads",
+    id: "api-imports-feature",
+    role: "breach",
+  },
+  {
+    description: "A read of the property event_head in a production file.",
+    group: "reads",
+    id: "event-head-read",
+    role: "breach",
+  },
+  {
+    description: "A use of SharedWorker in a production file.",
+    group: "reads",
+    id: "shared-worker",
+    role: "breach",
+  },
+  {
+    description:
+      "A read that refetches on a timer (a refetchInterval, or a timer whose callback calls fetchQuery, prefetchQuery, ensureQueryData, refetchQueries, an ownQuery owner's read or a client method whose every request is a GET), listed with its route where the census finds one; it is an inventory, not a breach.",
+    group: "reads",
+    id: "timer-read",
+    role: "inventory",
+  },
 ];
+
+/** The inventory that `wire` lists beside its kinds (`CensusResult.fetchUrlNotRead`), with the
+ *  sentence the report gives after its count. */
+export const FETCH_URL_NOT_READ = {
+  description:
+    "A fetch call whose URL the census traces to no literal, so that it cannot tell whether the call reaches Dispatch; it is an inventory, not a breach.",
+  id: "fetch-url-not-read",
+} as const;
 
 export function kindsForGroup(group: CensusGroup): readonly CensusKindSpec[] {
   return CENSUS_KINDS.filter((k) => k.group === group);

@@ -22,7 +22,7 @@ import { rowLimit, runBounded, watch, whether } from "./bounded-subprocess";
 // first, as `nohup` ignores SIGHUP for the command it runs; it stays ignored once the stack is up,
 // where a listener for it would have cleared the ignore and ended the run on the signal it was
 // started to outlive. Where the mask that says what a process ignores cannot be read (gVisor, a
-// machine with no /proc), the pool arms no SIGHUP or SIGQUIT listener (scripts/signal-ignores.ts), so
+// machine with no /proc), the pool arms no SIGHUP or SIGQUIT listener (e2e/signal-ignores.ts), so
 // the rows that send those, and the row that reads the mask, are skipped there by name.
 const withoutMasks = skipWithoutIgnoreMasks(
   "packages/dispatch/e2e/__tests__/harness-pool-signals.test.ts"

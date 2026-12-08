@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 
-import { CENSUS_KINDS, kindsForGroup } from "../../../scripts/data-census/kinds";
+import {
+  CENSUS_KINDS,
+  FETCH_URL_NOT_READ,
+  kindsForGroup,
+} from "../../../scripts/data-census/kinds";
 
 const EXPECTED_WIRE_KINDS = [
   "assertion-of-any-or-unknown",
@@ -47,5 +51,13 @@ describe("data census kinds inventory", () => {
 
     expect(inventory).toEqual(["timer-read"]);
     expect(breaches.length).toBe(18);
+  });
+
+  test("every kind, and the fetch-url-not-read inventory, says in one sentence what it counts: a description that starts with a capital and ends with its one period", () => {
+    for (const { description, id } of [...CENSUS_KINDS, FETCH_URL_NOT_READ]) {
+      const sentence = /^[A-Z]/.test(description) && description.endsWith(".");
+      const oneSentence = !description.slice(0, -1).includes(". ") && !description.includes("\n");
+      expect({ id, oneSentence, sentence }).toEqual({ id, oneSentence: true, sentence: true });
+    }
   });
 });

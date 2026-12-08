@@ -58,6 +58,7 @@ The editor takes the host's optional `highlightCode` callback and applies token 
 Without that callback it adds no colours, and highlighting writes no document text or collaboration updates.
 Existing editor colours stay mapped through edits until fresh tokens arrive.
 Read-only highlighting keeps search marks and retains unchanged coloured blocks during streaming.
+A read-only block keeps the keyboard focus it holds, its sideways scroll and the reader's selection when its colours arrive.
 Read-only code tokens inside search hits inherit the search mark's foreground colour.
 Document search ranges follow DOM text changes, including later tokenization, without changing the shared document.
 
@@ -120,22 +121,16 @@ It reads both under one checker, so it is UNKNOWN where the two programs check u
 ```bash
 bun run census:data --group wire
 bun run census:data --group reads
-bun run census:data --group wire --baseline
-bun run census:data --group reads --against origin/main
 ```
 
 - **Groups (`--group wire|reads`, required):** `wire` counts 12 breach kinds (`assertion-of-any-or-unknown`, `hand-written-wire-type`, `api-path-literal`, `e2e-api-route-literal`, `fetch-to-dispatch`, `client-route-method`, `api-types-export`, `tab-storage-shape-import`, `zod-import`, `ajv-import`, `api-types-file`, `hand-written-shapes-file`) plus the `fetch-url-not-read` inventory.
   `reads` counts 6 breach kinds (`query-key-literal`, `api-singleton-import`, `event-refresh-rule`, `api-imports-feature`, `event-head-read`, `shared-worker`) plus the `timer-read` inventory (not a breach).
-- **Flags:**
-  - `--baseline`: compares each count against `web/src/api/data-census-baseline.json` and exits 1 if any count exceeds its baseline.
-  - `--against <ref>`: archives `<ref>` into a temporary directory under `$TMPDIR`, runs `bun install --frozen-lockfile`, runs this head's census code on `<ref>`, prints `at <ref> <kind> <count>` for each kind, and exits 1 if any value in the head's baseline file exceeds the same kind's value in `<ref>`'s baseline file, or `<ref>`'s census count for a kind that `<ref>`'s baseline file lacks (every kind, where `<ref>` holds no baseline file).
-    The temporary directory is removed when the run ends, on SIGINT or SIGTERM too.
-    Its git subprocesses ignore every inherited `GIT_*` variable, so they resolve and archive `<ref>` in this package's repository.
-  - `--json`: prints the report as JSON.
-- **Exit codes:** `0` when clean (or within baseline/ref bounds under `--baseline`/`--against`); `1` when any breach kind is above `0` (or exceeds baseline / rises against `<ref>`); `2` when the arguments are invalid, which prints `error: …` and the usage.
-  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse, an import failed to resolve, or running the census failed (a baseline file that cannot be read, a `<ref>` git cannot resolve, a failed `bun install`).
-- **Baseline and unit row:** `web/src/api/data-census-baseline.json` holds every kind's committed count, which only goes down; a pull request that lowers a count lowers its value in the same pull request.
-  `web/src/__tests__/data-census.test.ts` runs in `bun run test:web` (one program and checker shared across both groups) and fails whenever any count is either above or below its committed baseline, naming the kind, count, baseline, and hits.
+- **Output:** the count of files read (`files read: …`); one line that says what a breach is (`breach: a place where the web app reads server data in a way that INFRA-7103 removes`); each hit of a breach kind, with its kind, file, line and symbol; one `count <kind> <n>: …` line for each kind of the group, which gives after the count the kind's sentence that says what it counts; and each inventory, `inventory <kind> (<n>): …` with its sentence, followed by its entries.
+  `--json` prints the report as one JSON object: the file counts (`filesRead`, `productionFilesCount`, `allPackageFilesCount`), `group`, `breach`, `exitCode`, each kind's entries in `hits`, the `fetch-url-not-read` entries in `fetchUrlNotRead` (with no sentence), and each kind's role, sentence and count in `kinds`.
+- **Exit codes:** `0` when no breach kind is above `0` (an inventory never counts); `1` when any breach kind is above `0`; `2` when the arguments are invalid, which prints `error: …` and the usage.
+  It exits `2` with `UNKNOWN` and its reasons when the census could not complete: 0 files were read, an OpenAPI document is missing or does not parse as a JSON object, an import failed to resolve, a project file it reads (`tsconfig.json`, or a file that one references or extends) cannot be read or parsed, or another step of the census throws, whose error message is then the reason.
+- **The counts of a pull request:** no file keeps the counts, and no test compares them with any.
+  Each pull request of INFRA-7103 shows the counts of the same two commands run in a checkout of its base and in its head.
 
 ## Measuring a tab's work
 
@@ -181,7 +176,7 @@ Its sign-out act accepts the one `window.confirm` the page asks while the act ru
 The run directory holds `tab-work.jsonl` (one line per page), `verdict.json` (every breach and UNKNOWN, which the runner's exit reads) and `raw/` (each tab's requests and frames, and the measure's own subscription).
 The subjects file is the stack's (`DISPATCH_E2E_SHAPE_SUBJECTS`), which the template step writes into the harness's own run directory, removed when the stack stops.
 A run in a directory an earlier run wrote removes its `tab-work.jsonl`, `verdict.json` and `raw/` first.
-A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`scripts/signal-ignores.ts`), stops the stack, its Postgres and the Playwright run before the runner ends.
+A SIGTERM or a SIGINT, and a SIGHUP the runner was not started ignoring (`e2e/signal-ignores.ts`), stops the stack, its Postgres and the Playwright run before the runner ends.
 `e2e/tab-work/line.ts` says what each field of a line holds.
 
 Each `verdict.json` (version 2) holds a `run` object naming the checkout's `commit`, whether it was `dirty` (`"unknown"` where `git` is absent), and `web` (`"head build"` or the `--web` path).
@@ -322,8 +317,10 @@ rows are
 `e2e/layout-rule.stub.e2e.ts`, in the stubbed layer on every pull request: their HTTP answers are
 recorded as every stubbed row's are, and the document and live sockets beside the HAR
 (`e2e/layout-sockets.ts`); `bun run e2e:stub:record -- layout-rule.stub` records them again after
-a change to the stress layer. The rows draw the app's font stacks in faces committed under
-`e2e/fonts/` (each directory holds its licence), the faces CI resolves for them: the root's
+a change to the stress layer. Before the next width, the row moves the pointer to the viewport
+origin so a resize does not open a link preview at the previous click's position.
+The rows draw the app's font stacks in faces committed under `e2e/fonts/` (each directory holds
+its licence), the faces CI resolves for them: the root's
 `Inter` in DejaVu Sans, Tailwind's `--font-mono` and `--font-sans` (opened with them for the rows)
 in Liberation Mono and Liberation Sans, and the editor's `SF Mono` and the diagrams'
 `JetBrains Mono` in DejaVu Sans Mono. A reading fails if any of them does not load. The rows run

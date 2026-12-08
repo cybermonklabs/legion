@@ -26,7 +26,7 @@ import { rowLimit, runBounded } from "./bounded-subprocess";
 // ignores SIGHUP, and the stand-in's stop says whether the script still ignores it by then: a
 // listener for it would have cleared the ignore and ended the script on the signal it was started
 // to outlive. Where the mask that says what a process ignores cannot be read (gVisor, a machine
-// with no /proc), the script arms no SIGHUP or SIGQUIT listener (scripts/signal-ignores.ts), so the
+// with no /proc), the script arms no SIGHUP or SIGQUIT listener (e2e/signal-ignores.ts), so the
 // rows that send those, and the rows that read the mask, are skipped there by name. The last row
 // has the script read no mask at all (a preload points its read at a file that does not exist)
 // and requires the SIGHUP it was started ignoring to stay ignored.
@@ -91,7 +91,7 @@ import { readFileSync } from "node:fs";
 plugin({
   name: "an unreadable /proc/self/status",
   setup(build) {
-    build.onLoad({ filter: /\\/scripts\\/signal-ignores\\.ts$/ }, ({ path }) => {
+    build.onLoad({ filter: /\\/e2e\\/signal-ignores\\.ts$/ }, ({ path }) => {
       const source = readFileSync(path, "utf8");
       if (!source.includes('"/proc/self/status"')) throw new Error("no /proc/self/status read in " + path);
       return { contents: source.replace('"/proc/self/status"', '"/nonexistent/proc/self/status"'), loader: "ts" };

@@ -2,7 +2,6 @@ package transform_test
 
 import (
 	"bytes"
-	"context"
 	"errors"
 	"slices"
 	"strings"
@@ -29,10 +28,12 @@ func pairsMap(id string, reads []string, pairs ...string) manifest.Manifest {
 // A file_rename refuses a tree on which a path it moves lands at or under a source of the map,
 // with moved-under-source naming the path at its new place and that source, for Go files and
 // every other file; the same map on a tree with no such path moves; and on a tree it moves, the
-// map applied to its own result gives the same tree.
+// map applied to its own result gives the same tree. Every row plants TypeScript files, which the
+// specifier pass reads in one bridge for the whole test.
 func TestRenameSecondApplication(t *testing.T) {
+	testrepo.RequireBun(t)
 	testrepo.Isolate(t)
-	ctx := context.Background()
+	ctx := testrepo.Bridge(t)
 
 	for _, tc := range []struct {
 		name          string

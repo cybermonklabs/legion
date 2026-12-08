@@ -137,7 +137,7 @@ function listPackageTypeScriptFiles(packageDir: string): string[] {
 }
 
 /** Reads `abs` as UTF-8, or undefined when no file is there. */
-export function readTextFile(abs: string): string | undefined {
+function readTextFile(abs: string): string | undefined {
   try {
     return readFileSync(abs, "utf8");
   } catch (error) {

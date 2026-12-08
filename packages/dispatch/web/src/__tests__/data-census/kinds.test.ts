@@ -1,8 +1,8 @@
 import { describe, expect, test } from "bun:test";
 
-import { runCensus } from "../../../scripts/data-census/kinds";
+import { CENSUS_KINDS, runCensus } from "../../../scripts/data-census/kinds";
 import type { OpenApiDocument } from "../../../scripts/data-census/program";
-import { createVirtualTree } from "./virtual-tree";
+import { createVirtualTree, type VirtualTreeOptions } from "./virtual-tree";
 
 const SAMPLE_OPENAPI: OpenApiDocument = {
   components: {
@@ -352,34 +352,6 @@ describe("wire kinds", () => {
     ]);
   });
 
-  test("tab-storage-shape-import hits shape imported from tab-storage outside itself; misses other symbols", () => {
-    const tree = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `
-          import { a } from "./features/consumer";
-          import { b } from "./features/other";
-          export const x = [a, b];
-        `,
-        "web/src/features/writes/tab-storage.ts": `
-          export const shape = { string: () => true };
-          export const readTabStorage = () => null;
-        `,
-        "web/src/features/consumer.ts": `
-          import { shape } from "./writes/tab-storage";
-          export const a = shape;
-        `,
-        "web/src/features/other.ts": `
-          import { readTabStorage } from "./writes/tab-storage";
-          export const b = readTabStorage;
-        `,
-      },
-    });
-
-    const result = runCensus(tree, "wire");
-    expect(result.counts["tab-storage-shape-import"]).toBe(1);
-    expect(result.hits["tab-storage-shape-import"][0]?.file).toBe("web/src/features/consumer.ts");
-  });
-
   test("zod-import and ajv-import count production imports of zod and ajv entry points, not generated checkers or tests", () => {
     const tree = createVirtualTree({
       files: {
@@ -407,28 +379,6 @@ describe("wire kinds", () => {
     const result = runCensus(tree, "wire");
     expect(result.counts["zod-import"]).toBe(2);
     expect(result.counts["ajv-import"]).toBe(2);
-  });
-
-  test("api-types-file and hand-written-shapes-file report 1 when present and 0 when absent", () => {
-    const present = createVirtualTree({
-      extraExistingFiles: ["web/src/api/hand-written-shapes.md"],
-      files: {
-        "web/src/main.tsx": `export const ok = 1;`,
-        "web/src/api/types.ts": `export type One = string;`,
-      },
-    });
-    const presentResult = runCensus(present, "wire");
-    expect(presentResult.counts["api-types-file"]).toBe(1);
-    expect(presentResult.counts["hand-written-shapes-file"]).toBe(1);
-
-    const absent = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `export const ok = 1;`,
-      },
-    });
-    const absentResult = runCensus(absent, "wire");
-    expect(absentResult.counts["api-types-file"]).toBe(0);
-    expect(absentResult.counts["hand-written-shapes-file"]).toBe(0);
   });
 });
 
@@ -576,20 +526,6 @@ describe("reads kinds", () => {
     expect(result.counts["event-head-read"]).toBe(2);
   });
 
-  test("shared-worker hits uses of SharedWorker and misses string literals", () => {
-    const tree = createVirtualTree({
-      files: {
-        "web/src/main.tsx": `
-          export const label = "SharedWorker";
-          export const worker = () => new SharedWorker("/worker.js");
-        `,
-      },
-    });
-
-    const result = runCensus(tree, "reads");
-    expect(result.counts["shared-worker"]).toBe(1);
-  });
-
   test("timer-read lists refetchInterval (direct, spread factory, GitHub) and timer callbacks starting a read (including 61s via helper and ownQuery), skipping non-read timers", () => {
     const tree = createVirtualTree({
       files: {
@@ -714,4 +650,304 @@ describe("reads kinds", () => {
     expect(symbols.filter((s) => s.includes("opened-hits"))).toEqual([]);
     expect(result.counts["timer-read"]).toBe(1);
   });
+});
+
+/** A package whose one production file is the entry point and holds nothing a kind counts. */
+const MAIN_ONLY = { "web/src/main.tsx": "export const ok = 1;\n" };
+
+const ZOD = {
+  "/virtual/packages/dispatch/node_modules/zod/index.d.ts": "export const z: unknown;\n",
+};
+
+const AJV = {
+  "/virtual/packages/dispatch/node_modules/ajv/dist/2020.d.ts": "export default class Ajv2020 {}\n",
+  "/virtual/packages/dispatch/node_modules/ajv-formats/index.d.ts":
+    "export default function addFormats(ajv: unknown): void;\n",
+};
+
+const TAB_STORAGE = {
+  "web/src/features/writes/tab-storage.ts":
+    "export const shape = { string: () => true };\nexport const readTabStorage = () => null;\n",
+  "web/src/main.tsx": `export { consumer } from "./features/consumer";\n`,
+};
+
+const CLIENT_API = {
+  "web/src/api/client.ts": "export const api = { get: () => 1 };\n",
+  "web/src/main.tsx": `export { issues } from "./features/issues";\n`,
+};
+
+const REFRESH_RULE = `export function refresh(event: { type: string }) {
+  return event.type === "comment.created" ? 1 : 0;
+}
+`;
+
+/** For each breach kind of the census, by id: a package that plants one hit of the kind in
+ *  `file`, and its near miss, a package that differs from it only across the line the kind draws
+ *  and holds no hit of the kind. */
+const PLANTED: Readonly<
+  Record<
+    string,
+    {
+      readonly file: string;
+      readonly hit: VirtualTreeOptions;
+      readonly nearMiss: VirtualTreeOptions;
+    }
+  >
+> = {
+  "api-imports-feature": {
+    file: "web/src/api/bridge.ts",
+    hit: {
+      files: {
+        "web/src/api/bridge.ts": `import { initial } from "../features/inbox/state";\nexport const bridge = initial;\n`,
+        "web/src/features/inbox/state.ts": "export const initial = 1;\n",
+        "web/src/main.tsx": `export { bridge } from "./api/bridge";\n`,
+      },
+    },
+    // The import goes the other way, from a feature into web/src/api.
+    nearMiss: {
+      files: {
+        "web/src/api/state.ts": "export const initial = 1;\n",
+        "web/src/features/inbox/bridge.ts": `import { initial } from "../../api/state";\nexport const bridge = initial;\n`,
+        "web/src/main.tsx": `export { bridge } from "./features/inbox/bridge";\n`,
+      },
+    },
+  },
+  "api-path-literal": {
+    file: "web/src/main.tsx",
+    hit: { files: { "web/src/main.tsx": `export const route = "/api/v1/issues";\n` } },
+    // The same literal inside web/src/api.
+    nearMiss: {
+      files: {
+        "web/src/api/routes.ts": `export const route = "/api/v1/issues";\n`,
+        "web/src/main.tsx": `export { route } from "./api/routes";\n`,
+      },
+    },
+  },
+  "api-singleton-import": {
+    file: "web/src/features/issues.ts",
+    hit: {
+      files: {
+        ...CLIENT_API,
+        "web/src/features/issues.ts": `import { api } from "../api/client";\nexport const issues = () => api.get();\n`,
+      },
+    },
+    // The same import in a module that defines a write kind.
+    nearMiss: {
+      files: {
+        ...CLIENT_API,
+        "web/src/features/issues.ts": `import { api } from "../api/client";\nimport { defineWriteKind } from "./writes/write-store";\nexport const issues = defineWriteKind({ send: () => api.get() });\n`,
+        "web/src/features/writes/write-store.ts":
+          "export function defineWriteKind<T>(kind: T): T {\n  return kind;\n}\n",
+      },
+    },
+  },
+  "api-types-export": {
+    file: "web/src/api/types.ts",
+    hit: {
+      files: {
+        "web/src/api/types.ts": "export type One = string;\n",
+        "web/src/main.tsx": `export type { One } from "./api/types";\n`,
+      },
+    },
+    // The same export from another file of web/src/api.
+    nearMiss: {
+      files: {
+        "web/src/api/wire.ts": "export type One = string;\n",
+        "web/src/main.tsx": `export type { One } from "./api/wire";\n`,
+      },
+    },
+  },
+  "api-types-file": {
+    file: "web/src/api/types.ts",
+    hit: { files: { ...MAIN_ONLY, "web/src/api/types.ts": "export type One = string;\n" } },
+    // A file of the same name outside web/src/api.
+    nearMiss: { files: { ...MAIN_ONLY, "web/src/types.ts": "export type One = string;\n" } },
+  },
+  "ajv-import": {
+    file: "web/src/main.tsx",
+    hit: {
+      files: {
+        ...AJV,
+        "web/src/main.tsx": `import Ajv2020 from "ajv/dist/2020";\nexport const used = Ajv2020;\n`,
+      },
+    },
+    // A package whose name only starts with ajv.
+    nearMiss: {
+      files: {
+        ...AJV,
+        "web/src/main.tsx": `import addFormats from "ajv-formats";\nexport const used = addFormats;\n`,
+      },
+    },
+  },
+  "assertion-of-any-or-unknown": {
+    file: "web/src/main.tsx",
+    hit: {
+      files: {
+        "web/src/main.tsx":
+          "export const parse = (text: string) => JSON.parse(text) as { a: string };\n",
+      },
+    },
+    // An assertion whose operand has a type of its own.
+    nearMiss: {
+      files: { "web/src/main.tsx": "export const parse = (text: string) => text as string;\n" },
+    },
+  },
+  "client-route-method": {
+    file: "web/src/api/client.ts",
+    hit: {
+      files: {
+        "web/src/api/client.ts":
+          "export class DispatchApiClient {\n  send() {\n    return 1;\n  }\n  listIssues() {\n    return 2;\n  }\n}\n",
+        "web/src/main.tsx": `export { DispatchApiClient } from "./api/client";\n`,
+      },
+    },
+    // The same method, private.
+    nearMiss: {
+      files: {
+        "web/src/api/client.ts":
+          "export class DispatchApiClient {\n  send() {\n    return 1;\n  }\n  private listIssues() {\n    return 2;\n  }\n}\n",
+        "web/src/main.tsx": `export { DispatchApiClient } from "./api/client";\n`,
+      },
+    },
+  },
+  "e2e-api-route-literal": {
+    file: "e2e/api.ts",
+    hit: { files: { ...MAIN_ONLY, "e2e/api.ts": `export const route = "/api/v1/issues";\n` } },
+    // The same literal in another file of e2e/.
+    nearMiss: {
+      files: { ...MAIN_ONLY, "e2e/routes.ts": `export const route = "/api/v1/issues";\n` },
+    },
+  },
+  "event-head-read": {
+    file: "web/src/main.tsx",
+    hit: {
+      files: {
+        "web/src/main.tsx":
+          "export const head = (whoami: { event_head: string }) => whoami.event_head;\n",
+      },
+    },
+    // The property named in a type and written in an object literal, never read.
+    nearMiss: {
+      files: {
+        "web/src/main.tsx": `export const whoami: { event_head: string } = { event_head: "0" };\n`,
+      },
+    },
+  },
+  "event-refresh-rule": {
+    file: "web/src/api/event-refresh.ts",
+    hit: {
+      files: {
+        "web/src/api/event-refresh.ts": REFRESH_RULE,
+        "web/src/main.tsx": `export { refresh } from "./api/event-refresh";\n`,
+      },
+    },
+    // The same rule in another file.
+    nearMiss: {
+      files: {
+        "web/src/features/refresh.ts": REFRESH_RULE,
+        "web/src/main.tsx": `export { refresh } from "./features/refresh";\n`,
+      },
+    },
+  },
+  "fetch-to-dispatch": {
+    file: "web/src/main.tsx",
+    hit: { files: { "web/src/main.tsx": `export const load = () => fetch("/api/v1/issues");\n` } },
+    // The same call in the client module.
+    nearMiss: {
+      files: {
+        "web/src/api/client.ts": `export const load = () => fetch("/api/v1/issues");\n`,
+        "web/src/main.tsx": `export { load } from "./api/client";\n`,
+      },
+    },
+  },
+  "hand-written-shapes-file": {
+    file: "web/src/api/hand-written-shapes.md",
+    hit: { extraExistingFiles: ["web/src/api/hand-written-shapes.md"], files: MAIN_ONLY },
+    // A file of the same name outside web/src/api.
+    nearMiss: { extraExistingFiles: ["web/src/hand-written-shapes.md"], files: MAIN_ONLY },
+  },
+  "hand-written-wire-type": {
+    file: "web/src/main.tsx",
+    hit: {
+      files: {
+        "web/src/main.tsx": "export interface HandIssue {\n  id: string;\n  title: string;\n}\n",
+      },
+      openapiDocs: [SAMPLE_OPENAPI],
+    },
+    // One property is no property of the schema.
+    nearMiss: {
+      files: {
+        "web/src/main.tsx":
+          "export interface LocalIssue {\n  id: string;\n  localOnly: boolean;\n}\n",
+      },
+      openapiDocs: [SAMPLE_OPENAPI],
+    },
+  },
+  "query-key-literal": {
+    file: "web/src/main.tsx",
+    hit: { files: { "web/src/main.tsx": `export const issues = { queryKey: ["issues"] };\n` } },
+    // The same key, named rather than written in place.
+    nearMiss: {
+      files: {
+        "web/src/main.tsx": `const key = ["issues"];\nexport const issues = { queryKey: key };\n`,
+      },
+    },
+  },
+  "shared-worker": {
+    file: "web/src/main.tsx",
+    hit: {
+      files: {
+        "web/src/main.tsx": `export const worker = () => new SharedWorker("/worker.js");\n`,
+      },
+    },
+    // The name in a string.
+    nearMiss: { files: { "web/src/main.tsx": `export const worker = "SharedWorker";\n` } },
+  },
+  "tab-storage-shape-import": {
+    file: "web/src/features/consumer.ts",
+    hit: {
+      files: {
+        ...TAB_STORAGE,
+        "web/src/features/consumer.ts": `import { shape } from "./writes/tab-storage";\nexport const consumer = shape;\n`,
+      },
+    },
+    // Another name of the same module.
+    nearMiss: {
+      files: {
+        ...TAB_STORAGE,
+        "web/src/features/consumer.ts": `import { readTabStorage } from "./writes/tab-storage";\nexport const consumer = readTabStorage;\n`,
+      },
+    },
+  },
+  "zod-import": {
+    file: "web/src/main.tsx",
+    hit: {
+      files: { ...ZOD, "web/src/main.tsx": `import { z } from "zod";\nexport const used = z;\n` },
+    },
+    // The same import in a unit test that the entry point reaches.
+    nearMiss: {
+      files: {
+        ...ZOD,
+        "web/src/main.test.ts": `import { z } from "zod";\nexport const used = z;\n`,
+        "web/src/main.tsx": `export { used } from "./main.test";\n`,
+      },
+    },
+  },
+};
+
+describe("each breach kind of the census", () => {
+  for (const kind of CENSUS_KINDS.filter((each) => each.role === "breach")) {
+    test(`${kind.id}: the census counts a planted hit once, in its file, and its near miss not at all`, () => {
+      const planted = PLANTED[kind.id];
+      if (planted === undefined) throw new Error(`no planted hit and near miss for ${kind.id}`);
+      const hit = createVirtualTree(planted.hit);
+      const nearMiss = createVirtualTree(planted.nearMiss);
+
+      expect([hit.unknownReasons, nearMiss.unknownReasons]).toEqual([[], []]);
+      expect(runCensus(hit, kind.group).hits[kind.id]?.map((each) => each.file)).toEqual([
+        planted.file,
+      ]);
+      expect(runCensus(nearMiss, kind.group).counts[kind.id]).toBe(0);
+    });
+  }
 });

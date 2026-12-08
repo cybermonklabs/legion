@@ -38,10 +38,9 @@
  *
  *  Every value is shell-quoted, since a `DATABASE_URL` carries characters a reader would
  *  otherwise have to think about (`scripts/shell-quote.ts`). */
-
 import { shellQuote } from "../scripts/shell-quote";
-import { armsStopListener } from "../scripts/signal-ignores";
 import { startStacks, stopStacks } from "./harness-pool";
+import { armsStopListener } from "./signal-ignores";
 
 // SIGINT, SIGHUP and SIGQUIT are this script's own once the stack is up: the pool hands SIGINT
 // back then (`e2e/harness-pool.ts`, `unwatchInterrupt`), a closing terminal sends SIGHUP and its
@@ -63,7 +62,7 @@ import { startStacks, stopStacks } from "./harness-pool";
 // ignores SIGINT, gets no listener here and none from the pool: a listener would end the script on
 // the signal it was started to outlive, since taking one off brings back the default action, not
 // the ignore. Where that cannot be read, no SIGHUP or SIGQUIT listener is armed either
-// (`armsStopListener`, scripts/signal-ignores.ts).
+// (`armsStopListener`, e2e/signal-ignores.ts).
 const stopSignals = ["SIGINT", "SIGHUP", "SIGQUIT"] as const;
 const interrupted = Promise.withResolvers<void>();
 for (const signal of stopSignals) {

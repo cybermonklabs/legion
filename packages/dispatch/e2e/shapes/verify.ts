@@ -19,11 +19,11 @@
 import { copyFileSync, readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 
-import { armsStopListener } from "../../scripts/signal-ignores";
 import { startStacks, stopStacks } from "../harness-pool";
 import { harnessPort, harnessVariables } from "../harness-ports";
 import { shapeVariable, stackSubjectsFile } from "../harness-shape";
 import { isShapeName, type ShapeCounts, type ShapeName, shapeNamed, shapeNames } from "../shapes";
+import { armsStopListener } from "../signal-ignores";
 import {
   artifactsOf,
   blockTypes,
@@ -543,7 +543,7 @@ async function main(): Promise<number> {
   // stops the stack and then sends the signal again. While the stack is up, the harness pool
   // answers SIGTERM and SIGHUP itself (`e2e/harness-pool.ts`) and sends the signal again, which
   // then finds this listener alone. A signal this process was started with ignored gets no
-  // listener, as the pool arms none (`scripts/signal-ignores.ts`): `e2e/tools/tab-work.ts`'s rule.
+  // listener, as the pool arms none (`e2e/signal-ignores.ts`): `e2e/tools/tab-work.ts`'s rule.
   const endSignals = ["SIGTERM", "SIGINT", "SIGHUP"] as const;
   let ending = false;
   const onEndSignal = (signal: (typeof endSignals)[number]): void => {
