@@ -387,6 +387,10 @@ func TestEachCallerFieldIsRedacted(t *testing.T) {
 					`,"command":["curl",` + quoted(strings.Repeat("a", 248)+gitHubToken[:8]) + `,` + quoted(awsKey) + `],"secrets":[` + quoted(slackToken) + `]}`,
 				kept: []string{"WORKER_TOKEN", belowEight, aboveEight}},
 			{kind: audit.KindRequestDenied, detail: `{"detail":` + quoted(callerText) + `,"record_id":"rec-1"}`, kept: []string{"rec-1"}},
+			{kind: audit.KindRequestGranted,
+				detail: `{"judge_evidence":{"issue_key":` + quoted(callerText) + `,"names":[{"name":` + quoted(callerText) + `}]}}`},
+			{kind: audit.KindGrantUsed,
+				detail: `{"incarnation":` + quoted(callerText) + `,"values":[{"name":` + quoted(callerText) + `,"value_version":` + quoted(callerText) + `}]}`},
 			{kind: audit.KindRequestJudged,
 				detail: `{"model":"m-1","reason":` + quoted(callerText) + `,"raw_answer":` + quoted(callerText) + `,"error":` + quoted(callerText) +
 					`,"calls":[{"key":"DEEL_API_KEY","reason":` + quoted(callerText) + `,"error":` + quoted(callerText) + `,"verdict":"denied"}],` +
@@ -423,7 +427,14 @@ func TestEachCallerFieldIsRedacted(t *testing.T) {
 				if field.typ == reflect.TypeFor[audit.Kind]() || field.typ == reflect.TypeFor[audit.AdoptionRule]() || strings.HasSuffix(field.name, ".Actor") {
 					continue
 				}
-				plant(reach(event, field.path), gitHubToken, redact)
+				text := gitHubToken
+				if strings.HasPrefix(field.name, "RequestDecided.Detail.JudgeEvidence.") ||
+					field.name == "GrantUsed.Incarnation" || strings.HasPrefix(field.name, "GrantUsed.Values.") {
+					// R13 evidence passes through the archive's redactor too; valid fixed-form
+					// values contain no credential, so the row still projects to itself.
+					text = "kept-" + field.name
+				}
+				plant(reach(event, field.path), text, redact)
 			}
 			row := rowOf(t, event.Interface().(audit.Event))
 			projected, err := audit.ProjectDetail(row.Kind, row.Detail)

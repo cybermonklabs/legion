@@ -3064,10 +3064,13 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 	// request's own signed reason (record.IssueKeyInReason): the judge's reasoning is held to the
 	// issue the requester signed for, and a grant of another issue goes to its person. Until
 	// INFRA-7995 stores each name's decision, the whole request does.
+	var issueKey string
 	if who.posted != nil && approve {
-		if failed := issueOfEachGrant(obj.Reason, who.posted.grantReasons); failed != nil {
+		key, failed := issueOfEachGrant(obj.Reason, who.posted.grantReasons)
+		if failed != nil {
 			return m.handOverPosted(ctx, tx, enr, requestID, who, ErrVerdictIssueMismatch, failed)
 		}
+		issueKey = key
 	}
 	// The names of an approval and of the judge's refusal, which a restricted member's denial,
 	// currentPolicyAdmits, record.MayJudge, the target check and decidedUnder all read from this
@@ -3183,6 +3186,9 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 		Detail: audit.RequestDecisionDetail{
 			Detail: detail, PolicyRevision: revisionText(set.Head.Revision), RecordID: recordID, ScopeDigest: digest,
 		},
+	}
+	if next == "granted" && who.posted != nil {
+		decision.Detail.JudgeEvidence = judgedGrantEvidence(set, requested, who, grantID, requestID, digest, issueKey)
 	}
 	events := []audit.Event{decision}
 	// judged is the row the judge's verdict goes in as, built once here and logged below from

@@ -680,7 +680,8 @@ func writerVariant(v string, d map[string]any, actor string) bool {
 		return decided && has("policy_revision") && has("prompt_digest") && has("scope_digest")
 	case "{detail, record_id}, actor human", "{detail, policy_revision, record_id, scope_digest}, actor human":
 		return writerKeysExactly(d, v) && strings.HasPrefix(actor, "human:")
-	case "{detail, record_id}, actor judge", "{detail, policy_revision, record_id, scope_digest}, actor judge":
+	case "{detail, record_id}, actor judge", "{detail, policy_revision, record_id, scope_digest}, actor judge",
+		"{detail, judge_evidence, policy_revision, record_id, scope_digest}, actor judge":
 		return writerKeysExactly(d, v) && strings.HasPrefix(actor, "judge:")
 	case "{detail, record_id}, actor broker:policy", "{detail, policy_revision, record_id, scope_digest}, actor broker:policy":
 		return writerKeysExactly(d, v) && actor == "broker:policy"

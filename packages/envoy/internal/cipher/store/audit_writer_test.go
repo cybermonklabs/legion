@@ -102,7 +102,7 @@ var everyAuditRow = []auditRow{
 	{"request.judged", "requests.Machine.handOverPosted", "issue mismatch: checks + issue, applied false, not_applied"},
 	// No decision of {detail, record_id} alone: every decision binds scope_digest and names its policy_revision.
 	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor human"},
-	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, policy_revision, record_id, scope_digest}, actor judge"},
+	{"request.granted", "requests.Machine.applyDecisionAttempt", "{detail, judge_evidence, policy_revision, record_id, scope_digest}, actor judge"},
 	{"request.granted", "requests.Machine.applyDecisionAttempt", "with scope_digest and policy_revision"},
 	// No decision without policy_revision: the fence refuses revision 0 (requests/policy_fence.go; cmd/cipherd/main.go, loader.Revisions = st).
 	// No decision of {detail, record_id} alone: every decision binds scope_digest and names its policy_revision.

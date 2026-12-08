@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/placeholder"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/proxyrules"
+	"github.com/sjawhar/envoy/internal/cipher/secretstore"
 )
 
 // profilesCommand and profilesCheckCommand are the two words that read a profiles file instead of
@@ -139,6 +140,9 @@ const removedAirlockCheckCommand = "airlock-check"
 // see none reads the list. With --secrets-json it writes each secret's proxy and proxy-narrowed
 // tags and each name behind the proxy under the old file, with how the file serves it, and exits 1
 // when one leaves it.
+// It also prints every served name's fingerprint with --secrets-json, including generated
+// GitHub access words, through policy.Profiles.ProjectTags, which applies the live policy's
+// naming and fingerprint rules without reading a value.
 // The old file is decoded and held to no rule (policy.DecodeProfiles): it may be one this broker
 // refuses, proxy blocks the kinds replaced among them (policy.Profiles.LegacyProxy), and the report
 // would otherwise refuse the pull request that moves it to kinds.
@@ -348,6 +352,7 @@ func runProfilesCheck(args []string, stdout, stderr io.Writer) int {
 		if leaving := writeServed(stdout, old, now, tags, oldName, path); len(leaving) > 0 {
 			refusals = append(refusals, fmt.Sprintf("%s leaving the proxy: %s", counted(len(leaving), "name"), strings.Join(leaving, ", ")))
 		}
+		writeFingerprints(stdout, now, tags)
 	}
 	if compared {
 		refusals = append(refusals, orderFaults(old, now, oldName, configChanges)...)
@@ -1140,4 +1145,17 @@ func writeServed(out io.Writer, old, now policy.Profiles, tags *storeTags, oldNa
 		fmt.Fprintf(out, "%s: %s leaving the proxy\n", profilesCheckName, counted(len(leaving), "name"))
 	}
 	return leaving
+}
+
+// writeFingerprints prints the policy's tag-only projection, including generated access words.
+// No naming or fingerprint rule is reproduced in the command.
+func writeFingerprints(out io.Writer, file policy.Profiles, tags *storeTags) {
+	listings := make(map[string]secretstore.Listing, len(tags.secrets))
+	for name, annotations := range tags.secrets {
+		listings[name] = secretstore.Listing{Source: tags.sources[name], Tags: annotations}
+	}
+	served := file.ProjectTags(listings)
+	for _, name := range slices.Sorted(maps.Keys(served.Secrets)) {
+		fmt.Fprintf(out, "fingerprint %q: %q\n", name, served.Secrets[name].ProfileDigest)
+	}
 }

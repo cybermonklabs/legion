@@ -47,7 +47,8 @@ var (
 	}
 	grantUsedShape = map[string]fieldRule{
 		"airlock": ruleKeep, "names": ruleKeep, "policy_revision": ruleKeep,
-		"incarnation": ruleKeep, "values": ruleKeep,
+		// R13 evidence is redacted too: a changed fixed-form value is refused by the projector.
+		"incarnation": ruleText, "values": ruleText,
 		"reason": ruleText, "call_reason": ruleText, "command": ruleCommand,
 	}
 	requestCreatedShape = map[string]fieldRule{
@@ -60,6 +61,7 @@ var (
 	// is the judge's refusal where the judge decided.
 	requestEndShape = map[string]fieldRule{
 		"reason": ruleKeep, "record_id": ruleKeep, "policy_revision": ruleKeep, "scope_digest": ruleKeep, "detail": ruleText,
+		"judge_evidence": ruleText,
 	}
 	judgedShape = map[string]fieldRule{
 		"applied": ruleKeep, "applied_unknown": ruleKeep, "asked": ruleKeep, "checks": ruleKeep, "model": ruleKeep,

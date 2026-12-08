@@ -317,6 +317,11 @@ a profile with a `proxy` string is held to all the file decides of it, and each 
 in a file that declares a kind, gets an `UNKNOWN` line naming it; a run that refuses nothing then
 exits 3 after the whole report, so a caller that cannot read the store can accept 3 and still fail
 on 1.
+With `--secrets-json`, it prints `fingerprint "<name>": "<digest>"` for each served name, in name order.
+Generated dotted GitHub App access-word names are included, with the same profiles and fingerprints the live policy derives.
+The digest is the same `policy.Secret.ProfileDigest` a broker serving the file and tags records, including a source's scopes and judge tags where they affect its profile.
+An unfingerprinted name prints `""`; a source replaced by profiles and a `dpop` capability print no secret fingerprint.
+The check reads no value, so these fingerprints assume the listed sources have values the broker can serve.
 With `--against`, it lists under `widens` each row of a name's `allow` under the file that its
 `allow` under the old file does not cover, for each name behind the proxy under both files (its
 profile's own `allow`, else its kind's, else its proxy block's; a missing `allow` allows every
@@ -512,6 +517,14 @@ The caller `judge` holds one power, `judgesRequests` (`internal/cipher/api/route
   `cipher-judge replay` reads it for each key it replays.
 
 Each `request.created` row records the projects the requester's credential named (`projects`) and the target's locations (`target_locations`), which a replay of the request reads.
+A committed judge grant's `request.granted` detail also records typed `judge_evidence`, schema version 1.
+It freezes the grant and request ids, the six content members of the policy head identity, the scope digest, the issue key read from the accepted verdict reason, the model and the prompt digest.
+Each granted name records who decided it (`judge`, or `automatic` for a name the session got at once), whether delivery is `airlock` or `released`, and its served profile fingerprint.
+A name with a target kind also records that target's kind and canonical `target_resources`: lower-case, sorted and unique, with one `account/repository` entry per GitHub repository.
+A name with no target kind has neither target field.
+The decision transaction writes this evidence through the same typed audit writer as the grant and its `request.judged` row.
+Per-name person decisions and mixed person/judge grants have no producer yet.
+
 The judge's fixed check `issue` reads those credential projects from the held answer, never from a key's `dispatch-project` tag.
 After the six checks and its Dispatch reads, a run records `issue`, then `target`, then `admitted`; a failed Dispatch read is `dispatch` before `issue`.
 The reason must name an issue Dispatch holds, whose status is not `done` and whose project the credential names.

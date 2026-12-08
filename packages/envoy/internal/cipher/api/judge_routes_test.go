@@ -15,6 +15,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -24,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
+	"github.com/sjawhar/envoy/internal/cipher/audit"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/policy"
 	"github.com/sjawhar/envoy/internal/cipher/policy/policytest"
@@ -61,7 +63,12 @@ type judgeRig struct {
 
 func newJudgeRig(t *testing.T, adjust func(*api.Deps)) *judgeRig {
 	t.Helper()
-	ts := newTestServerWith(t, func(d *api.Deps) {
+	return newProfiledJudgeRig(t, "", adjust)
+}
+
+func newProfiledJudgeRig(t *testing.T, file string, adjust func(*api.Deps)) *judgeRig {
+	t.Helper()
+	ts := newProfiledTestServer(t, file, func(d *api.Deps) {
 		withJudge(t)(d)
 		d.APIAccounts[inCluster(judgeAccount)] = ciphertest.Caller(t, judgeCaller)
 		d.APIAccounts[inCluster(reviewAccount)] = ciphertest.Caller(t, reviewCaller)
@@ -715,6 +722,152 @@ func TestAGrantWhoseVerdictReasonNamesAnotherIssueCommitsNothing(t *testing.T) {
 			last := judged.Checks[len(judged.Checks)-1]
 			if last.Check != wire.CheckIssue || last.Passed || last.Detail == "" || judged.Applied != false {
 				t.Fatalf("the hand-over row's checks = %+v, applied %v; want the failed check issue last, saying why, and applied false", judged.Checks, judged.Applied)
+			}
+		})
+	}
+}
+
+// TestAGrantRecordsTheIssueOfItsVerdictReason checks the evidence written by the grant's own
+// transaction, including both repositories of its target and automatic names beside a judge key.
+// A verdict naming another issue, or none, hands over with one issue check and no grant.
+func TestAGrantRecordsTheIssueOfItsVerdictReason(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name, reason string
+		profile      bool
+		probe        bool
+		probeAirlock bool
+		taken        bool
+	}{
+		{name: "the request's issue", reason: judgedIssue + " permits these repository reads", profile: true, taken: true},
+		{name: "another open issue", reason: "ACME-8 permits these repository reads", profile: true},
+		{name: "no issue", reason: "the plan permits these repository reads", profile: true},
+		{name: "a released judged name", reason: judgedIssue + " permits the export", taken: true},
+		{name: "AIRLOCK_JUDGE_PROBE behind the airlock", reason: judgedIssue + " permits the probe", probe: true, probeAirlock: true, taken: true},
+		{name: "AIRLOCK_JUDGE_PROBE released beside an automatic airlock name", reason: judgedIssue + " permits the probe", probe: true, taken: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			file := policytest.KindsFile()
+			if row.profile {
+				file = policytest.KindsFile(`{"name":"DEEL_API_KEY","proxy":"github"}`)
+			}
+			r := newProfiledJudgeRig(t, file, nil)
+			names := []string{"DEEL_API_KEY"}
+			locations := []string{"https://github.com/acme/Widgets", "https://github.com/acme/Library"}
+			if row.probe {
+				probe := policytest.Judged(policytest.Secret("AIRLOCK_JUDGE_PROBE", testApprover, policy.TierHuman, "probe-v1"), 900, "grant the probe")
+				delete(probe.Tags, policy.TagTarget)
+				if row.probeAirlock {
+					probe = policytest.Proxied(probe, "github")
+				} else {
+					r.retag(t, policytest.Proxied(policytest.Secret("WORKER_TOKEN", policy.OwnerShared, policy.TierAgent, "worker-v1"), "github"))
+				}
+				r.retag(t, probe)
+				names, locations = []string{"AIRLOCK_JUDGE_PROBE", "WORKER_TOKEN"}, nil
+			}
+			enrollmentID, key := r.newSessionEnrollment(t, "evidence-"+uuid.NewString(), testApprover)
+			details := make([]record.AuthorizationDetail, len(names))
+			for i, name := range names {
+				details[i] = record.AuthorizationDetail{Type: record.KindAgentSecret, Identifier: name, Actions: []string{"inject"}, Locations: locations}
+			}
+			signed, err := record.Sign(key, r.URL, details, judgedReason, "", new(600), time.Now())
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, body := r.session(t, key, enrollmentID, http.MethodPost, "/v1/requests", map[string]any{"request": signed})
+			created := decode[wireCreateRequestResponse](t, body)
+			if status != http.StatusOK || created.State != "pending" || created.RecordID == nil || created.JudgeDeciding == nil || !*created.JudgeDeciding {
+				t.Fatalf("create the judged request: %d %s", status, body)
+			}
+			h := heldRequest{recordID: *created.RecordID, requestID: created.RequestID, enrollmentID: enrollmentID, key: key}
+			read := r.heldRecord(t, h.recordID)
+			set := r.machine.Policy.Get()
+			verdict := verdictOn(read, wire.VerdictGrant, row.reason)
+			verdict.Checks = append(verdict.Checks, wire.JudgeCheck{Check: wire.CheckIssue, Passed: true})
+			status, body = r.post(t, verdict)
+			if !row.taken {
+				requireConflict(t, "a grant naming "+row.name, status, body, wire.CodeVerdictIssueMismatch)
+				judged := r.requireHandedOver(t, h)
+				last := judged.Checks[len(judged.Checks)-1]
+				if last.Check != wire.CheckIssue || last.Passed || last.Detail == "" || judged.Applied != false {
+					t.Fatalf("the hand-over row = %+v; want one failed issue check and applied false", judged)
+				}
+				return
+			}
+			if got := decode[wire.JudgeVerdictResponse](t, body); status != http.StatusOK || got.Verdict != requests.JudgedGranted {
+				t.Fatalf("commit the judged grant: %d %s; want 200 granted", status, body)
+			}
+			written := r.written(t, h.requestID)
+			if written.grants != 1 || count(written.kinds, "request.granted") != 1 {
+				t.Fatalf("committed %d grants and rows %v; want one grant and one request.granted row", written.grants, written.kinds)
+			}
+			var grantID string
+			var raw []byte
+			if err := r.Store.Pool.QueryRow(t.Context(), `select grant_id::text, detail from audit where kind='request.granted' and request_id=$1`, h.requestID).Scan(&grantID, &raw); err != nil {
+				t.Fatal(err)
+			}
+			var detail audit.GrantedEvidence
+			if err := json.Unmarshal(raw, &detail); err != nil {
+				t.Fatal(err)
+			}
+			head := policy.NewHeadIdentity(set.Head)
+			want := &audit.GrantEvidence{
+				Version: audit.EvidenceVersion, GrantID: grantID, RequestID: h.requestID,
+				Policy: audit.PolicyIdentity{Revision: head.Revision, SnapshotDigest: head.SnapshotDigest,
+					ProfileGeneration: head.ProfileGeneration, ProfileFileDigest: head.ProfileFileDigest,
+					ConfigurationDigest: head.ConfigurationDigest, DescriptorVersion: head.DescriptorVersion},
+				ScopeDigest: read.ScopeDigest, IssueKey: judgedIssue, Model: verdictModel, PromptDigest: promptDigest,
+			}
+			target, err := record.ParseTarget(locations)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := requests.ScopeDigest(set, h.recordID, names, new(600), target); got != read.ScopeDigest {
+				t.Fatalf("held scope digest %s; broker state computes %s", read.ScopeDigest, got)
+			}
+			slices.Sort(names)
+			for _, name := range names {
+				entry := audit.NameEvidence{Name: name, DecidedBy: audit.DecidedByJudge, Delivery: audit.DeliveryReleased, Fingerprint: set.Secrets[name].ProfileDigest}
+				if name == "WORKER_TOKEN" {
+					entry.DecidedBy = audit.DecidedByAutomatic
+				}
+				if set.ProxyRules().Lookup(name) != nil {
+					entry.Delivery = audit.DeliveryAirlock
+				}
+				if len(locations) > 0 {
+					entry.TargetKind, entry.TargetResources = record.TargetGitHubRepository, audit.TargetResources{"acme/library", "acme/widgets"}
+				}
+				want.Names = append(want.Names, entry)
+			}
+			if head.Revision == "0" || head.ProfileFileDigest == "" || row.profile && want.Names[0].Fingerprint == "" {
+				t.Fatalf("fixture has no committed revision, profile file digest or profile fingerprint: %+v", want)
+			}
+			if detail.PolicyRevision != head.Revision || !reflect.DeepEqual(detail.Evidence, want) {
+				t.Fatalf("request.granted evidence = %+v; want %+v (detail %s)", detail.Evidence, want, raw)
+			}
+			projected, err := audit.ProjectDetail(audit.KindRequestGranted, raw)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var after audit.GrantedEvidence
+			if err := json.Unmarshal(projected, &after); err != nil || !reflect.DeepEqual(after, detail) {
+				t.Fatalf("projection changed the grant evidence: %s, %v", projected, err)
+			}
+			if row.probe {
+				var fields struct {
+					Evidence struct {
+						Names []map[string]json.RawMessage `json:"names"`
+					} `json:"judge_evidence"`
+				}
+				if err := json.Unmarshal(raw, &fields); err != nil {
+					t.Fatal(err)
+				}
+				for _, name := range fields.Evidence.Names {
+					if name["target_kind"] != nil || name["target_resources"] != nil {
+						t.Fatalf("a name with no target holds target fields: %s", raw)
+					}
+				}
 			}
 		})
 	}

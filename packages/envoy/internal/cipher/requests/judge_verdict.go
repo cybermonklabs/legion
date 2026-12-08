@@ -359,15 +359,16 @@ func verdictDetail(v wire.JudgeVerdict) audit.Judged {
 	return detail
 }
 
-// issueOfEachGrant is the failed wire.CheckIssue of a posted grant one of whose granted keys'
-// reasons names another issue key than the request's signed reason (record.IssueKeyInReason), or
-// names none, and nil where each names the signed reason's issue. A signed reason that names no
-// issue gets no judged grant at all.
-func issueOfEachGrant(signed string, reasons []string) *wire.JudgeCheck {
+// issueOfEachGrant reads the committed verdict reasons' issue key (record.IssueKeyInReason).
+// Each granted key must name the issue of the request's signed reason; otherwise it answers the
+// failed wire.CheckIssue and no key. A signed reason that names no issue gets no judged grant.
+func issueOfEachGrant(signed string, reasons []string) (string, *wire.JudgeCheck) {
 	want := record.IssueKeyInReason(signed)
+	var key string
 	for _, reason := range reasons {
-		got := record.IssueKeyInReason(reason)
+		got := record.IssueKeyInReason(record.Sanitize(reason, record.MaxReasonRunes))
 		if want != "" && got == want {
+			key = got
 			continue
 		}
 		detail := fmt.Sprintf("the verdict's reason names the issue %s, not %s, the issue of the request's signed reason", got, want)
@@ -377,9 +378,9 @@ func issueOfEachGrant(signed string, reasons []string) *wire.JudgeCheck {
 		case got == "":
 			detail = fmt.Sprintf("the verdict's reason names no issue, not %s, the issue of the request's signed reason", want)
 		}
-		return &wire.JudgeCheck{Check: wire.CheckIssue, Detail: detail}
+		return "", &wire.JudgeCheck{Check: wire.CheckIssue, Detail: detail}
 	}
-	return nil
+	return key, nil
 }
 
 // handOverPosted ends, in the decision's own transaction tx, a posted grant or refusal it does not

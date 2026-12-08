@@ -695,10 +695,11 @@ func nameKindFault(s Secret) (reason, detail string) {
 // readers, in the load's order: its name against the access words' shape (wordNameFault); its
 // owner tag, where it has one, as the load classifies it (ownershipOf), held to its name's
 // namespace under p's (namespaceFault); its max-grant, default-grant and type tags, the type with
-// the old kind tag beside it, frozen into its Source (grantAndType); and its proxy-narrowed and
-// proxy tags against p's kinds (proxyTags), which give it its kind, its way and its fingerprint,
-// and hold its name to that kind (nameKindFault). It answers the reason and detail the load
-// refuses the secret for by one of those, and "" for none. It reads no other tag, so a secret it
+// the old kind tag beside it, frozen into its Source (grantAndType); its scopes and judge tags
+// (ParseScopes, ParseJudge); and its proxy-narrowed and proxy tags against p's kinds (proxyTags),
+// which give it its kind, its way and its fingerprint, and hold its name to that kind
+// (nameKindFault). It answers the reason and detail the load refuses the secret for by one of
+// those, and "" for none. It reads no other tag, so a secret it
 // answers no reason for may still be refused for its tier or the rest, and one with no owner tag,
 // which the load refuses for it and this does not report, takes no namespace rule; and it writes
 // no line where the load writes LegacyTypeTagMessage. The check lists no registered service, so an
@@ -720,10 +721,78 @@ func (p Profiles) SecretOfTags(name, storeSource string, tags map[string]string)
 	if _, reason := grantAndType(&s, tags, func() string { return TypeFromTags(tags) }); reason != "" {
 		return Secret{}, reason, ""
 	}
+	if raw, tagged := tags[TagScopes]; tagged {
+		var err error
+		if s.Scopes, err = ParseScopes(raw); err != nil {
+			return Secret{}, ReasonScopesMalformed, ""
+		}
+	}
+	if raw, tagged := tags[TagJudge]; tagged {
+		var err error
+		if s.Judge, err = ParseJudge(raw); err != nil {
+			return Secret{}, ReasonJudgeOutOfRange, ""
+		}
+	}
 	if reason, detail := proxyTags(p, &s, tags); reason != "" {
 		return Secret{}, reason, detail
 	}
 	return s, "", ""
+}
+
+// ProjectTags applies the broker's profiles, including generated access words, to listed source
+// tags without reading any value. listings is keyed by the policy name, not the store id.
+// As SecretOfTags does, it assumes the deployment admits each service; it also assumes each
+// source has a usable value on the agent-secrets key. It cannot check those facts from tags.
+func (p Profiles) ProjectTags(listings map[string]secretstore.Listing) *Set {
+	stored := make(map[string]Secret, len(listings))
+	refused := make(map[string]Refusal)
+	for name, listing := range listings {
+		secret, reason, detail := p.SecretOfTags(name, listing.Source, listing.Tags)
+		if reason == "" {
+			secret, reason = profileSourceTags(secret, listing.Tags)
+		}
+		if reason != "" {
+			refused[slugOf(name)] = Refusal{Reason: reason, Detail: detail}
+			continue
+		}
+		stored[name] = secret
+	}
+	set := NewSet(stored)
+	set.Refused = refused
+	return p.apply(set, "", false)
+}
+
+// profileSourceTags reads the remaining tags profile application weighs, through the loader's
+// tag readers. Service names are checked by shape because the offline check has no registry.
+func profileSourceTags(secret Secret, tags map[string]string) (Secret, string) {
+	secret.Tier, secret.Guidance = tags[TagTier], tags[TagGuidance]
+	secret.SupersededBy = tags[TagSupersededBy]
+	var err error
+	if secret.GitHubOwners, err = GitHubOwnersFor(secret.Type(), tags[TagGitHubOwners]); err != nil {
+		if errors.Is(err, ErrGitHubOwnersMissing) {
+			return Secret{}, ReasonGitHubOwnersMissing
+		}
+		return Secret{}, ReasonGitHubOwnersMalformed
+	}
+	if raw, tagged := tags[TagRequesters]; tagged {
+		if rest, project, kinds := SplitGuards(raw); !(project || kinds) || rest != "" {
+			if secret.Requesters, err = ParseRequesterShapes(rest); err != nil {
+				return Secret{}, ReasonRequestersMalformed
+			}
+		}
+	}
+	if raw, tagged := tags[TagAdmin]; tagged {
+		if raw != AdminTrue {
+			return Secret{}, ReasonAdminMalformed
+		}
+		secret.Admin = true
+	}
+	if reason := TagRules(TagSet{Type: secret.Type(), Owner: secret.Owner, Tier: secret.Tier,
+		Requesters: secret.Requesters, Scopes: secret.Scopes, Admin: secret.Admin,
+		MaxGrant: secret.MaxGrant, Guidance: secret.Guidance}); reason != "" {
+		return Secret{}, reason
+	}
+	return secret, ""
 }
 
 // grantAndType reads a secret's max-grant (ParseMaxGrant), default-grant and type tags from tags

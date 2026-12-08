@@ -1584,3 +1584,65 @@ func TestProfilesCheckComparesConfiguration(t *testing.T) {
 		}
 	})
 }
+
+// TestProfilesCheckPrintsEachFingerprint compares the command's fingerprints with a serving
+// broker's own policy, including source tags that change a profile's served fingerprint.
+func TestProfilesCheckPrintsEachFingerprint(t *testing.T) {
+	t.Parallel()
+	const file = `{"namespaces":["legion"],"kinds":[
+		{"name":"github","hosts":["api.github.com"],"ways":["swap","mint"],"allow":[{"method":"GET","pathPrefix":"/repos/"}]},
+		{"name":"gcp","hosts":["*.googleapis.com"],"ways":["mint"]}
+	],"profiles":[
+		{"name":"TOKEN_READ","source":"TOKEN_SOURCE","allow":[{"method":"GET","pathPrefix":"/repos/acme/"}]},
+		{"name":"GOOGLE_INHERITED","source":"GOOGLE_SOURCE","proxy":"gcp"},
+		{"name":"GOOGLE_SCOPED","source":"GOOGLE_SOURCE","proxy":"gcp","google":{"scopes":["cloud-platform"]}}
+	]}`
+	token := policytest.Proxied(policytest.Judged(policytest.Secret("TOKEN_SOURCE", faultOwner, policy.TierHuman, "token-value"), 900, "grant repository reads"), "github")
+	token.Tags[policy.TagProxyNarrowed] = policy.ProxyNarrowedTrue
+	google := policytest.TypeSecret("GOOGLE_SOURCE", faultOwner, policy.TierHuman, policy.TypeGoogleServiceAccount, policytest.TypeValue(policy.TypeGoogleServiceAccount))
+	google.Tags[policy.TagScopes] = "devstorage.read_only cloud-platform"
+	store := []memory.Secret{
+		token, google,
+		policytest.Proxied(policytest.Secret("TAG_ONLY", faultOwner, policy.TierAgent, "tagged-value"), "github"),
+		policytest.Secret("PLAIN_KEY", faultOwner, policy.TierAgent, "plain-value"),
+		policytest.Proxied(policytest.Judged(policytest.TypeSecret("github.legion", policy.OwnerShared, policy.TierHuman,
+			policy.TypeGitHubApp, policytest.TypeValue(policy.TypeGitHubApp)), 900, "grant repository reads"), "github"),
+		deleted(policytest.Secret("DELETED_KEY", faultOwner, policy.TierAgent, "deleted-value")),
+	}
+	served := policytest.ProfiledCurrent(t, memory.New(store...), file).Get()
+	if len(served.Refused) != 0 || len(served.Secrets) != 10 {
+		t.Fatalf("the broker serves %v, refuses %+v; want ten names, including five generated access words", slices.Sorted(maps.Keys(served.Secrets)), served.Refused)
+	}
+	for _, word := range policy.AccessWords() {
+		if _, held := served.Secrets["github.legion."+word]; !held {
+			t.Fatalf("the broker serves no generated access word %s", word)
+		}
+	}
+	code, stdout, stderr := runCheck(t, profilesFile(t, file), "--secrets-json", gcloudList(t, store))
+	if code != 0 || stderr != "" {
+		t.Fatalf("profiles check: exit %d, stderr %q; want exit 0", code, stderr)
+	}
+	var got []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if strings.HasPrefix(line, "fingerprint ") {
+			got = append(got, line)
+		}
+	}
+	var want []string
+	for _, name := range slices.Sorted(maps.Keys(served.Secrets)) {
+		want = append(want, fmt.Sprintf("fingerprint %q: %q", name, served.Secrets[name].ProfileDigest))
+	}
+	if !slices.Equal(got, want) {
+		t.Fatalf("profiles check fingerprints = %q; want the broker's %q", got, want)
+	}
+	for _, name := range []string{"TOKEN_READ", "GOOGLE_INHERITED", "GOOGLE_SCOPED", "TAG_ONLY"} {
+		if served.Secrets[name].ProfileDigest == "" {
+			t.Errorf("%s has no fingerprint, so its row compares no digest", name)
+		}
+	}
+	profiles := policytest.Profiles(t, file)
+	if served.Secrets["TOKEN_READ"].ProfileDigest == profiles.Digest("TOKEN_READ") ||
+		served.Secrets["GOOGLE_INHERITED"].ProfileDigest == profiles.Digest("GOOGLE_INHERITED") {
+		t.Fatal("the fixture's judge, narrowing and scopes tags did not change its served fingerprints")
+	}
+}

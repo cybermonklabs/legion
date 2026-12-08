@@ -383,11 +383,13 @@ type RequestDecided struct {
 // order of their keys, so its JSON is a grant-log line's raw detail as it always was. Detail is
 // the broker's words, or, for a request the model judge refused, the judge's refusal, which a
 // model wrote: the row holds it redacted (knownShapes).
+// A posted verdict's grant also records JudgeEvidence from the decision's fenced state.
 type RequestDecisionDetail struct {
-	Detail         string `json:"detail" source:"model"`
-	PolicyRevision string `json:"policy_revision,omitempty" source:"broker"`
-	RecordID       string `json:"record_id" source:"broker"`
-	ScopeDigest    string `json:"scope_digest" source:"broker"`
+	Detail         string         `json:"detail" source:"model"`
+	JudgeEvidence  *GrantEvidence `json:"judge_evidence,omitempty"`
+	PolicyRevision string         `json:"policy_revision,omitempty" source:"broker"`
+	RecordID       string         `json:"record_id" source:"broker"`
+	ScopeDigest    string         `json:"scope_digest" source:"broker"`
 }
 
 func (e RequestDecided) Row() (Row, error) {
