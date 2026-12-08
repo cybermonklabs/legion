@@ -4,6 +4,7 @@ go_library(
     name = "policy",
     srcs = [
         "current.go",
+        "current_effects.go",
         "evaluate.go",
         "githubaccess.go",
         "groups.go",
@@ -37,6 +38,7 @@ go_test(
     name = "policy_test",
     srcs = [
         "basegrid_test.go",
+        "current_effects_test.go",
         "current_test.go",
         "deployment_kinds_test.go",
         "export_test.go",

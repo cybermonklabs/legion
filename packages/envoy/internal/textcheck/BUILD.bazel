@@ -21,6 +21,7 @@ go_test(
         "host_picks_test.go",
         "lock_wait_reads_test.go",
         "parallel_rule_test.go",
+        "pending_readers_test.go",
         "readme_commands_test.go",
         "refusal_codes_test.go",
         "server_origins_test.go",

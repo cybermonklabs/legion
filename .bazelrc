@@ -82,10 +82,13 @@ build:race --@rules_go//go/config:race
 # args (modellive, moto), and forced-order.sh its own -tags odatrace to the host go, so neither
 # has a configuration here.
 build:e2e --@rules_go//go/config:tags=e2e
+build:heldreadsprocess --@rules_go//go/config:tags=heldreadsprocess
+build:hotreadsprocess --@rules_go//go/config:tags=hotreadsprocess
 build:memory --@rules_go//go/config:tags=memory
 build:multiprocess --@rules_go//go/config:tags=multiprocess
 build:natslive --@rules_go//go/config:tags=natslive
 build:pulumilive --@rules_go//go/config:tags=pulumilive
+build:rereadprocess --@rules_go//go/config:tags=rereadprocess
 build:serverchange --@rules_go//go/config:tags=serverchange
 build:smoke --@rules_go//go/config:tags=smoke
 build:twobuild --@rules_go//go/config:tags=twobuild
