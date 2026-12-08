@@ -147,6 +147,9 @@ func TestABurstOnOneSubjectPublishesOneFollowedWakeAnInterval(t *testing.T) {
 // TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack runs the real durable against a
 // listener grant that refuses wake publishes, then either gives the grant back or keeps it
 // denied through the final delivery. An unparseable delivery count cannot request redelivery.
+// The handler sends the denied delivery back for the standard retry delay (durableRetryDelay),
+// which the row reads in its NAK and does not wait out: once the grant is back, it asks the
+// server for the redelivery at once (ackWatch.redeliverNow).
 func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 	t.Parallel()
 	const warn = "listener followed-topic wake not stored"
@@ -158,12 +161,14 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			server, uri := testnats.StartConfig(t, listenerGrant(bus.LegionWakeTopic), []string{"-js"}, false)
-			client, err := bus.ConnectOwningStream([]string{asListenerUser(t, uri)}, heldClient(t, bus.WithReplicas(1))...)
+			uri = asListenerUser(t, uri)
+			client, err := bus.ConnectOwningStream([]string{uri}, heldClient(t, bus.WithReplicas(1))...)
 			if err != nil {
 				t.Fatalf("connect the listener's user: %v", err)
 			}
 			t.Cleanup(client.Close)
 			harness := newListenerDeliveryHarnessOn(t, client)
+			acks := watchAcks(t, uri)
 			const sessionID = "ses_followed_grant"
 			putWakeFollower(t, harness, sessionID, followedTeamTopic, true)
 			cfg := harness.config
@@ -198,9 +203,14 @@ func TestAFollowedWakeTheStreamDidNotStoreSendsTheMessageBack(t *testing.T) {
 				if first.NumDelivered != 1 || info.NumAckPending != 1 {
 					t.Fatalf("delivery %d left %d ack pending, want delivery 1 left pending for redelivery", first.NumDelivered, info.NumAckPending)
 				}
+				sentBack := acks.answer(t, run.consumer, run.seq, 1)
+				if !sentBack.waited(durableRetryDelay) {
+					t.Fatalf("the handler sent %s to the denied delivery, want a NAK asking the server to wait the retry delay, %s", sentBack, durableRetryDelay)
+				}
 				if err := server.Reload(t, listenerGrant()); err != nil {
 					t.Fatalf("give the listener its wake grant: %v", err)
 				}
+				acks.redeliverNow(t, sentBack)
 				second := testwait.Receive(t, "the handler to settle the redelivery", seen)
 				if second.NumDelivered != 2 || second.Sequence.Stream != first.Sequence.Stream {
 					t.Errorf("redelivery = %+v, want the second delivery of stream seq %d", second, first.Sequence.Stream)
