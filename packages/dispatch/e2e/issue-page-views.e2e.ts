@@ -172,9 +172,11 @@
  * each state of `INVENTORY_STATES` at 390×844 and 1440×900 and prints one JSON document between
  * `VIEWS-INVENTORY-BEGIN` and `VIEWS-INVENTORY-END`, with the commit it read (`git rev-parse
  * HEAD`) in its header, and writes it under the row's output directory too: a Job keeps no file,
- * and the fixture is written from the log. The check row reads the base's fixture,
- * `fixtures/issue-page-views-inventory.json`, always, and part N's, `fixtures/issue-page-views-
- * inventory-n.json`, where `VIEWS_INVENTORY_N=1`.
+ * and the fixture is written from the log. The check row always reads the base's fixture,
+ * `fixtures/issue-page-views-inventory.json`. It also reads `fixtures/issue-page-views-inventory-
+ * n.json` when the checkout holds N's `web/src/features/issue-page/VersionControl.tsx`.
+ * N's stock nine logical states observe the Version trigger alone. The version picker, Name
+ * version and Copy reference remain covered by N's `e2e/issue-page-n-documents.ts` rows.
  *
  * The first screen (A29; root R43, design part 3.4, plan Task 12). It slows the processor four
  * times (`withSlowedProcessor`) and reads the page's own recorder (`recordActs`,
@@ -186,6 +188,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, writeFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import {
@@ -211,6 +214,7 @@ import {
 } from "../web/src/features/issue-page/page-words";
 import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import { parseIssuePath } from "../web/src/features/refs/page-routes";
+import { compareTimestamps } from "../web/src/lib/timestamps";
 import {
   createComment,
   createIssue,
@@ -218,6 +222,7 @@ import {
   editArtifact,
   editAsk,
   getAsk,
+  listComments,
   listMyReplies,
   patchIssue,
   requestApproval,
@@ -247,7 +252,6 @@ import {
   askQuestions,
   type BlockPlace,
   commentAsOther,
-  commentWithBody,
   type Drawing,
   deleteDecisions,
   drawingName,
@@ -2412,7 +2416,19 @@ test("A16 each control, link and word the views held at the base is in the page 
     inventories.push([name, JSON.parse(text ?? "{}") as ViewsInventory]);
   };
   await read("base", FIXTURES.base);
-  if (guard("VIEWS_INVENTORY_N", "read part N's inventory as well")) await read("N", FIXTURES.n);
+  if (existsSync(new URL("../web/src/features/issue-page/VersionControl.tsx", import.meta.url))) {
+    await read("N", FIXTURES.n);
+  }
+  console.log(`A16 read inventories: ${inventories.map(([name]) => name).join(", ")}`);
+  for (const [name, inventory] of inventories) {
+    if (name !== "N") continue;
+    console.log(`A16 N inventory commit: ${inventory.commit}`);
+    console.log(
+      "A16 N inventory scope: the stock nine logical states observe the Version trigger alone. " +
+        "The version picker, Name version and Copy reference remain covered by N's own " +
+        "e2e/issue-page-n-documents.ts rows."
+    );
+  }
   const lost: string[] = [];
   /** What the page offers in `view`'s state `open`, as it is and after each place of each press
    *  (`PART_SIX_PRESSES`); none where the state draws nothing. The state is loaded again before
@@ -5935,18 +5951,35 @@ function seedWrites(seed: ViewsSeed): readonly (readonly [BackPlace, AwayChange]
 /** B10's writes of another session on the copy of the seed's parent (`writeViewsCopy`), which
  *  cannot be taken back: about 200 px and about 2,000 px of open questions above R in Decisions
  *  and of replies in an earlier thread above R in Conversation; and a delete of decisions that
- *  wait for review above R in Decisions, and of statements above R in Conversation. Each size
- *  replies in threads of its own, which stand above B9's R, thread 10. */
+ *  wait for review above R in Decisions, and of statements above R in Conversation. The comments'
+ *  creation times and ids give the root order, as `orderConversation` orders them. Each size
+ *  replies in two roots of its own among the first four suitable roots. R is B9's short root
+ *  where those four precede it, else the fifth suitable root. B9 itself stays unchanged. */
 async function copyWrites(
   copy: ViewsSeed,
   size: ViewSize
 ): Promise<readonly (readonly [BackPlace, AwayChange])[]> {
   const token = `back${crypto.randomUUID().slice(0, 8)}`;
-  const [near, far] = await Promise.all(
-    (size.touch ? [7, 8] : [9, 2]).map((thread) =>
-      commentWithBody(copy, `Thread ${thread} of the reader opens here.`)
+  const roots = (await listComments(copy.key))
+    .filter(
+      (comment) =>
+        comment.reply_to === null &&
+        comment.ask_id === null &&
+        comment.answers === null &&
+        /^Thread \d+ of the reader opens here\.$/.test(comment.body)
     )
-  );
+    .sort(
+      (one, other) =>
+        compareTimestamps(one.created_at, other.created_at) || one.id.localeCompare(other.id)
+    );
+  const shortAt = roots.findIndex((root) => root.id === copy.comments.short);
+  expect(
+    shortAt,
+    `${copy.key}: the comments read holds no short root of B9`
+  ).toBeGreaterThanOrEqual(0);
+  const r = roots[Math.max(4, shortAt)];
+  expect(r, `${copy.key}: no short root has four suitable roots before it`).toBeDefined();
+  const [near, far] = roots.slice(size.touch ? 0 : 2, size.touch ? 2 : 4).map((root) => root.id);
   const asks = (count: number) =>
     askQuestions(
       copy,
@@ -5976,7 +6009,11 @@ async function copyWrites(
       { before: `block:${requirementBlockId(11)}` },
       [1, 2, 3].map((at) => `Statement ${at} of another session stands on a row of its own.`)
     );
-  const conversation = b9Place("conversation");
+  const conversation: BackPlace = {
+    line: b9Place("conversation").line,
+    reach: async (page) => [await underTheRow(page, r?.id ?? "")],
+    view: "conversation",
+  };
   return [
     [YOURS, grown("another session's 200 px of open questions above R", 200, askPitch, asks)],
     [YOURS, grown("another session's 2,000 px of open questions above R", 2_000, askPitch, asks)],
@@ -6106,14 +6143,15 @@ async function tallRow(
 }
 
 /** Puts the drawing of the seed's check of four statements under its second statement, R, on the
- *  screen with its drawing under its first statement above it, presses R's words and answers R,
- *  failing the case's setup unless both drawings' tops stand on the screen. */
+ *  screen with its drawing under its first statement above it, then presses R's words.
+ *  Both drawings must stand on the screen. Answers R, or the press's failure with its actual
+ *  focused drawing, so only this case's Backs are omitted when the press missed. */
 async function laterDrawing(
   page: Page,
   seed: ViewsSeed,
   size: ViewSize,
   where: string
-): Promise<Placed> {
+): Promise<Placed | string> {
   const check = seed.checks[149]?.id ?? "";
   const first = seed.statements[6] ?? "";
   const earlier: Drawing = { group: first, id: check };
@@ -6125,32 +6163,33 @@ async function laterDrawing(
     `${where}: the later drawing draws no words on the screen to press`
   ).not.toBeNull();
   const reading = await readRows(page, earlier);
-  expect(
-    sameDrawing(reading.focused, later),
-    `${where}: the press put the focus on ${drawingName(reading.focused)}, not on the later drawing`
-  ).toBe(true);
   const top = reading.drawing?.top ?? Number.NaN;
   expect(
     top >= reading.edge && top < reading.height,
     `${where}: the earlier drawing's top stands off the screen at the press, at ${top} px`
   ).toBe(true);
+  if (!sameDrawing(reading.focused, later)) {
+    return `${where}, press: the focus is on ${drawingName(reading.focused)}, not on the later drawing ${drawingName(later)}`;
+  }
   return reading.focused as Placed;
 }
 
-/** B10's case of R's own drawing in `view` at `size`: `hold` puts the page and presses R as the
- *  case says, its setup asserted, and answers R; then B9's line of the view and three Backs. */
+/** B10's case of R's own drawing in `view` at `size`: `hold` asserts the setup and presses R.
+ *  A press failure is returned without this case's Backs. Otherwise, press B9's line of the
+ *  view and read three Backs. */
 async function drawingFailures(
   page: Page,
   seed: ViewsSeed,
   size: ViewSize,
   view: BackPlace["view"],
   name: string,
-  hold: (where: string) => Promise<Placed>
+  hold: (where: string) => Promise<Placed | string>
 ): Promise<string[]> {
   const where = `${view} at ${sizeName(size)}, ${name}`;
   await openView(page, seed, view);
   await turnWheel(page);
   const had = await hold(where);
+  if (typeof had === "string") return [had];
   await pressAway(page, seed, size, b9Place(view).line);
   return threeBacks(page, had, `${where}, R ${drawingName(had)} at ${had.top} px`);
 }
@@ -6206,7 +6245,7 @@ test("B10 R's own drawing: in Verification the later of a check's two drawings, 
       failures.push(...(await drawingFailures(page, seed, size, "verification", command, opened)));
     });
   }
-  expect(failures, "a Back did not give R's own drawing back at its place:").toEqual([]);
+  expect(failures, "a press or a Back did not give R's own drawing at its place:").toEqual([]);
 });
 
 /** B11's case in `place`'s view of `seed` at `size`: R pressed, the line pressed and Back; then
@@ -6302,6 +6341,9 @@ interface GoneCase {
   /** Where Back lands once R is gone: the row after R in the view's order, the one before it, or,
    *  with no row of the view left, the column's top and the view's opening focus. */
   readonly lands: "after" | "before" | "none";
+  /** An explicit range fixture: the recorded top is reachable, or beyond the range's end.
+   *  Cases without this field keep their existing recorded-top assertions. */
+  readonly range?: "room" | "end";
   /** What the case writes before the view loads. */
   readonly prepare?: () => Promise<void>;
   /** Puts the page where the reader presses R, the view loaded, and answers R's node. */
@@ -6327,6 +6369,20 @@ async function atTheEnd(page: Page, id: string): Promise<string> {
   return id;
 }
 
+/** Unfolds Decisions' foot by the reader's press and reads its rows in their drawn order. */
+async function unfoldedFoot(page: Page, size: ViewSize): Promise<string[]> {
+  const foot = page.locator("[data-issue-page] [data-decisions-foot] button");
+  await settleAfter(page, async () => {
+    if (size.touch) await foot.tap();
+    else await foot.click();
+  });
+  await expect(foot, "the foot's control did not unfold it").toHaveAttribute(
+    "aria-expanded",
+    "true"
+  );
+  return rowsOfGroup(page, "agents");
+}
+
 /** The node of the one row `rows` wrote. */
 function ownNode(rows: OwnRows): string {
   return rows.nodes()[0] ?? "";
@@ -6334,9 +6390,9 @@ function ownNode(rows: OwnRows): string {
 
 /** B12's case `gone` in `seed` at `size`: R pressed, the line pressed, R taken out of the view,
  *  then Back. Answers what is wrong with where Back left the focus: the row after R, else the one
- *  before it, focused with its top at R's top at the press; with no row of the view left, the
- *  column's top and the focus where a load of the address puts it; and never the other entry's
- *  row. */
+ *  before it, focused with its top at R's top at the press, or at the range's end for the
+ *  explicit no-room case, with the replacement row visible and focused. With no row of the
+ *  view left, require the column's top and its opening focus. Never focus the other entry's row. */
 async function goneFailures(
   page: Page,
   seed: ViewsSeed,
@@ -6364,7 +6420,7 @@ async function goneFailures(
       expect(expected, `${where}: the view draws no row ${gone.lands} R`).not.toBeNull();
     }
     const entry = await pressAway(page, seed, size, (scope) => gone.line(scope));
-    if (gone.lands === "before" && expected !== null) {
+    if (gone.lands === "before" && gone.range !== "end" && expected !== null) {
       // R is the view's last row, so the page ends under it: the row before it reaches R's top once
       // R is gone only where it is no shorter than R, as R stands at the entry.
       const previous = (await readRows(page, expected)).drawing;
@@ -6385,12 +6441,48 @@ async function goneFailures(
         })
         .toBe(0);
     });
+    if (gone.range !== undefined && expected !== null) {
+      const replacement = (await readRows(page, expected)).drawing;
+      expect(replacement, `${where}: the replacement row is gone before Back`).not.toBeNull();
+      const wanted = (replacement?.docTop ?? Number.NaN) - had.top;
+      const end = Math.max(0, await scrollRoom(page));
+      if (gone.range === "end") {
+        expect(
+          wanted - end,
+          `${where}: the replacement needs scroll ${wanted} px for R's recorded top, but the range ends at ${end} px`
+        ).toBeGreaterThan(BACK_PLACE_PX);
+      } else {
+        expect(
+          wanted >= 0 && wanted <= end,
+          `${where}: the replacement needs scroll ${wanted} px for R's recorded top, outside the range 0 to ${end} px`
+        ).toBe(true);
+      }
+    }
     await settleAfter(page, async () => {
       await page.goBack();
     });
     const named = `${where}, R ${drawingName(had)} at ${had.top} px, after Back`;
     if (expected !== null) {
       const back = await readRows(page, expected);
+      if (gone.range === "end") {
+        const failures: string[] = [];
+        const end = Math.max(0, await scrollRoom(page));
+        if (Math.abs(back.scroll - end) > 1) {
+          failures.push(`${named}: the scroll is ${back.scroll} px, not at its end of ${end} px`);
+        }
+        if (back.drawing === null || offScreen(back.drawing, back)) {
+          failures.push(`${named}: the preceding row ${drawingName(expected)} is off the screen`);
+        }
+        if (!sameDrawing(back.focused, expected)) {
+          failures.push(
+            `${named}: the focus is on ${drawingName(back.focused)}, not on the preceding row ${drawingName(expected)}`
+          );
+        }
+        if (sameDrawing(back.focused, entry)) {
+          failures.push(`${named}: the focus is on the other entry's row, ${drawingName(entry)}`);
+        }
+        return failures;
+      }
       const failure = landingFailure(back.focused, expected, had.top, BACK_PLACE_PX);
       const other = sameDrawing(back.focused, entry) ? ", the other entry's row" : "";
       return failure === undefined ? [] : [`${named}: ${failure}${other}`];
@@ -6590,15 +6682,32 @@ function verificationGone(seed: ViewsSeed): readonly GoneCase[] {
 
 /** B12's cases in Decisions on the copy of the seed's parent: R a decision another session wrote
  *  or one of the copy's own, deleted - the first that waits for review, the last the unfolded foot
- *  draws, and the one the words filter leaves - and R an open question another person answers
- *  under the open questions' filter - among them, the last of them, and the one the words filter
- *  leaves. Each size answers questions of its own. */
+ *  draws without room for its predecessor at R's top, a short final decision with that room,
+ *  and the one the words filter leaves - and R an open question another person answers under
+ *  the open questions' filter. Each size writes its own range fixture and answers its own asks. */
 async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly GoneCase[]> {
   const decision = (word: string) =>
     ownRows(() => writeDecisions(copy, [`Decision ${word} of another session`], 20));
   const next = decision(ownWord());
   const word = ownWord();
   const alone = decision(word);
+  const roomWord = ownWord();
+  const filler = Array.from({ length: 300 }, (_unused, at) => `word${at}`).join(" ");
+  // Untied decisions go to the foot, newest first, with ties in document order. These three
+  // share one API write. The first provides scroll above the tall predecessor, and the last is
+  // short. The drawn order and the reachable range are asserted before this case's Back.
+  const room = ownRows(() =>
+    writeDecisions(
+      copy,
+      [
+        `Decision ${roomWord} first ${filler}`,
+        `Decision ${roomWord} preceding ${filler}`,
+        `Decision ${roomWord} last`,
+      ],
+      null
+    )
+  );
+  let roomLastRemoved = false;
   const [among, only] = size.touch ? [90, 100] : [91, 101];
   const question = (part: number) => `Which way does part ${part} of the views go?`;
   const answered = await questionNode(copy, question(among));
@@ -6624,21 +6733,37 @@ async function decisionsGone(copy: ViewsSeed, size: ViewSize): Promise<readonly 
       lands: "before",
       line: yours,
       name: "R, the last decision the unfolded foot draws, deleted by another session",
+      range: "end",
       reach: async (page, at) => {
-        const foot = page.locator("[data-issue-page] [data-decisions-foot] button");
-        await settleAfter(page, async () => {
-          if (at.touch) await foot.tap();
-          else await foot.click();
-        });
-        await expect(foot, "the foot's control did not unfold it").toHaveAttribute(
-          "aria-expanded",
-          "true"
-        );
-        footLast = (await rowsOfGroup(page, "agents")).at(-1) ?? "";
+        footLast = (await unfoldedFoot(page, at)).at(-1) ?? "";
         return atTheEnd(page, footLast);
       },
       remove: () => deleteDecisions(copy, [footLast]),
       search: "",
+      view: "decisions",
+    },
+    {
+      lands: "before",
+      line: (scope) => indexEntry(scope, "agents"),
+      name: "R, a short final decision the unfolded foot draws, deleted with room for its predecessor at R's top",
+      prepare: room.prepare,
+      range: "room",
+      reach: async (page, at) => {
+        expect(
+          await unfoldedFoot(page, at),
+          "the room fixture's three decisions are not in their written order at the foot"
+        ).toEqual(room.nodes());
+        return atTheEnd(page, room.nodes().at(-1) ?? "");
+      },
+      remove: async () => {
+        await deleteDecisions(copy, [room.nodes().at(-1) ?? ""]);
+        roomLastRemoved = true;
+      },
+      search: `?q=${roomWord}`,
+      undo: async () => {
+        if (roomLastRemoved) await deleteDecisions(copy, room.nodes().slice(0, -1));
+        else await room.takeBack();
+      },
       view: "decisions",
     },
     {
@@ -6765,7 +6890,7 @@ test("B12 in Spec and Verification, R deleted by another session, or in Verifica
 });
 
 // SLOW(>=2s): a copy of the seed's parent written, then at 390 px and at 1440 px Decisions loaded
-// six times and Conversation three, a row pressed, a line of the index or a Contents entry
+// seven times and Conversation three, a row pressed, a line of the index or a Contents entry
 // pressed, the row deleted or the question answered through the API and waited on until the page
 // drew it, Back, and where no row is left a load of the address.
 test("B12 in Decisions and Conversation, R deleted by another session or another person, or in Decisions put out of the state filter by another person's answer, while the reader is at the entry: Back focuses the next row at R's top, else the row before it, else the column's top and the view's opening focus, and never the other entry's row @views", async ({

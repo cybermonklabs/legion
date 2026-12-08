@@ -36,7 +36,6 @@ import {
   getIssueDecisions,
   getIssueResults,
   handAskOn,
-  listComments,
   listIssueAsks,
   recordCheckResult,
 } from "./api";
@@ -519,21 +518,21 @@ export function writeChecks(
 }
 
 /** Agent decisions the planner writes at the end of the spec of the copy `seed`, one for each of
- *  `words`, each tied to statement `shapes`, and waits until each waits for the reader's review. */
+ *  `words`, tied to statement `shapes` or untied at null, and waits until each waits for review. */
 export async function writeDecisions(
   seed: ViewsSeed,
   words: readonly string[],
-  shapes: number
+  shapes: number | null
 ): Promise<Written> {
-  const shaped = specBlockRef(seed.key, requirementBlockId(shapes));
+  const shaped = shapes === null ? null : specBlockRef(seed.key, requirementBlockId(shapes));
   const written = await writeBlocks(
     seed,
     "decision",
     { after: "end" },
     words.length,
     (block, index) =>
-      `:::decision{#${block} shaped="${shaped}"}\n## ${words[index]}\n\n` +
-      `${words[index]} holds while the reader is away. Shapes ${shaped}.\n:::`
+      `:::decision{#${block}${shaped === null ? "" : ` shaped="${shaped}"`}}\n## ${words[index]}\n\n` +
+      `${words[index]} holds while the reader is away.${shaped === null ? "" : ` Shapes ${shaped}.`}\n:::`
   );
   const blocks = new Set(written.nodes.map(blockOf));
   await expect
@@ -631,13 +630,6 @@ export async function answerAsOther(seed: ViewsSeed, node: string): Promise<void
     { expected_edited_at: null, selected: [], text: "No." },
     { login: OTHER_PERSON }
   );
-}
-
-/** The id of the comment of the copy `seed` whose body is `body`. */
-export async function commentWithBody(seed: ViewsSeed, body: string): Promise<string> {
-  const comment = (await listComments(seed.key)).find((one) => one.body === body);
-  if (comment === undefined) throw new Error(`${seed.key} holds no comment "${body}"`);
-  return comment.id;
 }
 
 /** Comments the other person writes on the copy `seed`, one for each of `bodies`, each a reply to
