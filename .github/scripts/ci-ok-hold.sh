@@ -39,7 +39,7 @@
 # there says nothing, since one outlived its group (pr-2865-52913999…), and the age bound decides
 # that case. A git read spends none of the installation's REST API budget, which ran out twice on
 # 2026-11-22, so a held group never waits on a spent budget between its reads; the one REST read
-# runs with no deadline for gh-read.sh to wait within, so a spent budget refuses it at once.
+# has no job or step deadline for gh-read.sh to wait within, so a spent budget refuses it at once.
 #
 # When it ends, and the failing verdict goes up:
 #   * the queue's branch is at the group's base: the group is the front, and the queue takes the
@@ -81,7 +81,7 @@
 #                            group becomes the front, plus one read.
 #   GITHUB_SERVER_URL, GITHUB_REPOSITORY, GITHUB_RUN_ID, as Actions sets them.
 # Every read goes through gh-read.sh's retry ladder, whose GH_RETRY_SECONDS is the tests' knob;
-# each git attempt is bounded by `timeout 30`.
+# each REST and git attempt is bounded by `timeout 30`.
 #
 # Run from anywhere: GH_TOKEN=... BASE_SHA=... BASE_REF=... HEAD_SHA=... HEAD_REF=... \
 #   CI_OK_HOLD_AGE_SECONDS=... CI_OK_HOLD_RUN_SECONDS=... .github/scripts/ci-ok-hold.sh
@@ -107,11 +107,11 @@ for input in CI_OK_HOLD_AGE_SECONDS CI_OK_HOLD_RUN_SECONDS poll; do
   fi
 done
 
-# The deadline, from the run's creation. The read runs with no limit for gh-read.sh to wait
-# within, so a spent budget refuses it at once rather than holding the group until a reset.
+# The deadline, from the run's creation. Each attempt is bounded by `timeout 30`, but no job or
+# step deadline is set for gh-read.sh to wait within, so a spent budget refuses it at once.
 start=$(date +%s)
 if created=$(unset JOB_TIMEOUT_MINUTES STEP_TIMEOUT_MINUTES
-  gh_read gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) \
+  gh_read timeout 30 gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq .created_at) \
   && created_at=$(date -u -d "$created" +%s 2>/dev/null); then
   deadline=$((created_at + CI_OK_HOLD_AGE_SECONDS))
   echo "This run was created at $created, so the hold ends at the latest at $(date -u -d "@$deadline" +%FT%TZ), when the group is $CI_OK_HOLD_AGE_SECONDS s old"
