@@ -332,6 +332,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	}
 	var take Take
 	switch {
+	case row == &OwnerLockGate:
+		// Exercise the retained SQL helper, not a new Go take: the try is shared and
+		// exists only for an in-flight last-release owner_lock body.
+		var legacy bool
+		must(t, q.QueryRow(ctx, `select public.owner_lock_fleet(600, 3600)`).Scan(&legacy))
+		if legacy {
+			t.Fatal("the compatibility fleet helper found an earlier build in an empty fleet")
+		}
 	case row == &DeliveryChangeLog && statement.sql == "":
 		_, err = q.Exec(ctx, `select delivery_change_log('settings', null, null, null, null, null)`)
 		must(t, err)

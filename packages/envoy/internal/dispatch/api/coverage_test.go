@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"sync"
 	"testing"
@@ -80,69 +79,6 @@ func TestCoverageFlagsARequirementWithNoCheckUntilACheckServesIt(t *testing.T) {
 	}
 	if !slices.Equal(after.Gaps, []string{"r2 has no check"}) {
 		t.Fatalf("gaps after the check = %q, want r2's alone", after.Gaps)
-	}
-}
-
-// A Verification document uploaded while a new spec's block index is still owed - a spec past the
-// inline bound, which its create leaves to the block-index reconciliation, the bound lowered to one
-// block (deferBlockIndexBlocks) - can serve a requirement of that spec, read off its latest stored
-// version, and is refused a block the spec does not hold, and coverage counts the check once the
-// spec's index settles.
-func TestVerificationCanServeARequirementBeforeTheSpecsBlockIndexSettles(t *testing.T) {
-	t.Parallel()
-	handler, database, deps := newTestServer(t, testServerOptions{settle: pastTheRun, deferBlockIndexBlocks: 1})
-	issue := createInteractionIssue(t, handler, "COV", "Coverage while owed", twoRequirements)
-	owner := "/api/v1/issues/" + issue.Key
-	spec := "dispatch://" + issue.Key + "/spec"
-	requireOwed := func() {
-		t.Helper()
-		var owed bool
-		err := database.Pool.QueryRow(t.Context(), `
-			select version is null and not exists (
-				select from document_blocks d where d.artifact_id = v.artifact_id
-			) from document_block_versions v where artifact_id = $1
-		`, issue.PrimaryArtifactID).Scan(&owed)
-		if err != nil || !owed {
-			t.Fatalf("the new spec's block index is owed = %t (%v), want true with no indexed blocks", owed, err)
-		}
-	}
-	upload := func(t *testing.T, target string) *httptest.ResponseRecorder {
-		t.Helper()
-		return dispatchRequest(t, handler, http.MethodPost, owner+"/artifacts", map[string]string{
-			"name": "verification.md", "content": checkServing("c1", target),
-		}, "alice")
-	}
-	requireMissing := func(t *testing.T, target string, response *httptest.ResponseRecorder) {
-		t.Helper()
-		code, message := refusalOf(t, response)
-		want := `block pointer refused: typed block "check" #c1 attribute "serves" points at ` + target + ", which no document holds"
-		if response.Code != http.StatusBadRequest || code != "INVALID_MARKDOWN" || message != want {
-			t.Fatalf("upload pointing at a missing requirement: status=%d body=%s; want 400 INVALID_MARKDOWN: %s", response.Code, response.Body.String(), want)
-		}
-	}
-
-	requireOwed()
-	missing := spec + "#b-missing"
-	t.Run("missing block while owed", func(t *testing.T) {
-		requireMissing(t, missing, upload(t, missing))
-	})
-	target := spec + "#b-r1"
-	if !t.Run("existing block while owed", func(t *testing.T) {
-		if response := upload(t, target); response.Code != http.StatusCreated {
-			t.Fatalf("upload pointing at a requirement whose index is owed: status=%d body=%s; want 201", response.Code, response.Body.String())
-		}
-	}) {
-		return
-	}
-	requireOwed()
-	settleCreatedSpecIndex(t, database, deps.Docs.(*docs.Service), issue.PrimaryArtifactID)
-
-	if r1 := requirementOf(t, readCoverage(t, handler, issue.Key), "r1"); r1.Checks != 1 || r1.Ref != target {
-		t.Fatalf("coverage after settlement: r1 = %+v, want one check and reference %s", r1, target)
-	}
-	links := readBlockLinks(t, handler, "dispatch://"+issue.Key+"/artifact/verification-md", spec).Links
-	if len(links) != 1 || links[0].Kind != "serves" || links[0].From.BlockID != "c1" || links[0].To.ID != issue.Key+"/spec#r1" {
-		t.Fatalf("links after settlement = %+v, want one serves link to %s", links, target)
 	}
 }
 

@@ -115,31 +115,3 @@ func TestUploadRenderOnceCountsTheRendersOfAnUpload(t *testing.T) {
 		t.Fatalf("the upload rendered %d documents, want %d:\n%s", len(rendered), uploadRenders, renderedList(rendered))
 	}
 }
-
-func TestOwedVersionReadsRecordTheirWholeDocumentRender(t *testing.T) {
-	// Not parallel: it records every document render the process makes in the package variable
-	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
-	// the tests beside it.
-	service, artifactID := newTestService(t)
-	service.settle = time.Hour
-	seedServiceText(t, service, artifactID, "The owed version's text.\n")
-	settleCurrentGeneration(t, service, artifactID)
-	var stored string
-	var cursor int64
-	var renderer *int
-	if err := service.store.Pool.QueryRow(t.Context(), `
-		select markdown, doc_update_version, renderer_version
-		from artifact_versions where artifact_id = $1
-		order by number desc limit 1
-	`, artifactID).Scan(&stored, &cursor, &renderer); err != nil {
-		t.Fatal(err)
-	}
-	renders := countRenders(t)
-	got, err := service.readOwedVersion(t.Context(), service.store.Pool, artifactID, stored, cursor, renderer)
-	if err != nil || got.markdown != stored {
-		t.Fatalf("owed version = %q (%v), want %q", got.markdown, err, stored)
-	}
-	if rendered := renders(); rendersOf(rendered, stored) != 1 {
-		t.Fatalf("owed-version render record = %v, want its one whole-document render", rendered)
-	}
-}

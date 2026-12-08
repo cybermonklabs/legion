@@ -1495,13 +1495,25 @@ func recordAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, ask model
 // openAskBlock initializes a new block ask in its writing transaction: its node, row, author's
 // follow, question references and parts, the ask.opened that causes its facts, and the write of
 // its block's server attributes for the fleet as it stands (askReadableWrite, twoBuilds), recorded
-// for repairLive. Both document settlement and an issue create (CreatedSpecNodes.OpenAsks) open a
-// new ask through it.
+// for repairLive. Document settlement opens a new ask through it, the ask's id and its time read
+// where it opens it (createAskBlock). An issue create opens its spec's asks through the same two
+// halves, createMintedAskBlock and indexOpenedAskBlock, with each ask's id and the transaction's
+// time read before its project's owner lock (CreatedSpecNodes.OpenAsks).
 func (s *Service) openAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, block askBlock, author model.Actor, twoBuilds bool, reconciled *settlementReconciliation) error {
-	ask, opening, err := createAskBlock(ctx, tx, artifactID, owner, block, author)
+	ask, follow, err := createAskBlock(ctx, tx, artifactID, owner, block, author)
 	if err != nil {
 		return err
 	}
+	return s.indexOpenedAskBlock(ctx, tx, artifactID, owner, block, ask, follow, author, twoBuilds, reconciled)
+}
+
+// indexOpenedAskBlock is the second half of openAskBlock, for ask, the ask of block that
+// createMintedAskBlock queued: its question references and parts, its author's follow and its
+// ask.opened for the event the caller appends, and the write of its block's server attributes. Its
+// `#id`s resolve against the question map of the ask's own document as the transaction leaves it
+// (refs.QuestionMap), which holds every ask the transaction queued on a block of that document
+// before this call.
+func (s *Service) indexOpenedAskBlock(ctx context.Context, tx pgx.Tx, artifactID string, owner artifactOwner, block askBlock, ask model.Ask, follow openedFollow, author model.Actor, twoBuilds bool, reconciled *settlementReconciliation) error {
 	reconciled.indexedAskBlocks = append(reconciled.indexedAskBlocks, block.id)
 	// The question and parts share one reference reading. The queued ask's own document
 	// supplies the scope of its #ids before its row exists.
@@ -1520,7 +1532,7 @@ func (s *Service) openAskBlock(ctx context.Context, tx pgx.Tx, artifactID string
 	if err := write(ctx, tx, parts); err != nil {
 		return fmt.Errorf("index the parts of new ask block %s: %w", ask.ID, err)
 	}
-	reconciled.follows = append(reconciled.follows, opening)
+	reconciled.follows = append(reconciled.follows, follow)
 	if reconciled.opened == nil {
 		reconciled.opened = map[string]string{}
 	}
@@ -1532,17 +1544,9 @@ func (s *Service) openAskBlock(ctx context.Context, tx pgx.Tx, artifactID string
 	return nil
 }
 
-// createAskBlock opens the ask of block, a new ask block of artifactID: its id and its created_at,
-// the transaction's now() its column's default would give it, are taken where it is called, and
-// its node, its insert and its author's follow go through write, so the ask it returns is the row
-// as the insert leaves it before the insert has run. The node goes in first, in the project of the
-// document that holds the block: the owner's where the caller read it with the document's own row
-// (lockArtifactOwner), so the node costs no read of its own, and otherwise read off the document
-// here (graphstore.ScopeOf). The node and its relations are dated by that created_at, as
-// graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
-// host's. The ask.opened that records this ask is appended with the settlement's other events,
-// after this, so the ask's node and the author's node are made at the sentinel and learn it then
-// (causedByEvent).
+// createAskBlock is createMintedAskBlock for an ask whose id and created_at it reads itself: an id
+// minted by the database, and the transaction's now(), the time its column's default would give
+// it.
 func createAskBlock(
 	ctx context.Context,
 	tx pgx.Tx,
@@ -1550,6 +1554,39 @@ func createAskBlock(
 	owner artifactOwner,
 	block askBlock,
 	author model.Actor,
+) (model.Ask, openedFollow, error) {
+	var id string
+	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&id); err != nil {
+		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
+	}
+	createdAt, err := transactionNow(ctx, tx)
+	if err != nil {
+		return model.Ask{}, openedFollow{}, err
+	}
+	return createMintedAskBlock(ctx, tx, artifactID, owner, block, author, id, createdAt)
+}
+
+// createMintedAskBlock opens the ask of block, a new ask block of artifactID, as ask id, created at
+// createdAt, the transaction's now(): its node, its insert and its author's follow go through
+// write, so the ask it returns is the row as the insert leaves it before the insert has run, and
+// the ask is recorded on the transaction's ledger (recordAskBlock), so every later read of the
+// document's question map in the transaction holds it. The node goes in first, in the project of
+// the document that holds the block: the owner's where the caller read it with the document's own
+// row (lockArtifactOwner), so the node costs no read of its own, and otherwise read off the
+// document here (graphstore.ScopeOf). The node and its relations are dated by that created_at, as
+// graph_edges' old arm dates the row (graphstore.AskFacts), by the database's clock, never a
+// host's. The ask.opened that records this ask is appended with the settlement's other events,
+// after this, so the ask's node and the author's node are made at the sentinel and learn it then
+// (causedByEvent).
+func createMintedAskBlock(
+	ctx context.Context,
+	tx pgx.Tx,
+	artifactID string,
+	owner artifactOwner,
+	block askBlock,
+	author model.Actor,
+	id string,
+	createdAt time.Time,
 ) (model.Ask, openedFollow, error) {
 	options, err := json.Marshal(block.options)
 	if err != nil {
@@ -1563,14 +1600,7 @@ func createAskBlock(
 	if owner.IssueKey == nil {
 		ownerArtifactID = new(artifactID)
 	}
-	var ask model.Ask
-	if err := tx.QueryRow(ctx, `select gen_random_uuid()::text`).Scan(&ask.ID); err != nil {
-		return model.Ask{}, openedFollow{}, fmt.Errorf("mint ask block id: %w", err)
-	}
-	if ask.CreatedAt, err = transactionNow(ctx, tx); err != nil {
-		return model.Ask{}, openedFollow{}, err
-	}
-	id, createdAt := ask.ID, ask.CreatedAt
+	ask := model.Ask{ID: id, CreatedAt: createdAt}
 	project, parties := owner.Project, []string(nil)
 	if project == "" {
 		if project, parties, err = graphstore.ScopeOf(ctx, tx, owner.IssueKey, &artifactID); err != nil {

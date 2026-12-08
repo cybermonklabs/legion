@@ -59,8 +59,8 @@ type keySource struct {
 	scoped, refuseUnkeyed           bool
 }
 
-// Compile the statements once for each source. Only last takes the project argument, after the
-// row to leave out. No caller supplies SQL fragments.
+// newKeySource compiles each source's statements once. Only a scoped last statement takes
+// the project argument, after the row to leave out. No caller supplies SQL fragments.
 func newKeySource(s keySource) keySource {
 	key, id := s.key, s.id
 	ascending, descending := key, key+" desc"
@@ -80,8 +80,7 @@ func newKeySource(s keySource) keySource {
 	s.next = gap + within(s.rows) + key + ` > $2::text and ($3::text = '' or ` + key + ` < $3::text) order by ` + ascending + ` limit 1`
 	s.previous = gap + within(s.rows) + key + ` < $2::text order by ` + descending + ` limit 1`
 	s.last = gap + within(strings.ReplaceAll(own, "$n", "$2")) + key + ` is not null order by ` + descending + ` limit 1`
-	// Look for an eligible neighbour first. Only on a miss, check for a row of the same id
-	// outside the collection. The priority lookup uses its (kind, id) primary key on a hit.
+	// The priority lookup uses its (kind, id) primary key on a hit.
 	joined := ""
 	if s.neighbours != "" {
 		joined = ` and ` + s.neighbours

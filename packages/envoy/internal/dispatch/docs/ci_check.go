@@ -10,7 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 // The four rules a `check` block carrying `ci_check` keeps, in the order CICheckRuleIn reads them.
@@ -64,93 +63,6 @@ func (check CheckAttributes) ruled() CheckAttributes {
 // CheckAttributesOf is the CheckAttributes the check block node holds.
 func CheckAttributesOf(node *pmdoc.Node) CheckAttributes {
 	return CheckAttributesOfBlock(CheckBlockOf(node))
-}
-
-// OwedCheckBlock finds a check in the latest version of a document whose block index is owed.
-// It returns an empty digest if the check is absent or the stored tree does not render as the
-// version's markdown; in the latter case only reconciliation can say what it will index.
-// The caller supplies the prior row's version and sum if another block type held this id.
-func (s *Service) OwedCheckBlock(ctx context.Context, q Queryer, artifactID, blockID, stored string, cursor int64, renderer *int, previousVersion int, previousSum string) (string, CheckAttributes, error) {
-	if blockID == "" || len(blockID) > text.MaxBlockIDBytes || !text.Storable(blockID) {
-		return "", CheckAttributes{}, nil
-	}
-	rendered, err := s.readOwedVersion(ctx, q, artifactID, stored, cursor, renderer)
-	if err != nil {
-		return "", CheckAttributes{}, err
-	}
-	for _, block := range rendered.offsets {
-		if block.ID != blockID {
-			continue
-		}
-		sum, err := owedCheckDigest(ctx, q, artifactID, rendered, block, OwedCheckPrior{previousVersion, previousSum})
-		if err != nil || sum == "" {
-			return "", CheckAttributes{}, err
-		}
-		var attributes CheckAttributes
-		pmdoc.Walk(rendered.tree, func(node *pmdoc.Node) bool {
-			if node.Type != "check" || blockID != node.ID() {
-				return true
-			}
-			attributes = CheckAttributesOf(node)
-			return false
-		})
-		return sum, attributes, nil
-	}
-	return "", CheckAttributes{}, nil
-}
-
-// OwedCheckPrior is the index row, if any, under a missing check's id.
-type OwedCheckPrior struct {
-	Version int
-	SHA256  string
-}
-
-// OwedCheckDigests uses the same stored rendering and digest rule as OwedCheckBlock, but
-// renders it only once for all missing checks in the document.
-func (s *Service) OwedCheckDigests(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int, prior map[string]OwedCheckPrior) (map[string]string, error) {
-	rendered, err := s.readOwedVersion(ctx, q, artifactID, stored, cursor, renderer)
-	if err != nil || len(rendered.offsets) == 0 {
-		return nil, err
-	}
-	digests := make(map[string]string, len(prior))
-	for _, block := range rendered.offsets {
-		row, wanted := prior[block.ID]
-		if !wanted {
-			continue
-		}
-		if _, seen := digests[block.ID]; seen {
-			continue
-		}
-		sum, err := owedCheckDigest(ctx, q, artifactID, rendered, block, row)
-		if err != nil {
-			return nil, err
-		}
-		digests[block.ID] = sum // A later holder of the same id cannot supply a digest.
-		if len(digests) == len(prior) {
-			break
-		}
-	}
-	return digests, nil
-}
-
-func owedCheckDigest(ctx context.Context, q Queryer, artifactID string, rendered renderedTree, block pmdoc.BlockOffset, prior OwedCheckPrior) (string, error) {
-	// The index takes the first holder of the id, even if it is not a check.
-	if block.Type != "check" || block.ID == "" || len(block.ID) > text.MaxBlockIDBytes || !text.Storable(block.ID) {
-		return "", nil
-	}
-	body := rendered.markdown[block.From:block.To]
-	sum := refs.BlockTextSum(body)
-	if prior.Version != 0 {
-		// An unchanged or respelled row keeps its old type.
-		if sum == prior.SHA256 {
-			return "", nil
-		}
-		respelled, err := refs.BlockIsRespelled(ctx, q, artifactID, rendered.offsets, block, body, prior.Version)
-		if err != nil || respelled {
-			return "", err
-		}
-	}
-	return sum, nil
 }
 
 // CheckAttributesOfBlock is the CheckAttributes of check, read as the rules read them: its
@@ -244,6 +156,11 @@ func CICheckRuleIn(ctx context.Context, q Queryer, artifactID, blockID string, c
 // document artifactID, read through q: the fourth rule of a check CI proves, the one the database
 // holds.
 func ciCheckRecorded(ctx context.Context, q Queryer, artifactID, blockID string) (bool, error) {
+	if _, pending := pendingArtifact(ctx, artifactID); pending {
+		// Only a UUID minted by this transaction is registered as pending. No result
+		// can name its check before that document and its first version are written.
+		return false, nil
+	}
 	var recorded bool
 	if err := q.QueryRow(ctx, `
 		select exists(select 1 from check_results where check_artifact_id = $1::uuid and check_block_id = $2)

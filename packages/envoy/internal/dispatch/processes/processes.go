@@ -205,7 +205,8 @@ const selectEarlierLegionIntake = `
 
 // EarlierLegionIntake reports whether a process of a build before LegionStateIntake is in the
 // fleet: a server_processes row at legion_state_intake 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the registry's normal prune age.
+// store.OwnerLockLegacyWindow of the database's now(), the same duration as PruneAge.
+// It stops counting when its heartbeat leaves that window or it is deregistered; no prune is needed.
 func EarlierLegionIntake(ctx context.Context, pool *store.Pool) (bool, error) {
 	return earlierInFleet(ctx, pool, selectEarlierLegionIntake, "read whether a Dispatch process of an earlier build is in the fleet")
 }
@@ -238,8 +239,8 @@ type RowQuerier interface {
 
 // EarlierKeywordSpecVectors reports whether a process of a build before KeywordSpecVectors is in
 // the fleet: a server_processes row at keyword_spec_vectors 0 that has heartbeated within
-// store.OwnerLockLegacyWindow of the database's now(), the registry's normal prune age, so until
-// that row is deregistered or pruned (PruneAge).
+// store.OwnerLockLegacyWindow of the database's now(), the same duration as PruneAge.
+// It stops counting when its heartbeat leaves that window or it is deregistered; no prune is needed.
 func EarlierKeywordSpecVectors(ctx context.Context, db RowQuerier) (bool, error) {
 	return earlierInFleet(ctx, db, selectEarlierKeywordSpecVectors,
 		"read whether a Dispatch process of a build that reads no narrowed keyword version is in the fleet")

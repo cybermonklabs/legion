@@ -393,8 +393,16 @@ func (s *server) patchPriority(w http.ResponseWriter, r *http.Request) {
 // A body whose expected names a value first reads the node row under its lock
 // (prioritystore.ReadForWrite) and compares, in the transaction that then writes, so a second
 // write naming the same value waits for this one and finds the value it wrote. One that differs
-// is 409 PRIORITY_CHANGED, refused before any statement writes. A body naming no expected takes
-// no lock of its own and writes as it always has.
+// is 409 PRIORITY_CHANGED, refused before any statement writes.
+//
+// A body that names a rank takes the priority list's rank lock (rankorder.Lock) first, before
+// ReadForWrite and SetAttributes lock the priority's row, and prioritystore.Move then allocates
+// under the lock it is handed. The lock stays here, ahead of the row, because a rank-only move
+// takes it before it writes the row it moves: an edit and move that locked the row first and then
+// asked for the rank lock in Move would wait for a rank-only move of the same priority that holds
+// the rank lock and waits for that row, and Postgres would end one of the two with 40P01
+// (TestARankOnlyMoveAndARenameAndMoveOfOnePriorityBothCommit). A body naming neither expected nor
+// a rank takes no lock of its own before SetAttributes writes the row.
 func (s *server) patchPriorityFrom(w http.ResponseWriter, r *http.Request, input patchPriorityInput) {
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {

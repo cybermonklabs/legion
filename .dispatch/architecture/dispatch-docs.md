@@ -16,8 +16,11 @@ A rolling-build ask repair that changes the seed's rendering or offsets refreshe
 In the create transaction, `SeedText` checks pointer targets and stored CI results at the pending address and queues the prepared update through `AppendUpdateTx`.
 It records the prepared rendering and read-back on the ledger for the first version.
 The create queues the prepared task count after the version it describes (`RecordPreparedTaskProgress`).
-The create's separate typed-node pass (`Ledger.CreatedSpecNodes`) works from the prepared tree under the project's owner lock, and `PrepareSeed` has already found whether the tree holds a decision, reading or ask block, or a requirement, check or plan task, so a spec with none costs that pass no statement.
-Before `SeedText`, `CreatedSpecNodes.OpenAsks` opens each ask through settlement's own `openAskBlock`: the ask's node, row, author's follow, its own references and parts, and the write of its block's server attributes for the fleet as it stands (`askReadableWrite`), which the seed then stores.
+The create's separate typed-node pass (`Ledger.CreatedSpecNodes`) works from the prepared tree under the project's owner lock.
+`PrepareSeed` has already found whether the tree holds a block that waits on a person (`pmdoc.TypeWaitsOnPerson`), or a requirement, check or plan task.
+A spec with none creates no pass.
+Before `SeedText`, `CreatedSpecNodes.OpenAsks` creates each ask through the creation step it shares with settlement's ask opening (`createMintedAskBlock`): the ask's node, row and author's follow, and the write of its block's server attributes for the fleet as it stands (`askReadableWrite`), which the seed then stores.
+Only once every ask of the spec is recorded does it index each ask's own references and parts through the indexing step it shares with settlement (`indexOpenedAskBlock`), so an ask's `#id` naming another ask of the same spec resolves.
 The version's own index (`Ledger.IndexCreatedSpec`, `IndexDocumentReferences`) writes the decisions and readings with their tuples and typed-tie projections, and within the inline bound every block's node and references.
 Past the bound, `CreatedSpecNodes.indexBeside` writes each requirement, check and plan task's node, its `part_of` and each `serves` with its `block_refs` row through the block index's own code (`refs.PlanCreatedBlocks`), planned against what the version's index leaves queued.
 Those typed nodes are written for a spec of any size, and settlement finds each already written.
@@ -25,11 +28,6 @@ A version that drops one of them before the spec's first index states it gone, e
 The decision and reading facts carry `issue.created`; after it, `QueueAskEvents` writes each opened ask's shaped ties and appends its native `ask.opened`, which causes that ask's facts.
 The ledger publishes `issue.created` before those ask events, only after commit.
 Document settlement finds each ask open and its block written, and opens or writes neither again.
-
-`refuseBlockPointers` reads the latest stored version of another document only for an index miss while that document owes its index.
-It renders the stored Yjs state as the index does, because the version's Markdown does not record untyped block IDs.
-It reads through the version's update cursor, or uses the stored head after compaction only if it still renders as that version.
-It uses plain reads in the writing transaction and does not lock or read the other document's room.
 
 The service recognizes ask blocks through the installed manifest's `pmdoc.TypeWaitsOnPerson` predicate, not by the block type's name.
 Text scans and the search for copied ask blocks use opener patterns for the types in `pmdoc.WaitingTypes`.
@@ -55,7 +53,8 @@ It tries the owner advisory locks without waiting or locking issue rows in the r
 Every version write records its own count, so no timer follows. The reference excerpt reconciliation is a woken loop (`duty.RunWoken`, lease `reference-excerpts`) on the `refs` trigger's `dispatch_excerpts_owed`: batches of 20 documents at least 2 s apart, and a document it cannot read or record deferred in `reference_excerpt_backoff`, one minute after its first failure and doubling to six hours, so failing documents neither hold the loop's pace nor keep the documents after them waiting. The edit notice sweep is a woken loop too (lease `edit-notices`) on the `document_edit_notices` trigger's `dispatch_edit_notices`, which a notice given a due time announces: each sweep sends the due notices as `artifact.human_edited` events and waits for the earliest due time left, sweeps at least 5 s apart.
 
 An issue create whose spec renders and holds `blockIndexBound` blocks or fewer (2,000) indexes its spec in its own transaction, as every version write does (`Ledger.IndexCreatedSpec`), and leaves no index debt.
-Past the bound the version's blocks are left to the reconciliation, as every version write leaves them, and the create's typed-node pass writes the requirement, check and plan task nodes that index would have written (`indexBeside`), so a write against one of them finds it right after the create.
+Past the bound the create leaves the version's blocks to the reconciliation, as `IndexDocumentReferences` leaves those of every version past the bound that a seed or an upload writes (`WriteDocumentText`), while an edit's version is indexed whatever its size (`writeVersionTx`, `indexDocument`).
+The create's typed-node pass writes the requirement, check and plan task nodes that index would have written (`indexBeside`), so a write against one of them finds it right after the create.
 
 The reconciliation's first index of a version whose write left its block index to it (a version of more than `blockIndexBound` blocks, or one whose tree does not render as its markdown, an issue's first spec among them), and of a version an older build wrote, appends one `artifact.references_indexed` about the document on the version's own stream: its issue's for an issue document, the document's own for a project document.
 Its `references_changed` names the edges the pass moved.
@@ -70,7 +69,8 @@ On the document's first block index a new block mention takes its target's `refs
 The re-index also stamps with the version's original event a row of the version an earlier write left unstamped (`stampVersionEvent`).
 A conversation document has no event stream, so its pass appends no event, and with no version event those stamps stay empty.
 
-The Info record `dispatch: created spec typed-node pass` reports `issue`, `artifact`, `version` and `status` for each create whose prepared tree holds a decision, reading or ask, or a requirement, check or plan task.
+The Info record `dispatch: created spec typed-node pass` reports `issue`, `artifact`, `version` and `status` for each create whose prepared tree holds a block that waits on a person (`pmdoc.TypeWaitsOnPerson`), or a requirement, check or plan task.
+Decisions and readings alone create no `CreatedSpecNodes` pass and emit no timing record.
 `planning_ms` measures the client's reads and planning of the typed pass, and `block_nodes_planning_ms`, for a create past the bound whose spec holds a requirement, check or plan task, the same of their pass.
 `typed_write_ms` sums up to two Postgres clock intervals in the same pipelined batch: the asks' opening (for a spec that holds an ask), before the seed's append; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
 `block_nodes_write_ms`, for a create past the bound whose spec holds a requirement, check or plan task, sums their own two intervals: their nodes and `serves` projections, after the version's own index, and their facts caused by `issue.created`, before the typed caused appends.

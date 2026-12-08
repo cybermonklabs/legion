@@ -67,36 +67,6 @@ func fleetProcess(t *testing.T, service *Service, version, creatable int, age ti
 	}
 }
 
-// A later build can register while an owner lock is held, as a settlement does when it waits
-// for a page to join.
-func TestTheNextBuildsFleetProcessWaitsForNoOwnerLock(t *testing.T) {
-	t.Parallel()
-	service, _ := newTestService(t)
-	ctx := context.Background()
-	tx, err := service.store.Pool.Begin(ctx)
-	if err != nil {
-		t.Fatalf("begin the owner lock's transaction: %v", err)
-	}
-	defer tx.Rollback(ctx)
-	if err := store.LockOwner(ctx, tx, store.IssueOwner("DOC-1")); err != nil {
-		t.Fatalf("lock the document's issue: %v", err)
-	}
-	var held bool
-	if err := tx.QueryRow(ctx, `
-		select exists (
-			select from pg_locks
-			where locktype = 'advisory' and classid::bigint = $1 and objid::bigint = (hashtext($2)::bigint & 4294967295)
-				and objsubid = 2 and pid = pg_backend_pid() and mode = 'ExclusiveLock' and granted)`,
-		store.OwnerLockNamespace, store.IssueOwner("DOC-1").LockKey()).Scan(&held); err != nil {
-		t.Fatalf("read the issue's owner lock: %v", err)
-	}
-	if !held {
-		t.Fatal("the transaction holds no issue owner lock")
-	}
-	version := pmdoc.SchemaVersion()
-	fleetProcess(t, service, version+1, version, 0)
-}
-
 // page is the query a page presents on its document socket: schema_version, and schema_creatable
 // unless creatable is negative, as a page that sends no schema_creatable does.
 func page(version, creatable int) url.Values {

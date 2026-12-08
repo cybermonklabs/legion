@@ -19,8 +19,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// Both PATCHes move the same priority to different gaps. Before the allocator takes
-// the rank lock first, the edit holds the row and the move holds the rank lock.
+// Both PATCHes move the same priority to different gaps. The edit and move pauses once it holds
+// its first lock, and the rank-only move starts and waits behind it: were that first lock the
+// priority's row, the move would hold the rank lock while it waits for the row, and the edit's
+// rank lock would close the cycle. Both must commit with no 40P01 and leave a state one of the two
+// serial orders leaves.
 func TestARankOnlyMoveAndARenameAndMoveOfOnePriorityBothCommit(t *testing.T) {
 	// Not parallel: captureLog swaps the process's default logger.
 	for _, field := range []struct{ name, value string }{
@@ -35,8 +38,8 @@ func TestARankOnlyMoveAndARenameAndMoveOfOnePriorityBothCommit(t *testing.T) {
 					return false
 				}
 				effect := storetest.ClassifyStatement(s)
-				// At the base the first match is SetAttributes' row write; at the
-				// head it is the rank lock, before that row write.
+				// Pause at whichever of the edit's locks comes first, the rank lock or
+				// SetAttributes' row write, so the move waits behind the lock the edit holds.
 				return effect.Class == storetest.RankLock || slices.Contains(effect.Tables, "priority_nodes")
 			})
 			h, database, _ := newTestServer(t, testServerOptions{tracer: storetest.CombineTracers(trace, pause)})

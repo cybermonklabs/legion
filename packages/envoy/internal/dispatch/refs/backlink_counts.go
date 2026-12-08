@@ -332,15 +332,13 @@ func blockRefCarries(fromKind, alias string) string {
 // TupleKinds is every relation kind this build writes as tuples and graph_edges answers from
 // them, sorted: a block's in_document and mentions, the pointer kinds the installed block schema
 // declares (pmdoc.LinkKinds), a comment's and an ask's anchored_to and owned_by, an ask's
-// followed_by, and a decision block's from_ask and decided_by, which the
-// arm renders through the block_refs row of the pair as it renders a block's every other link, and
-// the kinds the view answers from the tuples alone, with no projection row behind them (its store
-// class, migration 20261126050002), which the graph read's store arm reads by the same lists
-// (keyedStoreArm): storeArmPointers out of any node, and storeArmPlacements and authored_by out of
-// a node of the kinds cybermonklabs/legion#4193 adds (graphstore.KindInteraction and the three
-// beside it). It is the list the view's tuple arm renders (migrations 20261109215947,
-// 20261125163554 and 20261126050002) and
-// the list the announcer writes into server_build_announcements.tuple_kinds (startup.Deps), which
+// followed_by, and a decision block's from_ask and decided_by, and the kinds the view answers
+// from the tuples alone, with no projection row behind them (its store class, migration
+// 20261126050002), which the graph read's store arm reads by the same lists (keyedStoreArm):
+// storeArmPointers out of any node, and storeArmPlacements and authored_by out of an interaction,
+// lens, risk or constraint. The view's tuple arm renders this list (migrations 20261109215947,
+// 20261125163554 and 20261126050002). The announcer writes it into
+// server_build_announcements.tuple_kinds (startup.Deps), which
 // is how the release that deletes an old arm of the view reads whether the release a rollback
 // would reach writes that arm's kinds as tuples too. A child that moves another relation into the
 // store adds its kinds here, so the arm and the announcement read one list; a relation the view
@@ -847,17 +845,16 @@ func heldMentionsArm(target backlinkTarget, exclude string) string {
 // blockTupleArm is the same links as the block_refs arm, in the store: every current relation a
 // block states but its membership of its document, which is the artifact's own part_of arm, and
 // its placement under the block holding it, which is no edge of the view, each counted only while
-// the block_refs row of its pair carries the block's node (blockRefCarries), as the view's tuple
-// arm joins it. The types test is the same one with the attribute node's targets as its input,
-// as the view's tuple arm makes it (migration 20261109215947), and a mention is no attribute of
-// any block type, so it is listed without the lookup. Its own test of the citing block is the
-// view's state rule and this registry's predicate made out of one read of that block's node row
-// (liveVisibleNode).
+// a block_refs row of its pair carries the block's node (blockRefCarries) and the newest tuple
+// of its relation asserts, as in the view's tuple arm. The types test uses the attribute node's
+// targets as its input, as that arm does, and a mention is no attribute of any block type, so
+// it is listed without the lookup. Its own test of the citing block is the view's state rule and
+// this registry's predicate made out of one read of that block's node row (liveVisibleNode).
 //
-// The current relations are read once for the node, as the view's own tuple arm reads them
-// (currentRelations), and kept while their newest tuple asserts: a test of each tuple for its
-// relation's newest sorts that relation's history once for each tuple, and its generic plan reads
-// every tuple pointing at the node again for each block citing it.
+// The count reads the current relations once for the target node (currentRelations), keeping
+// each relation while its newest tuple asserts. Checking the newest tuple separately for every
+// tuple repeatedly sorts that relation's history; its generic plan also rereads every tuple
+// pointing at the node for each citing block.
 func blockTupleArm(target backlinkTarget, excludeKinds []string) string {
 	return currentTupleArm(target, excludeKinds, `t.from_kind = 'block'
 			and t.kind <> '`+TupleInDocument+`' and t.kind <> '`+graphstore.TuplePartOf+`'`,

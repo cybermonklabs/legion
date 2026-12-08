@@ -169,10 +169,6 @@ type testServerOptions struct {
 	// stays zero where documentClock is set, whose service runs docs.DefaultSettle
 	// (newRegisteredTestServer refuses the two together).
 	settle time.Duration
-	// settleCreatedSpecs runs the block-index pass for creates before returning to tests that
-	// use the index, for a server whose creates leave their spec's index to the reconciliation:
-	// one whose bound a spec passes (deferBlockIndexBlocks).
-	settleCreatedSpecs bool
 	// deferBlockIndexBlocks is the docs.Deps.DeferBlockIndexBlocks the server's document service is
 	// built with; zero is production's.
 	deferBlockIndexBlocks int
@@ -640,9 +636,6 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	// listener. A broadcast's deliveries and a keyed handler outlive the client that started them,
 	// so a test that did not wait for them would close its database under a worker still writing.
 	atEnd(func() { waitBackgroundOf(t, served) })
-	if options.settleCreatedSpecs {
-		return withSettledSpecIndexes(t, mux, database, documentService), database, deps, served
-	}
 	return mux, database, deps, served
 }
 

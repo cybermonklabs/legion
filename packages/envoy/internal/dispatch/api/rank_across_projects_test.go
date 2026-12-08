@@ -867,6 +867,15 @@ func testCrossRankEqualRun(t *testing.T) {
 			r := newCrossRankRig(t, nil)
 			// Equal creation times make key, not creation order, decide the first two.
 			a, b := r.issue("AA", "M", 1), r.issue("BB", "M", 1)
+			// B, which the move rewrites, stands under a two-level chain of its own project whose
+			// cards rank before the M run and so stay out of it.
+			parent, grandparent := r.issue("BB", "L", 3), r.issue("BB", "K", 4)
+			reparentFormIssue(t, r.h, b, parent)
+			reparentFormIssue(t, r.h, parent, grandparent)
+			chain := []string{parent, grandparent}
+			if got := ancestorsOf(t, r.h, b); !slices.Equal(got, chain) {
+				t.Fatalf("the fixture's chain above %s is %v, want %v", b, got, chain)
+			}
 			if third {
 				r.issue("CC", "M", 2)
 			}
@@ -877,6 +886,16 @@ func testCrossRankEqualRun(t *testing.T) {
 			r.between(moved, a, b, true)
 			r.keepsOthers(before, moved)
 			r.events(before, moved)
+			// B's rewrite carries B's chain, parent first, as its ancestors.
+			var carried [][]string
+			for _, event := range resolvedLogEventsAfter(t, r.db, before.cursor) {
+				if event.key == b && event.kind == "issue.updated" {
+					carried = append(carried, event.payload.Ancestors)
+				}
+			}
+			if len(carried) != 1 || !slices.Equal(carried[0], chain) {
+				t.Errorf("the rewrite of %s carries ancestors %v, want one issue.updated carrying %v", b, carried, chain)
+			}
 			// The rank-v prefix before B must not be rewritten.
 			var rank string
 			if err := r.db.Pool.QueryRow(t.Context(), `select rank from issues where key = $1`, a).Scan(&rank); err != nil {

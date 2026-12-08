@@ -29,7 +29,13 @@ The issue create and the issue patch take the dependency locks (`lockIssueDepend
 The patch reads the issue's project before taking those dependency locks.
 The create reads its parent issue before its project's owner lock.
 The parent's and the targets' projects are read by a plain read, and every dependency lock is advisory, so that step assigns no transaction id.
-A patch or create that names a repository locks no project row for it (its reads of the issue join the project's default repository, `refs.IssueRepoJoin` over `projects.default_repo`, a plain read): an issue's own repository is any `owner/name` GitHub could hold (`api/issue_repo.go`'s `parseIssueRepo`, through `refs.ParseGitHubRepo`, #3730, migration `20261112004945`), so the repository is written with the issue's row. The delivery-attempt routes (`recordPendingMessageDelivery`, `claimCommentDeliveryAttempt`, and the message and comment reply routes) take their owner lock, where their message or comment has an owner, and then lock their message, mention or attempt row (`for no key update` or `for update`) before their first write. `acceptDelivery` locks its message's row with no owner lock, since the direct message it accepts appends an event with no owner. So each holds a transaction id from that row lock through the reads that decide its write. After their row locks, `claimCommentDeliveryAttempt` and `recordPendingMessageDelivery` take no owner lock that they do not hold already. A read of which owner to lock comes before that lock where the row it reads names an owner that never changes, such as `putThreadRead`'s read of its `user_threads` row and `lockArtifactOwner`'s read of the document's `artifacts` row. When `delivery.UpsertPullRequestHead` moves a pull request's attribution, it locks and writes the pull request's `pull_request_heads` row before it takes the owner locks of the issues that the attribution moved between (`writeHeadAttributionAndLinkRead`).
+A patch or create that names a repository locks no project row for it (its reads of the issue join the project's default repository, `refs.IssueRepoJoin` over `projects.default_repo`, a plain read): an issue's own repository is any `owner/name` GitHub could hold (`api/issue_repo.go`'s `parseIssueRepo`, through `refs.ParseGitHubRepo`, migration `20261112004945`), so the repository is written with the issue's row.
+The delivery-attempt routes (`recordPendingMessageDelivery`, `claimCommentDeliveryAttempt`, and the message and comment reply routes) take their owner lock, where their message or comment has an owner, and then lock their message, mention or attempt row (`for no key update` or `for update`) before their first write.
+`acceptDelivery` locks its message's row with no owner lock, since the direct message it accepts appends an event with no owner.
+So each holds a transaction id from that row lock through the reads that decide its write.
+After their row locks, `claimCommentDeliveryAttempt` and `recordPendingMessageDelivery` take no owner lock that they do not hold already.
+A read of which owner to lock comes before that lock where the row it reads names an owner that never changes, such as `putThreadRead`'s read of its `user_threads` row and `lockArtifactOwner`'s read of the document's `artifacts` row.
+When `delivery.UpsertPullRequestHead` moves a pull request's attribution, it locks and writes the pull request's `pull_request_heads` row before it takes the owner locks of the issues that the attribution moved between (`writeHeadAttributionAndLinkRead`).
 
 `store/rankorder` allocates fractional keys for both the issue boards and the priority list.
 `rankorder.Lock` takes one transaction advisory lock through the registry's `issue-rank` row, keyed by `hashtext('issue-rank:' || project)`, or its `priority-rank` row, keyed by `hashtext('priority-rank')`.
@@ -81,17 +87,25 @@ Each process names protocol 1 (`store.OwnerLockProtocol`) at registration in `se
 A publish of a build that `dashboard_builds` already holds moves only that row's `last_started_at`, so the row keeps the protocol of the publish that stored it first.
 A build that omits the protocol reads as 0 and uses owner rows in place of advisory locks.
 Migration `20261202073945_owner_lock_gate_retired` refuses such a build at both inserts, including upserts, with SQLSTATE `23514`.
-Before changing the triggers it locks both tables against writes and refuses while a protocol-0 process has a heartbeat from the last 70 minutes or a protocol-0 build has a `last_live_at` from the last hour.
+Its first statement locks `server_processes`, then `dashboard_builds`, in `SHARE ROW EXCLUSIVE` mode, matching deregistration and prune through `server_processes_last_live`.
+These locks exclude table writes during the guard but allow ordinary reads; the migration takes no `ACCESS EXCLUSIVE` lock on either table and upgrades no table lock.
+The guard refuses while a protocol-0 process has a heartbeat from the last 70 minutes or a protocol-0 build has a `last_live_at` from the last hour.
 The census counts the same blockers, and the migration error lists their window ends.
 A prune or deregistration stamps `last_live_at` when the process row is deleted, so a late deletion starts the hour then.
 These windows are a guard, not a substitute for keeping every build at or above rollback floor `91be99d7ce57` (`cmd/dispatch/README.md`, "Running more than one process").
 
-The migration drops the arrival triggers, the fleet reads and `owner_lock_legacy_mark`.
+The two existing protocol-0 `BEFORE INSERT` arrival triggers, `dashboard_builds_owner_lock_legacy_arrival` and `server_processes_owner_lock_legacy_arrival`, stay permanently.
+The migration drops no trigger and creates no trigger.
+It changes `public.owner_lock_legacy_arrival()` and `public.owner_lock_legacy_registration()` via `CREATE OR REPLACE FUNCTION` into refusal functions that raise `check_violation`.
+Neither replacement function sets `lock_timeout` or touches the gate lock or arrival mark.
+It keeps the functions `owner_lock_fleet` and `owner_lock_fleet_read` and the table `owner_lock_legacy_mark` for one release: the last release's own `owner_lock` body reads them, and a call of that body that waited behind the migration resumes after the commit, which a drop would fail with `42P01`.
+After retirement, the server's owner-lock statements use none of these three helper objects.
+A migration of a later release drops them once this release is the last release.
+`advisorystore` retains SQL-only `OwnerLockGate` metadata for the one-release `owner_lock_fleet` helper; the server's active owner-lock statements do not take that gate.
 `public.owner_lock` takes just the advisory locks: exclusive and shared in hash order, or tried in the caller's order.
 It keeps the old SQL signature and result columns for the previous release, ignores the window arguments and always returns `legacy_fleet = false`.
 The registry's owner statements pass zeros for the unused arguments and read only `locked_key`.
-No read-phase owner lock takes the gate, locks an owner row, or retries its guarded read.
-The registry has no owner-lock gate row and records the wait and hold of each owner kind and each rank lock through its own histogram label.
+The registry records the wait and hold of each owner kind and each rank lock through its own histogram label.
 
 The `pull-request-link-read` registry row takes an exclusive transaction lock keyed by `hashtextextended('pull-request-link-read:' || lower(repo) || '#' || number::text, 0)`.
 The head writer takes it before reading or locking the head row and before any issue owner locks.
@@ -116,7 +130,13 @@ Every advisory lock that Dispatch takes is one row of the registry, `internal/di
 The Go source guard derives the server's packages from the existing `cmd/dispatch` import graph.
 Fixture-only packages are outside that graph: their locks protect test databases, not Dispatch requests, and importing one into the server brings its locks under the guard.
 
-The lock order is learned from what runs, by the method of the kernel's lock validator, lockdep (`order.go`). With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, which no production configuration sets and which the tests' Postgres fixture hands the registry (`storetest`, `advisorystore.RecordTo`; package `store`'s own `TestMain` does it for its tests), the registry records each take of a traced connection with the classes that connection holds (`recorder.go`); CI's dispatch-lock-order job runs the server's concurrent write tests that way and then fails on a cycle of the graph of "taken after" that `KnownCycles` does not hold, a cycle through a listed cycle's exempt edge that is not that listed cycle among them, on a listed cycle that no longer occurs, and on an edge that runs against `advisorystore.Order`. A class is a row; the owner lock of an issue a create numbers, and of a document it creates, is a class of its own (`owner-lock/issue (created)`, `owner-lock/artifact (created)`, marked by `advisorystore.CreatedOwner`), and so is the room of a document it creates (`document-room (created)`, marked by `advisorystore.CreatedRoom`), whose id the create made itself, since no other transaction can hold that key yet. A try never waits, so it orders nothing before what it took, and neither does a take of a created class: such a class is marked only on a key that no other transaction can know before the commit, an id its transaction made itself and that no client supplied and no answer gave out before the commit, so no other transaction can hold it. The recorder sees one connection's holds, so a wait between two connections, through a row lock or a pool, is not in the graph. `KnownCycles` is empty: a board PATCH takes the issue owner locks before the rank lock, so the earlier cycle through a create's `owner-lock/project` to `issue-rank`, a board PATCH's `issue-rank` to `owner-lock/issue`, and an `/api/v1` read mark's `owner-lock/issue` to `owner-lock/project` no longer occurs. The published order (`advisorystore.Order`, which `TestTheStoreNoteStatesThePublishedOrder` holds this list to):
+The lock order is learned from what runs, by the method of the kernel's lock validator, lockdep (`order.go`).
+With `DISPATCH_LOCK_ORDER_RECORD` set to a directory, which no production configuration sets and which the tests' Postgres fixture hands the registry (`storetest`, `advisorystore.RecordTo`; package `store`'s own `TestMain` does it for its tests), the registry records each take of a traced connection with the classes that connection holds (`recorder.go`); CI's dispatch-lock-order job runs the server's concurrent write tests that way and then fails on a cycle of the graph of "taken after" that `KnownCycles` does not hold, a cycle through a listed cycle's exempt edge that is not that listed cycle among them, on a listed cycle that no longer occurs, and on an edge that runs against `advisorystore.Order`.
+A class is a row; the owner lock of an issue a create numbers, and of a document it creates, is a class of its own (`owner-lock/issue (created)`, `owner-lock/artifact (created)`, marked by `advisorystore.CreatedOwner`), and so is the room of a document it creates (`document-room (created)`, marked by `advisorystore.CreatedRoom`), whose id the create made itself, since no other transaction can hold that key yet.
+A try never waits, so it orders nothing before what it took, and neither does a take of a created class: such a class is marked only on a key that no other transaction can know before the commit, an id its transaction made itself and that no client supplied and no answer gave out before the commit, so no other transaction can hold it.
+The recorder sees one connection's holds, so a wait between two connections, through a row lock or a pool, is not in the graph.
+`KnownCycles` is empty.
+The published order (`advisorystore.Order`, which `TestTheStoreNoteStatesThePublishedOrder` holds this list to):
 
 <!-- advisory lock order -->
 - `lens-kind`
@@ -129,6 +149,7 @@ The lock order is learned from what runs, by the method of the kernel's lock val
 - `project-artifacts`
 - `agent-artifacts`
 - `pull-request-link-read`
+- `owner-lock-gate`
 - `owner-lock/artifact`
 - `owner-lock/issue`
 - `owner-lock/project`
@@ -228,12 +249,6 @@ Migration `20261201075933_graph_supertags_plan_role` requires `20261129151022_gr
 Migration `20261201081635_graph_supertags_check_ci_repo` requires `20261201075933_graph_supertags_plan_role` first. It adds the attribute node `check/ci_repo`, a string read from version 14 and created from version 15, with its tuples, and moves all eight block types to version 14 over what `20261201075933` left, with a `version` tuple each. It moves the `creatable_since` of the `decision`, `reading` and `plan_role` type nodes, of `decision`'s attribute nodes and of `ask/shaped` from 14 to 15, with a `creatable_since` tuple each, and leaves their `since` as it was: a raise of the version by a change that is not an element's writer sets that element's `creatable_since` to the new version plus one.
 
 Migration `20261201193844_graph_supertags_version_15` requires `20261201081635_graph_supertags_check_ci_repo` first, and its release follows `legion-envoy-v35.69.0`, as those two migrations' releases do. It moves all eight block types to version 15 over what `20261201081635` left, by the same bounded writes with a `version` tuple each, and moves the `creatable_since` of the `plan_role` type node and of the `check/ci_repo` attribute node from 15 to 16, with a `creatable_since` tuple each, leaving their `since` as it was, since this release writes neither. It leaves the `decision` and `reading` type nodes, `decision`'s attribute nodes and `ask/shaped` at the `creatable_since` 15 that `20261201081635` gave them, so version 15, the release that writes them, creates them.
-Migration `20261206174111_graph_edges_reference_windows` restates `graph_edges` from the definition of `20261206134540_graph_edges_reference_stamps`, which states it from `20261126050007_graph_edges_store_class_last`, so that a document block's links come from an arm of their own, driven by the `block_refs` rows that name a block's node.
-That arm keeps one row for each block, link kind and target: the greatest `source_seq`, nulls last, then the least `artifact_id`, so two documents that hold one node address give the edge one stamp, and a null stamp never hides a stamped row.
-A reader's `source_seq` window filters those rows before the arm reads the block's node, its pointer's allowed targets and the newest tuple of the link, each at most once for each row the window keeps.
-The newest tuple is read through `graph_tuples_current`, or through `graph_tuples_as_of_out` for a `delivered_to` link, a name a `block[]` attribute may take and which `graph_tuples_current` leaves out; the edge takes that tuple's time and stands only while it asserts.
-The tuple arm keeps every other relation the store answers: its class `store`, tested first and answered with no projection row (a `changed_by_run`, `has_kind`, `triggered_by`, `constrained_by` or `prevented_by`, and a `part_of` or `authored_by` out of an interaction, a lens, a risk or a constraint; a requirement block's `constrained_by` has no `block_refs` row, so only this arm answers it), and an ask's `shaped` with its tuple's `legacy_source_seq`.
-The `lens_block` arm after it answers those relations out of a finding of a lens as `20261126050007` states it, and the view's seven columns, its other arms and the tuples' causes are unchanged.
 
 Migration `20261203111020_graph_supertags_ask_waits_on_person` adds `waits_on_person: true` to the `ask` supertag and appends the tuple for that value.
 It uses the supertag attributes left by `20261201193844_graph_supertags_version_15` and keeps block schema version 15.

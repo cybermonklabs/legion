@@ -1,9 +1,8 @@
 package api
 
 import (
-	"maps"
+	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"slices"
 	"testing"
 	"time"
@@ -34,11 +33,10 @@ func createSpecForIndex(t *testing.T, handler http.Handler, title, spec string, 
 	return createSpecIn(t, handler, "DEBT", title, spec, blockers...)
 }
 
-// Part (1) of c-index-after-commit (Verification v22): a create whose spec renders and holds 2,000
-// blocks or fewer writes its new spec's whole block index, references, block graph and typed nodes
-// in its own transaction, as on main. A reader of the create's events, reading the store the moment
-// they are published - settle is an hour and no block-index loop runs, so no settlement can have
-// run - finds:
+// A create whose spec renders and holds 2,000 blocks or fewer writes its new spec's whole block
+// index, references, block graph and typed nodes in its own transaction. A reader of the create's
+// events, reading the store the moment they are published - settle is an hour and no block-index
+// loop runs, so no settlement can have run - finds:
 //   - a block row naming a live node caused by issue.created for every block the spec renders;
 //   - the spec's mention of the issue it cites in refs and in block_refs, each stamped with
 //     issue.created's id, and issue.created naming that issue;
@@ -254,6 +252,88 @@ func TestACreateIndexesItsSpecWholeInItsOwnTransaction(t *testing.T) {
 	}
 }
 
+// A create queues every ask of its spec before any of them reads the spec's question map, so a
+// bare `#id` one ask writes names another ask of the same spec whichever of the two comes first:
+// q1's question names q2, the ask after it, and q2's names q1. Each stores its edge to the other
+// ask, and each one's ask.opened names the other among the targets it moved, in the create's own
+// transaction: settle is an hour, so no settlement runs.
+func TestACreatedSpecsAsksNameEachOtherByTheirIDs(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := newTestServer(t, testServerOptions{settle: time.Hour})
+	ctx := testwait.Context(t)
+	createReferenceAPIProject(t, handler, "DEBT")
+	external := createSpecForIndex(t, handler, "External reference target", ":::ask{#external}\nWhich external owner?\n:::\n")
+	var externalAsk string
+	if err := database.Pool.QueryRow(ctx, `
+		select id::text from asks where block_artifact_id = $1::text::uuid and block_id = 'external'
+	`, external.PrimaryArtifactID).Scan(&externalAsk); err != nil {
+		t.Fatal(err)
+	}
+	issue := createSpecForIndex(t, handler, "Two asks citing each other",
+		":::ask{#q1}\nIs #q2 the one to settle first, beside "+external.Key+" and dispatch://"+external.Key+"/spec and dispatch://"+external.Key+"/ask/"+externalAsk[:8]+"? DEBT-2 and dispatch://DEBT-2/spec name this create.\n:::\n\n:::ask{#q2}\nWhich way, once #q1 is answered?\n:::\n")
+	if issue.Key != "DEBT-2" {
+		t.Fatalf("mixed self-reference fixture created %s, want DEBT-2", issue.Key)
+	}
+	asks := map[string]string{}
+	for _, block := range []string{"q1", "q2"} {
+		var id string
+		if err := database.Pool.QueryRow(ctx, `
+			select id::text from asks where block_artifact_id = $1::text::uuid and block_id = $2
+		`, issue.PrimaryArtifactID, block).Scan(&id); err != nil {
+			t.Fatalf("read the ask the create opened for %s: %v", block, err)
+		}
+		asks[block] = id
+	}
+	for _, pair := range []struct{ citing, cited string }{{"q1", "q2"}, {"q2", "q1"}} {
+		citing, cited := asks[pair.citing], asks[pair.cited]
+		if edges := questionEdges(t, database, "ask", citing, cited); edges != 1 {
+			t.Errorf("%s's `#%s` edges to %s = %d, want 1", pair.citing, pair.cited, cited, edges)
+		}
+		var payload string
+		if err := database.Pool.QueryRow(ctx, `
+			select coalesce(payload->'references_changed', '[]'::jsonb)::text from events
+			where issue_key = $1 and type = 'ask.opened' and payload->>'id' = $2
+		`, issue.Key, citing).Scan(&payload); err != nil {
+			t.Fatalf("read the ask.opened of %s: %v", pair.citing, err)
+		}
+		var moved []model.ChangedReference
+		if err := json.Unmarshal([]byte(payload), &moved); err != nil {
+			t.Fatalf("decode the targets the ask.opened of %s moved: %v", pair.citing, err)
+		}
+		if !namesReference(moved, "ask", cited) {
+			t.Errorf("the ask.opened of %s names %+v, want the ask %s of %s among them", pair.citing, moved, cited, pair.cited)
+		}
+		if pair.citing == "q1" {
+			for _, want := range []model.ChangedReference{
+				{Kind: "issue", ID: external.Key}, {Kind: "issue", ID: issue.Key},
+				{Kind: "ask", ID: externalAsk},
+				{Kind: "artifact", ID: external.PrimaryArtifactID},
+				{Kind: "artifact", ID: issue.PrimaryArtifactID},
+			} {
+				if !namesReference(moved, want.Kind, want.ID) {
+					t.Errorf("the mixed ask.opened names %+v, want %s/%s", moved, want.Kind, want.ID)
+				}
+			}
+		}
+	}
+	for _, target := range []refs.Target{
+		{Kind: "issue", ID: external.Key}, {Kind: "issue", ID: issue.Key},
+		{Kind: "artifact", ID: external.Key + "/spec"},
+		{Kind: "artifact", ID: issue.Key + "/spec"},
+		{Kind: "ask", ID: externalAsk}, {Kind: "ask", ID: asks["q2"]},
+	} {
+		var count int
+		if err := database.Pool.QueryRow(ctx, `
+			select count(*) from refs where from_kind = 'ask' and from_id = $1 and to_kind = $2 and to_id = $3
+		`, asks["q1"], target.Kind, target.ID).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		if count != 1 {
+			t.Errorf("the mixed ask's references to %s/%s = %d, want 1", target.Kind, target.ID, count)
+		}
+	}
+}
+
 // runCreatedSpecIndexPass runs one pass of the block-index reconciliation from the start.
 func runCreatedSpecIndexPass(t testing.TB, service *docs.Service) docs.BlockIndexTick {
 	t.Helper()
@@ -264,47 +344,8 @@ func runCreatedSpecIndexPass(t testing.TB, service *docs.Service) docs.BlockInde
 	return tick
 }
 
-// withSettledSpecIndexes lets tests that read a new spec's index run the production
-// reconciliation after the create commits and before the handler hands its answer to the test,
-// for a server whose creates leave their spec's index to it (a spec past deferBlockIndexBlocks).
-func withSettledSpecIndexes(t testing.TB, handler http.Handler, database *store.Store, service *docs.Service) http.Handler {
-	t.Helper()
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/issues" && r.URL.Path != "/api/v2/issues" {
-			handler.ServeHTTP(w, r)
-			return
-		}
-		response := httptest.NewRecorder()
-		handler.ServeHTTP(response, r)
-		if response.Code == http.StatusCreated {
-			issue := decodeBody[model.Issue](t, response)
-			settleCreatedSpecIndex(t, database, service, issue.PrimaryArtifactID)
-		}
-		maps.Copy(w.Header(), response.Header())
-		w.WriteHeader(response.Code)
-		_, _ = w.Write(response.Body.Bytes())
-	})
-}
-
-// settleCreatedSpecIndex runs the block-index reconciliation until the document artifactID stands
-// indexed at a version.
-func settleCreatedSpecIndex(t testing.TB, database *store.Store, service *docs.Service, artifactID string) {
-	t.Helper()
-	ctx := testwait.Context(t)
-	testwait.Eventually(t, "the new spec "+artifactID+" to have a settled index", func() bool {
-		runCreatedSpecIndexPass(t, service)
-		var indexed bool
-		if err := database.Pool.QueryRow(ctx, `
-			select exists (select from document_block_versions where artifact_id = $1 and version is not null)
-		`, artifactID).Scan(&indexed); err != nil {
-			t.Fatalf("read the new spec's index version: %v", err)
-		}
-		return indexed
-	})
-}
-
-// A spec past the inline bound keeps main's rule - its create leaves its blocks to the
-// reconciliation - but the nodes its create wrote of its requirements, checks and plan tasks
+// A create of a spec past the inline bound leaves its blocks to the reconciliation, but the
+// nodes its create wrote of its requirements, checks and plan tasks
 // (docs' indexBeside) are no less the store's: a write that drops one before the spec's first
 // index states its node gone, and the reconciliation that then indexes the latest version leaves
 // it gone. An edit indexes its own version whatever its size (docs' writeVersionTx calls

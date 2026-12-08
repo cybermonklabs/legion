@@ -430,7 +430,7 @@ func TestAVersionAndItsDrainsWriteOnlyTheMentionRowsWhoseExcerptChanges(t *testi
 			t.Fatalf("%s: large version block index = %d, want nil (deferred past %d blocks)", order.name, *version, deferBlockIndexBlocks)
 		}
 		// The large upload updates the version's one new edge, CORE-104, once, and changes its
-		// source_seq alone, to the id of the upload's own artifact.version: main's upload inserts
+		// source_seq alone, to the id of the upload's own artifact.version: the upload inserts
 		// the new row with no source_seq (refs.Replacement.Queue) and stamps it in the same
 		// transaction once it appends that event (api/artifacts.go's storeArtifact, through
 		// queueStampedEvent and queueLoggedEventOn in api/write_queue.go, to refs.QueueStamp in

@@ -399,7 +399,7 @@ type adviceIssueRow struct {
 }
 
 // writeAdviceBefore reads a patch's advice as the patch leaves the issue and its open asks,
-// before the first write assigns a transaction id (INFRA-636). The patch appends no counted
+// before the first write assigns a transaction id. The patch appends no counted
 // event and opens no question.
 func (s *server) writeAdviceBefore(
 	ctx context.Context,

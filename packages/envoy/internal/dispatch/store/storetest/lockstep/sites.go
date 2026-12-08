@@ -49,13 +49,13 @@ var storeWriteCallSites = map[string]string{
 	// spec's requirements, checks and plan tasks stated under issue.created (QueueCausedStart),
 	// the block-index tick (indexOwedDocument), and the seed's documents. A settlement's version
 	// states it right after its event (appendCausedEvents, above). api's rig drives a create within
-	// the bound, whose QueueCausedStart queues no caused write; past the bound its write is one
-	// QueueCaused after the rows the create holds, so refs' TestCausedTakesTheStoreLockOrder proves it.
+	// the bound, whose QueueCausedStart queues no caused write, and one past it, whose
+	// QueueCausedStart appends its requirement's node facts under issue.created.
 	"api/artifacts.go#commitArtifactVersionEvent":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/artifacts.go#storeArtifact":                "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"docs/new_document.go#QueueNewArtifact":         "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"api/issue_create.go#createIssueFrom":           "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
-	"docs/reference_excerpts.go#QueueCausedStart":   "refs#TestCausedTakesTheStoreLockOrder",
+	"docs/reference_excerpts.go#QueueCausedStart":   "api#TestEveryApiStoreWriterTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_docs.go#writeDocument": "cmd/dispatch-seed#TestTheSeedsDocumentWriteTakesTheStoreLockOrder",
 	"docs/block_index.go#indexOwedDocument":         "docs#TestEveryDocsStoreWriterTakesTheStoreLockOrder",
 	// The comment path, which the comment route and the comment an issue write leaves share: the
@@ -174,7 +174,7 @@ var storeWriteCallSites = map[string]string{
 	"api/message_delivery.go#insertSessionReply": "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/messages.go#createStoredMessage":        "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	"api/reviews.go#openApprovalAsk":             "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
-	"docs/ask_blocks.go#createAskBlock":          "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
+	"docs/ask_blocks.go#createMintedAskBlock":    "api#TestEveryObjectNodeWriterTakesTheStoreLockOrder",
 	// The removal of an untouched document, under the issue's owner lock it holds from the start:
 	// Write of the node the document's create would have written, for a document an earlier build
 	// made with none, then the document's node stated gone in a node write it holds for its cause

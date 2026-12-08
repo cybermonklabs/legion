@@ -616,7 +616,7 @@ var indexPasses = map[string]string{
 	// The node of every ask and message a request or a settlement creates, before its row, in the
 	// project or between the parties it belongs to, and caused by the event the create appends.
 	"api/reviews.go#openApprovalAsk":             "the approval request the request opens and the ask.opened it appended",
-	"docs/ask_blocks.go#createAskBlock":          "the ask block the settlement or issue create opens and the document that holds it",
+	"docs/ask_blocks.go#createMintedAskBlock":    "the ask block the settlement or issue create opens and the document that holds it",
 	"docs/new_document.go#QueueNewArtifact":      "the document the write creates, the node the store holds at its address, and the event its caller appends",
 	"api/messages.go#createStoredMessage":        "the message the request stores and the event it appended",
 	"api/message_delivery.go#insertSessionReply": "the session's reply the request stores and the event it appended",

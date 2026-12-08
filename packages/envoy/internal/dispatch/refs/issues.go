@@ -54,7 +54,10 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 	return ancestors, nil
 }
 
-// QueueIssueAncestors reads the same chain as IssueAncestors, as part of the caller's batch.
+// QueueIssueAncestors queues on b the read IssueAncestors makes, by the same statement and scan,
+// and sets *ancestors to key's parent chain, parent first up to the root, when b's Send reads its
+// result: a write that needs the chains of several issues reads them in one round trip (api's
+// queueRankRunEvents).
 func QueueIssueAncestors(b *store.WriteBatch, key string, ancestors *[]string) {
 	b.Queue("", issueAncestorsStatement, key, IssueDepthCap).QueryRow(func(row pgx.Row) error {
 		return scanIssueAncestors(row, key, ancestors)

@@ -1939,13 +1939,11 @@ func BlockTypes(written []model.ArtifactBlock) map[string]string {
 	return types
 }
 
-// ResolveBlockTargets reports where a write to artifactID lands and the block each target names,
-// by node id (text.TargetID). A target in the writing document takes its type from own
-// (BlockTypes). Other targets use the current block index. Only a miss can read another
-// document's latest version, and only while its index is owed. readVersionBlocks supplies that
-// version's block IDs and types without locking the other document. A target no block has is
-// absent. The issue's ancestors are read only if a target is in another document, starting
-// from PendingParent when the issue's row is still pending.
+// ResolveBlockTargets reports where a write to artifactID lands and the indexed block each
+// target names, by node id (text.TargetID). A target in the writing document takes its type
+// from own (BlockTypes). Other targets are read from the current block index in one query.
+// A target no block has is absent. The issue's ancestors are read only if a target is in
+// another document, starting from PendingParent when the issue's row is still pending.
 func ResolveBlockTargets(
 	ctx context.Context,
 	q Queryer,
@@ -1953,7 +1951,6 @@ func ResolveBlockTargets(
 	address DocumentAddress,
 	own map[string]string,
 	targets []text.Ref,
-	readVersionBlocks func(artifactID, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error),
 ) (pmdoc.BlockWriting, map[string]pmdoc.BlockTarget, error) {
 	writing := pmdoc.BlockWriting{Document: address.RefKey, Issue: address.IssueKey}
 	found := make(map[string]pmdoc.BlockTarget, len(targets))
@@ -1970,135 +1967,75 @@ func ResolveBlockTargets(
 	if len(elsewhere) == 0 {
 		return writing, found, nil
 	}
-	if err := resolveExternalBlockTargets(ctx, q, elsewhere, found, readVersionBlocks); err != nil {
-		return pmdoc.BlockWriting{}, nil, fmt.Errorf("read the blocks %s points at: %w", artifactID, err)
+	unknown := elsewhere
+	reads := referenceReadsOf(ctx)
+	if reads != nil {
+		unknown = nil
+		for _, id := range elsewhere {
+			if !reads.blockKeys[id] {
+				unknown = append(unknown, id)
+			} else if reads.blockErr != nil {
+				return pmdoc.BlockWriting{}, nil, reads.blockErr
+			} else if target, exists := reads.blocks[id]; exists {
+				found[id] = target
+			}
+		}
+	}
+	if len(unknown) > 0 {
+		external, err := readBlockTargets(ctx, q, artifactID, unknown)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		maps.Copy(found, external)
 	}
 	// Only a target in another document can sit in another issue, so the ancestor walk is paid
 	// for only here. A pending parent stands at the head of the answer, the walk starting there
 	// (DocumentAddress.PendingParent).
-	above := writing.Issue
-	if address.PendingParent != "" {
-		above = address.PendingParent
-		writing.Ancestors = append(writing.Ancestors, address.PendingParent)
+	if reads != nil && address.PendingParent != "" && reads.parent == address.PendingParent {
+		ancestors, err := reads.CreatedAncestors()
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		writing.Ancestors = ancestors
+	} else if pending := pendingOf(ctx); pending == nil || !pending.PendingIssue(writing.Issue) || address.PendingParent != "" {
+		above := writing.Issue
+		if address.PendingParent != "" {
+			above = address.PendingParent
+			writing.Ancestors = append(writing.Ancestors, address.PendingParent)
+		}
+		ancestors, err := IssueAncestors(ctx, q, above)
+		if err != nil {
+			return pmdoc.BlockWriting{}, nil, err
+		}
+		writing.Ancestors = append(writing.Ancestors, ancestors...)
 	}
-	ancestors, err := IssueAncestors(ctx, q, above)
-	if err != nil {
-		return pmdoc.BlockWriting{}, nil, err
-	}
-	writing.Ancestors = append(writing.Ancestors, ancestors...)
 	return writing, found, nil
 }
 
-// resolveExternalBlockTargets reads indexed blocks and checks debt for misses in one snapshot.
-// Settlement cannot fill an index miss and clear its debt between the two reads. The lateral
-// lookup runs only for documents with misses and reads each owed version's markdown once.
-func resolveExternalBlockTargets(
-	ctx context.Context,
-	q Queryer,
-	targets []string,
-	found map[string]pmdoc.BlockTarget,
-	readVersionBlocks func(artifactID, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error),
-) error {
+// readBlockTargets is ResolveBlockTargets' stored half, shared with its pre-lock read.
+// Own-document types and the writing issue's scope are still bound by ResolveBlockTargets.
+func readBlockTargets(ctx context.Context, q Queryer, artifactID string, ids []string) (map[string]pmdoc.BlockTarget, error) {
 	rows, err := q.Query(ctx, `
-		with indexed as materialized (
-			select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, '') as issue
-			from document_blocks d join artifacts a on a.id = d.artifact_id
-			where d.node_id = any($1::text[])
-		),
-		missing_documents as (
-			select distinct split_part(target.node_id, '#', 1) as ref_key
-			from unnest($1::text[]) as target(node_id)
-			where not exists (select from indexed i where i.node_id = target.node_id)
-		)
-		select i.node_id, i.type, i.ref_key, i.issue, '', '', 0::bigint, null::integer
-		from indexed i
-		union all
-		select '', '', v.ref_key, v.issue, v.id, v.markdown, v.doc_update_version, v.renderer_version
-		from missing_documents m
-		cross join lateral (
-			select a.ref_key, coalesce(a.issue_key, '') as issue, a.id::text,
-			       latest.markdown, latest.doc_update_version, latest.renderer_version
-			from artifacts a
-			join document_block_versions b on b.artifact_id = a.id
-			join lateral (
-				select number, markdown, doc_update_version, renderer_version
-				from artifact_versions where artifact_id = a.id and markdown is not null
-				order by number desc limit 1
-			) latest on b.version is null or b.version < latest.number
-			where a.ref_key = m.ref_key
-			limit 1
-		) v
-	`, targets)
+		select d.node_id, d.type, a.ref_key, coalesce(a.issue_key, '')
+		from document_blocks d join artifacts a on a.id = d.artifact_id
+		where d.node_id = any($1)
+	`, ids)
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("read the blocks %s points at: %w", artifactID, err)
 	}
 	defer rows.Close()
-	type owedVersion struct {
-		artifactID, document, issue, markdown string
-		cursor                                int64
-		renderer                              *int
-	}
-	var owed []owedVersion
+	found := make(map[string]pmdoc.BlockTarget, len(ids))
 	for rows.Next() {
-		var nodeID, typ string
-		var version owedVersion
-		if err := rows.Scan(&nodeID, &typ, &version.document, &version.issue, &version.artifactID, &version.markdown, &version.cursor, &version.renderer); err != nil {
-			return err
+		var nodeID, typ, document, issue string
+		if err := rows.Scan(&nodeID, &typ, &document, &issue); err != nil {
+			return nil, fmt.Errorf("scan a block %s points at: %w", artifactID, err)
 		}
-		if nodeID != "" {
-			target := found[nodeID]
-			target.Types = append(target.Types, typ)
-			target.Document, target.Issue = version.document, version.issue
-			found[nodeID] = target
-		} else {
-			owed = append(owed, version)
-		}
+		target := found[nodeID]
+		target.Types = append(target.Types, typ)
+		target.Document, target.Issue = document, issue
+		found[nodeID] = target
 	}
-	if err := rows.Err(); err != nil {
-		return err
-	}
-	if len(owed) == 0 {
-		return nil
-	}
-	byDocument := make(map[string]map[string]string, len(owed))
-	for _, nodeID := range targets {
-		if _, indexed := found[nodeID]; indexed {
-			continue
-		}
-		document, blockID, _ := strings.Cut(nodeID, "#")
-		if blockID == "" || len(blockID) > text.MaxBlockIDBytes || !text.Storable(blockID) {
-			continue
-		}
-		wanted := byDocument[document]
-		if wanted == nil {
-			wanted = make(map[string]string)
-			byDocument[document] = wanted
-		}
-		wanted[blockID] = nodeID
-	}
-	for _, version := range owed {
-		wanted := byDocument[version.document]
-		if len(wanted) == 0 {
-			continue
-		}
-		blocks, err := readVersionBlocks(version.artifactID, version.markdown, version.cursor, version.renderer)
-		if err != nil {
-			return err
-		}
-		for _, block := range blocks {
-			if nodeID, ok := wanted[block.ID]; ok {
-				found[nodeID] = pmdoc.BlockTarget{
-					Types: []string{block.Type}, Document: version.document, Issue: version.issue,
-				}
-				// Like uniqueBlocks, keep the first holder of an ID.
-				delete(wanted, block.ID)
-				if len(wanted) == 0 {
-					break
-				}
-			}
-		}
-	}
-	return nil
+	return found, rows.Err()
 }
 
 // blockFirstVersion is a left join lateral, aliased alias, over the first version that held block

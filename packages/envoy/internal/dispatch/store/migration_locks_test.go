@@ -25,10 +25,9 @@ import (
 // that long reads hold. The held list is this test's own rule. Each of this change's eleven
 // migrations has an exact list of locks above ACCESS SHARE; a later migration added to
 // migrations/ enters the selected set without an edit to this test and is held to the held-list
-// check. Of this change's migrations only its two restatements take ACCESS EXCLUSIVE, on
-// graph_edges, as 20261206134540 and 20261206174111, which restate the view after them, do too,
-// and the held list admits that lock, because a sample of the production database's locks found
-// graph_edges with no holder in 66.5% of samples, with gaps up to 9.2 s.
+// check. The two restatements' ACCESS EXCLUSIVE on graph_edges is the one such lock, and the held
+// list admits it, because a sample of the production database's locks found graph_edges with no
+// holder in 66.5% of samples, with gaps up to 9.2 s.
 func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testing.T) {
 	// Not parallel: it gives each concurrent index build a 10 s wall-clock window to be seen waiting on its holder's lock, which the load of the package's tests beside it could stretch.
 	ctx := context.Background()
@@ -100,7 +99,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		storeClassRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
-		storeClassLastRestatement: {
+		lastRestatement: {
 			"graph_edges": {"AccessExclusiveLock"},
 		},
 		"20261206140000_refs_store_forms_owed": {},

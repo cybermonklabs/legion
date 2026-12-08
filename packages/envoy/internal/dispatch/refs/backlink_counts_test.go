@@ -22,15 +22,15 @@ import (
 	"github.com/sjawhar/envoy/internal/explaintest"
 )
 
-// backlinkFixture is one graph that fills every arm of graph_edges: each arm of the view emits at
-// least one edge over it, and every node kind nodeRegistry resolves has a node with an inbound
-// edge. Every item kind holds a block that is no longer current, carrying a link of its own and
-// pointed at by a mention, an ask's part and a message's block by a reply as well, so each place
-// the view filters a removed block out is a place a count that kept it answers high. The store's
-// arms hold a block's link stated twice, a link stated and then retracted, and a block's
-// membership of its document, which is the store's alone, stated twice, so a count that read every
-// tuple rather than each relation's newest answers high there too. The three tests below read it,
-// so a count, its plan and the view's own shape are all held to the same rows.
+// backlinkFixture is one graph that fills every arm of graph_edges: each of the view's 27 arms
+// emits at least one edge over it, and every node kind nodeRegistry resolves has a node with an
+// inbound edge. Every item kind holds a block that is no longer current, carrying a link of its
+// own and pointed at by a mention, an ask's part and a message's block by a reply as well, so
+// each place the view filters a removed block out is a place a count that kept it answers high.
+// The store's own arm holds a block's link stated twice, a link stated and then retracted, and a
+// block's membership of its document, which is the store's alone, stated twice, so a count that
+// read every tuple rather than each relation's newest answers high there too. The three tests
+// below read it, so a count, its plan and the view's own shape are all held to the same rows.
 type backlinkFixture struct {
 	database *store.Store
 	// manyArms is the issue several arms of the view point at - a child issue, a blocking
@@ -863,7 +863,7 @@ func textArrayLiteral(values []string) string {
 
 // graphViewArm is one arm of graph_edges as the view's own text declares it: the first relation
 // its FROM names, and the literal value of each of its from_kind, kind and to_kind select items,
-// empty where the arm selects a column or computes the item instead.
+// empty where the arm selects a column instead.
 type graphViewArm struct {
 	table    string
 	fromKind string
@@ -905,11 +905,6 @@ var graphViewArms = []graphViewArm{
 	// lens_block, as a literal and every other item as a column (migration 20261126050002): its
 	// edges are counted by the arms of the store alone (storedFrom) that name a lens_block.
 	{table: "graph_tuples", fromKind: "lens_block"},
-	// The arm of a document block's links (migration 20261206174111), which reads the block_refs
-	// rows that name their block's node and writes its from_kind, block, as a literal and its kind
-	// and to_kind as columns: a mention arm to this test, counted by the arm over block_refs that
-	// mentionBacklinkArms reads.
-	{table: "block_refs", fromKind: "block"},
 	{table: "document_blocks", fromKind: "block", kind: "part_of", toKind: "artifact"},
 	{table: "comment_blocks", fromKind: "comment_block", kind: "part_of", toKind: "comment"},
 	{table: "message_blocks", fromKind: "message_block", kind: "part_of", toKind: "message"},
@@ -925,8 +920,9 @@ var graphViewArms = []graphViewArm{
 // The view cannot gain an arm the count does not know. graph_edges' own text is parsed back into
 // one descriptor per arm and held to graphViewArms, and graphViewArms is held to the count's
 // declarations: every literal-kind arm to an entry of backlinkArms, every column-kind arm to one
-// of the tables mentionBacklinkArms reads, and every literal source kind to a kind nodeRegistry
-// resolves, which is what makes BacklinkCounts' source filter on the refs arm alone exact.
+// of the five tables mentionBacklinkArms reads, and every literal source kind to a kind
+// nodeRegistry resolves, which is what makes BacklinkCounts' source filter on the refs arm alone
+// exact.
 func TestTheGraphViewGainsNoArmTheBacklinkCountDoesNotKnow(t *testing.T) {
 	t.Parallel()
 	fixture := newBacklinkFixture(t)
@@ -1002,16 +998,12 @@ func armTexts(arms []graphViewArm) []string {
 	return texts
 }
 
-// armLiteralItem matches a select item that writes a literal, `'<value>'::text AS <name>`,
-// armColumnItem one that selects a column, `<alias>.<name>`, and armComputedItem one that computes
-// its value and names the column it fills, `<expression> AS <name>` (the arm of a document block's
-// links dates its edge `COALESCE(current_tuple.at, delivered_tuple.at) AS created_at`). A select
-// item of graph_edges is one of the three; anything else fails the parse rather than passing as a
-// shape it did not read.
+// armLiteralItem matches a select item that writes a literal, `'<value>'::text AS <name>`, and
+// armColumnItem one that selects a column, `<alias>.<name>`. A select item of graph_edges is one
+// or the other; anything else fails the parse rather than passing as a shape it did not read.
 var (
-	armLiteralItem  = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
-	armColumnItem   = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
-	armComputedItem = regexp.MustCompile(`^\S.* AS (\w+)$`)
+	armLiteralItem = regexp.MustCompile(`^'([^']*)'::text AS (\w+)$`)
+	armColumnItem  = regexp.MustCompile(`^[a-z_][a-z0-9_]*\.(\w+)$`)
 )
 
 // parseGraphViewArms reads pg_get_viewdef's pretty-printed graph_edges back into one descriptor
@@ -1020,8 +1012,7 @@ var (
 // arm then opens with ` SELECT <item>,` and one four-space-indented line per further select item,
 // and its `   FROM ` line names the relation it reads first. An arm whose FROM opens a sub-select
 // is named by the first relation inside it, which is the relation that arm reads first too: the
-// store's own arm reads graph_tuples under a `distinct on`, so the list declares it as that, and
-// the arm of a document block's links reads block_refs under one.
+// store's own arm reads graph_tuples under a `distinct on`, so the list declares it as that.
 func parseGraphViewArms(t *testing.T, definition string) []graphViewArm {
 	t.Helper()
 	body := strings.TrimSuffix(strings.TrimRight(definition, "\n"), ";")
@@ -1094,9 +1085,9 @@ func subSelectRelation(t *testing.T, where string, lines []string) string {
 	return ""
 }
 
-// armLiteral is the value a select item writes as a literal, or "" when it selects a column or
-// computes one. The item must name the column it fills, so that a reordered select list fails the
-// parse instead of reading one arm's kind as another's.
+// armLiteral is the value a select item writes as a literal, or "" when it selects a column. The
+// item must name the column it fills, so that a reordered select list fails the parse instead of
+// reading one arm's kind as another's.
 func armLiteral(t *testing.T, where, item, column string) string {
 	t.Helper()
 	if match := armLiteralItem.FindStringSubmatch(item); match != nil {
@@ -1111,12 +1102,6 @@ func armLiteral(t *testing.T, where, item, column string) string {
 		}
 		return ""
 	}
-	if match := armComputedItem.FindStringSubmatch(item); match != nil {
-		if match[1] != column {
-			t.Fatalf("%s: select item %q fills %s, not %s", where, item, match[1], column)
-		}
-		return ""
-	}
-	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal, a column reference nor an <expression> AS <name>", where, item, column)
+	t.Fatalf("%s: select item %q for %s is neither a '<value>'::text AS <name> literal nor a column reference", where, item, column)
 	return ""
 }

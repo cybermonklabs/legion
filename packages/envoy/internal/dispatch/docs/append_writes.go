@@ -69,7 +69,10 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	// second acquisition in the transaction that holds it grants what the transaction has and
 	// costs the round trip every other writer of the document waits out.
 	pending := pendingRoomOf(ctx, tx, room)
-	if !roomLocked && pending == nil {
+	_, newRoom := pendingArtifact(ctx, room)
+	// No other writer can know a UUID minted by this transaction before it
+	// publishes the new document. Stored rooms retain owner-before-room locking.
+	if !roomLocked && pending == nil && !newRoom {
 		if err := lockDocumentRoom(ctx, tx, room); err != nil {
 			return 0, 0, err
 		}

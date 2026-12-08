@@ -3,11 +3,8 @@
 `advisorystore` names and times the advisory locks Go takes, including the delivery change log's explicit take in a session-group write.
 The delivery triggers and outbox drain take that same key inside PostgreSQL; those takes are not timed.
 The registry times the `owner-lock/artifact`, `owner-lock/issue` and `owner-lock/project` takes, and the `issue-rank` and `priority-rank` takes used by `rankorder`.
-The read-phase owner statements take no fleet lock or owner row lock.
+The read-phase owner statements call `public.owner_lock`, which takes the advisory locks alone.
 The key fixture records keys read from PostgreSQL at the registry's original base and names the capture commit for each row added later.
-The current `graph_edges` view reads a document-block link's `source_seq` from its matching `block_refs` row.
-So a document-block link's paged-mention stamp is the one its row holds, such as the `artifact.references_indexed` a late index of its version stamps it with, while the immutable graph tuple keeps its original cause.
-Other graph edge kinds and historical tuple reads keep their stored provenance.
 
 `migrations/` holds every `<version>_<name>.up.sql` boot applies in version order, with the `<version>_<name>.census.sql` each one declares for the pre-deploy census.
 `<version>` is one of the numbers the set grew up with, each of whose files keeps the number it landed with, and for every migration added since the UTC moment its author created it, `YYYYMMDDHHMMSS` (`date -u +%Y%m%d%H%M%S`):

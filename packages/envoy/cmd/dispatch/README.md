@@ -1994,7 +1994,7 @@ a tab still open, and every `dispatch` client, which sends a failed write again 
 Fix forward instead; if you must roll back, stop this release first, knowing a write in flight at that moment may land twice.
 A rollback to a build whose keyed layer passes a caller it cannot resolve on to the handler, rather than answering that caller itself, brings the double write back too, for every `dispatch` client that sends a failed write again with no `/healthz` read (`packages/envoy-client/README.md`), for as long as that build serves:
 that build can run a keyed write with no key, so a write whose answer was lost, sent again under its key, can land twice.
-Do not roll Dispatch back past `91be99d7ce57` (the first build with `/api/v2`, cybermonklabs/legion#4274, and the deployment's rollback floor): it includes `b1c42d1d7d`, whose keyed layer answers an unresolved caller itself (cybermonklabs/legion#4350), `dca0357eb`, the first build with the owner lock protocol, and `c9af8be14`, which takes the dependency lock on priority writes; builds from `dca0357eb` to before `c9af8be14` pass the protocol check but take no such dependency lock, so only the floor keeps them out; fix forward instead.
+Do not roll Dispatch back past `91be99d7ce57`, the deployment's rollback floor: it is the first build with `/api/v2`, which carries the owner-lock protocol (`dca0357eb` is the first build with that protocol), and it also carries `b1c42d1d7d`, whose keyed layer answers an unresolved caller itself, and `c9af8be14`, which takes the dependency lock on priority writes; builds from `dca0357eb` to before `c9af8be14` pass the protocol check but take no such dependency lock, so only the floor keeps them out; fix forward instead.
 Once `0141_drop_broadcast_idempotency_keys` has applied, a rollback past this release also loses broadcasts:
 the earlier build's broadcast send reads and writes the table `0141` drops, so every broadcast send fails while the rest of that build keeps working.
 A tab opened before the deploy needs a reload:
@@ -2425,18 +2425,28 @@ So for each surface the two builds share, this is what build N+1 may change whil
 
 - **A new issue's spec index.**
   A create whose spec renders and holds 2,000 blocks or fewer writes the spec's whole block index, references and block graph in its own transaction, as the previous build's create does and as every version write writes its own (`docs.Ledger.IndexCreatedSpec`): `issue.created` names the spec's new edges and stamps them with its own id, and the create leaves no index debt.
-  A create past the bound leaves the spec's blocks to the block-index reconciliation, as every version write past it does, and writes the nodes of the spec's requirements, checks and plan tasks, each one's `part_of` and each `serves` with its `block_refs` row, in its own transaction beside the decisions' and readings' nodes the version's own index writes, so a write against one of them finds it right after the create and each row is written once.
+  A create past the bound leaves the spec's blocks to the block-index reconciliation, as a seed or an upload past it does (an edit indexes its version whatever its size), and writes the nodes of the spec's requirements, checks and plan tasks, each one's `part_of` and each `serves` with its `block_refs` row, in its own transaction beside the decisions' and readings' nodes the version's own index writes, so a write against one of them finds it right after the create and each row is written once.
   New asks open through settlement's own ask opening, including their own references, parts, follows, shaped ties and the write of their blocks' server attributes, with `ask.opened` as their cause; document settlement finds them open and opens none again.
   Before any create lock, `PrepareSeed` scans mentions and, for a spec within the bound, prepares the blocks' hashes and excerpt cuts against the server's static origins.
-  Mention targets still resolve, and each mentioned target's excerpt is still cut (`refs.MentionExcerpts`), in the transaction under the existing locks.
+  Before the project owner lock, the create reads advances liveness, explicit components, blocker targets, stored reference and pointer targets, the parent's ancestors and write advice.
+  Dependency locks protect the blocker and ancestor reads where needed; advances and components retain their later refusal positions.
+  The ledger reads the transaction's `now()` before any create lock, and `ReadAskOpening` reads the fleet for ask attributes or deferred excerpts and mints each ask's id before the owner lock.
+  The request mints the spec's UUID with `uuid.NewString` inside the transaction before the owner lock, not in the owner-lock select.
+  Under that lock, the allocated issue key supplies the pending issue and spec addresses.
+  The ordinary reference readers merge pending-self targets and same-spec asks with their stored hits, misses and errors, and `SeedText` checks pointers, issue ties, CI results and readings' answers at that address.
+  Each mentioned target's excerpt is still cut under the lock (`refs.MentionExcerpts`).
   A new-document upload prepares the same inside its transaction.
-  The index skips six stored-state reads only for the new artifact UUID registered pending by that transaction: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+  Only the fresh artifact UUID registered for the artifact this transaction creates skips stored-state index reads: blocks, block references, the block stand, cited blocks, held reference targets and moved excerpts.
+  Pending registration also supplies the initial version number and address, skips check-result reads, and supplies empty append-gate state for a document of a pending issue or no issue.
+  For a pending issue's spec, shown-answer reads have no answered ask to copy and the question map uses the pending document and queued asks.
+  Newly minted asks start with known-empty reference and part indexes; the create also reuses its pre-lock fleet reading for deferred excerpts.
   Later indexing sees the ledger's queued plans, not an empty index again.
   The address-keyed block-parent comparison stays a read under the lock; edits, uploads to existing documents and settlement keep their stored-state reads.
   A rolling-build ask repair refreshes the prepared scans and cuts if it changes the seed's rendering or offsets.
 
 - **A new spec's typed-node timing.**
-  The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a decision, reading or ask, or a requirement, check or plan task.
+  The Info record `dispatch: created spec typed-node pass` identifies the `issue`, `artifact`, `version` and `status`, for a spec that holds a block that waits on a person (`pmdoc.TypeWaitsOnPerson`), or a requirement, check or plan task.
+  Decisions and readings alone create no `CreatedSpecNodes` pass and emit no timing record.
   `planning_ms` is the typed pass's client read/plan time, and `block_nodes_planning_ms`, for a create past the bound whose spec holds a requirement, check or plan task, that of their pass.
   `typed_write_ms` sums up to two Postgres clock intervals in the same pipelined batch: the asks' opening (only for a spec that holds an ask), before the seed's append; and the typed caused appends, ask ties and native ask events after `issue.created` and the issue/spec node facts.
   `block_nodes_write_ms`, for a create past the bound whose spec holds a requirement, check or plan task, sums their two intervals: their nodes and `serves` projections, after the version's own index, and their facts caused by `issue.created`, before the typed caused appends.
@@ -2537,7 +2547,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
 - **Owner locks.**
   Both builds take the same advisory owner lock (`store.LockOwner`) before reading what a write of one issue, document or project decides on, so a writer of either build sees what the other committed.
   A build at owner-lock protocol 1 names that protocol when it publishes its dashboard (`dashboard_builds`) and registers its process (`server_processes`).
-  A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use legion-envoy-v32.1.0 or later`.
+  A build that names no protocol reads as 0, and migration `20261202073945_owner_lock_gate_retired` refuses its publish and its registration with SQLSTATE `23514` and `<table> refuses owner-lock protocol 0; use a build that carries 91be99d7ce57 or later (the rollback floor in packages/envoy/cmd/dispatch/README.md)`.
   On a protocol-0 build, dashboard publish comes before the boot's repairs and background writes, and stops that image before any write that an owner lock guards; such an image migrates and fills the document search index first, and neither takes an owner lock.
   A build started with no web files reaches the refusal at registration instead.
   The read phase takes the advisory owner lock alone, with no fleet read or owner-row lock.
@@ -2554,6 +2564,7 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Stop the named processes and boot again after the latest window end.
   The guard can miss a process cut off from the database for more than about 70 minutes once both windows have passed, a process with no web files once its registry window has passed, or one whose build row the dashboard prune deleted.
   A rollback below the floor voids the guard.
+  The migration keeps `owner_lock_fleet`, `owner_lock_fleet_read` and `owner_lock_legacy_mark` for this release, so a last-release `owner_lock` call that waited behind it answers once it commits (Database migrations, below).
 
 - **Rank locks.**
   Both builds share each board's rank lock and the priority list's rank lock, and they normally take these locks in the same order.
@@ -2570,8 +2581,8 @@ So for each surface the two builds share, this is what build N+1 may change whil
   In each case Postgres ends one write with `40P01` after `deadlock_timeout`; that request answers 500 and changes nothing, and no rank is lost or repeated.
 
 - **An earlier build in the fleet.**
-  The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the registry's prune age, `processes.PruneAge`), so until it is deregistered or pruned.
-  This fleet read no longer decides which locks an owner write takes.
+  The keyword table's spec-vector pass and the Legion state intake count an earlier build while its `server_processes` row has heartbeated within the last 10 minutes (`store.OwnerLockLegacyWindow`, the same duration as `processes.PruneAge`), unless it is deregistered first.
+  A heartbeat outside that window stops counting without waiting for the prune to delete its row.
 
 - **Operator commands.**
   A subcommand that an operator runs beside the serving builds neither publishes nor registers: run it from an image at or above the rollback floor.
@@ -2614,13 +2625,7 @@ Until every process of such a build is gone, leave such a document to a process 
 Version 4 adds one element, the `check` block's `ci_check` attribute (main's #3972), and it ships the same way: from `legion-envoy-v30.12.0`, the first release carrying it, every release reads and creates it at manifest version 4.
 A release before it, such as `legion-envoy-v30.11.0` at version 3, does not declare it and has no newer-content answer either, so it reads a check carrying `ci_check` as outside the schema, and a repair or a rebuild asked of it would drop the attribute.
 Until every process of such a build is gone, leave such a document to a process of a build at version 4.
-Fleet-based page admission (Stored documents, above) first shipped under the same two-release rule.
-A server from before that change knows no fleet: it compares the page's `schema_version` with its own manifest version exactly (`schemaReadOnly` in that build) and holds a page of any other version read-only, which is what `legion-envoy-v29.0.0` at version 2 does with every page of version 3, and what `legion-envoy-v29.2.0` at version 3 does with a page of any other version.
-A process from before that change registers no schema numbers either, so while one is live a fleet-aware build reads the fleet's lowest version as 0 and holds every page it serves read-only, whichever build's page it is.
-During that first rollout, every page on a fleet-aware process was read-only, and a page on an older process was writable only where its version was that build's own.
-That lasted until every older process left: a process stopped as a deploy stops it deletes its row at the end of its HTTP drain and leaves the fleet then, and one killed without deregistering leaves it up to 15 seconds after its last heartbeat, the registry's live window.
-Each page became writable on its next socket, which a reload opens: a socket already admitted read-only stays open and read-only, since the re-check closes writable sockets alone.
-In that first overlap, a take-over (`delivery/held_durable.go`, `heldDurable.takeOver`) deletes a durable and creates it again at its ack floor, all under the durable's consumer lease, and tries a failed create again for up to 10 seconds while it holds its hold.
+In the first overlap of a build that carries holds with the build before them, a take-over (`delivery/held_durable.go`, `heldDurable.takeOver`) deletes a durable and creates it again at its ack floor, all under the durable's consumer lease, and tries a failed create again for up to 10 seconds while it holds its hold.
 The build before holds reconciles the durable under that same lease every 30 seconds and does not read the start the take-over recorded.
 So one case is left: a process of the new build killed between the delete and the create (or one that loses its hold, or fails every try, first) gives up the lease with the durable absent.
 A process of the build before holds that takes the lease next creates the durable with its own config:
@@ -2641,9 +2646,8 @@ The comment on `openLeasePool` (`cmd/dispatch/startup_leases.go`) states the cla
 **Woken loops** run a pass at start and then only when a Postgres notification says their work may have changed, or when a due time their last pass asked for comes round.
 With nothing written and nothing due they hold no timer and send no statement.
 The loops that run passes (`duty.RunWoken`) each set their own minimum gap between starts.
-Four replaced a ticker: the embedding queue, the reference excerpts, the edit notices and the suggestion outcomes.
-Each keeps its old ticker period as the gap, so under load each runs no more often than it did.
-The Legion facts consumer, which replaced no ticker, states its own below and in its package.
+The embedding queue, the reference excerpts, the edit notices and the suggestion outcomes each state their gap below, and under load each runs no more often than once per gap.
+The Legion facts consumer states its own below and in its package.
 
 - The embedding queue (`embedqueue.Run`) scans when a write enqueues a row:
   the issue trigger's `embeddings_enqueue` (migration `0151`) and each indexer's `embeddings_enqueue_window` (migration `20261102233625`) notify `dispatch_embeddings` for a new row or a text whose hash changed, and a write that leaves the text as it was notifies nothing.
@@ -3772,8 +3776,19 @@ The column is a plain nullable add, a catalog change that rewrites no row, and `
 it refuses and rewrites no row, and its census answers `0`.
 The release before it names its columns in every statement on `dashboard_builds` and never reads the new one, and the trigger stamps that release's builds too as their processes leave, so the two roll side by side; rolling back past it is an image rollback alone.
 
-Migration `20261202073945_owner_lock_gate_retired` removes the gate, the fleet read and the arrival mark and refuses inserts at protocol 0 ("Two builds at once", above).
-It locks `server_processes` and `dashboard_builds` against writes while it checks the two windows and changes their triggers, so a registration, heartbeat or publish cannot race the check.
+Migration `20261202073945_owner_lock_gate_retired` replaces the body of `public.owner_lock` with one that reads no fleet and tries no gate, and refuses inserts at protocol 0 ("Two builds at once", above).
+Its first statement locks `server_processes`, then `dashboard_builds`, in `SHARE ROW EXCLUSIVE` mode.
+This order matches deregistration and prune: deleting a `server_processes` row fires `server_processes_last_live`, which updates `dashboard_builds`.
+The locks prevent writes of either table from racing the protocol-0 guard; ordinary reads can proceed.
+The migration takes no `ACCESS EXCLUSIVE` lock on either table and upgrades no table lock.
+The existing `dashboard_builds_owner_lock_legacy_arrival` and `server_processes_owner_lock_legacy_arrival` triggers remain permanently as `BEFORE INSERT ... FOR EACH ROW WHEN (new.owner_lock_protocol = 0)` refusals.
+It drops no trigger and creates no trigger.
+It replaces their functions, `public.owner_lock_legacy_arrival()` and `public.owner_lock_legacy_registration()`, via `CREATE OR REPLACE FUNCTION`, each raising `check_violation` with the refusal quoted above.
+Neither replacement function sets `lock_timeout` or touches the gate lock or arrival mark.
+A heartbeat bounds its transaction at 2 seconds, so one that waits longer is logged and tried again at its next beat, 5 seconds later, inside the 15-second live window.
+It keeps the functions `owner_lock_fleet` and `owner_lock_fleet_read` and the table `owner_lock_legacy_mark` as they are for one release: the last release's own `owner_lock` body reads them, and a call of that body that waited behind the migration resumes after the commit, so a drop would fail that call with `42P01`.
+After retirement, the server's owner-lock statements use none of these three helper objects.
+A migration of a later release drops them once this release is the last release.
 It keeps `public.owner_lock`'s signature and return columns for the previous release, which uses protocol 1 and can still publish and register after the migration.
 Its pre-deploy census counts the rows that would block it.
 
@@ -4560,7 +4575,7 @@ A plan review's state is `approved`, so `0120`'s trigger gives its row a sequenc
 The constant default rewrites no row, so the statement holds `artifact_reviews` `ACCESS EXCLUSIVE` for the catalog change alone; its census answers `0`.
 
 Migration `20261102122200_check_results` creates `check_results`, one row per result recorded against a `check` block of an issue's Verification document (`dispatch result`).
-A row names the issue the result was recorded on, the check's own issue, document, block id, that block's `changed_version` and `text_sha256` when the result was recorded (for a check of a version whose block index is still owed, the version's number and the digest the index then writes), the `role` (the role its session held on the recording issue, and `""` for none, as `POST /api/v1/issues/{key}/results` below stores it since migration `20261128161114_check_results_no_role`; a row recorded before that keeps the role its request named), the `surface`, `run`, `observed`, `commit_sha`, `negative_control`, the `failed`, `skipped` and `excluded` counts, the `verdict`, the `screenshots`, the session and actor, and the `event_seq` of the `result.recorded` event on the check's issue.
+A row names the issue the result was recorded on, the check's own issue, document, block id, that block's `changed_version` and `text_sha256` when the result was recorded, the `role` (the role its session held on the recording issue, and `""` for none, as `POST /api/v1/issues/{key}/results` below stores it since migration `20261128161114_check_results_no_role`; a row recorded before that keeps the role its request named), the `surface`, `run`, `observed`, `commit_sha`, `negative_control`, the `failed`, `skipped` and `excluded` counts, the `verdict`, the `screenshots`, the session and actor, and the `event_seq` of the `result.recorded` event on the check's issue.
 The stored digest and changed version are what say the check's words moved after a result was recorded: a read compares them with the block's digest and changed version now, and the words moved where both differ.
 Nothing updates a row — another run is another row — and a table check refuses a `pass` that counts a failed, skipped or excluded case.
 `check_results_check` serves the Verification tab's read of one check's results newest first, and `check_results_issue` an issue's own reads.
@@ -6049,7 +6064,7 @@ Its release follows `legion-envoy-v35.69.0` for the same reason as `202612010759
 Migration `20261109215947_graph_edges_tuples` re-states `graph_edges` with one arm over the current tuples and a `node_kind is null` test on each of the four arms whose relations the store now writes.
 The new arm takes, for each `(from_kind, from_id, kind, to_kind, to_id)`, the newest tuple, which is an edge only while that newest one asserts, with `to_kind <> 'value'` so no attribute's value is an edge.
 It renders a block's `in_document` as the `part_of` to its document the view has always answered, a block's `mentions` and its pointer kinds, and a comment's `anchored_to` and `owned_by`, the list `refs.TupleKinds` holds and the announcer writes into `server_build_announcements.tuple_kinds`;
-the tuple's `at` is the row's `created_at`; a document-block link reads its current projection's `source_seq`, while every other tuple edge reads its stored `legacy_source_seq`.
+the tuple's `at` is the row's `created_at` and its `legacy_source_seq` the row's `source_seq`.
 No other kind the store writes is an edge of this view — `authored_by`, `delivered_to`, `held_by`, the alias tuples, `attribute_of`, and a session's or a page's `part_of` — and a `part_of` whose source is a block is left out too, since the view has no block-to-block row and a top-level block would otherwise be rendered twice.
 
 Migration `20261126050002_graph_edges_asks_and_store_class` (cybermonklabs/legion#4193) is that child's one statement of the view.
@@ -6061,9 +6076,8 @@ The tuple arm's class `store` leaves out a tuple out of such a block, so no rela
 
 The two changes are one migration because a migrate pass applies each file in its own transaction, in version order, and applies a file below a version the database already holds: a re-statement from an arm list without `20261125163553`'s would leave a database already at `20261125163553` without the `node_kind is null` tests on the two `asks` arms and the `ask_followers` arm and the tuple arm's cases for an ask's relations, which a live build reads, until a later file put them back.
 
-Migration `20261126050007_graph_edges_store_class_last` restates the view with every change made to it before: the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
-From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and holds its definition, the arm list a later migration re-states from.
-`20261206134540_graph_edges_reference_stamps` and `20261206174111_graph_edges_reference_windows`, the view's last restatement, each state it from that definition with one change of their own (a document block's link stamped from its `block_refs` row, then answered by an arm of its own), and keep the class `store` tested first in the tuple arm and the `lens_block` arm after it, so every database ends on `20261206174111`'s definition (`store.TestGraphEdgesEndsOnOneDefinitionWhateverOrderItsRestatementsRan`).
+Migration `20261126050007_graph_edges_store_class_last` is the view's last restatement: the arm list of `20261125163554_graph_edges_asks_and_tuple_arm_filter`, whose tuple arm keeps only the kinds it renders before its `distinct on` sorts them, with `20261126050002`'s class `store` and its `lens_block` arm.
+From empty a database runs `20261120122700_graph_edges_tuple_arm_filter`, then `20261125163553` and `20261125163554`, then `20261126050002` and then `20261126050007`, so it runs `20261126050007` after both `20261125163554` and `20261126050002` and ends on its definition, the arm list a later migration re-states from.
 
 Each row decides which arm answers it: each of the four old arms answers only the rows of its own table whose `node_kind` is null, and the tuple arm answers an edge of those kinds only while the projection row that names it carries its node — the `document_blocks` row of the block for `in_document`, the `block_refs` row of the pair for a pointer or a mention, and the `comments` row of the comment for `anchored_to` and `owned_by`.
 One transaction writes both sides of a row — the writer that states a row's tuples names its node on the row — so the view answers each row exactly once, at every point of the backfill and not only at its end, and a row a previous release wrote during a roll, a row written after a rollback and a block past `refs.MaxBlockNodeBytes` each keep their answer from the old arm.
@@ -6072,7 +6086,7 @@ The arm also answers no row for a node whose current `state` is `gone`, the test
 `refs.BacklinkCounts` moves the same four arms the same way, each reading its own table for the rows that name no node and the tuples, through the same join, for the rest, so a count and the list behind it cannot disagree.
 A pointer's allowed targets come from the attribute node once the store answers it (`block_pointer_targets`), read as `pmdoc/schemanodes.Read` installs the schema: through the current `attribute_of` tuple and from an attribute node that is not `gone` (migration `20261116081010_block_pointer_targets_present` replaced the function's test of `state = 'live'` with that one and nothing else), so a change to an attribute's `targets` reaches every link of that attribute with no pass over documents nobody edits.
 The reads of the `block_refs` rows themselves, a document's links out (`refs.Edges`) and `refs.BlockLinks`, make the same test of a row that names its node (`refs.blockRefListed`), so no reader lists a link another hides; a row that names no node keeps the `to_types` its index copied.
-`TestGraphEdgesLosesEveryArmOverAMovedKind` reads the whole view, the previous release's view over the same rows and the whole view again with every store tuple taken away in a rolled-back transaction, which splits the old arms' rows from the store's, before the backfill, after it, beside rows a previous release wrote and after a rollback that deletes and rewrites rows, with every backlink count and the store census beside them.
+`TestGraphEdgesLosesEveryArmOverAMovedKind` reads the arm list back out of the catalogue and reads the whole view, the previous release's view over the same rows and each arm on its own before the backfill, after it, beside rows a previous release wrote and after a rollback that deletes and rewrites rows, with every backlink count and the store census beside them.
 
 ## Stored-order check
 
@@ -7160,7 +7174,7 @@ The reasons, which `asof.AbsentFields` gives for each member:
   An event log's ask events keep their wording, which is each event's own record.
   `GET /api/v1/asks/open` leaves out no wording: the restore writes only an ask decided before the edit that it undoes, so the record gives the wording of each ask open at the cut.
 
-- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved; a read of the present takes a check the owed index does not hold yet from the latest stored version.
+- A check's version and digest, and whether a check's words moved after a result, come from the block index, which can be written after the version is saved.
   A write leaves the block index to the reconciliation for a version of more than 2,000 blocks, an issue's first spec version among them, or a version whose tree does not render as its markdown.
   The reconciliation re-indexes a version in place.
   No record gives the time of that write, so an answer at any cut leaves out each check's `version` and `sha256` and each result's `check_words_moved`, whatever the block index holds.
@@ -8435,10 +8449,10 @@ Each item below names a path with its method and identity, then its purpose.
     The reconciliation's first index of a version - one whose write left its block index to it (a version of more than 2,000 blocks, or one whose tree does not render as its markdown, an issue's first spec version among them) and one an older build wrote - appends one `artifact.references_indexed` about the document, on the version's own stream (its issue's, or the document's own for a project document), and stamps the mentions it indexes with that event's id; their graph cause stays the version's own event.
     Thus a cursor past the version's own event still reaches those mentions after the reconciliation indexes them.
     A rebuild or re-index of a version already indexed appends no event.
-    It preserves existing provenance and fills missing stamps on newly indexed mentions from the original version event, or leaves them empty without one.
+    `rebuild-refs` writes each new mention with no `source_seq`, since no event introduced it, and marks every document owed a block index; the block-index reconciliation's re-index of a document's version then stamps each mention of that version that holds none with the event that recorded the version, and a mention that holds a stamp keeps it.
     This also applies to `/api/v2/references?after=`.
     A conversation document has no version event stream, so its settlement adds no event or feed position.
-    A mention written with no event (a rebuild, a backfill, an older build) carries no `source_seq` until a later write of its source stamps it with that write's event, and until then only a read without `since` lists it.
+    A mention of a comment, an ask or an issue message written with no event (`rebuild-refs`, a backfill, an older build), and a mention of a document version that no event recorded, carries no `source_seq` until a later write of its source stamps it with that write's event, and until then only a read without `since` lists it.
     A signed-in page may start from `GET /auth/whoami`'s `event_head` instead, which takes a cookie or a trusted header and not a bearer, so a bearer caller starts from `0`.
     Never take a `since` from `max(events.id)` read straight from the database:
     event ids are not commit order, and an id taken that way can stand above an edge that commits later.

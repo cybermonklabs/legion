@@ -644,10 +644,9 @@ func joinedSchemaError(err error, start func() error) error {
 // it, or one outside the document where the attribute points only inside it
 // (pmdoc.CheckIntroducedBlockPointers). introduced is those pointers, which the caller lists from
 // the two trees (pmdoc.IntroducedBlockPointers) and a prepared issue seed lists before its
-// transaction, and types the write's own block types by id. In the write's transaction,
-// refs.ResolveBlockTargets reads its own blocks from the proposed write and other blocks from
-// the index. An index miss in another document whose index is owed reads that document's latest
-// stored version, not a resident room or an unversioned edit.
+// transaction, and types the write's own block types by id. Each target is read as the block
+// index would hold it once the write is indexed, with the writing document's issue and that
+// issue's ancestors (refs.ResolveBlockTargets), in the write's transaction.
 // It refuses too a tie the write introduces to something of another issue than the document's
 // own: a `shaped` value naming a block of another issue, or a `from_ask` naming an ask of another
 // issue (pmdoc.CheckIssueTies), which the editor refuses as well (proof-editor's
@@ -664,11 +663,7 @@ func (s *Service) refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID
 		if err != nil {
 			return pmdoc.BlockWriting{}, nil, err
 		}
-		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets,
-			func(id, markdown string, cursor int64, renderer *int) ([]pmdoc.BlockOffset, error) {
-				rendered, err := s.readOwedVersion(ctx, tx, id, markdown, cursor, renderer)
-				return rendered.offsets, err
-			})
+		return refs.ResolveBlockTargets(ctx, tx, artifactID, address, types, targets)
 	}); err != nil {
 		return err
 	}
@@ -681,51 +676,6 @@ func (s *Service) refuseBlockPointers(ctx context.Context, tx pgx.Tx, artifactID
 		}
 		return address.IssueKey, nil
 	})
-}
-
-// readOwedVersion renders the updates the latest version recorded, through plain reads.
-// Markdown alone lacks the IDs of untyped blocks. If compaction removed that prefix, use the
-// stored head only if it still renders as that version. Never read the live room: it can be
-// ahead of the version or be held by a concurrent writer.
-func (s *Service) readOwedVersion(ctx context.Context, q Queryer, artifactID, stored string, cursor int64, renderer *int) (renderedTree, error) {
-	// Read the cutoff and its rows in one snapshot, so a compaction cannot delete the
-	// version's update prefix between selecting it and reading it.
-	updates := func(use func([]byte) error) error {
-		return eachStoredUpdate(ctx, q, use, `
-			select u.update from doc_updates u
-			where u.artifact_id = $1 and u.version <= (
-				select case when $2::bigint >= (select min(version) from doc_updates where artifact_id = $1)
-					then least($2, head.version) else head.version end
-				from (select `+headVersion+` as version) head
-			)
-			order by u.version
-		`, artifactID, cursor)
-	}
-	doc, err := documentThrough(s.logger, artifactID, persistence.Version(cursor), updates, s.maxPendingItems)
-	if errors.Is(err, ErrDocumentUnloadable) || (err == nil && doc == nil) {
-		return renderedTree{}, nil // As in indexOwedDocument, an unreadable state supplies no blocks.
-	}
-	if err != nil {
-		return renderedTree{}, fmt.Errorf("load the stored version of %s: %w", artifactID, err)
-	}
-	tree, err := treeOfUnshared(doc)
-	if errors.Is(err, ErrDocOutsideSchema) {
-		return renderedTree{}, nil
-	}
-	if err != nil {
-		return renderedTree{}, err
-	}
-	markdown, offsets, err := documentMarkdownValidWithOffsets(tree)
-	if errors.Is(err, ErrDocOutsideSchema) {
-		return renderedTree{}, nil
-	}
-	if err != nil {
-		return renderedTree{}, err
-	}
-	if !holdsRendering(stored, renderer, markdown) {
-		return renderedTree{}, nil
-	}
-	return renderedTree{tree: tree.Node(), markdown: markdown, offsets: offsets}, nil
 }
 
 func introducedBlockTypes(introduced []pmdoc.BlockPointer, offsets []pmdoc.BlockOffset) map[string]string {
@@ -820,22 +770,23 @@ type PreparedSeed struct {
 	blockTypes         map[string]string
 	checks             []introducedCICheck
 	progress           pmdoc.TaskProgress
-	// typed is whether the tree holds a decision, a reading or an ask block, the blocks an issue
-	// create's typed-node pass reads (CreatedSpecNodes), and asks the readable ask blocks it
-	// opens, both found before the create takes its locks. blockNodes is whether it holds a
-	// requirement, a check or a plan task, whose nodes the same pass writes
-	// (refs.PlanCreatedBlocks).
-	typed      bool
+	// blockNodes reports whether the tree holds a requirement, a check or a plan task, whose
+	// nodes the create's pass writes past the inline bound (refs.PlanCreatedBlocks).
 	blockNodes bool
-	asks       []askBlock
+	// asks is the readable ask blocks an issue create's pass opens (CreatedSpecNodes), found
+	// before the create takes its locks.
+	asks []askBlock
 }
 
 // TaskProgress returns the count of task items in the seed's read-back.
 func (seed PreparedSeed) TaskProgress() pmdoc.TaskProgress { return seed.progress }
 
-// holdsCreatedNodes reports whether an issue create's pass over the prepared tree writes anything
-// (CreatedSpecNodes): its decisions, readings and asks, or its requirements, checks and plan tasks.
-func (seed PreparedSeed) holdsCreatedNodes() bool { return seed.typed || seed.blockNodes }
+// holdsCreatedNodes reports whether an issue create's pass over the prepared tree has anything it
+// can write (CreatedSpecNodes): an ask to open, or a requirement, a check or a plan task, whose
+// node the pass writes where the version's own index leaves the version's blocks to the
+// reconciliation. The version's own index writes the decisions' and readings' nodes at any size
+// (Ledger.IndexCreatedSpec), so they give the pass nothing to write.
+func (seed PreparedSeed) holdsCreatedNodes() bool { return len(seed.asks) > 0 || seed.blockNodes }
 
 // PrepareSeed does the work of seeding a new document that needs neither a transaction nor
 // the document's address. origins is the server's static list for dashboard references and
@@ -856,22 +807,20 @@ func prepareSeed(markdown string, origins text.Origins, maxItems int) (PreparedS
 	if err := refuseUpdateItemCap(update, maxItems); err != nil {
 		return PreparedSeed{}, fmt.Errorf("seed live document: %w", err)
 	}
-	stamp, err := stampTree(read.Tree)
+	// The stamp is the tree the Yjs seed encodes, the one the document's edit token is read from.
+	stamp, err := stampTree(rendered.tree)
 	rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: err, pointers: pmdoc.BlockPointers(read.Tree), origins: origins}
 	rendered.prepareReferences()
 	introduced := pmdoc.IntroducedBlockPointers(rendered.tree, nil)
 	blockTypes := introducedBlockTypes(introduced, rendered.offsets)
-	// One walk of the rendered blocks, before any lock, says whether the typed-node pass has work,
-	// whether the tree holds an ask, whose blocks are only then collected, and whether it holds a
-	// block whose node the create writes beside the typed ones.
-	typed, holdsAsk, blockNodes := false, false, false
+	// One walk of the rendered blocks, before any lock, says whether the tree holds an ask, whose
+	// blocks are only then collected, and whether it holds a block whose node an issue create's pass
+	// writes (refs.CreatedBlockType).
+	holdsAsk, blockNodes := false, false
 	for _, block := range rendered.offsets {
-		switch block.Type {
-		case "ask":
-			typed, holdsAsk = true, true
-		case refs.DecisionSupertag, refs.ReadingSupertag:
-			typed = true
-		default:
+		if pmdoc.TypeWaitsOnPerson(block.Type) {
+			holdsAsk = true
+		} else {
 			blockNodes = blockNodes || refs.CreatedBlockType(block.Type)
 		}
 	}
@@ -889,7 +838,6 @@ func prepareSeed(markdown string, origins text.Origins, maxItems int) (PreparedS
 		blockTypes:         blockTypes,
 		checks:             checks,
 		progress:           pmdoc.CountTasks(read.Tree),
-		typed:              typed,
 		blockNodes:         blockNodes,
 		asks:               asks,
 	}, nil
@@ -919,7 +867,7 @@ func (seed *PreparedSeed) storeRepairs(r *settlementReconciliation) error {
 	}
 	r.repairLive(seed.readBack.Tree)
 	seed.readBack.Markdown = markdown
-	stamp, stampErr := stampTree(seed.readBack.Tree)
+	stamp, stampErr := stampTree(seed.rendered.tree)
 	seed.rendered.markdown, seed.rendered.offsets = markdown, offsets
 	seed.rendered.seed = &seedRenderingMetadata{stamp: stamp, stampErr: stampErr, pointers: seed.rendered.seed.pointers, origins: seed.rendered.seed.origins}
 	seed.rendered.prepareReferences()

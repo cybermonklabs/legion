@@ -229,7 +229,14 @@ var (
 	OwnerIssue    = ownerRow("issue", "An issue's state, its event order and the reads that decide its writes.")
 	OwnerArtifact = ownerRow("artifact", "An artifact's state, its event order and the reads that decide its writes.")
 	OwnerProject  = ownerRow("project", "A project's state, its event order and the reads that decide its writes.")
-	SessionOwner  = Row{
+	OwnerLockGate = Row{
+		Name: "owner-lock-gate", Key: pair(literal(0x4F574E47), literal(0)),
+		Modes: Tried, Scopes: Transaction, Extent: Deployment,
+		Guards:    "The compatibility fleet decision of an in-flight last-release owner_lock body.",
+		Why:       "The unchanged helper stays for one release so an old body paused across the migration can finish; the gate-free owner_lock and protocol-zero refusal functions take no gate.",
+		ReachedBy: "Only in-flight last-release owner_lock bodies use the retained public.owner_lock_fleet, which tries this gate shared. This row has no current Go take or timer.",
+	}
+	SessionOwner = Row{
 		Name: "session-owner", Key: pair(hashName(SessionOwnerName), hashInput("")),
 		Modes: Exclusive | Shared, Scopes: Transaction, Extent: PerEntity,
 		Guards: "A session's tie to a person against a change that removes that person's read access to a project.", ChanceMeeting: chance32,
@@ -449,7 +456,7 @@ var (
 
 // Rows lists the key families, including those taken only in SQL. Do not mutate these rows.
 var Rows = []*Row{
-	&OwnerIssue, &OwnerArtifact, &OwnerProject, &SessionOwner, &MachineLoginApprovals,
+	&OwnerIssue, &OwnerArtifact, &OwnerProject, &OwnerLockGate, &SessionOwner, &MachineLoginApprovals,
 	&AccessGroupName, &SlackChannels, &GroupOwner, &AgentArtifacts, &ProjectIssueDependencies,
 	&DeploymentIssueDependencies, &IssueRank, &SpecTerms, &LensKind, &PersonMarks, &TestHook, &DashboardAssets,
 	&DeployProgram, &DeliverySessionGroups, &ConditionalEditQueue, &ProjectCopies, &DecisionStep,
@@ -463,6 +470,7 @@ var SQLFunctions = map[string][]*Row{
 	"delivery_change_log":          {&DeliveryChangeLog},
 	"delivery_changes_drain":       {&DeliveryChangeLog},
 	"owner_lock":                   {&OwnerIssue, &OwnerArtifact, &OwnerProject},
+	"owner_lock_fleet":             {&OwnerLockGate},
 	"priority_members_lock":        {&PriorityMembers},
 	"priority_members_lock_shared": {&PriorityMembers},
 }

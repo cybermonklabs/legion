@@ -51,34 +51,6 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 	return kept
 }
 
-// BlockIsRespelled is the same test KeepRespelled makes, for one rendered block whose digest
-// differs from its row's and whose row was last changed at previousVersion.
-func BlockIsRespelled(ctx context.Context, q Queryer, artifactID string, offsets []pmdoc.BlockOffset, block pmdoc.BlockOffset, body string, previousVersion int) (bool, error) {
-	var renderer *int
-	err := q.QueryRow(ctx, `
-		select (select renderer_version from artifact_versions where artifact_id = $1 and number = $2)
-	`, artifactID, previousVersion).Scan(&renderer)
-	if err != nil {
-		return false, fmt.Errorf("read the renderer of version %d of %s: %w", previousVersion, artifactID, err)
-	}
-	if !pmdoc.OtherRenderer(renderer) {
-		return false, nil
-	}
-	for _, offset := range offsets {
-		if offset.From >= block.From {
-			break
-		}
-		if !pmdoc.IsTypedBlock(offset.Type) && offset.To >= block.From {
-			return false, nil
-		}
-	}
-	candidate := respellCandidate{
-		block: model.ArtifactBlock{ID: block.ID, From: block.From}, body: body, storedAt: previousVersion,
-	}
-	kept, err := respelledBlocks(ctx, q, artifactID, []respellCandidate{candidate})
-	return len(kept) != 0, err
-}
-
 // respelledBlocks keeps, of candidates (aloneCandidates), each block that holds the same tree as
 // the text recorded for it at its storedAt (document_block_texts), spelled by another renderer
 // version: that text stood where it reads alone there (startsLinesOnly), and reads as its text

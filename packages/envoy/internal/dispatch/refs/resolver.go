@@ -5,10 +5,183 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"reflect"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
+
+// ReferenceReads is the stored half of one create's reference resolution. ReadReferences
+// fills it before the project owner lock; the normal resolvers merge Pending afterward.
+// Entries describe resolver inputs and values, never SQL text or intercepted queries.
+type ReferenceReads struct {
+	writer      model.Actor
+	origins     text.Origins
+	texts       map[string]text.PreparedMentions
+	items       map[prefixKey]string
+	targets     map[string]referenceTargets
+	blocks      map[string]pmdoc.BlockTarget
+	blockKeys   map[string]bool
+	blockErr    error
+	parent      string
+	ancestors   []string
+	ancestorErr error
+}
+
+type referenceTargets struct {
+	keys  map[string]bool
+	found map[string]resolvedTarget
+	err   error
+}
+
+// ReferenceText is one text's already prepared mention scan. The pending pass
+// resolves that same scan again, with its now-known source scope, without rescanning.
+type ReferenceText struct {
+	Text     string
+	Mentions text.PreparedMentions
+}
+
+// ReadReferences reads the stored targets named by bodies and pointers through the same
+// Reader, prefix predicates and counted-target readers the write uses. Fresh ask UUIDs
+// were minted by this transaction and have no stored row. No question scope is invented:
+// the source has none yet, and its #ids resolve later against its pending document.
+// Database errors stay with their reading and are delivered by its normal resolver.
+func ReadReferences(ctx context.Context, q Queryer, writer model.Actor, origins text.Origins, texts []ReferenceText, freshAsks []string, pointers []text.Ref, artifactID, parent string) *ReferenceReads {
+	reader := NewReader(ctx, q, writer, "", "", origins)
+	var targets []Target
+	for _, body := range texts {
+		for _, mention := range reader.ResolveMentions(body.Mentions) {
+			if target, ok := TargetOf(mention.Ref); ok {
+				targets = append(targets, target)
+			}
+		}
+	}
+	// Include misses too: a bare self-key must merge PendingIssue after allocation,
+	// rather than freezing this pre-lock miss as the answer.
+	for key := range reader.source.issues {
+		targets = append(targets, Target{Kind: "issue", ID: key})
+	}
+	for _, pointer := range pointers {
+		if target, ok := TargetOf(pointer); ok {
+			targets = append(targets, target)
+		}
+	}
+	if len(targets) == 0 && len(freshAsks) == 0 && len(reader.items) == 0 && len(pointers) == 0 && parent == "" {
+		return nil
+	}
+	lookups := map[string][]string{}
+	seen := map[Target]bool{}
+	for _, target := range targets {
+		_, lookup := countedLookup(target)
+		if !seen[lookup] {
+			seen[lookup] = true
+			lookups[lookup.Kind] = append(lookups[lookup.Kind], lookup.ID)
+		}
+	}
+	reads := &ReferenceReads{
+		writer: writer.Reader(), origins: origins, items: reader.items,
+		targets: map[string]referenceTargets{}, parent: parent,
+		texts: make(map[string]text.PreparedMentions, len(texts)),
+	}
+	for _, body := range texts {
+		reads.texts[body.Text] = body.Mentions
+	}
+	for _, kind := range countedTargetKinds {
+		keys := lookups[kind]
+		if len(keys) == 0 {
+			continue
+		}
+		unread := keys
+		if kind == "issue" {
+			unread = nil
+			for _, key := range keys {
+				if _, known := reader.source.issues[key]; !known {
+					unread = append(unread, key)
+				}
+			}
+		}
+		found, err := readLiveCountedTargets(ctx, q, kind, unread)
+		if kind == "issue" && err == nil {
+			for _, key := range keys {
+				if reader.source.issues[key] {
+					found[key] = changedIssue(key)
+				}
+			}
+		}
+		known := make(map[string]bool, len(keys))
+		for _, key := range keys {
+			known[key] = true
+		}
+		reads.targets[kind] = referenceTargets{keys: known, found: found, err: err}
+	}
+	if len(freshAsks) > 0 {
+		asks := reads.targets["ask"]
+		if asks.keys == nil {
+			asks.keys = make(map[string]bool, len(freshAsks))
+		}
+		for _, id := range freshAsks {
+			asks.keys[id] = true
+		}
+		reads.targets["ask"] = asks
+	}
+	if len(pointers) > 0 {
+		ids := make([]string, 0, len(pointers))
+		reads.blockKeys = make(map[string]bool, len(pointers))
+		for _, pointer := range pointers {
+			id := text.TargetID(pointer)
+			if !reads.blockKeys[id] {
+				reads.blockKeys[id] = true
+				ids = append(ids, id)
+			}
+		}
+		reads.blocks, reads.blockErr = readBlockTargets(ctx, q, artifactID, ids)
+	}
+	if parent != "" {
+		reads.ancestors, reads.ancestorErr = IssueAncestors(ctx, q, parent)
+	}
+	return reads
+}
+
+// CreatedAncestors is the new issue's parent followed by that parent's ancestors,
+// read under the dependency locks before its project owner lock. A root needs no read.
+func (r *ReferenceReads) CreatedAncestors() ([]string, error) {
+	if r == nil || r.parent == "" {
+		return []string{}, nil
+	}
+	if r.ancestorErr != nil {
+		return nil, r.ancestorErr
+	}
+	ancestors := make([]string, 1, len(r.ancestors)+1)
+	ancestors[0] = r.parent
+	return append(ancestors, r.ancestors...), nil
+}
+
+// storedTargets partitions an ordinary lookup into the stored values already read and
+// inputs not covered by that reading. A pending artifact retains its live lookup: the
+// caller's direct write phase can already have inserted its row, whose owner is then
+// part of the counted answer. A pre-lock miss must not hide that own write.
+func (r *ReferenceReads) storedTargets(ctx context.Context, kind string, keys []string) (map[string]resolvedTarget, []string, error) {
+	read := r.targets[kind]
+	found := make(map[string]resolvedTarget, len(keys))
+	var unknown []string
+	for _, key := range keys {
+		pendingArtifact := false
+		if kind == "artifact" {
+			if pending := pendingOf(ctx); pending != nil {
+				_, _, pendingArtifact = pending.PendingArtifact(key)
+			}
+		}
+		if !read.keys[key] || pendingArtifact {
+			unknown = append(unknown, key)
+		} else if read.err != nil {
+			return nil, nil, read.err
+		} else if value, exists := read.found[key]; exists {
+			found[key] = value
+		}
+	}
+	return found, unknown, nil
+}
 
 // Reader is the database one write reads every text of its source through, over the pool or
 // transaction that write runs in and for the one source whose text it is: its kind and id decide
@@ -148,6 +321,11 @@ func writerOf(raw []byte) (model.Actor, error) {
 // the write's own transaction aborts that transaction, so the write fails at its next statement
 // whatever this answers.
 func (r *Reader) Mentions(body string) []text.Located {
+	if reads := referenceReadsOf(r.ctx); reads != nil && reads.origins.Equal(r.origins) {
+		if mentions, known := reads.texts[body]; known {
+			return r.ResolveMentions(mentions)
+		}
+	}
 	return r.ResolveMentions(text.PrepareMentions(body, r.origins))
 }
 
@@ -286,6 +464,11 @@ func (r *Reader) Items(prefixes []text.Prefix) (map[int]string, error) {
 // one error is a candidate reader's failure reaching the database, and no refusal that quotes the
 // prefix a body wrote is built on the way to the log (Reader.failed).
 func (r *Reader) resolveItem(key prefixKey) (string, error) {
+	if reads := referenceReadsOf(r.ctx); reads != nil && reflect.DeepEqual(reads.writer, r.writer.Reader()) {
+		if whole, known := reads.items[key]; known {
+			return whole, nil
+		}
+	}
 	found, err := readPrefixCandidates(r.ctx, r.q, r.writer, key.kind, key.scope, key.prefix, Viewer{})
 	if err != nil {
 		return "", err

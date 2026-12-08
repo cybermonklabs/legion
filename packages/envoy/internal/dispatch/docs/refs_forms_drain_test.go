@@ -194,7 +194,7 @@ func TestTheFormsDrainLeavesADocumentAnotherProcessIndexedFirstOwed(t *testing.T
 }
 
 // An older build's index cannot settle the debt the drain owes a document. The other process here
-// predates the block index's mark (#3178): under the document owner's advisory lock it records
+// predates the block index's mark: under the document owner's advisory lock it records
 // the document indexed at its version and leaves the mark the drain's debt wrote, store_owed_at
 // at this build's rule, with no edge of the tab address, which that build's grammar does not read.
 // The row still reads owed at this build's rule (refs.OwedMarkListed, refs/block_stand.go), so
