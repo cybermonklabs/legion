@@ -141,15 +141,15 @@ func (r *seedRun) checkKeywordFillCaughtUp(ctx context.Context) error {
 // node before the server listens, and which over a seed at production's tenfold did not end in 90
 // minutes. writeAsks names each row's node as it writes the row, so a writer of the seed that left
 // an ask or a follower without one fails here, by the probe's name, rather than in a measurement.
-// On a schema a build before 20261207024205 migrated (seedRun.objectMarkers false), whose issues
-// and artifacts hold no node marker, it asks the probe's read of the asks and ask_followers rows
-// alone (graphcensus.AskRowsOwed): AsksOwed's object reads name those columns, which such a
-// schema does not hold.
+// On a schema a build before 20261208100000 migrated (seedRun.objectNodesOwed false), which holds
+// no object_nodes_owed, it asks the probe's read of the asks and ask_followers rows alone
+// (graphcensus.AskRowsOwed): AsksOwed's object reads read that queue, which such a schema does not
+// hold.
 //
 // kept for one release: decisions-step
 func (r *seedRun) checkNoAsksOwed(ctx context.Context) error {
 	probe, name := graphcensus.AsksOwed, "graphcensus.AsksOwed"
-	if !r.objectMarkers {
+	if !r.objectNodesOwed {
 		probe, name = graphcensus.AskRowsOwed, "graphcensus.AskRowsOwed"
 	}
 	owed, err := probe(ctx, r.database)
@@ -305,23 +305,26 @@ const staleExcerptCountsBeforeFreshness = `
 // is not there fails whole.
 const searchItemsOwed = `select count(*) from search_items_queue`
 
-// unmarkedObjectRows is the issues and the documents whose row names no node (node_kind is null,
-// 20261207024205), each of which the block-index tick's object pass reads and marks, or writes the
-// node of, on a server's first tick (graphcensus.WriteOwedObjectNodes): the seed names every
-// row's node as it writes the row, so both are 0. Each count reads through its table's partial
-// index on null markers. It is a statement of its own for the reason searchItemsOwed is: a
-// schema migrated from the release before has no such column (seedRun.objectMarkers).
-const unmarkedObjectRows = `
-	select (select count(*) from issues where node_kind is null),
-	       (select count(*) from artifacts where node_kind is null)`
+// queuedObjectRows and queuedDocumentAddresses are the rows of object_nodes_owed (20261208100000)
+// and of document_nodes_owed (20261207024210): the issues and documents an insert queued with no
+// node of its own, and the addresses of the documents a delete removed, each of which the
+// block-index tick's object pass reads on a server's first tick (graphcensus.WriteOwedObjectNodes,
+// graphcensus.OrphanedDocumentNodes). The seed writes every row's node before the row and removes
+// no document, so both are 0. Each is a statement of its own for the reason searchItemsOwed is: a
+// schema migrated from a release before either queue has no such table (seedRun.objectNodesOwed,
+// seedRun.documentNodesOwed).
+const (
+	queuedObjectRows        = `select count(*) from object_nodes_owed`
+	queuedDocumentAddresses = `select count(*) from document_nodes_owed`
+)
 
 // checkNoOwedWork holds the database to the counts of owedWorkCounts, to staleExcerptCounts or,
 // where the run found no reference_excerpt_freshness (seedRun.excerptFreshness),
 // staleExcerptCountsBeforeFreshness, to searchItemsOwed where the run found the search table's
-// queue (seedRun.searchItems), and to unmarkedObjectRows where it found the marker of an issue's
-// and a document's node (seedRun.objectMarkers).
+// queue (seedRun.searchItems), and to queuedObjectRows and queuedDocumentAddresses where it found
+// the object pass's two queues (seedRun.objectNodesOwed, seedRun.documentNodesOwed).
 func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
-	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, unmarkedIssues, unmarkedDocuments int
+	var blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, queuedObjects, queuedDocuments int
 	if err := r.database.Pool.QueryRow(ctx, owedWorkCounts).Scan(&blocks, &grammar, &items, &excerpts, &docSearchFill); err != nil {
 		return fmt.Errorf("count the owed work: %w", err)
 	}
@@ -337,14 +340,19 @@ func (r *seedRun) checkNoOwedWork(ctx context.Context) error {
 			return fmt.Errorf("count the items owed a search table row: %w", err)
 		}
 	}
-	if r.objectMarkers {
-		if err := r.database.Pool.QueryRow(ctx, unmarkedObjectRows).Scan(&unmarkedIssues, &unmarkedDocuments); err != nil {
-			return fmt.Errorf("count the issues and documents whose row names no node: %w", err)
+	if r.objectNodesOwed {
+		if err := r.database.Pool.QueryRow(ctx, queuedObjectRows).Scan(&queuedObjects); err != nil {
+			return fmt.Errorf("count the issues and documents object_nodes_owed holds: %w", err)
 		}
 	}
-	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|unmarkedIssues|unmarkedDocuments != 0 {
-		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row, and %d issues and %d documents whose row names no node, which the object pass would read",
-			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, unmarkedIssues, unmarkedDocuments)
+	if r.documentNodesOwed {
+		if err := r.database.Pool.QueryRow(ctx, queuedDocumentAddresses).Scan(&queuedDocuments); err != nil {
+			return fmt.Errorf("count the document addresses document_nodes_owed holds: %w", err)
+		}
+	}
+	if blocks|grammar|items|excerpts|docSearchFill|stale|staleDocuments|search|queuedObjects|queuedDocuments != 0 {
+		return fmt.Errorf("the seed left owed work: %d documents owed a block index, %d bodies owed a grammar pass, %d items owed a block index, %d mentions owed an excerpt, %d document_search fills not finished, %d mentions holding an excerpt older than their document's latest version that would be owed again, %d documents holding a mention whose excerpt freshness is behind their latest version, %d items owed a search table row, %d issues and documents object_nodes_owed holds and %d document addresses document_nodes_owed holds, which the object pass would read",
+			blocks, grammar, items, excerpts, docSearchFill, stale, staleDocuments, search, queuedObjects, queuedDocuments)
 	}
 	return nil
 }

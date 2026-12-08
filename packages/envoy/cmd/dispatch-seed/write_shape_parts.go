@@ -349,11 +349,11 @@ func (r *seedRun) answerQuestion(ctx context.Context, key, askID string, at time
 // writeShapeFiles writes each copy's files, uploads of one image of one pixel, as the upload route
 // stores a new image with no file store configured, which keeps a file's bytes in its version's
 // row (cmd/dispatch's DISPATCH_FILE_STORE_BUCKET unset; api's queueFileVersion): the artifact's
-// node, in its project, then its row of kind `image`, naming that node (node_kind and node_address)
-// as the upload's row does, then its one version holding the bytes, their type, size and SHA-256
-// and its uploader as its one author. The seed appends no event for an upload, as it appends none
-// for a document, so what the node write states carries the sentinel. A --counts seed refuses a
-// database its build's migrations have not reached, so the schema carries the marker.
+// node, in its project, then its row of kind `image`, whose insert trigger finds that node and so
+// queues nothing in object_nodes_owed (migration 20261208100000), as the upload's row does, then
+// its one version holding the bytes, their type, size and SHA-256 and its uploader as its one
+// author. The seed appends no event for an upload, as it appends none for a document, so what the
+// node write states carries the sentinel.
 func (r *seedRun) writeShapeFiles(ctx context.Context, shape *shapePlan) error {
 	if len(shape.files) == 0 {
 		return nil
@@ -385,11 +385,9 @@ func (r *seedRun) writeShapeFiles(ctx context.Context, shape *shapePlan) error {
 		for position, file := range shape.files[from:to] {
 			issue := r.plan.issues[file.Issue]
 			if _, err := tx.Exec(ctx, `
-				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq,
-				                       node_kind, node_address)
-				values ($1, $2, $3, $4, $5, 'image', false, $6::jsonb, $7, 0, $8, $9)
-			`, file.ID, issue.Key, r.plan.projects[issue.Project].Key, file.Slug, file.Name, uploaderJSON, file.CreatedAt,
-				nodes[position].Kind, nodes[position].ID); err != nil {
+				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+				values ($1, $2, $3, $4, $5, 'image', false, $6::jsonb, $7, 0)
+			`, file.ID, issue.Key, r.plan.projects[issue.Project].Key, file.Slug, file.Name, uploaderJSON, file.CreatedAt); err != nil {
 				return fmt.Errorf("file %s: %w", file.Name, err)
 			}
 			if _, err := tx.Exec(ctx, `

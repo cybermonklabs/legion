@@ -160,11 +160,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDr
 	created := document.CreatedAt
 	// The document's node goes in before its row, in its project, as the server's upload writes
 	// it (api's storeArtifact); the seed records no event of a document, so what the node write
-	// states carries the sentinel. Where the schema carries the marker of a document's node
-	// (objectMarkers), the row names that node in its insert, as the upload's row does. Its version
-	// rows follow its row, in number order, in one statement, as one copy of them wrote them: each
-	// row's triggers fire in that order, and the statement's own once. The three go in one round
-	// trip.
+	// states carries the sentinel. The node stands before the row, so the row's insert trigger
+	// finds it and queues nothing in object_nodes_owed (migration 20261208100000). Its version rows
+	// follow its row, in number order, in one statement, as one copy of them wrote them: each row's
+	// triggers fire in that order, and the statement's own once. The three go in one round trip.
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", seedAuthor, created)
 	ids := make([]string, len(draft.versions))
 	numbers := make([]int32, len(draft.versions))
@@ -178,18 +177,10 @@ func (r *seedRun) writeDocument(ctx context.Context, tx pgx.Tx, draft documentDr
 	}
 	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		graphstore.QueueWrite(b, []graphstore.Node{node}, nil)
-		if r.objectMarkers {
-			b.Queue("artifact row", `
-				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq,
-				                       node_kind, node_address)
-				values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0, $9, $10)
-			`, document.ID, issueKey, projectKey, document.Slug, draft.name, document.Primary, seedActor, created, node.Kind, node.ID)
-		} else {
-			b.Queue("artifact row", `
-				insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
-				values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
-			`, document.ID, issueKey, projectKey, document.Slug, draft.name, document.Primary, seedActor, created)
-		}
+		b.Queue("artifact row", `
+			insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, last_seq)
+			values ($1, $2, $3, $4, $5, 'doc', $6, $7::jsonb, $8, 0)
+		`, document.ID, issueKey, projectKey, document.Slug, draft.name, document.Primary, seedActor, created)
 		b.Queue("version rows", `
 			insert into artifact_versions (id, artifact_id, number, markdown, authors, named, created_at)
 			select v.id::uuid, $1::uuid, v.number, v.markdown, '[]', v.named, v.created_at
@@ -390,14 +381,12 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 	} else if err := graphstore.Write(ctx, tx, []graphstore.Node{node}, nil); err != nil {
 		return fmt.Errorf("artifact node: %w", err)
 	}
-	// The row names the node just written (node_kind and node_address), as the issue's create names
-	// its spec's: a --counts seed refuses a database its build's migrations have not reached, so the
-	// schema carries the marker.
+	// The row follows the node just written, as the issue's create writes its spec's, so its insert
+	// trigger finds the node and queues nothing in object_nodes_owed (migration 20261208100000).
 	if _, err := tx.Exec(ctx, `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at, last_seq,
-		                       node_kind, node_address)
-		values ($1, $2, $3, $4, $5, 'doc', $6, nullif($7, ''), $8::jsonb, $9, 0, $10, $11)
-	`, document.ID, issueKey, projectKey, document.Slug, live.Name, document.Primary, live.Role, actorJSON, created, node.Kind, node.ID); err != nil {
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, role, created_by, created_at, last_seq)
+		values ($1, $2, $3, $4, $5, 'doc', $6, nullif($7, ''), $8::jsonb, $9, 0)
+	`, document.ID, issueKey, projectKey, document.Slug, live.Name, document.Primary, live.Role, actorJSON, created); err != nil {
 		return fmt.Errorf("artifact row: %w", err)
 	}
 	documentCtx, ledger := r.documents.Join(ctx, tx)

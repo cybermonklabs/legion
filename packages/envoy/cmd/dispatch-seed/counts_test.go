@@ -976,10 +976,17 @@ func TestShapePlanPutsEachParentBeforeItsChildren(t *testing.T) {
 	}
 }
 
-// Each inventory entry is a real insert path, not a later repair. Issues name ('issue', key);
-// every artifact, including an upload, names ('artifact', ref_key). The trigger compares the
-// row's own identity, so a foreign key to another standing node cannot satisfy it.
-func TestCountsWritesObjectMarkersAtInsert(t *testing.T) {
+// Each writer of a --counts seed states an issue's or a document's node before it inserts the row,
+// in the same transaction, so the trigger of object_nodes_owed (migration 20261208100000) finds the
+// node and queues nothing, and a server's first object pass reads no seeded row: writeIssues'
+// copy, writeDocument, createLiveDocument by each of its paths and writeShapeFiles. A trigger the
+// test installs on the queue records every key an insert queues or queues again, whatever pass
+// deletes it later in the seed, so a writer that inserts its row before its node fails here, naming
+// the key; and every row each writer inserted holds its own node, not gone.
+//
+// Its control is writeIssues copying its rows before it writes their nodes: every issue's key is
+// then recorded.
+func TestCountsLeavesNoOwedObjectNode(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	database := storetest.Open(t)
@@ -992,24 +999,41 @@ func TestCountsWritesObjectMarkersAtInsert(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := database.Pool.Exec(ctx, `
-		create function test_counts_marker_at_insert() returns trigger language plpgsql as $$
-		declare address text := to_jsonb(new)->>tg_argv[1];
+		create table test_counts_queue_record (kind text not null, key text not null);
+		create function test_counts_queue_record() returns trigger language plpgsql as $$
 		begin
-		  if new.node_kind is distinct from tg_argv[0] or new.node_address is distinct from address then
-		    raise exception '% INSERT node_kind/node_address=(%, %), expected own identity (%, %)',
-		      tg_table_name, new.node_kind, new.node_address, tg_argv[0], address;
-		  end if;
-		  return new;
+		  insert into test_counts_queue_record (kind, key) values (new.kind, new.key);
+		  return null;
 		end $$;
-		create trigger test_counts_issue_marker after insert on issues for each row
-		  execute function test_counts_marker_at_insert('issue', 'key');
-		create trigger test_counts_artifact_marker after insert on artifacts for each row
-		  execute function test_counts_marker_at_insert('artifact', 'ref_key');
+		create trigger test_counts_queue_record after insert on object_nodes_owed for each row
+		  execute function test_counts_queue_record();
 	`); err != nil {
-		t.Fatalf("install insertion-time node_kind/node_address assertions: %v", err)
+		t.Fatalf("install the record of the object queue's writes: %v", err)
 	}
-	if err := seedCounts(ctx, database, "ci", counts, "", io.Discard); err != nil {
-		t.Fatalf("seed ci with node_kind/node_address assertions at INSERT: %v", err)
+	seedErr := seedCounts(ctx, database, "ci", counts, "", io.Discard)
+	rows, err := database.Pool.Query(ctx, `select kind || ' ' || key from test_counts_queue_record order by kind, key`)
+	if err != nil {
+		t.Fatalf("read the record of the object queue's writes: %v", err)
+	}
+	queued, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatalf("read the record of the object queue's writes: %v", err)
+	}
+	if len(queued) != 0 {
+		t.Errorf("the seed queued %d rows in object_nodes_owed (first %q), want none: each writer states the row's node before it inserts the row",
+			len(queued), queued[:min(len(queued), 5)])
+	}
+	if seedErr != nil {
+		t.Fatalf("seed ci with the object queue's writes recorded: %v", seedErr)
+	}
+	var objectsOwed, documentsOwed int
+	if err := database.Pool.QueryRow(ctx, `
+		select (select count(*) from object_nodes_owed), (select count(*) from document_nodes_owed)
+	`).Scan(&objectsOwed, &documentsOwed); err != nil {
+		t.Fatalf("read both object-pass queues after the seed: %v", err)
+	}
+	if objectsOwed != 0 || documentsOwed != 0 {
+		t.Errorf("after the seed object_nodes_owed holds %d rows and document_nodes_owed holds %d, want both empty", objectsOwed, documentsOwed)
 	}
 	inventory := []struct {
 		writer, table, key, kind, address string
@@ -1044,24 +1068,22 @@ func TestCountsWritesObjectMarkersAtInsert(t *testing.T) {
 	for _, writer := range inventory {
 		t.Run(writer.writer, func(t *testing.T) {
 			if len(writer.ids) == 0 {
-				t.Fatal("writer inventory has no inserted row, so its node_kind/node_address proof is empty")
+				t.Fatal("the writer inventory holds no row of this writer, so its proof is empty")
 			}
-			var found, correct int
+			var found, standing int
 			if err := database.Pool.QueryRow(ctx, `
-				select count(*), count(*) filter (
-				  where o.node_kind = $2 and o.node_address = o.`+writer.address+`
-				    and n.state <> 'gone')
+				select count(*), count(*) filter (where n.state is not null and n.state <> 'gone')
 				from `+writer.table+` o
-				left join graph_nodes n on n.kind = o.node_kind and n.id = o.node_address
+				left join graph_nodes n on n.kind = $2 and n.id = o.`+writer.address+`
 				where o.`+writer.key+`::text = any($1::text[])
-			`, writer.ids, writer.kind).Scan(&found, &correct); err != nil {
+			`, writer.ids, writer.kind).Scan(&found, &standing); err != nil {
 				t.Fatal(err)
 			}
-			if found != len(writer.ids) || correct != found {
-				t.Fatalf("node_kind/node_address identify their own standing nodes for %d of %d inserted rows, want all %d",
-					correct, found, len(writer.ids))
+			if found != len(writer.ids) || standing != found {
+				t.Fatalf("%d of the %d rows the writer inserted hold their own node standing, of %d planned; want every one",
+					standing, found, len(writer.ids))
 			}
-			t.Logf("%s: %d rows name their own (%s, %s) node at INSERT and after commit", writer.writer, found, writer.kind, writer.address)
+			t.Logf("%s: %d rows hold their own (%s, %s) node and queued nothing", writer.writer, found, writer.kind, writer.address)
 		})
 	}
 }

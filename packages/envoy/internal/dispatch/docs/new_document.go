@@ -102,21 +102,22 @@ func LockProjectArtifacts(ctx context.Context, tx pgx.Tx, project string) error 
 // artifact.created the caller appends (graphcensus's ownLiveStatement), not from this time.
 //
 // The node is written in the project of the issue or the project that owns the document, or
-// between the parties of the conversation that does, before the row that names it: the row's
-// node_kind and node_address (migration 20261207024205) name it in the insert, so the object pass,
-// which reads only the rows that name no node, never reads the row. A ref_key past the store's
-// address bound is no node of it (graphstore.AddressFits), as every writer of the store leaves such
-// an address out, and the node returned is then the zero Uncaused and the row names no node. No row
-// stands at the address, since the slug is free under the owner lock the caller holds, so a node
-// there that is not gone stands behind no row: a document a build before this one removed,
-// stating nothing, live or at a state a later release marked it with. The write states it gone and
-// then live, both under the caller's event, so the new document's node carries no statement of the
-// removed one's as its own; it states the two itself, so the node write states no state of its
-// own beside them. Such a node is not restated (graphstore.Node's Restates), which would keep the
-// state a later release marked the removed document's node with: its row moves to live with the
-// statements, as the backfill writes a node another row left standing (graphcensus's
-// writeObjectBatch). A caller whose owner records no event (an agent's conversation) leaves the
-// node at the sentinel (graphstore.NoEvent).
+// between the parties of the conversation that does, before the row that names it. The insert's
+// trigger finds that node and queues nothing in object_nodes_owed (migration 20261208100000),
+// unless document_nodes_owed still holds the address; the pass then clears the queued row without
+// restating its node. A ref_key past the store's address bound is no node of it
+// (graphstore.AddressFits), as every writer of the store leaves such an address out, and the node
+// returned is then the zero Uncaused; the insert trigger leaves it out of object_nodes_owed too.
+// No row stands at the address, since the slug is free under the owner lock the caller holds, so a
+// node there that is not gone stands behind no row: a document a
+// build before this one removed, stating nothing, live or at a state a later release marked it
+// with. The write states it gone and then live, both under the caller's event, so the new
+// document's node carries no statement of the removed one's as its own; it states the two itself,
+// so the node write states no state of its own beside them. Such a node is not restated
+// (graphstore.Node's Restates), which would keep the state a later release marked the removed
+// document's node with: its row moves to live with the statements, as the backfill writes a node
+// another row left standing (graphcensus's writeObjectBatch). A caller whose owner records no event
+// (an agent's conversation) leaves the node at the sentinel (graphstore.NoEvent).
 func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (model.Artifact, graphstore.Uncaused, error) {
 	if ledger == nil || ledger.tx == nil {
 		return model.Artifact{}, graphstore.Uncaused{}, errUnjoined
@@ -142,11 +143,7 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 		return model.Artifact{}, graphstore.Uncaused{}, err
 	}
 	var documentNode graphstore.Uncaused
-	// nodeKind and nodeAddress are the row's node columns: the node written below, or null where
-	// the address is past the store's bound and no node is.
-	var nodeKind, nodeAddress *string
 	if graphstore.AddressFits(artifact.RefKey) {
-		nodeKind, nodeAddress = new(graphstore.KindArtifact), &artifact.RefKey
 		// The document is the node this create makes (graphstore.Created).
 		node := graphstore.Created(graphstore.ArtifactNode(artifact.RefKey, artifact.Project, stringOf(row.Session), row.CreatedBy, artifact.CreatedAt))
 		held, found, err := graphstore.ReadNode(ctx, ledger.tx, graphstore.KindArtifact, artifact.RefKey)
@@ -186,11 +183,9 @@ func QueueNewArtifact(ctx context.Context, ledger *Ledger, row NewArtifact) (mod
 	})
 	return artifact, documentNode, ledger.Queue(func(b *store.WriteBatch) error {
 		b.Queue("", `
-			insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at,
-			                       node_kind, node_address)
-			values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10, $11, $12)
-		`, artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, row.Role, createdBy, artifact.CreatedAt,
-			nodeKind, nodeAddress)
+			insert into artifacts (id, issue_key, project_key, session_id, slug, name, kind, is_primary, role, created_by, created_at)
+			values ($1, $2, $3, $4, $5, $6, $7, false, $8, $9, $10)
+		`, artifact.ID, row.IssueKey, row.Project, row.Session, row.Slug, row.Name, row.Kind, row.Role, createdBy, artifact.CreatedAt)
 		return nil
 	})
 }

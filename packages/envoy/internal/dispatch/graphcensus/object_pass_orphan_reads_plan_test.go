@@ -154,18 +154,17 @@ func seedOrphanPlan(t *testing.T, database *store.Store) {
 			what, sql string
 			args      []any
 		}{{
-			what: "seed the issues that name their node",
-			sql: `insert into issues (key, project_key, number, title, created_by, rank, node_kind, node_address)
-				select 'OPO-' || i, 'OPO', i, 'Issue ' || i, '{"kind":"user","id":"alice"}', 'U', $2, 'OPO-' || i
+			what: "seed the issues",
+			sql: `insert into issues (key, project_key, number, title, created_by, rank)
+				select 'OPO-' || i, 'OPO', i, 'Issue ' || i, '{"kind":"user","id":"alice"}', 'U'
 				from generate_series(1, $1::int) i`,
-			args: []any{orphanPlanIssues, graphstore.KindIssue},
+			args: []any{orphanPlanIssues},
 		}, {
-			what: "seed the documents that name their node",
-			sql: `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by, node_kind, node_address)
-				select 'OPO-' || i, 'OPO', 'doc-' || k, 'doc-' || k || '.md', 'doc', false, '{"kind":"user","id":"alice"}', $3,
-				       'OPO-' || i || '/doc-' || k
+			what: "seed the documents",
+			sql: `insert into artifacts (issue_key, project_key, slug, name, kind, is_primary, created_by)
+				select 'OPO-' || i, 'OPO', 'doc-' || k, 'doc-' || k || '.md', 'doc', false, '{"kind":"user","id":"alice"}'
 				from generate_series(1, $1::int) i cross join generate_series(1, $2::int) k`,
-			args: []any{orphanPlanIssues, orphanPlanDocs, graphstore.KindArtifact},
+			args: []any{orphanPlanIssues, orphanPlanDocs},
 		}} {
 			if _, err := tx.Exec(ctx, step.sql, step.args...); err != nil {
 				return fmt.Errorf("%s: %w", step.what, err)

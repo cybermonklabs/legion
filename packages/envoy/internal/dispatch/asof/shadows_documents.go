@@ -14,10 +14,6 @@ package asof
 //     reads the role recorded by that document.retired event, its owner's first for the
 //     document by seq, which each owner's read finds at its first match in its index
 //     (documentRetiredOnOwner).
-//   - node_kind and node_address: the row's, the document's node in graph_nodes
-//     (20261207024205). The node is addressed by the document's ref_key, which no write moves,
-//     and no read at a cut reads the marker: the object pass, the one reader that does, reads the
-//     present.
 //   - Every other column: the row's. No write changes slug, kind, is_primary, created_by,
 //     project_key, ref_key or session_id.
 //
@@ -48,9 +44,7 @@ func artifactsShadow(cut string) string {
 			when retirement.artifact_id is null then a.role
 			when retirement.retired_at <= ` + cut + ` then null
 			else (select nullif(e.payload->>'role', '') from ` + documentRetiredOnOwner("", "seq") + `
-				order by e.seq limit 1) end as role,
-		a.node_kind as node_kind,
-		a.node_address as node_address
+				order by e.seq limit 1) end as role
 	from public.artifacts a
 	left join public.artifact_retirements retirement on retirement.artifact_id = a.id
 	where a.created_at <= ` + cut

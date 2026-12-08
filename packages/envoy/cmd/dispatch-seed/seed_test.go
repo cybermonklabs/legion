@@ -552,26 +552,29 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }
 
-// TestSeedOnTheSchemaBeforeTheObjectMarkers seeds a database whose issues and artifacts carry no
-// node marker, the schema of a release before 20261207024205, which the measurement protocol seeds
-// with --no-migrate for the "before" side of a two-commit measurement (cmd/dispatch's README, "A
-// large test database"). The run reads the catalogue for the marker (seedRun.objectMarkers), finds
-// none, writes its issues and documents naming no node, counts no unmarked row (checkNoOwedWork),
-// and runs to its end owing nothing. As TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test
-// drops what that migration made from a database migrated to the head, since a test process has no
-// checkout of that release to migrate from: the two columns of each table, whose foreign keys and
-// partial indexes on null markers (20261207024206, 20261207024207) go with them.
+// TestSeedOnTheSchemaBeforeTheObjectQueue seeds a database that holds no object_nodes_owed, the
+// schema of a release before 20261208100000, which the measurement protocol seeds with
+// --no-migrate for the "before" side of a two-commit measurement (cmd/dispatch's README, "A large
+// test database"). The run reads the catalogue for the queue (seedRun.objectNodesOwed), finds
+// none, counts no queued row (checkNoOwedWork), asks graphcensus.AskRowsOwed in place of AsksOwed,
+// whose object reads read the queue (checkNoAsksOwed), and runs to its end owing nothing. As
+// TestSeedOnTheSchemaBeforeTheExcerptOwedTable does, the test drops what that migration made from
+// a database migrated to the head, since a test process has no checkout of that release to migrate
+// from: the two triggers, the two functions they run and the queue, which 20261208100001 fills.
 //
-// Negative control: with writeIssues naming each issue's node whatever the schema holds, the seed
-// fails on the node_kind column the database does not hold.
-func TestSeedOnTheSchemaBeforeTheObjectMarkers(t *testing.T) {
+// Negative control: with checkNoOwedWork counting object_nodes_owed whatever the schema holds, the
+// seed fails on the table the database does not hold.
+func TestSeedOnTheSchemaBeforeTheObjectQueue(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	database := storetest.Open(t)
 	if _, err := database.Pool.Exec(ctx, `
-		alter table issues drop column node_kind, drop column node_address;
-		alter table artifacts drop column node_kind, drop column node_address`); err != nil {
-		t.Fatalf("drop what 20261207024205 made: %v", err)
+		drop trigger artifacts_object_nodes_owed on artifacts;
+		drop trigger issues_object_nodes_owed on issues;
+		drop function artifact_node_owe();
+		drop function issue_node_owe();
+		drop table object_nodes_owed`); err != nil {
+		t.Fatalf("drop what 20261208100000 made: %v", err)
 	}
 	seedAtOnce(t, oldSchemaScale, database)
 	var issues, documents int
@@ -579,7 +582,7 @@ func TestSeedOnTheSchemaBeforeTheObjectMarkers(t *testing.T) {
 		t.Fatalf("count the seeded issues and documents: %v", err)
 	}
 	if issues == 0 || documents == 0 {
-		t.Fatalf("the seed wrote %d issues and %d documents on the schema before the node marker, want some of each", issues, documents)
+		t.Fatalf("the seed wrote %d issues and %d documents on the schema before the object queue, want some of each", issues, documents)
 	}
 	assertNoOwedWork(t, database, staleExcerptCounts)
 }

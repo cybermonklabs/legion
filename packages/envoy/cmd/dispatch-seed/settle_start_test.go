@@ -99,9 +99,9 @@ func assertSettledForServerStart(t *testing.T, database *store.Store) {
 
 // settledRecords reads every owed-state and completion record a server's start reads, before any
 // pass or fill runs, and answers each that stands owed, naming the record: the tables a pass
-// drains holding no row, the decisions step owing no backfill, restore or conversion, no issue or
-// document whose row names no node (unmarkedObjectRows), which the block-index tick's object pass
-// reads on a server's first tick, no issue's task count drifted (docs.TaskProgressDrift, an issue
+// drains holding no row - the two queues the block-index tick's object pass reads on a server's
+// first tick among them, object_nodes_owed and document_nodes_owed - the decisions step owing no
+// backfill, restore or conversion, no issue's task count drifted (docs.TaskProgressDrift, an issue
 // with no primary document among them), the five fills' records done, the display tree fill done
 // at this build's version, the keyword fill's cursor at the newest event under this build's rules,
 // and the coverage counts filled.
@@ -118,6 +118,8 @@ func settledRecords(t *testing.T, database *store.Store) []string {
 		{"refs_store_forms_owed", "the texts docs.Service.ReconcileRefsForms indexes again with the reference forms of this release's node kinds"},
 		{"refs_decisions_forms_seed_owed", "the stored texts the migration owed an index with the Decisions page's reference forms"},
 		{"doc_compaction_owed", "the documents docs.Service.RunCompactionSweep folds at its start tick"},
+		{"object_nodes_owed", "the issues and documents an insert queued with no node, which the block-index tick's object pass reads and writes the node of on a server's first tick (graphcensus.WriteOwedObjectNodes)"},
+		{"document_nodes_owed", "the addresses of the documents a delete removed, which the object pass's orphan sweep reads on a server's first tick (graphcensus.OrphanedDocumentNodes)"},
 		{"artifact_retirements", "the documents the decisions step would retire after converting their decisions to spec blocks"},
 	} {
 		var rows int
@@ -132,14 +134,6 @@ func settledRecords(t *testing.T, database *store.Store) []string {
 		t.Fatalf("graphcensus.AsksOwed: %v", err)
 	} else if asks {
 		owed = append(owed, "graphcensus.AsksOwed answers true: an asks or ask_followers row names no node, which docs.DecisionStep.Boot states before the server listens")
-	}
-	var unmarkedIssues, unmarkedDocuments int
-	if err := pool.QueryRow(ctx, unmarkedObjectRows).Scan(&unmarkedIssues, &unmarkedDocuments); err != nil {
-		t.Fatalf("count the issues and documents whose row names no node: %v", err)
-	}
-	if unmarkedIssues != 0 || unmarkedDocuments != 0 {
-		owed = append(owed, fmt.Sprintf("%d issues and %d documents name no node (node_kind is null) before any pass runs, want 0 and 0: the block-index tick's object pass (graphcensus.WriteOwedObjectNodes) reads and marks each on a server's first tick",
-			unmarkedIssues, unmarkedDocuments))
 	}
 	for _, record := range []struct{ name, query string }{
 		{"decisions_documents()", `select count(*) from decisions_documents()`},

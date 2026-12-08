@@ -461,10 +461,10 @@ func BackfillAsks(ctx context.Context, database *store.Store) (AsksBackfill, err
 // owed, it would have the decisions step run the backfill again at every boot and on every tick,
 // and the project census names it until a person reads it. Each read stops at its first batch
 // that holds an owed row, so a store that owes one costs little, but a store that owes nothing is
-// read to the end: the issues and the documents whose row names no node, through their partial
-// indexes on null markers (nodeColumns), an anti-join of asks and messages to graph_nodes, then
-// asks and ask_followers, which no index keys on a null marker. The decisions step reads it only
-// where another build can have written such a row (docs' decision step, probe).
+// read to the end: the keys object_nodes_owed holds of the issues and the documents, each joined to
+// its row (queuing), an anti-join of asks and messages to graph_nodes, then asks and
+// ask_followers, which no index keys on a null marker. The decisions step reads it only where
+// another build can have written such a row (docs' decision step, probe).
 //
 // kept for one release: decisions-step
 func AsksOwed(ctx context.Context, database *store.Store) (bool, error) {
@@ -477,10 +477,10 @@ func AsksOwed(ctx context.Context, database *store.Store) (bool, error) {
 }
 
 // AskRowsOwed is AsksOwed's read of the asks and ask_followers rows alone: whether one names no
-// node, which the passes would mark. It names no column of issues or artifacts, so the seed asks
-// it in place of AsksOwed on a schema a build before 20261207024205 migrated (dispatch-seed's
-// checkNoAsksOwed, with --no-migrate), whose issues and artifacts hold no node marker for
-// AsksOwed's object reads to read (nodeColumns).
+// node, which the passes would mark. It reads no issue, document or queue of theirs, so the seed
+// asks it in place of AsksOwed on a schema a build before 20261208100000 migrated (dispatch-seed's
+// checkNoAsksOwed, with --no-migrate), which holds no object_nodes_owed for AsksOwed's object reads
+// to read.
 //
 // kept for one release: decisions-step
 func AskRowsOwed(ctx context.Context, database *store.Store) (bool, error) {

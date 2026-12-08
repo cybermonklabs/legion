@@ -94,14 +94,11 @@ func TestARemovalOfADocumentWithNoNodeDatesTheNodeAtItsCreation(t *testing.T) {
 			document := emptyDocument(t, handler, issue.Key, "Scratch.md")
 			created := row.created(t, database)
 			// The row a build before this one wrote: made by bob at created, with no node, and so
-			// naming none (node_kind and node_address, which that build does not write).
+			// queued in object_nodes_owed, as that build's insert of the row queues it.
 			if _, err := database.Pool.Exec(ctx, `
-				update artifacts set node_kind = null, node_address = null where id = $1
-			`, document.ID); err != nil {
-				t.Fatalf("take the node's name off the document's row: %v", err)
-			}
-			if _, err := database.Pool.Exec(ctx, `
-				with tuples as (delete from graph_tuples where (from_kind = 'artifact' and from_id = $1) or (to_kind = 'artifact' and to_id = $1))
+				with tuples as (delete from graph_tuples where (from_kind = 'artifact' and from_id = $1) or (to_kind = 'artifact' and to_id = $1)),
+				     queued as (insert into object_nodes_owed (kind, key) values ('artifact', $1)
+				                on conflict (kind, key) do update set enqueued_at = excluded.enqueued_at)
 				delete from graph_nodes where kind = 'artifact' and id = $1
 			`, document.RefKey); err != nil {
 				t.Fatalf("take the document's node away: %v", err)

@@ -404,17 +404,3 @@ func schemaCarriesTable(ctx context.Context, database *store.Store, table string
 	}
 	return present, nil
 }
-
-// schemaCarriesColumn answers whether the database's schema carries column on table, read from
-// the catalogue, for the same reason schemaCarriesTable asks: a statement naming a column the
-// table does not have fails whole when Postgres parses it.
-func schemaCarriesColumn(ctx context.Context, database *store.Store, table, column string) (bool, error) {
-	var present bool
-	if err := database.Pool.QueryRow(ctx, `
-		select exists (select 1 from information_schema.columns
-		               where table_schema = current_schema() and table_name = $1 and column_name = $2)
-	`, table, column).Scan(&present); err != nil {
-		return false, fmt.Errorf("look for the %s column of %s: %w", column, table, err)
-	}
-	return present, nil
-}

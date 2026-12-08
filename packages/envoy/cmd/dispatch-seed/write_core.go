@@ -121,22 +121,19 @@ func (r *seedRun) writeArchitecture(ctx context.Context) error {
 // triggers' work, as they are on every other write. Each batch writes its issues' nodes first, in
 // the transaction that copies their rows and in each issue's project, as the server's issue create
 // does (api's createIssue); the seed records no event of an issue, so what the node write states
-// carries the sentinel. Where the schema carries the marker of an issue's node (objectMarkers),
-// each row names its node in the copy that writes it, as the create names it in its insert, so
-// the block-index tick's object pass, which reads only the issues that name none, reads none of
-// them. A batch's titles are drawn before it is written (inPreparedBatches), and a
-// batch that holds the child of an issue of an earlier batch starts once that batch has committed,
-// since the child's row names its parent and the child's deferred triggers (issue_resolved, the
-// priority members) read the parent's chain. A --counts shape puts every parent and every child in
-// its first batch (newShapePlan), so none of its batches waits for another.
+// carries the sentinel. The nodes stand before the rows, so the copy's insert trigger finds each
+// issue's node and queues nothing in object_nodes_owed (migration 20261208100000), the queue the
+// block-index tick's object pass reads. A batch's titles are drawn before it is written
+// (inPreparedBatches), and a batch that holds the child of an issue of an earlier batch starts
+// once that batch has committed, since the child's row names its parent and the child's deferred
+// triggers (issue_resolved, the priority members) read the parent's chain. A --counts shape puts
+// every parent and every child in its first batch (newShapePlan), so none of its batches waits for
+// another.
 func (r *seedRun) writeIssues(ctx context.Context) error {
 	issues := r.plan.issues
 	columns := []string{
 		"key", "project_key", "number", "title", "status", "parent_key", "created_by",
 		"created_at", "updated_at", "closed_at", "rank", "repo", "priority",
-	}
-	if r.objectMarkers {
-		columns = append(columns, "node_kind", "node_address")
 	}
 	return r.inPreparedBatches(ctx, "issues", len(issues), batchRows, func(from, to int) (preparedBatch, error) {
 		rows := make([][]any, 0, to-from)
@@ -164,17 +161,12 @@ func (r *seedRun) writeIssues(ctx context.Context) error {
 			default:
 				closedAt = issue.CreatedAt.Add(seedSpan / 10)
 			}
-			row := []any{
+			rows = append(rows, []any{
 				issue.Key, project, issue.Number,
 				r.plan.vocabulary.phrase(r.random, 7), issue.Status, parent, seedActor,
 				issue.CreatedAt, issue.CreatedAt, closedAt, issue.Rank, repo, int16(index % 4),
-			}
-			node := graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt)
-			if r.objectMarkers {
-				row = append(row, node.Kind, node.ID)
-			}
-			rows = append(rows, row)
-			nodes = append(nodes, node)
+			})
+			nodes = append(nodes, graphstore.IssueNode(issue.Key, project, seedAuthor, issue.CreatedAt))
 		}
 		return preparedBatch{after: after, write: func(ctx context.Context, tx pgx.Tx) error {
 			if err := graphstore.Write(ctx, tx, nodes, nil); err != nil {

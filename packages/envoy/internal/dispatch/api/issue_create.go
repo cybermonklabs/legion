@@ -565,9 +565,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	// index's projection rows name the spec's node. The node write and the issue's row go to the
 	// server as one batch (store.WriteBatch), the node write first, as createStoredMessage writes
 	// a message's node and row: the node write adds no round trip while the create holds its
-	// transaction id, which the xid window tests count. Each row names its node in its own insert
-	// (node_kind and node_address, migration 20261207024205), so the object pass, which reads only
-	// the rows that name none, never reads either.
+	// transaction id, which the xid window tests count. The nodes stand before the rows, so the
+	// trigger of each row's insert finds its node and queues nothing in object_nodes_owed (migration
+	// 20261208100000), the queue the object pass reads.
 	// Both nodes are ones this write creates (graphstore.Created).
 	issueNodes := graphstore.PlanUncaused([]graphstore.Node{
 		graphstore.Created(graphstore.IssueNode(key, input.Project, actor, createdAt)),
@@ -576,10 +576,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	if err := store.RunWrite(r.Context(), tx, func(b *store.WriteBatch) error {
 		graphstore.QueueNodes(b, issueNodes)
 		b.Queue("", `
-			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date,
-			                    node_kind, node_address)
-			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $1)
-		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate, graphstore.KindIssue)
+			insert into issues (key, project_key, number, title, parent_key, created_by, labels, priority, rank, assignee, repo, due_date)
+			values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+		`, key, input.Project, number, input.Title, parentRef, actorJSON, labels, priority, issueRank, assignee, repo, dueDate)
 		return nil
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
@@ -627,9 +626,9 @@ func (s *server) createIssueFrom(w http.ResponseWriter, r *http.Request, input c
 	}
 
 	if _, err := tx.Exec(r.Context(), `
-		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at, node_kind, node_address)
-		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5, $6, $7)
-	`, artifactID, key, input.Project, actorJSON, createdAt, graphstore.KindArtifact, specRef); err != nil {
+		insert into artifacts (id, issue_key, project_key, slug, name, kind, is_primary, created_by, created_at)
+		values ($1, $2, $3, 'spec', 'spec.md', 'doc', true, $4, $5)
+	`, artifactID, key, input.Project, actorJSON, createdAt); err != nil {
 		s.writeHandlerError(w, r, err)
 		return
 	}

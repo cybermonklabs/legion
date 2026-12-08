@@ -160,17 +160,17 @@ func backfillAt(ctx context.Context, database *store.Store, out io.Writer, rule 
 // BackfillBeforeAskNodes runs the passes of backfill-graph-store that precede the ask node
 // migration. The migration census uses it to reproduce a store already filled by the earlier
 // release, before it judges the migrations still pending on that store. Its object pass reads the
-// object kinds as those releases read them (objectKindsBeforeMarkers): they hold no marker of an
-// issue's or a document's node (20261207024205), so it neither tests nor fills one, and it runs on
-// a store migrated only as far as those releases, which holds no column of that marker.
+// object kinds as those releases read them (objectKindsBeforeQueue): it walks issues and artifacts
+// whole, since those releases hold no queue of the rows owed a node (object_nodes_owed,
+// 20261208100000), and it runs on a store migrated only as far as them, which holds no such table.
 func BackfillBeforeAskNodes(ctx context.Context, database *store.Store, out io.Writer) (BackfillReport, error) {
-	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule, objectKindsBeforeMarkers)
+	return backfillBeforeAskNodesAt(ctx, database, out, refs.BlockIndexMarkingRule, objectKindsBeforeQueue)
 }
 
 // backfillBeforeAskNodesAt is BackfillBeforeAskNodes as a build of the marking rule rule runs it,
 // with its object pass over kinds (backfillObjectKinds): objectKinds for this build's own run
-// (backfillAt), and objectKindsBeforeMarkers for the reproduction of the releases before
-// 20261207024205 (BackfillBeforeAskNodes).
+// (backfillAt), and objectKindsBeforeQueue for the reproduction of the releases before
+// 20261208100000 (BackfillBeforeAskNodes).
 func backfillBeforeAskNodesAt(ctx context.Context, database *store.Store, out io.Writer, rule int, kinds []objectKind) (BackfillReport, error) {
 	report := BackfillReport{}
 	if err := requireBackfillIndexes(ctx, database); err != nil {

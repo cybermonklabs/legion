@@ -42,11 +42,11 @@ const ownerActivityIndex = "events_issue_activity"
 
 // TestTheObjectPassReadsEachCreateEventThroughItsIndex holds the object pass's statements that
 // read a document's create event to reading none of them through events_issue_activity: the read
-// of the documents their marker does not mark (the artifact read of objectKinds, which
+// of the queued documents their marker does not mark (the artifact read of objectKinds, which
 // readObjectNodes runs for WriteOwedObjectNodes and AsksOwed), in noCreateEvent of
 // ownLiveStatement, for each document a removal can take whose node's newest state statement
 // stands at the sentinel, and in ownCreateEvent, for each document the read answers; and the
-// marking of the documents whose own node stands (objectKind.mark), in the same noCreateEvent.
+// clear of the queued documents that owe nothing (objectKind.clear), in the same noCreateEvent.
 // Any other read of a create event passes - a probe of events_artifact_created (migration
 // 20261206200000) by the document's id, and a bitmap of that index and-ed with the issue's
 // events_issue_key_seq_key, which the planner took at production-10x - since each keys the one
@@ -59,7 +59,7 @@ const ownerActivityIndex = "events_issue_activity"
 // statement is explained from its start, as the pass runs it, and every read of events in the
 // analyzed plan that looks for a create event (readsACreateEvent) must read through another
 // index than events_issue_activity, and run: the document read's once for each document it
-// reaches, the marking's at least once. The plan's two other reads of events look for no create
+// reaches, the clear's at least once. The plan's two other reads of events look for no create
 // event by the document, and are not judged: the probe of events_pkey by the source event of the
 // node's state statement (ownLiveStatement), and a project's document's read of its own events
 // through events_artifact_id_seq_key (ownCreateEvent), which the seed never runs. The control is
@@ -101,7 +101,7 @@ func TestTheObjectPassReadsEachCreateEventThroughItsIndex(t *testing.T) {
 	}{
 		{"the document batch", explaintest.Statement{SQL: kind.read, Args: []any{kind.start, backfillBatch}},
 			float64(createPlanIssues * (createPlanSentinelDocs + createPlanNewDocs))},
-		{"the document marking", explaintest.Statement{SQL: kind.mark, Args: []any{kind.start, backfillBatch}}, 0},
+		{"the document clear", explaintest.Statement{SQL: kind.clear, Args: []any{kind.start, backfillBatch}}, 0},
 	} {
 		for _, mode := range explaintest.PlanCacheModes {
 			reads := createEventReads(t, explaintest.ExplainAfter(t, ctx, pool, nil, read.statement, mode, "json"))

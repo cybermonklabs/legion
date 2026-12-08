@@ -1537,48 +1537,6 @@ func TestCensusAdmitsTheBackfillIndexes(t *testing.T) {
 	requireCensusAdmitsLateIndexes(t, 20261119020700, 20261119020800, 20261119020900, 20261119021000, 20261206200000)
 }
 
-// The node marker of the issues and the documents: its columns,
-// and the partial index on null markers of each table.
-const (
-	objectMarkerVersion             = 20261207024205
-	issuesNullMarkerIndexVersion    = 20261207024206
-	artifactsNullMarkerIndexVersion = 20261207024207
-)
-
-// The census admits the three migrations of the issues' and the documents' node marker at any size
-// of the two tables. objectMarkerVersion adds two nullable columns with no default and a NOT VALID
-// foreign key to each of issues and artifacts, which change the catalog alone (pgmigrate's
-// catalogOnlyColumn), and each partial index on null markers is one marked, non-unique CREATE INDEX
-// CONCURRENTLY IF NOT EXISTS (concurrentIndexOf). Over a database at the version before them,
-// with the limit at one byte, so every table they touch is over it, none of the three has a
-// refusal: the columns' migration, its `set local lock_timeout` and its two ALTERs, carries the
-// catalog-only exemption over issues and artifacts, and each index migration the concurrent
-// build's over its own table. Only each entry is read, never the verdict of the whole set, for
-// the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape gives.
-func TestCensusAdmitsTheObjectMarkerMigrationsAtAnyTableSize(t *testing.T) {
-	t.Parallel()
-	report, _, columns := pendingCensus(t, migrationBefore(t, objectMarkerVersion), artifactsNullMarkerIndexVersion, objectMarkerVersion,
-		pgmigrate.CensusOptions{TableLimit: 1})
-	if len(columns.Refusals) != 0 || columns.TableSizeExemption != "set and alter table" {
-		t.Errorf("%s at a table limit of 1 byte: refusals %q, exemption %q; want no refusal and the catalog-only exemption as set and alter table",
-			columns.Migration.Name, columns.Refusals, columns.TableSizeExemption)
-	}
-	for _, table := range []string{"issues", "artifacts"} {
-		if !slices.ContainsFunc(columns.Tables, func(touched pgmigrate.TableCensus) bool {
-			return touched.Name == table && touched.Exists && touched.Bytes > 1
-		}) {
-			t.Errorf("%s touches %+v, want %s among them above the 1 byte limit; report:\n%s", columns.Migration.Name, columns.Tables, table, reportText(report))
-		}
-	}
-	for version, table := range map[int]string{issuesNullMarkerIndexVersion: "issues", artifactsNullMarkerIndexVersion: "artifacts"} {
-		_, entries := indexCensus(t, table, migrationBefore(t, objectMarkerVersion), artifactsNullMarkerIndexVersion, version)
-		if entry := entries[version]; len(entry.Refusals) != 0 || !entry.ConcurrentIndex {
-			t.Errorf("%s at a table limit of 1 byte: refusals %q, concurrent index %v; want no refusal and the concurrent build admitted",
-				entry.Migration.Name, entry.Refusals, entry.ConcurrentIndex)
-		}
-	}
-}
-
 // The partial index through which the decisions step's catch-up
 // reads the events of its types (events_catch_up).
 const catchUpEventsIndexVersion = 20261207024209
@@ -1628,6 +1586,46 @@ func TestCensusAdmitsTheOrphanQueueMigrationsAtAnyTableSize(t *testing.T) {
 	}
 	if at+1 >= len(report.Pending) || report.Pending[at+1].Migration.Version != orphanQueueSeedVersion {
 		t.Fatalf("%d is not pending right after %d; report:\n%s", orphanQueueSeedVersion, orphanQueueVersion, reportText(report))
+	}
+	if seed := report.Pending[at+1]; len(seed.Refusals) != 0 {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, want none; it touches %+v", seed.Migration.Name, seed.Refusals, seed.Tables)
+	}
+}
+
+// The queue of the issues and documents the object pass owes a read: the table with its triggers
+// on issues and artifacts, and the seed of the rows that stand before it.
+const (
+	objectQueueVersion     = 20261208100000
+	objectQueueSeedVersion = 20261208100001
+)
+
+// The census admits the object queue's two migrations at any size of issues and artifacts.
+// objectQueueVersion is a set of the lock timeout, a create table, two create functions and a
+// create trigger on each of issues and artifacts, none of which reads a row, so over a database at
+// the version before it, with the limit at one byte, so both tables are over it, it has no refusal
+// and carries the catalog-only exemption. objectQueueSeedVersion inserts into the queue alone,
+// which holds no row at deploy, and only reads issues and artifacts, which the census does not
+// count as touched, so it has no refusal either. Only each entry is read, never the verdict of the
+// whole set, for the reason TestCensusAdmitsTheSplitProjectKeyMigrationsAndRefusesTheOldIndexShape
+// gives.
+func TestCensusAdmitsTheObjectQueueMigrationsAtAnyTableSize(t *testing.T) {
+	t.Parallel()
+	report, at, queue := pendingCensus(t, migrationBefore(t, objectQueueVersion), objectQueueSeedVersion, objectQueueVersion,
+		pgmigrate.CensusOptions{TableLimit: 1})
+	const exemption = "set and create table and create function and create trigger"
+	if len(queue.Refusals) != 0 || queue.TableSizeExemption != exemption {
+		t.Errorf("%s at a table limit of 1 byte: refusals %q, exemption %q; want no refusal and the catalog-only exemption as %s",
+			queue.Migration.Name, queue.Refusals, queue.TableSizeExemption, exemption)
+	}
+	for _, table := range []string{"issues", "artifacts"} {
+		if !slices.ContainsFunc(queue.Tables, func(touched pgmigrate.TableCensus) bool {
+			return touched.Name == table && touched.Exists && touched.Bytes > 1
+		}) {
+			t.Errorf("%s touches %+v, want %s among them above the 1 byte limit; report:\n%s", queue.Migration.Name, queue.Tables, table, reportText(report))
+		}
+	}
+	if at+1 >= len(report.Pending) || report.Pending[at+1].Migration.Version != objectQueueSeedVersion {
+		t.Fatalf("%d is not pending right after %d; report:\n%s", objectQueueSeedVersion, objectQueueVersion, reportText(report))
 	}
 	if seed := report.Pending[at+1]; len(seed.Refusals) != 0 {
 		t.Errorf("%s at a table limit of 1 byte: refusals %q, want none; it touches %+v", seed.Migration.Name, seed.Refusals, seed.Tables)
