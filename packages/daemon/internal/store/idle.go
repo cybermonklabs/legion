@@ -791,6 +791,8 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // message, or for a pod no path can read whether it queued the observation's two notices. The
 // row's started_row is the newest start row of the issue's claims, read in this transaction, so a
 // role process started after it ends the decline (pods.IdleDecline.Stands).
+// checked_at keeps the newest check's moment (latestDeclineCheck). An older read that commits
+// after a newer read of the same pod leaves that moment unchanged.
 //
 // A decline that finds the same work as the decline on record, read through the same role — the
 // same working-copy commit, the same count of commits, the same change and the same role — is a
@@ -807,17 +809,17 @@ var leftPodTurnedQuery = `select exists (select 1 from claims where project = $1
 // work through the same role then tells nobody, and the pod's disk is still read as holding that
 // work where no role runs to read it again (pods.IdleDecline.Work). A failed read made in another
 // pod than the row's keeps no work, since the work was found on a disk that pod replaced. On no
-// row, it writes a row that holds no work. Any other decline replaces the row whole, at its own
-// moment, and queues its message.
+// row, it writes a row that holds no work. Any other decline replaces the work and the telling
+// at its own moment, and queues its message.
 //
 // A decline of a pod no path can read (pods.DeclineWorkspaceNoReader) found no work and tells no
 // role. It says nothing of the work, as a failed read says nothing: it keeps what the last read
 // that could read found, unless that read was made in another pod (otherPod), so a person's
 // confirmation cannot delete work an earlier read of the same pod found (Store.ConfirmPodRelease,
 // pods.IdleDecline.HoldsUnpushedWork). It keeps declined_at where the row already stands as such a
-// decline of the same pod, so that moment is when the daemon first found the pod unreadable. Its
-// notices are the observation's, written beside it once for each pod (recordNoReader), so a second
-// read of the same pod, after a turn, a start, a restart or the row's delete, tells nobody.
+// decline of the same pod, so that moment is when the daemon first found the pod unreadable.
+// Its notices are the observation's, written beside it once for each pod (recordNoReader), so a
+// second read of the same pod, after a turn, a start, a restart or the row's delete, tells nobody.
 //
 // A Kept decline, the read of a pod's launcher where no role process runs (R6 of
 // #5285), tells the issue's architect once for each pod, and whether the architect
@@ -882,8 +884,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			values ($1, $2, $3, $3, $4, $5, `+startedRow+`, $6)
 			on conflict (project, issue) do update set
 				declined_at = case when `+again+` then idle_release_declines.declined_at else excluded.declined_at end,
-				checked_at = case when `+again+` then greatest(idle_release_declines.declined_at, excluded.checked_at)
-					else excluded.checked_at end,
+				checked_at = `+latestDeclineCheck+`,
 				role = excluded.role, reason = excluded.reason, `+keptWork+`,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID); err != nil {
@@ -894,7 +895,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			(project, issue, declined_at, checked_at, role, reason, started_row, pod_uid)
 			values ($1, $2, $3, $3, $4, $5, `+startedRow+`, $6)
 			on conflict (project, issue) do update set reason = excluded.reason,
-				checked_at = greatest(idle_release_declines.declined_at, excluded.checked_at), `+keptWork+`,
+				checked_at = greatest(idle_release_declines.declined_at, `+latestDeclineCheck+`), `+keptWork+`,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.PodUID); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
@@ -906,7 +907,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			}
 		}
 	case same:
-		if _, err := tx.Exec(ctx, `update idle_release_declines set checked_at = greatest(declined_at, $3),
+		if _, err := tx.Exec(ctx, `update idle_release_declines set checked_at = greatest(checked_at, $3),
 			reason = $4, started_row = `+startedRow+`, pod_uid = $5 where project = $1 and issue = $2`,
 			project, issue, decline.At, decline.Reason, decline.PodUID); err != nil {
 			return false, fmt.Errorf("record the decline of %s's release: %w", issue, err)
@@ -916,7 +917,7 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 			(project, issue, declined_at, checked_at, role, reason, head, commits, changed, started_row, pod_uid)
 			values ($1, $2, $3, $3, $4, $5, $6, $7, $8, `+startedRow+`, $9)
 			on conflict (project, issue) do update set declined_at = excluded.declined_at,
-				checked_at = excluded.checked_at, role = excluded.role, reason = excluded.reason,
+				checked_at = `+latestDeclineCheck+`, role = excluded.role, reason = excluded.reason,
 				head = excluded.head, commits = excluded.commits, changed = excluded.changed,
 				started_row = excluded.started_row, pod_uid = excluded.pod_uid`,
 			project, issue, decline.At, string(decline.Role), decline.Reason, decline.Head, decline.Commits, decline.Changed,
@@ -946,9 +947,15 @@ func recordDecline(ctx context.Context, tx pgx.Tx, project, issue string, declin
 // otherPod is, in an upsert of idle_release_declines, that the row's pod and the read's are both
 // named and differ: the pod was made again, so the work the row names was found on a disk that pod
 // replaced. A failed read and a read that found no reader keep the row's work unless otherPod holds
-// (keptWork), and declinedWorkTx reads the work of a named pod by the same rule.
+// (keptWork), the newest check of that pod uses it (latestDeclineCheck), and declinedWorkTx reads
+// the work of a named pod by the same rule.
 const otherPod = `idle_release_declines.pod_uid <> '' and excluded.pod_uid <> ''
 	and idle_release_declines.pod_uid <> excluded.pod_uid`
+
+// latestDeclineCheck is the newest check's moment in an upsert of idle_release_declines.
+// A row of another pod (otherPod) starts with that pod's own check.
+const latestDeclineCheck = `case when ` + otherPod + ` then excluded.checked_at
+	else greatest(idle_release_declines.checked_at, excluded.checked_at) end`
 
 // keptWork is, in an upsert of idle_release_declines by a read that says nothing of the work (a
 // failed read, or one that found no reader: recordDecline), the assignments of the row's work: the

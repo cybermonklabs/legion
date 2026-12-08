@@ -246,10 +246,11 @@ type PodReleaseRequest struct {
 // PodReleaseConfirmation is one confirmation on record (workspace_release_confirmations): what the
 // request named (PodReleaseRequest), when the daemon took it (ConfirmedAt, the database's clock),
 // and the fence it was taken at, the newest start row of the issue's claims (StartedRow) and their
-// newest turn start (TurnStart, zero where no claim had a turn). UsedAt and UsedAct are the last act
-// the confirmation let through, recorded at that act's decision (UsePodReleaseConfirmation), zero
-// and "" where none was. They do not say that the act took the pod: its teardown, its suspension
-// or its replacement can still take nothing, as where the pod moved before it.
+// newest turn start (TurnStart, zero where no claim had a turn). UsedAt and UsedAct are the act the
+// confirmation let through that decided last, recorded at that act's decision
+// (UsePodReleaseConfirmation), zero and "" where none was. They do not say that the act took the
+// pod: its teardown, its suspension or its replacement can still take nothing, as where the pod
+// moved before it.
 type PodReleaseConfirmation struct {
 	ID          int64
 	Project     string
@@ -472,9 +473,12 @@ func (s *Store) PodReleaseConfirmationNow(ctx context.Context, project, issue, p
 // confirmation is that pod's and still holds (confirmationHolds), read under the lifecycle
 // serializer in the caller's transaction where one is open, which is the transaction the act
 // decides in. A confirmation that no longer holds records nothing, and the act does not go on
-// under it. A later use writes over the record of an earlier one. The record says what the
-// confirmation let through, not that the act took the pod: a teardown, a suspension or a
-// replacement that comes after the decision can still take nothing, and the record stays.
+// under it. A use whose decision comes after the one on record writes over it. A use whose
+// decision does not, which commits after a later decision's use, as two acts that decide at once
+// in transactions of their own can, leaves the record as it is and still answers true: the
+// confirmation let that act through too. The record says what the confirmation let through, not
+// that the act took the pod: a teardown, a suspension or a replacement that comes after the
+// decision can still take nothing, and the record stays.
 func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, pod string, id int64, act PodReleaseAct, at time.Time) (bool, error) {
 	if !act.valid() || at.IsZero() {
 		return false, fmt.Errorf("the use of a confirmation of %s's pod needs an act the records know (%q) and its moment", issue, act)
@@ -495,7 +499,8 @@ func (s *Store) UsePodReleaseConfirmation(ctx context.Context, project, issue, p
 		if used, err = confirmationHolds(ctx, tx, project, issue, pod, confirmed); err != nil || !used {
 			return err
 		}
-		_, err = tx.Exec(ctx, `update workspace_release_confirmations set used_at = $2, used_act = $3 where id = $1`, id, at, string(act))
+		_, err = tx.Exec(ctx, `update workspace_release_confirmations set used_at = $2, used_act = $3
+			where id = $1 and (used_at is null or used_at < $2)`, id, at, string(act))
 		return err
 	})
 	if err != nil {
