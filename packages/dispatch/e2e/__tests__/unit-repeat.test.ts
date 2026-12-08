@@ -848,6 +848,9 @@ function asSubreaper(): string[] {
  *  A children list is read with `read`, which assigns nothing where its file does not open, where
  *  its `2>` does not open, or where its read fails, before or after a part of the list: `c` then
  *  keeps `unread`, a word no list holds, and the list counts as one that could not be read.
+ *  A task list that lists no thread while its pid's directory is there counts as one that could
+ *  not be read too, unless the process has ended (`ended`): an exited or exiting process can
+ *  still have its pid directory with no task entry before it is reaped.
  *
  *  It fails closed, printing `left behind: unknown: <why>`, wherever it could not tell: `capable`,
  *  before the driver starts anything, where the driver's own status has no `ShdPnd:` line, as
@@ -908,7 +911,7 @@ children() {
   kids=""
   for d in "$proc/$1"/task/*; do
     if [ "$d" = "$proc/$1/task/*" ]; then
-      [ -e "$proc/$1" ] && hidden+=("$proc/$1/task")
+      [ -e "$proc/$1" ] && ! ended "$1" && hidden+=("$proc/$1/task")
       return
     fi
     c=unread
@@ -1795,6 +1798,64 @@ bashRow(
     "short",
     "short"
   )
+);
+
+bashRow(
+  "the walk reads a zombie whose task list is empty as ended",
+  async () => {
+    // The lie: an exited process with no task entry makes a completed walk read as unknown.
+    const zombie = join(scratch(), "zombie");
+    stubTree(zombie, { driver: "0000000000000000", below: "0000000000000000" });
+    rmSync(join(zombie, "9000002", "task", "9000002"), { recursive: true });
+    const { stdout } = await runBounded({
+      argv: ["bash", "-c", `${leftBehind}count`],
+      bound: "short",
+      env: { PATH: process.env.PATH ?? "", PROC_ROOT: zombie, WALK_ROOT: "9000001" },
+      from: import.meta.url,
+    });
+    expect(stdout).not.toContain("could not read");
+    expect(leftOf(stdout, "")).toEqual(["9000005 stub 9000005 ", "9000006 stub 9000006 "]);
+  },
+  rowLimit("short")
+);
+
+bashRow(
+  "the walk reads an exiting process whose task list is empty as ended",
+  async () => {
+    // The lie: a process already exiting makes the walk unreadable once its task list is empty.
+    const exiting = join(scratch(), "exiting");
+    stubTree(exiting, { driver: "0000000000000000", below: "0000000000000000" });
+    rmSync(join(exiting, "9000003", "task", "9000003"), { recursive: true });
+    writeFileSync(join(exiting, "9000003", "stat"), "9000003 (stub) S 1 1 1 0 -1 4 0 0\n");
+    const { stdout } = await runBounded({
+      argv: ["bash", "-c", `${leftBehind}count`],
+      bound: "short",
+      env: { PATH: process.env.PATH ?? "", PROC_ROOT: exiting, WALK_ROOT: "9000001" },
+      from: import.meta.url,
+    });
+    expect(stdout).not.toContain("could not read");
+    expect(leftOf(stdout, "")).toEqual(["9000005 stub 9000005 ", "9000006 stub 9000006 "]);
+  },
+  rowLimit("short")
+);
+
+bashRow(
+  "the walk reads a live process whose task list is empty as unreadable",
+  async () => {
+    // The lie: a live process with no task entry is counted as though its children were known.
+    const running = join(scratch(), "running");
+    stubTree(running, { driver: "0000000000000000", below: "0000000000000000" });
+    rmSync(join(running, "9000006", "task", "9000006"), { recursive: true });
+    const { stdout } = await runBounded({
+      argv: ["bash", "-c", `${leftBehind}count`],
+      bound: "short",
+      env: { PATH: process.env.PATH ?? "", PROC_ROOT: running, WALK_ROOT: "9000001" },
+      from: import.meta.url,
+    });
+    expect(stdout).toContain(`left behind: unknown: could not read ${running}/9000006/task\n`);
+    expect(() => leftOf(stdout, "")).toThrow("could not list what the leg left behind");
+  },
+  rowLimit("short")
 );
 
 driverRow(
