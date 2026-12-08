@@ -299,14 +299,14 @@ func dropsTables(matches []touch) bool {
 }
 
 // foreignKey is one foreign key of the database: the table that holds it, the table it
-// references, and its on delete action (pg_constraint.confdeltype: c is cascade).
+// references, and its delete and update actions (pg_constraint.confdeltype and confupdtype).
 type foreignKey struct {
-	from, to, onDelete string
+	from, to, onDelete, onUpdate string
 }
 
 func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	rows, err := q.Query(ctx, `
-		select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text
+		select conrelid::regclass::text, confrelid::regclass::text, confdeltype::text, confupdtype::text
 		from pg_constraint where contype = 'f'
 		order by 1, 2, conname`)
 	if err != nil {
@@ -314,7 +314,7 @@ func foreignKeys(ctx context.Context, q Querier) ([]foreignKey, error) {
 	}
 	keys, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (foreignKey, error) {
 		var key foreignKey
-		err := row.Scan(&key.from, &key.to, &key.onDelete)
+		err := row.Scan(&key.from, &key.to, &key.onDelete, &key.onUpdate)
 		key.from, key.to = strings.TrimPrefix(key.from, "public."), strings.TrimPrefix(key.to, "public.")
 		return key, err
 	})

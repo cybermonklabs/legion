@@ -53,3 +53,117 @@ d31a2bade884d91076959a6685f1edf0079a230a1335305a240501bb1c560cfb  assignment.jso
 5102fc841abfa855d3b55dcf2207271de916e13d0910195c9c389b46b8666d94  row_lock.json
 008453af67715eb320dff74c028d38fbb54088f73856d98c27995f4fc57a41dc  set_timeout.sql
 ae722f12258e1157132c4aeeffa8c416530d4c5e3812f75613b56a82c93bc193  set_timeout.json
+
+Reproduction recipe (a new caller, not the deleted capture program above):
+
+Run the following block from packages/envoy with FIXTURE_OUTPUT set to a fresh directory
+under TMPDIR. It uses this module's pinned ParsePlPgSqlToJSON dependency, listed above,
+and refuses a dependency version that differs from that capture. It reads the committed
+.sql files without changing them, writes parser bytes plus one newline under FIXTURE_OUTPUT,
+and compares every result with the committed .json. The caller itself is removed on exit.
+
+export FIXTURE_OUTPUT="$(mktemp -d "${TMPDIR:-/tmp}/lock-bodies-output.XXXXXX")"
+bash <<'REPRODUCE'
+set -eu
+: "${FIXTURE_OUTPUT:?set FIXTURE_OUTPUT to a scratch output directory}"
+tmp="${TMPDIR:-/tmp}"
+capture="$(mktemp -d "$tmp/lock-bodies-caller.XXXXXX")"
+trap 'rm -f "$capture/capture.go"; rmdir "$capture"' EXIT
+cat > "$capture/capture.go" <<'GO'
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"path/filepath"
+	"runtime/debug"
+	"strings"
+
+	pgquery "github.com/wasilibs/go-pgquery"
+)
+
+func main() {
+	if err := capture(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func capture() error {
+	input := flag.String("input", "", "directory of captured SQL inputs")
+	output := flag.String("output", "", "scratch output directory")
+	flag.Parse()
+	if *input == "" || *output == "" || flag.NArg() != 0 {
+		return fmt.Errorf("--input and --output are required")
+	}
+	info, ok := debug.ReadBuildInfo()
+	if !ok {
+		return fmt.Errorf("cannot read parser module versions")
+	}
+	for module, version := range map[string]string{
+		"github.com/pganalyze/pg_query_go/v6": "v6.2.5",
+		"github.com/wasilibs/go-pgquery":      "v0.0.0-20261027025405-3048dd293555",
+	} {
+		found := false
+		for _, dependency := range info.Deps {
+			if dependency.Path == module {
+				if dependency.Version != version || dependency.Replace != nil {
+					return fmt.Errorf("%s must be %s without a replacement", module, version)
+				}
+				found = true
+			}
+		}
+		if !found {
+			return fmt.Errorf("build does not name %s", module)
+		}
+	}
+	inputs, err := filepath.Glob(filepath.Join(*input, "*.sql"))
+	if err != nil {
+		return err
+	}
+	if len(inputs) == 0 {
+		return fmt.Errorf("no SQL inputs in %s", *input)
+	}
+	if err := os.MkdirAll(*output, 0o755); err != nil {
+		return err
+	}
+	for _, path := range inputs {
+		sql, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		data, err := pgquery.ParsePlPgSqlToJSON(string(sql))
+		if err != nil {
+			return fmt.Errorf("parse %s: %w", path, err)
+		}
+		name := strings.TrimSuffix(filepath.Base(path), ".sql") + ".json"
+		destination := filepath.Join(*output, name)
+		file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+		if err != nil {
+			return err
+		}
+		_, writeErr := file.WriteString(data)
+		if writeErr == nil {
+			_, writeErr = file.WriteString("\n")
+		}
+		closeErr := file.Close()
+		if writeErr != nil {
+			return writeErr
+		}
+		if closeErr != nil {
+			return closeErr
+		}
+	}
+	return nil
+}
+GO
+GOCACHE="${GOCACHE:-$tmp/go-build-lock-readers}" go run -mod=readonly "$capture/capture.go" \
+	--input internal/pgmigrate/testdata/lock-bodies --output "$FIXTURE_OUTPUT"
+for input in internal/pgmigrate/testdata/lock-bodies/*.sql; do
+	name="${input##*/}"
+	cmp "${input%.sql}.json" "$FIXTURE_OUTPUT/${name%.sql}.json"
+done
+REPRODUCE
+
+Remove FIXTURE_OUTPUT when its comparisons are no longer needed.

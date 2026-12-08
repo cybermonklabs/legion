@@ -58,6 +58,16 @@ const laterSchema = `create table split_name (id bigint primary key);
 create table "with.dot" (id bigint primary key);
 create table "Mixed Case" (id bigint primary key);
 create table "quo""te" (id bigint primary key);
+create table a$b (id bigint primary key);
+create table a (id bigint);
+create table b (id bigint);
+create table aa$b (id bigint);
+create table a$bb (id bigint);
+create table dollar_function_table (id bigint);
+create table dollar_unmatched_function_table (id bigint);
+create function f$n() returns bigint language sql stable as $$ select count(*) from dollar_function_table $$;
+create function f() returns bigint language sql stable as $$ select count(*) from dollar_unmatched_function_table $$;
+create function n() returns bigint language sql stable as $$ select count(*) from dollar_unmatched_function_table $$;
 ` + picksSchema + `create or replace function pick(text) returns bigint language sql stable as $$ select count(*) from pick_four $$;
 drop function "other.pick"();
 `
@@ -107,6 +117,9 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 	quoted := later("quoted", "a release whose SQL quotes its tables' names", files(
 		"packages/envoy/internal/dispatch/api/quoted.go", "package api\n\nconst quoted = `select a.id from \"with.dot\" a join \"Mixed Case\" b using (id) join \"quo\"\"te\" c using (id)`\n",
 	))
+	dollar := later("dollar", "a release whose SQL uses dollar-named identifiers", files(
+		"packages/envoy/internal/dispatch/api/dollar.go", "package api\n\nconst dollar = `select id, f$n() from a$b`\n",
+	))
 	picks := later("picks", "a release that calls each pick", files(
 		migration("3_picks.up.sql"), picksSchema,
 		migration("4_pick_integer.up.sql"), "create function pick(integer) returns bigint language sql stable as $$ select count(*) from pick_one $$;\ndrop function pick(integer);\n",
@@ -139,7 +152,7 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := map[string]releaseSource{}
-	for name, commit := range map[string]string{"built": built, "concatenated": concatenated, "formatted": formatted, "quoted": quoted, "picks": picks, "overflow": overflow} {
+	for name, commit := range map[string]string{"built": built, "concatenated": concatenated, "formatted": formatted, "quoted": quoted, "dollar": dollar, "picks": picks, "overflow": overflow} {
 		if sources[name], err = readReleaseSource(ctx, r.dir, commit); err != nil {
 			t.Fatal(err)
 		}
@@ -196,6 +209,8 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		{"constant_overflow", sources["overflow"], "alter table omega add column c text", []string{"omega"}, nil, true},
 		{"quoted_names", sources["quoted"], "alter table \"with.dot\" add column c text;\nalter table \"Mixed Case\" add column c text;\nalter table \"quo\"\"te\" add column c text;",
 			[]string{`"Mixed Case"`, `"quo""te"`, `"with.dot"`}, nil, false},
+		{"dollar_names_and_boundaries", sources["dollar"], "alter table a$b add column c text;\nalter table a add column c text;\nalter table b add column c text;\nalter table aa$b add column c text;\nalter table a$bb add column c text;\nalter table dollar_function_table add column c text;\nalter table dollar_unmatched_function_table add column c text;",
+			[]string{`"a$b"`, "dollar_function_table"}, nil, false},
 		{"function_overloads_and_schemas", sources["picks"], "alter table pick_one add column c text;\nalter table pick_two add column c text;\nalter table pick_three add column c text;\nalter table pick_four add column c text;\nalter table pick_five add column c text;",
 			[]string{"pick_five", "pick_four", "pick_one", "pick_three", "pick_two"}, nil, false},
 		{"created_relation", atRelease, "create table fresh (id bigint);\nalter table fresh add column c text;\ninsert into fresh (id) select id from alpha;",

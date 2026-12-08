@@ -57,7 +57,6 @@ type lockFunction struct {
 	builtin                              bool
 }
 
-type lockForeignKey struct{ from, to, onDelete, onUpdate string }
 type localLockTrigger struct {
 	call   functionCall
 	events rowWrite
@@ -74,7 +73,7 @@ type relationWalk struct {
 	views           map[string]*pg_query.Node
 	activeFunctions map[string]bool
 	activeRelations map[string]bool
-	keys            []lockForeignKey
+	keys            []foreignKey
 	keysRead        bool
 }
 
@@ -169,10 +168,10 @@ func (w *relationWalk) statement(s statement, entry *StatementLock, bound *Effec
 		from = relationName(alter.GetRelation())
 	}
 	if from != "" {
-		var added []lockForeignKey
+		var added []foreignKey
 		walk(s.tree.ProtoReflect(), func(m protoreflect.Message) {
 			if constraint, ok := m.Interface().(*pg_query.Constraint); ok && constraint.GetPktable() != nil {
-				added = append(added, lockForeignKey{from: from, to: relationName(constraint.GetPktable()), onDelete: constraint.GetFkDelAction(), onUpdate: constraint.GetFkUpdAction()})
+				added = append(added, foreignKey{from: from, to: relationName(constraint.GetPktable()), onDelete: constraint.GetFkDelAction(), onUpdate: constraint.GetFkUpdAction()})
 			}
 		})
 		if len(added) > 0 {
@@ -606,33 +605,12 @@ func (w *relationWalk) readForeignKeys() error {
 	if !w.keysRead {
 		w.keysRead = true
 		if w.r.q != nil {
-			// The census owns the common key discovery and delete-cascade reach. Read the
-			// update action too: SET NULL/DEFAULT and cascading updates write the child.
+			// Read both actions with each key so cascading updates and deletes reach the child.
 			keys, err := foreignKeys(w.ctx, w.r.q)
 			if err != nil {
 				return err
 			}
-			for _, key := range keys {
-				w.keys = append(w.keys, lockForeignKey{from: key.from, to: key.to, onDelete: key.onDelete})
-			}
-			rows, err := w.r.q.Query(w.ctx, `select conrelid::regclass::text, confrelid::regclass::text, confupdtype::text from pg_constraint where contype='f' order by 1,2,conname`)
-			if err != nil {
-				return err
-			}
-			type updateKey struct{ from, to, action string }
-			updates, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (updateKey, error) {
-				var k updateKey
-				err := row.Scan(&k.from, &k.to, &k.action)
-				return k, err
-			})
-			if err != nil {
-				return err
-			}
-			for i, key := range updates {
-				if i < len(w.keys) {
-					w.keys[i].onUpdate = key.action
-				}
-			}
+			w.keys = append(w.keys, keys...)
 		}
 	}
 	return nil

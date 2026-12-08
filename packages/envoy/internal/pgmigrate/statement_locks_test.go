@@ -102,6 +102,13 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 	if _, err := conn.Exec(ctx, "create view a_view as select * from a"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := conn.Exec(ctx, `create table update_parent(id int primary key);
+		create table update_cascade(id int references update_parent on delete no action on update cascade);
+		create table update_default(id int default 0 references update_parent on delete no action on update set default);
+		create table update_noaction(id int references update_parent on delete cascade on update no action);
+		create table update_null(id int references update_parent on delete no action on update set null)`); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, sql, relation, mode, text string
 		writes, rowLocks                []string
@@ -114,6 +121,10 @@ func TestStatementLocksMatchesRelationAndMode(t *testing.T) {
 		{"trigger", "insert into a values(1)", "b", "RowExclusiveLock", "insert into", []string{"a", "b"}, nil},
 		{"foreign_key", "insert into b values(1)", "a", "RowShareLock", "insert into", []string{"b"}, []string{"a"}},
 		{"foreign_key_cascade", "delete from a", "b", "RowExclusiveLock", "delete from", []string{"a", "b"}, nil},
+		{"foreign_key_update_cascade", "update update_parent set id=2", "update_cascade", "RowExclusiveLock", "update", []string{"update_cascade", "update_default", "update_null", "update_parent"}, nil},
+		{"foreign_key_update_default", "update update_parent set id=2", "update_default", "RowExclusiveLock", "update", []string{"update_cascade", "update_default", "update_null", "update_parent"}, nil},
+		{"foreign_key_update_noaction", "update update_parent set id=2", "update_noaction", "RowShareLock", "update", []string{"update_cascade", "update_default", "update_null", "update_parent"}, nil},
+		{"foreign_key_update_null", "update update_parent set id=2", "update_null", "RowExclusiveLock", "update", []string{"update_cascade", "update_default", "update_null", "update_parent"}, nil},
 		{"insert_select", "insert into b select id from a", "a", "AccessShareLock", "insert into", []string{"b"}, []string{"a"}},
 		{"copy_from", `copy "a" ( "id" ) from stdin binary;`, "b", "RowExclusiveLock", "copy", []string{"a", "b"}, nil},
 		{"copy_to", "copy a to stdout", "a", "AccessShareLock", "copy", []string{}, nil},

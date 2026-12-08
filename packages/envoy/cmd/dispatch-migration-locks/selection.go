@@ -27,7 +27,6 @@ import (
 // Functions are the definitions its migrations leave in place, each by its name and argument
 // types, all overloads and schemas kept.
 type releaseSource struct {
-	Commit                  string
 	GoFiles, SQLFiles       int
 	Migrations              int
 	Words                   map[string]bool
@@ -74,7 +73,7 @@ func readReleaseSource(ctx context.Context, root, commit string) (releaseSource,
 	if err != nil {
 		return releaseSource{}, err
 	}
-	source := releaseSource{Commit: commit, GoFiles: len(goPaths), SQLFiles: len(sqlPaths), Words: map[string]bool{}}
+	source := releaseSource{GoFiles: len(goPaths), SQLFiles: len(sqlPaths), Words: map[string]bool{}}
 	source.readGo(goPaths, texts[:len(goPaths)])
 	for _, text := range texts[len(goPaths):] {
 		source.add(string(text))
@@ -417,15 +416,15 @@ func dynamicRelation(prefix string) bool {
 	return false
 }
 
-// addWords adds each run of letters, digits and underscores of text, lower-cased: the spelling of
-// an unquoted SQL name. It names relations, never decides a lock: a word that is no relation's
-// name selects nothing.
+// addWords adds each run of letters, digits, underscores and dollar signs of text, lower-cased:
+// the spelling of an unquoted SQL name. It names relations, never decides a lock: a word that is
+// no relation's name selects nothing.
 func addWords(words map[string]bool, text string) {
 	start := -1
 	for i := range len(text) + 1 {
 		if i < len(text) {
 			c := text[i]
-			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' {
+			if c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '_' || c == '$' {
 				if start < 0 {
 					start = i
 				}
@@ -457,7 +456,7 @@ func (s releaseSource) names(name string) bool {
 	if plainName(name) {
 		return s.Words[name]
 	}
-	quoted := `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+	quoted := pgx.Identifier{name}.Sanitize()
 	return slices.ContainsFunc(s.Texts, func(text string) bool { return strings.Contains(text, quoted) })
 }
 
