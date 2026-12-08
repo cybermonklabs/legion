@@ -36,8 +36,6 @@ type View struct {
 	Missing          []Missing                `json:"missing"`
 }
 
-// PullRequest includes a pull once its creation is observed, and retains its recorded close or
-// merge at that boundary. Open is nil where creation or lifecycle coverage is unknown.
 // RecordedBase is metadata only: the window has base-change moments but no old/new values.
 // A reached review keeps its recorded state; its dismissal time appears only from that time.
 type PullRequest struct {
