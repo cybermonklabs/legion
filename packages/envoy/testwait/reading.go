@@ -259,12 +259,16 @@ func printsByMethod(v reflect.Value) bool {
 	if !v.CanInterface() {
 		return false
 	}
-	switch v.Interface().(type) {
-	case fmt.Formatter, error, fmt.Stringer:
-		return true
-	default:
-		return false
+	typ := v.Type()
+	if v.Kind() == reflect.Interface {
+		if v.IsNil() {
+			return false
+		}
+		typ = v.Elem().Type()
 	}
+	return typ.Implements(reflect.TypeFor[fmt.Formatter]()) ||
+		typ.Implements(reflect.TypeFor[error]()) ||
+		typ.Implements(reflect.TypeFor[fmt.Stringer]())
 }
 
 // basic reports whether a value of kind holds no pointer: a bool, a number or a string.
