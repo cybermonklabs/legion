@@ -142,9 +142,8 @@ type issueReadQuery struct {
 	// place of the live statement, in one of two forms: `stored` answers the stored count, or null
 	// where none of this build's definition is stored, and sends no count statement; and
 	// `stored_or_live` answers the stored count, or the live count where none is stored. Absent,
-	// the read answers the live count, as it always has. Any other value, an empty one or the key
-	// given twice is 400 INVALID_QUERY. At a cut it changes nothing: the answer leaves the count
-	// out either way.
+	// the read answers the live count. Any other value, an empty one or the key given twice is
+	// 400 INVALID_QUERY. At a cut it changes nothing: the answer leaves the count out either way.
 	ReferencedByCount string `query:"referenced_by_count" enum:"stored,stored_or_live"`
 	// AsOf is the cut the route answers as of (asOfQuery).
 	AsOf string `query:"as_of"`

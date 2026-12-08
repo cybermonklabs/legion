@@ -1578,9 +1578,9 @@ func (s *server) scanIssuePage(ctx context.Context, listQuery string, arguments 
 //
 // Batch 2 is what only batch 1's answers name: every artifact's versions in one statement, the
 // documents' latest reviews and open approval requests, and the open asks' identity events and
-// backlink counts; and, for a read in today's page's form that found no stored count, the live
-// statement of the issue's own count. An issue with no artifact and no open ask, and with that
-// statement owed by no such read, names nothing, so it makes no second round trip at all.
+// backlink counts; and, for a read in the stored_or_live form that found no stored count, the
+// live statement of the issue's own count. An issue with no artifact and no open ask, and with
+// that statement owed by no such read, names nothing, so it makes no second round trip at all.
 //
 // Each batch's results are closed before anything else reads: a batch holds its connection until
 // then, and a second connection taken while it is held is the nesting store.ErrNestedAcquire exists
@@ -1721,14 +1721,13 @@ var everyIssueReadPart = issueReadParts{
 type backlinkCountForm int
 
 const (
-	// backlinkCountLive is a read that names no form: the live statement in batch 1, the read
-	// every version of the route has always made.
+	// backlinkCountLive is a read that names no form: the live statement in batch 1.
 	backlinkCountLive backlinkCountForm = iota
-	// backlinkCountStored is the new page's form: the stored count, or null, and no count
-	// statement sent, where none is stored.
+	// backlinkCountStored is the stored count, or null, and no count statement sent, where none
+	// is stored.
 	backlinkCountStored
-	// backlinkCountStoredOrLive is today's page's form: the stored count, or the live statement
-	// in batch 2 where none is stored, so the read answers what a read with no form answers.
+	// backlinkCountStoredOrLive is the stored count, or the live statement in batch 2 where none
+	// is stored, so the read answers what a read with no form answers.
 	backlinkCountStoredOrLive
 )
 
@@ -1915,8 +1914,8 @@ func (s *server) readIssueParts(ctx context.Context, who model.Actor, key string
 	}
 	// The issue's own backlink count, in the form the read asks for (backlinkCountForm): the live
 	// statement, or the stored read of the process's definition in its place. A process that holds
-	// no definition has no stored count to read, so today's page's form sends the live statement
-	// here, as a read with no form does, and the new page's form sends neither.
+	// no definition has no stored count to read, so the stored_or_live form sends the live
+	// statement here, as a read with no form does, and the stored form sends neither.
 	var stored refs.StoredBacklinkCount
 	liveFirst, storedRead := false, false
 	if parts.referencedByCount && !atCut {

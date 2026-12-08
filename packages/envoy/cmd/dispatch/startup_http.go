@@ -35,12 +35,12 @@ func (state *startupState) prepareServer() {
 	documentService, met, backlinks := state.documentService, state.met, state.backlinks
 	backlinkSweepLeases := leases.backlinkSweep
 	backlinkMarksWake := state.wakes.backlinkMarks
-	// LEGION-781, INFRA-555: the announcer publishes server.started once each time every live
-	// server process comes to serve one build (startup.Announcer), and /healthz reports the latest
-	// announcement's commit as fleet_commit. It runs once serve registers this process
-	// (joinRegistry, registry.go). A process without NATS announces into the database and leaves
-	// the publish to a process whose bus answers. It announces only the commit it registers under,
-	// with the relation kinds this build writes as tuples, the list graph_edges' tuple arm renders.
+	// The announcer publishes server.started once each time every live server process comes to
+	// serve one build (startup.Announcer), and /healthz reports the latest announcement's commit
+	// as fleet_commit. It runs once serve registers this process (joinRegistry, registry.go). A
+	// process without NATS announces into the database and leaves the publish to a process whose
+	// bus answers. It announces only the commit it registers under, with the relation kinds this
+	// build writes as tuples, the list graph_edges' tuple arm renders.
 	var announcements startup.Publisher
 	if natsClient != nil {
 		announcements = natsClient
@@ -130,39 +130,13 @@ func (state *startupState) prepareServer() {
 		embedqueue.RunCounts(ctx, embedqueue.CountsDeps{Store: database, Serving: serving})
 	}()
 	waitCounts := func() { <-countsStopped }
-	// The issue's backlink count kept in the background (refs, backlink_worker.go). The process
-	// registers its count definition here, before it serves, so its reads answer stored counts of
-	// it from its first request (refs.BacklinkIdentity.Refresh, on backlinks, the identity the API
-	// reads, built beside the app context in buildAppContext); a registration that fails is
-	// logged, the process serves with no definition, whose reads answer no stored count, and the
-	// identity timer registers it at its next tick. The timer (refs.RunBacklinkIdentity) reads the
-	// catalog the count's statement reads every second and registers the build's definition over
-	// it when a migration, any process's, moved it, or when its row is gone; each registration of
-	// a definition the process did not hold wakes the mark loop and the fill at once. The mark loop
-	// (refs.RunBacklinkMarks) takes the marks every write of what the count reads leaves and counts
-	// each issue they name again, and the fill (refs.RunBacklinkFill) counts every issue the
-	// definition holds no count of, the most linked first; both count under the process's
-	// definition as they find it at each pass. After a pass that skipped an issue another worker's
-	// claim held, the mark loop passes again at the next count's commit, which let a claim go: a
-	// notice on refs.BacklinkCountsChannel (backlinks.CountCommitted, wired on the hub in configureWakes) or
-	// the end of a round of the fill that counted an issue. The report (refs.RunBacklinkReport)
-	// records the age of that definition's oldest mark once a minute and refreshes its seen_at.
-	// None of these takes a lease: each issue's count takes that issue's claim row, which every
-	// process's worker shares, so two processes' workers never count one issue at once, and each
-	// raw mark is taken by one worker of a definition; each process reports its own queue. The
-	// daily sweep (refs.RunBacklinkSweep) does take one, the lease
-	// backlink-count-sweep on its own lease-pool connection, since one sweep a day across the
-	// processes is the work: from a tick at start and once in each day after it, recorded in
-	// duty_passes, it compares every stored count with a count made now, each issue under its
-	// claim, and marks each issue whose count differs for the mark loop to count again. They start
-	// with the process, before it serves, since a count waits on no request and no request on a
-	// count, and every way out from here waits for them (waitBacklinks) before the pool closes: once
-	// ctx is cancelled each returns, rolling back the pass in flight, whose marks stay for the next
-	// worker. DISPATCH_TEST_BACKLINK_WORKER=0, under DISPATCH_TEST_HOOKS=1, runs no mark loop, no
-	// fill and no sweep in this process, which still registers and reports its definition, and
-	// still reserves the sweep's lease connection, as every configuration does;
-	// DISPATCH_TEST_BACKLINK_HOLD_ISSUES keeps the issues it names from the three from the start
-	// until DELETE /api/v1/_test/backlink-hold.
+	// The issue's backlink count kept in the background (refs, backlink_worker.go). The test hold
+	// (DISPATCH_TEST_BACKLINK_HOLD_ISSUES) applies before any loop starts. The process registers
+	// its count definition before it serves, so its reads answer stored counts from its first
+	// request; a registration that fails is logged, and the identity timer registers it at its
+	// next tick. The daily sweep's lease connection is reserved whether or not
+	// DISPATCH_TEST_BACKLINK_WORKER=0 runs the sweep (startup_leases.go). Every way out from here
+	// waits for the loops (waitBacklinks) before the pool closes.
 	if len(boot.BacklinkHoldIssues) > 0 {
 		refs.HoldBacklinkIssues(boot.BacklinkHoldIssues)
 		slog.Info("dispatch: the backlink count holds issues from being counted in this process",
