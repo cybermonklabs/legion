@@ -44,5 +44,6 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
     ],
 )

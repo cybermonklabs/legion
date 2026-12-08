@@ -373,6 +373,7 @@ exports_files(
         "package.json",
     ],
     visibility = [
+        "//bazel:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//scripts/e2e/lib:__pkg__",
@@ -387,6 +388,7 @@ exports_files(
     ],
     visibility = [
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
         "//packages/daemon/internal/daemon:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
         "//tools/moves/internal/tsbridge:__pkg__",
@@ -1178,6 +1180,7 @@ filegroup(
         "//tools/bazelci/github:all_files",
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/pins:all_files",
+        "//tools/bazelci/repositoryinputs:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/cmd/ci-composite:all_files",
         "//tools/internal/testcheckout:all_files",
@@ -1247,6 +1250,7 @@ exports_files(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//bazel:__pkg__",
         "//packages/daemon:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/daemon/internal/ghroute:__pkg__",

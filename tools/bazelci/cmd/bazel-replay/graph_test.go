@@ -47,6 +47,9 @@ func TestGraphReadsTheCapturedQuery(t *testing.T) {
 		{[]string{"BUILD.bazel"}, strings.Join(requested, " ")},
 		{[]string{"MODULE.bazel"}, strings.Join(requested, " ")},
 		{[]string{"defs/rules.bzl"}, strings.Join(requested, " ")},
+		// REPO.bazel sets the directories Bazel ignores and every package's defaults.
+		{[]string{"REPO.bazel"}, strings.Join(requested, " ")},
+		{[]string{".bazelignore"}, strings.Join(requested, " ")},
 		// A file no target reads reaches none.
 		{[]string{"README.md"}, ""},
 	} {

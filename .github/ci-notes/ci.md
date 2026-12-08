@@ -211,6 +211,7 @@ In a run whose upload takes the entries of test actions alone (a pull request's 
 A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, and a dispatched run of a `refs/heads/scratch/` branch keep the disk cache whole; a run of a tag named `main` or of a branch `scratch-x` is none of these.
 `tools/bazelci/bep/bundle.go#CacheScopeOf` reads which from the job's `GITHUB_EVENT_NAME` and `GITHUB_REF`, for `bazel-shards run` and for each `bazel-cache bundle` step alike, and the results directory is the same in either scope.
 The smaller artifact grants nothing: the upload job reads each run's scope from GitHub's record of it and applies it to whatever the artifact holds (.github/ci-notes/cache-upload.md#what-the-upload-writes-in-which-order).
+Where a group failed, it also uploads `bazel-failed-<the job's id>`, which holds one file, each failed target and the files it reads (#which-pull-request-a-failed-target-names).
 A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
@@ -244,6 +245,50 @@ The failed unpublished four-part shell split is not active: its first isolated r
 A native conversion is prepared separately, including placement of the Darwin client builds; its complete cold performance is unproven.
 A fork restores no Actions cache, so cold proof must cover the real lint job and each other job in the cleaned prefix, each counted once.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
+
+## Which pull request a failed target names
+
+Where a configuration group of a shard, browser or lint entry fails, the job's step "Write each failed target and the files it reads" runs `bazel run //tools/bazelci/cmd/bazel-replay -- failed-inputs` over the entry and writes `failed-targets.json`, and the job uploads it alone as `bazel-failed-<the job's id>`, so no job is added.
+Dispatch's merge bot reads it to find which pull requests of a red group reach each failed target: one that a failed target names alone leaves the group, several split it, and with none the failure is not the group's.
+
+- The name carries `job.check_run_id`, the job's id in the run's jobs list (`GET /repos/{owner}/{repo}/actions/runs/{run_id}/attempts/{attempt}/jobs`), as `.github/scripts/bun_test_reports.py` names `bun-test-reports-<id>`: GitHub's list of a run's artifacts names no job, so the reader finds each failed job's file by its id, with no counting.
+  The artifact holds one file, because the reader downloads the one file of an artifact.
+- It reads the entry's groups off the shard plan, and each group's build events and `result.json` where `bazel-shards run` kept them (`tools/bazelci/cmd/bazel-replay/failedinputs.go#jobFailedTargets`).
+  It names each target a group failed, and the repository files it reads: the graph walk over the failed targets' `bazel query 'deps(...)' --output=streamed_jsonproto`, with the repositories named by `buildfiles(deps(...))` for each target's package-load closure; each symlink those files cross and the file it ends at; each file under a directory among them; the group's `run_under` wrapper; the command selected by `--workspace_status_command` in the canonical build-event options, falling back to the plan's startup/build flags when that option is absent; and the files the step names with `--also-reads`.
+  The status command's repository path selects a companion filegroup `<script>.inputs` in the same package, which declares the scripts and data it reads; the command itself is also an input.
+  A missing companion or a command that is not one repository script path leaves the file incomplete.
+  The shared inputs are bazel-shards and bazel-replay, the test wrapper, setup-bazel, the configurations file, and the history step's `//.github/scripts:ci_entry_history_inputs`, including its fetch and contract-order helpers.
+  `//bazel:repository_inputs` carries separate local input sets for MODULE.bazel's repository rules, rather than adding their union to every target.
+  Only sets whose apparent or canonical external repository names occur in the target's rule-input or package-load closure are added, including those closures of its shared runner inputs.
+  The sets include effective label attributes/defaults, inputs of repository dependencies, and Bun's complete frozen-install inputs for the Bun install repository.
+  `tools/bazelci/repositoryinputs/inputs.go#Check` holds these per-repository sets to every `use_repo_rule` invocation and refuses unrelated files as well as missing ones, because those reads have no graph edge from the external targets they produce.
+  Grouping parentheses do not hide a declaration or invocation; a repository-rule implementation can be positional, but repository invocations must use keyword arguments.
+  Each query runs with the group's own startup flags, such as its Java heap limit.
+  The step's outer `bazel run` takes none of the group's startup flags, so differing options can restart the server before that command and again before the query.
+- It says whether the entry ran every target it asked for (`complete`): every group kept build events that post every event they announce and finish the command, a `result.json` records successful invocation collection and Bazel's actual exit code agrees with BuildFinished, the groups delete the same packages, and every input resolves to a file of the checkout.
+  A plan that cannot be decoded also produces an incomplete file, with the parse error in its reason.
+  Failing to keep `result.json` is a driver warning, not a failure of passing tests; if a group fails for another reason, the missing record still makes the failed-target file incomplete.
+  A group lands on a failure that none of its pull requests reaches only where the file is complete.
+- It carries the rule for the files that reach every target without a graph edge (`tools/bazelci/cmd/bazel-replay/graph.go#globalNames`, including `.bazelignore`, and the workflows' directory, `tools/bazelci/cmd/bazel-replay/failedinputs.go#globalDirs`), so the reader applies those rules and no copy; and the checkout's packages, less those `--deleted_packages` removes, so a removed file reaches the targets that read its package's BUILD file.
+- The step runs after the driver invocation is collected, since its own `bazel run` replaces `$RUNNER_TEMP/bazel-invocation`, and before the cache reader stops; it runs only where `bazel-shards run` failed, and has a ten-minute timeout.
+
+What the reader may conclude from the file, the contract its reader holds to:
+
+- The file covers the targets of the entry's configuration groups, and nothing else the job runs: the step that runs the groups is named `Run this entry's configuration groups` in each of the shard, browser and lint jobs, and that name is the contract.
+  The reader uses its target facts only where all of these hold:
+  - the job completed, and concluded `failure`;
+  - exactly one of its steps concluded `failure`, and that step is `Run this entry's configuration groups`;
+  - no step concluded `cancelled` or `timed_out`, and every step completed.
+  An incomplete file may still name one member whose change reached a failed target, and that member may leave.
+  It never counts as complete evidence that no member reached the failure, and never lets the group land.
+  Completeness includes each group's kept execution record (`tools/bazelci/bep/group_result.go#GroupResult`), so a collection failure or a Bazel exit absent from the build events cannot be hidden by another group's failed target.
+- Step metadata that is missing or unreadable leaves the job unexplained, and the group splits.
+  So does a job that GitHub cancelled at its `timeout-minutes`.
+- Any other failed step puts the job's failure outside the file, whether or not the file is complete: a setup step, a step of the job's own outside the groups (such as the lint job's `.github/scripts/gh-read.test.sh --runner-worker` step, whose files are in no group's inputs, and the quality report's steps), an upload, or the step that writes the file.
+  The reader then reads the job as unexplained, and the group splits; so do a renamed step, and a failed job of any other name.
+- A complete file whose failed targets no pull request of the group reaches says those targets' failures are not the group's; it says nothing of a target outside the entry's groups.
+- A failed job with no `bazel-failed-<id>` artifact has no available file: it failed before the writer, the writer failed before keeping its file, or the upload failed.
+  Its failure is unexplained.
 
 ## What the lint job runs
 

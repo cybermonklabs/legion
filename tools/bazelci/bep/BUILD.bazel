@@ -6,6 +6,7 @@ go_library(
         "artifact.go",
         "bep.go",
         "bundle.go",
+        "group_result.go",
     ],
     importpath = "github.com/sjawhar/legion/tools/bazelci/bep",
     visibility = ["//visibility:public"],

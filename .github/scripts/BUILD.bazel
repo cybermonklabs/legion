@@ -753,16 +753,24 @@ harness_test(
     ],
 )
 
+filegroup(
+    name = "ci_entry_history_inputs",
+    srcs = [
+        "ci-entry-history.sh",
+        "fetch-depth-if-shallow.sh",
+        "//scripts:daemon-contract-order.sh",
+    ],
+    visibility = ["//visibility:public"],
+)
+
 # Job test: the shared entry-history step's selected fetches and worker stamp. The fixture runs
 # both helpers, so the stamp script outside this package is part of the target's inputs too.
 harness_test(
     name = "ci_entry_history_test",
     src = "ci-entry-history.test.sh",
     data = [
-        "ci-entry-history.sh",
-        "fetch-depth-if-shallow.sh",
+        ":ci_entry_history_inputs",
         "test-lib.sh",
-        "//scripts:daemon-contract-order.sh",
     ],
 )
 

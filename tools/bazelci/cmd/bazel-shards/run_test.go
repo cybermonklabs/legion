@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -36,6 +37,7 @@ for arg; do
 done
 cp "$state/native/bep.json" "$bep"
 cp "$state/native/execution-log.binpb.zst" "$log"
+if [ -f "$state/block-result.$n" ]; then mkdir -p "$(dirname "$bep")/result.json"; fi
 exit "$(cat "$state/exit.$n" 2>/dev/null || echo 0)"
 `
 
@@ -414,5 +416,59 @@ func TestRunTakesTheCacheScopeOfItsRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunKeepsTheBazelExitAndCollectionResult(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		exit     int
+		torn     bool
+		bundleOK bool
+	}{
+		{"passed", 0, false, true},
+		{"failed test", 3, false, true},
+		{"collection failed", 0, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRunFixture(t, nil)
+			if err := os.WriteFile(filepath.Join(f.state, "exit.0"), []byte(strconv.Itoa(tc.exit)), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if tc.torn {
+				if err := os.WriteFile(filepath.Join(f.state, "native", "execution-log.binpb.zst"), []byte("torn"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			f.run()
+			data, err := os.ReadFile(filepath.Join(f.keep, "x86-64-race-900-0000", "result.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result struct {
+				ExitCode int  `json:"exit_code"`
+				BundleOK bool `json:"bundle_ok"`
+			}
+			if err := json.Unmarshal(data, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.ExitCode != tc.exit || result.BundleOK != tc.bundleOK {
+				t.Errorf("result %s, want exit %d and bundle_ok %t", data, tc.exit, tc.bundleOK)
+			}
+		})
+	}
+}
+
+func TestRunResultWriteFailureDoesNotFailPassingTests(t *testing.T) {
+	f := newRunFixture(t, nil)
+	if err := os.WriteFile(filepath.Join(f.state, "block-result.0"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, stdout, stderr := f.run()
+	if status != 0 || !strings.Contains(stderr, "::warning::") || !strings.Contains(stderr, "result") {
+		t.Fatalf("exit %d: %s%s; want passing groups and a warning about the result record", status, stdout, stderr)
+	}
+	if _, err := os.Stat(filepath.Join(f.state, "args.1")); err != nil {
+		t.Fatal("a result-record warning skipped the next group")
 	}
 }

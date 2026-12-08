@@ -813,6 +813,7 @@ exports_files(
     ["dispatch-first-rollout-commit.txt"],
     visibility = [
         "//.github/ci/jobs:__pkg__",
+        "//bazel:__pkg__",
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
@@ -821,7 +822,10 @@ exports_files(
 # keep
 exports_files(
     ["dispatch-previous-build-commit.txt"],
-    visibility = ["//.github/ci/jobs:__pkg__"],
+    visibility = [
+        "//.github/ci/jobs:__pkg__",
+        "//bazel:__pkg__",
+    ],
 )
 
 # Job dispatch-two-builds: the three Dispatch builds the two-build tests run beside this tree, each

@@ -6,6 +6,7 @@ go_library(
         "artifacts.go",
         "cost.go",
         "costs.go",
+        "failedinputs.go",
         "git.go",
         "graph.go",
         "logs.go",
@@ -43,6 +44,8 @@ go_test(
         "cli_test.go",
         "cost_test.go",
         "costs_test.go",
+        "failedinputs_groups_test.go",
+        "failedinputs_test.go",
         "graph_test.go",
         "plan_test.go",
         "replay_test.go",
@@ -51,6 +54,7 @@ go_test(
     data = ["//tools/bazelci:fixtures"],  # keep
     embed = [":bazel-replay_lib"],
     deps = [
+        "//tools/bazelci/bep",
         "//tools/bazelci/execlog",
         "//tools/bazelci/github",
         "//tools/bazelci/s3record",

@@ -44,8 +44,9 @@ type node struct {
 
 // Graph is a read dump.
 type Graph struct {
-	nodes   []node
-	byLabel map[string]int32
+	nodes               []node
+	byLabel             map[string]int32
+	packageRepositories map[int32][]string
 	// Rules, SourceFiles, GeneratedFiles and Others count the dump's targets by type.
 	Rules, SourceFiles, GeneratedFiles, Others int
 }
@@ -208,32 +209,97 @@ func (g *Graph) walk(start int32, seen []uint32, stamp uint32, visit func(int32)
 
 // Files returns the repository files label reads, sorted.
 func (g *Graph) Files(label string) ([]string, error) {
+	return g.files(label, nil)
+}
+
+func (g *Graph) files(label string, repositories map[string]int32) ([]string, error) {
 	i, ok := g.byLabel[mainLabel(label)]
 	if !ok {
 		return nil, fmt.Errorf("the graph holds no %s", label)
 	}
 	var files []string
-	g.walk(i, make([]uint32, len(g.nodes)), 1, func(j int32) {
-		if f := g.nodes[j].file; f != "" {
-			files = append(files, f)
+	seen := make([]uint32, len(g.nodes))
+	var visit func(int32)
+	visit = func(j int32) {
+		nd := &g.nodes[j]
+		if nd.file != "" {
+			files = append(files, nd.file)
 		}
-	})
+		if len(repositories) > 0 {
+			if inputs, ok := repositories[externalRepository(nd.label)]; ok && seen[inputs] != 1 {
+				g.walk(inputs, seen, 1, visit)
+			}
+			for _, repository := range g.packageRepositories[j] {
+				if inputs, ok := repositories[repository]; ok && seen[inputs] != 1 {
+					g.walk(inputs, seen, 1, visit)
+				}
+			}
+		}
+	}
+	g.walk(i, seen, 1, visit)
 	slices.Sort(files)
 	return slices.Compact(files), nil
 }
 
+func externalRepository(label string) string {
+	if !strings.HasPrefix(label, "@") {
+		return ""
+	}
+	repository, _, _ := strings.Cut(strings.TrimLeft(label, "@"), "//")
+	return repository
+}
+
+// The Starlark carrier tags both apparent and canonical repository names: query output may use
+// either, and Label.repo_name supplies the canonical name without guessing Bazel's naming scheme.
+const repositoryInputsTag = "repository-inputs"
+
+func (g *Graph) repositoryInputs(label string) (map[string]int32, bool, error) {
+	root, ok := g.byLabel[mainLabel(label)]
+	if !ok || !slices.Contains(g.nodes[root].tags, repositoryInputsTag) {
+		return nil, false, nil
+	}
+	repositories := map[string]int32{}
+	for _, child := range g.nodes[root].deps {
+		tagged := false
+		for _, tag := range g.nodes[child].tags {
+			name, ok := strings.CutPrefix(tag, repositoryInputsTag+"=")
+			if !ok {
+				continue
+			}
+			if name == "" {
+				return nil, true, fmt.Errorf("%s has an empty repository-input name", g.nodes[child].label)
+			}
+			if previous, exists := repositories[name]; exists && previous != child {
+				return nil, true, fmt.Errorf("%s declares repository inputs twice", name)
+			}
+			repositories[name] = child
+			tagged = true
+		}
+		if !tagged {
+			return nil, true, fmt.Errorf("%s has no repository-input tag", g.nodes[child].label)
+		}
+	}
+	if len(repositories) == 0 {
+		return nil, true, fmt.Errorf("%s holds no repository-input declarations", label)
+	}
+	return repositories, true, nil
+}
+
+var (
+	globalNames = []string{"MODULE.bazel", "MODULE.bazel.lock", "REPO.bazel", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
+		".bazelversion", ".bazelrc", ".bazelignore", "go.work", "go.work.sum", "go.mod", "go.sum"}
+	globalSuffixes = []string{".bzl"}
+)
+
 // globalFile says a change to path, which no target reads in the graph, can change every
-// target's actions: Bazel's own configuration, a Starlark file that defines rules and macros,
-// and the files the module extensions read (Go modules and the Go workspace). The graph holds no
-// edge to them, so each requested target reads them.
+// target's actions: Bazel's own configuration (REPO.bazel among it, which sets the directories
+// Bazel ignores and every package's defaults), a Starlark file that defines rules and macros, and
+// the files the module extensions read (Go modules and the Go workspace). The graph holds no edge
+// to them, so each requested target reads them.
 func globalFile(p string) bool {
 	base := path.Base(p)
-	switch base {
-	case "MODULE.bazel", "MODULE.bazel.lock", "WORKSPACE", "WORKSPACE.bazel", "WORKSPACE.bzlmod",
-		".bazelversion", ".bazelrc", "go.work", "go.work.sum", "go.mod", "go.sum":
-		return true
-	}
-	return strings.HasSuffix(base, ".bzl")
+	return slices.Contains(globalNames, base) ||
+		slices.ContainsFunc(globalSuffixes, func(s string) bool { return strings.HasSuffix(base, s) })
 }
 
 // readIndex says which requested targets read each repository file.
