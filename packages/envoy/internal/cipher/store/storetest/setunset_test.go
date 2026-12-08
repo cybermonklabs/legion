@@ -2,12 +2,14 @@ package storetest
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"os"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
@@ -102,13 +104,15 @@ func templateScenario(t *testing.T) {
 	setunset.Value(t, "migrateTemplate of no build: %s", setunset.Normalize(errorText(migrateTemplate(ctx, &login.url, "broker_setunset_no_build", unmoved))))
 }
 
-// A leftover build is planted as the invalid-template test plants its replacement template, but
-// held by a different login so makeTemplate cannot drop it. Each copy records the helper's
-// returned error and the leftover, then releases the session and records the successful rebuild.
+// A leftover build is planted as the invalid-template test plants its replacement template, and
+// marked IS_TEMPLATE upstream so the first real DROP refuses it with SQLSTATE 42809 in both modes.
+// The held session and every error, statement and connection comparison stay in the scenario.
+// This no longer covers Drop's 55006 retry-and-give-up path. Each copy records the helper's full
+// error and the leftover, releases the session, clears the mark and records a successful rebuild.
+// A cleanup also clears the mark and drops the leftover if any earlier step fails.
 // No later setup consumes either returned template name: a changed return is a value difference,
 // not a fatal error while preparing another database. The normal copy-and-read scenario above
-// still checks the rebuilt template's contents. Its builds' runner runs with its lock watch left
-// out, as the scenario above says.
+// still checks the rebuilt template's contents. Its runner's lock watch stays off as above.
 func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{
@@ -132,24 +136,48 @@ func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorde
 			if err != nil {
 				t.Fatalf("connect to observe the leftover: %v", err)
 			}
-			defer observer.Close(ctx)
+			t.Cleanup(func() { observer.Close(ctx) })
+			quoted := pgx.Identifier{leftover}.Sanitize()
+			t.Cleanup(func() {
+				var exists bool
+				if err := observer.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", leftover).Scan(&exists); err != nil {
+					t.Errorf("look for the leftover during cleanup: %v", err)
+				} else if !exists {
+					return
+				}
+				if _, err := observer.Exec(ctx, "alter database "+quoted+" is_template false"); err != nil {
+					t.Errorf("clear the leftover's template mark during cleanup: %v", err)
+				}
+				dropDatabase(t, observer, leftover)
+			})
 			holder, err := pgx.Connect(ctx, testdb.WithConnectDeadline(t, testdb.DatabaseURL(*upstream, leftover)))
 			if err != nil {
 				t.Fatalf("hold the leftover as the server's login: %v", err)
 			}
 			defer holder.Close(ctx)
 			pid := holder.PgConn().PID()
-			describe := func(what, name string, failure error) {
+			if _, err := observer.Exec(ctx, "alter database "+quoted+" is_template true"); err != nil {
+				t.Fatalf("mark the leftover as a template: %v", err)
+			}
+			describe := func(what, name string, failure error) bool {
 				var exists bool
 				if err := observer.QueryRow(ctx, "select exists (select from pg_database where datname = $1)", leftover).Scan(&exists); err != nil {
 					t.Fatalf("look for the leftover: %v", err)
 				}
 				setunset.Value(t, "%s: template %q, error %s, leftover exists %t",
 					what, setunset.Normalize(name), setunset.Normalize(errorText(failure)), exists)
+				return exists
 			}
 			unmoved := clocktest.New(time.Unix(0, 0).UTC())
 			name, failure := makeTemplateOn(login.url.String(), unmoved)
-			describe("invalid template drop error", name, failure)
+			exists := describe("invalid template drop error", name, failure)
+			var postgres *pgconn.PgError
+			if !errors.As(failure, &postgres) || postgres.Code != "42809" {
+				t.Fatalf("the first leftover Drop attempt = %v, want SQLSTATE 42809: a database marked IS_TEMPLATE cannot be dropped", failure)
+			}
+			if !exists {
+				t.Fatal("the refused drop removed the leftover build, want it to remain")
+			}
 			holder.Close(ctx)
 			// This is scenario setup, not helper work: wait outside the proxy until the backend
 			// ends so the next drop meets no session in either mode.
@@ -160,8 +188,14 @@ func TestTheTemplateDropReturnsTheSameFailureAndLeavesTheSameBuildWithTheRecorde
 				}
 				return exists, !exists
 			})
+			if _, err := observer.Exec(ctx, "alter database "+quoted+" is_template false"); err != nil {
+				t.Fatalf("clear the leftover's template mark: %v", err)
+			}
 			name, failure = makeTemplateOn(login.url.String(), unmoved)
-			describe("makeTemplate after the unfinished build's session ends", name, failure)
+			exists = describe("makeTemplate after the unfinished build's session ends", name, failure)
+			if failure != nil || exists {
+				t.Fatalf("rebuild after clearing the template mark: %v, leftover exists %t; want a successful rebuild with the leftover dropped", failure, exists)
+			}
 		},
 	})
 }

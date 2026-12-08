@@ -14,6 +14,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/testdbcost"
 )
 
 // SeedAuthorOnly reserves each of nodes for its author by writing its row straight into the
@@ -34,8 +35,12 @@ import (
 // are still held to answering such a node to its author alone, and a test of them seeds the node
 // here, as the rows a writer would have stored, rather than through a writer that refuses it.
 func SeedAuthorOnly(ctx context.Context, tx pgx.Tx, nodes ...graphstore.Node) error {
+	seed := testdbcost.Start(nil, "seed", "graphseedtest.SeedAuthorOnly")
+	if seed != nil {
+		seed.Set(testdbcost.DB(tx.Conn().Config().Database))
+	}
 	attributes := graphstore.BaseAttributeValues([...]string{`node.visibility`, `node.state`, `node.project_key`, `node.parties_value`})
-	return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+	err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 		for _, node := range nodes {
 			args, err := authorOnlyParams(node)
 			if err != nil {
@@ -77,6 +82,8 @@ func SeedAuthorOnly(ctx context.Context, tx pgx.Tx, nodes ...graphstore.Node) er
 		}
 		return nil
 	})
+	seed.End(err)
+	return err
 }
 
 // authorOnlyParams are the thirteen parameters SeedAuthorOnly's statement binds for node, in its
@@ -140,12 +147,18 @@ func AuthoredFacts(node graphstore.Node, tuples []graphstore.Tuple) ([]graphstor
 // holds (graphstore.ErrSupertagNotHeld), and no migration seeds a type for a test's own kind, so a
 // test that writes one seeds its type here first. A name the store holds already is left as it is.
 func SeedSupertags(ctx context.Context, tx pgx.Tx, names ...string) error {
-	if _, err := tx.Exec(ctx, `
+	seed := testdbcost.Start(nil, "seed", "graphseedtest.SeedSupertags")
+	if seed != nil {
+		seed.Set(testdbcost.DB(tx.Conn().Config().Database))
+	}
+	_, err := tx.Exec(ctx, `
 		insert into graph_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
 		select 'supertag', named.id, 'supertag', 'project', 'live', '{}', now(), '{"kind": "system", "id": "graphstore-test"}', 0
 		from unnest($1::text[]) as named(id)
-		on conflict (kind, id) do nothing`, names); err != nil {
-		return fmt.Errorf("seed the supertags %v: %w", names, err)
+		on conflict (kind, id) do nothing`, names)
+	if err != nil {
+		err = fmt.Errorf("seed the supertags %v: %w", names, err)
 	}
-	return nil
+	seed.End(err)
+	return err
 }

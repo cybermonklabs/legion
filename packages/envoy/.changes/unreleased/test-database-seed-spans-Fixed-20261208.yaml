@@ -1,0 +1,5 @@
+kind: Fixed
+body: 'Test-only: record the shared graph seeds without additional SQL, compare their recorder-set and recorder-unset behavior, and use a template-marked leftover for the broker harness''s drop-error scenario.'
+time: 2026-12-08T00:15:32Z
+custom:
+    Issue: test-database-seed-spans
