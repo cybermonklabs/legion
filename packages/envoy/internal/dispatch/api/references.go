@@ -704,7 +704,7 @@ func (s *server) readSourceQuestionMap(ctx context.Context, who model.Actor, kin
 			hooks.beforeCopySnapshot()
 		}
 	}
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return refs.ScopeMeta{}, refs.QuestionMapMeta{}, err
 	}

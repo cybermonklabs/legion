@@ -177,6 +177,7 @@ go_library(
         "read_classes.go",
         "reasoning_routes.go",
         "reasoning_write.go",
+        "recovery_handle.go",
         "reference_targets.go",
         "references.go",
         "references_budget.go",
@@ -705,6 +706,8 @@ go_library(
         "v2_role_holders.go",
         "v2_threads.go",
         "write_advice.go",
+        "write_attempts.go",
+        "write_conflict_hook.go",
         "write_queue.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/api",
@@ -1242,6 +1245,7 @@ go_test(
         "login_check_test.go",
         "lostedit_test.go",
         "maintenance_test.go",
+        "mark_cost_measure_test.go",
         "markdown_round_trip_test.go",
         "message_accept_test.go",
         "message_attempt_bounds_test.go",
@@ -1393,6 +1397,7 @@ go_test(
         "reasoning_routes_test.go",
         "reasoning_write_test.go",
         "rebuild_test.go",
+        "recovery_handle_test.go",
         "reference_excerpts_test.go",
         "reference_targets_citation_test.go",
         "reference_targets_finding_test.go",
@@ -1427,7 +1432,9 @@ go_test(
         "reply_quote_delivery_test.go",
         "reply_quote_routes_test.go",
         "reply_quote_test.go",
+        "request_key_mark_test.go",
         "request_keys_precision_test.go",
+        "request_keys_rig_test.go",
         "request_keys_test.go",
         "request_keys_unkeyed_test.go",
         "request_keys_v2_test.go",
@@ -1670,10 +1677,16 @@ go_test(
         "write_advice_moved_approval_test.go",
         "write_advice_test.go",
         "write_answers_test.go",
+        "write_attempt_rework_test.go",
+        "write_attempts_database_test.go",
+        "write_attempts_test.go",
         "write_batch_test.go",
         "write_bound_bench_test.go",
         "write_bound_repeat_test.go",
+        "write_guard_graph_test.go",
         "write_phase_test.go",
+        "write_transaction_entry_test.go",
+        "write_transaction_external_test.go",
         "xid_fixture_test.go",
         "xid_window_test.go",
     ],
@@ -1862,6 +1875,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testpg/testdb",
         "//packages/envoy/internal/testport",
+        "//packages/envoy/internal/testtmp",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
@@ -1878,6 +1892,7 @@ go_test(
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
         "@org_golang_x_sync//semaphore",
+        "@org_golang_x_tools//go/cfg",
     ],
 )
 
@@ -2006,7 +2021,8 @@ go_test_part(
 # The source guards text-checks runs (ci-job-text-checks.yaml): the //go:build !race guards and
 # the untagged module-wide source scans (MODULE_SOURCE_GUARDS). Carrying //packages/envoy:tree
 # here alone keeps unrelated edits under packages/envoy/ off envoy-go-race-api and the other
-# api_test parts.
+# api_test parts. //:go_work is the root workspace the guards' go list of the Dispatch packages
+# runs in (buildCopyLockGraph).
 # keep
 go_test_part(
     name = "api_source_guards_test",
@@ -2017,9 +2033,12 @@ go_test_part(
             "TestCopyLockComesBeforeEveryPendingRowAndEvent",
             "TestCopyLockOrderGuardFollowsTheLockTakers",
             "TestEveryKeyedWriteCommitsInsideATransactionTheMarkHooks",
+            "TestEveryPlaceANewAttemptDoesAgainHasItsReason",
             "TestEveryReviewReadOrdersByReviewOrder",
             "TestEveryRouteThatTakesABodyRefusesADecisionBlock",
             "TestEveryRouteThatWritesADocumentChecksItsWriter",
+            "TestEveryWriteTransactionComesFromTheType",
+            "TestNoCallLeavesPostgresInsideAWriteTransaction",
             "TestNoForUpdateOnOwnerTables",
             "TestNoServerPackageImportsTheFixtureWriters",
             "TestNoV2HandlerReadsTheRawQuery",
@@ -2030,12 +2049,15 @@ go_test_part(
             "TestOnlyTheIssuePatchWritesTheRoute",
             "TestOnlyTheJudgedWritersWriteAnIssuesStatusLabelsOrParent",
             "TestTheDecisionBlockGuardSeesWhatItGuards",
+            "TestTheExternalCallCheckSeesWhatItGuards",
             "TestTheGuardReadsABodyStringOffARequestType",
             "TestTheJudgedWriterGuardSeesAPlantedWriter",
             "TestTheKeyedWriteGuardSeesWhatItGuards",
+            "TestTheOneWayInCheckSeesWhatItGuards",
             "TestTheReviewOrderGuardReadsBothOrders",
             "TestTheReviewWriterPatternsReadEveryNameOfTheTable",
             "TestTheReviewWriterScanFindsAnIdentifierNamingTheTable",
+            "TestTheReworkCheckSeesWhatItGuards",
             "TestTheRouteWriterGuardSeesAPlantedWriter",
             "TestTheSpecWriterExemptionsStillHold",
             "TestTheSpecWriterGuardSeesAPlantedWriter",
@@ -2043,6 +2065,7 @@ go_test_part(
     ],
     data = [
         ":commands_go_srcs",
+        "//:go_work",
         "//packages/envoy:tree",
     ],
 )

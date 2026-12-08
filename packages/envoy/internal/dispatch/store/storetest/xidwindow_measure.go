@@ -82,6 +82,7 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 	blind := x.blind
 	x.mu.Unlock()
 	x.recording.Store(true)
+	xidRecordings.Add(1)
 
 	stop := make(chan struct{})
 	var polls []xidPoll
@@ -126,6 +127,7 @@ func (x *XidTracer) Measure(t testing.TB, pool *store.Pool, operation func()) *X
 		close(stop)
 		<-polled
 		x.recording.Store(false)
+		xidRecordings.Add(-1)
 	})
 	// dropOpenClocks drops the clock of every transaction still open. A stop need not be what left
 	// one open: a goroutine of the operation may still be running it, as a broadcast's delivery

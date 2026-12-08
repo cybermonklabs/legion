@@ -149,9 +149,11 @@ type jsonArtifactUpload struct {
 	Precondition *model.EditPrecondition `json:"precondition"`
 }
 
-func (s *server) uploadArtifact(w http.ResponseWriter, r *http.Request) {
-	issueKey := r.PathValue("key")
-	s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey})
+func (s *server) uploadArtifact(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		issueKey := r.PathValue("key")
+		s.uploadArtifactFor(w, r, artifactTarget{IssueKey: &issueKey}, recovery)
+	}
 }
 
 // issueUploadRoute is the upload to an issue, which refuseUploadToAClosedIssue guards.
@@ -249,6 +251,12 @@ func uploadBodyV1(artifact model.Artifact, version model.Version) artifactUpload
 	return artifactUploadResponse{Artifact: artifact, Version: version}
 }
 
+// replayBodyV1 is the body a repeat of an /api/v1 upload reads back from its recovery point
+// (replayUpload): the body answerUploadV1 gave the first request.
+func replayBodyV1(_ context.Context, _ *http.Request, artifact model.Artifact, version model.Version) (any, error) {
+	return uploadBodyV1(artifact, version), nil
+}
+
 // uploadRecovery identifies the version the keyed upload committed.
 type uploadRecovery struct {
 	ArtifactID string `json:"artifact_id"`
@@ -256,8 +264,8 @@ type uploadRecovery struct {
 }
 
 // replayUpload reads the upload's committed artifact and version without writing another version.
-// replayKeptOrRecovered replays a kept answer before reaching here; only that answer carries write
-// advice.
+// The route's binding replays a kept answer before reaching here (replayKeptAnswer); only
+// that answer carries write advice.
 func (s *server) replayUpload(buildBody func(context.Context, *http.Request, model.Artifact, model.Version) (any, error)) func(w http.ResponseWriter, r *http.Request, point uploadRecovery, stored []byte) {
 	return func(w http.ResponseWriter, r *http.Request, point uploadRecovery, _ []byte) {
 		ctx, pool := r.Context(), s.deps.Store.Pool
@@ -339,7 +347,7 @@ func unstorableDocumentText[T string | []byte](field string, content T) *apiErro
 	return unstorableText(field, string(content))
 }
 
-func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxArtifactBlobSize+(1<<20))
 	requestType, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if err != nil {
@@ -361,15 +369,16 @@ func (s *server) uploadArtifactFor(w http.ResponseWriter, r *http.Request, targe
 	if !ok {
 		return
 	}
-	s.storeUpload(w, r, input, target, answerUploadV1)
+	s.storeUpload(w, r, input, target, answerUploadV1, recovery)
 }
 
 // storeUpload stores the upload input holds under target, once the route has read it: the work
 // of POST /api/v1/{issues,projects}/{key}/artifacts and
 // /api/v1/agents/{session_id}/artifacts (uploadArtifactFor) and their /api/v2 routes
 // (uploadArtifactV2). It refuses what the upload cannot store and answers the stored version 201,
-// in the body answer gives.
-func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer) {
+// in the body answer gives. A keyed upload commits the version it stored as its key's recovery
+// point, through the handle the route's binding gave it (recovery).
+func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artifactUploadInput, target artifactTarget, answer uploadAnswer, recovery recoveryHandle[uploadRecovery]) {
 	actor, ok := s.requireActor(w, r, input.supplied)
 	if !ok {
 		return
@@ -429,7 +438,7 @@ func (s *server) storeUpload(w http.ResponseWriter, r *http.Request, input artif
 	if target.IssueKey != nil {
 		writer = s.specWriterOf(r, actor)
 	}
-	s.storeArtifact(w, r, input, writer, kind, target, answer)
+	s.storeArtifact(w, r, input, writer, kind, target, answer, recovery)
 }
 
 // jsonArtifactUpload reads an inline upload's JSON body. As decodeJSON does, it ignores a member
@@ -824,6 +833,7 @@ func (s *server) storeArtifact(
 	kind string,
 	target artifactTarget,
 	answer uploadAnswer,
+	recovery recoveryHandle[uploadRecovery],
 ) {
 	actor := writer.actor
 	checksum := sha256.Sum256(input.content)
@@ -1089,7 +1099,7 @@ func (s *server) storeArtifact(
 		}
 	}
 	if err := ledger.Queue(func(b *store.WriteBatch) error {
-		return queueRequestKeyRecovery(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
+		return recovery.queue(r.Context(), b, uploadRecovery{ArtifactID: artifact.ID, Version: version.Number})
 	}); err != nil {
 		s.writeHandlerError(w, r, err)
 		return

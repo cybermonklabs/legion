@@ -13,6 +13,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/reearth/ygo/persistence"
+
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // compactTail is how long a stored row stays as it was written: no compaction folds or rewrites a
@@ -184,7 +186,7 @@ func (p *PgVersioned) passRoomLock(ctx context.Context, pool *pgxpool.Pool, room
 // (foldRead, which a load shares). It returns no rows, and the outcome the compaction ends with,
 // when there is nothing to fold or the negative cache already holds this fold point.
 func (p *PgVersioned) readCompaction(ctx context.Context, pool *pgxpool.Pool, room string, rule compactRule) (compactFold, compactOutcome, error) {
-	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, pool)
 	if err != nil {
 		return compactFold{}, compactNothing, fmt.Errorf("begin compaction read: %w", err)
 	}

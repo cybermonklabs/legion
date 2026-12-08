@@ -170,7 +170,7 @@ func TestRoutesTablePinsEveryRegisteredRoute(t *testing.T) {
 		if route.Description == "" {
 			t.Fatalf("route %q has no description", key)
 		}
-		if route.Handler == nil {
+		if route.handler() == nil {
 			t.Fatalf("route %q has no handler", key)
 		}
 		switch route.Auth {

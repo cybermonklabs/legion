@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // DocumentStamp names one stored state of a document: Version is the head Load folds the stored
@@ -351,7 +352,7 @@ func (s *Service) coldRead(ctx context.Context, artifactID string) (*documentRea
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return nil, nil, ctxErr
 		}
-		s.failRoom(artifactID, err)
+		s.failRoomForAttempt(artifactID, err, store.AttemptFrom(ctx))
 		return nil, nil, fmt.Errorf("%w: %w", ErrServiceUnavailable, err)
 	}
 	if stamp.Version == 0 {

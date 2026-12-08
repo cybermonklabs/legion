@@ -1,0 +1,12 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "txsample",
+    srcs = ["sampler.go"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample",
+    visibility = ["//packages/envoy/internal/dispatch/store:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/store/internal/txrecord",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)

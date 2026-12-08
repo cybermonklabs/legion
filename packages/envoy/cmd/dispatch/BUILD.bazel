@@ -298,7 +298,9 @@ go_test(
         "upload_base_test.go",
         "window_off_test.go",
         "window_settings_test.go",
+        "write_attempts_binary_test.go",
         "write_cost_test.go",
+        "write_deadlock_binary_test.go",
     ],
     # The tag units (memory, multiprocess, twobuild) pass their tests as --test_filter; the skip
     # takes only the alone rows, which are untagged.

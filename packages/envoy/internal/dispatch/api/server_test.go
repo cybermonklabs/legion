@@ -130,6 +130,10 @@ func TestNewDepsRefusesAnInputWithNoDocumentService(t *testing.T) {
 
 // testServerOptions configure the server an API test drives.
 type testServerOptions struct {
+	// wrapWriteAttempts puts the runner inside a keyed test rig. Tests of the keyed
+	// layer alone leave it off to isolate that layer's refusals; each run then still gets a
+	// write attempt of its own, without the runner.
+	wrapWriteAttempts bool
 	// newIssueLabel and newIssueSession are the two settings the dashboard's search bar reads
 	// before it files a person's typed words as an issue (GET /api/v1/settings/new-issue); both
 	// empty is the deployment that configured neither.
@@ -139,6 +143,8 @@ type testServerOptions struct {
 	// empty is the deployment that names none, whose form gate covers no document.
 	specRoots string
 	testHooks bool
+	// documentTestHooks enables the room hooks in docs, independently of mounting the API hooks.
+	documentTestHooks bool
 	// servedOrigins and formerOrigins are DepsInput.ServedOrigins and DepsInput.FormerOrigins: the
 	// other addresses the server serves beside testServerURL, and those it served before. Nil and
 	// nil is the deployment at one address.
@@ -522,7 +528,8 @@ func buildTestServer(t testing.TB, options testServerOptions, atEnd func(func())
 	}
 	documentService := docs.New(docs.Deps{
 		Store: database, Persistence: documentPersistence, Events: broker, Settle: settle, Clock: options.documentClock, Identity: socketIdentity,
-		Origins: origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
+		TestHooks: options.documentTestHooks,
+		Origins:   origins, Logger: options.documentLogger, DeferBlockIndexBlocks: options.deferBlockIndexBlocks,
 	})
 	// The shutdown runs through the shared wait, on a context that ends where that wait gives up:
 	// Shutdown's drain budget runs on the service's clock, which a test that passed a fake

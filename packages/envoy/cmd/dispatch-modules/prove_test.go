@@ -265,7 +265,9 @@ type proofInventory struct {
 	set       *tables.Set
 	claims    []tables.ModuleClaim
 	dirClaims map[string]string
-	// targets are the walk's packages that Go can import; others are the walk's other packages.
+	// targets are the real targets, each a package that a fixture can import (a non-test .go file,
+	// a package clause other than main, and no internal element that bars the fixtures); others
+	// are the walk's other packages.
 	targets, others map[string]bool
 	gaps            []proofGap
 }
@@ -301,7 +303,7 @@ func newProofInventory(t *testing.T, p *proof) *proofInventory {
 				break
 			}
 		}
-		if name == "" || name == "main" {
+		if _, internal := internalTo(pkg.Dir); name == "" || name == "main" || internal {
 			in.others[pkg.Dir] = true
 		} else {
 			in.targets[pkg.Dir] = true
@@ -1560,4 +1562,23 @@ func fileClaimRows(t *testing.T, p *proof, file string) (*proofRow, *proofRow) {
 		t.Fatalf("the claimed file %s has no sibling's or control's row", file)
 	}
 	return claimed, other
+}
+
+func TestAPackageBelowANestedInternalIsNoTargetOfTheProof(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		dir, parent string
+		barred      bool
+	}{
+		{dir: tables.EnvoyTree + "/internal/dispatch/store/internal/sqlclass", parent: tables.EnvoyTree + "/internal/dispatch/store", barred: true},
+		{dir: tables.EnvoyTree + "/internal/dispatch/store/internal/sqlclass/internal/x", parent: tables.EnvoyTree + "/internal/dispatch/store/internal/sqlclass", barred: true},
+		{dir: tables.EnvoyTree + "/internal/dispatch/api"},
+		{dir: tables.EnvoyTree + "/internal/dispatch/internal/shared"},
+		{dir: tables.EnvoyTree + "/dispatchwire/events"},
+	} {
+		parent, barred := internalTo(tc.dir)
+		if parent != tc.parent || barred != tc.barred {
+			t.Errorf("internalTo(%q) = %q, %v; want %q, %v", tc.dir, parent, barred, tc.parent, tc.barred)
+		}
+	}
 }

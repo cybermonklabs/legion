@@ -12,6 +12,7 @@ import (
 	"github.com/reearth/ygo/provider/websocket"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // connectionState is one document socket as its admission (ServeHTTP) found it and ygo's
@@ -371,7 +372,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 			Observed:       class.observed,
 		}}
 		if _, err := a.store.AppendUpdatesWithCredit(withRoomCursor(ctx, class.cursor), room, updates); err != nil {
-			return false, a.service.appendFailed(room, class.instance, err)
+			return false, a.service.appendFailed(ctx, room, class.instance, err)
 		}
 		return true, nil
 	}
@@ -408,7 +409,7 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 	}
 	flush := &RoomFlush{service: a.service, room: room, cursor: class.cursor}
 	if _, err := a.store.AppendRoomFlush(ctx, room, flush, through, class.credit); err != nil {
-		return false, a.service.appendFailed(room, class.instance, err)
+		return false, a.service.appendFailed(ctx, room, class.instance, err)
 	}
 	if flush.storedContentChange() {
 		a.service.scheduleSettleAfterAppend(room)
@@ -427,12 +428,12 @@ func (a *servicePersistenceAdapter) StoreUpdateStored(ctx context.Context, room 
 // appendFailed answers err, a failed append of room's updates made in instance: a refusal for a
 // closed issue (ErrIssueClosed) calls refuseClosedIssueAppend for instance and returns nil, and any
 // other error fails the room and is returned.
-func (s *Service) appendFailed(room string, instance *roomInstance, err error) error {
+func (s *Service) appendFailed(ctx context.Context, room string, instance *roomInstance, err error) error {
 	if errors.Is(err, ErrIssueClosed) {
 		s.refuseClosedIssueAppend(room, instance)
 		return nil
 	}
-	s.failRoom(room, err)
+	s.failRoomForAttempt(room, err, store.AttemptFrom(ctx))
 	return err
 }
 
@@ -1000,7 +1001,7 @@ func (s *Service) storeParked(room string) {
 		}
 		ctx := withRoomCursor(context.Background(), &next.instance.cursor)
 		if _, err := s.persistence.AppendParkedUpdate(ctx, room, next.update); err != nil {
-			s.appendFailed(room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
+			s.appendFailed(ctx, room, next.instance, fmt.Errorf("store the parked bytes of a document update: %w", err))
 		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // WindowTail is the one removal of the tail of a repository's merge queue that comes when a queue
@@ -58,7 +59,7 @@ type TailEntry struct {
 // read-only REPEATABLE READ transaction, as LoadWindowSnapshot reads them: one snapshot of the
 // database for every statement of the read. It writes nothing and dequeues nothing.
 func ReadWindowTail(ctx context.Context, db windowStore, repo string, caps mergewindow.QueueCaps, now time.Time) (WindowTail, error) {
-	tx, err := db.BeginTx(ctx, windowSnapshotTx)
+	tx, err := store.SnapshotOn(ctx, db)
 	if err != nil {
 		return WindowTail{}, fmt.Errorf("open the read-only transaction: %w", err)
 	}

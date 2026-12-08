@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  Dispatch retries a write after a PostgreSQL serialization failure or deadlock if the attempt
+  made no durable changes and did not start sending its response. Dispatch runs at most three
+  attempts. If an eligible write cannot run again, Dispatch returns `503 WRITE_CONFLICT` with
+  `Retry-After: 1` instead of keeping the failure under the request's idempotency key.
+  Dispatch now marks a keyed write committed from its transaction record without reading
+  `pg_locks`. The `/metrics` counters `envoy_dispatch_write_attempts_retried_total` and
+  `envoy_dispatch_write_conflicts_total` count retries and conflict responses by route.
+time: 2026-12-02T15:37:54Z
+custom:
+    Issue: pr6820

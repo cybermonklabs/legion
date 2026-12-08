@@ -992,6 +992,17 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 	if err != nil {
 		return err
 	}
+	if err := d.decodeJSONBytes(r, decoded, data); err != nil {
+		return err
+	}
+	r.Body = io.NopCloser(bytes.NewReader(data))
+	return nil
+}
+
+// decodeJSONBytes reads the declared shape from already-bounded bytes. Keep the handler's
+// reader separate so an attempt can use the spool for its body without reading it twice.
+func (d *v2Decoder) decodeJSONBytes(r *http.Request, decoded *v2Request, data []byte) error {
+	body := d.route.Body
 	if body.Optional && len(data) == 0 {
 		decoded.body = reflect.Zero(reflect.TypeOf(body.Type)).Interface()
 		return nil
@@ -1001,16 +1012,15 @@ func (d *v2Decoder) readJSON(r *http.Request, decoded *v2Request) error {
 		return err
 	}
 	value := reflect.New(typ)
-	r.Body = io.NopCloser(bytes.NewReader(data))
-	read := readJSONBody
-	if body.TextChecked {
-		read = readJSONBodyAllowingNUL
-	}
-	if _, err := read(r, value.Interface(), d.route.BodyLimit.Bytes, d.route.BodyLimit.TooLarge); err != nil {
+	if err := decodeOneJSON(json.NewDecoder(bytes.NewReader(data)), value.Interface(), d.route.BodyLimit.TooLarge); err != nil {
 		return err
 	}
+	if !body.TextChecked {
+		if refusal := unstorableJSON("", data); refusal != nil {
+			return refusal
+		}
+	}
 	logUndeclaredMembers(r, value.Interface(), data)
-	r.Body = io.NopCloser(bytes.NewReader(data))
 	var members map[string]json.RawMessage
 	if json.Unmarshal(data, &members) == nil {
 		decoded.members = members
@@ -1078,14 +1088,18 @@ func jsonContentTypeRefusal(r *http.Request) *apiError {
 // readBounded reads r's body whole, refusing one past limit with the route's own 413.
 func readBounded(r *http.Request, limit routeBodyLimit) ([]byte, error) {
 	data, err := io.ReadAll(http.MaxBytesReader(maxBytesDiscarder{}, r.Body, limit.Bytes))
-	var tooLarge *http.MaxBytesError
-	switch {
-	case errors.As(err, &tooLarge):
-		return nil, limit.TooLarge
-	case err != nil:
-		return nil, errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
+	if err != nil {
+		return nil, unreadableBody(err, limit)
 	}
 	return data, nil
+}
+
+func unreadableBody(err error, limit routeBodyLimit) error {
+	var tooLarge *http.MaxBytesError
+	if errors.As(err, &tooLarge) {
+		return limit.TooLarge
+	}
+	return errorf(apicode.RequestBodyUnreadable, "could not read the request body: %v", err)
 }
 
 // readUpload reads an upload: a multipart body's declared fields and its file part, or the JSON

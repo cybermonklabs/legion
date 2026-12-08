@@ -68,7 +68,7 @@ func (e *RefusedError) Error() string {
 // nest. It reads no setting: a backslash in a plain literal is a character, as under
 // standard_conforming_strings on, the default.
 func Bind(sql string, cut Cut) (string, error) {
-	scan := scanner{sql: sql}
+	scan := scanner{sql: sql, trackShadows: true}
 	first := scan.next()
 	if first.kind == tokenEnd {
 		return sql, nil
@@ -371,10 +371,15 @@ type scanner struct {
 	named [len(shadows)]bool
 	// unicodeIdentifier is whether the tokens read so far hold a U&"..." identifier.
 	unicodeIdentifier bool
+	trackShadows      bool
+	incomplete        bool
 }
 
 // mark marks the shadowed table that identifier names (shadowNamed), when it names one.
 func (s *scanner) mark(identifier string, quoted bool) {
+	if !s.trackShadows {
+		return
+	}
 	if index := shadowNamed(identifier, quoted); index >= 0 {
 		s.named[index] = true
 	}
@@ -400,6 +405,8 @@ func (s *scanner) next() token {
 		s.pos++
 		if s.depth > 0 {
 			s.depth--
+		} else {
+			s.incomplete = true
 		}
 		depth = s.depth
 		kind = tokenClose
@@ -469,7 +476,8 @@ func (s *scanner) skipSpaceAndComments() {
 			s.pos = s.commentEnd(s.pos)
 		case c == '/' && s.at(s.pos+1, '*'):
 			s.pos += 2
-			for nested := 1; nested > 0 && s.pos < len(s.sql); {
+			nested := 1
+			for nested > 0 && s.pos < len(s.sql) {
 				switch {
 				case s.sql[s.pos] == '/' && s.at(s.pos+1, '*'):
 					nested++
@@ -481,6 +489,7 @@ func (s *scanner) skipSpaceAndComments() {
 					s.pos++
 				}
 			}
+			s.incomplete = s.incomplete || nested != 0
 		default:
 			return
 		}
@@ -525,6 +534,7 @@ func (s *scanner) skipString(escapes bool) {
 		s.pos++
 	}
 	s.pos = len(s.sql)
+	s.incomplete = true
 }
 
 // continuedAt is the place of the quote that goes on with a string literal whose part ended
@@ -578,6 +588,7 @@ func (s *scanner) skipQuoted() {
 		}
 		s.pos++
 	}
+	s.incomplete = true
 }
 
 // dollarTag is the opening tag of a dollar-quoted body at the scanner's position ($$ or
@@ -602,6 +613,7 @@ func (s *scanner) skipDollarQuoted(tag string) {
 	end := strings.Index(s.sql[s.pos:], tag)
 	if end < 0 {
 		s.pos = len(s.sql)
+		s.incomplete = true
 		return
 	}
 	s.pos += end + len(tag)

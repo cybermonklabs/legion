@@ -172,7 +172,7 @@ func (p *PgVersioned) loadStored(ctx context.Context, room string, use func(head
 	if err != nil {
 		return DocumentStamp{}, err
 	}
-	tx, err := rooms.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := store.SnapshotOn(ctx, rooms)
 	if err != nil {
 		return DocumentStamp{}, fmt.Errorf("begin document load: %w", err)
 	}
@@ -547,7 +547,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 	// opener: the pool refuses a second connection taken under it (store.ErrNestedAcquire). It reads
 	// one snapshot, as Load does, since stateThrough can read the room's updates twice.
 	ctx = store.WithTransactionTracking(ctx)
-	tx, err := p.pool().BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := p.pool().Snapshot(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin materialize document: %w", err)
 	}
@@ -576,7 +576,7 @@ func (p *PgVersioned) MaterializeAt(ctx context.Context, room string, version pe
 func (p *PgVersioned) CaptureSnapshot(ctx context.Context, room, name string, state []byte) (persistence.Version, error) {
 	var version persistence.Version
 	err := p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		tx, err := conn.Begin(ctx)
+		tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 		if err != nil {
 			return fmt.Errorf("begin capture document snapshot: %w", err)
 		}
@@ -633,7 +633,7 @@ func (p *PgVersioned) RestoreSnapshot(ctx context.Context, room, name string) ([
 // (announceDocumentChange).
 func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persistence.Version, rolledBack []byte) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		tx, err := conn.Begin(ctx)
+		tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 		if err != nil {
 			return fmt.Errorf("begin checkpoint document prune: %w", err)
 		}
@@ -661,7 +661,7 @@ func (p *PgVersioned) PruneAfter(ctx context.Context, room string, target persis
 			return fmt.Errorf("commit checkpoint document prune: %w", err)
 		}
 
-		tx, err = conn.Begin(ctx)
+		tx, err = store.BeginOn(ctx, conn, pgx.TxOptions{})
 		if err != nil {
 			return fmt.Errorf("begin finish document prune: %w", err)
 		}
@@ -777,7 +777,7 @@ func rebuildRemoves(ctx context.Context, tx pgx.Tx, room string, pending *pendin
 // transaction (announceDocumentChange).
 func (p *PgVersioned) Delete(ctx context.Context, room string) error {
 	return p.withRoomLock(ctx, room, func(conn *pgxpool.Conn) error {
-		tx, err := conn.Begin(ctx)
+		tx, err := store.BeginOn(ctx, conn, pgx.TxOptions{})
 		if err != nil {
 			return fmt.Errorf("begin delete document: %w", err)
 		}

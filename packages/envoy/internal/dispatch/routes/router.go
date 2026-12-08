@@ -532,13 +532,18 @@ func mount(ctx *AppContext, mux api.RouteMux) (*router, api.Background) {
 	// dashboard's own files, served by staticHandler, write none.
 	mux.HandleFunc("GET /auth/start", accesslog.HandlerFunc("/auth/start", r.googleSignInHere(r.authStart)))
 	mux.HandleFunc("GET /auth/callback", accesslog.HandlerFunc("/auth/callback", r.googleSignInHere(r.authCallback)))
-	mux.HandleFunc("POST /auth/logout", accesslog.HandlerFunc("/auth/logout", r.authLogout))
 	mux.HandleFunc("GET /auth/whoami", accesslog.HandlerFunc("/auth/whoami", r.authWhoami))
-	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute, r.takeCSPReports))
-	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath, r.forwardRUM))
-	// The proxy's calls to GitHub are the API's, as every row's of the table are.
-	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))
+	const logout = "/auth/logout"
 	background := api.Register(mux, r.ctx.lifetime, r.ctx.apiDeps)
+	mux.HandleFunc("POST "+logout, accesslog.HandlerFunc(logout,
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, logout, r.authLogout))))
+	mux.HandleFunc("POST "+cspReportsRoute, accesslog.HandlerFunc(cspReportsRoute,
+		background.WrapWriteMount(http.MethodPost, cspReportsRoute, r.takeCSPReports)))
+	mux.HandleFunc("POST "+rumForwardPath, accesslog.HandlerFunc(rumForwardPath,
+		r.resolveWriteMountLogin(background.WrapWriteMount(http.MethodPost, rumForwardPath, r.forwardRUM))))
+	// The proxy's calls to GitHub are the API's, as every row's of the table are.
+	mux.HandleFunc(githubapi.Prefix, accesslog.HandlerFunc(githubapi.Prefix,
+		r.resolveWriteMountLogin(background.WrapWriteMount("", githubapi.Prefix, api.TagGitHubCalls(r.apiGithubRest)))))
 	r.eventHead = ctx.eventHead
 	if r.eventHead == nil {
 		r.eventHead = background.EventHead
@@ -705,10 +710,7 @@ func (r *router) issueSession(w http.ResponseWriter, req *http.Request, email, s
 }
 
 func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
-	email, ok := r.login(w, req)
-	if !ok {
-		return
-	}
+	email := req.Context().Value(writeMountLoginKey{}).(string)
 	if r.ctx.Sessions != nil {
 		if err := r.ctx.Sessions.RevokeSessions(req.Context(), email); err != nil {
 			slog.Warn("dispatch: revoke sessions failed", "email", email, "error", err)
@@ -721,6 +723,21 @@ func (r *router) authLogout(w http.ResponseWriter, req *http.Request) {
 	}
 	w.Header().Set("Set-Cookie", auth.ClearSessionCookie(!r.ctx.InsecureCookie))
 	api.WriteJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+type writeMountLoginKey struct{}
+
+// resolveWriteMountLogin authenticates before an attempt. An issuer refresh or discovery
+// belongs to the request's identity, not to the logout, proxy or RUM forward work that might run
+// again.
+func (r *router) resolveWriteMountLogin(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, req *http.Request) {
+		email, ok := r.login(w, req)
+		if !ok {
+			return
+		}
+		next(w, req.WithContext(context.WithValue(req.Context(), writeMountLoginKey{}, email)))
+	}
 }
 
 // whoamiAnswer is what GET /auth/whoami answers a signed-in person, the Go mirror of
@@ -772,9 +789,6 @@ func (r *router) authWhoami(w http.ResponseWriter, req *http.Request) {
 
 // apiGithubRest serves the web app's GitHub reads to a person, as the GitHub App.
 func (r *router) apiGithubRest(w http.ResponseWriter, req *http.Request) {
-	if _, ok := r.login(w, req); !ok {
-		return
-	}
 	githubapi.ProxyREST(w, req, r.ctx.apiDeps.GitHub)
 }
 

@@ -381,7 +381,7 @@ func (m *mentionSender) stoppedLocked() bool {
 // no claim, as it is when no sender ever held it.
 func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 	m.mu.Lock()
-	queued, full := m.queueLocked(item)
+	queued, full := m.queueLocked(ctx, item)
 	m.mu.Unlock()
 	if full {
 		m.log().Warn("dispatch: comment mention queue full; the delivery sweep sends the pending attempt",
@@ -401,7 +401,7 @@ func (m *mentionSender) enqueue(ctx context.Context, item mentionSend) {
 // reports whether this sender holds item's attempt once it returns: it queued it, or it holds it
 // already, a keyed repeat answering while the first send is still queued, whose fresh claim this
 // sender takes over for it. A send refused because the sender stopped is logged here.
-func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
+func (m *mentionSender) queueLocked(ctx context.Context, item mentionSend) (queued, full bool) {
 	if m.stoppedLocked() {
 		m.log().Warn("dispatch: comment mention not sent: the mention sender has stopped; the delivery sweep sends the pending attempt",
 			"comment", item.comment.ID, "target", item.mention.Target)
@@ -415,11 +415,14 @@ func (m *mentionSender) queueLocked(item mentionSend) (queued, full bool) {
 		// claim unless its try claims the attempt for itself (park).
 		state.claimed, state.unsure = item.claimed, false
 		m.held[key] = state
+		store.AttemptFrom(ctx).RecordLaunch("mention enqueue")
 		return true, false
 	}
 	if len(m.held) >= m.capacity {
 		return false, true
 	}
+	// The worker can start as soon as it is queued, so make the attempt durable first.
+	store.AttemptFrom(ctx).RecordLaunch("mention enqueue")
 	m.held[key] = mentionClaimState{claimed: item.claimed}
 	lane := item.lane()
 	if held := heldLane(lane, item.owner()); held != lane {

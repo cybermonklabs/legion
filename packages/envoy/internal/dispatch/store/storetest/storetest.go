@@ -1100,6 +1100,7 @@ func RunEager(run func() int, filled ...Filled) int { return runPackage(run, fil
 // templates beside its databases', the wait for all of them under the teardown's bound, and the
 // listing of the server's templates.
 func runPackage(run func() int, filled []Filled) int {
+	finishObservations := observeTransactions()
 	shared.main = true
 	if raw, ok := eagerServer(); ok {
 		makeEagerly(raw, filled)
@@ -1128,7 +1129,7 @@ func runPackage(run func() int, filled []Filled) int {
 	if ended {
 		listSharedTemplates(bound)
 	}
-	return withDropFails(code)
+	return finishObservations(withDropFails(code))
 }
 
 // eagerServer is the server Run resolves Open's template on, and RunEager makes its filled

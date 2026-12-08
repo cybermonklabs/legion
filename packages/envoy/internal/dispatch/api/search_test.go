@@ -579,7 +579,7 @@ func TestSearchPagesTheFusedOrderAndCountsEveryMatch(t *testing.T) {
 // seedSearchMessages writes count messages by alice on issueKey, the nth saying "Sextant reading
 // n.", and answers their ids. It writes each message's row and its graph node, as
 // createStoredMessage writes them, in one transaction, and leaves out of that transaction the
-// issue's owner lock (lockIssue), a keyed request's recovery point (queueRequestKeyRecovery), the
+// issue's owner lock (lockIssue), a keyed request's recovery point (recoveryHandle.queue), the
 // event, and the block and reference index (planPendingItem, indexWrite). Search reads none of
 // those: its keyword message arm reads the row and its issue, the filter over every arm reads the
 // node's visibility (searchKindsCTE), and the page reads message_blocks only for the blocks a

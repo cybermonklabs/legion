@@ -871,7 +871,7 @@ const unconfirmedApproval = `exists (select from pull_request_reviews r
 // (pull_request_reviews.write_access), which counts for nothing until one does. The head rows and
 // the reviews are two statements. The head-row statement reads no reviews.
 // Attributor.LoadWindowSnapshot and ReadWindowTail run both statements in one
-// read-only REPEATABLE READ transaction (windowSnapshotTx), so for those callers both read one
+// read-only REPEATABLE READ transaction (store.SnapshotOn), so for those callers both read one
 // snapshot. A caller outside such a transaction, a pool as the tests pass, gives each statement a
 // snapshot of its own. For that caller, a review of a pull request that opened between the
 // statements is left out with that pull request, never filed under another: the next read finds

@@ -486,13 +486,29 @@ func asOfCorpusDerivation(t *testing.T) string {
 	return string(statements)
 }
 
+// execAsOfCorpusDerivation runs statements, a derivation's text, in one transaction of the store's
+// own: the store refuses transaction-control SQL on the pool, so the file holds no BEGIN or COMMIT.
+func execAsOfCorpusDerivation(t *testing.T, database *store.Store, statements string) error {
+	t.Helper()
+	ctx := t.Context()
+	tx, err := database.Pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err := tx.Exec(ctx, statements); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 // deriveAsOfCorpusWith runs statements, a derivation of the present tables from corpus.events, and
 // vacuums the tables it writes: deriveAsOfCorpus's first run, with the file's text.
 func deriveAsOfCorpusWith(t *testing.T, database *store.Store, statements string) {
 	t.Helper()
 	ctx := t.Context()
 	started := time.Now()
-	if _, err := database.Pool.Exec(ctx, statements); err != nil {
+	if err := execAsOfCorpusDerivation(t, database, statements); err != nil {
 		t.Fatalf("derive the present tables from the copy: %v", err)
 	}
 	t.Logf("derived the present tables from corpus.events in %v", time.Since(started).Round(time.Millisecond))
@@ -650,7 +666,7 @@ func openReusedAsOfCorpus(t *testing.T) *store.Store {
 	ctx := t.Context()
 	database := openBeforeIssueSessions(t)
 	asOfCorpusFixture(t, database)
-	if _, err := database.Pool.Exec(ctx, mainsAsOfCorpusDerivation(t)); err != nil {
+	if err := execAsOfCorpusDerivation(t, database, mainsAsOfCorpusDerivation(t)); err != nil {
 		t.Fatalf("derive the present tables from the copy as main's derivation does: %v", err)
 	}
 	if err := database.Migrate(ctx); err != nil {

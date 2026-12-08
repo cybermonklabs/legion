@@ -80,7 +80,7 @@ func quietWaitNothingRunning(t *testing.T) {
 func quietWaitDetachedWork(t *testing.T) {
 	_, database, _, served := newRegisteredTestServer(t, testServerOptions{})
 	writer := newHeldPerson(t, database, "detached@quiet.example")
-	served.detached.goDetached(writer.run)
+	served.detached.goDetached(t.Context(), writer.run)
 	run := startQuietWait(t, database, false, writer.committed)
 	run.hears(t, "the detached work busy", readBusy("detached work is running"))
 	run.stillWaiting(t, "the detached work")
@@ -475,9 +475,9 @@ func quietWaitLaterWriter(t *testing.T) {
 	first := newHeldPerson(t, database, "first@quiet.example")
 	second := newHeldPerson(t, database, "second@quiet.example")
 	secondStarted := make(chan struct{})
-	served.detached.goDetached(func() {
+	served.detached.goDetached(t.Context(), func() {
 		first.run()
-		served.detached.goDetached(func() {
+		served.detached.goDetached(t.Context(), func() {
 			close(secondStarted)
 			second.run()
 		})
@@ -497,7 +497,7 @@ func quietWaitLaterWriter(t *testing.T) {
 func quietWaitRepairFixture(t *testing.T) {
 	f := newRepairFixture(t)
 	writer := newHeldPerson(t, f.database, "repair@quiet.example")
-	f.served.detached.goDetached(writer.run)
+	f.served.detached.goDetached(t.Context(), writer.run)
 	run := startQuietWait(t, f.database, false, writer.committed)
 	run.hears(t, "the repair server's detached work busy", readBusy("detached work is running"))
 	run.stillWaiting(t, "the repair server's detached work")

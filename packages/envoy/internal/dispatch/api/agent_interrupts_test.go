@@ -623,6 +623,89 @@ func TestTheStopRouteRecordsLateWithdrawalsOnlyWithinTheGraceWindow(t *testing.T
 	}
 }
 
+// A late answer's withdrawals can commit while the keyed Stop's handler still waits for its
+// deadline. They are no write of the request, so they leave its Idempotency-Key unmarked: a
+// repeat after a settlement that never kept the answer runs the Stop again, as before the key's
+// mark read the transaction's attempt. Marked, the key would answer that repeat KEY_COMMITTED,
+// and no Stop would go out.
+func TestALateWithdrawalWhileTheStopRunsMarksNoKey(t *testing.T) {
+	t.Parallel()
+	const turn = "late-mark-turn"
+	uri, conn, seeds := agentstreamtest.Hub(t, interruptTestSession)
+	control := stopControlSubscription(t, uri, seeds[interruptTestSession])
+	fake := clocktest.New(time.Now())
+	handler, database, _, _ := newRegisteredTestServer(t, testServerOptions{
+		agentStream: agentstream.NewNATS(conn), clock: fake, envoyURL: withdrawalListenerURL(t),
+	})
+	message := sendWithdrawalMessage(t, handler, "", interruptTestSession)
+	key := uuid.NewString()
+	send := func() (*httptest.ResponseRecorder, chan struct{}) {
+		request := newDispatchRequest(t, http.MethodPost, "/api/v2"+interruptTestPath, agentInterruptInput{TurnID: turn}, "alice")
+		request.Header.Set(contracts.IdempotencyKeyHeader, key)
+		response := httptest.NewRecorder()
+		returned := make(chan struct{})
+		go func() {
+			defer close(returned)
+			handler.ServeHTTP(response, request)
+		}()
+		return response, returned
+	}
+	deadline := fake.Now().Add(time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond)
+	defer fake.Set(deadline.Add(2 * lateStopAnswerWindow))
+
+	first, returned := send()
+	msg, err := control.NextMsgWithContext(testwait.Context(t))
+	if err != nil {
+		t.Fatalf("the session did not receive its Stop request: %v", err)
+	}
+	// Late by Now, with no timer fired: the coordinator records the answer as a late one while
+	// the handler still waits for its deadline.
+	fake.StepWall(deadline.Sub(fake.Now()) + time.Second)
+	if err := msg.Respond([]byte(`{"v":1,"outcome":"stopped","withdrawn":["` + message.ID + `"]}`)); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Eventually(t, "the late withdrawal to commit", func() bool {
+		return len(withdrawalEvents(t, database)) == 1
+	})
+	select {
+	case <-returned:
+		t.Fatalf("the Stop answered %d %s before its deadline", first.Code, first.Body)
+	default:
+	}
+	if committedAt(t, database, key) {
+		t.Fatal("the late withdrawal marked the running Stop's Idempotency-Key")
+	}
+	fake.Set(deadline)
+	testwait.Receive(t, "the keyed Stop's refusal at its deadline", returned)
+	expectStopRefusal(t, first, apicode.AgentNoAnswer, "The turn may still stop.")
+
+	// A settlement that never kept the answer leaves the row in flight. Past its lease, a repeat
+	// runs the request again unless the request committed a write.
+	if _, err := database.Pool.Exec(context.Background(), `
+		update request_keys set status = null, headers = null, response = null, leased_at = now() - interval '1 hour'
+		where idempotency_key = $1
+	`, key); err != nil {
+		t.Fatalf("leave the Stop's key in flight: %v", err)
+	}
+	repeat, repeated := send()
+	next := make(chan *natsgo.Msg, 1)
+	go func() {
+		if again, err := control.NextMsgWithContext(testwait.Context(t)); err == nil {
+			next <- again
+		}
+	}()
+	select {
+	case again := <-next:
+		if err := again.Respond([]byte(`{"v":1,"outcome":"nothing_to_stop"}`)); err != nil {
+			t.Fatal(err)
+		}
+	case <-repeated:
+		t.Fatalf("the repeat answered %d %s without sending the Stop again", repeat.Code, repeat.Body)
+	}
+	testwait.Receive(t, "the repeated Stop's answer", repeated)
+	expectInterrupt(t, repeat, turn, agentstream.NothingToStop, nil, "")
+}
+
 func expectStopLog(t *testing.T, line string, fields map[string]any) {
 	t.Helper()
 	var record map[string]any

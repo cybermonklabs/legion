@@ -95,13 +95,14 @@ linters:
             - github.com/sjawhar/envoy/internal/legionclaim$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/ratelimit$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
             - github.com/sjawhar/envoy/internal/logging$ # shared kit of the module: more than one product imports it, and it holds none of Envoy's state or protocol
-            # The test kits are on the list because 14 files of Dispatch's test helper packages
+            # The test kits are on the list because 15 files of Dispatch's test helper packages
             # that are not _test.go files import them: agentstream/agentstreamtest/agentstreamtest.go,
             # benchtime/buffers.go, docs/docstest/docstest.go,
             # githubapp/githubapptest/request_timeout.go, mergewindow/mergewindowtest/harness.go,
-            # seven of store/storetest and two of textversions/textversionstest.
+            # eight of store/storetest and two of textversions/textversionstest.
             - github.com/sjawhar/envoy/internal/testwait$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testcleanup$ # shared test kit: only Dispatch's test helper packages import it
+            - github.com/sjawhar/envoy/internal/testport$ # shared test kit: storetest's commit-cut proxy uses its isolated loopback listener
             - github.com/sjawhar/envoy/internal/logtest$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/testpg/testdb$ # shared test kit: only Dispatch's test helper packages import it
             - github.com/sjawhar/envoy/internal/explaintest$ # shared test kit: only Dispatch's test helper packages import it
@@ -1048,7 +1049,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$
@@ -1207,7 +1215,14 @@ linters:
             - github.com/sjawhar/envoy/internal/dispatch/outbox$
             - github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - github.com/sjawhar/envoy/internal/dispatch/store$
+            - github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus$
             - github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord$
+            - github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - github.com/sjawhar/envoy/internal/dispatch/asof$
@@ -1378,7 +1393,14 @@ linters:
             - pkg: github.com/sjawhar/envoy/internal/dispatch/outbox$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/redeliver$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/classcorpus$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/connections$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/cmd/sqlfunctions$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/functionlist$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlclass$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/sqlparse$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txrecord$
+            - pkg: github.com/sjawhar/envoy/internal/dispatch/store/internal/txsample$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep$
             - pkg: github.com/sjawhar/envoy/internal/dispatch/asof$

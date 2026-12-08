@@ -110,6 +110,38 @@ Each batch of either is one transaction that first takes `pg_advisory_xact_lock(
 A worker batch waits behind the fill batch that holds that lock, so the fill sizes its batches by how long they hold it: at most `store.SearchItemsFillBatch` items, and fewer while its batches run past `store.SearchItemsFillBatchTarget`.
 A database with no searchable item when `20261201082431` applies reads the fill done from the migration.
 
+`store.Pool` opens a classed transaction on the shared, outbox or text-tree pool.
+`store.BeginOn` opens the same type on a connection the caller already holds.
+The type implements `pgx.Tx`, and `Begin` on a transaction opens a savepoint of the same type.
+Each savepoint has a level in the shared record.
+Rolling it back drops that level's writes, and releasing it keeps them.
+
+The record uses six classes: Read, Lock, Write, Copy, Batch and Bookkeeping.
+`store.ClassOf` reads a statement's class from its SQL text.
+Write includes data changes in a CTE, calls to writing functions and statements the reader cannot classify.
+Lock includes row, table and advisory locks.
+The store generates the classes of migration functions from their bodies using the migration lexer.
+A batch classifies each item separately.
+Writes to only `request_keys`, `request_key_steps` or `doc_conditional_edit_queue` are Bookkeeping.
+
+Before-commit steps run in order when the record holds a Write or Copy that survived rollback, including one in a batch.
+The request-key mark checks that PostgreSQL assigned a transaction ID and writes its mark in that transaction, without reading `pg_locks`.
+Read, Lock and Bookkeeping alone do not trigger the mark.
+Bookkeeping-only transactions can therefore leave the request's key unmarked without opting out of the commit step.
+
+The type refuses raw connections, explicit prepares, the large-object interface, query rewriters and transaction-control SQL.
+Callers use the transaction API for savepoints instead of sending SQL.
+The pool permits a self-contained bare batch with `BEGIN` and `COMMIT` around Read or Lock items.
+That batch exposes no transaction to the caller.
+
+`store.Pool.Snapshot` and `store.SnapshotOn` open a classed `REPEATABLE READ READ ONLY` transaction.
+A Snapshot accepts only Read statements and rejects settings that would change its transaction mode.
+
+The attempt record tracks commits of writes, commits without an answer, bare writing statements and work launched without waiting for it to finish.
+A bare Write or Copy counts even if the statement fails.
+The record also tracks serialization failures and deadlocks from statements, batch items, row reads and commit.
+CI checks that request write transactions use the classed type and do not call HTTP, GitHub or model clients while open.
+
 It holds the kept revisions a question-map poll answers `304` from (`dispatch-api`), in four tables with no foreign key (`20261203165018_question_map_revisions`), each row a key, a `weight bigint not null` and the `xid xid8` of the transaction that wrote it (`pg_current_xact_id()`), indexed on the key and `xid`.
 `question_document_revisions` is keyed by a document's `artifact_id`, `question_owner_revisions` by the owner of a source, an issue's `issue_key` or the `artifact_id` of a document no issue owns, exactly one of the two (`question_owner_revisions_one_owner`, with a partial index for each), and `question_project_revisions` by a project's `project_key`, its access rule.
 `question_version_revisions` is keyed by (`artifact_id`, `number`), the stamp of one stored version that no tag names and the parsed question-blocks cache reads (`refs.QuestionBlocksCache`, `dispatch-refs`).
@@ -151,12 +183,15 @@ So a statement that a route sends at a cut keeps its filters, joins, order and p
 A route can send its present statements at a cut unchanged, and some routes send statements of their own at a cut, such as the search (`api/search_as_of.go`) and the issue listing (`issueSummaryQuery`'s `atCut`).
 `Bind` refuses a string that holds two statements.
 It refuses a statement whose WITH list holds an insert, update, delete or merge.
-It also refuses a statement whose first token after its WITH list is not `select`, `values`, `table` or `(`, except the statements that the next sentence names.
-With no `WITH` list and no `U&"..."` identifier, it passes unchanged a single `show`, `savepoint`, `release` or `rollback [work | transaction] to` statement, and a `set` statement whose next token after any `session` or `local` is not the word `transaction` or `characteristics` and does not name `transaction_read_only` or `default_transaction_read_only`.
+It also refuses a statement whose first token after its WITH list is not `select`, `values`, `table` or `(`, except for the commands below.
+`Bind` itself still passes individual savepoint commands.
+The classed transaction refuses them as SQL, so callers open and end savepoints through its API.
+With no `WITH` list and no `U&"..."` identifier, `Bind` passes an ordinary `show` or `set` that leaves the transaction read-only.
 `Bind` judges a read by its first token after its WITH list, so a read that calls a function that writes, such as `nextval`, passes `Bind`.
 So `store.Pool` runs each statement that it sends at a cut in a read-only transaction, and PostgreSQL refuses in it each write that a read-only transaction may not make (`store/pool_cut.go`).
 At a cut the pool also refuses each connection it hands out (`Acquire`, `AcquireFunc`, `Listener`, `Dedicated`) and each copy (`RefusedAtCutError`), and `AcquireAllIdle` takes no connection, so the shared pool sends no insert, update, delete or merge at a cut.
-The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut, and send each statement as the caller wrote it.
+The separate pools that `Rooms`, `RoomAppends`, `Compaction` and `Horizon` hand out check no cut, and send each statement as the caller wrote it, except in a transaction that `store.SnapshotOn` opens on one of them or that `store.BeginOn` opens on one of their connections.
+Such a transaction is the store's classed type: under a cut it is read-only and binds each of its statements to the cut, as the shared pool's transactions do (`beginTransaction` in `store/tx.go`).
 The lease pool that `LeaseCallers.For` hands out checks no cut too.
 `asof.MachineryTables` names, each with its reason, tables with no shadow that a read at a cut reads as they are now.
 `asof.CutReadTables` names tables with no shadow that a read at a cut reads, each with the predicate that such a read must apply to it.

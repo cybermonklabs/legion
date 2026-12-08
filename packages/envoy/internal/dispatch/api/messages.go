@@ -70,18 +70,20 @@ type agentConversationRead struct {
 	Unread bool `json:"unread,omitempty"`
 }
 
-func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
-	actor, human, err := s.optionalActor(r)
-	if err != nil {
-		s.writeAuthenticationError(w, r, err)
-		return
+func (s *server) createMessage(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, human, err := s.optionalActor(r)
+		if err != nil {
+			s.writeAuthenticationError(w, r, err)
+			return
+		}
+		var input createMessageInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.postIssueMessage(w, r, actor, human, input, handle)
 	}
-	var input createMessageInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.postIssueMessage(w, r, actor, human, input)
 }
 
 // postIssueMessage writes the message input asks on the issue the path's {key} names, as the
@@ -89,7 +91,7 @@ func (s *server) createMessage(w http.ResponseWriter, r *http.Request) {
 // has read its body: the work of POST /api/v1/issues/{key}/messages and POST
 // /api/v2/issues/{key}/messages. It answers 201 the message with the write's advice, or the
 // refusal.
-func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput) {
+func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, human bool, input createMessageInput, handle recoveryHandle[messageRecovery]) {
 	var err error
 	if !human {
 		if actor, err = bearerSessionActor(r, actor, input.Actor); err != nil {
@@ -103,7 +105,7 @@ func (s *server) postIssueMessage(w http.ResponseWriter, r *http.Request, actor 
 		return
 	}
 	issueKey := r.PathValue("key")
-	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor)
+	message, advice, err := s.createStoredMessage(r.Context(), "", &issueKey, input, delivery, false, actor, &handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -138,17 +140,19 @@ type createAgentMessageInput struct {
 // createAgentMessage is POST /api/v1/agents/{session_id}/messages: a person's send to one session.
 // A send under an Idempotency-Key commits its message as the key's recovery point, and a repeat is
 // answered from it (replayAgentMessage).
-func (s *server) createAgentMessage(w http.ResponseWriter, r *http.Request) {
-	actor, ok := s.actingPerson(w, r)
-	if !ok {
-		return
+func (s *server) createAgentMessage(handle recoveryHandle[messageRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		actor, ok := s.actingPerson(w, r)
+		if !ok {
+			return
+		}
+		var input createAgentMessageInput
+		if err := decodeJSON(r, &input); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.sendAgentMessage(w, r, actor, input, handle)
 	}
-	var input createAgentMessageInput
-	if err := decodeJSON(r, &input); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.sendAgentMessage(w, r, actor, input)
 }
 
 func hasLiveViewMessageSource(r *http.Request) bool {
@@ -159,7 +163,7 @@ func hasLiveViewMessageSource(r *http.Request) bool {
 // the person actor, once the route has read its body: the work of POST
 // /api/v1/agents/{session_id}/messages and POST /api/v2/agents/{session_id}/messages. It answers
 // 201 the message once its first attempt has settled, or the refusal.
-func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput) {
+func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor model.Actor, input createAgentMessageInput, handle recoveryHandle[messageRecovery]) {
 	target := "session:" + r.PathValue("session_id")
 	messageInput := createMessageInput{
 		Body: input.Body, InReplyTo: input.InReplyTo, InReplyToBlock: input.InReplyToBlock,
@@ -177,7 +181,7 @@ func (s *server) sendAgentMessage(w http.ResponseWriter, r *http.Request, actor 
 		ownsSendRequestKey(actor, model.Actor{Kind: "user", ID: claim.login}) {
 		messageInput.sendRequestKey = &claim.key
 	}
-	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor)
+	message, _, err := s.createStoredMessage(r.Context(), "", nil, messageInput, delivery, input.ConnectedOnly, actor, &handle)
 	if err != nil {
 		s.writeHandlerError(w, r, err)
 		return
@@ -200,9 +204,8 @@ func noteAgentSend(ctx context.Context, message *model.Message) {
 	accesslog.NoteDirectSend(ctx, message.ID, "")
 }
 
-// messageRecovery is the recovery point a keyed message write commits with its message
-// (bindRequestKeyRecovery): the message, its delivery mode and whether the original send
-// carried the live-view marker.
+// messageRecovery records the committed message, its delivery mode (empty for an untargeted
+// message) and whether the original send carried the live-view marker.
 type messageRecovery struct {
 	MessageID string `json:"message_id"`
 	Delivery  string `json:"delivery"`
@@ -426,13 +429,11 @@ func planMessageNode(
 	return graphstore.PlanUncaused([]graphstore.Node{graphstore.Created(graphstore.MessageNode(id, project, parties, author, at))}, nil), nil
 }
 
-// createStoredMessage writes one message in a single transaction, with it the keyed request's
-// recovery point (bindRequestKeyRecovery), so a repeat under the key is answered with this message
-// however this request ends, then sends a targeted message's first attempt. connectedOnly is the
-// request's connected_only, which only the agents route takes
-// (createAgentMessageInput.ConnectedOnly). chosenID is the id the message is stored under: empty
-// for every request, whose message takes a fresh id, and the id a caller inside this process
-// chose for a post it may make again (postSystemMessage).
+// createStoredMessage writes a message and, when a route supplies its handle, the keyed
+// request's recovery point in the same transaction. A repeat can then answer from that
+// message however the first request ends. After commit, it sends a targeted message's first
+// attempt. Only the agents route takes connectedOnly. An empty chosenID generates a new ID;
+// postSystemMessage supplies the stable ID of a post it may make again.
 func (s *server) createStoredMessage(
 	ctx context.Context,
 	chosenID string,
@@ -441,6 +442,7 @@ func (s *server) createStoredMessage(
 	delivery string,
 	connectedOnly bool,
 	actor model.Actor,
+	handle *recoveryHandle[messageRecovery],
 ) (model.Message, *writeAdvice, error) {
 	tx, err := s.begin(ctx)
 	if err != nil {
@@ -626,10 +628,12 @@ func (s *server) createStoredMessage(
 		}
 		// The recovery point right after its message and before the event append: a repeat that
 		// took the key over meanwhile refuses it, and this transaction rolls back.
-		if err := queueRequestKeyRecovery(ctx, b, messageRecovery{
-			MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
-		}); err != nil {
-			return err
+		if handle != nil {
+			if err := handle.queue(ctx, b, messageRecovery{
+				MessageID: messageID, Delivery: delivery, LiveView: input.liveView,
+			}); err != nil {
+				return err
+			}
 		}
 		switch dismissal {
 		case dismissAgent:

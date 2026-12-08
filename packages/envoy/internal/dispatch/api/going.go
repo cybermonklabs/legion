@@ -259,10 +259,9 @@ const goingFrameRow = `
 // wraps it. Only the process running the answer appends a frame that does not end the stream; a
 // terminal frame goes through endGoingRun, which the table settles.
 //
-// The transaction is the frame's alone and none of a request's own work, so it takes no commit
-// step a keyed request's context carries (store.WithoutBeforeCommit): the answer's context is
-// derived from its POST's, and a frame that committed while that POST was still answering would
-// otherwise mark the POST's key, or be rolled back with a key a repeat had taken over.
+// The transaction is the frame's alone and none of a request's own work: every caller runs on a
+// context that carries no write attempt (the run's detachedFrom context, a GET's, or the sweep's),
+// so its commit marks no Idempotency-Key (markRequestKeyCommitted).
 func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, event going.Event) (int, error) {
 	data, err := json.Marshal(event.Data)
 	if err != nil {
@@ -317,7 +316,7 @@ func appendGoingEvent(ctx context.Context, pool *store.Pool, requestID string, e
 // and answers that transaction. A transaction it could not lock the node in is rolled back before
 // it answers the error.
 func beginGoingFrame(ctx context.Context, pool *store.Pool, requestID string) (pgx.Tx, error) {
-	tx, err := pool.Begin(store.WithoutBeforeCommit(ctx))
+	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("begin a frame of run %s: %w", requestID, err)
 	}

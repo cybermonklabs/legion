@@ -14,6 +14,7 @@ go_library(
         "shadows_issues.go",
         "shadows_posts.go",
         "shadows_settings.go",
+        "tokens.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/asof",
     visibility = ["//packages/envoy:__subpackages__"],

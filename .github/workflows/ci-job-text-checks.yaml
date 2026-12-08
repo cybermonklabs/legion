@@ -14,8 +14,9 @@ name: CI job text-checks
 # (.github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request).
 #
 # What runs here is the tests whose subject is text: a guide's wording against the code it
-# pins, a file copied from one tree to another, the imports a package may have, the Dispatch
-# API's static source checks - its source guards and one_expression_guard_test.go -
+# pins, a file copied from one tree to another, the imports a package may have, the static
+# source checks of Dispatch's API and store - the API's source guards and
+# one_expression_guard_test.go, and the store's bookkeeping guard -
 # which read the module's own source, and the two pure pins of the daemon's supervise table,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
@@ -101,6 +102,7 @@ jobs:
         //packages/daemon/internal/textcheck:textcheck_repository_walk_test
         //tools/...
         //packages/envoy/internal/dispatch/api:api_source_guards_test
+        //packages/envoy/internal/dispatch/store:store_source_guards_test
         //packages/envoy/internal/dispatch/api:api_repository_walk_test
         //packages/daemon/internal/supervise:supervise_table_pins_test
         //packages/daemon/internal/api:api_census_test
@@ -162,8 +164,8 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
-      # the Dispatch API's static source guards, the supervise table's two pure pins, and the
-      # whole-tree tests the header names.
+      # the static source guards of Dispatch's API and store, the supervise table's two pure
+      # pins, and the whole-tree tests the header names.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test
         with:

@@ -8,7 +8,6 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -112,11 +111,11 @@ func parseHandoffBodyIDs(values []string) ([]string, error) {
 }
 
 // readHandoffBodies is the body of each of ids that is a handoff of the issue key names, by id, in
-// one read-only transaction that first reads the issue, so the two answer one moment. A key that
-// names no issue is pgx.ErrNoRows, which writeHandlerError answers 404 NOT_FOUND in the words GET
-// /api/v1/issues/{key} refuses it with.
+// one read-only transaction (store.Pool.Snapshot) that first reads the issue, so the two answer
+// one moment, and it writes nothing. A key that names no issue is pgx.ErrNoRows, which
+// writeHandlerError answers 404 NOT_FOUND in the words GET /api/v1/issues/{key} refuses it with.
 func (s *server) readHandoffBodies(ctx context.Context, key string, ids []string) (map[string]string, error) {
-	tx, err := s.deps.Store.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	tx, err := s.deps.Store.Pool.Snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}

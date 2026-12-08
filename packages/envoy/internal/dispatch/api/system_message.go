@@ -42,7 +42,7 @@ func (s *server) postSystemMessage(ctx context.Context, actor model.Actor, messa
 		return "", err
 	}
 	issueKey := message.IssueKey
-	stored, _, err := s.createStoredMessage(store.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor)
+	stored, _, err := s.createStoredMessage(store.WithTransactionTracking(ctx), message.ID, &issueKey, input, delivery, false, actor, nil)
 	if isUniqueViolation(err) {
 		if posted, readErr := s.systemMessagePosted(ctx, actor, message); readErr != nil || posted {
 			return message.ID, readErr

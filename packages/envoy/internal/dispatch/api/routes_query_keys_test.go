@@ -38,6 +38,15 @@ var queryKeyExceptions = map[string]string{
 	"cursor":  "read only to refuse it, 400 INVALID_QUERY (parseIssuePage)",
 }
 
+// queryKeysOfPrivateHooks are the files whose handlers no route of the table serves, each with
+// why: no parameters struct names their keys because no public contract holds them. A file on
+// this list may read any query key; every other file is held as above.
+var queryKeysOfPrivateHooks = map[string]string{
+	"write_conflict_hook.go": "the conflict hook's GET /_test/write-attempts reads method and path; " +
+		"it is mounted under Deps.TestHooksEnabled outside the route table, so that neither OpenAPI " +
+		"document nor either route index names it (TestTheConflictHookIsInNoPublicContract)",
+}
+
 // queryKeysReadThroughAHelper are the reads this walk cannot resolve, because the helper takes
 // the key as a parameter and the literal is at the call rather than at the read. The list is
 // pinned rather than described: a new unresolvable read changes it and fails, so the hole stays
@@ -83,6 +92,12 @@ func TestEveryQueryKeyAHandlerReadsIsNamedByItsParameters(t *testing.T) {
 		queryKeys, formKeys, dynamic := queryKeysReadByForm(parsed)
 		for _, site := range dynamic {
 			unresolved = append(unresolved, filepath.Base(file)+": "+site)
+		}
+		if reason, private := queryKeysOfPrivateHooks[filepath.Base(file)]; private {
+			if reason == "" {
+				t.Errorf("%s is on queryKeysOfPrivateHooks with no reason", filepath.Base(file))
+			}
+			continue
 		}
 		// A file that declares no route handler is a shared helper (events.go, issue_page.go,
 		// answers.go and their kind), and its reads belong to whichever routes call it, so they
@@ -157,6 +172,7 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	// A route file's handler is a method expression, which v1Route binds in a closure that names
 	// no method (server.bound), so it is read off the declaration: at its /api/v1 path, and for a
 	// test hook at its /api/v2/_test path too. A routeRow's mount carries its method value.
+	// A recovery binding carries a closure with its own source location.
 	declared := map[string]any{}
 	for _, declaration := range routeRegistry {
 		declared[declaration.Method+" "+declaration.Pattern] = declaration.Handler
@@ -167,17 +183,25 @@ func queryKeysNamedByShapes(t *testing.T, routes []apiRoute) (map[string]namedKe
 	byFile := map[string]namedKeys{}
 	anywhere := namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}
 	for _, route := range routes {
-		var handler any = route.Handler
-		if !route.columns {
-			var named bool
-			if handler, named = declared[route.Method+" "+route.Pattern]; !named {
-				t.Fatalf("%s %s: no route file declares it", route.Method, route.Pattern)
+		var file string
+		if route.Recovery.handler != nil {
+			pc := reflect.ValueOf(route.Recovery.handler).Pointer()
+			source, _ := runtime.FuncForPC(pc).FileLine(pc)
+			file = filepath.Base(source)
+		} else {
+			var handler any = route.Handler
+			if !route.columns {
+				var named bool
+				if handler, named = declared[route.Method+" "+route.Pattern]; !named {
+					t.Fatalf("%s %s: no route file declares it", route.Method, route.Pattern)
+				}
 			}
-		}
-		file, known := declaredIn[handlerName(handler)]
-		if !known {
-			t.Fatalf("%s %s: no file of this package declares its handler %s",
-				route.Method, route.Pattern, handlerName(handler))
+			var known bool
+			file, known = declaredIn[handlerName(handler)]
+			if !known {
+				t.Fatalf("%s %s: no file of this package declares its handler %s",
+					route.Method, route.Pattern, handlerName(handler))
+			}
 		}
 		if _, started := byFile[file]; !started {
 			byFile[file] = namedKeys{params: map[string]bool{}, bodies: map[string]bool{}}

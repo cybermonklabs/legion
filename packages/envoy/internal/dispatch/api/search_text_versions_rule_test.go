@@ -703,10 +703,6 @@ func r3AnswersOn(ctx context.Context, database *store.Store, cuts []r3Cut, queri
 	return answered, nil
 }
 
-// r3Statements names the two statements of a cut (r3AnswersAt), by the ranksFirst each is built
-// for, as they are prepared on a database's connection.
-var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_whole"}
-
 // r3AnswersAt runs each query's statement of bound (by its ranksFirst) on database, all of them in
 // one read-only transaction under the settings the route runs its statement under
 // (searchScanSettings over searchKeywordScan), each setting in an Exec of its own as at a cut.
@@ -716,8 +712,9 @@ var r3Statements = map[bool]string{true: "r3_ranking_first", false: "r3_reading_
 // a cut's statement on B read 37 to 66 ms of planning and 1.3 to 8.7 ms of execution, and the
 // test, sending each statement as the store sends a bound one (pgx.QueryExecModeCacheDescribe,
 // planned at each run), ran its statements for 6 m 29 s. So each of the cut's two statements is
-// prepared once on the transaction's connection and runs under its generic plan
-// (searchGenericPlanSetting), planned once for all the cut's queries, and both are deallocated
+// prepared once on the transaction's connection under its SQL text and runs under its generic
+// plan (searchGenericPlanSetting), planned once for all the cut's queries. Using the SQL text
+// as the prepared key lets the classed transaction record it in full. Both are deallocated
 // before the next cut, so a connection keeps no plan of a cut it has passed. An answer does not
 // depend on the plan, and the four databases run under the same one. A cut costs its settings'
 // round trips and its two prepares once, and each statement one.
@@ -732,18 +729,19 @@ func r3AnswersAt(ctx context.Context, database *store.Store, bound map[bool]stri
 			return nil, fmt.Errorf("%s: %w", setting, err)
 		}
 	}
-	for ranksFirst, statement := range bound {
-		if _, err := tx.Prepare(ctx, r3Statements[ranksFirst], statement); err != nil {
-			return nil, fmt.Errorf("prepare the statement %s: %w", r3Statements[ranksFirst], err)
+	conn := storetest.InnerConn(tx)
+	for _, statement := range bound {
+		if _, err := conn.Prepare(ctx, statement, statement); err != nil {
+			return nil, fmt.Errorf("prepare the bound statement: %w", err)
 		}
-		defer func() { _ = tx.Conn().Deallocate(context.WithoutCancel(ctx), r3Statements[ranksFirst]) }()
+		defer func() { _ = conn.Deallocate(context.WithoutCancel(ctx), statement) }()
 	}
 	answers := make([]*statementAnswer, len(queries))
 	for index, query := range queries {
 		if !query.sent {
 			continue
 		}
-		rows, err := tx.Query(ctx, r3Statements[query.ranksFirst], query.arguments...)
+		rows, err := tx.Query(ctx, bound[query.ranksFirst], query.arguments...)
 		if err != nil {
 			return nil, fmt.Errorf("the query %q: %w", query.text, err)
 		}

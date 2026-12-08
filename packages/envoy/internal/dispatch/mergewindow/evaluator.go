@@ -276,6 +276,10 @@ type passCost struct {
 	requests githubapp.RequestCounter
 }
 
+const invalidateCompletedInput = `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
+		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
+		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`
+
 // admissionLog is the admission list as a pass's log line carries it, in its order: each pull
 // request's number, whether its head is freed, waits (for the queue cap or for a layer below it in
 // its stack, as its reason says), is not judged or is held, its effective rank with its board
@@ -624,9 +628,7 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 	// Committed before the repository's first check-run write, not after it. A failed pass
 	// can never leave the old completed input authorizing a later skip. Whichever pass write
 	// first inserts the row stores watched_at; no later write moves it.
-	if _, err := lease.Exec(ctx, `insert into merge_window_passes (repo, pending, watched_at) values ($1,$2,$3)
-		on conflict (repo) do update set completed = '', pending = excluded.pending, retry_at = null,
-		failures = case when merge_window_passes.pending = excluded.pending then merge_window_passes.failures else 0 end`, m.repo, m.fingerprint, now); err != nil {
+	if err := execLeaseWrite(ctx, lease, invalidateCompletedInput, m.repo, m.fingerprint, now); err != nil {
 		log.Error("dispatch: merge window: invalidate the completed input", "error", err)
 		m.logIfCalled()
 		return nil, now.Add(time.Minute)
@@ -675,11 +677,11 @@ func (e *Evaluator) judge(lease *pgxpool.Conn, m *member, reads *publicationRead
 // zero time.
 func (e *Evaluator) end(p *publication) time.Time {
 	if !p.stopped {
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
+		if err := execLeaseWrite(p.ctx, p.lease, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
 			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
 			p.log.Error("dispatch: merge window: prune the posted verdicts", "error", err)
 		}
-		if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+		if err := execLeaseWrite(p.ctx, p.lease, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
 			and not (a.head_sha=any($2::text[])) and a.attempted_at<$3
 			and not exists (select 1 from merge_window_verdicts v where v.repo=a.repo and v.head_sha=a.head_sha)`,
 			p.repo, p.heads, p.now.Add(-verdictRowLife)); err != nil {
@@ -1553,7 +1555,7 @@ func (e *Evaluator) post(p *publication, c change) {
 			p.stop(time.Time{})
 		case hasStatus && !c.create && (status.Status == 404 || status.Status == 410):
 			// Only an answer establishing that the target is gone permits a new run.
-			if _, err := lease.Exec(ctx, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
+			if err := execLeaseWrite(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2`, repo, c.verdict.Head); err != nil {
 				log.Error("dispatch: merge window: forget a run GitHub refused to patch", "head", c.verdict.Head, "error", err)
 			}
 		}

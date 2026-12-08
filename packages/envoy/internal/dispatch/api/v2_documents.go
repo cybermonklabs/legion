@@ -764,15 +764,17 @@ func (s *server) listArtifactCommentsV2(w http.ResponseWriter, r *http.Request) 
 
 // createArtifactCommentV2 answers POST /api/v2/artifacts/{id}/comments: the comment POST
 // /api/v1/artifacts/{id}/comments writes (writeComment).
-func (s *server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) createArtifactCommentV2(handle recoveryHandle[commentRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		owner, ok := s.documentOwnerForHandler(w, r)
+		if !ok {
+			return
+		}
+		s.writeComment(w, r, owner, v2Body[commentInput](r), handle)
 	}
-	owner, ok := s.documentOwnerForHandler(w, r)
-	if !ok {
-		return
-	}
-	s.writeComment(w, r, owner, v2Body[commentInput](r))
 }
 
 // editArtifactV2 answers POST /api/v2/artifacts/{id}/edits: the edit POST
@@ -1088,37 +1090,43 @@ func (s *server) getArtifactChangesV2(w http.ResponseWriter, r *http.Request) {
 // uploadIssueArtifactV2 answers POST /api/v2/issues/{key}/artifacts: the upload POST
 // /api/v1/issues/{key}/artifacts stores. The issue was held to exist, and to be open, before the
 // body was read (refuseUploadToAClosedIssue, the row's RefusesClosedOwner).
-func (s *server) uploadIssueArtifactV2(w http.ResponseWriter, r *http.Request) {
-	key := r.PathValue("key")
-	s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key})
+func (s *server) uploadIssueArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		key := r.PathValue("key")
+		s.uploadArtifactV2(w, r, artifactTarget{IssueKey: &key}, recovery)
+	}
 }
 
 // uploadProjectArtifactV2 answers POST /api/v2/projects/{key}/artifacts: the upload POST
 // /api/v1/projects/{key}/artifacts stores, once the path's project is held to exist.
-func (s *server) uploadProjectArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadProjectArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		key := r.PathValue("key")
+		if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactV2(w, r, artifactTarget{Project: key}, recovery)
 	}
-	key := r.PathValue("key")
-	if _, err := s.loadProject(r.Context(), s.deps.Store.Pool, key); err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactV2(w, r, artifactTarget{Project: key})
 }
 
 // uploadAgentArtifactV2 answers POST /api/v2/agents/{session_id}/artifacts: the upload POST
 // /api/v1/agents/{session_id}/artifacts stores into the conversation.
-func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
-	if !s.requireAuthenticated(w, r) {
-		return
+func (s *server) uploadAgentArtifactV2(recovery recoveryHandle[uploadRecovery]) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !s.requireAuthenticated(w, r) {
+			return
+		}
+		session, err := requestSessionID(r)
+		if err != nil {
+			s.writeHandlerError(w, r, err)
+			return
+		}
+		s.uploadArtifactV2(w, r, artifactTarget{Session: session}, recovery)
 	}
-	session, err := requestSessionID(r)
-	if err != nil {
-		s.writeHandlerError(w, r, err)
-		return
-	}
-	s.uploadArtifactV2(w, r, artifactTarget{Session: session})
 }
 
 // uploadArtifactV2 stores the upload the decoder read (v2Body, v2Upload) under target, as
@@ -1128,7 +1136,7 @@ func (s *server) uploadAgentArtifactV2(w http.ResponseWriter, r *http.Request) {
 // before it commits (uploadAnswer), so it counts the version the upload wrote and carries the
 // approval that version leaves, and a read that fails stores nothing: the artifact the upload
 // holds carries no approval, and an artifact it found only the versions before it.
-func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget) {
+func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target artifactTarget, recovery recoveryHandle[uploadRecovery]) {
 	body := v2Body[jsonArtifactUpload](r)
 	var input artifactUploadInput
 	var err error
@@ -1141,7 +1149,7 @@ func (s *server) uploadArtifactV2(w http.ResponseWriter, r *http.Request, target
 		s.writeHandlerError(w, r, err)
 		return
 	}
-	s.storeUpload(w, r, input, target, s.answerUploadV2(r))
+	s.storeUpload(w, r, input, target, s.answerUploadV2(r), recovery)
 }
 
 func (s *server) answerUploadV2(r *http.Request) uploadAnswer {

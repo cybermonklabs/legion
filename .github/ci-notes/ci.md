@@ -2916,8 +2916,8 @@ job's notices step.
 
 ## The checks whose subject is text: each module's internal/textcheck package, the Dispatch
 
-The checks whose subject is text: each module's `internal/textcheck` package, the Dispatch API's
-static source checks, which read the module's own source, and the two pure pins of
+The checks whose subject is text: each module's `internal/textcheck` package, the static source
+checks of Dispatch's API and store, which read the module's own source, and the two pure pins of
 `packages/daemon`'s supervise table. The job also runs each test whose data is the whole tree
 (`//:tree`) and that lint does not run itself, in a target apart from its package's other tests,
 so a change anywhere runs those tests and not the rest of their package. None of them opens a
@@ -2927,6 +2927,15 @@ units (`.github/scripts/go_name_lists.py` holds the split targets in step). Beca
 depend on the trees they walk, Bazel selects this job whenever a checked text changes, and on
 every change for the whole-tree tests, which is why the job is kept this cheap
 (`.github/workflows/ci-job-text-checks.yaml`'s header).
+
+The Dispatch write guards share one typed call graph, which loads all of `internal/dispatch`, `cmd/dispatch`, and the guard fixtures explicitly.
+Their tests reject raw request transactions and calls outside Postgres while a write transaction is open.
+They require a reason for each repeatable effect and a launch record or join for each hand-off, except for named document-room maintenance and recovery that the attempt runner waits for.
+The fixture-import guard uses only the non-test dependencies of `cmd/dispatch`, not every package the shared graph loads.
+The `api_source_guards_test` and `store_source_guards_test` targets run these checks in
+`.github/workflows/ci-job-text-checks.yaml`; their declarations are
+`packages/envoy/internal/dispatch/api/BUILD.bazel#api_source_guards_test` and
+`packages/envoy/internal/dispatch/store/BUILD.bazel#store_source_guards_test`.
 
 ## The race lane: what it runs, why it is three jobs, and what is not in it
 

@@ -42,7 +42,7 @@ type Loaded struct {
 }
 
 // Load reads the ranking inputs for the exact returned, starting and holding keys. The
-// caller opens tx with pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}.
+// caller opens tx with store.Pool.Snapshot or store.SnapshotOn, a repeatable-read read-only transaction.
 // The caller also validates the key syntax, uniqueness and MaxCandidates. A nil
 // visibility rule covers only public projects. Hidden inputs still affect rank.
 func Load(ctx context.Context, tx pgx.Tx, project string, returned, starting, holding []string, visible func(project string, private bool) bool) (Loaded, error) {

@@ -60,7 +60,7 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			if mode := lock.mode(); mode != ownerLockAdvisory {
 				t.Fatalf("the writer answered the %s mode in its own fleet read with no earlier build in the fleet, want %s", mode, ownerLockAdvisory)
 			}
-			if gate, granted := gateLock(t, s, writer.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
+			if gate, granted := gateLock(t, s, InnerConnForTest(writer).PgConn().PID()); gate != "ShareLock" || !granted {
 				t.Fatalf("the writer holds the gate as %q (granted %t), want it held shared", gate, granted)
 			}
 			var seq int
@@ -114,7 +114,7 @@ func TestAnEarlierBuildsArrivalWaitsForATransactionThatReadNoEarlierBuild(t *tes
 			if !ownerRowHeld(t, s, owners.issueA) {
 				t.Errorf("the writer after %s holds no row of %s, want it held beside the advisory lock", arrival.name, owners.issueA.LockKey())
 			}
-			if gate, _ := gateLock(t, s, next.Conn().PgConn().PID()); gate != "" {
+			if gate, _ := gateLock(t, s, InnerConnForTest(next).PgConn().PID()); gate != "" {
 				t.Errorf("the writer after %s holds the gate as %q, want no gate in the mode beside an earlier build", arrival.name, gate)
 			}
 			againConn, err := s.Pool.Acquire(ctx)
@@ -341,7 +341,7 @@ func TestTheFleetReadAfterTheGateSeesAnArrivalCommittedAfterTheFirstRead(t *test
 				_ = writer.Rollback(ctx)
 				t.Fatal(err)
 			}
-			writerPID := writer.Conn().PgConn().PID()
+			writerPID := InnerConnForTest(writer).PgConn().PID()
 			lock := recordModes(writer)
 			locked := make(chan error, 1)
 			done := make(chan struct{})
@@ -457,7 +457,7 @@ func TestAWriterStartedWhileAnArrivalWaitsForTheGateTakesTheOwnersRowsAtOnce(t *
 			if err := LockOwner(ctx, holder, owners.project); err != nil {
 				t.Fatal(err)
 			}
-			if gate, granted := gateLock(t, s, holder.Conn().PgConn().PID()); gate != "ShareLock" || !granted {
+			if gate, granted := gateLock(t, s, InnerConnForTest(holder).PgConn().PID()); gate != "ShareLock" || !granted {
 				t.Fatalf("the transaction in flight holds the gate as %q (granted %t), want it held shared", gate, granted)
 			}
 			conn, err := s.Pool.Acquire(ctx)
