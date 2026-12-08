@@ -35,12 +35,12 @@ func TestRegisterPlanNamesTheSourceOfAWithheldRolesModel(t *testing.T) {
 	if answer.Code != http.StatusConflict {
 		t.Fatalf("the unlisted model's plan returned %d, want 409: %s", answer.Code, answer.Body)
 	}
+	body := answer.Body.String()
 	var refusal PlanRefusal
 	decodeInto(t, answer, &refusal)
 	if refusal.Code != "PLAN_REFUSED" {
 		t.Fatalf("the unlisted model's refusal code = %q, want PLAN_REFUSED", refusal.Code)
 	}
-	body := answer.Body.String()
 	if !strings.Contains(body, "roles.checker.model") || strings.Contains(body, "models entry 3") {
 		t.Errorf("the refusal does not identify the configured role's model by its real key: %s", body)
 	}
