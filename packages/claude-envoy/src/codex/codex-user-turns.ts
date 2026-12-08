@@ -26,6 +26,7 @@ import {
   recoverCommandReplies,
   replyWarning,
   type UserTurnRouter,
+  type UserTurnRouterOptions,
 } from "../user-turn-router"
 import { HANDLED_ATTEMPTS_MAX, type UserTurnState } from "../user-turn-state"
 import type { CodexExpectedReceipt } from "./codex-agent-stream"
@@ -59,10 +60,7 @@ export interface CodexUserTurnOptions {
   /** The session's Dispatch for one request, with `ms` to answer; undefined when Dispatch is not
    *  configured, and a rejection when its configuration cannot be read. */
   readonly dispatch: (ms: number) => Promise<DispatchClient | undefined>
-  readonly reply: (
-    delivery: DispatchDelivery,
-    result: { readonly body?: string; readonly error?: string },
-  ) => Promise<void>
+  readonly reply: UserTurnRouterOptions["reply"]
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
@@ -362,14 +360,16 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
           return {
             acceptedKind: "command",
             handoff: () => {
-              check()
+              // The refusal writes nothing into Codex: it is a Dispatch reply posted as the
+              // session that accepted the line, also after the live session moved.
+              checkRecipient()
               const said = typedInputReply(turn.body, { error: CODEX_COMMAND_REFUSAL })
               if (said !== undefined) {
-                void actOnAttempt(key, () => options.reply(delivery, { body: said })).catch(
-                  (error: unknown) => {
-                    warn(replyWarning(delivery.id, error))
-                  },
-                )
+                void actOnAttempt(key, () =>
+                  options.reply(delivery, { body: said, command_outcome: "refused" }, actorId),
+                ).catch((error: unknown) => {
+                  warn(replyWarning(delivery.id, error))
+                })
               }
             },
           }

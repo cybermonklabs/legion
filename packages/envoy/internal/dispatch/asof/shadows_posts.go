@@ -394,6 +394,8 @@ func commentDeliveriesShadow(cut string) string {
 //   - accepted_at and accepted_as: the row's when the accept is at or before the cut. The accept
 //     writes accepted_at as its transaction's now(), the time its message.accepted takes
 //     (acceptDelivery, api/message_delivery.go).
+//   - command_outcome and command_outcome_at: the row's, once the transaction that recorded
+//     the terminal reply or failed receipt is at or before the cut, including a follow-up.
 //   - withdrawn_at: the row's only from the transaction that recorded the withdrawal onward.
 //   - write_receipt: the newest receipt's at the cut, else pending for a receipt-aware accept at
 //     or before the cut; written_at: the row's when it is at or before the cut;
@@ -427,6 +429,8 @@ func messageDeliveriesShadow(cut string) string {
 		d.urgency as urgency,
 		d.connected_only as connected_only,
 		case when d.withdrawn_at <= ` + cut + ` then d.withdrawn_at end as withdrawn_at,
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome end as command_outcome,
+		case when d.command_outcome_at <= ` + cut + ` then d.command_outcome_at end as command_outcome_at,
 		case when r.payload->>'write_receipt' is not null then r.payload->>'write_receipt'
 			when d.accepted_at <= ` + cut + ` and d.write_receipt is not null then 'pending' end as write_receipt,
 		case when d.written_at <= ` + cut + ` then d.written_at end as written_at,

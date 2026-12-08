@@ -57,6 +57,7 @@ import {
   type DedupeIdentity,
   DedupeIdentitySchema,
   type DeliveryClaim,
+  type DeliveryReplyArgs,
   type DeliveryReplyTarget,
   type DispatchDelivery,
   inboundTimestamp,
@@ -217,6 +218,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
   slashCommandFrom,
+  type TypedInputOutcome,
   typedInputReply,
 } from "@legion/pi-shared/dispatch-user-turn";
 import {
@@ -524,6 +526,52 @@ const LATE_BTW_NOTE =
   "answered.";
 // Use Dispatch's accept window, measured from confirmation on Pi's clock.
 const PENDING_SHELL_MAX_AGE_MS = 60_000;
+
+function commandReply(
+  body: string,
+  outcome: DeliveryReplyArgs["command_outcome"]
+): DeliveryReplyArgs {
+  return { body, ...(outcome === undefined ? {} : { command_outcome: outcome }) };
+}
+
+function typedInputAnswer(
+  turn: AcceptedUserTurn,
+  result: TypedInputOutcome
+): DeliveryReplyArgs | undefined {
+  const body = typedInputReply(turn.body, result);
+  if (body === undefined) return undefined;
+  const command = slashCommandFrom(turn.body);
+  if (command === undefined) return { body };
+  if (
+    "error" in result ||
+    "hostVersion" in result ||
+    result.handled === "terminal-only" ||
+    result.handled === "unavailable"
+  ) {
+    return { body, command_outcome: "refused" };
+  }
+  // Model and effort commands can be handled without changing a setting.
+  // Only their recognized output reports a terminal outcome.
+  const name = command.split(":", 1)[0];
+  if (name === "/model" || name === "/models" || name === "/effort") {
+    if (result.handled !== "command") return { body };
+    const querying = turn.body.slice(name.length).replace(/^:/, "").trim() === "";
+    if (name === "/effort") {
+      if (body.startsWith("Unknown thinking level: ")) return commandReply(body, "refused");
+      const ran =
+        /^Thinking set to .+\.$/s.test(body) ||
+        (querying && /^Thinking: [^\r\n]+\nAvailable: [^\r\n]+$/.test(body));
+      return commandReply(body, ran ? "ran" : undefined);
+    }
+    if (body.startsWith("Failed to set model: ") || body.startsWith("Unknown model: ")) {
+      return commandReply(body, "refused");
+    }
+    const ran =
+      /^Model set to .+\.$/s.test(body) || (querying && body.startsWith("Current model: "));
+    return commandReply(body, ran ? "ran" : undefined);
+  }
+  return commandReply(body, "ran");
+}
 
 /**
  * Aside and Steer go through `pi.sendMessage` on every OMP build; BTW only where the host has a
@@ -1805,7 +1853,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // none answers the same attempt again with an error, or says the delivery failed.
   const postDispatchReply = async (
     delivery: DeliveryReplyTarget,
-    result: { readonly body?: string; readonly error?: string },
+    result: DeliveryReplyArgs,
     replySessionID: string
   ): Promise<void> => {
     if (!sessionOpen(replySessionID)) {
@@ -2091,11 +2139,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   const postTypedInputReply = (
     delivery: DispatchDelivery,
     replySessionID: string,
-    body: string
+    result: DeliveryReplyArgs
   ): Promise<void> =>
     actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), async () => {
       try {
-        await postDispatchReply(delivery, { body }, replySessionID);
+        await postDispatchReply(delivery, result, replySessionID);
       } catch (error) {
         if (
           !(error instanceof DispatchServiceError) ||
@@ -2107,7 +2155,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         await postDispatchReply(
           delivery,
-          { body: `Dispatch refused the command report: ${error.message}` },
+          { ...result, body: `Dispatch refused the command report: ${error.message}` },
           replySessionID
         );
       }
@@ -2122,7 +2170,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // this process from answering.
   const postAttemptReply = (
     delivery: DeliveryReplyTarget,
-    result: { readonly body?: string; readonly error?: string },
+    result: DeliveryReplyArgs,
     session: string
   ): Promise<void> =>
     actOnAttempt(handledAttemptKey(delivery.id, delivery.attempt), () =>
@@ -2136,6 +2184,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     underWay(session, () => postDispatchReply(delivery, { error: STOP_WITHDREW_SEND }, session));
 
   type PendingCommand = Extract<CommandReceipt, { state: "pending" }>;
+  type CommandReportAddress = CommandAddress &
+    Pick<
+      Exclude<CommandReceipt, PendingCommand | { state: "succeeded" | "reply-pending" }>,
+      "command_outcome"
+    >;
   interface PendingCommandHandoff {
     readonly receipt: PendingCommand;
     readonly delivery: DispatchDelivery;
@@ -2146,20 +2199,29 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   // A returned frame can join its attempt's reply even when it arrives on a different relay.
   const answeringCommands = new Map<string, Promise<true>>();
   // The commands this process runs or answers now: recovery posts no reply of its own for one,
-  // and a returned frame of one that is spent is taken.
+  // and a returned frame of one that is spent or refused is taken.
   const ownedCommands = new Set<string>();
-  const answerCommand = (address: CommandAddress, post: () => Promise<void>): Promise<true> => {
+  const answerCommand = (
+    address: CommandReportAddress,
+    post: () => Promise<void>
+  ): Promise<true> => {
     const key = commandAddressKey(address);
     const existing = answeringCommands.get(key);
     if (existing !== undefined) return existing;
     const { promise, resolve, reject } = Promise.withResolvers<true>();
     answeringCommands.set(key, promise);
-    // `address` can be a whole receipt; the answered one names the attempt alone.
-    const { session_id, message_id, attempt } = address;
+    // `address` can be a whole receipt; the answered one names the attempt and its outcome alone.
+    const { session_id, message_id, attempt, command_outcome } = address;
     void underWay(session_id, async () => {
       // Without a follow-up, Dispatch returns the stored first reply if it already has one.
       await post();
-      completeCommand({ session_id, message_id, attempt, state: "answered" });
+      completeCommand({
+        session_id,
+        message_id,
+        attempt,
+        state: "answered",
+        ...(command_outcome === undefined ? {} : { command_outcome }),
+      });
     }).then(
       () => {
         answeringCommands.delete(key);
@@ -2179,17 +2241,27 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
     delivery: DispatchDelivery,
     address: CommandAddress,
     state: "refuse" | "shell-too-late"
-  ): Promise<true> =>
-    answerCommand(address, async () => {
+  ): Promise<true> => {
+    const confirmed = { ...address, command_outcome: "not_sent" } as const;
+    return answerCommand(confirmed, async () => {
       // A failed reply can be retried; the command cannot become runnable again.
-      markCommand(address, state);
+      markCommand(confirmed, state);
       if (state === "shell-too-late") {
         typedPictures.withdraw(address.message_id);
-        await postTypedInputReply(delivery, address.session_id, SHELL_COMMAND_LATE_REPLY);
+        await postTypedInputReply(
+          delivery,
+          address.session_id,
+          commandReply(SHELL_COMMAND_LATE_REPLY, confirmed.command_outcome)
+        );
       } else {
-        await postAttemptReply(delivery, { body: MOVED_COMMAND_REFUSAL }, address.session_id);
+        await postAttemptReply(
+          delivery,
+          commandReply(MOVED_COMMAND_REFUSAL, confirmed.command_outcome),
+          address.session_id
+        );
       }
     });
+  };
 
   const replyToReturnedCommand = async (
     delivery: DispatchDelivery,
@@ -2314,12 +2386,18 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const running = runningShellCommands.get(session);
       const line = receipt.body;
       let refusal: string | undefined;
-      if (shuttingDown) refusal = shellCommandShutdownReport(line);
-      else if (!relayOpen(owner)) refusal = shellCommandMovedReport(line);
-      else if (running !== undefined) refusal = shellCommandBusyReport(line, running.command);
+      let outcome: "not_sent" | "refused" = "not_sent";
+      if (shuttingDown) {
+        refusal = shellCommandShutdownReport(line);
+      } else if (!relayOpen(owner)) {
+        refusal = shellCommandMovedReport(line);
+      } else if (running !== undefined) {
+        refusal = shellCommandBusyReport(line, running.command);
+        outcome = "refused";
+      }
       if (refusal !== undefined) {
-        markCommand(receipt, "shell-refused");
-        await postTypedInputReply(delivery, session, refusal);
+        markCommand({ ...receipt, command_outcome: outcome }, "shell-refused");
+        await postTypedInputReply(delivery, session, commandReply(refusal, outcome));
         return;
       }
       const cwd = sessionDirectory || process.cwd();
@@ -2330,11 +2408,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const claim = { command, finished: finished.promise, stop: () => {} };
       runningShellCommands.set(session, claim);
       let report: string;
+      let started = false;
       try {
         const result = await runShellCommand(command, {
           cwd,
           limitMs: SHELL_COMMAND_LIMIT_MS,
           started: (stop) => {
+            started = true;
             claim.stop = stop;
             try {
               markCommand(receipt, "shell-started");
@@ -2403,7 +2483,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         finished.resolve();
       }
       // A reply is always signed as the recipient, even if the host has since switched.
-      await postTypedInputReply(delivery, session, report);
+      await postTypedInputReply(
+        delivery,
+        session,
+        commandReply(report, started ? "ran" : "refused")
+      );
     });
   };
 
@@ -2485,7 +2569,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
               void unwritten.turnHandled(turn.messageId);
             }
             return {
-              reply: typedInputReply(turn.body, result),
+              reply: typedInputAnswer(turn, result),
               submitted,
               commandRan: result.handled === "command",
             };
@@ -2496,7 +2580,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             typedPictures.withdraw(turn.messageId);
             void unwritten.turnHandled(turn.messageId);
             return {
-              reply: typedInputReply(turn.body, { error: messageFor(error) }),
+              reply: typedInputAnswer(turn, { error: messageFor(error) }),
               submitted: false,
               commandRan: false,
             };
@@ -2512,9 +2596,9 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             completeCommand({ ...address, state: "succeeded" });
             return;
           }
-          if (reply !== undefined) {
+          if (reply?.body !== undefined) {
             if (command !== undefined)
-              completeCommand({ ...address, state: "reply-pending", body: reply });
+              completeCommand({ ...address, state: "reply-pending", body: reply.body });
             await postTypedInputReply(delivery, replySessionID, reply);
           }
           // Prompt and skill completion proves no native write. A failed reply keeps its
@@ -2679,8 +2763,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       mark.state === "shell-too-late" ||
       (!transcriptOpen && mark.state === "spent")
     ) {
-      const { session_id, message_id, attempt, state } = mark;
-      recordLateCommandReceipt(process.env, { session_id, message_id, attempt, state });
+      const { session_id, message_id, attempt, state, command_outcome } = mark;
+      recordLateCommandReceipt(process.env, {
+        session_id,
+        message_id,
+        attempt,
+        state,
+        ...(command_outcome === undefined ? {} : { command_outcome }),
+      });
       if (transcriptOpen) dispatchCommands.set(key, mark);
     } else if (transcriptOpen) {
       // A failed pending write must not expose the command as a card on retry.
@@ -2693,14 +2783,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
   };
 
   const markCommand = (
-    { session_id, message_id, attempt }: CommandAddress,
+    address: CommandReportAddress,
     state: Exclude<CommandReceipt["state"], "pending" | "reply-pending">
   ): void => {
+    const { session_id, message_id, attempt, command_outcome } = address;
     rememberCommand(handledAttemptKey(message_id, attempt), {
       session_id,
       message_id,
       attempt,
       state,
+      ...(command_outcome === undefined ? {} : { command_outcome }),
     });
   };
 
@@ -2714,6 +2806,13 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       const body =
         command.state === "pending" ? MOVED_COMMAND_REFUSAL : recoveredCommandReply(command);
       if (body === undefined) continue;
+      // A pending slash command was not sent; a marked receipt reports the outcome it saved.
+      const outcome =
+        command.state === "pending"
+          ? "not_sent"
+          : "command_outcome" in command
+            ? command.command_outcome
+            : undefined;
       ownedCommands.add(key);
       void (async () => {
         const client = await timedDispatchClient(
@@ -2726,12 +2825,14 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
           actor: { kind: "session", id: command.session_id },
           attempt: command.attempt,
           body,
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
         });
         completeCommand({
           session_id: command.session_id,
           message_id: command.message_id,
           attempt: command.attempt,
           state: "answered",
+          ...(outcome === undefined ? {} : { command_outcome: outcome }),
         });
       })()
         .catch((error: unknown) =>
@@ -2892,15 +2993,16 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
       await replyToReturnedCommand(delivery, address, "refuse");
     } else {
       // The accept was still out when this relay closed. That command cannot run on return.
-      markCommand(address, "refuse");
+      const confirmed = { ...address, command_outcome: "not_sent" } as const;
+      markCommand(confirmed, "refuse");
       // Keep the shell's explicit refusal, even when the host has already left. If this
       // reply fails, the returned frame can retry the refusal, never the command.
       try {
         const body = shuttingDown
           ? shellCommandShutdownReport(turn.body)
           : shellCommandMovedReport(turn.body);
-        await answerCommand(address, () =>
-          postAttemptReply(delivery, { body }, address.session_id)
+        await answerCommand(confirmed, () =>
+          postAttemptReply(delivery, commandReply(body, "not_sent"), address.session_id)
         );
       } catch (error) {
         logger.warn("envoy: a person's shell command from Dispatch was not answered", {
@@ -3406,7 +3508,8 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         }
         if (
           commandFinished(command) ||
-          (command.state === "spent" && ownedCommands.has(commandAddressKey(command)))
+          ((command.state === "spent" || command.state === "refuse") &&
+            ownedCommands.has(commandAddressKey(command)))
         ) {
           owner.waitingHandoffs.delete(held);
           await taken();
@@ -3416,9 +3519,11 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
         // A pending command runs, or is refused, below.
         const reply = command.state === "pending" ? undefined : recoveredCommandReply(command);
         if (reply !== undefined) {
-          finishCommand(
-            answerCommand(command, () => postAttemptReply(direct, { body: reply }, session))
+          const result = commandReply(
+            reply,
+            "command_outcome" in command ? command.command_outcome : undefined
           );
+          finishCommand(answerCommand(command, () => postAttemptReply(direct, result, session)));
           return;
         }
         if (command.state === "pending" && pendingKind === "shell") {
@@ -3660,7 +3765,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
             if (input !== undefined) input.state = "handed";
             if (sendUserInput === undefined) {
               // Without typed input, refuse a slash command. Other text goes to the model.
-              const refusal = typedInputReply(turn.body, { hostVersion: VERSION });
+              const refusal = typedInputAnswer(turn, { hostVersion: VERSION });
               if (refusal !== undefined) {
                 offWorker(async () => {
                   await answerCommand(
@@ -3669,7 +3774,7 @@ export default async function envoyExtension(hostApi: PiApi): Promise<void> {
                       message_id: accepted.delivery.id,
                       attempt: accepted.delivery.attempt,
                     },
-                    () => postAttemptReply(accepted.delivery, { body: refusal }, session)
+                    () => postAttemptReply(accepted.delivery, refusal, session)
                   );
                   await taken();
                 });
