@@ -19,6 +19,7 @@ import (
 // in it.
 func TestAFullRoleLaneLogsOneErrorWhenItFillsAndOneWhenItHasRoom(t *testing.T) {
 	t.Parallel()
+	t.Run("slots released during the full clock read are reported full before room", fullLaneReportsFullBeforeRoom)
 	harness := newListenerDeliveryHarness(t)
 	const (
 		role  = "full-lane"

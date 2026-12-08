@@ -222,6 +222,7 @@ func TestAHeldForwardOfAMovedRoleReachesTheCurrentHolderOnceAfterTheTakeOverReco
 // receives it once, A none, and B's subject holds only the kept copy's forward.
 func TestAHeldForwardWhoseFormerHoldersRelayCopiedItEndsForwardedOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("a failed withdrawal read holds the pin until the takeover copy is known", withdrawalReadFailureKeepsTheCopiedForward)
 	rig := newCrashRig(t)
 	const a, b, role, message = "ses_p3_a", "ses_p3_b", "p3", "a held forward the former holder's relay copied"
 	previous := rig.relayed(a, answerDone)
@@ -477,6 +478,7 @@ func TestAHeldMessagePastItsBoundIsForwardedOnceMoreBeforeItIsKept(t *testing.T)
 // its relay had already acknowledged the withdrawn frame.
 func TestAMessageWithdrawnFromAHolderTheRoleReturnsToReachesItOncePastTheMark(t *testing.T) {
 	t.Parallel()
+	t.Run("a forward past the mark stored after another move reaches the current holder", lateForwardPastAMarkReachesTheCurrentHolder)
 	rig := newCrashRig(t)
 	const a, b, role, message = "ses_back_a", "ses_back_b", "back", "a message withdrawn from a holder the role returns to"
 	previous := rig.relayed(a, answerDone)

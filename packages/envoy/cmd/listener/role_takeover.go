@@ -277,6 +277,9 @@ type takeoverFaultSet struct {
 	// the publish.
 	beforeWithdraw  func(role string, frameSeq uint64)
 	withdrawPublish func(role string) error
+	// keptMarkRead, when it returns an error, answers a keptMarkAt read of the message the
+	// stream named as a withdrawal mark's or a takeover copy's duplicate, in place of the read.
+	keptMarkRead func(role string, keptSeq uint64) error
 	// lateCopyPublish and lateMarkRead, when they return an error, are the answer of the takeover
 	// copy a duplicate of a late frame publishes (lateFrameWithdrawn), with the frame's role and
 	// its stream sequence, and of the read of what the kept lane holds at the sequence that copy's
@@ -1139,6 +1142,11 @@ func publishWithdrawalMark(ctx context.Context, cfg listenerDeliveryHandlerConfi
 // nothing at seq, is the error, which withdrawLateForward takes for the mark and a duplicate of a
 // late frame answers with the 503 that asks again (lateFrameWithdrawn).
 func keptMarkAt(ctx context.Context, cfg listenerDeliveryHandlerConfig, role string, seq uint64) (bool, error) {
+	if read := cfg.takeoverFaults.faults().keptMarkRead; read != nil {
+		if err := read(role, seq); err != nil {
+			return false, err
+		}
+	}
 	subject := bus.KeptRoleSubject(role)
 	stored, err := readStoredAt(ctx, cfg.client, subject, seq)
 	if err != nil {

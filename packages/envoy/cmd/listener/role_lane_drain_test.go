@@ -117,6 +117,7 @@ func TestRoleLaneDrainKeepsEveryMessageWhileEverySlotIsHeld(t *testing.T) {
 // same number, and no exception is published, since none could name a message.
 func TestRoleLaneDrainLogsTheMessagesItLeavesUntaken(t *testing.T) {
 	t.Parallel()
+	t.Run("a running handler whose keep succeeds after the drain is not counted untaken", activeHandlerKeepIsNotUntaken)
 	harness := newListenerDeliveryHarness(t)
 	release := make(chan struct{})
 	t.Cleanup(func() { close(release) })

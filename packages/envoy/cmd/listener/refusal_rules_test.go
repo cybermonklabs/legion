@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -11,6 +12,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
 // streamAnswered is a forward's wait answered by the stream with the JetStream error of status,
@@ -63,6 +65,12 @@ func TestTheRoleLanesRefusalRulesAgree(t *testing.T) {
 			&natsgo.APIError{Code: 400, ErrorCode: 10109, Description: "invalid operation on sealed stream"}), false},
 		{"an earlier attempt in process, then a sealed stream's refusal of a later send", fmt.Errorf("%w: %w", errEarlierAttemptInProcess,
 			streamAnswered(400, 10109, "invalid operation on sealed stream")), false},
+		{"an earlier attempt in process followed by a denied publish", fmt.Errorf("%w: %w", errEarlierAttemptInProcess,
+			fmt.Errorf("forward: %w", bus.ErrPublishDenied)), false},
+		{"an earlier attempt in process followed by a message too large to publish", fmt.Errorf("%w: %w", errEarlierAttemptInProcess,
+			fmt.Errorf("forward: %w", bus.ErrTooLarge)), false},
+		{"an unacknowledged send followed by a refused resend", fmt.Errorf("%w: %w", bus.ErrUnacknowledged,
+			fmt.Errorf("forward: %w", bus.ErrRefused)), false},
 		{"a full stream", streamAnswered(503, 10077, "maximum bytes exceeded", bus.ErrStreamFull), false},
 		{"an id still in process", streamAnswered(409, 10158, "duplicate message id is in process", bus.ErrDuplicateInProcess), false},
 		{"a closed store", streamAnswered(503, 10077, "store is closed"), false},
@@ -87,6 +95,15 @@ func TestTheRoleLanesRefusalRulesAgree(t *testing.T) {
 			status := writeBusUnavailable(recorder, tc.err)
 			if refusedByRoute := status < http.StatusInternalServerError; refusedByRoute != tc.refused {
 				t.Errorf("the route answers %d, a refusal %v, want a refusal %v: the route and the list disagree", status, refusedByRoute, tc.refused)
+			}
+			if !tc.refused && (earlierAttemptInProcess(tc.err) || mayHaveStored(tc.err)) {
+				var answer listenerwire.APIError
+				if err := json.Unmarshal(recorder.Body.Bytes(), &answer); err != nil ||
+					status != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeMaybeStored ||
+					recorder.Header().Get("Retry-After") != "1" {
+					t.Errorf("the route answers %d %s with Retry-After %q, want 503 maybe_stored with Retry-After 1",
+						status, recorder.Body.String(), recorder.Header().Get("Retry-After"))
+				}
 			}
 		})
 	}

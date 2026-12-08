@@ -67,6 +67,7 @@ const (
 // the same event id, which A's host shows once.
 func TestARetryOfAWithdrawnLateForwardReachesTheRolesHolderOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("a prompt no-record withdrawal reaches the returning holder through the publish route", promptWithdrawalRetryReachesTheReturningHolder)
 	for _, row := range []struct {
 		name string
 		// noHolder withdraws the forward while no session holds the role, where every other row's

@@ -3427,6 +3427,8 @@ func TestListenerDeliveryHandler_RoleMessageHeldAtShutdownIsKept(t *testing.T) {
 // worker past the bound is not made at all (TestAForwardQueuedPastItsBoundIsKeptNotMade).
 func TestListenerDeliveryHandler_RoleMessageHeldToItsBoundIsForwardedOnceMoreUntilItsOutcomeIsKnown(t *testing.T) {
 	t.Parallel()
+	t.Run("a withdrawal read that crosses the hold bound starts no forward past the mark", withdrawalReadCrossesTheHoldBound)
+	t.Run("an in-process answer whose resend crosses the hold bound starts no resend", inProcessResendCrossesTheHoldBound)
 	// Inside the bound the forward once more is made again until one is stored, and that one's
 	// acknowledgement ends the message forwarded, with no keep and its slot freed. The lane dates
 	// the message by the listener's clock when it takes it; the second forward moves that clock to
@@ -4010,6 +4012,7 @@ func TestListenerDeliveryHandler_RoleForwardFailureEndsOnlyUnderARule(t *testing
 		{"a sealed stream", streamAnswered(400, 10109, "invalid operation on sealed stream"), false, true},
 		{"a refused envelope", fmt.Errorf("forward: %w", bus.ErrRefused), false, true},
 		{"a denied subject", fmt.Errorf("forward: %w", bus.ErrPublishDenied), false, true},
+		{"an earlier attempt in process followed by a denied resend", fmt.Errorf("%w: %w", errEarlierAttemptInProcess, bus.ErrPublishDenied), false, false},
 	}
 	for i, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

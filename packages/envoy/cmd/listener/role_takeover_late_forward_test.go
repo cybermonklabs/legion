@@ -33,6 +33,7 @@ import (
 // The control is the same rig with no hold: the forward is stored inside its wait and delivered.
 func TestAForwardStoredAfterItsFenceIsNoDeliveryAndTheResendReachesTheNewHolderOnce(t *testing.T) {
 	t.Parallel()
+	t.Run("a failed withdrawal read answers unavailable and the resend reaches the new holder once", withdrawalReadFailureAnswersUnavailable)
 	rig := newCrashRig(t)
 	const a, b, role = "ses_late_a", "ses_late_b", "late"
 	previous := rig.relayed(a, answerDone)

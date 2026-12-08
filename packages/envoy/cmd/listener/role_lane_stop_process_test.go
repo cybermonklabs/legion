@@ -582,11 +582,13 @@ func TestAListenerProcessStoppedWithRoleMessagesItsDrainLeavesUntakenCountsThem(
 			t.Errorf("message %s ended kept %d times, forwarded %d times and under the stop rule %d times, want under the stop rule once", item.EventID, kept, forwarded, len(stopRule))
 		}
 	}
-	// The drain's count includes the message its handler was on when it ran out (Subscription.Pending),
-	// which ends on its own after it, or with the process.
 	t.Logf("the drain counted %v untaken: %d of the %d messages were never taken, and %d taken ones ended with no line", pending, untaken, len(items), unended)
-	if unended > 1 || (int64(pending) != int64(untaken+unended) && int64(pending) != int64(untaken+1)) {
-		t.Fatalf("%d messages were never taken and %d taken ones ended with no line, where the drain counted %v untaken:\n%s", untaken, unended, pending, output)
+	if unended != 0 {
+		t.Fatalf("%d taken messages ended without their own line, want none:\n%s", unended, output)
+	}
+	if int64(pending) != int64(untaken) || counts[roleStopUntakenStatus] != int64(untaken) {
+		t.Fatalf("the drain counted %v untaken and the counter counted %d, want the %d messages never taken:\n%s",
+			pending, counts[roleStopUntakenStatus], untaken, output)
 	}
 	if exceptions := r.publishedExceptions(); len(exceptions) != 0 {
 		t.Fatalf("the listener published %d delivery exceptions, want none: %v", len(exceptions), exceptions)
