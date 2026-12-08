@@ -9,7 +9,7 @@ interface CardLineParts {
   /** Who asked and when (`[data-ask-card-asked]`), which has no box under a hidden ancestor. */
   readonly asked: RefObject<HTMLSpanElement | null>;
   /** The state label's dot where no kind leads, which the wide line draws in the label/copy
-   *  group and the narrow rows take out (`AskHeader`'s `LineLayout.labelDot`). */
+   *  group and the narrow rows take out (`AskHeader`'s `UNLED.labelDot`). */
   readonly dot: RefObject<HTMLSpanElement | null>;
   /** The line's end (`[data-ask-card-end]`). */
   readonly end: RefObject<HTMLDivElement | null>;
@@ -51,11 +51,9 @@ const AS_DRAWN: CardLineChoice = { split: false, stacked: false };
  *  a layout places a box's edges on, and over what summing their floating-point values loses. */
 const ROUNDING = 1 / 128;
 
-/** The inline styles that lay a part out at its least width, and whole on one line. */
 const LEAST: Readonly<Record<string, string>> = { flex: "none", width: "min-content" };
 const WHOLE: Readonly<Record<string, string>> = { flex: "none", width: "max-content" };
 
-/** A length `getComputedStyle` gives in px, and 0 for `normal`. */
 function px(length: string): number {
   return Number.parseFloat(length) || 0;
 }

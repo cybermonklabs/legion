@@ -24,10 +24,7 @@ const PILL =
 /** A pressable state's button is the pill's hit area: below 1280 px every button is a 44 px tap
  *  target (`styles.css`), and the pill inside keeps its own size; the focus ring is the pill's. */
 const HIT = "group inline-flex shrink-0 items-center justify-center outline-none";
-/** The words of the badge while a rewrite runs. */
 const REWRITING = "Rewriting…";
-/** The words of each state a reader presses: a rewrite Dispatch did not apply, a rewrite in
- *  place, and the original wording shown in its place. */
 const FAILED = "Rewrite failed";
 const REWRITTEN = "Rewritten";
 const ORIGINAL = "Original";

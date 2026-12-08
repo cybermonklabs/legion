@@ -20,6 +20,7 @@ import {
 import { LARGE_FONT, setDefaultFont } from "./default-font";
 import { setModelRules } from "./fake-model-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
+import { settledValue } from "./settled";
 import { expect, test } from "./test";
 import { asUser } from "./users";
 
@@ -103,18 +104,11 @@ function readRow(hand: Hand): Promise<Reading> {
 }
 
 /** The row once two readings a quarter second apart agree. */
-async function settled(hand: Hand): Promise<Reading> {
-  let last: Reading | undefined;
-  let done: Reading | undefined;
-  await expect(async () => {
-    const now = await readRow(hand);
-    const before = last;
-    last = now;
-    expect(before !== undefined && JSON.stringify(before) === JSON.stringify(now)).toBe(true);
-    done = now;
-  }).toPass({ intervals: [250], timeout: 5_000 });
-  if (done === undefined) throw new Error("no reading settled");
-  return done;
+function settled(hand: Hand): Promise<Reading> {
+  return settledValue("the phone card's top row and question measurements", () => readRow(hand), {
+    intervals: [250],
+    timeout: 5_000,
+  });
 }
 
 function expectInside(what: string, before: Reading, now: Reading): void {

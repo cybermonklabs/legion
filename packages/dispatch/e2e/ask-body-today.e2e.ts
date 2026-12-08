@@ -3,7 +3,7 @@
  *  it is, render the approval of a stored document version, and read back the answers, Keeps
  *  and anchored Changes the reader sends. The inventory reads the same records on both builds. */
 
-// DOM contract (INFRA-5702): data-ask-body and data-decision-card mark the shared roots.
+// DOM contract: data-ask-body and data-decision-card mark the shared roots.
 // AskCard still carries data-ask-card and the ask-<id> test id. The answer field is marked
 // data-ask-answer. Only real options carry data-ask-option. The body's type/state/copy group
 // stays first, followed by provenance above the question; time may take provenance's next line.

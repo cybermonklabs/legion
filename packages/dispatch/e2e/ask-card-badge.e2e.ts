@@ -70,10 +70,8 @@ import { asUser } from "./users";
  * Rewrite, and shown again, as it stood in Rewrite failed, the badge too, with nothing left out.
  * Rewritten after the second `w` is Rewritten before the first, part for part, the badge too.
  *
- * At the commit before the change this file fails: the badge stands in a row of its own under
- * the top row, so in Rewriting… its box lies under the top row and the question's top, and
- * every part under it, moves down by that row. A decision block's card stands under the
- * document's text, so there the options, the answer box and Answer move, and the text does not.
+ * The desktop reading-pane fixture at exactly 32rem also requires kind, provenance, state and
+ * copy to share one header line before Rewrite and through the full badge cycle.
  */
 
 /** How long the stand-in holds each answer, so the badge is read while it says Rewriting…. */
@@ -519,6 +517,36 @@ function expectAskerUnderFirstLine(what: string, reading: Reading): void {
     .toBe(true);
 }
 
+/** The wide fixture's kind, provenance and state/copy share one line, measured from their
+ *  boxes, with the entire header no taller than its copy control. */
+function expectOneHeaderLine(what: string, reading: Reading): void {
+  const parts: [string, Box | undefined][] = [
+    ["kind", reading.parts.kind],
+    ["who asked", reading.parts["who asked"]],
+    ["relative time", reading.parts["relative time"]],
+    ["state label", reading.parts["state label"]],
+    ["copy control", reading.parts["copy control"]],
+  ];
+  if (reading.badge !== null) parts.push(["badge", reading.badge.box]);
+  const boxes = parts.map(([, box]) => box);
+  const top = Math.max(...boxes.map((box) => box?.y ?? Number.NaN));
+  const bottom = Math.min(
+    ...boxes.map((box) => (box === undefined ? Number.NaN : box.y + box.height))
+  );
+  const row = reading.parts["top row"];
+  const copy = reading.parts["copy control"];
+  const drawn = parts.map(([name, box]) => `${name} ${shownBox(box)}`).join("; ");
+  expect
+    .soft(bottom - top, `${what}: kind, provenance, state and copy share one line (${drawn})`)
+    .toBeGreaterThan(SLACK);
+  expect
+    .soft(
+      (row?.height ?? Number.NaN) - (copy?.height ?? Number.NaN),
+      `${what}: the header is one copy-control line tall (top row ${shownBox(row)}; copy control ${shownBox(copy)})`
+    )
+    .toBeLessThanOrEqual(SLACK);
+}
+
 /** Holds every part `was` read, and its badge where it drew one, to its box in `now`, leaving
  *  out the numbers `exempt` names of a part. */
 function expectEveryBoxKept(
@@ -577,12 +605,14 @@ async function pressRewrite(
 }
 
 /** Optional inputs for one badge sequence: the tester's stamped title, its token owner's
- *  attribution, and the ask body's content width. A touch fixture also sets the viewport and
- *  browser default font after the surface opens, before any reading. */
+ *  attribution, the ask body's content width, and whether this fixture must keep one header
+ *  line. A touch fixture also sets the viewport and browser default font after the surface
+ *  opens, before any reading. */
 interface BadgeFixture {
   readonly actingFor?: { readonly login: string; readonly token: string };
   readonly askerTitle?: string;
   readonly bodyWidthRem?: number;
+  readonly oneLine?: boolean;
   readonly touchScreen?: {
     readonly height: number;
     readonly rootFontPx: number;
@@ -595,7 +625,7 @@ async function badgeOn(
   page: Page,
   surface: Surface,
   testInfo: TestInfo,
-  { actingFor, askerTitle, bodyWidthRem, touchScreen }: BadgeFixture = {}
+  { actingFor, askerTitle, bodyWidthRem, oneLine = false, touchScreen }: BadgeFixture = {}
 ): Promise<void> {
   await page.route(PICTURE_URL, (route) =>
     route.fulfill({
@@ -712,6 +742,7 @@ async function badgeOn(
     `${at("before Rewrite")}: the surface's expected absent header parts`
   ).toEqual(surface === "decision block" ? ["kind"] : []);
   expectAskerUnderFirstLine(at("before Rewrite"), before);
+  if (oneLine) expectOneHeaderLine(at("before Rewrite"), before);
   // Every later reading: who asked on its line as before Rewrite, and each optional part drawn
   // or absent as it was then.
   const read = async (state: string | null, what: string, shown = question) => {
@@ -728,6 +759,7 @@ async function badgeOn(
       );
     }
     expectAskerUnderFirstLine(what, reading);
+    if (oneLine) expectOneHeaderLine(what, reading);
     expect
       .soft(reading.absent, `${what}: the optional parts not drawn are those before Rewrite`)
       .toEqual(before.absent);
@@ -867,7 +899,10 @@ test("at exactly 32rem of reading-pane ask body the rewrite badge moves nothing 
 }, testInfo) => {
   const alice = await asUser(browser, "alice");
   try {
-    await badgeOn(await alice.newPage(), "reading pane", testInfo, { bodyWidthRem: 32 });
+    await badgeOn(await alice.newPage(), "reading pane", testInfo, {
+      bodyWidthRem: 32,
+      oneLine: true,
+    });
   } finally {
     await alice.close();
   }

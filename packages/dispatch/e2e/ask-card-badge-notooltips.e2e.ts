@@ -19,6 +19,7 @@ import {
 import { setModelRules } from "./fake-model-helpers";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { isPhone } from "./reading-pane";
+import { settledValue } from "./settled";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -105,18 +106,11 @@ function readHeader(hand: Hand): Promise<Reading> {
 }
 
 /** The header once two readings a quarter second apart agree. */
-async function settled(hand: Hand): Promise<Reading> {
-  let last: Reading | undefined;
-  let done: Reading | undefined;
-  await expect(async () => {
-    const now = await readHeader(hand);
-    const before = last;
-    last = now;
-    expect(before !== undefined && JSON.stringify(before) === JSON.stringify(now)).toBe(true);
-    done = now;
-  }).toPass({ intervals: [250], timeout: 5_000 });
-  if (done === undefined) throw new Error("no reading settled");
-  return done;
+function settled(hand: Hand): Promise<Reading> {
+  return settledValue("the NoTooltips header's boxes and uncut text", () => readHeader(hand), {
+    intervals: [250],
+    timeout: 5_000,
+  });
 }
 
 /** Each box of `now` that is not where it was in `before`, by more than `SLACK`. */

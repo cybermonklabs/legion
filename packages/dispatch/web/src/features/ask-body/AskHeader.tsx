@@ -541,96 +541,65 @@ const BADGE_ROOM = "grid *:col-start-1 *:row-start-1";
  *  the widest badge state decides whether the time and the badge take a line of their own. */
 const LINE_SIZES = "pointer-events-none invisible absolute inset-x-0 top-0 h-0 overflow-hidden";
 
-/** The classes of each part of the card's line (`CardAskHeader`) in one of its layouts. */
-interface LineLayout {
-  /** Who asked and when (`[data-ask-card-asked]`), and the classes it adds where tooltips are
-   *  drawn (`askedTips`). */
-  readonly asked: string;
-  readonly askedTips: string;
-  /** The asker's name, or a session's control, which gives up its width first. */
-  readonly asker: string;
-  /** The line's end (`[data-ask-card-end]`). */
-  readonly end: string;
-  /** Provenance's leading dot, which the narrow rows take out. */
-  readonly hidden: string;
-  /** The kind, where it leads the line. */
-  readonly kind: string;
-  /** The state label and the copy control. */
-  readonly label: string;
-  /** The state label's dot where no kind precedes it, which the narrow rows take out. */
-  readonly labelDot: string;
-  /** What holds the kind and who asked: a box clipped at its start on the wide line, and no box
-   *  of its own in the rows, so both groups take the grid's whole width. */
-  readonly left: string;
-  /** The room the label and the copy control are drawn over on the wide line, which the narrow
-   *  rows take out. */
-  readonly room: string;
+/** A part's cached narrow rows, then those rows with overrides from 32rem of ask body.
+ *  Slot 0 keeps the rows where the measured wide line cannot fit (`useCardLineFit`). */
+type LinePart = readonly [rows: string, responsive: string];
+
+function linePart(rows: string, wide: string): LinePart {
+  return [rows, `${rows} ${wide}`];
 }
 
-/** Who asked and when below 32rem of ask body: the grid's whole second row, as tall as what it
+/** Who asked and when in the narrow rows: the grid's whole second row, as tall as what it
  *  holds. Each of its parts is the copy control's height, so the row is one such line, or two
  *  where the time and the badge take a line of their own (`useCardLineFit`'s `split`); inside
  *  `NoTooltips` a name or a time that wraps adds the lines it takes. */
-const NARROW_ASKED =
-  "@max-[32rem]/ask-body:col-span-full @max-[32rem]/ask-body:row-start-2 @max-[32rem]/ask-body:w-full @max-[32rem]/ask-body:max-w-none";
+const NARROW_ASKED = "col-span-full row-start-2 w-full max-w-none";
+const NARROW_END = "relative grid basis-full grid-cols-[minmax(0,1fr)_auto]";
+const NARROW_LABEL = "col-start-2 row-start-1 min-h-(--copy-box)";
 
-/** A header led by the kind, as the ask body's width lays it out. Below 32rem of ask body, the
- *  kind and the label/copy group take the grid's first row and provenance takes its full second
- *  row. From 32rem the kind and the label/copy room float beside provenance, the wide layout. */
-const LED: LineLayout = {
-  asked: `${NARROW_ASKED} @min-[32rem]/ask-body:min-w-min`,
-  askedTips: "max-w-max grow basis-[min-content]",
-  asker: "grow basis-[min-content]",
-  end: "relative block basis-full @max-[32rem]/ask-body:grid @max-[32rem]/ask-body:grid-cols-[minmax(0,1fr)_auto]",
-  hidden: "@max-[32rem]/ask-body:hidden",
-  kind: `@max-[32rem]/ask-body:col-start-1 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:self-start @min-[32rem]/ask-body:float-left ${KIND_GAP} @min-[32rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]`,
-  label:
-    "absolute top-0 right-0 @max-[32rem]/ask-body:static @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box)",
-  labelDot: "contents @max-[32rem]/ask-body:hidden",
-  left: `${CLIPPED_START} flow-root @max-[32rem]/ask-body:contents @max-[32rem]/ask-body:[clip-path:none]`,
-  room: "flex @max-[32rem]/ask-body:hidden",
-};
+/** The left wrapper's clip (`CLIPPED_START`) only while it has a box on the wide line, never
+ *  while the narrow rows draw its contents directly in the grid. */
+const WIDE_CLIPPED_START = "@min-[32rem]/ask-body:[clip-path:inset(-64px_-64px_-64px_-2px)]";
 
-/** A decision block's card has no kind. Below 32rem it uses the same two rows, with only the
- *  state label and copy control on the first. From 32rem provenance stays at the left and the
- *  label/copy group at the right of their shared line. */
-const UNLED: LineLayout = {
-  asked: NARROW_ASKED,
+/** A header led by the kind: kind and label/copy on the first narrow row, provenance on the
+ *  second. From 32rem, where the measured line fits, kind and label/copy room float beside
+ *  provenance. Only this layout draws the kind, its room and provenance's leading dot. */
+const LED = {
+  asked: linePart(NARROW_ASKED, "@min-[32rem]/ask-body:w-auto @min-[32rem]/ask-body:min-w-min"),
+  askedTips: linePart(
+    "",
+    "@min-[32rem]/ask-body:max-w-max @min-[32rem]/ask-body:grow @min-[32rem]/ask-body:basis-[min-content]"
+  ),
+  asker: linePart("grow basis-[min-content]", ""),
+  end: linePart(NARROW_END, "@min-[32rem]/ask-body:block"),
+  hidden: linePart("hidden", "@min-[32rem]/ask-body:inline"),
+  kind: linePart(
+    "col-start-1 row-start-1 self-start",
+    `@min-[32rem]/ask-body:float-left ${KIND_GAP} @min-[32rem]/ask-body:mb-[calc((var(--copy-box)_-_1.5rem)/2)]`
+  ),
+  label: linePart(
+    NARROW_LABEL,
+    "@min-[32rem]/ask-body:absolute @min-[32rem]/ask-body:top-0 @min-[32rem]/ask-body:right-0 @min-[32rem]/ask-body:min-h-0"
+  ),
+  left: linePart("contents", `${WIDE_CLIPPED_START} @min-[32rem]/ask-body:flow-root`),
+  room: linePart("hidden", "@min-[32rem]/ask-body:flex"),
+} as const satisfies Record<string, LinePart>;
+
+/** A decision block's card has no kind. It keeps the same narrow rows, with only state/copy
+ *  on the first. From 32rem, where the measured line fits, provenance stays at the left and
+ *  state/copy at the right of their shared line. Only this layout draws the state label's dot. */
+const UNLED = {
+  asked: linePart(NARROW_ASKED, "@min-[32rem]/ask-body:w-auto"),
   askedTips: LED.askedTips,
-  asker: "@max-[32rem]/ask-body:grow @max-[32rem]/ask-body:basis-[min-content]",
-  end: "relative flex basis-full items-start gap-x-1 @max-[32rem]/ask-body:grid @max-[32rem]/ask-body:grid-cols-[minmax(0,1fr)_auto]",
-  hidden: LED.hidden,
-  kind: "",
-  label:
-    "ml-auto @max-[32rem]/ask-body:col-start-2 @max-[32rem]/ask-body:row-start-1 @max-[32rem]/ask-body:min-h-(--copy-box)",
-  labelDot: LED.labelDot,
-  left: `${CLIPPED_START} flex min-w-0 flex-wrap items-start gap-x-3 @max-[32rem]/ask-body:contents @max-[32rem]/ask-body:[clip-path:none]`,
-  room: LED.room,
-};
-
-/** The two rows `LED` draws below 32rem, at every width: its narrow classes without their
- *  condition and none of its wide ones. From 32rem the line takes them where its wide line
- *  cannot hold all its parts with the widest state of the rewrite badge (`useCardLineFit`). */
-const LED_STACKED: LineLayout = {
-  asked: "col-span-full row-start-2 w-full max-w-none",
-  askedTips: "",
-  asker: LED.asker,
-  end: "relative grid basis-full grid-cols-[minmax(0,1fr)_auto]",
-  hidden: "hidden",
-  kind: "col-start-1 row-start-1 self-start",
-  label: "col-start-2 row-start-1 min-h-(--copy-box)",
-  labelDot: "hidden",
-  left: "contents",
-  room: "hidden",
-};
-
-/** The two rows `UNLED` draws below 32rem, at every width, as `LED_STACKED` draws `LED`'s. */
-const UNLED_STACKED: LineLayout = {
-  ...LED_STACKED,
-  end: "relative grid basis-full items-start gap-x-1 grid-cols-[minmax(0,1fr)_auto]",
-  kind: "",
-  label: "ml-auto col-start-2 row-start-1 min-h-(--copy-box)",
-};
+  asker: linePart(LED.asker[0], "@min-[32rem]/ask-body:grow-0 @min-[32rem]/ask-body:basis-auto"),
+  end: linePart(`${NARROW_END} items-start gap-x-1`, "@min-[32rem]/ask-body:flex"),
+  label: linePart(`ml-auto ${NARROW_LABEL}`, "@min-[32rem]/ask-body:min-h-0"),
+  labelDot: linePart("hidden", "@min-[32rem]/ask-body:contents"),
+  left: linePart(
+    LED.left[0],
+    `${WIDE_CLIPPED_START} @min-[32rem]/ask-body:flex @min-[32rem]/ask-body:min-w-0 @min-[32rem]/ask-body:flex-wrap @min-[32rem]/ask-body:items-start @min-[32rem]/ask-body:gap-x-3`
+  ),
+} as const satisfies Record<string, LinePart>;
 
 /**
  * The ask body's header groups, in reading order: the host's kind and optional approval/urgency
@@ -649,8 +618,8 @@ const UNLED_STACKED: LineLayout = {
  * the widest state of the rewrite badge with its margin (`RewriteBadgeSizes`), and the
  * label/copy group, each at the size the page draws it, touch floor included. The kind,
  * provenance and state/copy group then share the first line. Where the line cannot hold them
- * all, the header keeps the narrow lines at that width too (`LED_STACKED`, `UNLED_STACKED`). A
- * line handed no badge - an approval request's - keeps the wide layout from 32rem, where
+ * all, the header keeps the same narrow rows by leaving out `LED`'s or `UNLED`'s wide overrides.
+ * A line handed no badge - an approval request's - keeps the wide layout from 32rem, where
  * provenance moves below the floats if its least width does not fit beside them.
  *
  * On every body, where the width provenance has cannot hold who asked - at its least outside
@@ -702,13 +671,14 @@ function CardAskHeader({
   // A decision block's frame supplies the kind; its card still keeps the narrow provenance row.
   const leads = leading !== null && leading !== undefined;
   const fit = useCardLineFit({ badged: badge != null, led: leads, whole: !tooltips });
-  const lines = fit.stacked ? (leads ? LED_STACKED : UNLED_STACKED) : leads ? LED : UNLED;
+  const lines = leads ? LED : UNLED;
+  const slot = fit.stacked ? 0 : 1;
   // The asker's name keeps its whole text in the DOM. Outside `NoTooltips` it is one line
   // clamped at its end, with the whole name as its title: the clamp's min-content width is its
   // text floor (`min-w-4`), where `truncate` would ask for the whole name, so the name gives up
   // width first without making the whole name its minimum. Inside it no title gives back what
   // a clamp cut, so the name is a value that breaks anywhere and wraps inside its own element.
-  const askerPart = `max-w-max ${lines.asker}`;
+  const askerPart = `max-w-max ${lines.asker[slot]}`;
   const askerName = (name: ReactNode, part = "") => (
     <span
       className={
@@ -790,12 +760,12 @@ function CardAskHeader({
           its clipping, wide floats and hidden label/copy room are the wide layout's (`LED`).
           DOM order stays kind, provenance, state/copy, then the question. */}
       <div
-        className={`min-w-0 text-xs leading-(--copy-box) ${lines.end} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
+        className={`min-w-0 text-xs leading-(--copy-box) ${lines.end[slot]} ${tooltips ? `shrink-0 whitespace-nowrap ${textMutedOnSurface}` : ON_PAGE.quiet}`}
         data-ask-card-end=""
         data-quote-skip=""
         ref={fit.parts.end}
       >
-        <span className={lines.left}>
+        <span className={lines.left[slot]}>
           {leads && labelled ? (
             // The room the label and the copy control take at the right of the end's first line:
             // the same dot, the label's words in the label's own type and padding, and a box of
@@ -804,7 +774,7 @@ function CardAskHeader({
             // CSS's, so it holds no text of its own to read or to find.
             <span
               aria-hidden="true"
-              className={`invisible float-right ml-1 h-(--copy-box) items-center gap-x-1 ${lines.room}`}
+              className={`invisible float-right ml-1 h-(--copy-box) items-center gap-x-1 ${LED.room[slot]}`}
               ref={fit.parts.room}
             >
               {label === null ? null : (
@@ -821,7 +791,7 @@ function CardAskHeader({
           ) : null}
           {leads ? (
             <span
-              className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${lines.kind}`}
+              className={`flex flex-wrap items-center gap-x-1 ${LEADING_WORDS} ${LED.kind[slot]}`}
               ref={fit.parts.kind}
             >
               {leading}
@@ -829,11 +799,11 @@ function CardAskHeader({
           ) : null}
           {!facts.provenance || ask === undefined ? null : (
             <span
-              className={`flex min-w-0 items-start ${lines.asked} ${tooltips ? lines.askedTips : ""}`}
+              className={`flex min-w-0 items-start ${lines.asked[slot]} ${tooltips ? lines.askedTips[slot] : ""}`}
               data-ask-card-asked=""
               ref={fit.parts.asked}
             >
-              {leads ? <span className={`${SEPARATOR} ${lines.hidden}`}>{dot}</span> : null}
+              {leads ? <span className={`${SEPARATOR} ${LED.hidden[slot]}`}>{dot}</span> : null}
               {/* Who asked, then the time with the badge after it, on one line, or on two where
                   they do not fit it with the widest badge state (`fit.split`). Outside
                   `NoTooltips` one-line names and times are centred on each other, so their tops
@@ -883,7 +853,7 @@ function CardAskHeader({
         </span>
         {!labelled ? null : (
           <span
-            className={`flex shrink-0 items-center gap-x-1 ${lines.label}`}
+            className={`flex shrink-0 items-center gap-x-1 ${lines.label[slot]}`}
             ref={fit.parts.label}
           >
             {label === null ? null : (
@@ -891,7 +861,7 @@ function CardAskHeader({
                 {leads ? (
                   dot
                 ) : (
-                  <span className={lines.labelDot} ref={fit.parts.dot}>
+                  <span className={UNLED.labelDot[slot]} ref={fit.parts.dot}>
                     {dot}
                   </span>
                 )}
