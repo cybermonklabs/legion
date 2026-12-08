@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
-	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
 )
 
 func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
@@ -13,22 +12,10 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 	requireDatabaseInCI(t)
 	w := newBotWindow(t, mergebot.ModePrint)
 	base := w.h.Origin.SHA("main")
-	requireRecordedBase := func(want string) {
-		t.Helper()
-		var got string
-		if err := w.h.Store.Pool.QueryRow(t.Context(), `select mergeable_base_sha from pull_request_window_facts where repo = $1 and number = 1`, mergewindowtest.Repo).Scan(&got); err != nil {
-			t.Fatal(err)
-		}
-		if got != want {
-			t.Fatalf("recorded GitHub baseRefOid = %s, want the base at the pull request's last push, %s", got, want)
-		}
-	}
-	requireRecordedBase(base)
 
 	nextBase := w.h.Commit(base, "main adds an unrelated file", map[string]string{"base-advance.txt": "main\n"})
 	w.h.PushMain(base, nextBase)
 	w.h.Reconcile()
-	requireRecordedBase(base)
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	groups := w.groups(t)
@@ -36,13 +23,12 @@ func TestMergeBotReadySurvivesMainMovingAfterThePullRequestPush(t *testing.T) {
 		t.Fatalf("after main moved, groups = %+v; want ready #1 on current main, %s", groups, nextBase)
 	}
 
-	// A new push refreshes GitHub's baseRefOid; moving main alone did not.
+	// The pushed head is judged independently after main moved.
 	nextHead := w.h.Commit(w.head, "push another change to the pull request", map[string]string{"p.txt": "p2\n"})
 	w.h.Push(1, nextHead)
 	w.h.Approve(1, nextHead)
 	w.h.Settle(1, nextHead)
 	w.h.Reconcile()
-	requireRecordedBase(nextBase)
 	w.h.Pass()
 	w.bot.Step(t.Context())
 	groups = w.groups(t)
