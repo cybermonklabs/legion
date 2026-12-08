@@ -1,4 +1,5 @@
-import { randomBytes } from "node:crypto"
+import { createHash, randomBytes } from "node:crypto"
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs"
 import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
@@ -15,6 +16,8 @@ import { join } from "node:path"
  *
  * Layout under the session's directory: `waiting/<order>-<random>.json` is a message nobody took,
  * `taken/` holds what the hook took and `queued/` what the server handed to `codex queue`.
+ * `contexts/` and `sent/` hold what the session was handed, by the text Codex received
+ * (`inboxDeliveries`).
  */
 export interface CodexInboxItem {
   readonly content: string
@@ -180,6 +183,20 @@ export async function takeInbox(
       // Unreadable once taken: nothing else will try it.
     }
   }
+  if (taker === "hook" && taken.length > 0) {
+    // Kept before the hook prints the context, so before Codex writes it into the rollout. The
+    // messages are taken whether or not the record is kept: a context with no record shows as
+    // one row of the hook's, and the messages still reach the model.
+    try {
+      await recordContext(
+        directory,
+        taken.map(({ item }) => item),
+      )
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      process.stderr.write(`envoy: codex inbox: a hook context's record was not kept: ${reason}\n`)
+    }
+  }
   return taken
 }
 
@@ -189,13 +206,6 @@ const INBOX_CONTEXT_HEADER =
 
 /** How a person's own message starts, before its Dispatch message id. */
 const DISPATCH_ITEM_PREFIX = "A person wrote to you from Dispatch (message "
-
-const DISPATCH_ITEM_PATTERN = DISPATCH_ITEM_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-
-/** Where one message of the context ends: a blank line before a person's message or an Envoy
- *  card, never an arbitrary blank line inside a message's words. */
-const ITEM_BOUNDARY = new RegExp(`\\n\\n(?=${DISPATCH_ITEM_PATTERN}|envoy:\\n[ \\t])`)
-const DISPATCH_ITEM = new RegExp(`^${DISPATCH_ITEM_PATTERN}([^\\n)]+)\\):\\n`)
 
 /** The text a `PostToolUse` hook hands Codex for messages it took: each message whole, in order,
  *  under one line saying where they came from. A person's own message says it is theirs, since
@@ -211,19 +221,169 @@ export function inboxContext(items: readonly CodexInboxItem[]): string {
   ].join("\n\n")
 }
 
-/** The messages `inboxContext` wrote into `text`, in order, or undefined where `text` is no hook
- *  context. An item read back holds no `eventId`, which the context does not carry. */
-export function readInboxContext(text: string): CodexInboxItem[] | undefined {
-  const header = `${INBOX_CONTEXT_HEADER}\n\n`
-  if (!text.startsWith(header)) return undefined
-  return text
-    .slice(header.length)
-    .split(ITEM_BOUNDARY)
-    .map((item): CodexInboxItem => {
-      const dispatch = DISPATCH_ITEM.exec(item)
-      const dispatchMessageId = dispatch?.[1]
-      return dispatch === null || dispatchMessageId === undefined
-        ? { content: item }
-        : { content: item.slice(dispatch[0].length), dispatchMessageId }
-    })
+/**
+ * The longest a `codex queue` run is let go on before it is killed (`queueMessage`,
+ * `./codex-cli`), and so the latest after the plugin started handing a message over that Codex
+ * makes the message's client id.
+ */
+export const QUEUE_RUN_MAX_MS = 30_000
+
+/** What this plugin handed `codex queue` as one text: whose message it was, and whether
+ *  `fitArgument` (`./codex-cli`) cut it, so that the text ends with the line naming the file that
+ *  holds all of it. */
+export interface CodexQueuedDelivery {
+  readonly eventId?: string
+  readonly dispatchMessageId?: string
+  readonly cut?: true
+}
+
+/** One message handed to `codex queue`, with when the plugin started handing it over. */
+interface SentRecord extends CodexQueuedDelivery {
+  readonly at: number
+}
+
+/**
+ * What the inbox of one session handed Codex, read back by the text Codex received, so that a row
+ * of the session's rollout is named from the delivery that made it and never from its words: a
+ * person can type or paste every word this plugin writes, a card, a Dispatch item's line, a hook
+ * context's header, and none of the evidence kept here.
+ */
+export interface CodexDeliveries {
+  /** The messages the hook handed Codex, in order, as the context `text`, or undefined where this
+   *  session's hook handed it no such text. */
+  context(text: string): readonly CodexInboxItem[] | undefined
+  /** Whose message the user message `text` with the client id `clientId` is, where this plugin
+   *  handed it to `codex queue`, or undefined where it did not. */
+  queued(text: string, clientId: string | undefined): CodexQueuedDelivery | undefined
+}
+
+/** The deliveries of a session this plugin handed nothing. */
+export const NO_DELIVERIES: CodexDeliveries = {
+  context: () => undefined,
+  queued: () => undefined,
+}
+
+/** The name a record of `text` is kept under: the sha256 of the text, which is read once. */
+function digestOf(text: string): string {
+  return createHash("sha256").update(text).digest("hex")
+}
+
+function readRecord(file: string): unknown {
+  try {
+    return JSON.parse(readFileSync(file, "utf8"))
+  } catch {
+    return undefined
+  }
+}
+
+/** Keeps the messages `items` that one hook context handed Codex, as `inboxContext` wrote them,
+ *  under the digest of that text. Two contexts of the same text hold the same messages. */
+async function recordContext(directory: string, items: readonly CodexInboxItem[]): Promise<void> {
+  const contexts = join(directory, "contexts")
+  await mkdir(contexts, { recursive: true, mode: 0o700 })
+  const file = join(contexts, `${digestOf(inboxContext(items))}.json`)
+  const temporary = join(contexts, `.${randomBytes(4).toString("hex")}.tmp`)
+  await writeFile(temporary, JSON.stringify({ items }), { mode: 0o600 })
+  await rename(temporary, file)
+}
+
+/**
+ * Keeps that this plugin is about to hand `codex queue` the text `text` for `item`, at `at`, under
+ * the session's inbox `directory`, before the run starts, so the record is there before Codex can
+ * write the message into the rollout. Each text's records are one file, rewritten whole and
+ * synchronously, so two writes of one process never interleave.
+ */
+export function recordQueued(
+  directory: string,
+  text: string,
+  item: CodexInboxItem,
+  at: number = Date.now(),
+): void {
+  const sentDirectory = join(directory, "sent")
+  mkdirSync(sentDirectory, { recursive: true, mode: 0o700 })
+  const file = join(sentDirectory, `${digestOf(text)}.json`)
+  const kept = record(readRecord(file))?.["sent"]
+  const sent: SentRecord[] = [
+    ...(Array.isArray(kept) ? (kept as SentRecord[]) : []),
+    {
+      at,
+      ...(text === item.content ? {} : { cut: true as const }),
+      ...(item.eventId === undefined ? {} : { eventId: item.eventId }),
+      ...(item.dispatchMessageId === undefined
+        ? {}
+        : { dispatchMessageId: item.dispatchMessageId }),
+    },
+  ]
+  const temporary = join(sentDirectory, `.${randomBytes(4).toString("hex")}.tmp`)
+  writeFileSync(temporary, JSON.stringify({ sent }), { mode: 0o600 })
+  renameSync(temporary, file)
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined
+}
+
+/**
+ * When the version-7 UUID `id` was made, in Unix milliseconds (its first 48 bits, RFC 9562
+ * section 5.7), or undefined for any other id. `codex queue` gives the message it queues a client
+ * id it makes with `Uuid::now_v7()` (tui/src/session_queue_commands.rs in Codex 0.154.0), which
+ * the UserMessage keeps as `client_id`; a message a person types at Codex's terminal carries a
+ * version-4 one, and Codex's own input, such as a realtime delegation, none.
+ */
+export function uuidV7Time(id: string): number | undefined {
+  if (id.length !== 36 || id[14] !== "7" || [8, 13, 18, 23].some((at) => id[at] !== "-")) {
+    return undefined
+  }
+  const hex = `${id.slice(0, 8)}${id.slice(9, 13)}`
+  for (const character of hex) {
+    if (!"0123456789abcdefABCDEF".includes(character)) return undefined
+  }
+  return Number.parseInt(hex, 16)
+}
+
+/**
+ * What the inbox at `directory` handed its session (`CodexDeliveries`), read from its records at
+ * each ask, so a record kept after a first ask is found at the next one and a restart reads what
+ * the live process read. A user message is a queued one where a record of its very text names a
+ * run that started at most `QUEUE_RUN_MAX_MS` before Codex made the message's version-7 client
+ * id, and not after: each run makes its own id, so each record names one message, and a person
+ * who types the same text gets an id of another version.
+ */
+export function inboxDeliveries(directory: string): CodexDeliveries {
+  return {
+    context(text) {
+      const items = record(readRecord(join(directory, "contexts", `${digestOf(text)}.json`)))?.[
+        "items"
+      ]
+      if (!Array.isArray(items)) return undefined
+      const read: CodexInboxItem[] = []
+      for (const item of items) {
+        const fields = record(item)
+        if (typeof fields?.["content"] !== "string") return undefined
+        read.push(fields as unknown as CodexInboxItem)
+      }
+      return inboxContext(read) === text ? read : undefined
+    },
+    queued(text, clientId) {
+      const made = clientId === undefined ? undefined : uuidV7Time(clientId)
+      if (made === undefined) return undefined
+      const sent = record(readRecord(join(directory, "sent", `${digestOf(text)}.json`)))?.["sent"]
+      if (!Array.isArray(sent)) return undefined
+      for (const entry of sent) {
+        const fields = record(entry)
+        const at = fields?.["at"]
+        if (typeof at !== "number" || made < at || made > at + QUEUE_RUN_MAX_MS) continue
+        const eventId = fields?.["eventId"]
+        const dispatchMessageId = fields?.["dispatchMessageId"]
+        return {
+          ...(fields?.["cut"] === true ? { cut: true as const } : {}),
+          ...(typeof eventId === "string" ? { eventId } : {}),
+          ...(typeof dispatchMessageId === "string" ? { dispatchMessageId } : {}),
+        }
+      }
+      return undefined
+    },
+  }
 }

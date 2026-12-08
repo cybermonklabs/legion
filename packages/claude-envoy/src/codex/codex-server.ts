@@ -53,9 +53,15 @@ import { processStarted, SessionIdentity } from "../session-identity"
 import { sessionTitle } from "../session-title"
 import { gatedStderr } from "../stop-gates"
 import { type CodexAgentStream, startCodexAgentStream } from "./codex-agent-stream"
-import { askSideQuestion, type CodexCommand, codexProcessEnv, queueMessage } from "./codex-cli"
+import {
+  askSideQuestion,
+  type CodexCommand,
+  codexProcessEnv,
+  fitArgument,
+  queueMessage,
+} from "./codex-cli"
 import { createCodexDelivery } from "./codex-delivery"
-import { codexInboxDirectory, discardWaiting } from "./codex-inbox"
+import { codexInboxDirectory, discardWaiting, inboxDeliveries, recordQueued } from "./codex-inbox"
 import {
   acceptingCodexOwner,
   type CodexServerEntry,
@@ -96,7 +102,7 @@ import {
   followTranscript,
   latestTurnCwd,
   type TranscriptFollower,
-  transcriptEvents,
+  transcriptReader,
 } from "./codex-transcript"
 import { createCodexUserTurnRouter } from "./codex-user-turns"
 
@@ -1031,14 +1037,14 @@ function startCodexThreadRuntime(
     const runningSession = (): string => record.session_id
     const codexDelivery = createCodexDelivery({
       inboxDirectory: (sessionId) => codexInboxDirectory(stateDirectory, sessionId),
-      queue: async (text) => {
+      queue: async (item) => {
         if (legacy === undefined) await requireActive()
-        await queueMessage(
-          command(),
-          runningSession(),
-          text,
-          join(stateDirectory, "codex-long-messages"),
-        )
+        const running = runningSession()
+        const message = fitArgument(item.content, join(stateDirectory, "codex-long-messages"))
+        // Kept before the run, so the transcript reader finds whose message it is however soon
+        // Codex writes it.
+        recordQueued(codexInboxDirectory(stateDirectory, running), message, item)
+        await queueMessage(command(), running, message)
       },
       sessionId: runningSession,
       warn,
@@ -1072,16 +1078,18 @@ function startCodexThreadRuntime(
     // An end the watcher saw before the delivery existed.
     if (recordEnded) codexDelivery.sessionEnded()
 
-    /** Reads the transcript of the session now bound into the delivery's turn state and the live
-     *  view, from its first line; a `/new` starts this again on the new session's transcript. */
-    const follow = (path: string | null): void => {
+    /** Reads the transcript of the session `sessionId` into the delivery's turn state and the
+     *  live view, from its first line, naming each row it delivered from that session's own
+     *  inbox; a `/new` starts this again on the new session's transcript and inbox. */
+    const follow = (sessionId: string, path: string | null): void => {
       follower?.stop()
       follower = undefined
       if (path === null) return
+      const read = transcriptReader(inboxDeliveries(codexInboxDirectory(stateDirectory, sessionId)))
       follower = followTranscript(
         path,
         (line) => {
-          for (const event of transcriptEvents(line)) {
+          for (const event of read(line)) {
             if (event.kind === "turn-started") codexDelivery.turnStarted()
             else if (event.kind === "turn-ended") {
               void codexDelivery.turnEnded().catch((error: unknown) => warn(messageFor(error)))
@@ -1096,7 +1104,7 @@ function startCodexThreadRuntime(
     moveTo = (next) => {
       void codexDelivery.rebind(recordEnded).catch((error: unknown) => warn(messageFor(error)))
       stream?.rebind(next.session_id)
-      follow(next.transcript_path)
+      follow(next.session_id, next.transcript_path)
     }
 
     await requireActive()
@@ -1169,7 +1177,7 @@ function startCodexThreadRuntime(
           : { admitted: (next: string) => admission.admitted(next) }),
       })
       // Learn the turn state before accepting forwarded deliveries through the listener.
-      follow(bound.transcript_path)
+      follow(bound.session_id, bound.transcript_path)
       if (generation !== undefined) {
         const published =
           bound.codex_started !== null &&
@@ -1219,7 +1227,6 @@ function startCodexThreadRuntime(
               )
               return active === null ? undefined : codexDispatchClient(active, ms)
             },
-            expect: (text, messageId) => stream?.expect(text, messageId),
             reply,
             sessionId: () => id.id,
             state,
@@ -1237,7 +1244,7 @@ function startCodexThreadRuntime(
       await requireActive()
     }
     runtime = { client, clientInstanceID, identity: id, session }
-    if (follower === undefined) follow(bound.transcript_path)
+    if (follower === undefined) follow(bound.session_id, bound.transcript_path)
 
     ready = true
     // A `/new` the record watcher saw while the session was starting.

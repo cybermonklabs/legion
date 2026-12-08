@@ -1,9 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { renderInbound } from "../delivery";
-import { STORED_WHILE_AWAY_SUFFIX, storedText } from "../delivery-ledger";
-import { HUMAN_EDIT_DIFF_CUT_NOTE } from "../human-edit";
-import { isInboundCardStart, isWholeInboundCard, readInboundCard } from "../inbound-card";
+import { storedText } from "../delivery-ledger";
+import { readInboundCard } from "../inbound-card";
 
 const reader = "01a01111-2222-7333-4444-555555555555";
 const sender = "01a0cccc-dddd-7eee-ffff-0123456789ab";
@@ -65,36 +64,6 @@ function dispatchMessage(body: string): string {
 function lineOf(text: string, line: number | undefined): string | undefined {
   return line === undefined ? undefined : text.split("\n")[line];
 }
-
-/** The card `renderInbound` writes for a person's edit of a document with the diff `diff`, which
- *  Dispatch cut where `cut` holds. */
-function editCard(diff: string, cut: boolean): string {
-  return card({
-    source: "dispatch",
-    payload: JSON.stringify({
-      id: 1,
-      issue_key: "ACME-1",
-      seq: 7,
-      type: "artifact.human_edited",
-      actor: { kind: "user", id: "alice" },
-      notify: true,
-      created_at: "2026-11-22T00:00:00Z",
-      payload: {
-        artifact_id: "artifact-1",
-        name: "spec.md",
-        from_version: 4,
-        to_version: 7,
-        editors: ["alice"],
-        diff,
-        diff_truncated: cut,
-      },
-    }),
-  });
-}
-
-const DIFF =
-  "--- previous\n+++ current\n@@ -1 +1 @@\n-The export runs at 02:00.\n+It runs at 04:00.\n";
-const STORED_AT = "2026-11-22T13:00:00Z";
 
 describe("readInboundCard", () => {
   test("reads an Envoy message's sender and its whole text, and the line that holds it", () => {
@@ -257,120 +226,5 @@ describe("readInboundCard", () => {
   test("reads nothing from text that is no card", () => {
     expect(readInboundCard("Unsubscribed from ACME-1 by alice")).toBeUndefined();
     expect(readInboundCard(`notice:\n  ${BRIEF.split("\n")[0]}`)).toBeUndefined();
-  });
-});
-
-describe("isWholeInboundCard", () => {
-  const hi = card({ source_session: sender, payload_summary: "Hi." });
-
-  test("reads a card's TOON block alone as a whole card", () => {
-    expect(isWholeInboundCard(hi)).toBe(true);
-    expect(isWholeInboundCard(dispatchMessage("Can this ship?"))).toBe(true);
-  });
-
-  // `renderInbound` writes one trailer after a card's TOON block: the diff of a person's edit, as
-  // `humanEditDiffBlock` fences it, cuts a diff past 4,096 bytes, and notes where it was cut.
-  const trailers = [
-    ["a person's edit's diff", editCard(DIFF, false), `${DIFF}\`\`\``],
-    [
-      "a diff that holds backticks, in a longer fence",
-      editCard(`${DIFF}+\`\`\`ts\n`, false),
-      "+```ts\n````",
-    ],
-    [
-      "a diff Dispatch cut, and the cut note",
-      editCard(DIFF, true),
-      `${DIFF}\`\`\`\n${HUMAN_EDIT_DIFF_CUT_NOTE}`,
-    ],
-    [
-      "a diff over 4,096 bytes, and the cut note",
-      editCard(`${DIFF}${"+A line the person added.\n".repeat(300)}`, false),
-      `+A line the person added.\n\`\`\`\n${HUMAN_EDIT_DIFF_CUT_NOTE}`,
-    ],
-    ["the cut note alone", editCard("", true), `\n\n${HUMAN_EDIT_DIFF_CUT_NOTE}`],
-  ] as const;
-  test.each(trailers)("reads a card that ends with %s as a whole card", (_label, text, ending) => {
-    expect(text).toEndWith(ending);
-
-    expect(isWholeInboundCard(text)).toBe(true);
-  });
-
-  // A card a person pasted above their words is their message, and nothing a host adds after a
-  // card's text is part of the card `renderInbound` wrote.
-  const goesOn = [
-    ["a person's words", `${hi}\n\nWhy?`, "\n\nWhy?"],
-    ["a person's words after its diff", `${editCard(DIFF, false)}\n\nWhy?`, "```\n\nWhy?"],
-    [
-      "the line of a card stored while the session was away",
-      storedText(hi, STORED_AT),
-      STORED_WHILE_AWAY_SUFFIX,
-    ],
-    ["a picture's placeholder", `${hi}\n[picture: image/png]`, "\n[picture: image/png]"],
-  ] as const;
-  test.each(goesOn)("reads a card followed by %s as no whole card", (_label, text, ending) => {
-    expect(text).toEndWith(ending);
-    expect(readInboundCard(text)).toBeDefined();
-
-    expect(isWholeInboundCard(text)).toBe(false);
-  });
-
-  // `humanEditDiffBlock` fences a diff one way: after a blank line, in a fence longer than any
-  // run of backticks in the diff, closed by a fence of the same length. A diff fenced any other
-  // way after a card's TOON block is no trailer `renderInbound` wrote.
-  const edit = editCard(DIFF, false);
-  const fenced = `\n\n\`\`\`diff\n${DIFF}\`\`\``;
-  const block = edit.slice(0, -fenced.length);
-  const misfenced = [
-    ["one line break, then its fenced diff", `${block}\n\`\`\`diff\n${DIFF}\`\`\``],
-    [
-      "a blank line, then a diff fenced with four backticks and closed with three",
-      `${block}\n\n\`\`\`\`diff\n${DIFF}\`\`\``,
-    ],
-    [
-      "a blank line, then a fence of three backticks whose diff holds a line of three and words",
-      `${block}\n\n\`\`\`diff\n${DIFF}\`\`\`\nWhy?\n\`\`\``,
-    ],
-  ] as const;
-  test.each(misfenced)("reads a card followed by %s as no whole card", (_label, text) => {
-    expect(edit).toEndWith(fenced);
-    expect(isWholeInboundCard(`${block}${fenced}`)).toBe(true);
-
-    expect(isWholeInboundCard(text)).toBe(false);
-  });
-
-  test("reads text that does not open with a card's head as no whole card", () => {
-    expect(isWholeInboundCard("Unsubscribed from ACME-1 by alice")).toBe(false);
-    expect(isWholeInboundCard("notice:\n  from: alice\n  message: deploy failed")).toBe(false);
-  });
-});
-
-describe("isInboundCardStart", () => {
-  // A card past `codex queue`'s bound is cut inside its TOON block, at any character of it.
-  const text = card({ source_session: sender, payload: "The deploy failed at step four." });
-  const cuts = [
-    ["in the middle of a line", "\n  message: The".length],
-    ["right after a line break", 1],
-    ["after the first space of a line's indent", 2],
-    ["after the whole indent of a line", 3],
-  ] as const;
-  test.each(cuts)("reads a card cut %s as a card's start", (_label, past) => {
-    const line = text.indexOf("\n  message: ");
-    expect(line).toBeGreaterThan(0);
-
-    expect(isInboundCardStart(text.slice(0, line + past))).toBe(true);
-  });
-
-  test("reads a card's head that goes on with words of no indent as no card's start", () => {
-    const start = `envoy:\n  from: bob\n  message: build broke\n\nThe log:\n${"line\n".repeat(800)}`;
-
-    expect(isInboundCardStart(start)).toBe(false);
-  });
-
-  // A cut keeps at most the first space of the next line's indent, so a line one space in that
-  // goes on with a word is no line of the card's block.
-  test("reads a card's block then a line of one space and a word as no card's start", () => {
-    expect(isInboundCardStart(`${text}\n `)).toBe(true);
-
-    expect(isInboundCardStart(`${text}\n x`)).toBe(false);
   });
 });

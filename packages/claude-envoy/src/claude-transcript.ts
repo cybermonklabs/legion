@@ -359,6 +359,10 @@ function nativeAppend(
   } else {
     return undefined
   }
+  // Claude Code records the source of each prompt a row became, and none on a row of its own such
+  // as a `!` command's output, whose words a prompt can hold too (`ModEvent`'s `submitted`, which
+  // the mod stamps on the live row).
+  const submitted = type === "user" && typeof data["promptSource"] === "string"
   return {
     event: {
       door,
@@ -369,6 +373,7 @@ function nativeAppend(
         isObject(data["origin"]) && typeof data["origin"]["kind"] === "string"
           ? (data["origin"] as unknown as AppendEvent["origin"])
           : { kind: "unclassified" },
+      ...(submitted && { submitted }),
       uuid,
     },
     requiresVisibility,

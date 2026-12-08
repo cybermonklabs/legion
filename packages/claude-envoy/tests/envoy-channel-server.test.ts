@@ -463,7 +463,6 @@ async function paneSendHarness(
                   ...(dispatchMessageId === undefined ? {} : { eventId: dispatchMessageId }),
                 })
               },
-              expect: () => undefined,
             })
           }
           return createUserTurnRouter({

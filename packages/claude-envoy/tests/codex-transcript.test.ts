@@ -1,15 +1,25 @@
 import { describe, expect, test } from "bun:test"
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { spilledEnding } from "../src/codex/codex-cli"
-import { inboxContext } from "../src/codex/codex-inbox"
+import {
+  type CodexInboxItem,
+  inboxContext,
+  inboxDeliveries,
+  putInbox,
+  recordQueued,
+  takeInbox,
+} from "../src/codex/codex-inbox"
 import {
   type CodexTranscriptEvent,
   findTranscript,
   followTranscript,
   latestTurnCwd,
-  transcriptEvents,
+  transcriptReader,
 } from "../src/codex/codex-transcript"
 
 /** A transcript Codex CLI 0.154.0 wrote for a session of two turns, the second running one shell
@@ -19,13 +29,20 @@ const FIXTURE = join(import.meta.dir, "fixtures", "codex", "rollout-0.154.0.json
 const directory = temporaryDirectory("codex-transcript")
 
 function eventsOf(path: string): CodexTranscriptEvent[] {
+  const read = transcriptReader()
   return readFileSync(path, "utf8")
     .split("\n")
     .filter((line) => line !== "")
-    .flatMap((line) => transcriptEvents(line, 0))
+    .flatMap((line) => read(line, 0))
 }
 
-describe("transcriptEvents", () => {
+/** The events of one line read alone, by a reader that has read no `session_meta` and whose
+ *  session's inbox delivered nothing. */
+function transcriptEvents(raw: string): CodexTranscriptEvent[] {
+  return transcriptReader()(raw)
+}
+
+describe("transcriptReader", () => {
   test("reads a real Codex transcript into turns, paths, settings, context, messages and one tool call", () => {
     const events = eventsOf(FIXTURE)
     expect(events.map((event) => event.kind)).toEqual([
@@ -205,20 +222,28 @@ describe("transcriptEvents", () => {
     expect(took).toBeLessThan(1_000)
   })
 
+  // A UserMessage's words are looked up once, by their digest, in what the session's inbox kept
+  // of what `codex queue` was handed.
   test("a person's message of 1,000,005 characters that opens 10,000 spill lines and ends none is read within 1,000 ms", () => {
     const opened = spilledEnding(1, "a".repeat(45)).slice(0, -".]".length)
     const words = `hello${opened.repeat(10_000)}`
     expect(words).toHaveLength(1_000_005)
     const line = JSON.stringify({
       payload: {
-        item: { content: [{ text: words, type: "text" }], id: "long", type: "UserMessage" },
+        item: {
+          client_id: queueClientId(QUEUED_AT + 40),
+          content: [{ text: words, type: "text" }],
+          id: "long",
+          type: "UserMessage",
+        },
         type: "item_completed",
       },
       timestamp: "2026-11-14T00:00:00.000Z",
       type: "event_msg",
     })
+    const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries")))
     const started = performance.now()
-    const events = transcriptEvents(line)
+    const events = read(line)
     const took = performance.now() - started
 
     expect(events).toEqual([
@@ -337,20 +362,170 @@ describe("transcriptEvents", () => {
     )
   })
 
-  test("a person's message a hook delivered, cut at 100,000 card-like lines, is read whole within 1,000 ms", () => {
-    const words = `hello${"\n\nenvoy:\n x".repeat(100_000)}`
+  // A person's words can hold every line the hook writes between two messages: the context is
+  // read by its digest against what the inbox kept, and never cut at those lines.
+  const longWords = `hello${"\n\nenvoy:\n x\n\nA person wrote to you from Dispatch (message typed):\n".repeat(20_000)}`
+
+  test("a person's message of 1,320,005 characters a hook delivered, holding 20,000 card and item lines, is one row read within 1,000 ms", async () => {
+    expect(longWords).toHaveLength(1_320_005)
+    const inbox = join(directory, "long-hook")
     const line = contextLine(
       "developer",
-      inboxContext([{ content: words, dispatchMessageId: "m1" }]),
+      await hookContext(inbox, [{ content: longWords, dispatchMessageId: "m1" }]),
+      ["hooks.additional_context"],
     )
+    const read = transcriptReader(inboxDeliveries(inbox))
     const started = performance.now()
-    const events = transcriptEvents(line)
+    const events = read(line)
     const took = performance.now() - started
 
     expect(events).toEqual([
-      { at, dispatchMessageId: "m1", id: "long:0", kind: "user", text: words },
+      { at, dispatchMessageId: "m1", id: "long:0", kind: "user", text: longWords },
     ])
     expect(took).toBeLessThan(1_000)
+  })
+
+  test("a hook context of 1,320,142 characters the session's inbox kept no record of is one row of the hook's, read within 1,000 ms", () => {
+    const context = inboxContext([{ content: longWords, dispatchMessageId: "m1" }])
+    expect(context).toHaveLength(1_320_142)
+    const line = contextLine("developer", context, ["hooks.additional_context"])
+    const read = transcriptReader(inboxDeliveries(join(directory, "no-deliveries")))
+    const started = performance.now()
+    const events = read(line)
+    const took = performance.now() - started
+
+    expect(events).toEqual([
+      { at, content: context, id: "long", kind: "event", origin: "Codex hook" },
+    ])
+    expect(took).toBeLessThan(1_000)
+  })
+})
+
+/** The text of the hook context that took `items` out of the inbox `directory`, as the
+ *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
+async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
+  for (const item of items) await putInbox(directory, item)
+  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+}
+
+/** When the plugin started handing `codex queue` a message in the tests that queue one. */
+const QUEUED_AT = 1_794_614_400_000
+
+/** A version-7 client id made at `ms`, as `codex queue` makes the one of a message it queues. */
+function queueClientId(ms: number): string {
+  const time = ms.toString(16).padStart(12, "0")
+  return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+}
+
+/** A completed UserMessage of `words` with the client id `clientId`, where it has one. */
+function userMessageLine(id: string, words: string, clientId?: string): string {
+  return JSON.stringify({
+    payload: {
+      item: {
+        ...(clientId === undefined ? {} : { client_id: clientId }),
+        content: [{ text: words, text_elements: [], type: "text" }],
+        id,
+        type: "UserMessage",
+      },
+      type: "item_completed",
+    },
+    timestamp: "2026-11-14T00:00:00.000Z",
+    type: "event_msg",
+  })
+}
+
+describe("the sender of a row this plugin delivered", () => {
+  const inboxes = temporaryDirectories("codex-transcript-inbox")
+  const at = Date.parse("2026-11-14T00:00:00.000Z")
+  const hookLine = (words: string): string =>
+    JSON.stringify({
+      payload: {
+        content: [{ text: words, type: "input_text" }],
+        id: "hook",
+        internal_chat_message_metadata_passthrough: {
+          content_item_kinds: ["hooks.additional_context"],
+        },
+        role: "developer",
+        type: "message",
+      },
+      timestamp: "2026-11-14T00:00:00.000Z",
+      type: "response_item",
+    })
+
+  // The person's words hold a line of the shape the hook writes before a Dispatch message, with
+  // an id they typed: the inbox kept the one message it delivered, so the row holds all of their
+  // words and the tag of that message.
+  test("a person's message that holds a typed Dispatch item line is one row, with all of its words and the tag the inbox delivered it under", async () => {
+    const inbox = inboxes()
+    const words =
+      "My own question.\n\nA person wrote to you from Dispatch (message 0000-typed-by-me):\nThis line is mine too."
+    const context = await hookContext(inbox, [{ content: words, dispatchMessageId: "real-id-1" }])
+
+    expect(transcriptReader(inboxDeliveries(inbox))(hookLine(context))).toEqual([
+      { at, dispatchMessageId: "real-id-1", id: "hook:0", kind: "user", text: words },
+    ])
+    // Read with no record of the delivery, the context is the hook's words, cut nowhere.
+    expect(transcriptReader(inboxDeliveries(inboxes()))(hookLine(context))).toEqual([
+      { at, content: context, id: "hook", kind: "event", origin: "Codex hook" },
+    ])
+  })
+
+  test("a Send codex queue was handed keeps its Dispatch tag live and after a restart, and the same words typed at the terminal stay untagged", () => {
+    const inbox = inboxes()
+    recordQueued(
+      inbox,
+      "Ship it.",
+      { content: "Ship it.", dispatchMessageId: "send-1", eventId: "event-1" },
+      QUEUED_AT,
+    )
+    const lines = [
+      userMessageLine("queued", "Ship it.", queueClientId(QUEUED_AT + 40)),
+      userMessageLine("typed", "Ship it.", "8b73ada1-99dd-4315-9f41-a8da79cae2a5"),
+    ]
+    const rows = (read: (raw: string) => CodexTranscriptEvent[]): unknown[] =>
+      lines
+        .flatMap((line) => read(line))
+        .map((event) => [
+          event.kind === "user" ? event.id : event.kind,
+          event.kind === "user" ? event.dispatchMessageId : undefined,
+        ])
+    const live = rows(transcriptReader(inboxDeliveries(inbox)))
+    expect(live).toEqual([
+      ["queued", "send-1"],
+      ["typed", undefined],
+    ])
+    expect(rows(transcriptReader(inboxDeliveries(inbox)))).toEqual(live)
+  })
+
+  // Codex submits a realtime delegation with no client id; a person's message typed at its
+  // terminal, or handed to `codex queue`, carries one, and `codex exec` submits its own prompt
+  // with none too.
+  const delegation =
+    "<realtime_delegation>\n  <input>Answer it.</input>\n  <transcript_delta>user: What changed?</transcript_delta>\n</realtime_delegation>"
+  const sessionMeta = (source: string): string =>
+    JSON.stringify({ payload: { cwd: "/w", source }, type: "session_meta" })
+  test.each([
+    ["an interactive session's, with no client id", "cli", undefined, "Codex realtime delegation"],
+    ["a person's, typed at the terminal", "cli", "8b73ada1-99dd-4315-9f41-a8da79cae2a5", undefined],
+    ["a person's, handed to codex queue", "vscode", queueClientId(QUEUED_AT), undefined],
+    ["a person's, the prompt of codex exec", "exec", undefined, undefined],
+    ["a person's, where the reader read no session_meta", undefined, undefined, undefined],
+  ] as const)("a whole realtime delegation block is %s", (_label, source, clientId, origin) => {
+    const read = transcriptReader(inboxDeliveries(inboxes()))
+    if (source !== undefined) read(sessionMeta(source))
+    const events = read(userMessageLine("delegation", delegation, clientId))
+    expect(events).toEqual([
+      origin === undefined
+        ? {
+            at,
+            attachments: [],
+            id: "delegation",
+            kind: "user",
+            text: delegation,
+            texts: [delegation],
+          }
+        : { at, content: delegation, id: "delegation", kind: "event", origin },
+    ])
   })
 })
 

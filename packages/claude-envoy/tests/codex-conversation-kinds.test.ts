@@ -11,12 +11,24 @@ import {
   PICTURE_PLACEHOLDER,
 } from "@legion/contracts"
 import { renderInbound } from "@legion/envoy-client/delivery"
-import { temporaryDirectory } from "@legion/test-fixtures/temporary-directories"
+import {
+  temporaryDirectories,
+  temporaryDirectory,
+} from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
-import { type CodexAgentStream, startCodexAgentStream } from "../src/codex/codex-agent-stream"
+import { startCodexAgentStream } from "../src/codex/codex-agent-stream"
 import { fitArgument, spilledEnding } from "../src/codex/codex-cli"
-import { type CodexInboxItem, inboxContext } from "../src/codex/codex-inbox"
-import { transcriptEvents } from "../src/codex/codex-transcript"
+import {
+  type CodexDeliveries,
+  type CodexInboxItem,
+  inboxContext,
+  inboxDeliveries,
+  NO_DELIVERIES,
+  putInbox,
+  recordQueued,
+  takeInbox,
+} from "../src/codex/codex-inbox"
+import { transcriptReader } from "../src/codex/codex-transcript"
 import { FakeNats } from "./channel-session-harness"
 
 const SESSION = "codex-conversation-kinds"
@@ -40,7 +52,7 @@ interface ExpectedRow {
   readonly item?: number
 }
 
-// This is the expected conversation, not a list of transcriptEvents or a copy of its switch.
+// This is the expected conversation, not a list of the reader's events or a copy of its switch.
 // Each key names the source entry in the committed rollout, and an entry with no id of its own,
 // such as a compaction checkpoint, by its type and ordinal. Missing entries must publish no row.
 const expected: Record<string, readonly ExpectedRow[]> = {
@@ -308,20 +320,18 @@ async function viewer(now = 1_794_614_360_000) {
   return { nats, stream, frames, watch }
 }
 
-/** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time.
- *  `prepare` runs once the viewer watches, before the first line. */
+/** The rows a watched viewer shows for the rollout lines `input`, each stamped with one time,
+ *  read with what the session's inbox kept of its deliveries (`deliveries`). */
 async function rowsFor(
   input: readonly object[],
-  prepare?: (stream: CodexAgentStream) => void,
+  deliveries: CodexDeliveries = NO_DELIVERIES,
 ): Promise<RowFrame[]> {
   const host = await viewer()
   try {
     await host.watch()
-    prepare?.(host.stream)
+    const read = transcriptReader(deliveries)
     for (const line of input)
-      for (const event of transcriptEvents(
-        JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line }),
-      ))
+      for (const event of read(JSON.stringify({ timestamp: "2026-11-14T00:00:00Z", ...line })))
         host.stream.event(event)
     return rowFrames(host.frames())
   } finally {
@@ -329,6 +339,62 @@ async function rowsFor(
     await host.nats.close()
   }
 }
+
+/** A session's inbox for one test, and what it keeps of the deliveries made into it. */
+const inboxes = temporaryDirectories("codex-kinds-inbox")
+
+/** The text of the hook context that took `items` out of the inbox `directory`, as the
+ *  `PostToolUse` hook takes them (`takeInbox`), which keeps what the context delivered. */
+async function hookContext(directory: string, items: readonly CodexInboxItem[]): Promise<string> {
+  for (const item of items) await putInbox(directory, item)
+  return inboxContext((await takeInbox(directory, "hook")).map(({ item }) => item))
+}
+
+/** A version-7 client id made at `ms`, as `codex queue` makes the one of a message it queues. */
+function queueClientId(ms: number): string {
+  const time = ms.toString(16).padStart(12, "0")
+  return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+}
+
+/** When the plugin started handing `codex queue` a message in the tests that queue one. */
+const QUEUED_AT = 1_794_614_400_000
+
+/** A UserMessage of `words` that `codex queue` was handed for `item`, kept in the inbox
+ *  `directory` as the server keeps it before the run (`recordQueued`). */
+function queuedMessage(directory: string, id: string, words: string, item: CodexInboxItem): object {
+  recordQueued(directory, words, item, QUEUED_AT)
+  return userMessage(id, words, queueClientId(QUEUED_AT + 40))
+}
+
+/** The session's inbox for the committed rollout: the hook context of `inbox-wrapper` and the
+ *  two messages `codex queue` was handed while the session was idle, each kept as the plugin
+ *  keeps it when it delivers them. */
+const kindsInbox = temporaryDirectory("codex-kinds-rollout-inbox")
+beforeAll(async () => {
+  const wrapper = rollout.find((line) => line.payload.id === "inbox-wrapper")?.payload.content[0]
+  const context = await hookContext(kindsInbox, [
+    {
+      content:
+        "Mid-turn Dispatch words\nA person wrote to you from Dispatch (message quoted):\nNot an item boundary\nenvoy: is a word here\n\nThe sentence envoy: is not a card.",
+      dispatchMessageId: "dispatch-hook",
+    },
+    {
+      content:
+        "envoy:\n  from: dispatch\n  dispatch:\n    type: issue.updated\n    payload:\n      issue_key: EXAMPLE-1\n      body: Mid-turn card about /work/new-project",
+      eventId: "event-hook-card",
+    },
+  ])
+  if (context !== wrapper?.text) throw new Error("the hook context is not the rollout's")
+  const envoy =
+    "envoy:\n  from: peer-session\n  message: Idle Envoy words\n  note: sender note\n  body_note: body note"
+  recordQueued(kindsInbox, envoy, { content: envoy, eventId: "event-idle" }, 1_794_614_355_900)
+  recordQueued(
+    kindsInbox,
+    "Idle Dispatch words",
+    { content: "Idle Dispatch words", dispatchMessageId: "dispatch-idle", eventId: "event-send" },
+    1_794_614_358_500,
+  )
+})
 
 let live: AgentStreamFrame[]
 let perLine: RowFrame[][]
@@ -339,17 +405,14 @@ beforeAll(async () => {
   try {
     await host.watch()
     perLine = lines.map((): RowFrame[] => [])
+    // The live process and the one after a restart read the rollout each with a reader of its
+    // own, and share only what the session's inbox kept.
+    const read = transcriptReader(inboxDeliveries(kindsInbox))
+    const reread = transcriptReader(inboxDeliveries(kindsInbox))
     for (const [index, raw] of lines.entries()) {
-      // The router does this before delivering a Send, idle or while the hook takes it.
-      if (cases[index]?.id === "idle-dispatch")
-        host.stream.expect("Idle Dispatch words", "dispatch-idle")
-      if (cases[index]?.id === "inbox-wrapper")
-        host.stream.expect("Mid-turn Dispatch words", "dispatch-hook")
       const before = host.nats.published.length
-      for (const event of transcriptEvents(raw)) {
-        host.stream.event(event)
-        restart.stream.event(event)
-      }
+      for (const event of read(raw)) host.stream.event(event)
+      for (const event of reread(raw)) restart.stream.event(event)
       for (const frame of rowFrames(host.frames(before))) {
         const line = frame.kind === "message" ? (lineOfRow.get(frame.message.id) ?? index) : index
         perLine[line]?.push(frame)
@@ -464,30 +527,23 @@ describe("the Codex conversation while a viewer watches", () => {
   })
 })
 
-test("reloading the plugin replays the same messages, ids and order; only the idle Send loses its expect-only tag", () => {
+// A restart reads the rollout again with what the session's inbox kept, so each row the plugin
+// delivered keeps its sender: the idle Send its Dispatch tag, which no word of the row holds.
+test("reloading the plugin replays the same messages, ids, order and senders, the idle Send's Dispatch tag among them", () => {
   const rows = rowFrames(live)
   const replay = rowFrames(restarted.frames)
   expect(replay).toHaveLength(rows.length)
-  const idle = rows.find(
-    (frame) => frame.kind === "message" && frame.message.id === "idle-dispatch",
-  )
-  const idleReplay = replay.find(
-    (frame) => frame.kind === "message" && frame.message.id === "idle-dispatch",
-  )
-  expect(idle).toMatchObject({ message: { dispatchMessageId: "dispatch-idle" } })
-  expect(
-    idleReplay?.kind === "message" ? idleReplay.message.dispatchMessageId : "missing",
-  ).toBeUndefined()
   const messages = (frames: readonly RowFrame[]): unknown[] =>
-    frames.map((frame) => {
-      if (frame.kind !== "message") return frame.result
-      const { dispatchMessageId, ...message } = frame.message
-      return message.id === "idle-dispatch" ? message : { ...message, dispatchMessageId }
-    })
+    frames.map((frame) => (frame.kind === "message" ? frame.message : frame.result))
   expect(messages(replay)).toEqual(messages(rows))
-  expect(
-    replay.find((frame) => frame.kind === "message" && frame.message.id === "inbox-wrapper:0"),
-  ).toMatchObject({ message: { dispatchMessageId: "dispatch-hook" } })
+  for (const [id, dispatchMessageId] of [
+    ["idle-dispatch", "dispatch-idle"],
+    ["inbox-wrapper:0", "dispatch-hook"],
+  ] as const) {
+    expect(
+      replay.find((frame) => frame.kind === "message" && frame.message.id === id),
+    ).toMatchObject({ message: { dispatchMessageId } })
+  }
 })
 
 test("publishes the committed browser frames without writing a fixture during a normal run", () => {
@@ -784,85 +840,56 @@ test("shows each item of one user context message that bundles AGENTS.md and the
   expect(environment.words).not.toContain("BUNDLED-AGENTS-WORDS")
 })
 
-test("drops a hook Send's expected tag rather than tagging a later identical terminal message", async () => {
-  const wrapper = inboxContext([{ content: "repeat", dispatchMessageId: "hook-send" }])
+// The inbox keeps the Send the hook delivered with the context that delivered it, so only that
+// context's row is the Send's: a person who types the same words at the terminal later gets their
+// own untagged row.
+test("tags a hook Send's own row and not a later identical terminal message", async () => {
+  const inbox = inboxes()
+  const wrapper = await hookContext(inbox, [{ content: "repeat", dispatchMessageId: "hook-send" }])
   const frames = await rowsFor(
     [
-      {
-        type: "response_item",
-        payload: {
-          type: "message",
-          id: "wrapper",
-          role: "developer",
-          content: [{ type: "input_text", text: wrapper }],
-        },
-      },
-      {
-        type: "event_msg",
-        payload: {
-          type: "item_completed",
-          item: {
-            type: "UserMessage",
-            id: "terminal-repeat",
-            content: [{ type: "text", text: "repeat" }],
-          },
-        },
-      },
+      developerContext("wrapper", "hooks.additional_context", wrapper),
+      userMessage("terminal-repeat", "repeat", TYPED_CLIENT_ID),
     ],
-    (stream) => stream.expect("repeat", "hook-send"),
+    inboxDeliveries(inbox),
   )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map((message) => message.dispatchMessageId)).toEqual(["hook-send", undefined])
 })
 
 test("keeps hiding every local path the session has had once a newer turn changes them, without changing cards or terminal words", async () => {
-  const frames = await rowsFor([
-    { type: "session_meta", payload: { cwd: "/home/first" } },
-    {
-      type: "response_item",
-      payload: {
-        type: "message",
-        id: "first",
-        role: "developer",
-        content: [{ type: "input_text", text: "From /home/first" }],
-      },
-    },
-    {
-      type: "turn_context",
-      payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
-    },
-    {
-      type: "response_item",
-      payload: {
-        type: "message",
-        id: "second",
-        role: "developer",
-        content: [{ type: "input_text", text: "/home/first /home/second /home/second-extra" }],
-      },
-    },
-    {
-      type: "event_msg",
-      payload: {
-        type: "item_completed",
-        item: {
-          type: "UserMessage",
-          id: "card",
-          content: [{ type: "text", text: "envoy:\n  message: From /home/second" }],
+  const inbox = inboxes()
+  const card = "envoy:\n  message: From /home/second"
+  const frames = await rowsFor(
+    [
+      { type: "session_meta", payload: { cwd: "/home/first" } },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "first",
+          role: "developer",
+          content: [{ type: "input_text", text: "From /home/first" }],
         },
       },
-    },
-    {
-      type: "event_msg",
-      payload: {
-        type: "item_completed",
-        item: {
-          type: "UserMessage",
-          id: "person",
-          content: [{ type: "text", text: "From /home/second" }],
+      {
+        type: "turn_context",
+        payload: { cwd: "/home/second", workspace_roots: ["/home/second", "/home/second-extra"] },
+      },
+      {
+        type: "response_item",
+        payload: {
+          type: "message",
+          id: "second",
+          role: "developer",
+          content: [{ type: "input_text", text: "/home/first /home/second /home/second-extra" }],
         },
       },
-    },
-  ])
+      queuedMessage(inbox, "card", card, { content: card, eventId: "card-event" }),
+      userMessage("person", "From /home/second"),
+    ],
+    inboxDeliveries(inbox),
+  )
   const messages = frames.flatMap((frame) => (frame.kind === "message" ? [frame.message] : []))
   expect(messages.map((message) => message.parts)).toEqual([
     [
@@ -1334,13 +1361,26 @@ test("shows the other rows of a message whose turn ends with no UserMessage, and
   ])
 })
 
-/** A completed UserMessage of `words`, as Codex records what was typed or queued. */
-function userMessage(id: string, words: string): object {
+/** A completed UserMessage of `words`, as Codex records what was typed or queued, with the client
+ *  id `clientId` where it has one: a version-4 one where a person typed it at Codex's terminal,
+ *  a version-7 one where `codex queue` was handed it (`queueClientId`). */
+function userMessage(id: string, words: string, clientId?: string): object {
   return {
     type: "event_msg",
-    payload: { type: "item_completed", item: { type: "UserMessage", id, content: [typed(words)] } },
+    payload: {
+      type: "item_completed",
+      item: {
+        type: "UserMessage",
+        id,
+        ...(clientId === undefined ? {} : { client_id: clientId }),
+        content: [typed(words)],
+      },
+    },
   }
 }
+
+/** The client id a message typed at Codex's terminal carries (version 4). */
+const TYPED_CLIENT_ID = "8b73ada1-99dd-4315-9f41-a8da79cae2a5"
 
 const ENVOY_CARD = "envoy:\n  from: alice\n  message: deploy failed"
 
@@ -1398,11 +1438,15 @@ const cardEndings = [
   ["the cut note alone", editCard("", true), "\n\n(diff cut at 4,096 bytes)"],
 ] as const
 test.each(cardEndings)(
-  "shows a whole Envoy card block that ends with %s as the Envoy row",
+  "shows a whole Envoy card block that ends with %s, which codex queue was handed, as the Envoy row",
   async (_label, words, ending) => {
     expect(words.startsWith("envoy:\n")).toBe(true)
     expect(words.endsWith(ending)).toBe(true)
-    const frames = await rowsFor([userMessage("whole-card", words)])
+    const inbox = inboxes()
+    const frames = await rowsFor(
+      [queuedMessage(inbox, "whole-card", words, { content: words, eventId: "edit-event" })],
+      inboxDeliveries(inbox),
+    )
     expect(shownRows(frames)).toEqual([
       {
         id: "e:whole-card",
@@ -1415,11 +1459,46 @@ test.each(cardEndings)(
   },
 )
 
-/** The message rows of one hook context that delivered `items`, by Dispatch tag, id and parts. */
-async function hookRows(items: readonly CodexInboxItem[]) {
-  const frames = await rowsFor([
-    developerContext("wrapper", "hooks.additional_context", inboxContext(items)),
-  ])
+// A whole card a person typed or pasted has no record of the plugin's that holds its text and
+// its client id, whatever the session's inbox kept of the same card queued earlier: a person's
+// message typed at Codex's terminal carries a version-4 client id, and a queued message's
+// version-7 id falls inside the run that queued it. A record in another session's inbox names
+// none of this session's rows.
+const typedCards = [
+  ["typed at the terminal", TYPED_CLIENT_ID, "this"],
+  ["with no client id", undefined, "this"],
+  ["with a client id made after the run ended", queueClientId(QUEUED_AT + 30_001), "this"],
+  ["queued for another session", queueClientId(QUEUED_AT + 40), "other"],
+] as const
+test.each(typedCards)(
+  "shows a whole Envoy card block a person sent %s as their own row, with all of its words",
+  async (_label, clientId, inboxOf) => {
+    const words = editCard(DIFF, false)
+    const session = inboxes()
+    const other = inboxes()
+    recordQueued(inboxOf === "this" ? session : other, words, { content: words }, QUEUED_AT)
+    const frames = await rowsFor(
+      [userMessage("typed-card", words, clientId)],
+      inboxDeliveries(session),
+    )
+    expect(shownRows(frames)).toEqual([
+      { id: "typed-card", parts: [{ type: "text", text: words }] },
+    ])
+  },
+)
+
+/** The message rows, by Dispatch tag, id and parts, of one hook context that took `items` out of
+ *  the inbox `delivering`, read with what the session's inbox `reading` kept. */
+async function hookRows(
+  items: readonly CodexInboxItem[],
+  delivering: string = inboxes(),
+  reading: string = delivering,
+) {
+  const context = await hookContext(delivering, items)
+  const frames = await rowsFor(
+    [developerContext("wrapper", "hooks.additional_context", context)],
+    inboxDeliveries(reading),
+  )
   return frames.flatMap((frame) =>
     frame.kind === "message"
       ? [
@@ -1433,30 +1512,33 @@ async function hookRows(items: readonly CodexInboxItem[]) {
   )
 }
 
-// The hook's context cuts its messages apart at each blank line before `envoy:` and an indented
-// line (`readInboxContext`), which a person's own words can hold. The inbox writes only whole
-// cards, so the piece that is none shows every piece since the person's message to be theirs.
+// The inbox keeps each message the hook delivered whole, so a person's message holds every word
+// they wrote, cards they pasted, blank lines and a line that reads as a Dispatch item's own
+// among them, and the Envoy message after it keeps its place and its sender.
 const pastedCards = [
-  ["one card", `Look at this:\n\n${ENVOY_CARD}\n\nWhat should we do?`, 2],
+  ["a card they pasted", `Look at this:\n\n${ENVOY_CARD}\n\nWhat should we do?`],
   [
-    "two cards",
+    "two cards they pasted",
     `Compare:\n\n${ENVOY_CARD}\n\nenvoy:\n  from: bob\n  message: deploy passed\n\nWhich one?`,
-    3,
+  ],
+  [
+    "a Dispatch item's line they typed",
+    "My own question.\n\nA person wrote to you from Dispatch (message 0000-typed-by-me):\nThis line is mine too.",
   ],
 ] as const
 test.each(pastedCards)(
-  "gives a person's message the hook delivered back the %s its context cut off, with the words after",
-  async (_label, words, card) => {
+  "shows a person's message the hook delivered with %s as one row of all of its words",
+  async (_label, words) => {
     expect(
       await hookRows([
         { content: words, dispatchMessageId: "hook-send" },
-        { content: "envoy:\n  from: carol\n  message: on it" },
+        { content: "envoy:\n  from: carol\n  message: on it", eventId: "carol-event" },
       ]),
     ).toEqual([
       { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: words }] },
       {
         dispatchMessageId: undefined,
-        id: `e:wrapper:${card}`,
+        id: "e:wrapper:1",
         parts: [
           { type: "text", text: `Envoy message from carol${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
           { type: "text", text: "on it" },
@@ -1466,18 +1548,57 @@ test.each(pastedCards)(
   },
 )
 
-test("keeps a whole card block that does not read as a card out of the hook-delivered message before it", async () => {
+// Two Sends the hook delivered at once are two rows, each with its own tag, though the first one's
+// words hold the very line the hook wrote before the second.
+test("shows two Sends one hook context delivered as two rows, though the first quotes the second's own line", async () => {
+  const first =
+    "First.\n\nA person wrote to you from Dispatch (message second-send):\nStill the first."
+  expect(
+    await hookRows([
+      { content: first, dispatchMessageId: "first-send" },
+      { content: "Second.", dispatchMessageId: "second-send" },
+    ]),
+  ).toEqual([
+    { dispatchMessageId: "first-send", id: "wrapper:0", parts: [{ type: "text", text: first }] },
+    {
+      dispatchMessageId: "second-send",
+      id: "wrapper:1",
+      parts: [{ type: "text", text: "Second." }],
+    },
+  ])
+})
+
+test("shows an Envoy message the hook delivered that reads as no card under Envoy, apart from the Send before it", async () => {
   const block = 'envoy:\n  message: "unterminated'
   expect(
-    await hookRows([{ content: "Hi.", dispatchMessageId: "hook-send" }, { content: block }]),
+    await hookRows([
+      { content: "Hi.", dispatchMessageId: "hook-send" },
+      { content: block, eventId: "block-event" },
+    ]),
   ).toEqual([
     { dispatchMessageId: "hook-send", id: "wrapper:0", parts: [{ type: "text", text: "Hi." }] },
     {
       dispatchMessageId: undefined,
       id: "e:wrapper:1",
       parts: [
-        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: `Envoy message${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
         { type: "text", text: block },
+      ],
+    },
+  ])
+})
+
+// Only a context this session's own hook handed Codex is read as the messages it delivered. Any
+// other text of the same shape, such as one another session's inbox kept, is the hook's words.
+test("shows a hook context this session's inbox kept no record of as one row of the hook's, with no tag", async () => {
+  const items = [{ content: "Mine.", dispatchMessageId: "other-session-send" }]
+  expect(await hookRows(items, inboxes(), inboxes())).toEqual([
+    {
+      dispatchMessageId: undefined,
+      id: "e:wrapper",
+      parts: [
+        { type: "text", text: `Codex hook${AGENT_STREAM_SOURCE_HEADING_SUFFIX}` },
+        { type: "text", text: inboxContext(items) },
       ],
     },
   ])
@@ -1509,7 +1630,11 @@ test.each(cutCards)(
     const card = `${opening}${words}`
     const queued = fitArgument(card, join(spill, "long-messages"))
     const start = queued.slice(0, queued.lastIndexOf("\n\n"))
-    const frames = await rowsFor([userMessage("cut-card", queued)])
+    const inbox = inboxes()
+    const frames = await rowsFor(
+      [queuedMessage(inbox, "cut-card", queued, { content: card, eventId: "cut-event" })],
+      inboxDeliveries(inbox),
+    )
     expect(JSON.stringify(frames)).not.toContain(spill)
     expect(shownRows(frames)).toEqual([
       {
@@ -1526,6 +1651,18 @@ test.each(cutCards)(
   },
 )
 
+// The start of a cut card and its last line are words a person can paste too: with no record of
+// the plugin's for them, they are the person's, every word of them.
+test("shows a person's message of a cut card's start and its last line as their own, with all of its words", async () => {
+  const card = `envoy:\n  from: alice\n  message: ${"The deploy failed. ".repeat(6_000)}`
+  const pasted = fitArgument(card, join(spill, "pasted-cut"))
+  const frames = await rowsFor(
+    [userMessage("pasted-cut", pasted, TYPED_CLIENT_ID)],
+    inboxDeliveries(inboxes()),
+  )
+  expect(shownRows(frames)).toEqual([{ id: "pasted-cut", parts: [{ type: "text", text: pasted }] }])
+})
+
 // A card `codex queue` was handed cut keeps only the start of its TOON block, since a card's diff
 // holds at most 4,096 bytes: words a person wrote after a card they pasted are no card's.
 const longMessages = [
@@ -1541,13 +1678,20 @@ const longMessages = [
   ],
 ] as const
 test.each(longMessages)(
-  "shows %s: %s codex queue was handed cut as their own, with the file that holds it hidden",
+  "shows %s: %s codex queue was handed cut as their own, tagged, with the file that holds it hidden",
   async (name, _label, words) => {
     const directory = join(spill, name)
     const queued = fitArgument(words, directory)
     const [file] = readdirSync(directory)
-    const frames = await rowsFor([userMessage(name, queued)])
+    const inbox = inboxes()
+    const frames = await rowsFor(
+      [queuedMessage(inbox, name, queued, { content: words, dispatchMessageId: `send-${name}` })],
+      inboxDeliveries(inbox),
+    )
     expect(JSON.stringify(frames)).not.toContain(spill)
+    expect(
+      frames.map((frame) => (frame.kind === "message" ? frame.message.dispatchMessageId : "none")),
+    ).toEqual([`send-${name}`])
     expect(shownRows(frames)).toEqual([
       {
         id: name,

@@ -628,6 +628,11 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
     const claimed = deps.appendedRow?.(uuid) === true
     const foreignMeta = message.isMeta === true && !claimed
     const dispatchId = deps.tagFor?.(uuid)
+    /** A person's own row by its origin: typed at the composer, or this plugin's in their name. */
+    const personOrigin =
+      origin.kind === "user" ||
+      origin.kind === "composer" ||
+      (origin.kind === "plugin" && origin.asUser === true)
     // The command a pane is seeded with arrives by this door, written to the session's input by
     // the daemon's bridge before anything else happens in the pane: it names the pane, and no
     // person sent it.
@@ -660,55 +665,56 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         return
       }
       // Claude Code files any user row that starts with one of its command tags by this door
-      // under the row's own origin, so each row below is Claude Code's only where its whole text
-      // is the shape Claude Code writes (`./claude-rows`) - all but the echo, whose tags are read
-      // wherever they are in its text (`claudeEchoedCommandLine`). A person's words after a tag
-      // they quoted go the way every other row does, below. A `!` command a person ran in bash
-      // mode is their row, drawn as the line they typed - `!ls` - rather than as the tags Claude
-      // Code wrote it in, after whatever they put before it, such as a picture.
-      const typed = claudeBashCommandLine(message.content)
-      if (typed !== undefined) {
-        const content = message.content.map(
-          (block, index): ClaudeStreamPart =>
-            index === typed.at ? { text: typed.line, type: "text" } : partOf(block),
-        )
-        yield row("user", content)
-        return
-      }
-      const printed = commandPrinted(message.content)
-      if (printed !== undefined) {
-        if (printed.words === "") return
-        yield {
-          content:
-            mode === "metadata"
-              ? ""
-              : capAgentStreamText(printed.words, AGENT_STREAM_LIMITS.partChars),
-          id: uuid,
-          origin: printed.origin,
-          role: "event",
-          timestamp,
+      // under the row's own origin, and a row of its own and a prompt of the same words reach
+      // this door alike. So a prompt - a person's by its origin, or any other a client submitted
+      // (`submitted`), an SDK client's among them - holds the words someone sent, whatever their
+      // shape, and goes the way every other row does, below. Every other row of this door is
+      // Claude Code's, read only where its whole text is the shape Claude Code writes
+      // (`./claude-rows`) - all but the echo, whose tags are read wherever they are in its text
+      // (`claudeEchoedCommandLine`). A `!` command a person ran in bash mode is their row, drawn
+      // as the line they typed - `!ls` - rather than as the tags Claude Code wrote it in, after
+      // whatever they put before it, such as a picture.
+      if (!personOrigin && event.submitted !== true) {
+        const typed = claudeBashCommandLine(message.content)
+        if (typed !== undefined) {
+          const content = message.content.map(
+            (block, index): ClaudeStreamPart =>
+              index === typed.at ? { text: typed.line, type: "text" } : partOf(block),
+          )
+          yield row("user", content)
+          return
         }
-        return
+        const printed = commandPrinted(message.content)
+        if (printed !== undefined) {
+          if (printed.words === "") return
+          yield {
+            content:
+              mode === "metadata"
+                ? ""
+                : capAgentStreamText(printed.words, AGENT_STREAM_LIMITS.partChars),
+            id: uuid,
+            origin: printed.origin,
+            role: "event",
+            timestamp,
+          }
+          return
+        }
+        // A slash command a person ran writes its caveat, the echo of what was typed and its
+        // output (`./claude-rows`, `COMMAND_OUTPUT_TAGS`). The echo is the person's message,
+        // drawn as the plain command line the person would have typed - `/clear`, `/effort low`
+        // - rather than as the tags Claude Code wrote it in; the caveat is drawn nowhere. A row
+        // that is neither goes the way every other row does, below.
+        const line = claudeEchoedCommandLine(message.content)
+        if (line !== undefined) {
+          if (isPane && isPaneSeededRename(line)) return
+          yield row("user", [{ text: line, type: "text" }])
+          return
+        }
+        if (isCommandBookkeeping(message.content)) return
       }
-      // A slash command a person ran writes its caveat, the echo of what was typed and its output
-      // (`./claude-rows`, `COMMAND_OUTPUT_TAGS`). The echo is the person's message, drawn as the
-      // plain command line the person would have typed - `/clear`, `/effort low` - rather than
-      // as the tags Claude Code wrote it in; the caveat is drawn nowhere. A row that is neither
-      // goes the way every other row does, below.
-      const line = claudeEchoedCommandLine(message.content)
-      if (line !== undefined) {
-        if (isPane && isPaneSeededRename(line)) return
-        yield row("user", [{ text: line, type: "text" }])
-        return
-      }
-      if (isCommandBookkeeping(message.content)) return
     }
     // An existing Dispatch UUID match takes precedence over either kind of card claim.
-    const person =
-      origin.kind === "user" ||
-      origin.kind === "composer" ||
-      (origin.kind === "plugin" && origin.asUser === true) ||
-      ((claimed || paneCard !== undefined) && dispatchId !== undefined)
+    const person = personOrigin || ((claimed || paneCard !== undefined) && dispatchId !== undefined)
     if (!person) {
       const contextDoor =
         door === "note" || door === "tool-message" || door === "delivery" || door === "notice"
@@ -716,12 +722,13 @@ export function createClaudeAgentStream(deps: ClaudeAgentStreamDeps): ClaudeAgen
         claimed ||
         paneCard !== undefined ||
         (door === "prompt" && origin.kind === "plugin" && origin.name === MOD_PLUGIN_NAME)
-      // Bridge tasks and phase-hook inbox prompts share one native SDK text block. A Dispatch
+      // Bridge tasks and phase-hook inbox prompts share one native SDK text block, by the prompt
+      // door, or by the command door where a submitted one starts with a command tag. A Dispatch
       // Send can have the same shape. UUID tags and pane card claims take precedence.
       const block = message.content[0]
       const legionText =
         isPane &&
-        door === "prompt" &&
+        (door === "prompt" || (door === "command" && event.submitted === true)) &&
         origin.kind === "unclassified" &&
         message.type === "user" &&
         message.isMeta !== true &&

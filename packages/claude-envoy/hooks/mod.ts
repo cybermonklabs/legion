@@ -176,7 +176,7 @@ interface SessionLink {
    *  stored before this moment is in this request, and one stored after it is in none. */
   readonly stepRequested: () => void
   /** One row of the conversation as the `session.append` hook handed it: stamped where this mod
-   *  wrote it, and sent. */
+   *  wrote it and where it is a prompt that was submitted (`submitting`), and sent. */
   readonly row: (row: {
     readonly uuid: string
     readonly door: ModAppendDoor
@@ -257,6 +257,15 @@ function createLink(): SessionLink {
   let isInteractive = false
   let composer: ArmedComposer | undefined
   let admittedCommand: ArmedComposer | undefined
+  /**
+   * The text of the prompt Claude Code is submitting for anyone but the composer, an SDK client's
+   * input among them (`prompt.submit`), until the next row by the prompt or command door: Claude
+   * Code writes the prompt's row next, by the command door where its text starts with one of its
+   * command tags, and calls `prompt.submit` for no row of its own, such as a `!` command's output
+   * (measured on 2.1.311). That row is stamped `submitted` (`row`), since its door and origin are
+   * those of such a row of Claude Code's.
+   */
+  let submitting: string | undefined
   const personWrites = new Set<Promise<unknown>>()
   /** The id the socket is named for, which a `/clear` does not move. */
   let currentSessionId: string | undefined
@@ -515,7 +524,12 @@ function createLink(): SessionLink {
   }
 
   const composerPrompt: SessionLink["composerPrompt"] = async (input, next) => {
-    if (input.origin.kind !== "composer") return await next(input)
+    if (input.origin.kind !== "composer") {
+      submitting = input.text
+      const result = await next(input)
+      if (result.drop !== undefined && submitting === input.text) submitting = undefined
+      return result
+    }
     const armed = composer
     const recovery = armed?.recovery
     if (armed === undefined || recovery === undefined || armed.claimed) {
@@ -827,8 +841,19 @@ function createLink(): SessionLink {
       void recorded.then(() => armed.result.resolve({ kind: "prompt", uuid: arrived.uuid }))
       return
     }
+    const prompt = arrived.door === "prompt" || arrived.door === "command" ? submitting : undefined
+    if (prompt !== undefined) submitting = undefined
+    const submitted =
+      prompt !== undefined &&
+      arrived.message.content.some((part) => part.type === "text" && part["text"] === prompt)
     const wrote = arrived.door === "prompt" ? writer.claimRow(arrived.message.content) : undefined
-    send({ kind: "append", at: Date.now(), ...arrived, ...(wrote === undefined ? {} : { wrote }) })
+    send({
+      kind: "append",
+      at: Date.now(),
+      ...arrived,
+      ...(wrote === undefined ? {} : { wrote }),
+      ...(submitted ? { submitted: true as const } : {}),
+    })
   }
 
   return {

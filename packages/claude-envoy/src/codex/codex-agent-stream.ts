@@ -1,8 +1,4 @@
-import {
-  type AgentStreamControlMessage,
-  agentStreamFramesSubject,
-  comparableLines,
-} from "@legion/contracts"
+import { type AgentStreamControlMessage, agentStreamFramesSubject } from "@legion/contracts"
 import { AgentStreamPublisher } from "@legion/pi-shared/agent-stream"
 import type { ChannelConnection } from "../channel-topics"
 import { redactFields } from "../claude-transcript-events"
@@ -14,16 +10,14 @@ import { attachmentNote, type CodexTranscriptEvent } from "./codex-transcript"
  *
  * Every conversation row comes from the session's rollout (`./codex-transcript`), including
  * runtime context, hook deliveries, Envoy cards, other agents' words and Codex's own notes for a
- * local picture or sound it could not attach. Both a live read and a restart use the rollout's
- * identities and order. The shared publisher turns these rows into the version-1 frames the page
- * already draws, only while a viewer watches. The viewer's control subject is answered as the
- * Claude Code and Oh My Pi sessions answer it.
+ * local picture or sound it could not attach, each named as the rollout reader named it from the
+ * session's inbox. Both a live read and a restart use the rollout's identities and order. The
+ * shared publisher turns these rows into the version-1 frames the page already draws, only while
+ * a viewer watches. The viewer's control subject is answered as the Claude Code and Oh My Pi
+ * sessions answer it.
  */
 export interface CodexAgentStream {
   event(event: CodexTranscriptEvent): void
-  /** Expects the user message a person's message is about to become through `codex queue`, so
-   *  its row is tagged with the Dispatch message it is and the page shows it once. */
-  expect(text: string, dispatchMessageId: string): void
   rebind(sessionId: string): void
   /** The session's NATS connection closed for good and the server opened `connection` in its
    *  place (`channelReopener`): frames go out on it from now on, and the control subject is taken
@@ -51,7 +45,6 @@ export interface CodexAgentStreamOptions {
   readonly liveView?: boolean
 }
 
-const EXPECTED_MAX = 16
 /** Codex's models, as the page names a model: `provider/id`. */
 const CODEX_PROVIDER = "openai"
 
@@ -86,7 +79,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       if (typeof value === "string" && !paths.includes(value)) paths.push(value)
     }
   }
-  const expected: { key: string; dispatchMessageId: string }[] = []
   const toolNames = new Map<string, string>()
   /** A person's message with an item shaped as Codex's note for a local file, and every event
    *  after it, held until the UserMessage that tells the note apart, so that each row keeps its
@@ -111,13 +103,6 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
   }
   const record = (message: Record<string, unknown>, dispatchMessageId?: string): void => {
     publisher.record(framesSubject(), message, false, dispatchMessageId)
-  }
-  const tagFor = (text: string): string | undefined => {
-    const key = comparableLines(text).join("\n")
-    const index = expected.findIndex((entry) => entry.key === key)
-    if (index < 0) return undefined
-    const [entry] = expected.splice(index, 1)
-    return entry?.dispatchMessageId
   }
   const recordEvent = (event: Extract<CodexTranscriptEvent, { kind: "event" }>): void => {
     // A row outside a turn's opening, such as one of a world-state change Codex writes mid-turn
@@ -180,15 +165,7 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
           publishSettings()
         }
         return
-      case "user": {
-        // A Dispatch message the hook delivered drops its `expect` entry, so a later terminal
-        // message with the same words is not tagged with it.
-        if (event.dispatchMessageId !== undefined) {
-          const index = expected.findIndex(
-            (entry) => entry.dispatchMessageId === event.dispatchMessageId,
-          )
-          if (index >= 0) expected.splice(index, 1)
-        }
+      case "user":
         record(
           {
             content: [{ text: event.text, type: "text" }],
@@ -196,10 +173,9 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
             streamId: event.id,
             timestamp: at(event.at),
           },
-          event.dispatchMessageId ?? tagFor(event.text),
+          event.dispatchMessageId,
         )
         return
-      }
       case "assistant":
         record({
           content: [{ text: event.text, type: "text" }],
@@ -317,15 +293,10 @@ export function startCodexAgentStream(options: CodexAgentStreamOptions): CodexAg
       take(event)
       if (event.kind === "turn-started") opening = []
     },
-    expect(text, dispatchMessageId) {
-      expected.push({ dispatchMessageId, key: comparableLines(text).join("\n") })
-      while (expected.length > EXPECTED_MAX) expected.shift()
-    },
     rebind(next) {
       if (control.stopped || next === session) return
       session = next
       publisher.reset()
-      expected.length = 0
       toolNames.clear()
       allocated = 0
       paths.length = 0

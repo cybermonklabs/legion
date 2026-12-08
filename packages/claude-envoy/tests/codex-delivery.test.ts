@@ -9,7 +9,10 @@ import {
   discardWaiting,
   HOOK_CONTEXT_MAX_BYTES,
   inboxContext,
+  inboxDeliveries,
   putInbox,
+  QUEUE_RUN_MAX_MS,
+  recordQueued,
   takeInbox,
   takenBy,
 } from "../src/codex/codex-inbox"
@@ -107,6 +110,56 @@ describe("the Codex inbox", () => {
       "Messages delivered to this session while it worked (Envoy, through the Envoy plugin):\n\none\n\ntwo\nlines",
     )
   })
+
+  // The transcript reader names the rows of a hook context from what the hook's take kept, by the
+  // context's very text, and nothing else is kept as one.
+  test("the hook's take keeps the messages of the context it hands Codex, and the server's take keeps none", async () => {
+    const directory = inbox()
+    await putInbox(directory, { content: "one", dispatchMessageId: "m1" })
+    await putInbox(directory, { content: "envoy:\n  message: two", eventId: "ev-2" })
+    const taken = (await takeInbox(directory, "hook")).map(({ item }) => item)
+    const context = inboxContext(taken)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.context(context)).toEqual([
+      { content: "one", dispatchMessageId: "m1" },
+      { content: "envoy:\n  message: two", eventId: "ev-2" },
+    ])
+    expect(deliveries.context(`${context} `)).toBeUndefined()
+    await putInbox(directory, { content: "three" })
+    const swept = (await takeInbox(directory, "server")).map(({ item }) => item)
+    expect(deliveries.context(inboxContext(swept))).toBeUndefined()
+    expect(inboxDeliveries(inbox()).context(context)).toBeUndefined()
+  })
+
+  // `codex queue` makes each message's client id, a version-7 UUID whose first 48 bits are when
+  // it made it, while it runs, and the server keeps its record before the run starts.
+  test("what codex queue was handed names only the message of that text whose version-7 client id falls inside its run", () => {
+    const directory = inbox()
+    const at = 1_794_614_400_000
+    const made = (ms: number): string => {
+      const time = ms.toString(16).padStart(12, "0")
+      return `${time.slice(0, 8)}-${time.slice(8)}-7d5e-9a41-6c0e3b2f8a17`
+    }
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "first" }, at)
+    recordQueued(directory, "yes", { content: "yes", dispatchMessageId: "second" }, at + 60_000)
+    const deliveries = inboxDeliveries(directory)
+    expect(deliveries.queued("yes", made(at))).toEqual({ dispatchMessageId: "first" })
+    expect(deliveries.queued("yes", made(at + QUEUE_RUN_MAX_MS))).toEqual({
+      dispatchMessageId: "first",
+    })
+    expect(deliveries.queued("yes", made(at + 60_040))).toEqual({ dispatchMessageId: "second" })
+    for (const clientId of [
+      made(at - 1),
+      made(at + QUEUE_RUN_MAX_MS + 1),
+      "8b73ada1-99dd-4315-9f41-a8da79cae2a5",
+      undefined,
+    ]) {
+      expect(deliveries.queued("yes", clientId)).toBeUndefined()
+    }
+    expect(deliveries.queued("no", made(at))).toBeUndefined()
+    recordQueued(directory, "cut start", { content: "the whole text", eventId: "ev" }, at)
+    expect(deliveries.queued("cut start", made(at))).toEqual({ cut: true, eventId: "ev" })
+  })
 })
 
 describe("createCodexDelivery", () => {
@@ -116,9 +169,9 @@ describe("createCodexDelivery", () => {
       inboxDirectory: () => directory,
       sessionId: () => "session/1",
       pollMs,
-      queue: async (text) => {
+      queue: async ({ content }) => {
         if (failQueue) throw new Error("codex queue exited 1")
-        queued.push(text)
+        queued.push(content)
       },
       warn: () => undefined,
     })
@@ -230,8 +283,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: (id) => codexInboxDirectory(base, id),
       pollMs: 10,
-      queue: async (text) => {
-        queued.push(`${session}:${text}`)
+      queue: async ({ content }) => {
+        queued.push(`${session}:${content}`)
       },
       sessionId: () => session,
       warn: () => undefined,
@@ -254,8 +307,8 @@ describe("createCodexDelivery", () => {
     const delivery = createCodexDelivery({
       inboxDirectory: () => directory,
       pollMs: 10,
-      queue: async (text) => {
-        queued.push(text)
+      queue: async ({ content }) => {
+        queued.push(content)
       },
       sessionId: () => "session/1",
       warn: (text) => warnings.push(text),

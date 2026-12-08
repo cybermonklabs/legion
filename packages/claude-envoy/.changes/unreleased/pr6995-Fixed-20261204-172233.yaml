@@ -30,7 +30,10 @@ body: |-
     of a command Dispatch runs for a person, such as the `/model` that the model picker runs in a
     Legion pane, shows too, and every command output shows without the terminal's escape codes.
     The echo of a command this session ran for Dispatch stays hidden in earlier turns and after a
-    restart, as it is live.
+    restart, as it is live. A prompt that an SDK client submits keeps all of its words under
+    Legion in a pane, and under the person otherwise, also when the words have the shape of a
+    command's output, live and after a restart. Only a row that Claude Code writes itself shows
+    under Claude Code.
     A `!` command's output shows as Claude Code's own view shows it: `&`, `<` and `>` as
     written, and a saved or pasted output without the tags Claude Code wraps it in.
 time: 2026-12-04T17:22:33.829115677Z

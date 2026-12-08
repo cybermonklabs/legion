@@ -878,48 +878,117 @@ test.each([
 )
 
 /** A row of a `!` command as the mod relays it: door `command`, a `user` row whose one text block
- *  is what Claude Code wrote (`processBashCommand`, measured in the 2.1.310 bundle), under the
- *  origin `kind`. Claude Code writes both rows of a `!` command with no origin of their own,
- *  which the `command` door relays as `unclassified` (measured there too); `composer`, the origin
- *  of a row a person typed, is driven beside it, so that no reading here rests on the origin. */
-function bashRow(text: string, uuid: string, kind: "composer" | "unclassified"): ModEvent {
-  return appendRow("command", [{ text, type: "text" }], { origin: { kind }, uuid })
+ *  is what Claude Code wrote (`processBashCommand`, measured in the 2.1.310 bundle). Claude Code
+ *  writes both rows of a `!` command with no origin of their own, which the `command` door relays
+ *  as `unclassified`, and calls no `prompt.submit` for either (measured on 2.1.311). */
+function bashRow(text: string, uuid: string): ModEvent {
+  return appendRow("command", [{ text, type: "text" }], { origin: { kind: "unclassified" }, uuid })
 }
 
 // A `!` command a person runs in bash mode writes their line and then Claude Code's own row of
 // what it printed. Words a person typed that hold the same tags by another door stay their own
 // message as they wrote it.
-test.each(["composer", "unclassified"] as const)(
-  "a person's `!` command shows as the line they typed and its output under Claude Code, with %s rows",
-  (kind) => {
+test("a person's `!` command shows as the line they typed and its output under Claude Code", () => {
+  const live = harness()
+  const quoted = "Why does <bash-stdout>ok</bash-stdout> show here?"
+  live.feed(
+    bashRow("<bash-input>cat notes.txt missing.txt</bash-input>", "row-bash-input"),
+    bashRow(
+      "<bash-stdout>remember the milk</bash-stdout><bash-stderr>cat: missing.txt: No such file or directory</bash-stderr>",
+      "row-bash-output",
+    ),
+    appendRow("prompt", [{ text: quoted, type: "text" }], {
+      origin: { kind: "composer" },
+      uuid: "row-quoted",
+    }),
+  )
+
+  expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
+    ["u:row-bash-input", [{ text: "!cat notes.txt missing.txt", type: "text" }]],
+    [
+      "e:row-bash-output",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        { text: "remember the milk\ncat: missing.txt: No such file or directory", type: "text" },
+      ],
+    ],
+    ["u:row-quoted", [{ text: quoted, type: "text" }]],
+  ])
+})
+
+// Claude Code files a prompt whose text starts with one of its command tags by the `command`
+// door, so a person's words of the whole shape of one of its own rows reach the view by the door
+// and, for an SDK client's prompt, the origin of that row. What tells them apart is who caused the
+// row: the composer's origin, or the `prompt.submit` the mod saw for it (`submitted`), which no
+// row of Claude Code's own has. Those words are the sender's, every one of them; the same words
+// Claude Code wrote itself show as its row.
+const commandShapes = [
+  ["a `!` command's line", "<bash-input>ls</bash-input>", ["u", "!ls"]],
+  [
+    "a `!` command's output",
+    "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>",
+    ["e", "Claude Code bash output:PROBE-BASH-OUT"],
+  ],
+  [
+    "a slash command's output",
+    "<local-command-stdout>Set model to sonnet</local-command-stdout>",
+    ["e", "Claude Code command output:Set model to sonnet"],
+  ],
+  [
+    "a slash command's echo",
+    "<command-name>/model</command-name>\n            <command-message>model</command-message>\n            <command-args>sonnet</command-args>",
+    ["u", "/model sonnet"],
+  ],
+] as const
+test.each(commandShapes)(
+  "a person's words of the whole shape of %s stay theirs, typed or submitted, and Claude Code's own row of them stays Claude Code's",
+  (_label, words, [ownKind, ownText]) => {
     const live = harness()
-    const quoted = "Why does <bash-stdout>ok</bash-stdout> show here?"
+    const block = [{ text: words, type: "text" }]
     live.feed(
-      bashRow("<bash-input>cat notes.txt missing.txt</bash-input>", "row-bash-input", kind),
-      bashRow(
-        "<bash-stdout>remember the milk</bash-stdout><bash-stderr>cat: missing.txt: No such file or directory</bash-stderr>",
-        "row-bash-output",
-        kind,
-      ),
-      appendRow("prompt", [{ text: quoted, type: "text" }], {
-        origin: { kind: "composer" },
-        uuid: "row-quoted",
-      }),
+      appendRow("command", block, { origin: { kind: "composer" }, uuid: "row-typed" }),
+      appendRow("command", block, { submitted: true, uuid: "row-sdk" }),
+      appendRow("command", block, { origin: { kind: "engine" }, uuid: "row-own" }),
     )
 
-    expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
-      ["u:row-bash-input", [{ text: "!cat notes.txt missing.txt", type: "text" }]],
-      [
-        "e:row-bash-output",
-        [
-          { text: "Claude Code bash output:", type: "text" },
-          { text: "remember the milk\ncat: missing.txt: No such file or directory", type: "text" },
-        ],
-      ],
-      ["u:row-quoted", [{ text: quoted, type: "text" }]],
+    expect(
+      messages(live.replay()).map((message) => [message.id, message.role, textOf(message)]),
+    ).toEqual([
+      ["u:row-typed", "user", words],
+      ["u:row-sdk", "user", words],
+      [`${ownKind}:row-own`, "user", ownText],
     ])
   },
 )
+
+// In a Legion pane the bridge hands Claude Code its tasks, and the input it relays, as SDK
+// prompts, which the view names Legion; one that starts with a command tag comes by the
+// `command` door, and is still Legion's, with every word.
+test("a pane's submitted prompt of a `!` command's output's shape shows under Legion with all of its words", () => {
+  const pane = harness({ isPane: true })
+  const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
+  pane.feed(
+    appendRow("command", [{ text: words, type: "text" }], { submitted: true, uuid: "row-bridge" }),
+    bashRow(words, "row-bash-output"),
+  )
+
+  expect(messages(pane.replay()).map((message) => [message.id, message.parts])).toEqual([
+    [
+      "e:row-bridge",
+      [
+        { text: "Legion:", type: "text" },
+        { text: words, type: "text" },
+      ],
+    ],
+    [
+      "e:row-bash-output",
+      [
+        { text: "Claude Code bash output:", type: "text" },
+        { text: "PROBE-BASH-OUT", type: "text" },
+      ],
+    ],
+  ])
+})
 
 // Each other row Claude Code writes of what a `!` command printed, measured in the 2.1.310
 // bundle: stderr alone where the command failed or was not run, and an exit code after stdout
@@ -994,7 +1063,7 @@ test.each([
   "the output of %s shows under Claude Code with its words alone",
   (_label, text, words) => {
     const live = harness()
-    live.feed(bashRow(text, "row-bash-output", "composer"))
+    live.feed(bashRow(text, "row-bash-output"))
 
     expect(messages(live.replay()).map((message) => [message.id, message.parts])).toEqual([
       [
@@ -1050,7 +1119,6 @@ test.each([
       bashRow(
         `<bash-stdout>${stdout}</bash-stdout><bash-stderr></bash-stderr>`,
         "row-pasted-output",
-        "composer",
       ),
     )
 
@@ -1076,11 +1144,7 @@ test("a `!` command's output of 1,500,000 characters shows under Claude Code wit
   expect(printed).toHaveLength(1_500_000)
   const started = performance.now()
   live.feed(
-    bashRow(
-      `<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`,
-      "row-long-output",
-      "composer",
-    ),
+    bashRow(`<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`, "row-long-output"),
   )
   const shown = messages(live.replay())
   const took = performance.now() - started
@@ -1112,7 +1176,6 @@ test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks sho
     bashRow(
       `<bash-stdout>${printed}</bash-stdout><bash-stderr></bash-stderr>`,
       "row-pasted-blocks",
-      "composer",
     ),
   )
   const shown = messages(live.replay())
@@ -1134,15 +1197,15 @@ test("a `!` command's output of 1,000,002 characters in 10,000 pasted blocks sho
 })
 
 // The reader of a `!` command's output runs in the session's Envoy server, live and again at each
-// replay, over every row of the `command` door, so its time grows with the row's length and no
-// faster. Words a person pastes that start with `<bash-stdout>` and hold its close tag, each
-// followed by `<bash-stderr>`, many times over are no output of Claude Code's.
+// replay, over every row of the `command` door that no person or client submitted, so its time
+// grows with the row's length and no faster. A row that starts with `<bash-stdout>` and holds its
+// close tag, each followed by `<bash-stderr>`, many times over is no output of Claude Code's.
 test("a pasted row of 656,014 characters of nested output tags is read within 1,000 ms", () => {
   const live = harness()
   const pasted = `<bash-stdout>${"</bash-stdout><bash-stderr>".repeat(16_000)}${"</bash-stderr>".repeat(16_000)}x`
   expect(pasted).toHaveLength(656_014)
   const started = performance.now()
-  live.feed(bashRow(pasted, "row-nested-tags", "composer"))
+  live.feed(bashRow(pasted, "row-nested-tags"))
   const shown = messages(live.replay())
   const took = performance.now() - started
 
@@ -1161,7 +1224,7 @@ test("a command output of 1,020,045 characters that opens 20,000 control strings
   const row = `<local-command-stdout>${printed}</local-command-stdout>`
   expect(row).toHaveLength(1_020_045)
   const started = performance.now()
-  live.feed(bashRow(row, "row-open-strings", "composer"))
+  live.feed(bashRow(row, "row-open-strings"))
   const shown = messages(live.replay())
   const took = performance.now() - started
 
@@ -1216,6 +1279,9 @@ test.each(quotedTags)(
         origin: { asUser: true, kind: "plugin", name: "claude-envoy" },
         uuid: "row-sent",
       }),
+      // A row that no person or client submitted is read as Claude Code's only where its whole
+      // text is one of Claude Code's own shapes, and this one is not.
+      appendRow("command", [{ text: words, type: "text" }], { uuid: "row-unsubmitted" }),
     )
 
     expect(
@@ -1228,6 +1294,7 @@ test.each(quotedTags)(
     ).toEqual([
       ["u:row-typed", "user", undefined, [{ text: words, type: "text" }]],
       ["u:row-sent", "user", "dispatch-sent", [{ text: words, type: "text" }]],
+      ["u:row-unsubmitted", "user", undefined, [{ text: words, type: "text" }]],
     ])
   },
 )
@@ -1357,7 +1424,9 @@ test.each([
 
 // Claude Code writes a `!` command's line after whatever the person put before it in the
 // prompt, such as a pasted picture (`processBashCommand`'s `precedingInputBlocks`, measured in
-// the 2.1.310 bundle). The person's row keeps it, as every other row of theirs does.
+// the 2.1.310 bundle), by the command door under origin `unclassified`, as it writes every
+// `!` line (measured on 2.1.311). The person's row keeps the picture, as every other row of
+// theirs does.
 test("a `!` command with a picture put before it shows the picture, then the line typed", () => {
   const live = harness()
   live.feed(
@@ -1367,7 +1436,7 @@ test("a `!` command with a picture put before it shows the picture, then the lin
         { source: { data: "bm90IGEgcGljdHVyZQ==", type: "base64" }, type: "image" },
         { text: "<bash-input>file shot.png</bash-input>", type: "text" },
       ],
-      { origin: { kind: "composer" }, uuid: "row-bash-picture" },
+      { origin: { kind: "unclassified" }, uuid: "row-bash-picture" },
     ),
   )
 

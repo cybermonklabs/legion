@@ -2,6 +2,7 @@ import { spawn } from "node:child_process"
 import { randomBytes } from "node:crypto"
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
+import { QUEUE_RUN_MAX_MS } from "./codex-inbox"
 
 /**
  * The two things the Codex plugin asks of Codex itself: put a message into a running
@@ -15,8 +16,6 @@ export interface CodexCommand {
   readonly codexHome: string
   readonly env: Readonly<Record<string, string | undefined>>
 }
-
-const QUEUE_TIMEOUT_MS = 30_000
 
 /**
  * The environment the `codex` process `pid` started with, read from `/proc/<pid>/environ`, or
@@ -57,23 +56,16 @@ function childEnv(command: CodexCommand): Record<string, string> {
 }
 
 /**
- * Queues `message` for the session `threadId`: the Codex terminal running it takes the message
- * as a new turn of its own, a few seconds later when it is idle and once its running turn ends
- * otherwise (measured on Codex CLI 0.154.0). Resolves once Codex has stored it; rejects naming
- * why when `codex queue` fails.
+ * Queues `message`, one argument `codex queue` can take (`fitArgument`), for the session
+ * `threadId`: the Codex terminal running it takes the message as a new turn of its own, a few
+ * seconds later when it is idle and once its running turn ends otherwise (measured on Codex CLI
+ * 0.154.0). Resolves once Codex has stored it; rejects naming why when `codex queue` fails.
  */
 export function queueMessage(
   command: CodexCommand,
   threadId: string,
-  text: string,
-  spillDirectory?: string,
+  message: string,
 ): Promise<void> {
-  let message: string
-  try {
-    message = fitArgument(text, spillDirectory)
-  } catch (error) {
-    return Promise.reject(error)
-  }
   return new Promise((resolve, reject) => {
     // `--message=<text>` and not `--message <text>`: `codex queue` reads a separate value that starts
     // with `-` (a Markdown list) as an option of its own and exits 2 (measured on 0.154.0).
@@ -92,7 +84,7 @@ export function queueMessage(
     child.stderr.on("data", (chunk: Buffer) => {
       output += chunk.toString()
     })
-    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_TIMEOUT_MS)
+    const timer = setTimeout(() => child.kill("SIGKILL"), QUEUE_RUN_MAX_MS)
     child.on("error", (error) => {
       clearTimeout(timer)
       reject(new Error(`could not run ${command.executable} queue: ${error.message}`))

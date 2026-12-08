@@ -1967,3 +1967,31 @@ test.each(["newer input", "refused restoration"] as const)(
     }
   },
 )
+
+// Measured on 2.1.311 with a mod beside this one: an SDK client's prompt whose whole text is a
+// `!` command's output reaches `session.append` by the `command` door, `unclassified`, as Claude
+// Code's own output row of the same words does, and only the prompt runs `prompt.submit` first,
+// under `{"kind":"sdk"}`. The mod stamps the row of the prompt being submitted, so the live view
+// keeps it the prompt it is.
+test("a prompt an SDK client submits is stamped on its row, and a `!` command's output of the same words is not", async () => {
+  const { appended, engine, promptSubmit } = started()
+  const words = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
+  const row = (uuid: string): Parameters<SessionAppendHook>[1] => ({
+    door: "command",
+    message: { content: [{ text: words, type: "text" }], role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid,
+  })
+  const stored: Parameters<SessionAppendHook>[2] = async (e) => ({
+    message: e.message,
+    uuid: e.uuid,
+  })
+  await promptSubmit(engine, { origin: { kind: "sdk" }, text: words }, async (e) => {
+    await appended(engine, row("sdk-prompt"), stored)
+    return { text: e.text }
+  })
+  await appended(engine, row("bash-output"), stored)
+
+  expect((await rowReported("sdk-prompt")).submitted).toBe(true)
+  expect((await rowReported("bash-output")).submitted).toBeUndefined()
+})

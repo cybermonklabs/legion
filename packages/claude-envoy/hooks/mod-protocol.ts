@@ -461,6 +461,16 @@ export type ModEvent =
       readonly wrote?: "message" | "pointer"
       /** Exact attribution for a Dispatch prompt submitted through the composer. */
       readonly dispatchMessageId?: string
+      /**
+       * The row is a prompt that was submitted (`prompt.submit`): stamped by the mod on the row of
+       * the prompt Claude Code was submitting for anyone but the composer, an SDK client among
+       * them, and read off a transcript row's `promptSource` (`../src/claude-transcript`).
+       * Claude Code writes a row of its own, such as a `!` command's output, with neither, and an
+       * SDK prompt of the same words reaches the mod by the same door and origin (measured on
+       * 2.1.311: `prompt.submit` with `{"kind":"sdk"}` before the prompt's row, none before the
+       * `!` output's).
+       */
+      readonly submitted?: true
     }
   /** The session's model, as the mod last read it (`$.session.model()`). */
   | { readonly kind: "model"; readonly model: string }

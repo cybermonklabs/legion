@@ -336,8 +336,13 @@ describe("the Codex live view", () => {
     let clock = 1_000
     const stream = startCodexAgentStream({ connection, now: () => clock++, sessionId: "s1" })
     stream.event({ at: 10, effort: null, kind: "settings", model: "gpt-x" })
-    stream.expect("ship it", "message-1")
-    stream.event({ at: 11, id: "u1", kind: "user", text: "ship it" })
+    stream.event({
+      at: 11,
+      dispatchMessageId: "message-1",
+      id: "u1",
+      kind: "user",
+      text: "ship it",
+    })
     stream.event({ at: 12, id: "a1", kind: "assistant", text: "on it" })
     stream.event({
       arguments: '{"cmd":"ls"}',
@@ -657,7 +662,6 @@ describe("the Codex router of a person's messages", () => {
     const delivered: CodexInboxItem[] = []
     const replies: DeliveryReplyArgs[] = []
     const replySessions: (string | undefined)[] = []
-    const expected: string[] = []
     const asked: string[] = []
     const warnings: string[] = []
     /** Settles at the first warning: the last thing a BTW or a `/` reply that failed does. */
@@ -677,7 +681,6 @@ describe("the Codex router of a person's messages", () => {
             return { body, delivery: "steer", message_id: id }
           },
         }) as unknown as DispatchClient,
-      expect: (text, id) => expected.push(`${id}:${text}`),
       reply: async (_delivery, result, acceptingSessionId) => {
         replies.push(result)
         replySessions.push(acceptingSessionId)
@@ -693,7 +696,6 @@ describe("the Codex router of a person's messages", () => {
     return {
       asked,
       delivered,
-      expected,
       replies,
       replySessions,
       router: {
@@ -715,7 +717,7 @@ describe("the Codex router of a person's messages", () => {
   }
 
   test("a Send puts the body Dispatch stored into the session as the person's message", async () => {
-    const { delivered, expected, router } = await harness("the stored words")
+    const { delivered, router } = await harness("the stored words")
     expect(await router.route(frame("steer", "the frame's words"))).toBe(true)
     expect(delivered).toEqual([
       {
@@ -724,7 +726,6 @@ describe("the Codex router of a person's messages", () => {
         eventId: "evt-1",
       },
     ])
-    expect(expected).toEqual(["33333333-3333-4333-8333-333333333333:the stored words"])
   })
 
   test("a BTW is answered in a side question and posted back, writing nothing into the session", async () => {

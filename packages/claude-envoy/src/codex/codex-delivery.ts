@@ -36,8 +36,9 @@ import {
 export interface CodexDeliveryOptions {
   readonly sessionId: () => string
   readonly inboxDirectory: (sessionId: string) => string
-  /** `codex queue` for the session the process runs now. */
-  readonly queue: (text: string) => Promise<void>
+  /** `codex queue` for the session the process runs now, handed the whole message, so that it
+   *  keeps what it handed Codex for the transcript reader (`recordQueued`, `./codex-inbox`). */
+  readonly queue: (item: CodexInboxItem) => Promise<void>
   readonly warn: (text: string) => void
   readonly pollMs?: number
 }
@@ -85,7 +86,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         const waiter = waiting.get(name)
         waiting.delete(name)
         try {
-          await options.queue(item.content)
+          await options.queue(item)
           waiter?.resolve()
         } catch (error) {
           const failure = error instanceof Error ? error : new Error(messageFor(error))
@@ -130,7 +131,7 @@ export function createCodexDelivery(options: CodexDeliveryOptions): CodexDeliver
         )
       }
       if (!running) {
-        await options.queue(item.content)
+        await options.queue(item)
         return
       }
       const directory = options.inboxDirectory(options.sessionId())

@@ -204,6 +204,9 @@ function identitiesSaved(configDir: string, uuids: readonly string[]) {
 const PANE_CARD = [text("envoy:\n  from: Alice"), text("  message: The rollback is done.")]
 const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote this one myself.")]
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
+/** The words of a `!` command's output row, as Claude Code 2.1.311 wrote one for
+ *  `!printf PROBE-BASH-OUT`. */
+const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
 
 test("native response blocks group by message ID, tool results attach, and only the active chain appears", async () => {
   const configDir = temp()
@@ -806,6 +809,65 @@ test("a pane's Envoy card restores as the card it was live, and a person's row o
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
 })
+
+// Measured on 2.1.311: Claude Code's own row of a `!` command's output and an SDK client's prompt
+// of the very same words both reach the mod by the `command` door, `unclassified`, and only the
+// prompt runs `prompt.submit` first, which the mod stamps on its row (`submitted`). The transcript
+// keeps the same fact: the prompt's row names its `promptSource`, `sdk`, and the output's names
+// none. A restore draws each row as the live view drew it, the prompt in a pane as Legion's.
+test.each([
+  ["a terminal session", false, ["u:sdk-prompt", [text(BASH_WORDS)]]],
+  ["a pane", true, ["e:sdk-prompt", [text("Legion:"), text(BASH_WORDS)]]],
+] as const)(
+  "in %s, an SDK prompt of a `!` command's output's words restores as the prompt it was live, and Claude Code's own output row of them as its output",
+  async (_label, isPane, prompted) => {
+    const configDir = temp()
+    const project = join(configDir, "projects", "-workspace")
+    await mkdir(project, { recursive: true })
+    /** A user row of `BASH_WORDS` as Claude Code 2.1.311 wrote it, with its own `fields`. */
+    const row = (uuid: string, parent: string | null, offset: number, fields: object) =>
+      native(uuid, parent, {
+        message: { content: BASH_WORDS, role: "user" },
+        timestamp: new Date(AT + offset).toISOString(),
+        type: "user",
+        userType: "external",
+        ...fields,
+      })
+    const rows = [
+      row("bash-output", null, 1, { entrypoint: "cli" }),
+      row("sdk-prompt", "bash-output", 2, {
+        entrypoint: "sdk-cli",
+        promptSource: "sdk",
+        turnOrigin: "sdk",
+      }),
+    ]
+    await writeFile(
+      join(project, `${SESSION}.jsonl`),
+      rows.map((line) => `${JSON.stringify(line)}\n`).join(""),
+    )
+    const live = liveView(configDir, { isPane })
+    const event = (uuid: string, offset: number): AppendEvent => ({
+      at: AT + offset,
+      door: "command",
+      kind: "append",
+      message: { content: [text(BASH_WORDS)], role: "user", type: "user" },
+      origin: { kind: "unclassified" },
+      uuid,
+    })
+    live.record(event("bash-output", 1))
+    live.record({ ...event("sdk-prompt", 2), submitted: true })
+    const drawn = live.replayed()
+    expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
+      ["e:bash-output", [text("Claude Code bash output:"), text("PROBE-BASH-OUT")]],
+      [...prompted],
+    ])
+    await identitiesSaved(configDir, ["bash-output", "sdk-prompt"])
+
+    const restarted = liveView(configDir, { isPane })
+    await restarted.restore()
+    expect(restarted.replayed()).toEqual(drawn)
+  },
+)
 
 // The ring holds the newest messages, and a page of earlier turns reads the rest from the
 // transcript, which a long Legion pane reaches soon.

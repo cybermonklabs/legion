@@ -21,7 +21,8 @@ import type { CodexInboxItem } from "./codex-inbox"
  *   left as it was.
  * - A person's Send or Aside is accepted through the step both other hosts take
  *   (`acceptUserTurn`, `@legion/pi-shared/accept-user-turn`), and the body Dispatch stored is put
- *   into the session as the person's own words (`deliver`, `./codex-delivery`).
+ *   into the session as the person's own words, with the Dispatch message it is
+ *   (`deliver`, `./codex-delivery`), which the session's inbox keeps for the live view.
  * - A `/` message is answered that it was not run: Codex runs no command it did not read from its
  *   own terminal.
  *
@@ -40,8 +41,6 @@ export interface CodexUserTurnOptions {
   readonly deliver: (item: CodexInboxItem) => Promise<void>
   /** Answers a side question in a throwaway copy of the session's conversation. */
   readonly ask: (question: string) => Promise<string>
-  /** Tells the live view the user message a person's message is about to become. */
-  readonly expect: (text: string, dispatchMessageId: string) => void
   readonly warn: (text: string) => void
 }
 
@@ -104,7 +103,6 @@ export function createCodexUserTurnRouter(options: CodexUserTurnOptions): UserTu
         acceptedKind: "plain",
         handoff: () => {
           startHandoff()
-          options.expect(turn.body, turn.messageId)
           return options.deliver({
             content: turn.body,
             dispatchMessageId: turn.messageId,
