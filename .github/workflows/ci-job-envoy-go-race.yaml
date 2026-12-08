@@ -276,10 +276,9 @@ jobs:
           changes: ${{ inputs.ci-ok-changes }}
           job-status: ${{ job.status }}
 
-  # The Dispatch store's race test groups (2 legs). Cold legs take ~14 minutes (43-44 s setup plus
-  # 519-803 s tests), leaving room within the 45-minute ceiling for the PostgreSQL 18 client
-  # install (2 min bound), comparison-base fetch (3 min bound), cold-migration build/run in leg 1,
-  # and the 1-minute connections report.
+  # The Dispatch store's race test groups (2 legs). The job ceiling is 45 minutes.
+  # Leg 1 also builds and times the cold migration before the store tests run.
+  # Measure each leg on the combined tree, including its setup and report steps.
   envoy-go-race-store:
     name: envoy-go-race (store ${{ matrix.leg }})
     if: fromJSON(fromJSON(inputs.ci-ok-changes || '{}').outputs.bazel_units || '{}')['envoy-go-race']['store'] != null
