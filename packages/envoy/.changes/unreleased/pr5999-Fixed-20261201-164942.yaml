@@ -1,0 +1,9 @@
+kind: Fixed
+body: |-
+  A delivery intake now arms its stop's deadline before its stop begins, also when its run sees
+  its context end before the callback that the context schedules at that end has started. Before,
+  an intake whose stop was short could stop and release before that callback ran, so it stopped
+  under no deadline. The budget is the same (`intakeStopBudget`, from the context's end).
+time: 2026-12-01T16:49:42Z
+custom:
+    Issue: pr5999
