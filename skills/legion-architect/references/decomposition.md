@@ -51,7 +51,8 @@ Your `gh` reads every repository your App is installed on (`-R owner/repo`).
 ## Recording a wait on other work
 
 When an issue must wait on a sibling's code in the same repository, set its `blocked_by` list as `skill://dispatch`, "Choosing what to work on", says.
-A blocker's close is its Dispatch issue reaching `done`, after merge and closing checks, including the production check where configured.
+A blocker's close is its Dispatch issue reaching `done`.
+In the normal merged workflow, this follows merge and closing checks, including the production check where configured.
 That link fits code waits, never a wait on the blocker's deploy alone.
 Legion starts the issue once its blockers close.
 
