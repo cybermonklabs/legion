@@ -103,11 +103,13 @@ export function holdsItsLine(element: Element): string[] {
     : held;
 }
 
-/** The variants under which a utility draws a focus indicator. */
+/** The variants under which a utility draws a focus indicator, `groupFocusVisibleRing`'s named
+ *  group (`group/focus-ring`) among them. */
 export const FOCUS_VARIANTS: readonly string[] = [
   "focus",
   "focus-visible",
   "group-focus-visible",
+  "group-focus-visible/focus-ring",
   "has-focus-visible",
 ];
 
