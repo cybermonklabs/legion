@@ -173,8 +173,7 @@ func lines(s, prefix string) []string {
 	return matched
 }
 
-// rootModuleMap is the map that folds #6877's Go modules into one root module: the module_merge
-// whose output the clock control of R5 starts from.
+// rootModuleMap folds #6877's Go modules into the root module used by the clock visibility test.
 func rootModuleMap() manifest.Manifest {
 	return manifest.Manifest{
 		ID: "20261208103000-root-module", Kind: manifest.ModuleMerge,
@@ -220,8 +219,7 @@ func (c *nativeCheckout) rootModule(t *testing.T, format bool) manifest.Manifest
 	return m
 }
 
-// The clock control of R5 on its first map, clock alone: on the root module that the actual
-// module_merge makes of #6877, bazel_format's move of packages/envoy/internal/clock to
+// On module_merge's root module from #6877, bazel_format's move of packages/envoy/internal/clock to
 // internal/clock gives the moved go_library rules the visibility Gazelle writes for the root's
 // internal/, keeps every target's name, leaves the untouched model's visibility as it was, and
 // leaves the whole tree as native Gazelle writes it.
@@ -424,8 +422,8 @@ func TestBazelFormatExtract(t *testing.T) {
 	}
 }
 
-// The composed map of R6: a root-module module_merge whose patches change MODULE.bazel, with
-// bazel_format. Its map test regenerates its head from its merge base, the configuration in place
+// A root-module map composes module_merge, configuration patches and bazel_format.
+// Its map test regenerates the head from its merge base, with configuration in place
 // before Gazelle runs. A branch whose MODULE.bazel edit overlaps that patch carries to exit 2:
 // the conflict staged, every other edit kept, and the formatting reported pending, not a failure
 // of Bazel on the conflicted MODULE.bazel after module_merge removed go.work. Once the conflict is

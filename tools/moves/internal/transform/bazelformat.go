@@ -80,16 +80,16 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	for _, p := range moved {
 		update[p.dir] = true
 	}
-	var mapChanged []string
+	formatFiles := map[string]bool{}
 	for _, p := range changed {
 		if d := path.Dir(p); strings.HasSuffix(p, ".go") && dirs[d] {
 			update[d] = true
 		}
 		if e, present := afterByPath[p]; present && bazelFile(p) && e.Type == "blob" && e.Mode != "120000" {
-			mapChanged = append(mapChanged, p)
+			formatFiles[p] = true
 		}
 	}
-	if len(update) == 0 && len(mapChanged) == 0 {
+	if len(update) == 0 && len(formatFiles) == 0 {
 		return after, nil
 	}
 	tools, err := lookBazelTools(m)
@@ -169,17 +169,13 @@ func formatBazel(ctx context.Context, r *gitx.Repo, before, after string, m mani
 	if err != nil {
 		return "", err
 	}
-	format := map[string]bool{}
-	for _, p := range mapChanged {
-		format[p] = true
-	}
 	for p, data := range current {
 		if e, present := afterByPath[p]; !present || !bytes.Equal(data, original[e.OID]) {
-			format[p] = true
+			formatFiles[p] = true
 		}
 	}
-	if len(format) > 0 {
-		files := slices.Sorted(maps.Keys(format))
+	if len(formatFiles) > 0 {
+		files := slices.Sorted(maps.Keys(formatFiles))
 		if _, err := tools.run(ctx, scratch, "buildifier", nil, append([]string{"--"}, files...)...); err != nil {
 			return "", err
 		}
@@ -235,7 +231,10 @@ func movedPackages(m manifest.Manifest, before, after []gitx.Entry) []movedPacka
 		}
 		destination := m.Destinations[i]
 		for _, e := range after {
-			if dir := path.Dir(e.Path); path.Base(e.Path) == buildFile && manifest.Under(dir, destination) {
+			if path.Base(e.Path) != buildFile {
+				continue
+			}
+			if dir := path.Dir(e.Path); manifest.Under(dir, destination) {
 				moved = append(moved, movedPackage{dir: dir, old: source + strings.TrimPrefix(dir, destination)})
 			}
 		}
@@ -281,17 +280,18 @@ func renameTargets(ctx context.Context, tools bazelTools, scratch string, m mani
 	local := map[string][]textNeedle{}
 	for _, old := range slices.Sorted(maps.Keys(m.BazelRenames)) {
 		pkg, name, _ := manifest.SplitLabel(old)
+		dir := packageDir(pkg)
 		renamed := m.BazelRenames[old]
-		if !names[packageDir(pkg)][name] {
+		if !names[dir][name] {
 			return &refuse.Refusal{Kind: "bad-move-map", Subject: m.ID,
 				Reason: fmt.Sprintf("bazel_renames renames %s, which is no rule of a BUILD.bazel this map moves", old),
 				Next:   "list in bazel_renames only the targets of the moved packages, at their new package paths"}
 		}
 		fmt.Fprintf(&commands, "set name %s|%s\n", renamed, old)
-		global = append(global, textNeedle{old: old, new: bazelLabel(packageDir(pkg), renamed), treePath: true})
+		global = append(global, textNeedle{old: old, new: bazelLabel(dir, renamed), treePath: true})
 		for _, quote := range []string{`"`, `'`} {
 			for _, prefix := range []string{"", ":"} {
-				local[packageDir(pkg)] = append(local[packageDir(pkg)], textNeedle{old: quote + prefix + name + quote, new: quote + prefix + renamed + quote})
+				local[dir] = append(local[dir], textNeedle{old: quote + prefix + name + quote, new: quote + prefix + renamed + quote})
 			}
 		}
 	}
