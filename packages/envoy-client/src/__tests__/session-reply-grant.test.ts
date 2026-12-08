@@ -87,7 +87,8 @@ describe.skipIf(process.env.LEGION_E2E !== "1")("a session's replies under its o
     })
   );
   const open: NatsConnection[] = [];
-  /** The teardown's bound: the connections' closes and then the container's removal. */
+  /** The teardown's bound: the connections' closes, then the stop's read of the server's clients,
+   *  its removal of the container and the hook's room. */
   const STOP_HOOK_MS = CLOSE_MS + NATS_STOP_HOOK_MS;
 
   beforeAll(() => server.start(natsHookDeadline(NATS_START_HOOK_MS)), NATS_START_HOOK_MS);

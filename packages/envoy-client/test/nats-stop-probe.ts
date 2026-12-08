@@ -194,6 +194,8 @@ export async function runStopProbe(
 ): Promise<StopProbeReport> {
   const { state, docker, directory, deadline } = options;
   let report: StopProbeReport;
+  // Keep the body's failure, or the first rejected close if the body succeeded.
+  let failed = false;
   const reached: Partial<StopProbeResult> = {};
   let front: Front | undefined;
   let leftover: NatsConnection | undefined;
@@ -248,11 +250,13 @@ export async function runStopProbe(
     reached.removals = removals;
     report = { name, config, first, later, afterFirst, afterLater, removals, ...seen() };
   } catch (error) {
+    failed = true;
     report = { ...reached, ...seen(), failure: reason(error) };
   } finally {
     const closed = await Promise.allSettled([leftover?.close(), front?.stop()]);
     for (const close of closed) {
-      if (close.status === "rejected") {
+      if (close.status === "rejected" && !failed) {
+        failed = true;
         report = { ...reached, ...seen(), failure: reason(close.reason) };
       }
     }

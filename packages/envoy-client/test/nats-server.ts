@@ -254,8 +254,10 @@ export const NATS_STOP_HOOK_MS = NATS_CLIENTS_READ_MS + NATS_REMOVAL_MS + HOOK_R
  *
  * Each poll's request is cut when `window` aborts. A poll the window cuts after an earlier poll
  * answered gives that earlier answer, so a client left open is named rather than lost to "could not
- * be read"; a first poll that fails throws. It is exported for the row that cuts a poll on purpose
- * (nats-server.test.ts).
+ * be read"; a first poll that fails throws. It is exported for the three rows of
+ * nats-server.test.ts that read a stand-in monitor: a poll the window cuts after an earlier poll
+ * answered, a first poll the window cuts, and a read that ends at its first answer because the
+ * server's clients are the ones left open.
  */
 export async function connectedClients(
   monitor: string,
