@@ -14,6 +14,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
@@ -584,7 +585,41 @@ func (s *server) listMyReplies(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	noteInboxRead(r.Context(), state, from != nil || offset > 0, response.Rows)
 	WriteJSON(w, http.StatusOK, response)
+}
+
+// noteInboxRead names on a replies read's request line the state it read, whether its page is
+// past the top of that state (a cursor, or an offset above 0; an empty cursor= is the top), and
+// how many of the rows it answered carry an approval gate or are comments anchored to document
+// text, the rows the Inbox opens in their document, orphaned or not. GET /api/v2/me/threads,
+// which reads through readMyReplies too, names none of them.
+func noteInboxRead(ctx context.Context, state string, past bool, rows []model.MyReplyRow) {
+	switch state {
+	case myRepliesStateUnread:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateUnread)
+	case myRepliesStateInbox:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateInbox)
+	case myRepliesStateDismissed:
+		accesslog.NoteInboxState(ctx, accesslog.InboxStateDismissed)
+	}
+	page := accesslog.InboxPageFirst
+	if past {
+		page = accesslog.InboxPageNext
+	}
+	accesslog.NoteInboxPage(ctx, page)
+	gated, quoted := 0, 0
+	for index := range rows {
+		row := &rows[index]
+		if len(row.ApprovalGate) > 0 {
+			gated++
+		}
+		if row.Kind == "comment" && row.Anchor != nil {
+			quoted++
+		}
+	}
+	accesslog.NoteInboxGated(ctx, gated)
+	accesslog.NoteInboxQuoted(ctx, quoted)
 }
 
 // myRepliesRead is one read of the caller's Inbox threads, as a route has read it off its own
