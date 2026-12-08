@@ -971,8 +971,10 @@ FORCED_ORDER_GO_TEST = (
 # (internal/testnats/hooks.go's missing: its purge takes the lock its update holds, so the order
 # cannot happen there), where it would skip, and a package whose every forced-order test skipped
 # fails forced-order.sh. So that package runs on the linked server and on 2.15.3, not on 2.10.29.
+# internal/dispatch/legion's two rows, the regressions of its rig's quiet and judgedOrWaiting
+# (stream.signal), run on the linked server alone, the one its unit legs link.
 ENVOY_FORCED_ORDER_PKGS = {
-    "": ["./internal/testnats/hooktest/", "./cmd/listener/"],
+    "": ["./internal/testnats/hooktest/", "./cmd/listener/", "./internal/dispatch/legion/"],
     "2.15.3": ["./internal/testnats/hooktest/", "./cmd/listener/"],
     "2.10.29": ["./internal/testnats/hooktest/"],
 }
