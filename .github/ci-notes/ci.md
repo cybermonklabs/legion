@@ -9,6 +9,7 @@ ci.yaml stands at the byte limit `.github/scripts/check-workflow-files.sh#LIMIT`
 derivation of two lines moves here too, as that check's refusal says, and its place keeps a
 `# why:` line. A value's own arithmetic stays, and so does a comment inside a `run:` body, which
 is shell and stays with its command.
+The router's inline `scope` body runs before checkout; [Scope before checkout](#scope-before-checkout) explains why it cannot call a repository script.
 In the text moved here, "this file" and "this workflow" refer to `.github/workflows/ci.yaml`,
 where every one of these comments first stood.
 
@@ -117,6 +118,30 @@ the tests that tag adds, not the untagged ones again: its step derives its `--te
 time with `.github/scripts/go-tagged-tests.sh`, which reads the tests' own build constraints off
 the source, not which files a change touched.
 
+## Scope before checkout
+
+The `changes` job reads its ref and scope before restoring the cached Git objects and checking out the run's commit.
+No repository script is available at the scope step on a fresh runner, so its body stays inline.
+Moving checkout ahead would change the step order and do work before the scope step can refuse incompatible inputs.
+The body runs with GitHub's unnamed Bash shell, `bash -e {0}`, and no workflow or job default changes it.
+The step applies the [branch dispatch rule](#what-a-dispatched-run-of-a-branch-selects-and-when-to-ask-for-every-job), [two-build-only rule](#a-dispatch-that-names-a-previous-build-runs-the-two-build-job-alone), [deep-model rule](#a-dispatch-can-run-the-formal-models-at-deep-depth) and [daily full-run rule](#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+
+## Fast outputs
+
+The dashboard's and the proof editor's fast checks have no lane-label term, only the every-job override and the selector's answer, so they come back on every push that reaches them.
+The text-checks job likewise has no label term and no database; it is one of the router's cheapest jobs.
+
+## Selector outputs
+
+`bazel/bazel-select.sh` answers with each selected job's units and legs in `bazel_units`.
+It also writes `selector_failed` when the first job could not answer, which makes `ci-ok` fail.
+
+## Query cache
+
+The changes job runs only `bazel query` and `bazel mod` through bazel-diff and `bazel/affected.sh`.
+These execute no actions and never read the disk cache, so setup-bazel restores no disk cache for this job.
+
+
 ## Physical shares do not promise fixed membership
 
 The Bazel selector splits each unit's reached targets among its physical shares.
@@ -132,13 +157,47 @@ Their display names distinguish those changing shares from the former fixed-memb
 | `envoy-go-race-api (leg N)` | `envoy-go-race-api (share N)` |
 | `shard (N)` | `shard-share (N)` |
 | `alone (PROJECT)` | `alone-share (PROJECT)` |
+| `broker-client / broker-client` | `broker-client / broker-client-share` |
+| `ci-filters / ci-filters` | `ci-filters / ci-filters-share` |
+| `claude-envoy / claude-envoy` | `claude-envoy / claude-envoy-share` |
+| `conflicts-script / conflicts-script` | `conflicts-script / conflicts-script-share` |
+| `contracts / contracts` | `contracts / contracts-share` |
+| `daemon-go / daemon-go-race (rest and merge-order)` | `daemon-go / daemon-go-race (rest and merge-order share)` |
+| `dispatch-two-builds / dispatch-two-builds` | `dispatch-two-builds / dispatch-two-builds-share` |
+| `dispatch-ui / dispatch-ui` | `dispatch-ui / dispatch-ui-share` |
+| `dispatch-ui / dispatch-ui-harness` | `dispatch-ui / dispatch-ui-harness-share` |
+| `docs / build` | `docs / build-share` |
+| `build / build` | `build / build-share` |
+| `envoy-client / envoy-client` | `envoy-client / envoy-client-share` |
+| `envoy-go-build / envoy-go-build` | `envoy-go-build / envoy-go-build-share` |
+| `envoy-go-checks / envoy-go-checks` | `envoy-go-checks / envoy-go-checks-share` |
+| `envoy-go-race / envoy-go-race (forced-order)` | `envoy-go-race / envoy-go-race (forced-order share)` |
+| `envoy-infra-go / envoy-infra-build` | `envoy-infra-go / envoy-infra-build-share` |
+| `envoy-infra-build / envoy-infra-build` | `envoy-infra-build / envoy-infra-build-share` |
+| `envoy-infra-go / envoy-infra-go` | `envoy-infra-go / envoy-infra-go-share` |
+| `envoy-infra-build / envoy-infra-go` | `envoy-infra-build / envoy-infra-go-share` |
+| `envoy-session-stall / envoy-session-stall` | `envoy-session-stall / envoy-session-stall-share` |
+| `envoy-smoke / envoy-smoke` | `envoy-smoke / envoy-smoke-share` |
+| `pi-envoy / pi-envoy` | `pi-envoy / pi-envoy-share` |
+| `pi-legion / pi-legion` | `pi-legion / pi-legion-share` |
+| `pi-legion-build / pi-legion` | `pi-legion-build / pi-legion-share` |
+| `pi-legion / pi-legion-build` | `pi-legion / pi-legion-build-share` |
+| `pi-legion-build / pi-legion-build` | `pi-legion-build / pi-legion-build-share` |
+| `pi-shared / pi-shared` | `pi-shared / pi-shared-share` |
+| `text-checks / text-checks` | `text-checks / text-checks-share` |
+| `typecheck / typecheck` | `typecheck / typecheck-share` |
+| `envoy-go / envoy-go (alone)` | `envoy-go / envoy-go (alone share)` |
+| `envoy-go / envoy-go (race-impossible)` | `envoy-go / envoy-go (race-impossible share)` |
+| `envoy-go / envoy-go (skip counter)` | `envoy-go / envoy-go (skip counter share)` |
+| `envoy-go / envoy-go (natslive)` | `envoy-go / envoy-go (natslive share)` |
+| `test / tooling-checks` | `test / tooling-checks-share` |
+| `tooling-checks / tooling-checks` | `tooling-checks / tooling-checks-share` |
 
 Job IDs and artifact keys do not change.
 The browser readers normalize `shard-share (1)` to `shard-1` and `alone-share (webkit-alone)` to `alone-webkit-alone`.
 They match whole caller segments, including an outer approval caller, so sibling callers remain separate.
 Standalone jobs whose membership is fixed keep their display names.
-`envoy-go (leg N)` and `envoy-go-race-docs (leg N)` retain their names and fixed native membership.
-`test / test` and `dispatch-browser-pr / ask-card` also retain their complete native commands.
+`envoy-go / envoy-go (leg N)` (N=1–5), `envoy-go-race-docs / envoy-go-race-docs (leg N)` (N=1–3), `test / test` and `dispatch-browser-pr / ask-card` keep their names as complete native fallbacks at the switch.
 
 
 ## The Claude Envoy job's 12-minute limit
@@ -975,6 +1034,15 @@ is a standard runner of a public repository and bills nothing. Its timeout is 10
 fetches only when a priority pull request other than the event's own is approved or queued, and
 the script's header counts the git merge-tree runs it makes for each.
 
+## Priority checkout
+
+The priority-conflicts job reads only `.github`: `priority-conflicts.sh`, the scripts it runs and its report action.
+Its sparse checkout therefore names only that directory.
+
+## Priority fetch
+
+`.github/scripts/merge-group-entries.sh#base_seconds` bounds the priority check's base fetch, as the changes job's base step is bounded.
+
 ## What the priority-conflicts job's scopes are for
 
 `pull-requests: read` is the script's one read: the open pull requests labelled priority,
@@ -1204,6 +1272,7 @@ later push would run the slow suites again, unless a `ci_check` of the issue nam
 then that job's own `lane:<output>` stays on, since without it that job's own check run (`test`)
 concludes `skipped`, no job of the file it calls starts, and the run the check names
 (`test / test`) is absent.
+The [lane-label section](#a-lane-label-turns-on-one-slow-suite-on-a-pull-request) lists the labels and when to remove them.
 
 ## The changes job's timeout
 
@@ -1553,10 +1622,9 @@ envoy-go's build and checks (envoy-go-build: the format and generated-code check
 the migration check and the build and pack of the envoy commands), split out so they come back
 on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
-So a `ci_check` of the format, generated-code, OpenAPI, pmdoc or migration steps
-names `envoy-go-build / envoy-go-build`, which runs without a lane label when Bazel reaches one of
-its targets, rather than `envoy-go-checks`, the held-back suite that runs Envoy's script tests and
-none of those steps.
+The format, generated-code, OpenAPI, pmdoc and migration steps run under `envoy-go-build / envoy-go-build-share` when Bazel reaches their targets, without a lane label.
+The retired `envoy-go-build / envoy-go-build` name supplies no current proof.
+A `ci_check` that needs those steps waits for the matching stable aggregate in the completion pull request; it must not migrate to this change-dependent physical share.
 
 ## The two-build job builds the previous release and runs both halves against
 
@@ -2128,6 +2196,13 @@ Shared workflow, input-coverage, label and verdict behavior remains proved by th
 The plugin build, changelog check, guides' layout, lints and typechecks remain in the modelled
 `tooling-checks` job in the same file.
 
+## Shared source packages
+
+The shared test-fixtures package has no build: nothing imports it at run time, and its consumers read its sources through the workspace.
+The secrets broker's TypeScript client likewise has no build because its consumers read its sources through the workspace.
+`packages/envoy-client` imports that client's broker credential.
+
+
 ## Two jobs that call one file
 
 `.github/scripts/check-workflow-files.sh` limits each workflow to 46 unique reusable workflows, including indirect calls, below GitHub's limit of 50.
@@ -2503,7 +2578,7 @@ holds every one of them.
 Budget. The shard job's 56 minutes hold both lanes: the full lane's browser step carries 34, and
 the pull-request lane's carries 14 in its own step, since the lane's own rows took 155 s at most
 over the 18 legs named above, with 3 more for the reference rows' step, the 92 s step's hang guard
-(.github/ci-notes/dispatch-browser.md#the-bazel-steps-and-what-the-ceilings-leave-each-browser-step has the sum).
+(.github/ci-notes/dispatch-browser.md#bazel-budgets has the sum).
 `merge-references` carries `timeout-minutes: 5`.
 
 Permissions. dispatch-browser-pr's own block holds them: `contents: read` is every job's checkout,
@@ -3614,6 +3689,8 @@ is the whole checkout it needs.
 
 ## What the pr-title check step maps, and how it runs its scripts
 
+On a merge group, `pr-title-check.sh` checks the entries ahead of the group's own entry too, and the step fails when any entry fails.
+
 The step maps no secret: a merge group and a pull request's own events run that pull request's
 workflow files, which could print one. PRIVATE_NAME_PUBLIC_ONLY=yes runs check-private-names.sh's
 rules that the script spells, on every event, and refuses a term list it is handed (that script's
@@ -3795,6 +3872,9 @@ and reads ci-ok-reconcile.sh out of the tree.
 
 ## NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result
 
+A run that selects as a pull request is judged as one because `changes` says so.
+A real pull request whose `changes` step wrote nothing is still read from its event.
+
 NEEDS is `toJSON(needs)`: `changes`' result and outputs with every other job's result,
 which is the shape ci-ok.sh takes. A failure here fails the job, and the job's check run
 is the verdict. GH_TOKEN and HEAD_SHA are what that script asks GitHub with: a job of
@@ -3933,6 +4013,9 @@ name.
 
 ## A cache restore comes before every step that can write a path it names
 
+The embedder and ask-card jobs restore `go-envoy` and save no Go cache.
+`run-server.sh` builds the Dispatch server, which that family's saving jobs do not.
+
 In a job that restores a cache entry (actions/cache/restore, or the restore half of actions/cache),
 the restore runs before every step that can write a path the restore names. For the Go module
 cache, `~/go/pkg/mod`, that is every step that can run a go command: a `go` line of the step's own,
@@ -4054,3 +4137,8 @@ What stays the same: a branch's test code still runs in the job that writes the 
 still print a false verdict, as it could when the job wrote its results through the broker. The
 commit, the job and the check of each result are read from GitHub's record of the run and from
 the files at its commit, never from the job.
+
+## Changelog base
+
+A dispatch that names `migration-base` checks the fragments added since that commit.
+That is the base the changes job measured the dispatch against, and the script reads the input only from `MIGRATION_BASE`.
