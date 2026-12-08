@@ -112,7 +112,7 @@ func (r *repoScan) resolve(key string) (own, resolved *string, err error) {
 // It answers a repository whether or not Dispatch can read it — the deployment holding no App
 // key, the App having lost the repository — because the results read needs it for an answer
 // that asks GitHub nothing: onBranch answers from the branch_commits row Dispatch already
-// holds while that row stands, with no call at all (delivery.Branches.CommitOnBranch), and a
+// holds while that row stands, with no call at all (delivery.Branches.ApplyCommitOnBranch), and a
 // nil here would turn every such answer unknown. branchBases walks the branches for that row
 // whenever Dispatch can name one with no read of GitHub, readable just now or not: an
 // `after_merge` check whose issue merged asks the merge's own branch first, and every check

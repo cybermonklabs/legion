@@ -749,7 +749,7 @@ const noDeletedBranch = ""
 // The deleted branch is named here rather than answered by `compare`, whose answer is
 // GitHub's compare `status`, because a 404 is a different shape of answer: it says nothing at
 // all about the commit, and the client reads it as a repository it cannot see
-// (delivery.Branches.CommitOnBranch, which holds the pair off for five minutes and answers
+// (delivery.Branches.ApplyCommitOnBranch, which holds the pair off for five minutes and answers
 // unknown meanwhile). It is a variant rather than a widening of the signature above for the
 // reason that one is a variant of resultsGitHubHolding: every call site of that one is about
 // a GitHub holding every branch it is asked about.
@@ -2226,7 +2226,7 @@ func TestAfterMergeResultStandsAtItsMergedBranchWithNoAppKey(t *testing.T) {
 	recordMerge(t, database, "acme/widgets", 53, issue.Key, "integration/x")
 	// The answer a compare read of the merged branch left behind before the App key went
 	// away: that branch does not carry this commit. It is read before any call to GitHub, so
-	// the walk ends on it rather than on a read nobody can make (delivery.CommitOnBranch).
+	// the walk ends on it rather than on a read nobody can make (delivery.Branches.ApplyCommitOnBranch).
 	writeBranchAnswer(t, database, "acme/widgets", "integration/x", strayCommit, false)
 
 	merge := decodeBody[recordedResult](t, recordResult(t, handler, issue.Key, resultBody("k2", "pass", baseMergeCommit, nil)))

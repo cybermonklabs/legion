@@ -178,7 +178,7 @@ type comparisonReader struct {
 	// merged branch, in the issue's own repository and in a linked one, and of the newest head a
 	// check CI proves is derived at, runs the writer's statement over the stored rows with these
 	// laid on (delivery.Attributor.HeadsAttributedTo and the reads beside it), and a commit's
-	// branch answer reads a merge among them as its yes (delivery.Branches.ReadCommitOnBranch),
+	// branch answer reads a merge among them as its yes (delivery.Branches.ApplyCommitOnBranch),
 	// which is what a writer's read reads once its read-throughs have stored them. A writer's read
 	// stores what it finds and passes this empty, which reads the stored rows alone. It is dropped
 	// with the read.
@@ -965,15 +965,13 @@ func (c *comparisonReader) onNamedBranch(
 //     request at all is settled for no span at all, since one may open at the commit a moment
 //     later.
 //
-// Three tests cost nothing and bound the rest. A deployment holding no App key can ask nothing.
+// Two tests cost nothing and bound the rest. A deployment holding no App key can ask nothing.
 // A repository Dispatch cannot see is the unknown answer whatever GitHub would say, and the
 // read of its default branch is the test (readThroughRepository), made once per repository per
 // read of the results (defaultBranchIn's memo): for the issue's own repository it is the test
 // commitStands makes next, so it decides here first and costs nothing twice. It also answers
 // false for an issue resolving to no repository and for a resolve that did not answer, which is
-// why the repository read there has one. And one commit is read through at most once every
-// delivery.CommitPullReadStaleAfter, however many reads ask: server.commitPulls.Claim tests
-// that bound and records the read together, so two reads that ask at once spend one call.
+// why the repository read there has one.
 //
 // The read is against the repository the result's commit is taken to be of (commitRepositoryOf):
 // a linked repository the result's row names, under its canonical name, and else the canonical
@@ -1150,14 +1148,14 @@ func (c *comparisonReader) defaultBranchIn(ctx context.Context, repo string) (st
 // reach the walk as the different things they are: one is "not on that branch", the other is
 // no answer at all (onNamedBranch).
 //
-// A writer's read writes what a compare read answers to branch_commits
-// (delivery.Branches.CommitOnBranch). A read-only caller's read writes nothing
-// (delivery.Branches.ReadCommitOnBranch): it reads a merge its own read-throughs learned as the
-// yes a writer's store would have written, and the default branch and the unseen pairs it carries
-// where a writer's read reads its cache entry and its holds. This memo is where it answers a
-// compare read's answer for the rest of its request, where a writer's later read in the same
-// request reads the row its own read wrote; after the request it keeps none of it, so a writer's
-// read after it still asks and writes the row.
+// A writer's read and a read-only caller's read both ask delivery.Branches.ApplyCommitOnBranch.
+// The writer's passes no carry and writes what a compare read answers to branch_commits. The
+// read-only caller's passes its own (carried) and writes nothing: it reads a merge its own
+// read-throughs learned as the yes a writer's store would have written, and the default branch
+// and the unseen pairs it carries where a writer's read reads its cache entry and its holds.
+// This memo is where it answers a compare read's answer for the rest of its request, where a
+// writer's later read in the same request reads the row its own read wrote; after the request it
+// keeps none of it, so a writer's read after it still asks and writes the row.
 func (c *comparisonReader) onBranch(ctx context.Context, repo, branch, sha string) delivery.BranchAnswer {
 	memo := [3]string{repo, branch, sha}
 	if answer, memoized := c.commits[memo]; memoized {

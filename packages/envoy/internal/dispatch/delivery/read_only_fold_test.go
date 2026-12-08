@@ -60,13 +60,12 @@ var resultsHeadsReads = []resultsHeadsRead{
 // answers: the one that passes them to a read's statement as its parameters
 // (headsStatement.query), and the branch reads, which read no pull_request_heads row and read a
 // merge the request's read-throughs learned as the yes a writer's store of it would have written
-// (Branches.ReadCommitOnBranch, Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
+// (Branches.PrefetchDefaultBranchCommit, Branches.ApplyCommitOnBranch).
 // A function is named by its name, and a method as Type.Method.
 var answeredReads = []string{
 	"headsStatement.query",
 	"readMerged",
 	"Attributor.ReadPullRequestHead",
-	"Branches.ReadCommitOnBranch",
 	"Branches.PrefetchDefaultBranchCommit",
 	"Branches.ApplyCommitOnBranch",
 	"Branches.readCommitOnBranch",

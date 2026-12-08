@@ -2366,7 +2366,7 @@ func (a *Attributor) ReadThroughCommitPulls(
 // and whether any of them has the commit as its head (AtHead). A writer's read stores it
 // (StoreCommitPulls). A read-only caller's read passes it to the rest of its own request instead
 // (HeadAnswers.Add), whose reads of the results path lay it on the stored rows
-// (Branches.ReadCommitOnBranch among them), so both reads answer alike.
+// (Branches.ApplyCommitOnBranch among them), so both reads answer alike.
 type CommitPulls struct {
 	Heads  []PullRequestHead
 	AtHead bool

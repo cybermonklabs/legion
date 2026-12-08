@@ -41,14 +41,13 @@ type serverResultsState struct {
 	// a named branch holds of a commit is kept in the database (branch_commits). The policy is
 	// delivery's; the server holds the one cache the process shares.
 	branches delivery.Branches
-	// commitPulls is the moment before which the results read will not read GitHub again for the
-	// pull requests of a commit it could answer for no other way (delivery.CommitPullReads,
-	// comparisonReader.readThroughHead), held across requests so one commit costs at most one such
-	// read per delivery.CommitPullReadStaleAfter however often the tab refetches, and one per
-	// delivery.CommitPullSettledFor once GitHub has put that pull request's head elsewhere. The
-	// policy is delivery's; the server holds the one cache the process shares. A read-only
-	// caller's results read takes no claim here and only reads the writers' (Refuses), so it asks
-	// GitHub where a writer's read at that moment would and leaves the claims as it found them.
+	// commitPulls holds the claim and settle deadlines for each repository and commit
+	// (delivery.CommitPullReads, comparisonReader.readThroughHead). Claim grants one writer
+	// permission to apply its answer and holds later reads for CommitPullReadStaleAfter.
+	// Settle extends that hold to CommitPullSettledFor when GitHub puts the head elsewhere.
+	// Speculative reads planned before a claim can each fetch the pair from GitHub.
+	// A read-only caller takes no claim and stores no answer. It reads the writers' holds
+	// (Refuses), so its request leaves this process's claims unchanged.
 	commitPulls delivery.CommitPullReads
 	// resultsReads holds the GitHub-capable results computations of this process to
 	// resultsComputationConcurrency (8). Each computation fans out at most resultsReadConcurrency
