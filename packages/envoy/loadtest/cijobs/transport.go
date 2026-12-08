@@ -114,6 +114,7 @@ func (b BrokerTransport) Get(ctx context.Context, call string) (Answer, error) {
 	o := run(readCtx, Command{Binary: binary, Args: []string{b.Profile, "--target", repo, "--reason", b.Reason, "--", "sh", "-c", script, "ci-jobs", strings.TrimPrefix(call, "/")}, Dir: b.Dir, Env: env})
 	if a, err := ParseHTTP(o.Stdout); err == nil {
 		a.Call = call
+		a.Proxy = a.Status == 407 || a.Header.Get("Cipher-Proxy-Error") != "" || strings.Contains(string(o.Stderr), "CONNECT tunnel failed")
 		a.At = at
 		return a, nil
 	}
@@ -244,7 +245,9 @@ func (h *HTTPTransport) Get(ctx context.Context, call string) (Answer, error) {
 	if err != nil {
 		var proxy *proxyAnswer
 		if errors.As(err, &proxy) {
-			return h.answer(call, at, proxy.status, proxy.header, proxy.body), nil
+			a := h.answer(call, at, proxy.status, proxy.header, proxy.body)
+			a.Proxy = true
+			return a, nil
 		}
 		return fail(err)
 	}

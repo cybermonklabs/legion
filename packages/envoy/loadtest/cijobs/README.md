@@ -226,6 +226,17 @@ The pacer counts this collector's calls, never GitHub's shared Used header.
 It stops at 20% of the observed limit or when remaining allowance is below half the limit.
 Primary limits and `Retry-After` pause to the later reset/retry boundary.
 Transport failures and 5xx answers back off for 2, 4, 8, 16 and 32 seconds, then end the batch with a five-minute wait.
+Two consecutive cycles of five read failures on the same pending request reduce that page from 100 items to 50, then from 50 to 10.
+The smaller size always divides the old size: page 2 at 100 becomes pages 3–4 at 50, and page 3 at 50 becomes pages 11–15 at 10.
+These pages cover exactly the failed page's items, without gaps or duplicates; collection returns to a larger size only at its item boundary.
+Pagination and completeness proofs use each request's actual page size, including full smaller pages and short final pages.
+Each pending request persists its `per_page` and `transient_failures` across batches; an absent `per_page` means 100.
+The raw answer records `request_failures`, so resume, summary and verifier replay the same retry transitions, while older answers without that field keep their original retry behavior.
+Proxy grant refusals (`proxy: true` on CONNECT responses, or a broker error header) do not count toward a split; neither do rate limits, other 4xx answers or parent cancellation.
+Every attempted read remains charged, whether it succeeds, fails or triggers a split, and the existing pauses still apply.
+After two more failure cycles at 10 items per page, the source is recorded as a failed read with its final saved answer's sequence, exact call and status.
+A failed jobs or attempt read omits the whole run, including earlier successful pages, reads its own run record once to name the cause, and lets later runs continue.
+The inventory remains INCOMPLETE and names that failed run.
 A parent-context cancellation ends the batch with the read pending and charged, without advancing or clearing either failure streak.
 Its saved error kind is `canceled`, so replay preserves that distinction.
 The transport's own 60-second timeout remains a transport failure when the parent context is still active.

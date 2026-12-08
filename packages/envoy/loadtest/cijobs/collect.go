@@ -397,6 +397,9 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 			a.At = e.clock()
 		}
 		d = p.Observe(a, readErr)
+		if failedRead(a, d) {
+			a.RequestFailures = req.TransientFailures + 1
+		}
 		batch.Calls++
 		s.charges.Seq = a.Seq
 		if err = e.accounted(o.Dir, o.Installation, s.charges, p); err != nil {
@@ -412,12 +415,7 @@ func (e *Engine) Collect(ctx context.Context, o Options) (batch Batch, err error
 		}
 		s.RequestCounts[req.Purpose]++
 		success := readErr == nil && a.Status >= 200 && a.Status < 300
-		if success || d.Action == Unreadable || d.Action == OmitRun || d.Action == OmitSHA {
-			s.Pending = s.Pending[1:]
-			if err = s.accept(req, a, d); err != nil {
-				s.refuse(req, a, "invalid response: "+err.Error())
-			}
-		}
+		s.advance(req, a, d, success)
 		if err = e.saveState(o, &s); err != nil {
 			return finish(1, e.clock(), err)
 		}
@@ -568,13 +566,7 @@ func (s *State) replayAnswer(a Answer) (ReplayStep, error) {
 	step.Decision = p.Observe(a, readErr)
 	success := readErr == nil && a.Status >= 200 && a.Status < 300
 	d := step.Decision
-	if success || d.Action == Unreadable || d.Action == OmitRun || d.Action == OmitSHA {
-		step.Accepted = true
-		s.Pending = s.Pending[1:]
-		if err := s.accept(q, a, d); err != nil {
-			s.refuse(q, a, "invalid response: "+err.Error())
-		}
-	}
+	step.Accepted = s.advance(q, a, d, success)
 	s.Seq = a.Seq
 	s.Pace = p.State
 	if s.RequestCounts == nil {

@@ -38,6 +38,10 @@ type Answer struct {
 	BodyText     string          `json:"body_text,omitempty"`
 	Error        string          `json:"error,omitempty"`
 	ErrorKind    FailureKind     `json:"error_kind,omitempty"`
+	Proxy        bool            `json:"proxy,omitempty"`
+	// RequestFailures records the bounded-retry count including this failed read.
+	// Older answers omit it and must replay with their original unbounded-retry behavior.
+	RequestFailures int `json:"request_failures,omitempty"`
 }
 
 // EncodeAnswer writes one envelope followed by a newline, for streaming raw parts.

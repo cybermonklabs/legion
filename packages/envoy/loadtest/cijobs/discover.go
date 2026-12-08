@@ -173,7 +173,7 @@ func (s *State) prepare() bool {
 func requestCall(repo string, q Request, start, end time.Time) string {
 	base := "repos/" + repo + "/"
 	v := url.Values{}
-	v.Set("per_page", "100")
+	v.Set("per_page", strconv.Itoa(q.pageSize()))
 	v.Set("page", strconv.Itoa(max(q.Page, 1)))
 	switch q.Purpose {
 	case "environments":
@@ -216,12 +216,11 @@ func requestCall(repo string, q Request, start, end time.Time) string {
 		v.Set("filter", "all")
 	case "check-suites":
 		base += "commits/" + url.PathEscape(q.SHA) + "/check-suites"
-		v.Set("per_page", "100")
 	}
 	return base + "?" + v.Encode()
 }
 func more(a Answer, rows int) bool  { return rows >= 100 || a.Next() != "" }
-func (s *State) nextPage(q Request) { q.Page++; s.prepend(q) }
+func (s *State) nextPage(q Request) { s.prepend(q.following()) }
 func (s *State) refuse(q Request, a Answer, cause string) {
 	r := &s.Repositories[s.RepoIndex]
 	if q.Purpose == "deployments" || q.Purpose == "deployment-statuses" {
@@ -241,7 +240,7 @@ func (s *State) refuse(q Request, a Answer, cause string) {
 			run.CauseSeq = a.Seq
 		}
 		s.Pending = slices.DeleteFunc(s.Pending, func(p Request) bool { return p.RunID == q.RunID && p.Purpose != "approvals" })
-		if a.Status == 404 {
+		if a.Status == 404 || a.RequestFailures >= 10 {
 			s.prepend(Request{Purpose: "run", RunID: q.RunID, Page: 1})
 		}
 	case "run":
@@ -294,7 +293,7 @@ func (s *State) accept(q Request, a Answer, d Decision) error {
 				}
 			}
 		}
-		if more(a, len(b.Environments)) {
+		if q.more(a, len(b.Environments)) {
 			s.nextPage(q)
 		}
 	case "runs":
@@ -323,7 +322,7 @@ func (s *State) accept(q Request, a Answer, d Decision) error {
 			}
 			run.Attempts[attempt-1].Jobs++
 		}
-		if more(a, len(b.Jobs)) {
+		if q.more(a, len(b.Jobs)) {
 			s.nextPage(q)
 			return nil
 		}
@@ -372,7 +371,7 @@ func (s *State) accept(q Request, a Answer, d Decision) error {
 			run.ApprovalSeq = append(run.ApprovalSeq, a.Seq)
 			run.ApprovalEvidence = run.ApprovalEvidence || len(rows) > 0
 		}
-		if more(a, len(rows)) {
+		if q.more(a, len(rows)) {
 			s.nextPage(q)
 		}
 	case "deployments":
@@ -394,9 +393,8 @@ func (s *State) accept(q Request, a Answer, d Decision) error {
 				next = append(next, Request{Purpose: "deployment-statuses", DeploymentID: row.ID, Environment: q.Environment, Page: 1})
 			}
 		}
-		if !older && more(a, len(rows)) {
-			q.Page++
-			next = append(next, q)
+		if !older && q.more(a, len(rows)) {
+			next = append(next, q.following())
 		}
 		s.prepend(next...)
 	case "deployment-statuses":
@@ -404,7 +402,7 @@ func (s *State) accept(q Request, a Answer, d Decision) error {
 		if err := json.Unmarshal(a.Body, &rows); err != nil {
 			return err
 		}
-		if more(a, len(rows)) {
+		if q.more(a, len(rows)) {
 			s.nextPage(q)
 		}
 	case "commits", "pulls", "branches":
@@ -439,7 +437,7 @@ func (s *State) accept(q Request, a Answer, d Decision) error {
 				}
 			}
 		}
-		if !older && more(a, len(rows)) {
+		if !older && q.more(a, len(rows)) {
 			s.nextPage(q)
 		}
 	case "history":
@@ -498,11 +496,11 @@ func (s *State) discover(q Request, a Answer) error {
 		}
 		r.addRun(compact)
 	}
-	if more(a, len(b.Runs)) && q.Page <= 10 {
+	if q.more(a, len(b.Runs)) && q.Page*q.pageSize() <= 1000 {
 		s.nextPage(q)
 		return nil
 	}
-	proof := RangeProof{From: q.From, To: q.To, Total: q.Total, Rows: q.Rows, Pages: q.Pages, Proven: q.Rows == q.Total && len(b.Runs) < 100}
+	proof := RangeProof{From: q.From, To: q.To, Total: q.Total, Rows: q.Rows, Pages: q.Pages, Proven: q.Rows == q.Total && len(b.Runs) < q.pageSize()}
 	r.Ranges = append(r.Ranges, proof)
 	if !proof.Proven {
 		r.Failures = append(r.Failures, ReadFailure{Purpose: "runs", Seq: a.Seq, Call: a.Call, Status: a.Status, Cause: "discovery rows or last page do not prove page-one total_count"})

@@ -37,7 +37,7 @@ func (s *State) acceptHistory(q Request, a Answer) error {
 		r.head(row.SHA)
 		history.Nodes = append(history.Nodes, row.SHA)
 	}
-	if more(a, len(rows)) {
+	if q.more(a, len(rows)) {
 		s.nextPage(q)
 		return nil
 	}
@@ -119,12 +119,12 @@ func (s *State) acceptChecks(q Request, a Answer) error {
 			head.SuiteReads = append(head.SuiteReads, SuiteState{ID: suite.ID})
 		}
 		head.Suites = len(head.SuiteReads)
-		if more(a, len(b.Suites)) {
+		if q.more(a, len(b.Suites)) {
 			s.nextPage(q)
 			return nil
 		}
 		head.SuitesDone = true
-		if q.Rows != q.Total || len(b.Suites) >= 100 || head.Suites != q.Total {
+		if q.Rows != q.Total || len(b.Suites) >= q.pageSize() || head.Suites != q.Total {
 			head.Truncated = true
 			r.Failures = append(r.Failures, ReadFailure{Purpose: q.Purpose, Seq: a.Seq, Call: a.Call, Status: a.Status, SHA: q.SHA, Cause: "check-suite pages do not prove the page-one total_count"})
 		}
@@ -161,12 +161,12 @@ func (s *State) acceptChecks(q Request, a Answer) error {
 		}
 		head.keepCheck(check.ID)
 	}
-	if more(a, len(b.Runs)) {
+	if q.more(a, len(b.Runs)) {
 		s.nextPage(q)
 		return nil
 	}
 	suite.Done = true
-	suite.ShortFinal = len(b.Runs) < 100
+	suite.ShortFinal = len(b.Runs) < q.pageSize()
 	if suite.Rows != suite.Total || !suite.ShortFinal {
 		r.Failures = append(r.Failures, ReadFailure{Purpose: q.Purpose, Seq: a.Seq, Call: a.Call, Status: a.Status, SHA: q.SHA, Cause: "suite check-run pages do not prove the page-one total_count"})
 	}

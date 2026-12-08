@@ -74,19 +74,21 @@ type State struct {
 	charges            *requestCharges
 }
 type Request struct {
-	Purpose      string    `json:"purpose"`
-	Page         int       `json:"page"`
-	RunID        int64     `json:"run_id,omitempty"`
-	Attempt      int       `json:"attempt,omitempty"`
-	From         time.Time `json:"from,omitzero"`
-	To           time.Time `json:"to,omitzero"`
-	Total        int       `json:"total,omitempty"`
-	Rows         int       `json:"rows,omitempty"`
-	Pages        []uint64  `json:"pages,omitempty"`
-	Environment  string    `json:"environment,omitempty"`
-	DeploymentID int64     `json:"deployment_id,omitempty"`
-	SuiteID      int64     `json:"suite_id,omitempty"`
-	SHA          string    `json:"sha,omitempty"`
+	Purpose           string    `json:"purpose"`
+	Page              int       `json:"page"`
+	PerPage           int       `json:"per_page,omitempty"`
+	TransientFailures int       `json:"transient_failures,omitempty"`
+	RunID             int64     `json:"run_id,omitempty"`
+	Attempt           int       `json:"attempt,omitempty"`
+	From              time.Time `json:"from,omitzero"`
+	To                time.Time `json:"to,omitzero"`
+	Total             int       `json:"total,omitempty"`
+	Rows              int       `json:"rows,omitempty"`
+	Pages             []uint64  `json:"pages,omitempty"`
+	Environment       string    `json:"environment,omitempty"`
+	DeploymentID      int64     `json:"deployment_id,omitempty"`
+	SuiteID           int64     `json:"suite_id,omitempty"`
+	SHA               string    `json:"sha,omitempty"`
 }
 type RangeProof struct {
 	From   time.Time `json:"from"`
