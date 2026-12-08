@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Dispatch's by-hand rollback `20261125125702_after_merge_states.down.sql` now drops its schema
+  objects and deletes its migration version in one atomic PostgreSQL statement. If the version
+  delete fails under psql autocommit, every affected index, table and column and the version row
+  remain intact. A successful rollback removes the same objects and version as before, so the
+  next boot of a release that carries the migration applies it again.
+time: 2026-12-08T19:58:42Z
+custom:
+    Issue: INFRA-7885
