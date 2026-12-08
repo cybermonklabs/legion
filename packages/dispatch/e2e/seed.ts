@@ -296,6 +296,10 @@ const kept: Readonly<Record<string, string>> = {
     "the registry of live server processes (migration 0135): a process registers once, at boot, and GET /api/v1/dashboard/builds reads the builds the live ones serve from it",
   server_process_room_editors:
     "where a live server process states that it reports its document editors, one key-only row beside its server_processes row, which the statement that admits it writes at boot (migration 20261204154738_document_room_editors; internal/dispatch/processes/processes.go): emptied while server_processes is kept, every live process would read as an earlier build that reports no editors, and every document view would answer editors null (internal/dispatch/docs/editor_presence.go)",
+  server_process_excerpts_owed_by_document:
+    "each live server process's registration that it reads the excerpts a document owes from reference_excerpt_owed (migration 20261205112557), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and each version that owes its document would also set every mention row null (internal/dispatch/processes)",
+  server_process_keyword_spec_vectors:
+    "each live server process's registration of how it reads the keyword table's issue versions (migration 20261202072449), written with its server_processes row at boot and kept with it: emptied, every live process would read as a build before it, and the keyword table's pass would narrow nothing (internal/dispatch/processes)",
   server_build_announcements:
     "the one announcement of each build the whole fleet serves, a row each time the commit every live server process serves changes (internal/dispatch/startup/started.go): the fleet's, not a scenario's",
   owner_lock_legacy_mark:
