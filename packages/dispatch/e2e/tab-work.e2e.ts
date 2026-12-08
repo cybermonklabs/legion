@@ -29,20 +29,25 @@
  * after the load is bounded by the load's time (`LOAD_TIMEOUT_MS`), and where the bound passes,
  * each open tab that answers no probe of its own in `HANG_PROBE_MS` stopped answering. The row
  * notes the step or class window and the call, closes the tab, steps, reads and waits on it no
- * more, and goes on with the call and with every other tab; where every tab answers, the bound's
- * passing is the run's own failure, and the row throws naming the call. `judgeLost`
- * (`e2e/tab-work/bounds.ts`) judges each loss.
+ * more, and goes on with the call and with every other tab. Where every tab answers, the bound's
+ * passing stops the run, naming the call and attributing no page. Any other failure in the
+ * measured part or its cleanup also stops it. The row measures nothing more, attempts each close
+ * once on a bounded wait, and writes its observations, each loss and UNKNOWNs for all unmeasured
+ * work. A stop exits 2. `judgeLost` and `judgeStop` (`e2e/tab-work/bounds.ts`) judge the losses and
+ * the stop separately. A report file that cannot be written still fails the row.
+ * Final owner-lookup and sign-in failures leave the affected windows or sign-in group UNKNOWN,
+ * without discarding completed tab observations.
  *
  * @stack real the server's own answers before and after each window, its event feed, the test
  * hook that publishes an event of each type, and its sockets, which no recording can give
  */
 
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { DISPATCH_ASKS_HEADER, type EventType } from "@legion/contracts";
+import type { EventType } from "@legion/contracts";
 import {
   type Browser,
   type BrowserContext,
@@ -62,42 +67,32 @@ import { railAgentRow } from "./rail";
 import { shapeNamed } from "./shapes";
 import { parseTabWorkArgs, stepsOf, type TabWorkOptions } from "./tab-work/args";
 import {
+  eachLimited,
+  finalizeTabWorkReport,
+  type RecordedTabLoss,
+  readId,
+  resolveOwnerIssues,
+  runSignInStep,
+  verdictOf,
+  type WindowOutcome,
+  writeVerdict,
+} from "./tab-work/assembly";
+import {
   type AcceptedConfirm,
-  broadRuleLines,
   type CrashWhere,
   crashWords,
-  cutByCrash,
   field,
   type GroupUnknown,
-  type GroupVerdict,
   HANG_PROBE_MS,
   type HiddenTab,
-  issueOfOwnerAnswer,
-  judgeHidden,
-  judgeLists,
-  judgeLive,
-  judgeLost,
-  judgePolls,
-  judgeRequests,
-  judgeSignIn,
-  judgeSockets,
-  type LiveTab,
   type LostTab,
   listFamilyOf,
-  type OwnerIssueRead,
-  ownerIssueRead,
-  ownerOfRead,
-  type PollsTab,
-  type RequestsWindow,
-  readJudgment,
+  type RunStop,
   SIGNED_OUT_CLOCK_MS,
   SILENCE_WAITS,
   type SignedOutStop,
   type SignInSteps,
-  TAB_WORK_GROUPS,
   unansweredPages,
-  withCrashes,
-  withinBound,
 } from "./tab-work/bounds";
 import {
   type ClassContext,
@@ -106,18 +101,12 @@ import {
   makeClassEvent,
   PULL_REQUEST_URL,
   prepareTargets,
-  TAB_WORK_CLASSES,
   templatedPayload,
 } from "./tab-work/classes";
-import {
-  type ClassLine,
-  formatLine,
-  hiddenPart,
-  summaryBlock,
-  type TabWorkLine,
-} from "./tab-work/line";
+import { summaryBlock } from "./tab-work/line";
 import { captureListResponses, type ListResponseCapture } from "./tab-work/list-responses";
 import { eventsBefore, openObserver } from "./tab-work/observer";
+import { boundedTabCall, type CleanupCall, completeMeasuredRun } from "./tab-work/orchestration";
 import {
   lastProseLine,
   markLocator,
@@ -131,15 +120,13 @@ import {
   compareRoute,
   doubleRead,
   isShownRead,
-  leftOutLines,
-  readAnswer,
   readKey,
   requestKind,
   type ShownRead,
   SOCKET_PREFIX,
   type TabAnswer,
 } from "./tab-work/reads";
-import type { TabWorkRun, TabWorkVerdict } from "./tab-work/report";
+import type { TabWorkRun } from "./tab-work/report";
 import {
   accountSpan,
   afterStep,
@@ -149,7 +136,6 @@ import {
   type EventReading,
   gridTime,
   heldCounts,
-  isDocSocketAddress,
   isLiveSocketAddress,
   learnTimers,
   MAX_FLUSH_STEPS,
@@ -161,8 +147,8 @@ import {
   type QuietRequest,
   receivesEvents,
   SETTLE_MS,
-  type SpanRead,
   STEP_LIMIT_STEPS,
+  type ServerFrameReading,
   serverFrame,
   settledWindow,
   stepWindow,
@@ -171,7 +157,6 @@ import {
   type TimerRead,
   tabWroteSince,
   type WindowOpen,
-  type WindowState,
   windowOpen,
   withoutOwnWrites,
 } from "./tab-work/window";
@@ -378,47 +363,11 @@ async function setHidden(page: Page, hidden: boolean): Promise<void> {
   }, hidden);
 }
 
-async function eachLimited<T>(items: readonly T[], limit: number, run: (item: T) => Promise<void>) {
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) {
-        const item = items[next];
-        next += 1;
-        if (item !== undefined) await run(item);
-      }
-    })
-  );
-}
-
-/** A shown read's identity across tabs: its key and the two headers that change its answer. */
-function readId(shown: ShownRead): string {
-  const header = (name: string) =>
-    Object.entries(shown.tabHeaders).find(([key]) => key.toLowerCase() === name)?.[1] ?? "";
-  const asks = header(DISPATCH_ASKS_HEADER.toLowerCase());
-  return `${shown.key}\n${header("dispatch-trees")}\n${asks}`;
-}
-
-interface WindowOutcome {
-  readonly classType: EventType | null;
-  readonly state: WindowState;
-  readonly extra: readonly string[];
-  readonly openedSeq: number;
-  readonly flushedSeq: number;
-  readonly shownBefore: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>;
-  readonly before: ReadonlyMap<string, string>;
-  readonly after: ReadonlyMap<string, string>;
-}
-
 /** What the wait before a window's open ended on: the head it read just before, and what
  *  `windowOpen` said once it no longer had the window wait for the observer. */
 interface OpenCheck {
   readonly head: bigint;
   readonly move: Exclude<WindowOpen, { readonly open: "wait" }>;
-}
-
-function writeVerdict(out: string, verdict: TabWorkVerdict): void {
-  writeFileSync(join(out, "verdict.json"), `${JSON.stringify(verdict, null, 2)}\n`);
 }
 
 /** The sign-in step's counting: each tab's `/auth/whoami` requests, and whether any request of its
@@ -540,29 +489,42 @@ async function runSignedOutClock(
 /** The sign-in step, in contexts of its own: two tabs of the reader at `/` across three changes,
  *  then two settled signed-out tabs while a third opens and their clocks run 5 minutes, or until
  *  every settled tab is past `SIGNED_OUT_WHOAMI_CAP` or the run's real time is spent. `diagnose`
- *  names each dialog the sign-out's page opens, and what the step answered. */
+ *  names each dialog the sign-out's page opens, and what the step answered. `doing` names the
+ *  operation whose failure would leave sign-in UNKNOWN. */
 async function signInStep(
   browser: Browser,
   subjects: Subjects,
-  diagnose: (line: string) => void
+  diagnose: (line: string) => void,
+  doing: (what: string) => void
 ): Promise<SignInSteps> {
   const tracker = signInTracker();
   const changes: { change: string; whoamiByTab: number[] }[] = [];
   const acceptedConfirms: AcceptedConfirm[] = [];
+  doing("opening the signed-in context");
   const signedIn = await asUser(browser, subjects.reader, {
     viewport: { height: 900, width: TAB_WORK_WIDTH },
   });
   try {
+    doing("opening the first signed-in tab");
     const first = tracker.track(await signedIn.newPage());
+    doing("opening the second signed-in tab");
     const second = tracker.track(await signedIn.newPage());
-    for (const page of [first, second]) await page.goto("/");
+    for (const [at, page] of [first, second].entries()) {
+      doing(`loading signed-in tab ${at + 1}`);
+      await page.goto("/");
+    }
+    doing("settling the two signed-in tabs' load");
     await tracker.settle("the two signed-in tabs' load");
     const watch = async (change: string, act: () => Promise<void>) => {
       const from = [tracker.whoami(first), tracker.whoami(second)];
+      doing(`the sign-in change: ${change}`);
       await act();
+      doing(`settling ${change}`);
       await tracker.settle(change);
       // The change's span is a time the claim is about: each tab's check of a lost sign-in.
+      doing(`watching ${change} for ${SIGN_IN_SPAN_MS / 1000} s`);
       await sleep(SIGN_IN_SPAN_MS);
+      doing(`settling after watching ${change}`);
       await tracker.settle(change);
       changes.push({
         change,
@@ -596,12 +558,14 @@ async function signInStep(
       };
       first.on("dialog", answer);
       try {
+        doing("clicking the signed-in tab's Sign out button");
         await first.getByRole("button", { name: "Sign out" }).click();
         // Before it signs out, the page asks the other tabs what the sign-out would discard there
         // (`SignInChannel.unsentElsewhere`), and where one does not answer in 300 ms of real time
         // (`OTHER_TABS_ANSWER_MS`; this context installs no clock) it asks the reader with
         // `window.confirm`. Playwright dismisses a dialog no listener handles, and Cancel keeps the
         // reader signed in.
+        doing("waiting for the signed-out tab's Sign in with Google link");
         await expect(first.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
           timeout: LOAD_TIMEOUT_MS,
         });
@@ -610,36 +574,51 @@ async function signInStep(
       }
     });
     await watch(`${subjects.reader} signs in`, async () => {
+      doing(`loading the sign-in address for ${subjects.reader}`);
       await first.goto(api.devSignInPath(subjects.reader));
     });
     await watch(`${subjects.other} signs in in her place`, async () => {
+      doing(`loading the sign-in address for ${subjects.other}`);
       await first.goto(api.devSignInPath(subjects.other));
     });
   } finally {
-    await signedIn.close();
+    await signedIn.close().catch((error: unknown) => {
+      doing("closing the signed-in context");
+      throw error;
+    });
     api.forgetSessions();
   }
+  doing("opening the signed-out context");
   const signedOut = await browser.newContext({ viewport: { height: 900, width: TAB_WORK_WIDTH } });
   try {
+    doing("installing the signed-out context's clock");
     await signedOut.clock.install();
+    doing("opening the two settled signed-out tabs");
     const settled = [
       tracker.track(await signedOut.newPage()),
       tracker.track(await signedOut.newPage()),
     ];
     for (const page of settled) {
+      doing("loading a settled signed-out tab");
       await page.goto("/");
+      doing("waiting for a settled tab's Sign in with Google link");
       await expect(page.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
         timeout: LOAD_TIMEOUT_MS,
       });
     }
+    doing("waiting for the signed-out tabs' load to become quiet");
     await tracker.quietWithin(10_000);
     const from = settled.map((page) => tracker.whoami(page));
     const counted = () => settled.map((page, at) => tracker.whoami(page) - (from[at] ?? 0));
+    doing("opening the third signed-out tab");
     const third = tracker.track(await signedOut.newPage());
+    doing("loading the third signed-out tab");
     await third.goto("/");
+    doing("waiting for the third tab's Sign in with Google link");
     await expect(third.getByRole("link", { name: "Sign in with Google" })).toBeVisible({
       timeout: LOAD_TIMEOUT_MS,
     });
+    doing("context.clock.runFor for the signed-out five minutes");
     const run = await runSignedOutClock(
       signedOut,
       tracker.whenWhoami(() => counted().every((count) => count > SIGNED_OUT_WHOAMI_CAP))
@@ -648,6 +627,7 @@ async function signInStep(
     // ones at the stop; a whole run's counts take in, as they land, the requests its last step
     // started.
     const atStop = run.stop === null ? null : counted();
+    doing("waiting for requests after the signed-out clock");
     await tracker.quietWithin(10_000);
     return {
       acceptedConfirms,
@@ -657,7 +637,10 @@ async function signInStep(
       signedOutStop: run.stop,
     };
   } finally {
-    await signedOut.close();
+    await signedOut.close().catch((error: unknown) => {
+      doing("closing the signed-out context");
+      throw error;
+    });
   }
 }
 
@@ -709,23 +692,6 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     diagnose(`${what} done at ${((Date.now() - started) / 1000).toFixed(1)} s`);
   const runUnknown = (why: string, page: TabWorkPage | null = null) =>
     runUnknowns.push({ classType: null, group: "run", page, why });
-  const verdictOf = (
-    lines: readonly string[],
-    summary: readonly string[],
-    verdicts: readonly GroupVerdict[],
-    unknowns: readonly GroupUnknown[]
-  ): TabWorkVerdict => ({
-    breaches: verdicts.flatMap((verdict) => verdict.breaches),
-    broadRules: broadRuleLines(),
-    checked: options.check,
-    leftOut: leftOutLines(),
-    lines,
-    run: run.runMeta,
-    shape: options.shape,
-    summary,
-    unknowns,
-    verdictVersion: 2,
-  });
 
   if (subjects.empty) {
     const why = "the shape holds no row: no issue A, no read to count and no subject for a write";
@@ -739,7 +705,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     ];
     writeVerdict(
       run.out,
-      verdictOf([], summaryBlock([], [], unknowns, options.check), [], unknowns)
+      verdictOf(options, run.runMeta, [], summaryBlock([], [], unknowns, options.check), [], unknowns)
     );
     return;
   }
@@ -869,11 +835,19 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   // loss cuts it short.
   let stepNow: CrashWhere = "the load";
   const entered: CrashWhere[] = [stepNow];
+  let stop: RunStop | null = null;
+  let operation: { what: string; page: TabWorkPage | null } = {
+    page: null,
+    what: "starting the load",
+  };
+  const doing = (what: string, page: TabWorkPage | null = null) => {
+    operation = { page, what };
+  };
   const enter = (where: CrashWhere) => {
     stepNow = where;
     entered.push(where);
   };
-  const lost: (LostTab & { readonly seq: number })[] = [];
+  const lost: RecordedTabLoss[] = [];
   /** Where in the log each write of a tab that went silent fell: no count reads it, and a window's
    *  own-write rule does. */
   const silentWrites: number[] = [];
@@ -941,19 +915,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
    *  answers no probe is lost and closed (`loseHung`), which ends the call's wait on it, and the
    *  wait goes on. Where every tab answered and the call still has no answer, its wait is the
    *  run's own failure, and it throws naming the call. */
-  const bounded = async <T>(what: string, call: Promise<T>): Promise<T> => {
-    for (;;) {
-      const waited = await withinBound(call, LOAD_TIMEOUT_MS);
-      if (waited.settled) return waited.value;
-      if ((await loseHung(what)) === 0) {
-        // The call may have answered while the tabs answered their probes: then nothing held it.
-        const late = await withinBound(call, 0);
-        if (late.settled) return late.value;
-        throw new Error(
-          `${what}: no answer in ${LOAD_TIMEOUT_MS / 1000} s, and every tab the context holds open answered a probe in ${HANG_PROBE_MS / 1000} s`
-        );
-      }
-    }
+  const bounded = async <T>(
+    what: string,
+    call: Promise<T>,
+    page: TabWorkPage | null = null
+  ): Promise<T> => {
+    doing(what, page);
+    return boundedTabCall(what, call, LOAD_TIMEOUT_MS, loseHung);
   };
   const record = async (page: Page, name: TabWorkPage) => {
     openLive.set(name, new Set());
@@ -961,6 +929,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // The crash is seen here alone. The tab is forgotten, and it is closed, since while it stays
     // open every clock call of its context fails `Target crashed`.
     page.on("crash", () => {
+      if (stop !== null) return;
       const bytes = chromiumLogBytes();
       const words = crashWords(bytes.subarray(chromiumLogFrom).toString("utf8"));
       chromiumLogFrom = bytes.length;
@@ -971,6 +940,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     // A tab that went silent stays open, since it did not crash, and is recorded no more: what it
     // does after its silence is no work the measure counts, as a closed crashed tab does nothing.
     page.on("request", (request) => {
+      if (stop !== null) return;
       // A tab that went silent is counted no more, but a write of its own still makes the reader's
       // events: it is kept apart, so a window does not read that event as a second one.
       if (lostTo(name, "silent")) {
@@ -997,12 +967,13 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
       });
     });
     const finished = (failed: boolean) => (request: Request) => {
-      if (lostTo(name, "silent")) return;
+      if (stop !== null || lostTo(name, "silent")) return;
       lastActivity = Date.now();
       inFlight.delete(request);
       const requestId = ids.get(request) ?? -1;
       const done = (async () => {
         const sizes = failed ? undefined : await request.sizes().catch(() => undefined);
+        if (stop !== null) return;
         log.push({
           entry: "finished",
           failed,
@@ -1017,7 +988,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     page.on("requestfinished", finished(false));
     page.on("requestfailed", finished(true));
     page.on("websocket", (socket) => {
-      if (lostTo(name, "silent")) return;
+      if (stop !== null || lostTo(name, "silent")) return;
       const id = nextSocket;
       nextSocket += 1;
       const live = isLiveSocketAddress(socket.url());
@@ -1030,7 +1001,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         url: socket.url(),
       });
       socket.on("framesent", ({ payload }) => {
-        if (lostTo(name, "silent")) return;
+        if (stop !== null || lostTo(name, "silent")) return;
         log.push({
           entry: "frame-sent",
           frameText: String(payload),
@@ -1040,7 +1011,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         });
       });
       socket.on("framereceived", ({ payload }) => {
-        if (lostTo(name, "silent")) return;
+        if (stop !== null || lostTo(name, "silent")) return;
         if (live) {
           lastFrame.set(name, clockIndex);
           frameCount.set(name, (frameCount.get(name) ?? 0) + 1);
@@ -1054,7 +1025,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
         });
       });
       socket.on("close", () => {
-        if (lostTo(name, "silent")) return;
+        if (stop !== null || lostTo(name, "silent")) return;
         openLive.get(name)?.delete(id);
         log.push({
           entry: "socket-closed",
@@ -1071,6 +1042,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
     );
   };
   const settle = async (what: string, timeoutMs = 180_000) => {
+    doing(`settling ${what}`);
     await expect
       .poll(
         () =>
@@ -1188,7 +1160,7 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const setTabsHidden = async (hidden: boolean) => {
     for (const [name, page] of [...tabs]) {
       const what = `setHidden of the ${name} tab to ${hidden ? "hidden" : "shown"}`;
-      await bounded(what, setHidden(page, hidden)).catch((error: unknown) => {
+      await bounded(what, setHidden(page, hidden), name).catch((error: unknown) => {
         if (!wasClosed(name)) throw error;
       });
     }
@@ -1196,1018 +1168,820 @@ test("tab work of five pages, each event class, and the hidden, quiet and sign-i
   const drewAt = new Map<TabWorkPage, string>();
   const entryChunks = new Map<TabWorkPage, { chunk: string | null; hash: string | null }>();
   const loadFrom = new Map<TabWorkPage, number>();
-  for (const name of pages) {
-    const page = await context.newPage();
-    tabs.set(name, page);
-    opened.set(name, page);
-    await record(page, name);
-    const assets = new Map<string, Response>();
-    page.on("response", (response) => {
-      const path = new URL(response.url()).pathname;
-      if (path.startsWith("/assets/")) assets.set(path, response);
-    });
-    loadFrom.set(name, log.length);
-    const entry = TAB_WORK_PAGES[name];
-    try {
-      const opened = await page.goto(entry.address(pageSubjects), { timeout: LOAD_TIMEOUT_MS });
-      const html = (await opened?.text()) ?? "";
-      const chunk = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u.exec(html)?.[1] ?? null;
-      // No step reads the page through `settledState` (`e2e/settled.ts`), whose poll ends at the
-      // project's 15 s expect timeout: at `production-10x` one render pass of the issue page blocks
-      // its main thread for about 80 s, so that poll fails before the page answers once.
-      for (const step of entry.steps) {
-        if (step === "open-issue-details") {
-          const button = issueDetailsButton(page);
-          await expect(button, `the ${name} page's Details button`).toHaveAttribute(
-            "aria-expanded",
-            /^(true|false)$/u,
-            { timeout: LOAD_TIMEOUT_MS }
-          );
-          // Details is clicked only where it is shut. The wait above held `aria-expanded` to
-          // `true` or `false`, which the header sets from the reader's choice as it mounts, and
-          // that choice does not change after, so this one read is of a settled state.
-          const expanded = await button.getAttribute("aria-expanded", { timeout: LOAD_TIMEOUT_MS });
-          if (expanded === "false") await button.click({ timeout: LOAD_TIMEOUT_MS });
-          await expect(
-            page.getByTestId("issue-header").getByTestId("issue-details"),
-            `the ${name} page's Details panel`
-          ).toBeVisible({ timeout: LOAD_TIMEOUT_MS });
-        }
-        // At a large shape the projects page parses its whole issue list before it draws the
-        // Board button, and the agents page draws every agent before the rail's row.
-        if (step === "open-board-view")
-          await page
-            .getByRole("button", { exact: true, name: "Board" })
-            .click({ timeout: LOAD_TIMEOUT_MS });
-        // At `TAB_WORK_WIDTH` the rail is the page's column, never a sheet behind the Menu
-        // control, so its row's link is clicked with no `openRail`.
-        if (step === "open-agent-from-rail")
-          await railAgentRow(page, viewed).getByRole("link").click({ timeout: LOAD_TIMEOUT_MS });
-      }
-      await expect(
-        markLocator(page, entry.mark(pageSubjects)),
-        `the ${name} page's mark`
-      ).toBeVisible({
-        timeout: LOAD_TIMEOUT_MS,
+  let loadTo = 0;
+  let quietSpan: { from: number; to: number } | null = null;
+  const outcomes: WindowOutcome[] = [];
+  const hiddenTabs: HiddenTab[] = [];
+  const completed: CrashWhere[] = [];
+  const planned: CrashWhere[] = [
+    "the load",
+    ...(steps.quiet ? (["the quiet step"] as const) : []),
+    ...(steps.windows ? (["the calibration", ...options.classes] as const) : []),
+    ...(steps.hidden ? (["the hidden step"] as const) : []),
+  ];
+  const measure = async () => {
+    for (const name of pages) {
+      doing(`opening the ${name} page`, name);
+      const page = await context.newPage();
+      tabs.set(name, page);
+      opened.set(name, page);
+      doing(`recording the ${name} page's load`, name);
+      await record(page, name);
+      const assets = new Map<string, Response>();
+      page.on("response", (response) => {
+        const path = new URL(response.url()).pathname;
+        if (path.startsWith("/assets/")) assets.set(path, response);
       });
-      drewAt.set(name, new URL(page.url()).pathname + new URL(page.url()).search);
-      let hash: string | null = null;
-      if (chunk !== null) {
-        // A tab that crashes in the wait for its entry chunk is waited on no more.
-        await expect
-          .poll(() => assets.has(chunk) || lostTo(name, "crash"), {
-            message: `no answer to ${chunk}`,
-            timeout: 120_000,
-          })
-          .toBe(true);
-        const body = await assets.get(chunk)?.body();
-        hash = body === undefined ? null : createHash("sha256").update(body).digest("hex");
+      loadFrom.set(name, log.length);
+      const entry = TAB_WORK_PAGES[name];
+      try {
+        doing(`loading the ${name} page's address`, name);
+        const opened = await page.goto(entry.address(pageSubjects), { timeout: LOAD_TIMEOUT_MS });
+        doing(`reading the ${name} page's document`, name);
+        const html = (await opened?.text()) ?? "";
+        const chunk = /<script\b[^>]*\btype="module"[^>]*\bsrc="([^"]+)"/u.exec(html)?.[1] ?? null;
+        // No step reads the page through `settledState` (`e2e/settled.ts`), whose poll ends at the
+        // project's 15 s expect timeout: at `production-10x` one render pass of the issue page blocks
+        // its main thread for about 80 s, so that poll fails before the page answers once.
+        for (const step of entry.steps) {
+          doing(`the ${name} page's ${step} step`, name);
+          if (step === "open-issue-details") {
+            const button = issueDetailsButton(page);
+            await expect(button, `the ${name} page's Details button`).toHaveAttribute(
+              "aria-expanded",
+              /^(true|false)$/u,
+              { timeout: LOAD_TIMEOUT_MS }
+            );
+            // Details is clicked only where it is shut. The wait above held `aria-expanded` to
+            // `true` or `false`, which the header sets from the reader's choice as it mounts, and
+            // that choice does not change after, so this one read is of a settled state.
+            const expanded = await button.getAttribute("aria-expanded", { timeout: LOAD_TIMEOUT_MS });
+            if (expanded === "false") await button.click({ timeout: LOAD_TIMEOUT_MS });
+            await expect(
+              page.getByTestId("issue-header").getByTestId("issue-details"),
+              `the ${name} page's Details panel`
+            ).toBeVisible({ timeout: LOAD_TIMEOUT_MS });
+          }
+          // At a large shape the projects page parses its whole issue list before it draws the
+          // Board button, and the agents page draws every agent before the rail's row.
+          if (step === "open-board-view")
+            await page
+              .getByRole("button", { exact: true, name: "Board" })
+              .click({ timeout: LOAD_TIMEOUT_MS });
+          // At `TAB_WORK_WIDTH` the rail is the page's column, never a sheet behind the Menu
+          // control, so its row's link is clicked with no `openRail`.
+          if (step === "open-agent-from-rail")
+            await railAgentRow(page, viewed).getByRole("link").click({ timeout: LOAD_TIMEOUT_MS });
+        }
+        doing(`waiting for the ${name} page's mark`, name);
+        await expect(
+          markLocator(page, entry.mark(pageSubjects)),
+          `the ${name} page's mark`
+        ).toBeVisible({
+          timeout: LOAD_TIMEOUT_MS,
+        });
+        drewAt.set(name, new URL(page.url()).pathname + new URL(page.url()).search);
+        let hash: string | null = null;
+        if (chunk !== null) {
+          doing(`reading the ${name} page's entry chunk`, name);
+          // A tab that crashes in the wait for its entry chunk is waited on no more.
+          await expect
+            .poll(() => assets.has(chunk) || lostTo(name, "crash"), {
+              message: `no answer to ${chunk}`,
+              timeout: 120_000,
+            })
+            .toBe(true);
+          const body = await assets.get(chunk)?.body();
+          hash = body === undefined ? null : createHash("sha256").update(body).digest("hex");
+        }
+        entryChunks.set(name, { chunk, hash });
+      } catch (error) {
+        // A tab whose renderer crashed at its load fails the step it was in: the crash is its
+        // breach, and the next tab loads.
+        if (!lostTo(name, "crash")) throw error;
       }
-      entryChunks.set(name, { chunk, hash });
-    } catch (error) {
-      // A tab whose renderer crashed at its load fails the step it was in: the crash is its
-      // breach, and the next tab loads.
-      if (!lostTo(name, "crash")) throw error;
     }
-  }
-  await settle("the load", LOAD_TIMEOUT_MS);
-  phase("the load");
-  // Each page's copy of the context's clock catches up with real time on a timer of its own, so a
-  // page whose main thread is busy reads behind the others (at `production` the first page read
-  // more than a step behind, and the pause refused to move another page back): the pause is set
-  // past the latest of them. A busy page's running clock can still pass that origin before the
-  // pause reaches it, so the pause is retried with wider slack if that happens.
-  const pauseSlacksMs = [0, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
-  for (const [attempt, slackMs] of pauseSlacksMs.entries()) {
-    // A tab that crashes or stops answering as its clock is read is read no more.
-    const clocks = (
-      await bounded(
-        "page.evaluate of each tab's clock for the pause after the load",
-        Promise.all(
-          [...tabs].map(([name, page]) =>
-            page
-              .evaluate(() => Date.now())
-              .catch((error: unknown) => {
-                if (wasClosed(name)) return null;
-                throw error;
-              })
+    await settle("the load", LOAD_TIMEOUT_MS);
+    phase("the load");
+    // Each page's copy of the context's clock catches up with real time on a timer of its own, so a
+    // page whose main thread is busy reads behind the others (at `production` the first page read
+    // more than a step behind, and the pause refused to move another page back): the pause is set
+    // past the latest of them. A busy page's running clock can still pass that origin before the
+    // pause reaches it, so the pause is retried with wider slack if that happens.
+    const pauseSlacksMs = [0, 10_000, 30_000, 60_000, 120_000, 300_000] as const;
+    for (const [attempt, slackMs] of pauseSlacksMs.entries()) {
+      // A tab that crashes or stops answering as its clock is read is read no more.
+      const clocks = (
+        await bounded(
+          "page.evaluate of each tab's clock for the pause after the load",
+          Promise.all(
+            [...tabs].map(([name, page]) =>
+              page
+                .evaluate(() => Date.now())
+                .catch((error: unknown) => {
+                  if (wasClosed(name)) return null;
+                  throw error;
+                })
+            )
           )
         )
-      )
-    ).filter((clock): clock is number => clock !== null);
-    if (clocks.length === 0 && closing.length === 0) throw new Error("no page opened");
-    // Where every tab crashed, no page's clock is left to read, and the pause stands past real time.
-    const latest = clocks.length === 0 ? Date.now() : Math.max(...clocks);
-    const originMs = latest + SETTLE_MS + slackMs;
-    if (attempt > 0) {
-      diagnose(
-        `the pause after the load: attempt ${attempt + 1}/${pauseSlacksMs.length}, slack ${slackMs / 1000} s, origin ${originMs}`
-      );
-    }
-    try {
-      await onClock("context.clock.pauseAt for the pause after the load", () =>
-        context.clock.pauseAt(originMs)
-      );
-      grid = { originMs };
-      break;
-    } catch (error) {
-      const errorMessage = error instanceof Error ? error.message : String(error);
-      if (
-        !errorMessage.includes("Cannot fast-forward to the past") ||
-        attempt === pauseSlacksMs.length - 1
-      ) {
-        throw error;
-      }
-    }
-  }
-  clockIndex = 0;
-  await settle("the pause after the load", LOAD_TIMEOUT_MS);
-  const loadTo = log.length;
-
-  // The shown reads of each tab, read again by the server as the tab's viewer.
-  const shown = new Map<TabWorkPage, Map<string, ShownRead>>(
-    pages.map((page) => [page, new Map()])
-  );
-  const addShown = (from: number, to: number) => {
-    for (const entry of log.slice(from, to)) {
-      if (entry.entry !== "request") continue;
-      const url = new URL(entry.url);
-      if (!isShownRead(entry.method, requestKind(url, origin))) continue;
-      const key = readKey(entry.method, url);
-      const reads = shown.get(entry.page);
-      if (reads === undefined || reads.has(key)) continue;
-      reads.set(key, {
-        key,
-        pathWithQuery: `${url.pathname}${url.search}`,
-        route: compareRoute(entry.method, url.pathname),
-        tabHeaders: entry.requestHeaders,
-      });
-    }
-  };
-  addShown(0, loadTo);
-  /** The shown reads of each tab the measure has not lost: a lost tab's reads are read no more. */
-  const snapshot = () =>
-    new Map(
-      [...shown]
-        .filter(([page]) => lossOf(page) === undefined)
-        .map(([page, reads]) => [page, new Map(reads)])
-    );
-  const uniqueReads = (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
-    const unique = new Map<string, ShownRead>();
-    for (const byKey of reads.values())
-      for (const read of byKey.values()) unique.set(readId(read), read);
-    return [...unique.entries()];
-  };
-  const answer = (read: ShownRead): Promise<TabAnswer> =>
-    api.readAsTheTab(read.pathWithQuery, subjects.reader, read.tabHeaders);
-  const digests = async (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
-    const found = new Map<string, string>();
-    await eachLimited(uniqueReads(reads), 6, async ([id, read]) => {
-      found.set(id, answerDigest(read.route, await answer(read)));
-    });
-    return found;
-  };
-
-  // The double read after the load: a field that differs and is on neither list is UNKNOWN.
-  await eachLimited(uniqueReads(snapshot()), 6, async ([, read]) => {
-    const twice = doubleRead(read.key, read.route, await answer(read), await answer(read));
-    for (const path of twice.unlisted) {
-      runUnknown(
-        `the double read after the load: ${read.key} changed ${path}, which no list of left-out fields holds`
-      );
-    }
-  });
-
-  // The quiet step: single steps of the clock, which also learn each tab's timer reads.
-  let timers: readonly TimerRead[] = [];
-  let quietSpan: { from: number; to: number } | null = null;
-  if (steps.quiet) {
-    enter("the quiet step");
-    const from = log.length;
-    const start = clockIndex;
-    const quietRequests: QuietRequest[] = [];
-    while (clockIndex < start + QUIET_STEPS) {
-      const move = nextQuietMove(clockState());
-      if (move.move === "heartbeat") {
-        await heartbeat();
-        continue;
-      }
-      if (move.move !== "jump") throw new Error(`the quiet step cannot ${move.move}`);
-      const stepFrom = log.length;
-      await onClock("context.clock.pauseAt for a jump of the quiet step", () =>
-        context.clock.pauseAt(gridTime(grid, move.toIndex))
-      );
-      clockIndex = move.toIndex;
-      await settle("a quiet step");
-      for (const request of startedSince(stepFrom))
-        quietRequests.push({ ...request, index: clockIndex });
-    }
-    quietSpan = { from, to: log.length };
-    const learned = learnTimers(quietRequests, clockIndex);
-    timers = learned.timers;
-    const byRead = new Map<string, number[]>();
-    for (const request of quietRequests) {
-      const id = `${request.page} ${request.key}`;
-      byRead.set(id, [...(byRead.get(id) ?? []), request.index]);
-    }
-    for (const [id, indices] of byRead) diagnose(`quiet ${id}: steps ${indices.join(",")}`);
-    for (const timer of timers) {
-      diagnose(
-        `timer ${timer.page} ${timer.key}: every ${timer.minSteps}-${timer.maxSteps} steps, due ${timer.dueFrom}-${timer.dueTo}`
-      );
-    }
-    // A read sent in one step of the quiet step shows no period, and no window is kept clear of
-    // it (`LearnedTimers`, e2e/tab-work/window.ts): named here, not passed over.
-    for (const once of learned.seenOnce) {
-      diagnose(`sent once in the quiet step, at step ${once.index}: ${once.page} ${once.key}`);
-    }
-    phase("the quiet step");
-  }
-
-  /** Moves the clock to a point no timer read of any tab may fall due near; a refusal's reason. */
-  const placeWindow = async (): Promise<string | null> => {
-    for (let moves = 0; moves < 60; moves += 1) {
-      // A crashed tab's timer reads fall due no more, and a silent tab's are recorded no more, so
-      // no window is kept clear of them.
-      const move = nextMove(
-        clockState(),
-        timers.filter((timer) => lossOf(timer.page) === undefined)
-      );
-      if (move.move === "open") return null;
-      if (move.move === "refuse") {
+      ).filter((clock): clock is number => clock !== null);
+      if (clocks.length === 0 && closing.length === 0) throw new Error("no page opened");
+      // Where every tab crashed, no page's clock is left to read, and the pause stands past real time.
+      const latest = clocks.length === 0 ? Date.now() : Math.max(...clocks);
+      const originMs = latest + SETTLE_MS + slackMs;
+      if (attempt > 0) {
         diagnose(
-          `refused after ${moves} moves at step ${clockIndex}: ${move.timer.page} ${move.timer.key}`
-        );
-        return `the timer read ${move.timer.page} ${move.timer.key}, every ${move.timer.minSteps} steps, falls inside every window`;
-      }
-      if (move.move === "heartbeat") {
-        await heartbeat();
-        continue;
-      }
-      const from = log.length;
-      const fromIndex = clockIndex;
-      await onClock("context.clock.pauseAt for a jump past the timers", () =>
-        context.clock.pauseAt(gridTime(grid, move.toIndex))
-      );
-      clockIndex = move.toIndex;
-      await settle("a jump past the timers");
-      timers = afterStep(timers, {
-        fromIndex,
-        jump: true,
-        requests: startedSince(from),
-        toIndex: clockIndex,
-      });
-    }
-    return "the clock found no point for a window in 60 moves";
-  };
-  const stepOn = async (what: string) => {
-    await onClock(`context.clock.runFor for ${what}`, () => context.clock.runFor(SETTLE_MS));
-    clockIndex += 1;
-    await settle(what);
-  };
-  /** How many of the observer's events it had received as the last step of the last `flush` began:
-   *  an event it received after may have reached a tab once that step's clock had run, and the
-   *  refreshes its frame asks for start only when the clock runs again (`windowOpen`). */
-  let flushedThrough = 0;
-  const flush = async (what: string): Promise<number> => {
-    await stepOn(`${what}'s settle`);
-    let flushSteps = 0;
-    for (;;) {
-      const from = log.length;
-      const received = observer.events.length;
-      await stepOn(`${what}'s flush`);
-      flushSteps += 1;
-      const started = startedSince(from);
-      // A chain past three steps is rare; the run says what each such step started.
-      if (flushSteps > 3 && started.length > 0) {
-        diagnose(
-          `${what}: flush step ${flushSteps} started ${started.map((item) => `${item.page} ${item.key}`).join(", ")}`
+          `the pause after the load: attempt ${attempt + 1}/${pauseSlacksMs.length}, slack ${slackMs / 1000} s, origin ${originMs}`
         );
       }
-      if (started.length === 0 || flushSteps === MAX_FLUSH_STEPS) flushedThrough = received;
-      if (started.length === 0) return flushSteps;
-      if (flushSteps === MAX_FLUSH_STEPS) return flushSteps + 1;
-    }
-  };
-  /** The `event_head` that `GET /auth/whoami` answers the reader: the id at or below which every
-   *  event is final (`authWhoami`, packages/envoy/internal/dispatch/routes/router.go). It asks
-   *  again while the answer is `EVENT_HEAD_UNAVAILABLE`, which ends on its own and which the
-   *  server answers only once it has waited for a head itself, until `deadline`; any other answer
-   *  that holds no head, or one still unavailable at the deadline, answers why the head could not
-   *  be read. */
-  const readHead = async (deadline: number): Promise<bigint | string> => {
-    for (;;) {
-      const answered = await api.readAsTheTab("/auth/whoami", subjects.reader, {});
-      const head = field(answered.body, "event_head");
-      if (answered.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
-        return BigInt(head);
-      }
-      const code = field(answered.body, "code");
-      const unavailable = answered.status === 503 && code === "EVENT_HEAD_UNAVAILABLE";
-      if (!unavailable || Date.now() >= deadline) {
-        return `the head could not be read before the open: GET /auth/whoami answered ${answered.status}${typeof code === "string" ? ` ${code}` : ""}`;
-      }
-    }
-  };
-  /** Reads the head, then waits, the clock paused and at most until `deadline`, until
-   *  `windowOpen` no longer has the window `what` wait for the observer: answers the head and what
-   *  `windowOpen` says then, or why the wait passed its bound. */
-  const caughtUp = async (what: string, deadline: number): Promise<OpenCheck | string> => {
-    const head = await readHead(deadline);
-    if (typeof head === "string") return head;
-    const held = () =>
-      windowOpen(head, { events: observer.events, flushedThrough, startedAfter: observerSince });
-    const first = held();
-    if (first.open !== "wait") return { head, move: first };
-    diagnose(
-      `${what}: the head is event ${head}, and the observer has not received event ${first.eventId}; the open waits for it`
-    );
-    const waitFrom = Date.now();
-    if (deadline > waitFrom) {
-      await expect
-        .poll(() => held().open, {
-          message: `the observer receives every event at or below ${head}`,
-          timeout: deadline - waitFrom,
-        })
-        .not.toBe("wait")
-        .catch(() => undefined);
-    }
-    // Read once more after the wait, whether it ended in time or not.
-    const after = held();
-    if (after.open === "wait") {
-      return `the observer did not receive event ${after.eventId}, at or below the head ${head} read before the open, in the open's ${SILENCE_WAITS.marker.ms / 1000} s`;
-    }
-    diagnose(
-      `${what}: the observer received every event through ${head} after ${((Date.now() - waitFrom) / 1000).toFixed(1)} s`
-    );
-    return { head, move: after };
-  };
-
-  const runWindow = async (
-    classType: EventType | null,
-    round: number
-  ): Promise<WindowOutcome | string> => {
-    const what = classType ?? "the calibration";
-    enter(what);
-    const extra: string[] = [];
-    // The shown reads of each tab, read by the server before the window: once nothing is left to
-    // flush, since a flush can start a tab's write.
-    const readBefore = async (): Promise<Pick<WindowOutcome, "before" | "shownBefore">> => {
-      const shownBefore = snapshot();
-      return { before: await digests(shownBefore), shownBefore };
-    };
-    let readsBefore: Pick<WindowOutcome, "before" | "shownBefore"> | null = null;
-    // The window opens only once the observer has received every event at or below the head and
-    // the tabs have flushed the work of each that came after the clock last flushed (`windowOpen`).
-    // Its waits, on the head and on the observer, share the marker's bound; the reads, flushes and
-    // moves of the clock between them spend none of it.
-    let waitLeftMs = SILENCE_WAITS.marker.ms;
-    const waitToOpen = async (): Promise<OpenCheck | string> => {
-      const from = Date.now();
-      const check = await caughtUp(what, from + waitLeftMs);
-      waitLeftMs -= Date.now() - from;
-      return check;
-    };
-    /** The head the window opens over, once `windowOpen` says it may open: null where the head
-     *  could not be read or a bound passed, which leaves the window UNKNOWN. */
-    let openHead: bigint | null = null;
-    for (let flushes = 0; ; flushes += 1) {
-      const refusal = await placeWindow();
-      if (refusal !== null) return refusal;
-      let check = await waitToOpen();
-      if (typeof check !== "string" && check.move.open === "ready") {
-        // The reads before the window take time: the head is read again after them, just before
-        // the open.
-        readsBefore = await readBefore();
-        check = await waitToOpen();
-      }
-      if (typeof check === "string") {
-        extra.push(check);
-        break;
-      }
-      const { move } = check;
-      if (move.open === "ready") {
-        openHead = check.head;
-        break;
-      }
-      readsBefore = null;
-      for (const event of move.late) {
-        diagnose(
-          `${what}: ${describeEvent(event)}, at or below the head, reached the observer after the clock last flushed`
-        );
-      }
-      const late = move.late.map((event) => describeEvent(event)).join(", ");
-      if (flushes === MAX_OPEN_FLUSHES) {
-        extra.push(
-          `the window did not open in ${MAX_OPEN_FLUSHES} flushes: ${late} reached the observer after the last`
-        );
-        break;
-      }
-      const flushFrom = log.length;
-      const flushFromIndex = clockIndex;
-      const flushSteps = await flush(`the open of ${what}'s window`);
-      diagnose(
-        `${what}: flush ${flushes + 1} before the open, for ${late}, took ${flushSteps} flush steps`
-      );
-      timers = afterStep(timers, {
-        fromIndex: flushFromIndex,
-        jump: false,
-        requests: startedSince(flushFrom),
-        toIndex: clockIndex,
-      });
-      // A flush that did not settle leaves the window UNKNOWN; the loop still places the window
-      // again, since the flush moved the clock.
-      if (flushSteps > MAX_FLUSH_STEPS) {
-        extra.push(
-          `flush ${flushes + 1} before the open did not settle in ${MAX_FLUSH_STEPS} flush steps`
-        );
-      }
-    }
-    const { before, shownBefore } = readsBefore ?? (await readBefore());
-    let state = settledWindow(classType, subjects.markerProject);
-    const fromIndex = clockIndex;
-    const openedSeq = log.length;
-    const openAt = gridTime(grid, clockIndex + 1);
-    await onClock(
-      `context.clock.pauseAt for the open of ${classType ?? "the calibration"}'s window`,
-      () => context.clock.pauseAt(openAt)
-    );
-    clockIndex += 1;
-    state = stepWindow(state, { input: "open", seq: openedSeq });
-    // A window that opened over a head begins at the observer's first event above it, which was
-    // committed after the head was read, wherever the observer received it (`observedFromHead`).
-    const observedFrom =
-      openHead === null ? observer.events.length : observedFromHead(observer.events, openHead);
-    const gapsFrom = observer.gaps.length;
-    if (classType === null) {
-      state = stepWindow(state, { call: "the marker alone", input: "write-returned" });
-    } else {
-      const call = classCall(classType);
       try {
-        await makeClassEvent(api, classType, { ...baseContext, round, targets });
-        state = stepWindow(state, { call, input: "write-returned" });
+        await onClock("context.clock.pauseAt for the pause after the load", () =>
+          context.clock.pauseAt(originMs)
+        );
+        grid = { originMs };
+        break;
       } catch (error) {
-        state = stepWindow(state, { answer: message(error), call, input: "write-failed" });
+        const errorMessage = error instanceof Error ? error.message : String(error);
+        if (
+          !errorMessage.includes("Cannot fast-forward to the past") ||
+          attempt === pauseSlacksMs.length - 1
+        ) {
+          throw error;
+        }
       }
     }
-    const marker = await api.publishTestEvent(
-      "handoff.recorded",
-      { issue: subjects.markerIssue },
-      templatedPayload("handoff.recorded", { handoff_id: randomUUID() })
+    clockIndex = 0;
+    await settle("the pause after the load", LOAD_TIMEOUT_MS);
+    loadTo = log.length;
+    completed.push("the load");
+
+    // The shown reads of each tab, read again by the server as the tab's viewer.
+    const shown = new Map<TabWorkPage, Map<string, ShownRead>>(
+      pages.map((page) => [page, new Map()])
     );
-    const markerId = String(marker.id);
-    state = stepWindow(state, { eventId: markerId, input: "marker-written" });
-    let between: readonly EventReading[] | undefined;
-    await expect
-      .poll(
-        () => {
-          between = eventsBefore(observer, observedFrom, markerId);
-          return between !== undefined;
-        },
-        { message: "the observer receives the marker", timeout: 60_000 }
-      )
-      .toBe(true);
-    // A resume Dispatch replayed nothing of, while the window was open, may have skipped an event
-    // of the window: the window is UNKNOWN for it rather than judged on what the observer kept.
-    for (const gap of observer.gaps.slice(gapsFrom)) {
-      extra.push(
-        `the observer's events view resumed after event ${gap.resumedAfter} with no replay through event ${gap.startedAfter}`
+    const addShown = (from: number, to: number) => {
+      for (const entry of log.slice(from, to)) {
+        if (entry.entry !== "request") continue;
+        const url = new URL(entry.url);
+        if (!isShownRead(entry.method, requestKind(url, origin))) continue;
+        const key = readKey(entry.method, url);
+        const reads = shown.get(entry.page);
+        if (reads === undefined || reads.has(key)) continue;
+        reads.set(key, {
+          key,
+          pathWithQuery: `${url.pathname}${url.search}`,
+          route: compareRoute(entry.method, url.pathname),
+          tabHeaders: entry.requestHeaders,
+        });
+      }
+    };
+    addShown(0, loadTo);
+    /** The shown reads of each tab the measure has not lost: a lost tab's reads are read no more. */
+    const snapshot = () =>
+      new Map(
+        [...shown]
+          .filter(([page]) => lossOf(page) === undefined)
+          .map(([page, reads]) => [page, new Map(reads)])
       );
-    }
-    // A measured tab can write its own read state as the class event's frame reaches it, before
-    // the marker: an event the reader is the actor of, after the first of the class's type, made
-    // while a tab had sent a write in the window, is that tab's work and no second event.
-    const tabWroteBy = () => tabWroteSince(log, silentWrites, openedSeq, origin);
-    const observed = withoutOwnWrites(between ?? [], classType, subjects.reader, tabWroteBy());
-    state = stepWindow(state, { between: observed, input: "observer-saw-marker" });
-    // Read once for both inputs: nothing between them awaits, so the log is the same for each. A
-    // tab the measure lost holds no view and receives nothing more.
-    const reading = measured();
-    const held = new Map(reading.map((page) => [page, subscriptionsOf(log, page)]));
-    const views = Object.fromEntries(
-      reading.map((page) => [
-        page,
-        [...(held.get(page)?.values() ?? [])].flatMap((byView) =>
-          [...byView.values()].map((view) => view.viewKind)
-        ),
-      ])
-    );
-    state = stepWindow(state, { input: "tab-views", views });
-    const receivers = reading.filter((page) => receivesEvents(held.get(page) ?? new Map()));
-    if (state.phase === "class-seen")
-      state = stepWindow(state, { input: "receivers", pages: receivers });
-    const unreached = () =>
-      receivers.filter(
-        (page) =>
-          lossOf(page) === undefined &&
-          !accountSpan(log, page, openedSeq, log.length, origin).events.some(
-            (event) => event.eventId === markerId
-          )
-      );
-    // A tab that crashes in the wait is waited on no more, and the wait's end is no failure.
-    await expect
-      .poll(unreached, {
-        message: "every tab that holds the events view receives the marker",
-        timeout: SILENCE_WAITS.marker.ms,
-      })
-      .toEqual([])
-      .catch(() => undefined);
-    // Read once more after the wait, whether it ended in time or not: a tab that still holds no
-    // frame of the marker went silent in this window.
-    wentSilent(unreached(), "marker");
-    const flushSteps = await flush(classType ?? "the calibration");
-    const flushedSeq = log.length;
-    // A measured tab's own write in the window - the issue page marking what it read, after the
-    // class event drew - is the tab's work, counted with its requests, and no second event: an
-    // event the reader is the actor of, made while a tab had sent a write in the window.
-    const tabWrote = tabWroteBy();
-    for (const page of pages) {
-      for (const event of accountSpan(log, page, openedSeq, flushedSeq, origin).events) {
-        const own =
-          tabWrote &&
-          event.actorId === subjects.reader &&
-          event.eventId !== markerId &&
-          event.eventId !== state.classEvent?.eventId;
-        if (own) {
-          diagnose(
-            `${classType ?? "the calibration"}: event ${event.eventId} (${event.eventType}) is a tab's own write`
-          );
+    const uniqueReads = (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
+      const unique = new Map<string, ShownRead>();
+      for (const byKey of reads.values())
+        for (const read of byKey.values()) unique.set(readId(read), read);
+      return [...unique.entries()];
+    };
+    const answer = (read: ShownRead): Promise<TabAnswer> => {
+      if (stop !== null) throw new Error("the run stopped before another shown read");
+      doing("the server's answers to the shown reads");
+      return api.readAsTheTab(read.pathWithQuery, subjects.reader, read.tabHeaders);
+    };
+    const digests = async (reads: ReadonlyMap<TabWorkPage, ReadonlyMap<string, ShownRead>>) => {
+      const found = new Map<string, string>();
+      await eachLimited(uniqueReads(reads), 6, async ([id, read]) => {
+        found.set(id, answerDigest(read.route, await answer(read)));
+      });
+      return found;
+    };
+
+    // The double read after the load: a field that differs and is on neither list is UNKNOWN.
+    await eachLimited(uniqueReads(snapshot()), 6, async ([, read]) => {
+      const twice = doubleRead(read.key, read.route, await answer(read), await answer(read));
+      for (const path of twice.unlisted) {
+        runUnknown(
+          `the double read after the load: ${read.key} changed ${path}, which no list of left-out fields holds`
+        );
+      }
+    });
+
+    // The quiet step: single steps of the clock, which also learn each tab's timer reads.
+    let timers: readonly TimerRead[] = [];
+    if (steps.quiet) {
+      enter("the quiet step");
+      const from = log.length;
+      const start = clockIndex;
+      const quietRequests: QuietRequest[] = [];
+      while (clockIndex < start + QUIET_STEPS) {
+        const move = nextQuietMove(clockState());
+        if (move.move === "heartbeat") {
+          await heartbeat();
           continue;
         }
-        state = stepWindow(state, { event, input: "tab-frame", page });
+        if (move.move !== "jump") throw new Error(`the quiet step cannot ${move.move}`);
+        const stepFrom = log.length;
+        await onClock("context.clock.pauseAt for a jump of the quiet step", () =>
+          context.clock.pauseAt(gridTime(grid, move.toIndex))
+        );
+        clockIndex = move.toIndex;
+        await settle("a quiet step");
+        for (const request of startedSince(stepFrom))
+          quietRequests.push({ ...request, index: clockIndex });
       }
-    }
-    // A tab the measure lost in the window, to a crash or to silence, receives no frame more, so
-    // it is waited on for the class event's no more.
-    const waitingOn = state.waitingOn.filter((page) => lossOf(page) === undefined);
-    if (state.phase === "class-seen" && waitingOn.length < state.waitingOn.length)
-      state = stepWindow(state, { input: "receivers", pages: waitingOn });
-    state = stepWindow(state, { flushSteps, input: "flushed", seq: flushedSeq });
-    const after = await digests(shownBefore);
-    state = stepWindow(state, { input: "judged" });
-    timers = afterStep(timers, {
-      fromIndex,
-      jump: false,
-      requests: startedSince(openedSeq),
-      toIndex: clockIndex,
-    });
-    // The window's own write makes the ask (its publish mints the id, `inboxAskOpened`), so no
-    // Inbox answer before the window can hold it: the answer after it is the one that can.
-    if (classType === "ask.opened" && state.classEvent !== null) {
-      const id = field(state.classEvent.payload, "id");
-      if (typeof id !== "string" || (await api.getInbox(reader)).some((row) => row.id === id)) {
-        extra.push(`the Inbox answer after the window holds the published ask ${String(id)}`);
+      quietSpan = { from, to: log.length };
+      const learned = learnTimers(quietRequests, clockIndex);
+      timers = learned.timers;
+      const byRead = new Map<string, number[]>();
+      for (const request of quietRequests) {
+        const id = `${request.page} ${request.key}`;
+        byRead.set(id, [...(byRead.get(id) ?? []), request.index]);
       }
-    }
-    addShown(openedSeq, flushedSeq);
-    return { after, before, classType, extra, flushedSeq, openedSeq, shownBefore, state };
-  };
-
-  const outcomes: WindowOutcome[] = [];
-  if (steps.windows) {
-    const calibration = await runWindow(null, 0);
-    phase(
-      `the calibration (${typeof calibration === "string" ? calibration : calibration.state.unknowns.map((item) => item.why).join("; ") || "silent"})`
-    );
-    if (typeof calibration === "string") runUnknown(calibration);
-    else {
-      for (const item of calibration.state.unknowns) runUnknown(item.why, item.page);
-      for (const why of calibration.extra) runUnknown(why);
-      const changed = pages.flatMap((page) =>
-        [...(calibration.shownBefore.get(page)?.values() ?? [])]
-          .filter(
-            (read) => calibration.before.get(readId(read)) !== calibration.after.get(readId(read))
-          )
-          .map((read) => ({ key: read.key, page }))
-      );
-      const accounts = pages.map((page) =>
-        accountSpan(log, page, calibration.openedSeq, calibration.flushedSeq, origin)
-      );
-      runUnknowns.push(
-        ...calibrationUnknowns(accounts, changed).map(
-          (item): GroupUnknown => ({
-            classType: null,
-            group: "run",
-            page: item.page,
-            why: item.why,
-          })
-        )
-      );
-    }
-    for (const [at, classType] of options.classes.entries()) {
-      const outcome = await runWindow(classType, at + 1);
-      phase(
-        `${classType}'s window (${typeof outcome === "string" ? outcome : [...outcome.state.unknowns.map((item) => item.why), ...outcome.extra].join("; ") || `event ${outcome.state.classEvent?.eventId}`})`
-      );
-      if (typeof outcome === "string") {
-        runUnknown(`${classType}: ${outcome}`);
-        break;
-      }
-      outcomes.push(outcome);
-    }
-  }
-
-  // The hidden step: every tab hidden, ten product writes, 5 minutes of the clock, shown again.
-  const hiddenTabs: HiddenTab[] = [];
-  if (steps.hidden) {
-    enter("the hidden step");
-    const shownBefore = snapshot();
-    const before = await digests(shownBefore);
-    await setTabsHidden(true);
-    await settle("hiding the tabs");
-    const hiddenFrom = log.length;
-    for (let round = 1; round <= 2; round += 1) {
-      await api.createComment(subjects.subjectIssue, { body: `A hidden step note ${round}.` }, bob);
-      await api.editArtifact(
-        subjects.specArtifactId,
-        { ops: [{ after: "end", markdown: `Hidden step note ${round}.\n`, op: "insert" }] },
-        bob
-      );
-      await api.patchIssue(
-        subjects.secondIssue,
-        { title: `Second issue, hidden step ${round}` },
-        bob
-      );
-      await api.createAsk(
-        subjects.secondIssue,
-        { question: `Hidden step question ${round} on B?` },
-        bob
-      );
-      await api.createAsk(
-        subjects.secondIssue,
-        { question: `Hidden step question ${round} by a session?` },
-        { actor: { id: viewed, kind: "session" }, as: "agent" }
-      );
-    }
-    await settle("the hidden step's writes");
-    // Jumps as long as the live socket's silence bound allows, a real heartbeat between them: no
-    // timer is learned here, and a tab whose socket is closed holds the clock back not at all.
-    const end = clockIndex + QUIET_STEPS;
-    while (clockIndex < end) {
-      const frames = Object.values(clockState().lastFrameIndex);
-      const to = frames.length === 0 ? end : Math.min(end, Math.min(...frames) + STEP_LIMIT_STEPS);
-      if (to <= clockIndex) {
-        await heartbeat();
-        continue;
-      }
-      await onClock("context.clock.pauseAt for a jump of the hidden step", () =>
-        context.clock.pauseAt(gridTime(grid, to))
-      );
-      clockIndex = to;
-      await settle("a hidden step");
-    }
-    phase("the hidden step's five minutes");
-    const fiveMinutes = log.length;
-    const after = await digests(shownBefore);
-    // From before the first tab is shown: a request it makes as it is shown is a read once shown.
-    const shownFrom = log.length;
-    await setTabsHidden(false);
-    await settle("showing the tabs");
-    await flush("showing the tabs");
-    const shownTo = log.length;
-    for (const page of pages) {
-      const held = heldCounts(subscriptionsOf(log, page, fiveMinutes));
-      const isRead = (kind: string) => kind === "dispatch" || kind === "auth";
-      hiddenTabs.push({
-        agentStreamsAtFiveMinutes: held.agentStreams,
-        changedWhileHidden: [...(shownBefore.get(page)?.values() ?? [])]
-          .filter((read) => before.get(readId(read)) !== after.get(readId(read)))
-          .map((read) => read.key),
-        page,
-        readsAfterShow: accountSpan(log, page, shownFrom, shownTo, origin)
-          .reads.filter((read) => isRead(read.kind))
-          .map(({ bytes, key, requests }) => ({ bytes, key, requests })),
-        requestsWhileHidden: accountSpan(log, page, hiddenFrom, fiveMinutes, origin)
-          .reads.filter((read) => isRead(read.kind))
-          .flatMap((read) => Array.from({ length: read.requests }, () => read.key)),
-        subscribedAtLoad: log
-          .slice(loadFrom.get(page) ?? 0, loadTo)
-          .some(
-            (entry) =>
-              entry.entry === "frame-sent" &&
-              entry.page === page &&
-              clientFrame(entry.frameText).type === "subscribe"
-          ),
-        viewsAtFiveMinutes: held.views,
-      });
-    }
-  }
-  await bounded(
-    "the original answers of the tabs' list reads",
-    Promise.all([...listCaptures.values()].map((capture) => capture.settle()))
-  );
-  await bounded("the sizes of the tabs' requests", Promise.all(pending));
-  writeFileSync(
-    join(run.out, "raw", "observer.json"),
-    `${JSON.stringify(observer.frames.map((frame) => serverFrame(frame)))}\n`
-  );
-  // The tabs' own sockets end here: what closes as the context closes is the measure's teardown,
-  // which no count of a tab holds.
-  const loggedBeforeClose = log.length;
-  for (const [name, capture] of listCaptures) capture.stop(lossOf(name));
-  await bounded(
-    "the close of the tabs' list response captures",
-    Promise.all([...listCaptures.values()].map((capture) => capture.close()))
-  );
-  await context.close();
-  await observer.close();
-
-  const listReads = [...listCaptures.values()].flatMap((capture) => capture.reads());
-  // Independent CDP sessions must see the same list-request multiset as the ordinary log on
-  // pages read to the end. A missed capture must not turn a measured count into a silent pass.
-  // Lost pages have separate event streams cut off at their first loss and are already UNKNOWN.
-  for (const page of pages) {
-    if (lossOf(page) !== undefined) continue;
-    const logged = new Map<string, number>();
-    const captured = new Map<string, number>();
-    for (const entry of log) {
-      if (entry.seq >= loggedBeforeClose) break;
-      if (entry.entry !== "request" || entry.page !== page || entry.method !== "GET") continue;
-      const key = readKey(entry.method, new URL(entry.url));
-      if (listFamilyOf(key) !== undefined) logged.set(key, (logged.get(key) ?? 0) + 1);
-    }
-    for (const read of listReads) {
-      if (read.page === page) captured.set(read.key, (captured.get(read.key) ?? 0) + 1);
-    }
-    for (const key of new Set([...logged.keys(), ...captured.keys()])) {
-      const expected = logged.get(key) ?? 0;
-      const seen = captured.get(key) ?? 0;
-      if (expected !== seen) {
-        runUnknown(
-          `original list response capture saw ${seen} requests to ${key}, but the page log recorded ${expected}`,
-          page
+      for (const [id, indices] of byRead) diagnose(`quiet ${id}: steps ${indices.join(",")}`);
+      for (const timer of timers) {
+        diagnose(
+          `timer ${timer.page} ${timer.key}: every ${timer.minSteps}-${timer.maxSteps} steps, due ${timer.dueFrom}-${timer.dueTo}`
         );
       }
+      // A read sent in one step of the quiet step shows no period, and no window is kept clear of
+      // it (`LearnedTimers`, e2e/tab-work/window.ts): named here, not passed over.
+      for (const once of learned.seenOnce) {
+        diagnose(`sent once in the quiet step, at step ${once.index}: ${once.page} ${once.key}`);
+      }
+      phase("the quiet step");
+      completed.push("the quiet step");
     }
-  }
 
-  // The issue that holds each ask and document the reads of a hook window name, read once for each
-  // id from the server as the reader, before the sign-in step signs the reader out: the hook-window
-  // rule judges a read of the event's own issue by it (`isOwnersRead`). An id the server does not
-  // answer, or that no issue holds, stays unresolved.
-  const ownerReads = new Map<string, OwnerIssueRead>();
-  for (const outcome of outcomes) {
-    if (outcome.classType === null || TAB_WORK_CLASSES[outcome.classType].source !== "hook")
-      continue;
-    for (const entry of log.slice(outcome.openedSeq, outcome.flushedSeq)) {
-      if (entry.entry !== "request") continue;
-      const url = new URL(entry.url);
-      if (requestKind(url, origin) !== "dispatch") continue;
-      const held = ownerIssueRead(ownerOfRead(readKey(entry.method, url)));
-      if (held !== undefined) ownerReads.set(held.id, held);
-    }
-  }
-  const ownerIssues = new Map<string, string>();
-  await eachLimited([...ownerReads.values()], 6, async (held) => {
-    const answered = await api.readAsTheTab(held.path, subjects.reader, {});
-    const issue = issueOfOwnerAnswer(held.kind, answered);
-    if (issue === null) {
+    /** Moves the clock to a point no timer read of any tab may fall due near; a refusal's reason. */
+    const placeWindow = async (): Promise<string | null> => {
+      for (let moves = 0; moves < 60; moves += 1) {
+        // A crashed tab's timer reads fall due no more, and a silent tab's are recorded no more, so
+        // no window is kept clear of them.
+        const move = nextMove(
+          clockState(),
+          timers.filter((timer) => lossOf(timer.page) === undefined)
+        );
+        if (move.move === "open") return null;
+        if (move.move === "refuse") {
+          diagnose(
+            `refused after ${moves} moves at step ${clockIndex}: ${move.timer.page} ${move.timer.key}`
+          );
+          return `the timer read ${move.timer.page} ${move.timer.key}, every ${move.timer.minSteps} steps, falls inside every window`;
+        }
+        if (move.move === "heartbeat") {
+          await heartbeat();
+          continue;
+        }
+        const from = log.length;
+        const fromIndex = clockIndex;
+        await onClock("context.clock.pauseAt for a jump past the timers", () =>
+          context.clock.pauseAt(gridTime(grid, move.toIndex))
+        );
+        clockIndex = move.toIndex;
+        await settle("a jump past the timers");
+        timers = afterStep(timers, {
+          fromIndex,
+          jump: true,
+          requests: startedSince(from),
+          toIndex: clockIndex,
+        });
+      }
+      return "the clock found no point for a window in 60 moves";
+    };
+    const stepOn = async (what: string) => {
+      await onClock(`context.clock.runFor for ${what}`, () => context.clock.runFor(SETTLE_MS));
+      clockIndex += 1;
+      await settle(what);
+    };
+    /** How many of the observer's events it had received as the last step of the last `flush` began:
+     *  an event it received after may have reached a tab once that step's clock had run, and the
+     *  refreshes its frame asks for start only when the clock runs again (`windowOpen`). */
+    let flushedThrough = 0;
+    const flush = async (what: string): Promise<number> => {
+      await stepOn(`${what}'s settle`);
+      let flushSteps = 0;
+      for (;;) {
+        const from = log.length;
+        const received = observer.events.length;
+        await stepOn(`${what}'s flush`);
+        flushSteps += 1;
+        const started = startedSince(from);
+        // A chain past three steps is rare; the run says what each such step started.
+        if (flushSteps > 3 && started.length > 0) {
+          diagnose(
+            `${what}: flush step ${flushSteps} started ${started.map((item) => `${item.page} ${item.key}`).join(", ")}`
+          );
+        }
+        if (started.length === 0 || flushSteps === MAX_FLUSH_STEPS) flushedThrough = received;
+        if (started.length === 0) return flushSteps;
+        if (flushSteps === MAX_FLUSH_STEPS) return flushSteps + 1;
+      }
+    };
+    /** The `event_head` that `GET /auth/whoami` answers the reader: the id at or below which every
+     *  event is final (`authWhoami`, packages/envoy/internal/dispatch/routes/router.go). It asks
+     *  again while the answer is `EVENT_HEAD_UNAVAILABLE`, which ends on its own and which the
+     *  server answers only once it has waited for a head itself, until `deadline`; any other answer
+     *  that holds no head, or one still unavailable at the deadline, answers why the head could not
+     *  be read. */
+    const readHead = async (deadline: number): Promise<bigint | string> => {
+      for (;;) {
+        doing("reading the event head before a window");
+        const answered = await api.readAsTheTab("/auth/whoami", subjects.reader, {});
+        const head = field(answered.body, "event_head");
+        if (answered.status === 200 && typeof head === "string" && /^\d+$/u.test(head)) {
+          return BigInt(head);
+        }
+        const code = field(answered.body, "code");
+        const unavailable = answered.status === 503 && code === "EVENT_HEAD_UNAVAILABLE";
+        if (!unavailable || Date.now() >= deadline) {
+          return `the head could not be read before the open: GET /auth/whoami answered ${answered.status}${typeof code === "string" ? ` ${code}` : ""}`;
+        }
+      }
+    };
+    /** Reads the head, then waits, the clock paused and at most until `deadline`, until
+     *  `windowOpen` no longer has the window `what` wait for the observer: answers the head and what
+     *  `windowOpen` says then, or why the wait passed its bound. */
+    const caughtUp = async (what: string, deadline: number): Promise<OpenCheck | string> => {
+      const head = await readHead(deadline);
+      if (typeof head === "string") return head;
+      const held = () =>
+        windowOpen(head, { events: observer.events, flushedThrough, startedAfter: observerSince });
+      const first = held();
+      if (first.open !== "wait") return { head, move: first };
       diagnose(
-        `${held.id}: the server named no issue that holds it (status ${answered.status}), so a hook window reads it as another owner's`
+        `${what}: the head is event ${head}, and the observer has not received event ${first.eventId}; the open waits for it`
       );
-    } else ownerIssues.set(held.id, issue);
-  });
-
-  // The sign-in step, the last of the browser, in contexts of its own.
-  const signIn = steps.signIn ? await signInStep(browser, subjects, diagnose) : null;
-  if (signIn !== null) phase("the sign-in step");
-
-  // Each loss of a tab, judged: the breach that names a crash, and an UNKNOWN of each class window
-  // and group the loss cut short. What the tab measured before its loss is judged below as any
-  // tab's, and what the loss cut short is judged by no group.
-  const lostJudgments = lost.map((item) => ({
-    judgment: judgeLost(item, entered),
-    page: item.page,
-  }));
-  /** The judgments of the losses of `page`: none for a tab the measure read to the end. */
-  const lossesOf = (page: TabWorkPage) =>
-    lostJudgments.filter((item) => item.page === page).map((item) => item.judgment);
-  /** Whether the page's step `where` was cut short by its loss. */
-  const cutShort = (page: TabWorkPage, where: CrashWhere) =>
-    cutByCrash(lossOf(page), entered, where);
-  /** The UNKNOWN of each class window a loss cut short, where the window is UNKNOWN for a cause
-   *  beside the loss: it stands on its own, with no crash as its cause. */
-  const cutUnknowns: GroupUnknown[] = [];
-  const judgedHidden = hiddenTabs.filter((tab) => !cutShort(tab.page, "the hidden step"));
-
-  // The lines, printed before any bound is judged.
-  const requestsWindows: RequestsWindow[] = [];
-  const classFrames = new Map<TabWorkPage, LiveTab["classFrames"][number][]>(
-    pages.map((page) => [page, []])
-  );
-  const pageLogs = new Map(pages.map((page) => [page, log.filter((entry) => entry.page === page)]));
-  /** Each page's reads over the quiet step, which its line prints and `polls` judges. */
-  const quietReads = new Map<TabWorkPage, readonly SpanRead[]>();
-  if (quietSpan !== null) {
-    for (const page of pages) {
-      quietReads.set(page, accountSpan(log, page, quietSpan.from, quietSpan.to, origin).reads);
-    }
-  }
-  const lines: TabWorkLine[] = pages.map((page): TabWorkLine => {
-    const load = accountSpan(log, page, loadFrom.get(page) ?? 0, loadTo, origin);
-    const loadRequests = load.reads.reduce((sum, read) => sum + read.requests, 0);
-    const classes = outcomes.flatMap((outcome): ClassLine[] => {
-      const classType = outcome.classType;
-      if (classType === null) return [];
-      const account = accountSpan(log, page, outcome.openedSeq, outcome.flushedSeq, origin);
-      const before = outcome.shownBefore.get(page) ?? new Map<string, ShownRead>();
-      const shownKeys = new Set(before.keys());
-      const across = (key: string) => {
-        const read = before.get(key);
-        return read === undefined
-          ? undefined
-          : {
-              afterDigest: outcome.after.get(readId(read)) ?? "",
-              beforeDigest: outcome.before.get(readId(read)) ?? "",
-              key,
-            };
-      };
-      const reads = account.reads
-        .filter((read) => read.kind !== "github")
-        .map((read) => ({
-          answer: readAnswer(read.key, shownKeys, across(read.key)),
-          bytes: read.bytes,
-          key: read.key,
-          requests: read.requests,
-        }));
-      const changedReads = [...before.values()]
-        .filter((read) => outcome.before.get(readId(read)) !== outcome.after.get(readId(read)))
-        .map((read) => read.key);
-      const eventId = outcome.state.classEvent?.eventId ?? null;
-      const unknowns = [
-        ...outcome.state.unknowns
-          .filter((item) => item.scope === "class" || (item.scope === "page" && item.page === page))
-          .map((item) => item.why),
-        ...outcome.extra,
-      ];
-      const windowUnknown = unknowns.length === 0 ? null : [...new Set(unknowns)].join("; ");
-      const lossUnknowns = lossesOf(page)
-        .flatMap((judgment) => judgment.unknowns)
-        .filter((item) => item.group === "requests" && item.classType === classType)
-        .map((item) => item.why);
-      const unknown =
-        lossUnknowns.length === 0
-          ? windowUnknown
-          : [...lossUnknowns, ...(windowUnknown === null ? [] : [windowUnknown])].join("; ");
-      const source = TAB_WORK_CLASSES[classType].source;
-      const window: RequestsWindow = {
-        classType,
-        event: outcome.state.classEvent,
-        loadRequests,
-        ownerIssues,
-        page,
-        reads: reads.map(({ answer: judged, key, requests }) => ({
-          answer: judged,
-          key,
-          requests,
-        })),
-        source,
-        windowUnknown,
-      };
-      const eventFrames = account.events.filter((event) => event.eventId === eventId).length;
-      if (lossUnknowns.length === 0) {
-        requestsWindows.push(window);
-        classFrames
-          .get(page)
-          ?.push({ changedShownReads: changedReads.length, classType, eventFrames });
-      } else if (windowUnknown !== null) {
-        cutUnknowns.push({ classType, group: "requests", page, why: windowUnknown });
+      const waitFrom = Date.now();
+      if (deadline > waitFrom) {
+        await expect
+          .poll(() => held().open, {
+            message: `the observer receives every event at or below ${head}`,
+            timeout: deadline - waitFrom,
+          })
+          .not.toBe("wait")
+          .catch(() => undefined);
       }
-      return [
-        {
-          call: classCall(classType),
-          changedReads,
-          classType,
-          eventFrames,
-          eventId,
-          framesReceived: account.framesReceived,
-          reads: reads.map((read) => ({
-            bytes: read.bytes,
-            judged: readJudgment(window, read),
-            key: read.key,
-            requests: read.requests,
-          })),
-          source,
-          unknown,
-        },
-      ];
-    });
-    const hidden = judgedHidden.find((tab) => tab.page === page);
-    const pageLog = pageLogs.get(page) ?? [];
-    return {
-      classes,
-      docSockets: pageLog.filter(
-        (entry) => entry.entry === "socket-opened" && isDocSocketAddress(entry.url)
-      ).length,
-      drewAt: drewAt.get(page) ?? "",
-      entryChunk: entryChunks.get(page)?.chunk ?? null,
-      entryChunkHash: entryChunks.get(page)?.hash ?? null,
-      hidden: hidden === undefined ? null : hiddenPart(hidden),
-      liveSockets: pageLog.filter(
-        (entry) => entry.entry === "socket-opened" && isLiveSocketAddress(entry.url)
-      ).length,
-      load: {
-        bytes: load.reads.reduce((sum, read) => sum + read.bytes, 0),
-        reads: load.reads.map((read) => ({
-          bytes: read.bytes,
-          key: read.key,
-          requests: read.requests,
-        })),
-        requests: loadRequests,
-      },
-      page,
-      polls:
-        quietSpan === null || cutShort(page, "the quiet step")
-          ? null
-          : {
-              reads: (quietReads.get(page) ?? []).map((read) => ({
-                bytes: read.bytes,
-                key: read.key,
-                kind: read.kind,
-                requests: read.requests,
-              })),
-            },
-      shape: options.shape,
-      unknowns: [
-        ...runUnknowns.filter((item) => item.page === page).map((item) => item.why),
-        ...lossesOf(page).map((judgment) => judgment.why),
-      ],
+      // Read once more after the wait, whether it ended in time or not.
+      const after = held();
+      if (after.open === "wait") {
+        return `the observer did not receive event ${after.eventId}, at or below the head ${head} read before the open, in the open's ${SILENCE_WAITS.marker.ms / 1000} s`;
+      }
+      diagnose(
+        `${what}: the observer received every event through ${head} after ${((Date.now() - waitFrom) / 1000).toFixed(1)} s`
+      );
+      return { head, move: after };
     };
-  });
-  const printed = lines.map(formatLine);
-  for (const line of printed) console.log(line);
-  writeFileSync(join(run.out, "tab-work.jsonl"), `${printed.join("\n")}\n`);
-  for (const page of pages) {
-    writeFileSync(
-      join(run.out, "raw", `${page}.json`),
-      `${JSON.stringify(pageLogs.get(page) ?? [])}\n`
+
+    const runWindow = async (
+      classType: EventType | null,
+      round: number
+    ): Promise<WindowOutcome | string> => {
+      const what = classType ?? "the calibration";
+      enter(what);
+      const extra: string[] = [];
+      // The shown reads of each tab, read by the server before the window: once nothing is left to
+      // flush, since a flush can start a tab's write.
+      const readBefore = async (): Promise<Pick<WindowOutcome, "before" | "shownBefore">> => {
+        const shownBefore = snapshot();
+        return { before: await digests(shownBefore), shownBefore };
+      };
+      let readsBefore: Pick<WindowOutcome, "before" | "shownBefore"> | null = null;
+      // The window opens only once the observer has received every event at or below the head and
+      // the tabs have flushed the work of each that came after the clock last flushed (`windowOpen`).
+      // Its waits, on the head and on the observer, share the marker's bound; the reads, flushes and
+      // moves of the clock between them spend none of it.
+      let waitLeftMs = SILENCE_WAITS.marker.ms;
+      const waitToOpen = async (): Promise<OpenCheck | string> => {
+        const from = Date.now();
+        const check = await caughtUp(what, from + waitLeftMs);
+        waitLeftMs -= Date.now() - from;
+        return check;
+      };
+      /** The head the window opens over, once `windowOpen` says it may open: null where the head
+       *  could not be read or a bound passed, which leaves the window UNKNOWN. */
+      let openHead: bigint | null = null;
+      for (let flushes = 0; ; flushes += 1) {
+        const refusal = await placeWindow();
+        if (refusal !== null) return refusal;
+        let check = await waitToOpen();
+        if (typeof check !== "string" && check.move.open === "ready") {
+          // The reads before the window take time: the head is read again after them, just before
+          // the open.
+          readsBefore = await readBefore();
+          check = await waitToOpen();
+        }
+        if (typeof check === "string") {
+          extra.push(check);
+          break;
+        }
+        const { move } = check;
+        if (move.open === "ready") {
+          openHead = check.head;
+          break;
+        }
+        readsBefore = null;
+        for (const event of move.late) {
+          diagnose(
+            `${what}: ${describeEvent(event)}, at or below the head, reached the observer after the clock last flushed`
+          );
+        }
+        const late = move.late.map((event) => describeEvent(event)).join(", ");
+        if (flushes === MAX_OPEN_FLUSHES) {
+          extra.push(
+            `the window did not open in ${MAX_OPEN_FLUSHES} flushes: ${late} reached the observer after the last`
+          );
+          break;
+        }
+        const flushFrom = log.length;
+        const flushFromIndex = clockIndex;
+        const flushSteps = await flush(`the open of ${what}'s window`);
+        diagnose(
+          `${what}: flush ${flushes + 1} before the open, for ${late}, took ${flushSteps} flush steps`
+        );
+        timers = afterStep(timers, {
+          fromIndex: flushFromIndex,
+          jump: false,
+          requests: startedSince(flushFrom),
+          toIndex: clockIndex,
+        });
+        // A flush that did not settle leaves the window UNKNOWN; the loop still places the window
+        // again, since the flush moved the clock.
+        if (flushSteps > MAX_FLUSH_STEPS) {
+          extra.push(
+            `flush ${flushes + 1} before the open did not settle in ${MAX_FLUSH_STEPS} flush steps`
+          );
+        }
+      }
+      const { before, shownBefore } = readsBefore ?? (await readBefore());
+      let state = settledWindow(classType, subjects.markerProject);
+      const fromIndex = clockIndex;
+      const openedSeq = log.length;
+      const openAt = gridTime(grid, clockIndex + 1);
+      await onClock(
+        `context.clock.pauseAt for the open of ${classType ?? "the calibration"}'s window`,
+        () => context.clock.pauseAt(openAt)
+      );
+      clockIndex += 1;
+      state = stepWindow(state, { input: "open", seq: openedSeq });
+      // A window that opened over a head begins at the observer's first event above it, which was
+      // committed after the head was read, wherever the observer received it (`observedFromHead`).
+      const observedFrom =
+        openHead === null ? observer.events.length : observedFromHead(observer.events, openHead);
+      const gapsFrom = observer.gaps.length;
+      if (classType === null) {
+        state = stepWindow(state, { call: "the marker alone", input: "write-returned" });
+      } else {
+        const call = classCall(classType);
+        try {
+          await makeClassEvent(api, classType, { ...baseContext, round, targets });
+          state = stepWindow(state, { call, input: "write-returned" });
+        } catch (error) {
+          state = stepWindow(state, { answer: message(error), call, input: "write-failed" });
+        }
+      }
+      doing(`publishing ${what}'s marker`);
+      const marker = await api.publishTestEvent(
+        "handoff.recorded",
+        { issue: subjects.markerIssue },
+        templatedPayload("handoff.recorded", { handoff_id: randomUUID() })
+      );
+      const markerId = String(marker.id);
+      state = stepWindow(state, { eventId: markerId, input: "marker-written" });
+      let between: readonly EventReading[] | undefined;
+      doing(`waiting for the observer to receive ${what}'s marker`);
+      await expect
+        .poll(
+          () => {
+            between = eventsBefore(observer, observedFrom, markerId);
+            return between !== undefined;
+          },
+          { message: "the observer receives the marker", timeout: 60_000 }
+        )
+        .toBe(true);
+      // A resume Dispatch replayed nothing of, while the window was open, may have skipped an event
+      // of the window: the window is UNKNOWN for it rather than judged on what the observer kept.
+      for (const gap of observer.gaps.slice(gapsFrom)) {
+        extra.push(
+          `the observer's events view resumed after event ${gap.resumedAfter} with no replay through event ${gap.startedAfter}`
+        );
+      }
+      // A measured tab can write its own read state as the class event's frame reaches it, before
+      // the marker: an event the reader is the actor of, after the first of the class's type, made
+      // while a tab had sent a write in the window, is that tab's work and no second event.
+      const tabWroteBy = () => tabWroteSince(log, silentWrites, openedSeq, origin);
+      const observed = withoutOwnWrites(between ?? [], classType, subjects.reader, tabWroteBy());
+      state = stepWindow(state, { between: observed, input: "observer-saw-marker" });
+      // Read once for both inputs: nothing between them awaits, so the log is the same for each. A
+      // tab the measure lost holds no view and receives nothing more.
+      const reading = measured();
+      const held = new Map(reading.map((page) => [page, subscriptionsOf(log, page)]));
+      const views = Object.fromEntries(
+        reading.map((page) => [
+          page,
+          [...(held.get(page)?.values() ?? [])].flatMap((byView) =>
+            [...byView.values()].map((view) => view.viewKind)
+          ),
+        ])
+      );
+      state = stepWindow(state, { input: "tab-views", views });
+      const receivers = reading.filter((page) => receivesEvents(held.get(page) ?? new Map()));
+      if (state.phase === "class-seen")
+        state = stepWindow(state, { input: "receivers", pages: receivers });
+      const unreached = () =>
+        receivers.filter(
+          (page) =>
+            lossOf(page) === undefined &&
+            !accountSpan(log, page, openedSeq, log.length, origin).events.some(
+              (event) => event.eventId === markerId
+            )
+        );
+      // A tab that crashes in the wait is waited on no more, and the wait's end is no failure.
+      await expect
+        .poll(unreached, {
+          message: "every tab that holds the events view receives the marker",
+          timeout: SILENCE_WAITS.marker.ms,
+        })
+        .toEqual([])
+        .catch(() => undefined);
+      // Read once more after the wait, whether it ended in time or not: a tab that still holds no
+      // frame of the marker went silent in this window.
+      wentSilent(unreached(), "marker");
+      const flushSteps = await flush(classType ?? "the calibration");
+      const flushedSeq = log.length;
+      // A measured tab's own write in the window - the issue page marking what it read, after the
+      // class event drew - is the tab's work, counted with its requests, and no second event: an
+      // event the reader is the actor of, made while a tab had sent a write in the window.
+      const tabWrote = tabWroteBy();
+      for (const page of pages) {
+        for (const event of accountSpan(log, page, openedSeq, flushedSeq, origin).events) {
+          const own =
+            tabWrote &&
+            event.actorId === subjects.reader &&
+            event.eventId !== markerId &&
+            event.eventId !== state.classEvent?.eventId;
+          if (own) {
+            diagnose(
+              `${classType ?? "the calibration"}: event ${event.eventId} (${event.eventType}) is a tab's own write`
+            );
+            continue;
+          }
+          state = stepWindow(state, { event, input: "tab-frame", page });
+        }
+      }
+      // A tab the measure lost in the window, to a crash or to silence, receives no frame more, so
+      // it is waited on for the class event's no more.
+      const waitingOn = state.waitingOn.filter((page) => lossOf(page) === undefined);
+      if (state.phase === "class-seen" && waitingOn.length < state.waitingOn.length)
+        state = stepWindow(state, { input: "receivers", pages: waitingOn });
+      state = stepWindow(state, { flushSteps, input: "flushed", seq: flushedSeq });
+      const after = await digests(shownBefore);
+      state = stepWindow(state, { input: "judged" });
+      timers = afterStep(timers, {
+        fromIndex,
+        jump: false,
+        requests: startedSince(openedSeq),
+        toIndex: clockIndex,
+      });
+      // The window's own write makes the ask (its publish mints the id, `inboxAskOpened`), so no
+      // Inbox answer before the window can hold it: the answer after it is the one that can.
+      if (classType === "ask.opened" && state.classEvent !== null) {
+        doing("reading the Inbox after ask.opened");
+        const id = field(state.classEvent.payload, "id");
+        if (typeof id !== "string" || (await api.getInbox(reader)).some((row) => row.id === id)) {
+          extra.push(`the Inbox answer after the window holds the published ask ${String(id)}`);
+        }
+      }
+      addShown(openedSeq, flushedSeq);
+      return { after, before, classType, extra, flushedSeq, openedSeq, shownBefore, state };
+    };
+
+    if (steps.windows) {
+      const calibration = await runWindow(null, 0);
+      phase(
+        `the calibration (${typeof calibration === "string" ? calibration : calibration.state.unknowns.map((item) => item.why).join("; ") || "silent"})`
+      );
+      if (typeof calibration === "string") runUnknown(calibration);
+      else {
+        for (const item of calibration.state.unknowns) runUnknown(item.why, item.page);
+        for (const why of calibration.extra) runUnknown(why);
+        const changed = pages.flatMap((page) =>
+          [...(calibration.shownBefore.get(page)?.values() ?? [])]
+            .filter(
+              (read) => calibration.before.get(readId(read)) !== calibration.after.get(readId(read))
+            )
+            .map((read) => ({ key: read.key, page }))
+        );
+        const accounts = pages.map((page) =>
+          accountSpan(log, page, calibration.openedSeq, calibration.flushedSeq, origin)
+        );
+        runUnknowns.push(
+          ...calibrationUnknowns(accounts, changed).map(
+            (item): GroupUnknown => ({
+              classType: null,
+              group: "run",
+              page: item.page,
+              why: item.why,
+            })
+          )
+        );
+      }
+      completed.push("the calibration");
+      for (const [at, classType] of options.classes.entries()) {
+        const outcome = await runWindow(classType, at + 1);
+        phase(
+          `${classType}'s window (${typeof outcome === "string" ? outcome : [...outcome.state.unknowns.map((item) => item.why), ...outcome.extra].join("; ") || `event ${outcome.state.classEvent?.eventId}`})`
+        );
+        if (typeof outcome === "string") {
+          runUnknown(`${classType}: ${outcome}`);
+          break;
+        }
+        outcomes.push(outcome);
+        completed.push(classType);
+      }
+    }
+
+    // The hidden step: every tab hidden, ten product writes, 5 minutes of the clock, shown again.
+    if (steps.hidden) {
+      enter("the hidden step");
+      const shownBefore = snapshot();
+      const before = await digests(shownBefore);
+      await setTabsHidden(true);
+      await settle("hiding the tabs");
+      const hiddenFrom = log.length;
+      for (let round = 1; round <= 2; round += 1) {
+        doing(`the hidden step's writes, round ${round}`);
+        await api.createComment(subjects.subjectIssue, { body: `A hidden step note ${round}.` }, bob);
+        await api.editArtifact(
+          subjects.specArtifactId,
+          { ops: [{ after: "end", markdown: `Hidden step note ${round}.\n`, op: "insert" }] },
+          bob
+        );
+        await api.patchIssue(
+          subjects.secondIssue,
+          { title: `Second issue, hidden step ${round}` },
+          bob
+        );
+        await api.createAsk(
+          subjects.secondIssue,
+          { question: `Hidden step question ${round} on B?` },
+          bob
+        );
+        await api.createAsk(
+          subjects.secondIssue,
+          { question: `Hidden step question ${round} by a session?` },
+          { actor: { id: viewed, kind: "session" }, as: "agent" }
+        );
+      }
+      await settle("the hidden step's writes");
+      // Jumps as long as the live socket's silence bound allows, a real heartbeat between them: no
+      // timer is learned here, and a tab whose socket is closed holds the clock back not at all.
+      const end = clockIndex + QUIET_STEPS;
+      while (clockIndex < end) {
+        const frames = Object.values(clockState().lastFrameIndex);
+        const to = frames.length === 0 ? end : Math.min(end, Math.min(...frames) + STEP_LIMIT_STEPS);
+        if (to <= clockIndex) {
+          await heartbeat();
+          continue;
+        }
+        await onClock("context.clock.pauseAt for a jump of the hidden step", () =>
+          context.clock.pauseAt(gridTime(grid, to))
+        );
+        clockIndex = to;
+        await settle("a hidden step");
+      }
+      phase("the hidden step's five minutes");
+      const fiveMinutes = log.length;
+      const after = await digests(shownBefore);
+      // From before the first tab is shown: a request it makes as it is shown is a read once shown.
+      const shownFrom = log.length;
+      await setTabsHidden(false);
+      await settle("showing the tabs");
+      await flush("showing the tabs");
+      const shownTo = log.length;
+      for (const page of pages) {
+        const held = heldCounts(subscriptionsOf(log, page, fiveMinutes));
+        const isRead = (kind: string) => kind === "dispatch" || kind === "auth";
+        hiddenTabs.push({
+          agentStreamsAtFiveMinutes: held.agentStreams,
+          changedWhileHidden: [...(shownBefore.get(page)?.values() ?? [])]
+            .filter((read) => before.get(readId(read)) !== after.get(readId(read)))
+            .map((read) => read.key),
+          page,
+          readsAfterShow: accountSpan(log, page, shownFrom, shownTo, origin)
+            .reads.filter((read) => isRead(read.kind))
+            .map(({ bytes, key, requests }) => ({ bytes, key, requests })),
+          requestsWhileHidden: accountSpan(log, page, hiddenFrom, fiveMinutes, origin)
+            .reads.filter((read) => isRead(read.kind))
+            .flatMap((read) => Array.from({ length: read.requests }, () => read.key)),
+          subscribedAtLoad: log
+            .slice(loadFrom.get(page) ?? 0, loadTo)
+            .some(
+              (entry) =>
+                entry.entry === "frame-sent" &&
+                entry.page === page &&
+                clientFrame(entry.frameText).type === "subscribe"
+            ),
+          viewsAtFiveMinutes: held.views,
+        });
+      }
+      completed.push("the hidden step");
+    }
+    await bounded(
+      "the original answers of the tabs' list reads",
+      Promise.all([...listCaptures.values()].map((capture) => capture.settle()))
     );
-  }
-
-  // The bounds, judged only now.
-  const liveOf = (page: TabWorkPage): LiveTab => {
-    let open = 0;
-    let most = 0;
-    let subscribedEventsView = false;
-    const sockets = new Set<number>();
-    // What closed as the context closed is the measure's teardown, and no tab's; and a lost tab's
-    // sockets count up to its loss, since what closed as it crashed is no work of the tab's, and
-    // the measure records a silent tab no more.
-    const loss = lossOf(page);
-    const endSeq = loss?.seq ?? loggedBeforeClose;
-    for (const entry of pageLogs.get(page) ?? []) {
-      if (entry.seq >= endSeq) break;
-      if (entry.entry === "socket-opened" && isLiveSocketAddress(entry.url)) {
-        sockets.add(entry.socket);
-        open += 1;
-        most = Math.max(most, open);
-      } else if (entry.entry === "socket-closed" && sockets.has(entry.socket)) {
-        open -= 1;
-      } else if (entry.entry === "frame-sent" && sockets.has(entry.socket)) {
-        const frame = clientFrame(entry.frameText);
-        if (frame.type === "subscribe" && frame.viewKind === "events") subscribedEventsView = true;
-      }
-    }
-    return {
-      classFrames: classFrames.get(page) ?? [],
-      liveSocketsOpened: sockets.size,
-      lostBy: loss?.cause,
-      mostOpenAtOnce: most,
-      openAtEnd: loss === undefined ? open : null,
-      page,
-      subscribedEventsView,
-    };
+    await bounded("the sizes of the tabs' requests", Promise.all(pending));
   };
-  const pollsTabs: PollsTab[] = [...quietReads]
-    .filter(([page]) => !cutShort(page, "the quiet step"))
-    .map(([page, reads]) => ({ page, reads }));
-  const judged: GroupVerdict[] = [];
-  for (const group of TAB_WORK_GROUPS) {
-    if (group === "requests" && steps.windows) {
-      const requests = judgeRequests(requestsWindows);
-      judged.push({ ...requests, unknowns: [...requests.unknowns, ...cutUnknowns] });
-    }
-    if (group === "hidden" && steps.hidden) judged.push(judgeHidden(judgedHidden));
-    if (group === "polls" && quietSpan !== null) judged.push(judgePolls(pollsTabs));
-    if (group === "lists") judged.push(judgeLists(listReads));
-    // A tab whose renderer crashed at its load is held to no bound of `live`: its load was cut
-    // short, so a socket it had not opened yet is no zero count, and its crash's UNKNOWN stands.
-    if (group === "live") {
-      judged.push(judgeLive(pages.filter((page) => !cutShort(page, "the load")).map(liveOf)));
-    }
-    if (group === "sign-in" && signIn !== null) judged.push(judgeSignIn(signIn));
-    if (group === "sockets") {
-      judged.push(
-        judgeSockets(lines.map((line) => ({ docSockets: line.docSockets, page: line.page })))
-      );
-    }
-  }
-  const verdicts = withCrashes(
-    judged,
-    lostJudgments.map((item) => item.judgment)
-  );
-  const unknowns = [...runUnknowns, ...verdicts.flatMap((verdict) => verdict.unknowns)];
-  const summary = summaryBlock(lines, verdicts, unknowns, options.check);
-  for (const line of summary) console.log(line);
-  writeVerdict(run.out, verdictOf(printed, summary, verdicts, unknowns));
+
+  let observedFrames: ServerFrameReading[] = [];
+  let loggedBeforeClose = 0;
+  const finalize = async () => {
+    const { ownerIssues, ownerUnknowns } = await resolveOwnerIssues(
+      { log, lost, origin, outcomes, planned, stop },
+      (held) => api.readAsTheTab(held.path, subjects.reader, {}),
+      LOAD_TIMEOUT_MS,
+      diagnose
+    );
+
+    // The sign-in step runs last, in contexts of its own. A stop never starts it.
+    const signIn =
+      stop === null && steps.signIn
+        ? await runSignInStep((doing) => signInStep(browser, subjects, diagnose, doing), diagnose)
+        : null;
+    if (signIn?.measured) phase("the sign-in step");
+
+    finalizeTabWorkReport({
+      completed,
+      drewAt,
+      entered,
+      entryChunks,
+      hiddenTabs,
+      listReads: [...listCaptures.values()].flatMap((capture) => capture.reads()),
+      loadFrom,
+      loadTo,
+      log,
+      loggedBeforeClose,
+      lost,
+      observedFrames,
+      options,
+      origin,
+      out: run.out,
+      outcomes,
+      ownerIssues,
+      ownerUnknowns,
+      planned,
+      quietSpan,
+      runMeta: run.runMeta,
+      runUnknowns,
+      signIn,
+      stop,
+    });
+  };
+
+  await completeMeasuredRun({
+    at: () => ({ ...operation, where: stepNow }),
+    cleanup: () => {
+      const captures: CleanupCall = {
+        close: () => Promise.all([...listCaptures.values()].map((capture) => capture.close())),
+        page: null,
+        what: "the close of the tabs' list response captures",
+      };
+      const contextClose: CleanupCall = {
+        close: () => context.close(),
+        page: null,
+        what: "the close of the tabs' context",
+      };
+      const observerClose: CleanupCall = {
+        close: () => observer.close(),
+        page: null,
+        what: "the close of the observer",
+      };
+      return stop === null
+        ? [captures, contextClose, observerClose]
+        : [contextClose, captures, observerClose];
+    },
+    cleanupMs: LOAD_TIMEOUT_MS,
+    diagnose,
+    finalize,
+    measure,
+    prepareCleanup: () => {
+      observedFrames = observer.frames.map((frame) => serverFrame(frame));
+      loggedBeforeClose = log.length;
+      for (const [name, capture] of listCaptures) {
+        doing(`stopping the ${name} tab's list response capture`, name);
+        capture.stop(lossOf(name));
+      }
+    },
+    stopped: (failure) => {
+      stop = failure;
+      if (!completed.includes("the load")) loadTo = log.length;
+    },
+  });
 });

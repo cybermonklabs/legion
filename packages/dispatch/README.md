@@ -164,8 +164,18 @@ It never repeats a request to count its answer.
 Buffer overflow, a failed body read or a body that holds no list leaves that original answer UNKNOWN; a later answer or crash cannot explain an earlier uncounted answer.
 A tab whose renderer crashes, which the run sees by Playwright's `page.on("crash")` alone, is a breach that names the page, the class or step and Chromium's own words: the run reads that tab no more, measures every other tab through every step and class, and prints each class and group the crashed tab could not then measure as UNKNOWN with that crash as its cause.
 A tab that, with no crash, receives no frame of a window's marker or no heartbeat in the time the run waits for one went silent: the run reads that tab no more but leaves it open.
-A tab whose renderer stops answering, with no crash, holds every call of the run's that waits on it, and each call of the page clock waits on every tab, so each such call after the load is bounded by the load's 600 s: where the bound passes, each tab that does not answer a probe of its own in 120 s stopped answering, and the run names it, where it stopped and the call, closes it and goes on, or fails naming the call where every tab answered.
-A tab that went silent or stopped answering breaks no bound: the run measures every other tab through every step and class, and prints each class and group that tab could not then measure as UNKNOWN naming where it was lost, with no crash as its cause, so the run exits 2.
+A tab whose renderer stops answering, with no crash, holds every call of the run's that waits on it, and each call of the page clock waits on every tab, so each such call after the load is bounded by the load's 600 s.
+Where the bound passes, each tab that answers no probe of its own in 120 s stopped answering: the run names it, where it stopped and the call, closes it and goes on.
+A tab that went silent or stopped answering breaks no bound: its unmeasured classes and groups are UNKNOWN with that loss, not a crash, as their cause.
+Where every tab answers but the call does not, the run records one stop with the operation, step or class and error, with no page attributed.
+A failure from the pages' load through the hidden step and final capture settles also stops the run, naming the page where established.
+A failure or an expired bound while closing the captures, tabs' context or observer also records a stop.
+The run prints the full error, measures nothing more, attempts each close once on a bounded wait and writes its captured observations and UNKNOWNs for all unmeasured work, including never-run windows and sign-in where checked.
+A stop attributes no page where none is established, keeps earlier tab losses separate and exits 2.
+A report file that cannot be written still fails the row.
+A failed owner-issue lookup leaves the affected completed hook window UNKNOWN instead of treating its read as another owner's.
+A normal answer naming no issue keeps its existing other-owner judgment.
+A failed sign-in operation leaves `sign-in` UNKNOWN with the operation and error, without discarding completed tab observations.
 The `empty` shape holds no row, so its run is UNKNOWN and exits 2.
 The sign-in step runs its signed-out clock's 5 minutes in steps of 5 s and stops early once every settled signed-out tab has sent more than 1,000 `/auth/whoami` requests (the cap) or after 180 s of real time, and then reads each tab's count as a breach of at least that count that names where the clock stopped and why, or as UNKNOWN where the tab sent none.
 Its sign-out act accepts the one `window.confirm` the page asks while the act runs, which the page asks when another tab does not answer in 300 ms of real time what the sign-out would discard there (`OTHER_TABS_ANSWER_MS`); the `sign-in` group lists each confirm it accepted apart, as no breach, and the act dismisses any other dialog, so the step fails on it.

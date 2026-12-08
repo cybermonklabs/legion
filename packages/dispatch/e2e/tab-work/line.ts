@@ -25,7 +25,8 @@
  * - `docSockets`, `liveSockets`: the `/ws/doc` and `/ws/live` sockets the page opened.
  * - `unknowns`: why the page is UNKNOWN, beside its classes'. A renderer crash names where it
  *   crashed and Chromium's words. Silence and a renderer that stopped answering name their own
- *   causes. Every other field retains the work measured before that loss.
+ *   causes. A run's stop names each unmeasured class and group separately from earlier losses.
+ *   Every other field retains the work observed before the loss or stop.
  */
 
 import type { EventType } from "@legion/contracts";

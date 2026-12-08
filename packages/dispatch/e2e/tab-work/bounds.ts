@@ -856,9 +856,9 @@ export interface LiveTab {
    *  the end where the measure lost the tab before it, so the end was not observed. */
   readonly mostOpenAtOnce: number;
   readonly openAtEnd: number | null;
-  /** How the measure lost the tab before the end, where `openAtEnd` is null: it went silent, its
-   *  renderer stopped answering, or, where this is absent, its renderer crashed. */
-  readonly lostBy?: LostTab["cause"];
+  /** Why the end was not observed: a tab loss, or the run's stop. An absent cause on a lost tab
+   *  means a renderer crash. */
+  readonly lostBy?: LostTab["cause"] | "stop";
   /** Whether it subscribed to the whole events view. */
   readonly subscribedEventsView: boolean;
   /** For each class window: the frames of its event the tab received, and whether the event
@@ -870,11 +870,12 @@ export interface LiveTab {
   }[];
 }
 
-/** What a `live` breach of a tab the measure lost before the end says of the loss. */
-const LOST_BEFORE_THE_END: Readonly<Record<LostTab["cause"], string>> = {
+/** What a `live` breach says where the tab or run ended before the measurement did. */
+const LOST_BEFORE_THE_END: Readonly<Record<NonNullable<LiveTab["lostBy"]>, string>> = {
   crash: "the renderer crashed",
   hung: "the renderer stopped answering",
   silent: "the tab went silent",
+  stop: "the run stopped",
 };
 
 /** The `live` group: each tab holds exactly 1 `/ws/live` socket, no tab subscribes to the whole
@@ -1239,6 +1240,61 @@ export function judgeCrash(crash: TabCrash, steps: readonly CrashWhere[]): Crash
 export function judgeLost(lost: LostTab, steps: readonly CrashWhere[]): LostJudgment {
   if (lost.cause === "crash") return judgeCrash(lost, steps);
   return { breach: null, unknowns: lostUnknowns(lost, steps), why: lostWhy(lost) };
+}
+
+/** A failure that stopped the measured part of the run, separate from every tab's loss. The
+ *  operation names its page only where it ran on one page. `error` is the error's first line. */
+export interface RunStop {
+  readonly where: CrashWhere;
+  readonly what: string;
+  readonly page: TabWorkPage | null;
+  readonly error: string;
+}
+
+/** What the stop prevented the still-read pages and the run from measuring. */
+export interface StopJudgment {
+  readonly why: string;
+  readonly unknowns: readonly GroupUnknown[];
+}
+
+/** The UNKNOWNs of a run's stop. Completed steps stay measured. Each still-read page's incomplete
+ *  planned window or step, and its whole-run groups, name the stop with no crash as their cause.
+ *  Lost pages are judged separately by `judgeLost`, against the full plan rather than just the
+ *  steps entered before the stop, so their never-run windows keep their own loss as their cause. */
+export function judgeStop(
+  stop: RunStop,
+  pages: readonly TabWorkPage[],
+  planned: readonly CrashWhere[],
+  completed: readonly CrashWhere[],
+  lost: readonly LostTab[],
+  signIn: boolean
+): StopJudgment {
+  const onPage =
+    stop.page === null ? "no page is attributed" : `the operation was on the ${stop.page} page`;
+  const why = `the run stopped at ${stop.where}: ${stop.what}; ${onPage}: ${stop.error}`;
+  const unmeasured = planned.filter((where) => !completed.includes(where));
+  const unknown = (
+    group: GroupUnknown["group"],
+    page: TabWorkPage | null,
+    classType: EventType | null = null
+  ): GroupUnknown => ({ classType, group, page, why });
+  return {
+    unknowns: [
+      unknown("run", null),
+      ...pages
+        .filter((page) => !lost.some((item) => item.page === page))
+        .flatMap((page) => [
+          ...unmeasured.filter(isEventType).map((classType) => unknown("requests", page, classType)),
+          ...(unmeasured.includes("the quiet step") ? [unknown("polls", page)] : []),
+          ...(unmeasured.includes("the hidden step") ? [unknown("hidden", page)] : []),
+          unknown("lists", page),
+          unknown("live", page),
+          unknown("sockets", page),
+        ]),
+      ...(signIn ? [unknown("sign-in", null)] : []),
+    ],
+    why,
+  };
 }
 
 /** `verdicts` with each lost tab's breach, a crash's, and its UNKNOWNs added to the verdict of its

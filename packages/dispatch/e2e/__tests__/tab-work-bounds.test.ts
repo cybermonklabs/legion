@@ -20,6 +20,7 @@ import {
   judgeRequests,
   judgeSignIn,
   judgeSockets,
+  judgeStop,
   LIST_FAMILIES,
   type ListRead,
   type LiveTab,
@@ -33,7 +34,9 @@ import {
   type RendererCrash,
   type RequestsWindow,
   readJudgment,
+  type RunStop,
   SIGNED_OUT_CLOCK_MS,
+  type StopJudgment,
   TAB_WORK_GROUPS,
   type TabCrash,
   unansweredPages,
@@ -43,6 +46,7 @@ import {
 } from "../tab-work/bounds";
 import type { TabWorkPage } from "../tab-work/pages";
 import { API_OPERATIONS } from "../tab-work/reads";
+import { exitOf, type TabWorkVerdict } from "../tab-work/report";
 import type { EventReading } from "../tab-work/window";
 
 const onA = (type: string): EventReading => ({
@@ -1458,6 +1462,223 @@ describe("a renderer crash", () => {
     ).toBe("Check failed: heap.");
     expect(crashWords("[1204/225001.000001:WARNING:x.cc:1] nothing of a crash\n")).toBeNull();
     expect(crashWords("")).toBeNull();
+  });
+});
+
+describe("a stop of the measured run", () => {
+  const pages: readonly TabWorkPage[] = ["issue", "inbox", "board", "agents", "spec"];
+  const planned: readonly CrashWhere[] = [
+    "the load",
+    "the quiet step",
+    "the calibration",
+    "architecture.sync_failed",
+    "comment.created",
+    "issue.created",
+    "the hidden step",
+  ];
+  const beforeWindows: readonly CrashWhere[] = ["the load", "the quiet step", "the calibration"];
+  const clockStop: RunStop = {
+    error: "no answer in 600 s, and every tab the context holds open answered a probe in 120 s",
+    page: null,
+    what: "context.clock.runFor for comment.created's settle",
+    where: "comment.created",
+  };
+  const verdict = (judgments: readonly GroupVerdict[], stopped: StopJudgment): TabWorkVerdict => ({
+    breaches: judgments.flatMap((item) => item.breaches),
+    broadRules: [],
+    checked: TAB_WORK_GROUPS,
+    leftOut: [],
+    lines: [],
+    shape: "production-10x",
+    summary: [],
+    unknowns: [
+      ...stopped.unknowns.filter((item) => item.group === "run"),
+      ...judgments.flatMap((item) => item.unknowns),
+    ],
+    verdictVersion: 1,
+  });
+
+  test("a clock stop keeps an earlier crash separate and leaves every incomplete planned window UNKNOWN", () => {
+    const crash: LostTab = {
+      cause: "crash",
+      page: "board",
+      where: "architecture.sync_failed",
+      words: "V8 javascript OOM (MarkCompactCollector: young object promotion failed).",
+    };
+    const crashed = judgeLost(crash, planned);
+    const completed = [...beforeWindows, "architecture.sync_failed"] as const;
+    const stopped = judgeStop(clockStop, pages, planned, completed, [crash], true);
+    const measured = judgeRequests([
+      window({
+        classType: "architecture.sync_failed",
+        event: onA("architecture.sync_failed"),
+        page: "issue",
+        reads: [{ answer: "unchanged", key: INBOX, requests: 1 }],
+      }),
+    ]);
+    const judgments = withCrashes([measured], [crashed, { ...stopped, breach: null }]);
+    expect(judgments.flatMap((item) => item.breaches)).toEqual([...measured.breaches, crashed.breach]);
+    expect(measured.breaches).toHaveLength(1);
+    expect(
+      judgments.flatMap((item) => item.unknowns).filter((item) => item.page === "board")
+    ).toEqual(crashed.unknowns);
+    expect(crashed.unknowns.map((item) => [item.group, item.classType, item.crashOf])).toEqual([
+      ["requests", "architecture.sync_failed", { page: "board", where: crash.where }],
+      ["requests", "comment.created", { page: "board", where: crash.where }],
+      ["requests", "issue.created", { page: "board", where: crash.where }],
+      ["hidden", null, { page: "board", where: crash.where }],
+      ["lists", null, { page: "board", where: crash.where }],
+      ["live", null, { page: "board", where: crash.where }],
+      ["sockets", null, { page: "board", where: crash.where }],
+    ]);
+    for (const page of pages.filter((page) => page !== "board")) {
+      expect(
+        stopped.unknowns
+          .filter((item) => item.page === page)
+          .map((item) => [item.group, item.classType, item.crashOf])
+      ).toEqual([
+        ["requests", "comment.created", undefined],
+        ["requests", "issue.created", undefined],
+        ["hidden", null, undefined],
+        ["lists", null, undefined],
+        ["live", null, undefined],
+        ["sockets", null, undefined],
+      ]);
+    }
+    expect(stopped.unknowns.filter((item) => item.page === "board")).toEqual([]);
+    expect(stopped.unknowns.filter((item) => item.group === "polls")).toEqual([]);
+    expect(stopped.unknowns.filter((item) => item.group === "sign-in")).toEqual([
+      { classType: null, group: "sign-in", page: null, why: stopped.why },
+    ]);
+    expect(stopped.unknowns.filter((item) => item.group === "run")).toEqual([
+      { classType: null, group: "run", page: null, why: stopped.why },
+    ]);
+    expect(stopped.why).toContain(clockStop.what);
+    expect(stopped.why).toContain(clockStop.where);
+    expect(stopped.why).toContain("no page is attributed");
+    expect(stopped.why).toContain(clockStop.error);
+    expect(stopped.unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+    expect(exitOf(verdict(judgments, stopped))).toBe(2);
+  });
+
+  test("a load stop attributes its operation to one page and leaves not-yet-loaded pages UNKNOWN, never crashed", () => {
+    const stop: RunStop = {
+      error: "locator.click: Timeout 600000ms exceeded.",
+      page: "issue",
+      what: "the issue page's open-issue-details step",
+      where: "the load",
+    };
+    const stopped = judgeStop(stop, pages, planned, [], [], true);
+    for (const page of pages) {
+      const unknowns = stopped.unknowns.filter((item) => item.page === page);
+      expect(unknowns.map((item) => [item.group, item.classType])).toEqual([
+        ["requests", "architecture.sync_failed"],
+        ["requests", "comment.created"],
+        ["requests", "issue.created"],
+        ["polls", null],
+        ["hidden", null],
+        ["lists", null],
+        ["live", null],
+        ["sockets", null],
+      ]);
+      expect(unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+      expect(new Set(unknowns.map((item) => item.why))).toEqual(new Set([stopped.why]));
+    }
+    expect(stopped.why).toContain("the operation was on the issue page");
+    expect(stopped.why).toContain(stop.what);
+    expect(stopped.why).toContain(stop.where);
+    expect(stopped.why).toContain(stop.error);
+    const judgments = withCrashes([], [{ ...stopped, breach: null }]);
+    expect(judgments.flatMap((item) => item.breaches)).toEqual([]);
+    expect(exitOf(verdict(judgments, stopped))).toBe(2);
+  });
+
+  test("a stop in the quiet step keeps earlier silence and hang causes on all their never-run windows", () => {
+    const lost: readonly LostTab[] = [
+      { cause: "silent", missed: "heartbeat", page: "inbox", where: "the quiet step" },
+      { cause: "hung", page: "agents", where: "the quiet step" },
+    ];
+    const stopped = judgeStop(
+      { ...clockStop, where: "the quiet step" },
+      pages,
+      planned,
+      ["the load"],
+      lost,
+      false
+    );
+    const judgments = lost.map((item) => judgeLost(item, planned));
+    for (const judgment of judgments) {
+      expect(judgment.breach).toBeNull();
+      expect(judgment.unknowns.map((item) => [item.group, item.classType])).toEqual([
+        ["requests", "architecture.sync_failed"],
+        ["requests", "comment.created"],
+        ["requests", "issue.created"],
+        ["hidden", null],
+        ["polls", null],
+        ["lists", null],
+        ["live", null],
+        ["sockets", null],
+      ]);
+      expect(judgment.unknowns.every((item) => item.crashOf === undefined)).toBe(true);
+      expect(judgment.unknowns.some((item) => item.why === stopped.why)).toBe(false);
+    }
+    expect(stopped.unknowns.filter((item) => item.group === "polls").map((item) => item.page)).toEqual(
+      ["issue", "board", "spec"]
+    );
+    expect(stopped.unknowns.filter((item) => item.group === "sign-in")).toEqual([]);
+    expect(
+      stopped.unknowns.filter((item) => item.page === "inbox" || item.page === "agents")
+    ).toEqual([]);
+    const grouped = withCrashes([], [...judgments, { ...stopped, breach: null }]);
+    expect(exitOf(verdict(grouped, stopped))).toBe(2);
+  });
+
+  test("a stop in the final captures leaves completed windows, polls and hidden measurements intact", () => {
+    const stopped = judgeStop(
+      {
+        ...clockStop,
+        what: "the original answers of the tabs' list reads",
+        where: "the hidden step",
+      },
+      pages,
+      planned,
+      planned,
+      [],
+      true
+    );
+    expect(stopped.unknowns.map((item) => [item.group, item.page, item.classType])).toEqual([
+      ["run", null, null],
+      ...pages.flatMap((page) => [
+        ["lists", page, null],
+        ["live", page, null],
+        ["sockets", page, null],
+      ]),
+      ["sign-in", null, null],
+    ]);
+    const grouped = withCrashes([], [{ ...stopped, breach: null }]);
+    expect(exitOf(verdict(grouped, stopped))).toBe(2);
+  });
+
+  test("live keeps an observed breach before the stop without inventing an end count or a crash", () => {
+    const judged = judgeLive([
+      {
+        classFrames: [],
+        liveSocketsOpened: 2,
+        lostBy: "stop",
+        mostOpenAtOnce: 2,
+        openAtEnd: null,
+        page: "issue",
+        subscribedEventsView: false,
+      },
+    ]);
+    expect(judged.breaches).toHaveLength(1);
+    expect(judged.breaches[0]).toMatchObject({
+      count: 2,
+      group: "live",
+      page: "issue",
+      why: "/ws/live sockets: 2 open at once; the run stopped before the end",
+    });
+    expect(judged.breaches[0]?.crash).toBeUndefined();
   });
 });
 
