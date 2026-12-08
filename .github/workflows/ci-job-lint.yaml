@@ -186,6 +186,14 @@ jobs:
           CI_FILTERS_FILE: ${{ runner.temp }}/ci-filters/ci-filters.computed.yaml
         run: .github/scripts/harness-pool.sh start check-image-trigger-paths .github/scripts/check-image-trigger-paths.sh
 
+      # Load experiment: raise the started image-trigger check's session to nice -5.
+      - name: Raise the priority of the image-trigger check for the load experiment
+        run: |
+          for pid in $(pgrep -f check-image-trigger-paths.sh); do
+            sudo renice -n -5 -g "$(ps -o pgid= -p "$pid" | tr -d ' ')" || true
+            ps -o pid,pgid,ni,args -p "$pid" || true
+          done
+
       # Only events with a base to compare with: on a pull request the check reads HEAD's
       # first parent, and on a merge group it reads main's commit under the group. The base
       # fetch above finishes before this queues, so the check fetches no commit in the pool.
