@@ -232,14 +232,34 @@ func readPair(root, manifestUUID string) (*Stream, *execlog.Log, error) {
 // manifest associates with it, and otherwise the file its file:// URI names, or its inline
 // contents. A symlink reference names no bytes to read.
 func (a *Artifact) ReadReport(r TestResult, output int) ([]byte, error) {
+	if a.Stream == nil || a.Stream.Started == nil || r.Invocation == "" || r.Invocation != a.Stream.Started.UUID {
+		return nil, fmt.Errorf("%s: the result belongs to another invocation", describe(r))
+	}
+	var member *TestResult
+	for i := range a.Stream.TestResults {
+		candidate := &a.Stream.TestResults[i]
+		if candidate.Event == r.Event && candidate.ID == r.ID && candidate.Invocation == r.Invocation {
+			member = candidate
+			break
+		}
+	}
+	if member == nil {
+		return nil, fmt.Errorf("%s: the result is not a member of this artifact", describe(r))
+	}
 	if output < 0 || output >= len(r.Outputs) {
 		return nil, fmt.Errorf("%s has no reference %d", describe(r), output)
 	}
 	ref := r.Outputs[output]
+	if output >= len(member.Outputs) || !r.Outputs[output].Equal(member.Outputs[output]) {
+		return nil, fmt.Errorf("%s: reference %d is not the artifact's exact reference", describe(r), output)
+	}
 	if a.Manifest != nil {
 		for _, rr := range a.Manifest.Results {
-			if rr.Event != r.Event {
+			if rr.Event != r.Event || rr.Result != r.ID {
 				continue
+			}
+			if output >= len(rr.Reports) || rr.Reports[output].Output != output || !rr.Reports[output].Reference.Equal(ref) {
+				return nil, fmt.Errorf("%s: the manifest associates no exact reference %d", describe(r), output)
 			}
 			rep := rr.Reports[output]
 			if rep.SymlinkTarget != "" || len(rep.Members) > 0 {

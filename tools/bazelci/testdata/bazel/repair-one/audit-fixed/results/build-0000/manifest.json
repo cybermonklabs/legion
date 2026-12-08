@@ -1,0 +1,17 @@
+{
+  "schema_version": 1,
+  "origin": {
+    "repository": "example/legion",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "event": "workflow_dispatch",
+    "run_id": 1,
+    "attempt": 1,
+    "job": "shard-x86-64-1",
+    "invocation": "build-0000",
+    "architecture": "x64",
+    "command": "build",
+    "bazel_uuid": "8c15e9bf-792f-4ac8-b770-b1d2bd450b91"
+  },
+  "directories": [],
+  "results": []
+}

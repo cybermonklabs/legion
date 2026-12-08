@@ -444,7 +444,7 @@ runs:
         cache_binary="$execroot/$(bazel cquery --config=ci --output=files //tools/bazelci/cmd/bazel-cache)"
         status=0
         bazel build --config=ci --remote_download_outputs=toplevel //tools/bazelci/cmd/bazel-cache || status=$?
-        ln -s -- "$cache_binary" "$bin/bazel-cache"
+        install -m 0755 -- "$cache_binary" "$bin/bazel-cache"
         "$bin/bazel-cache" bundle \
           --bep "$RUNNER_TEMP/bazel-invocation/bep.json" \
           --exec-log "$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst" \

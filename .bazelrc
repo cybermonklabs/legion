@@ -56,9 +56,14 @@ build:ci --lockfile_mode=error
 # CI reads each test's result back from the remote cache where a run already passed the same
 # inputs: setup-bazel's ~/.bazelrc names the cache, and a job without one runs every test.
 # The daily audit mode (a scheduled run of ci.yaml, or a dispatch with its `audit` input) runs with
-# --config=ci --config=audit: every action runs again and no result is read from a cache, so the
-# run compares what it gets with what the cache holds for the same inputs.
+# --config=ci --config=audit, whose flags read no action result from the remote or disk cache and
+# no cached test result. They do not clear the output base's own action state, so an action an
+# earlier command of the job already ran would not run again: bazel-shards run --audit runs a
+# synchronous `bazel clean` before each configuration group, and passes these flags again after
+# the group's own, so every action runs again and the run compares what it gets with what the
+# cache holds for the same inputs.
 build:audit --noremote_accept_cached
+build:audit --disk_cache=
 test:audit --nocache_test_results
 # A failing test's whole log in the job's log, and not only in its job's bazel-results-* artifact:
 # --test_output=errors prints the log of each test that failed and of no other, and the default

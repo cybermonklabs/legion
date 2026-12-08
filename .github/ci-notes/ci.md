@@ -183,7 +183,9 @@ The two extra runner jobs, `lead` and the hold, keep an approval run within the 
 
 Each of the three jobs is a matrix over its entries of the plan: at most 6 x86-64 and 5 arm64 shard entries, the four browser jobs (`alone`, `multiprocess`, `embedder` and `visual`) and the lint job.
 An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64.
-Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan, fetches the git objects its entry's groups read, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
+Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan, fetches the git objects its entry's groups read, stages the real `bazel-shards` executable through `bazel run --run_under='install -m 0755 --'`, and runs that copy for its entry.
+The copy and the collector live in `$RUNNER_TEMP/bazel-ci-bin`, outside the outputs an audit clean removes.
+The staging command remains the job's `driver-0000` Bazel invocation, with its native files and UUID.
 The checkout is one commit deep, so the step "Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
 - for a group whose flags pass `--test_env=CI_BASE_SHA`, the plan's `ci_base_sha`, one commit deep, where the checkout lacks it (#the-commit-a-change-is-measured-against);
 - for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or whose `git_reads` holds `order` (`x86-64-worker-image`), the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
@@ -212,7 +214,11 @@ A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, a
 `tools/bazelci/bep/bundle.go#CacheScopeOf` reads which from the job's `GITHUB_EVENT_NAME` and `GITHUB_REF`, for `bazel-shards run` and for each `bazel-cache bundle` step alike, and the results directory is the same in either scope.
 The smaller artifact grants nothing: the upload job reads each run's scope from GitHub's record of it and applies it to whatever the artifact holds (.github/ci-notes/cache-upload.md#what-the-upload-writes-in-which-order).
 A collection error fails the job but leaves later configuration groups to run.
-In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
+In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true), the driver synchronously runs plain `bazel clean` in the same output base before each required-work invocation.
+It keeps fetched repositories and toolchain caches and never uses expunge.
+After configuration flags it adds `--config=audit`, an empty `--disk_cache=`, `--noremote_accept_cached` and, for tests, `--nocache_test_results`, so an explicit configuration disk cache cannot override the audit.
+Each shard entry writes timestamped runner `MemAvailable` and available disk space for the checkout filesystem to live stderr before its groups and every 15 seconds while they run.
+The sampler joins before the driver returns; a sampling or live-log write error fails the job.
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
 Each job ends with the ci-ok-report step (#ci-oks-classes-are-read-off-each-jobs-if).
 
@@ -503,16 +509,21 @@ the default branch alone (GitHub's "Events that trigger workflows", `schedule`),
 the trigger, or to what a scheduled run selects, takes effect once it is on main, and no pull
 request's run shows it. The trigger is this file's: the deployment reads the scheduled runs by workflow file and event.
 
-What it runs, and why. The scheduled run runs every job with `--config=ci --config=audit`:
-In the audit configuration, which `.bazelrc` defines, `build:audit --noremote_accept_cached` and `test:audit --nocache_test_results` make
-every action run again and read no result from a cache, so a test whose cached pass rests on an
-input its key does not hold runs again within a day of the change that broke it. A dispatch whose
-`audit` input is true runs the same mode on its ref.
+What it runs, and why. The scheduled run audits every configuration group.
+`.bazelrc`'s audit configuration disables remote and disk result reads and cached test results.
+`bazel-shards run --audit` also clears same-job action state with a synchronous clean before each group and applies final disabling options after configuration flags.
+The output base and execution paths stay the same, so the input keys remain comparable.
+A test whose cached pass rests on an input its key does not hold therefore runs again within a day of the change that broke it.
+A dispatch whose `audit` input is true runs the same mode on its ref.
 After their invocations, every shard, browser and lint entry runs `bazel-cache daily` against its results root, including after a failed group or collection.
 This comparison does not depend on whether setup-bazel enabled the remote reader.
 Of the job's own steps, the daily step alone holds the bucket and region secrets and setup-bazel's three credential outputs in its `env:`, as setup-bazel's reader start holds the same values in its own, and the reader role reaches no daily step (#the-remote-cache-each-bazel-job-reads).
 ci.yaml writes that step once, in the shard job, as the anchor `.github/workflows/ci.yaml#daily_comparison`, and the browser and lint jobs repeat it by its alias.
 An unavailable cache must fail the audit: the daily command's existing required-identifier, credential and bucket-read failures remain failures, not skipped comparisons.
+Daily evidence must include the requested/configured completions, summaries, full run/shard/retry result population and corresponding executed spawns, plus BuildFinished and the stream's last message.
+One surviving shard or configuration cannot supply another's missing verdict.
+`NO_STATUS`, `FAILED_TO_BUILD` and `TOOL_HALTED_BEFORE_TESTING` are missing daily verdicts, even when the cache holds a failure.
+Partial streams remain readable for the uploader, which conservatively records known failures before any pass.
 What it does not run: cancel-started, which cancels the runs of the groups the queue replaced,
 while a scheduled run replaces none.
 
@@ -2601,7 +2612,7 @@ How it reads it:
 
 - setup-bazel builds `bazel-cache` as a Bazel target once per job, before starting the reader.
   It discovers its executable path with `bazel info execution_root` and `bazel cquery --output=files`, before the build.
-  It exposes the executable through `$RUNNER_TEMP/bazel-ci-bin` and uses its bundle command to collect that build's native invocation as `helpers-0000`.
+  It installs a real executable copy under `$RUNNER_TEMP/bazel-ci-bin` and uses its bundle command to collect that build's native invocation as `helpers-0000`; no symlink into cleaned Bazel outputs remains.
   The setup action's `job` input includes the matrix identity so this invocation belongs to the same artifact pair as the job's other invocations.
 
 - bazel-remote uses `--s3.auth_method=access_key`, the region and bucket identifiers, and `--s3.endpoint=s3.us-east-1.amazonaws.com`, and reaches S3 over HTTPS with no proxy between.
@@ -2677,7 +2688,8 @@ What `.bazelrc`'s ci configuration holds for the cache:
 
 - No `--nocache_test_results`: a test whose inputs are those of a run that passed it is served that result.
 
-- The daily audit mode is `--config=audit`, with `--config=ci`: `build:audit --noremote_accept_cached` and `test:audit --nocache_test_results`, so every action runs again and the run compares what it gets with what the cache holds for the same inputs.
+- The daily audit mode is `bazel-shards run --audit`: it cleans the same output base before each group, then applies `--config=audit`, `--disk_cache=`, `--noremote_accept_cached` and test-result disabling flags after configuration flags.
+  Plain clean preserves fetched inputs and toolchains; real driver and collector copies outside the cleaned outputs keep collection available.
 
 - `test:ci --test_env=LEGION_RUN_FUZZ_ITERS=2000` and `test:ci --test_env=LEGION_KEPT_PROPERTY_RUNS=8`: a value that differs by the kind of run gives a target a new key in each kind, so it never hits, and these are the counts a pull request ran with.
 

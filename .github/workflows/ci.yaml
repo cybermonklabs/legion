@@ -371,7 +371,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job shard --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -471,7 +473,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job browser --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}
@@ -562,7 +566,9 @@ jobs:
         # No OIDC request variable in these Bazel commands' build events (setup-bazel's Go SDK step).
         run: >-
           unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL &&
-          bazel run --config=ci ${AUDIT:+--config=audit} //tools/bazelci/cmd/bazel-shards -- run
+          bazel run --config=ci ${AUDIT:+--config=audit} --run_under='install -m 0755 --'
+          //tools/bazelci/cmd/bazel-shards -- "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" &&
+          "$RUNNER_TEMP/bazel-ci-bin/bazel-shards" run
           --plan "$RUNNER_TEMP/shard-plan/shard-plan.json" --job lint --entry "$ENTRY"
           --keep "$RUNNER_TEMP/bazel-kept" --results "$RUNNER_TEMP/bazel-results"
           --cache "$RUNNER_TEMP/bazel-cache" --disk-cache "$RUNNER_TEMP/bazel-new" ${AUDIT:+--audit}

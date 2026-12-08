@@ -17,7 +17,10 @@ The job's log prints a test's log only where the test failed (`--test_output=err
 a Go target's `test.log` and `test.xml`, and the events made from its `test.log`, name each test, its result and its elapsed seconds.
 
 A target whose inputs an earlier run passed is served from the remote cache, and its `test.log` is then the log of the run that wrote the cache entry, not a run of this job.
-`bazel-cache ran` reads each invocation of a downloaded artifact and prints, for each target an invocation requested, `failed`, `ran`, `served` (the remote cache served it) or `local` (Bazel's own action cache served it); its doc comment, in `tools/bazelci/cmd/bazel-cache/ran.go`, gives the rule.
+`bazel-cache ran` prints one state per target, configuration and invocation UUID, in the form `<label> <state> configuration=<id> invocation=<uuid>`, and for a test target one more line for each `TestResult`, with its own state and its `run=`, `shard=` and `attempt=` before `invocation=`.
+The states are `failed`, `ran`, `partial` (some of a test target's results executed and others did not), `served` (remote service), `disk`, `local`, `action-free` and `missing`.
+Only native result and output references associate execution with a configured target; no spawn is not proof of cache service.
+With `--compare`, every result of every listed configured target needs observed execution, with a successful completion; a local result hit, or one executed shard beside a cached one, cannot satisfy the changed-target list.
 To list one job's targets with what happened to each, and the `test.log` of each run, shard and attempt of a target, from the repository root:
 
 ```sh

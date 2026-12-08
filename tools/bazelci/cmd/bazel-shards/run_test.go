@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/legion/tools/bazelci/bep"
 	"github.com/sjawhar/legion/tools/bazelci/execlog"
@@ -20,6 +22,10 @@ import (
 const fakeBazel = `#!/usr/bin/env bash
 set -eu
 state=$FAKE_BAZEL_STATE
+if [ -n "${FAKE_BAZEL_LIVE_LOG:-}" ] && ! grep -q 'runner resources.*memory_available_kib=.*disk_available_kib=' "$FAKE_BAZEL_LIVE_LOG"; then
+  echo 'required command started without a live resource sample' >&2
+  exit 81
+fi
 n=$(cat "$state/n" 2>/dev/null || echo 0)
 echo $((n + 1)) > "$state/n"
 printf '%s\n' "$@" > "$state/args.$n"
@@ -30,6 +36,7 @@ echo "$REGISTRY_HEAD_SHA" > "$state/head.$n"
 bep= log=
 for arg; do
   case $arg in
+    clean) exit "$(cat "$state/clean-exit" 2>/dev/null || echo 0)" ;;
     --build_event_json_file=*) bep=${arg#*=} ;;
     --execution_log_compact_file=*) log=${arg#*=} ;;
   esac
@@ -268,18 +275,43 @@ func TestRunGoesOnPastAFailedGroup(t *testing.T) {
 	}
 }
 
-func TestRunAuditPutsTheAuditConfigAfterCI(t *testing.T) {
+func TestRunAuditCleansEachGroupBeforeRequiredWork(t *testing.T) {
 	f := newRunFixture(t, nil)
 	if status, stdout, stderr := f.run("--audit"); status != 0 {
 		t.Fatalf("exit %d: %s%s", status, stdout, stderr)
 	}
-	for n, wantPrefix := range [][]string{
-		{"--host_jvm_args=-Xmx1g", "test", "--config=ci", "--config=audit", "--config=race"},
-		{"build", "--config=ci", "--config=audit", "--build_event_json_file=" + filepath.Join(f.keep, "x86-64-build-0000", "bep.json")},
+	for n, want := range map[int][]string{
+		0: {"--host_jvm_args=-Xmx1g", "clean"},
+		2: {"clean"},
 	} {
-		got := f.args(t, n)
-		if len(got) < len(wantPrefix) || !reflect.DeepEqual(got[:len(wantPrefix)], wantPrefix) {
-			t.Errorf("command %d starts %q, want %q", n, got, wantPrefix)
+		if got := f.args(t, n); !slices.Equal(got, want) {
+			t.Errorf("audit clean %d got %q, want %q", n, got, want)
+		}
+	}
+	for _, n := range []int{1, 3} {
+		args := f.args(t, n)
+		if slices.Index(args, "--config=audit") <= slices.Index(args, "--config=ci") || !slices.Contains(args, "--disk_cache=") {
+			t.Errorf("required-work command %d lacks final audit overrides: %q", n, args)
+		}
+	}
+	for _, token := range []string{"x86-64-race-900-0000", "x86-64-build-0000"} {
+		if _, err := bep.ReadArtifact(filepath.Join(f.results, token)); err != nil {
+			t.Errorf("audit lost %s's reports before the next clean: %v", token, err)
+		}
+	}
+}
+
+func TestRunAuditRefusesWorkAfterCleanFailure(t *testing.T) {
+	f := newRunFixture(t, nil)
+	if err := os.WriteFile(filepath.Join(f.state, "clean-exit"), []byte("1"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if status, _, stderr := f.run("--audit"); status != 1 || !strings.Contains(stderr, "audit clean failed") {
+		t.Fatalf("exit %d: %s", status, stderr)
+	}
+	for n := range 2 {
+		if !slices.Contains(f.args(t, n), "clean") {
+			t.Fatal("required work ran after an unsuccessful clean")
 		}
 	}
 }
@@ -414,5 +446,172 @@ func TestRunTakesTheCacheScopeOfItsRun(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRunAuditDisablesEveryCacheAfterConfigurationFlags(t *testing.T) {
+	g := group{Command: "test", Flags: []string{"--disk_cache=/warm", "--remote_accept_cached", "--cache_test_results=yes"}}
+	args := groupCommand(g, true, "/root", "/labels", "/kept")
+	for _, pair := range [][2]string{
+		{"--disk_cache=/warm", "--disk_cache="},
+		{"--remote_accept_cached", "--noremote_accept_cached"},
+		{"--cache_test_results=yes", "--nocache_test_results"},
+	} {
+		if slices.Index(args, pair[1]) <= slices.Index(args, pair[0]) {
+			t.Errorf("audit did not override %s after configuration flags: %q", pair[0], args)
+		}
+	}
+}
+
+func TestRunAuditRealCacheBypass(t *testing.T) {
+	base := filepath.Join("..", "..", "testdata", "bazel", "repair-one")
+	read := func(parts ...string) *bep.Artifact {
+		t.Helper()
+		a, err := bep.ReadArtifact(filepath.Join(append([]string{base}, parts...)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return a
+	}
+	gen := func(a *bep.Artifact) *execlog.Spawn {
+		t.Helper()
+		for i := range a.Log.Spawns {
+			s := &a.Log.Spawns[i]
+			if s.TargetLabel == "//:switch_gen" && s.Mnemonic == "Genrule" {
+				return s
+			}
+		}
+		return nil
+	}
+	warm := read("audit-warm", "results")
+	local := read("audit-old-local", "results")
+	disk := read("audit-old-disk", "results")
+	warmGen := gen(warm)
+	if warmGen == nil || warmGen.CacheHit || gen(local) != nil {
+		t.Fatal("the old local control did not retain a previously executed build without a new spawn")
+	}
+	diskGen := gen(disk)
+	if diskGen == nil || !diskGen.CacheHit || diskGen.Runner != "disk cache hit" {
+		t.Fatal("the old disk control did not serve the stale build")
+	}
+	for _, a := range []*bep.Artifact{warm, local, disk} {
+		if len(a.Stream.TestResults) != 1 || a.Stream.TestResults[0].Status != "PASSED" {
+			t.Fatal("the old controls must falsely pass against the generated a output")
+		}
+	}
+	key, err := warm.Log.InputKey(warmGen)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"build", "test"} {
+		a := read("audit-fixed", "results", kind+"-0000")
+		s := gen(a)
+		if s == nil || s.CacheHit || s.ExitCode != 0 || !slices.Equal(s.Outputs, warmGen.Outputs) {
+			t.Fatalf("fixed %s did not execute the same configured genrule output", kind)
+		}
+		if got, err := a.Log.InputKey(s); err != nil || got != key {
+			t.Fatalf("fixed %s changed the genrule's input key: %s (%v), want %s", kind, got, err, key)
+		}
+		for _, spawn := range a.Log.Spawns {
+			if spawn.CacheHit {
+				t.Errorf("fixed %s read %s's cached result", kind, spawn.TargetLabel)
+			}
+		}
+		if kind == "test" {
+			if len(a.Stream.TestResults) != 1 || a.Stream.TestResults[0].Status != "FAILED" || a.Stream.TestResults[0].CachedLocally || a.Stream.TestResults[0].ExecutionInfo.CachedRemotely {
+				t.Fatal("fixed audit did not execute and detect the undeclared change")
+			}
+			data, err := a.ReadReport(a.Stream.TestResults[0], 0)
+			if err != nil || !bytes.Contains(data, []byte("\nb\n")) {
+				t.Fatalf("the consuming test did not observe generated b: %q (%v)", data, err)
+			}
+		}
+	}
+}
+
+func TestRunAuditRunnerResourcesAreLiveAndSeparate(t *testing.T) {
+	f := newRunFixture(t, nil)
+	log := filepath.Join(t.TempDir(), "live.log")
+	diagnostics, err := os.Create(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer diagnostics.Close()
+	t.Setenv("FAKE_BAZEL_LIVE_LOG", log)
+	var stdout bytes.Buffer
+	status := runWith([]string{"run", "--plan", f.plan, "--job", "shard", "--entry", "x86-64-1",
+		"--keep", f.keep, "--results", f.results, "--cache", f.cache, "--disk-cache", f.disk,
+		"--root", f.root, "--bazel", f.bazel, "--audit"}, &stdout, diagnostics, deps{})
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != 0 {
+		t.Fatalf("exit %d: %s", status, data)
+	}
+	if !bytes.Contains(data, []byte("runner resources")) || strings.Contains(stdout.String(), "runner resources") {
+		t.Fatalf("resources must reach live stderr before groups, not stdout: stderr=%s stdout=%s", data, stdout.String())
+	}
+}
+
+func TestRunAuditRunnerSamplesLifecycle(t *testing.T) {
+	if runnerSampleInterval <= 0 || runnerSampleInterval > 30*time.Second {
+		t.Fatalf("live sample interval %s is outside (0,30s]", runnerSampleInterval)
+	}
+	stop, ready := make(chan struct{}), make(chan struct{})
+	ticks := make(chan time.Time)
+	calls := make(chan int, 3)
+	done := make(chan error, 1)
+	wantErr := errors.New("a resource read failed")
+	count := 0
+	go func() {
+		done <- runnerSamples(stop, ticks, func() error {
+			count++
+			calls <- count
+			if count == 1 {
+				return wantErr
+			}
+			return nil
+		}, ready)
+	}()
+	<-ready
+	if n := <-calls; n != 1 {
+		t.Fatalf("first live sample was %d", n)
+	}
+	ticks <- time.Now()
+	if n := <-calls; n != 2 {
+		t.Fatalf("sampling did not continue after the read failure: %d", n)
+	}
+	close(stop)
+	if err := <-done; !errors.Is(err, wantErr) {
+		t.Fatalf("sampling hid its failure at shutdown: %v", err)
+	}
+	if count != 2 {
+		t.Fatalf("sampler did not join before completion: %d reads", count)
+	}
+}
+
+func TestRunAuditRunnerSampleReadAndWriteFailures(t *testing.T) {
+	if kib, err := availableMemoryKiB([]byte("MemFree: 1 kB\nMemAvailable: 2048 kB\n")); err != nil || kib != 2048 {
+		t.Fatalf("available memory %d (%v), want 2048 KiB, not MemFree", kib, err)
+	}
+	for _, data := range []string{"MemFree: 1 kB\n", "MemAvailable: invalid kB\n", "MemAvailable: 1024 MB\n"} {
+		if _, err := availableMemoryKiB([]byte(data)); err == nil {
+			t.Errorf("invalid or absent memory reading accepted: %q", data)
+		}
+	}
+	var log bytes.Buffer
+	if err := sampleRunnerResources(filepath.Join(t.TempDir(), "absent"), &log); err == nil || !strings.Contains(log.String(), "disk_available_kib=unknown") {
+		t.Fatalf("a failed disk reading was hidden or recorded as zero: %v, %s", err, log.String())
+	}
+	f, err := os.Create(filepath.Join(t.TempDir(), "closed.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := sampleRunnerResources(t.TempDir(), f); err == nil {
+		t.Fatal("a failed live-log write was hidden")
 	}
 }

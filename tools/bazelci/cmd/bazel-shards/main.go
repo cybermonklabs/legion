@@ -208,9 +208,15 @@
 //
 //	bazel <startup_flags> <command> --config=ci <flags> --target_pattern_file=<plan directory>/<labels_file>
 //
-// with --config=audit after --config=ci where --audit is given (the daily audit mode), for a
-// run_under --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second
-// --run_under replaces .bazelrc's, and for a test command --nozip_undeclared_test_outputs. Each
+// with --config=audit and final --disk_cache=, --noremote_accept_cached and (for tests)
+// --nocache_test_results after all configuration flags where --audit is given.
+// CI first stages real copies of the driver and collector outside Bazel outputs, retaining the
+// driver invocation's native files and UUID. Before each audited group, run synchronously cleans
+// the same output base without expunge, keeping fetched repositories and toolchain caches.
+// Shard groups also write timestamped available-memory and free-disk samples to live stderr
+// before work and every 15 seconds while groups run, and join the sampler before returning.
+// A run_under adds --run_under='//bazel/tools:with_tools <checkout>/<run_under>', since a second
+// --run_under replaces .bazelrc's; a test command adds --nozip_undeclared_test_outputs. Each
 // invocation writes its build events and its compact execution log into a directory of its own,
 // <keep>/<configuration>-0000/ (bep.json and execution-log.binpb.zst: the invocation token, the
 // group's configuration and its one command's ordinal), so no invocation replaces another's.

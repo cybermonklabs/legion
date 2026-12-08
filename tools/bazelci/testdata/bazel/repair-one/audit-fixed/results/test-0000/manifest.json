@@ -1,0 +1,75 @@
+{
+  "schema_version": 1,
+  "origin": {
+    "repository": "example/legion",
+    "head_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "event": "workflow_dispatch",
+    "run_id": 1,
+    "attempt": 1,
+    "job": "shard-x86-64-1",
+    "invocation": "test-0000",
+    "architecture": "x64",
+    "command": "test",
+    "bazel_uuid": "97cd65aa-e9e1-4efb-843d-21ba6749af61"
+  },
+  "directories": [
+    {
+      "path": "testlogs/d000001",
+      "source": "/capture/output-user-root/e99ddc501e537d33d9d7eb0cb77b389c/execroot/_main/bazel-out/k8-fastbuild/testlogs/switch_test",
+      "origins": [
+        {
+          "bep_event": 17,
+          "output": 0
+        }
+      ],
+      "members": [
+        {
+          "path": "testlogs/d000001/test.log",
+          "sha256": "0a16246be95d810cc67fe91932686f0e2025fad6826e0ceb83cddc6013c4481f",
+          "bytes": 160
+        },
+        {
+          "path": "testlogs/d000001/test.xml",
+          "sha256": "90f9c0a01db07756302ffbd23841ab5ba31aff7fd6bf25a37acb18a1cf0bdfcb",
+          "bytes": 567
+        }
+      ]
+    }
+  ],
+  "results": [
+    {
+      "result": {
+        "label": "//:switch_test",
+        "configuration": "000e0b2d561947cecb4882e825d751e50dbb738fb23353339c1a4e4cb9d80abf",
+        "run": 1,
+        "shard": 1,
+        "attempt": 1
+      },
+      "bep_event": 17,
+      "reports": [
+        {
+          "output": 0,
+          "reference": {
+            "name": "test.log",
+            "uri": "file:///capture/output-user-root/e99ddc501e537d33d9d7eb0cb77b389c/execroot/_main/bazel-out/k8-fastbuild/testlogs/switch_test/test.log"
+          },
+          "path": "testlogs/d000001/test.log",
+          "directory": "testlogs/d000001",
+          "sha256": "0a16246be95d810cc67fe91932686f0e2025fad6826e0ceb83cddc6013c4481f",
+          "bytes": 160
+        },
+        {
+          "output": 1,
+          "reference": {
+            "name": "test.xml",
+            "uri": "file:///capture/output-user-root/e99ddc501e537d33d9d7eb0cb77b389c/execroot/_main/bazel-out/k8-fastbuild/testlogs/switch_test/test.xml"
+          },
+          "path": "testlogs/d000001/test.xml",
+          "directory": "testlogs/d000001",
+          "sha256": "90f9c0a01db07756302ffbd23841ab5ba31aff7fd6bf25a37acb18a1cf0bdfcb",
+          "bytes": 567
+        }
+      ]
+    }
+  ]
+}

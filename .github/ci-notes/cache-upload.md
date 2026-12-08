@@ -117,7 +117,13 @@ An upload that opens the bucket keeps its record, an empty one where it sent no 
 Each DIR is one invocation's directory, a results directory or the native `bep.json` and `execution-log.binpb.zst` pair, or a job's downloaded `bazel-results-*` artifact.
 A job's artifact stands for each invocation directory in it, with or without `--diff`; the reader does not read the request record, `s3-requests.jsonl`, that an older run's artifact holds at its root.
 The reader refuses truncated logs and files from different invocations.
-Without `--diff`, it prints target statuses and, with `--compare LIST`, compares the targets that were not served against the list.
+Without `--diff`, it prints one state per target, configuration and invocation UUID: `ran`, `failed`, `partial`, `served` (remote), `disk`, `local`, `action-free` or `missing`.
+For a test target it also prints each `TestResult`'s own state with its run, shard and retry attempt; `partial` means some of those results executed and others did not.
+It associates spawns through native configured result/output references, not a label or a guessed configuration hash.
+An unsuccessful or aborted configured completion is a failure, and an absent spawn is not proof of remote service.
+With `--compare LIST`, every result of each listed configured target must have observed execution, with a successful completion; local result hits, action-free completions and a partly executed population cannot satisfy a changed-target list.
+`ReadReport` checks the invocation UUID, artifact membership, full result identity and exact output reference before reading native or manifested bytes.
+The manifest remains schema 1 with the same required fields, readable by deployed consumers.
 
 For a same-head comparison, repeat `--diff BASE_DIR` for every job artifact or invocation directory of the baseline run.
 Give the current run's job artifacts or invocation directories as positional arguments:
