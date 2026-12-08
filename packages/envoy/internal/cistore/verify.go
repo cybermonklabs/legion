@@ -93,12 +93,25 @@ import (
 // answer reached, is one Dispatch deleted when it gave its read up: the loop gives the episode up
 // (giveUp), logs one ERROR naming the head, lets the claim go and marks the record (VerifyStopped,
 // VerifyStops, VerifyRetryAt). No listener claims the head again until the give-up's backoff runs
-// out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the same snapshot up to 30) or a
-// new observation moves its snapshot, and then a new episode asks again (verifyStopped). And a head
+// out (verifyBackoffAfter: 5 minutes, doubled at each give-up of the same snapshot up to 30), a
+// new observation moves its snapshot, or Dispatch clears the stop (Writer.ClearVerifyStop), and
+// then a new episode asks again (verifyStopped). And a head
 // whose last observation is the bucket's TTL old is given up for good, so its record expires.
 // Dispatch backs off its own reads of a head it fails to read, doubling, and gives an episode up
 // only for a failure no later read mends (cireconcile's verifyRetryAfter and
 // permanentVerifyFailure).
+//
+// Dispatch also gives up an episode it will not answer, of a head that is no longer its pull
+// request's head, without a delete that would reach the give-up's ERROR: it writes the give-up's
+// own transition on the record (Writer.RetireVerify, stopEpisode), guarded on the request's
+// episode and the claim ID it names, and deletes the request only once the stop has committed or
+// the episode is found ended (Retirement).
+// The waiting listener then finds its claim gone and drops its wait with no log, and the head is
+// stopped as after its own give-up. A listener whose cache still holds the claim when it finds the
+// request deleted gives the episode up, finds the record no longer carries its claim, and writes
+// and logs nothing (giveUp). A stopped record carries its head no more (Writer.CarriesHead), so
+// Dispatch reads the head again, and where the head is its pull request's head again, Dispatch
+// clears the stop it read (Writer.ClearVerifyStop) and the head is claimed again at once.
 const (
 	// verifyKeyPrefix begins every verify request's key: verifyKeyPrefix, then the head's record
 	// key. A record key always has four tokens (Key), so a request key has five, and no record of
@@ -171,8 +184,8 @@ func claimLive(claim *SettlementClaim, now int64, debounce time.Duration) bool {
 	return claim != nil && claim.ClaimedAt+(claimWindow(claim, debounce)-claimMargin).Milliseconds() > now
 }
 
-// verifyStopped reports whether r's head is given up at now (giveUp): the record still holds the
-// snapshot the summary loop gave up (VerifyStopped, which the row keeps as stopped), no
+// verifyStopped reports whether r's head is given up at now (giveUp, Writer.RetireVerify): the
+// record still holds the snapshot given up (VerifyStopped, which the row keeps as stopped), no
 // observation having changed it since, and the give-up's backoff has not run out (VerifyRetryAt),
 // or the give-up is for good (VerifyRetryAt zero).
 func verifyStopped(r cachedRecord, now int64) bool {
@@ -306,26 +319,44 @@ func (s *Store) refreshClaim(key string, generation uint64, hash, claimID string
 // claims the head again before then unless an observation changes it (verifyStopped). Where the
 // head's last observation is the store's TTL old at now, the give-up is for good (VerifyRetryAt
 // zero): restarts would keep writing a record no one observes, which the bucket would otherwise
-// have expired. It answers the record as written, and false when the record no longer carries that
-// claim as the holder wrote it, as after another listener took it over (TakeOverClaim).
+// have expired. The transition is stopEpisode's, which Dispatch's retirement of an episode
+// (Writer.RetireVerify) writes too. It answers the record as written, and false when the record no
+// longer carries that claim as the holder wrote it, as after another listener took it over
+// (TakeOverClaim).
 func (s *Store) stopVerify(key string, generation uint64, hash, claimID string, claimedAt, now int64) (State, bool, error) {
 	return s.casState(key, func(state *State) (bool, error) {
 		if !state.Claim.sameHolder(claimID, generation, claimedAt) || state.Claim.Hash != hash || state.Generation != generation {
 			return false, nil
 		}
-		state.Claim = nil
-		bumpGeneration(state)
-		if state.VerifyStopped == hash {
-			state.VerifyStops++
-		} else {
-			state.VerifyStopped, state.VerifyStops = hash, 1
-		}
-		state.VerifyRetryAt = 0
-		if s.ttl <= 0 || now-state.LastEventAt < s.ttl.Milliseconds() {
-			state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
-		}
+		stopEpisode(state, s.ttl, now)
 		return true, nil
 	})
+}
+
+// stopEpisode is the give-up's transition of state at now, the one transition every stop of an
+// episode writes (stopVerify, Writer.RetireVerify): it lets the claim go, moves Generation past the
+// claim's episode (bumpGeneration), so no answer to its request authorizes anything and no
+// holder of the claim refreshes it, and marks the record stopped. VerifyStopped is the snapshot
+// the claim carries, as the listener that claimed it computed it, and never a hash of the record
+// taken here: a listener holds a head stopped only while the record hashes to VerifyStopped by its
+// own snapshot (verifyStopped), and a listener of another release computes the snapshot
+// otherwise. VerifyStops counts the stops of that snapshot in a row, and VerifyRetryAt is when
+// its backoff runs out (verifyBackoffAfter), or zero where the head's last observation is ttl old
+// at now, ttl being the bucket's (zero for none). Nothing else of the record changes. state
+// carries a claim.
+func stopEpisode(state *State, ttl time.Duration, now int64) {
+	hash := state.Claim.Hash
+	state.Claim = nil
+	bumpGeneration(state)
+	if state.VerifyStopped == hash {
+		state.VerifyStops++
+	} else {
+		state.VerifyStopped, state.VerifyStops = hash, 1
+	}
+	state.VerifyRetryAt = 0
+	if ttl <= 0 || now-state.LastEventAt < ttl.Milliseconds() {
+		state.VerifyRetryAt = now + verifyBackoffAfter(state.VerifyStops).Milliseconds()
+	}
 }
 
 // streamIdentity is the identity of the stream kv's bucket is held in: its creation time in Unix
@@ -354,9 +385,9 @@ func (w *Writer) VerifyRequests(ctx context.Context) ([]contracts.CIVerifyReques
 	return w.requests.list(ctx, w.store.kv())
 }
 
-// errStreamChanged is MarkVerified's refusal of an answer read in a stream the bucket is no longer
-// held in.
-var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request was read")
+// errStreamChanged is the refusal of a write whose verify request or stop was read in a stream the
+// bucket is no longer held in (MarkVerified, RetireVerify, ClearVerifyStop).
+var errStreamChanged = errors.New("cistore: the CI bucket was created again since the verify request or stop was read")
 
 // MarkVerified writes revision, read in the stream stream (VerifyRequests), as the VerifiedRev and
 // VerifiedStream of head's record: the answer to the verify request the caller read at that
@@ -412,6 +443,167 @@ func (w *Writer) DoneVerifying(ctx context.Context, head contracts.CIHead, revis
 	}
 	w.requests.drop(key, revision)
 	return nil
+}
+
+// Retirement is what RetireVerify did with the settlement episode of one verify request, and so
+// what its caller does with the request next: it deletes the request (DoneVerifying) after
+// RetirementStopped or RetirementEnded, and keeps holding it, deleting nothing, after
+// RetirementAnswered or RetirementRefused. The zero Retirement is RetirementRefused, so an outcome
+// nothing set deletes nothing.
+type Retirement int
+
+const (
+	// RetirementRefused is an episode the request may not stop: the request names no claim ID, the
+	// record's claim carries another, or is no verify claim, or is of another generation than the
+	// request's episode, or the record is settled. RetireVerify wrote nothing.
+	RetirementRefused Retirement = iota
+	// RetirementStopped is a stop that committed: the episode is given up as the listener's own
+	// give-up gives it up (stopEpisode), and RetireVerify answers the revision the stop got.
+	RetirementStopped
+	// RetirementEnded is an episode that had ended already: the bucket holds no record of the head,
+	// or the record carries no claim, or its Generation has moved past the episode's. No claim
+	// waits on the request any more. RetireVerify wrote nothing.
+	RetirementEnded
+	// RetirementAnswered is a record that holds an answer of the request already (VerifiedRev at or
+	// past its revision, in its stream): the listener waiting on it publishes on that answer.
+	// RetireVerify wrote nothing.
+	RetirementAnswered
+)
+
+// RetireVerify stops the settlement episode of request without answering it or deleting it.
+// Dispatch uses this when the request's head is no longer its pull request's head. An ordinary
+// answer could authorize publication; deleting an unanswered request without a stop would reach
+// the listener's give-up ERROR instead. The stop removes the claim, so the listener drops its wait.
+//
+// It first refuses a stream mismatch (errStreamChanged), as MarkVerified does, and reads the
+// bucket's TTL in that same stream read. A request with no ClaimID keeps its hold, so listeners
+// that mint no claim ID retain their existing behavior.
+//
+// Each compare-and-swap attempt requires an unsettled record with a verify claim, both at
+// request.Episode, with no answer at or past request.Revision in request.Stream. The claim's ID
+// must equal request.ClaimID: deleting and recreating a record may repeat its generation, but not
+// its claim ID. Refresh and takeover preserve the ID, so neither prevents retirement.
+//
+// The effect is stopVerify's transition (stopEpisode), using the stored Claim.Hash, never a
+// rehash of the record. It answers a Retirement and the committed stop's KV revision, zero for
+// every other outcome. The caller may delete request only after RetirementStopped or
+// RetirementEnded. An answered or refused request, or an error, keeps its hold.
+func (w *Writer) RetireVerify(ctx context.Context, request contracts.CIVerifyRequest) (Retirement, uint64, error) {
+	kv := w.store.kv()
+	// The read streamIdentity makes, whose MaxAge is the bucket's TTL.
+	read, cancel := context.WithTimeout(ctx, RecordWait)
+	stream, err := kv.ReadStreamState(read)
+	cancel()
+	if err != nil {
+		return RetirementRefused, 0, err
+	}
+	if stream.Created.UnixNano() != request.Stream {
+		return RetirementRefused, 0, errStreamChanged
+	}
+	if request.ClaimID == "" {
+		return RetirementRefused, 0, nil
+	}
+	now := w.store.clock.Now().UnixMilli()
+	head := request.Head
+	outcome := RetirementRefused
+	_, revision, stopped, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+		outcome = retirementOf(*state, request)
+		if outcome != RetirementStopped {
+			return false, nil
+		}
+		stopEpisode(state, stream.MaxAge, now)
+		return true, nil
+	})
+	switch {
+	case errors.Is(err, nats.ErrKeyNotFound):
+		return RetirementEnded, 0, nil
+	case err != nil:
+		return RetirementRefused, 0, err
+	case !stopped:
+		return outcome, 0, nil
+	}
+	return RetirementStopped, revision, nil
+}
+
+// retirementOf is what RetireVerify's guard finds of request's episode in state, the record one
+// compare-and-swap attempt read: RetirementStopped where the stop may be written, and otherwise
+// why not (Retirement). A settled record keeps its request whatever else it holds, as does an
+// answered request. Otherwise a record whose Generation moved past the episode's, or that carries
+// no claim, has ended the episode, so no claim waits on the request.
+func retirementOf(state State, request contracts.CIVerifyRequest) Retirement {
+	claim := state.Claim
+	switch {
+	case state.SettledEmitted:
+		return RetirementRefused
+	case state.VerifiedStream == request.Stream && state.VerifiedRev >= request.Revision:
+		return RetirementAnswered
+	case state.Generation > request.Episode, claim == nil:
+		return RetirementEnded
+	case !claim.Verify, claim.Generation != request.Episode, state.Generation != request.Episode,
+		claim.ID != request.ClaimID:
+		return RetirementRefused
+	}
+	return RetirementStopped
+}
+
+// VerifyStop is a record's stop as a reader read it (Writer.CarriesHead): the record's Generation
+// and its VerifyStopped, VerifyStops and VerifyRetryAt. A clear of the stop (ClearVerifyStop) is
+// guarded on all four, so it clears the stop it read and no later one: every stop moves
+// Generation (stopEpisode) and a clear does not.
+type VerifyStop struct {
+	Generation    uint64
+	VerifyStopped string
+	VerifyStops   int
+	VerifyRetryAt int64
+}
+
+// stopOf is st's stop (VerifyStop).
+func stopOf(st State) VerifyStop {
+	return VerifyStop{Generation: st.Generation, VerifyStopped: st.VerifyStopped, VerifyStops: st.VerifyStops, VerifyRetryAt: st.VerifyRetryAt}
+}
+
+// stoppedAt reports whether st has an active stop, without hashing the record: another listener
+// release may compute its snapshot differently. A claim, settlement or elapsed backoff ends the
+// stopped report, even while the record keeps the stop's fields.
+func stoppedAt(st State, now int64) bool {
+	return st.VerifyStopped != "" && st.Claim == nil && !st.SettledEmitted &&
+		(st.VerifyRetryAt == 0 || now < st.VerifyRetryAt)
+}
+
+// ClearVerifyStop clears the stop read by CarriesHead after the caller has established that head
+// is its pull request's head again. It refuses a stream mismatch (errStreamChanged), then checks
+// the record's Generation and all three Verify fields against stop on every compare-and-swap
+// attempt. The record must also have no claim and be unsettled.
+//
+// Generation distinguishes a later stop even when an intervening clear, claim and stop repeat
+// the same three Verify values. A clear changes only those three fields, not Generation,
+// LastEventAt, Schema or the snapshot. The listener must claim again, ask and pass ClaimStillHeld
+// before publishing; the clear authorizes nothing.
+//
+// It answers whether it cleared the stop. A missing record or a guard refusal writes nothing
+// and is not an error.
+func (w *Writer) ClearVerifyStop(ctx context.Context, head contracts.CIHead, stop VerifyStop, stream int64) (bool, error) {
+	kv := w.store.kv()
+	read, cancel := context.WithTimeout(ctx, RecordWait)
+	current, err := streamIdentity(read, kv)
+	cancel()
+	if err != nil {
+		return false, err
+	}
+	if current != stream {
+		return false, errStreamChanged
+	}
+	_, _, cleared, err := w.store.casRecord(ctx, kv, Key(head.Owner, head.Repo, head.Number, head.SHA), func(state *State) (bool, error) {
+		if stop.VerifyStopped == "" || state.Claim != nil || state.SettledEmitted || stopOf(*state) != stop {
+			return false, nil
+		}
+		state.VerifyStopped, state.VerifyStops, state.VerifyRetryAt = "", 0, 0
+		return true, nil
+	})
+	if errors.Is(err, nats.ErrKeyNotFound) {
+		return false, nil
+	}
+	return cleared, err
 }
 
 // verifyWait is a settlement the summary loop has claimed and asked Dispatch to verify: the claim's
@@ -525,10 +717,11 @@ func (z *summarizer) ask(logger *logging.Logger, key string, head contracts.CIHe
 // answer before it deletes the request it answered, so a request gone is first taken as answered,
 // on the authorization point's fresh read of the record (authorize), and the episode is given up
 // only when that read finds no answer that authorizes, which is a request Dispatch deleted when it
-// gave its read up. Otherwise the wait holds its claim: it refreshes the claim, unless it took the
-// claim again in this look, logs a WARN, and at each verifyTimeoutsPerError timeouts an ERROR, and
-// looks again a verifyTimeout on. A read of the request that fails is taken as the request held,
-// and the next timeout reads it again.
+// gave its read up, or once it had stopped the episode itself (Writer.RetireVerify), a stop the
+// give-up then finds written. Otherwise the wait holds its claim: it refreshes the claim, unless
+// it took the claim again in this look, logs a WARN, and at each verifyTimeoutsPerError timeouts
+// an ERROR, and looks again a verifyTimeout on. A read of the request that fails is taken as the
+// request held, and the next timeout reads it again.
 func (z *summarizer) checkVerify(pub Publisher, logger *logging.Logger, key string, wait verifyWait, now int64) {
 	st, cached := z.store.cached(key)
 	if !cached || !claimHeldFor(st, wait) {

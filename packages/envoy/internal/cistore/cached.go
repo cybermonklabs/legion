@@ -40,8 +40,9 @@ type cachedRecord struct {
 	// read of GitHub can mend. A record without the webhook mark is never waiting: Dispatch's pass
 	// reads its head again on a wait of its own, so a read request would read it twice.
 	waiting bool
-	// stopped says the record's VerifyStopped is its own snapshot: the summary loop gave up the
-	// episode of that snapshot, and no observation has changed the record since (verifyStopped).
+	// stopped says the record's VerifyStopped is its own snapshot: the episode of that snapshot was
+	// given up (giveUp, Writer.RetireVerify), and no observation has changed the record since
+	// (verifyStopped).
 	stopped bool
 	// snapshot is the record's State.Hash, as its bytes.
 	snapshot [sha256.Size]byte
