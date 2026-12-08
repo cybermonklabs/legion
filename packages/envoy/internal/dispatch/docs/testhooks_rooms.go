@@ -176,6 +176,8 @@ type testHooks struct {
 	// and droppedNotices how many of each document's notices it has dropped.
 	droppingNotices map[string]bool
 	droppedNotices  map[string]int
+	// owedVersions is the owed-version hooks' state (testhooks_owed_versions.go).
+	owedVersions owedVersionHooks
 }
 
 // loadHold is one armed hold of a room's load: the first load to reach it waits there (held

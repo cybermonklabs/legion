@@ -169,7 +169,7 @@ across it, the rows stay put until the pointer rests, leaves the list, or you cl
 
 ### Whose asks you see
 
-Every ask waits on one person: whoever it was handed to, else the assignee of its issue, else the
+Every ask waits on one person: its explicit recipient, else the assignee of its issue, else the
 project's default assignee. Every project names a default assignee, so every ask reaches
 somebody. The **Assignee** field inside
 **Filter** picks whose asks the Inbox holds. Its button reads `Assignee · you` while it is on you, and
@@ -188,12 +188,12 @@ own list, and your counts, from then on. An ask on a project document belongs to
 never has one.
 
 Every open ask carries **Asked of**, a badge naming the person it waits on and a picker that hands
-it to somebody else. The badge names a person on every ask: an ask nobody was handed shows the
-issue's assignee, and one on an issue nobody holds, or on a project document, shows the project's
-default assignee. It is on the card wherever the question is drawn: the Inbox, the issue page
-and a document's margin. Hand a question on and it leaves your list and joins theirs, wherever its
-issue goes after that; hand it back to the issue's assignee and it follows the issue again. Under
-the badge the card says who handed it on and when.
+it to somebody else. The badge shows the explicit recipient, whether named at creation or by a
+hand-on. Without one it shows the issue's assignee, or the project's default when nobody holds the
+issue or the ask is on a project document. It is on the card wherever the question is drawn: the
+Inbox, the issue page and a document's margin. Hand a question on and it leaves your list and joins
+theirs, wherever its issue goes after that; hand it back to the issue's assignee and it follows the
+issue again. After a hand-on, the card says who handed it on and when.
 
 The filter is part of the page's address: one `?assignee=` value per person, each a login or the
 word `unassigned`, so a link carries the list you are looking at. `?assignee=everyone` is the

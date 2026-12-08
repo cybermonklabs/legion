@@ -119,8 +119,10 @@ type dispatchDatabase struct {
 	listenerSeedAccessor *secretmanager.SecretIamMember
 	// azureKeyAccessor is set only with azureEmbedKeySecret, and chatTokenAccessor only with
 	// chatTokenSecret: each is the per-secret grant that one feature's mounted secret needs.
-	azureKeyAccessor  *secretmanager.SecretIamMember
-	chatTokenAccessor *secretmanager.SecretIamMember
+	// legionStateTokenAccessors are the grants of legionStateTokens' secrets, one each, in its order.
+	azureKeyAccessor          *secretmanager.SecretIamMember
+	chatTokenAccessor         *secretmanager.SecretIamMember
+	legionStateTokenAccessors []*secretmanager.SecretIamMember
 }
 
 func providerFor(ctx context.Context, pkg string, opts ...pulumi.ResourceOption) (pulumi.ProviderResource, error) {
@@ -522,11 +524,21 @@ func newDispatchDatabase(ctx *pulumi.Context, comp *Dispatch, name string, args 
 			return nil, err
 		}
 	}
+	// Each Legion state reader token is read by the app at each whole read through the CSI driver,
+	// so the pods' principal needs a per-secret accessor grant on each, named by its project key.
+	var legionStateTokenAccessors []*secretmanager.SecretIamMember
+	for i, key := range s.legionStateTokens {
+		accessor, err := secretmanager.NewSecretIamMember(ctx, s.hostname+"-legion-state-token-"+strings.ToLower(key)+"-accessor", &secretmanager.SecretIamMemberArgs{SecretId: refuseDispatchSeed(args.LegionStateTokens[i].Secret, dispatch, "legionStateTokens"), Role: pulumi.String("roles/secretmanager.secretAccessor"), Member: principal}, child, pulumi.DependsOn(cloud.waitFor))
+		if err != nil {
+			return nil, err
+		}
+		legionStateTokenAccessors = append(legionStateTokenAccessors, accessor)
+	}
 	return &dispatchDatabase{
 		connectionName: connectionName, waitFor: waitFor, password: password, signing: signing,
 		agentToken: agentToken, listenerToken: listenerToken,
 		principal: principal, poolRoot: poolRoot, seedAccessor: seedAccessor, listenerSeedAccessor: listenerSeedAccessor,
-		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor,
+		azureKeyAccessor: azureKeyAccessor, chatTokenAccessor: chatTokenAccessor, legionStateTokenAccessors: legionStateTokenAccessors,
 	}, nil
 }
 

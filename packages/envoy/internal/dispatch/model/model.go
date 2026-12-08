@@ -189,6 +189,10 @@ type Credential struct {
 	// run's commit, repository and check run, and its stored columns come from this one reading.
 	// Nil for every other credential.
 	CI *oauthwire.Run
+	// ServiceAccount is a Kubernetes projected service-account token verified by
+	// serviceTokenActor (internal/dispatch/api). True for such a token alone; false for every
+	// other credential, the deployment's shared agent token included.
+	ServiceAccount bool
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a
@@ -921,7 +925,9 @@ type IssueClaim struct {
 // claim now in force (nil on a release); Previous is the claim this one replaced or cleared,
 // so a takeover names whose work was taken and the outbox can tell that session. Reason is
 // "claimed", "takeover", "forced", "released", or "closed". Repo and ResolvedRepo are the
-// issue's, as on every issue event.
+// issue's, as on every issue event. Ancestors is the issue's parent chain, parent first up to
+// the root ([] for a root), read in the write's own transaction as IssueEventPayload's is, and
+// absent from an event written before it existed.
 type IssueClaimEventPayload struct {
 	Key          string      `json:"key"`
 	Status       string      `json:"status"`
@@ -930,6 +936,7 @@ type IssueClaimEventPayload struct {
 	Claim        *IssueClaim `json:"claim"`
 	Previous     *IssueClaim `json:"previous_claim,omitempty"`
 	Reason       string      `json:"reason"`
+	Ancestors    []string    `json:"ancestors,omitzero"`
 }
 
 // ProgressCount is done of total: the task items of a spec, or the direct children of an issue.
@@ -2755,10 +2762,8 @@ type Ask struct {
 	// snapshot from when the request opened. nil for questions, and for an approval ask whose
 	// document has since been deleted.
 	ApprovalArtifact *AskAnchorArtifact `json:"approval_artifact,omitempty"`
-	// AskedOf is the person this ask waits on: the canonical login of somebody who has signed in
-	// to Dispatch. It is empty until a person hands the ask on, and an empty field means the ask
-	// waits on the assignee of its issue, or on its project's default assignee while the issue
-	// holds nobody, which is where every ask starts.
+	// AskedOf is the signed-in person explicitly chosen at creation or by a later hand-on.
+	// When empty, the ask follows its issue's assignee or its project's default assignee.
 	AskedOf *string `json:"asked_of"`
 	// AskedOfBy is the person who last handed the ask on and AskedOfAt when they did; both are
 	// empty until somebody first hands the ask on. A hand-on to the assignee of the ask's own
@@ -2770,9 +2775,9 @@ type Ask struct {
 	// a reply newer than the one it answered decides it. Set on ask reads only (inbox rows, ask lists,
 	// the ask detail), never on the ask.* event payloads; empty for answered and resolved asks.
 	WaitingOn string `json:"waiting_on,omitempty"`
-	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf once somebody has
-	// handed the ask on, then the assignee of its issue, then the default assignee of its
-	// project (api.askedOfPersonExpression), which every project names, so every ask names a
+	// WaitingOnPerson is the person an ask waits on, in three steps: AskedOf when set,
+	// then its issue's assignee, then its project's default assignee
+	// (api.askedOfPersonExpression), which every project names, so every ask names a
 	// person. Set on ask reads only (inbox rows, ask lists, the ask detail), never on the ask.*
 	// event payloads.
 	WaitingOnPerson string `json:"waiting_on_person,omitempty"`
@@ -3020,6 +3025,11 @@ type IssueEventPayload struct {
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
 	P0Role string `json:"p0_role,omitempty"`
+	// WriteID is present only on the issue event of a marked status write (POST
+	// /api/v2/issues/{key}/status-writes): the UUID its caller sent, which names the one write
+	// that made the event. No other event of that write carries it, and no event of any other
+	// write does.
+	WriteID string `json:"write_id,omitempty"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went
@@ -3387,7 +3397,39 @@ type SessionAnswerAsk struct {
 	Question string `json:"question"`
 }
 
-// SessionAnswer is one thing a person wrote that Dispatch delivered to a session, on
+// SessionAnswerCommandOutcome is the recorded outcome of a person's direct command.
+type SessionAnswerCommandOutcome string
+
+const (
+	SessionAnswerCommandRan      SessionAnswerCommandOutcome = "ran"
+	SessionAnswerCommandRefused  SessionAnswerCommandOutcome = "refused"
+	SessionAnswerCommandNotSent  SessionAnswerCommandOutcome = "not_sent"
+	SessionAnswerCommandNotKnown SessionAnswerCommandOutcome = "not_known"
+)
+
+// Terminal reports which outcomes a session can record. Not known is an answer read,
+// never a fact a session writes.
+func (o SessionAnswerCommandOutcome) Terminal() bool {
+	return o == SessionAnswerCommandRan || o == SessionAnswerCommandRefused || o == SessionAnswerCommandNotSent
+}
+
+// IsCommandLine reports whether the first character marks a slash or bang command.
+func IsCommandLine(body string) bool {
+	return len(body) != 0 && (body[0] == '/' || body[0] == '!')
+}
+
+// JavaScriptWhitespaceSQL is the content of a SQL U&'...' character class matching JavaScript's \s.
+const JavaScriptWhitespaceSQL = `\0009-\000D\0020\00A0\1680\2000-\200A\2028\2029\202F\205F\3000\FEFF`
+
+// CommandHeadSQL reads a first-character / or ! line in body, a SQL expression, retaining
+// a named slash command's exact token. Whitespace follows JavaScript's \s.
+// The cheap prefix check keeps the regex off ordinary messages.
+func CommandHeadSQL(body string) string {
+	return `case when left(` + body + `, 1) in ('/', '!')
+		then substring(` + body + ` from U&'^(/[^` + JavaScriptWhitespaceSQL + `]*|!)') end`
+}
+
+// SessionAnswer is one thing a person wrote to a session, delivered or stopped as a command, on
 // GET /api/v1/agents/{session_id}/answers and GET /api/v2/agents/{session_id}/answers alike: an
 // ask's current answer, a comment at its current body, a message, or a person's decline of an ask,
 // each (Kind, ID) once. Author is always a user. Text is the person's own words in full ("" for an
@@ -3418,6 +3460,8 @@ type SessionAnswer struct {
 	Owner         *OpenAskOwner     `json:"owner"`
 	Ref           *string           `json:"ref"`
 	Href          string            `json:"href"`
+	// CommandOutcome marks a person's direct / or ! Send or Aside as command history.
+	CommandOutcome SessionAnswerCommandOutcome `json:"command_outcome,omitempty" enum:"ran,refused,not_sent,not_known"`
 }
 
 // SessionAnswersResponse is what people wrote to one session since Since, newest first by At,

@@ -3878,6 +3878,15 @@ type Store interface {
 	// converts. A claim on no issue — the project's own controller holds one — is left out by the
 	// query, since it stands in no tree and the measure could place it nowhere.
 	ProjectClaims(ctx context.Context, tx pgx.Tx, project string) ([]TreeClaim, error)
+	// SuspendedClaims is every claim of the project on an issue that is suspended by source, in
+	// token order: its token, issue and role. It is what the boot reads the claims the project
+	// release stopped by (workflow's booted, its start of every such claim), whatever their role
+	// and wherever their issue stands, since the release lists them nowhere the boot reads.
+	//
+	// project is the claim project token (claim.ProjectToken), as ProjectClaims takes it. A claim
+	// on no issue — the project's own controller — is left out, since it stands in no tree and
+	// its own keeper resumes it.
+	SuspendedClaims(ctx context.Context, tx pgx.Tx, project string, source supervise.SuspendSource) ([]SuspendedClaim, error)
 	// HolderClaims is every role of the project's issues holding a slot, as a slot holder's
 	// state reads one (HolderClaim), in no order and never nil: each claim of the project on
 	// such an issue, with the oldest start of its role the outbox holds and the wake of a
@@ -4188,6 +4197,19 @@ type Store interface {
 	// StepStarts is the count of starts of place on issue with the agent, the moment, the run and
 	// the start totals of the latest, unchanged: the zero StepStart where the place has no row.
 	StepStarts(ctx context.Context, tx pgx.Tx, issue string, place StepPlace) (StepStart, error)
+	// MarkSignedOff records the owner's sign-off of issue at generation on the row of its
+	// acceptance's place, in the sign-off's transaction: the obligation the task's first move into
+	// merging at that generation takes (TakeSignOff). It ends a sign-off the backfill could not
+	// prove there. The place's next start clears both.
+	MarkSignedOff(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, generation uint64) error
+	// TakeSignOff consumes what place holds of a sign-off, in the transaction of the move into
+	// merging, and answers what it held of generation (SignOffTaken): a sign-off owed, one the
+	// backfill could not prove, or nothing. One of another generation is cleared and answers
+	// nothing.
+	TakeSignOff(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, generation uint64) (SignOffTaken, error)
+	// UnprovedSignOffs is how many issues of project stand at their generation on a sign-off the
+	// backfill could not prove (SignOffTaken.Unproved).
+	UnprovedSignOffs(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	// OpenStep is the open run of a step of issue whose start wrote the latest moment, of the
 	// several an issue can have open (Postgres.OpenStep), and the zero StepEntry where none is open.
 	OpenStep(ctx context.Context, tx pgx.Tx, issue string) (StepEntry, error)
@@ -4470,7 +4492,7 @@ type Store interface {
 	// wrote. Each is written once: an experiment issue already holds a row for keeps that row
 	// whatever is passed for it now, so a later pass under another mode leaves a unit on the arm
 	// it has been running under, and nothing ever updates a row. Writing nothing is no error, and
-	// an issue the daemon holds no record of — an operator's spawn — takes no row at all.
+	// an issue the daemon holds no record of takes no row at all.
 	PutAssignments(ctx context.Context, tx pgx.Tx, issue string, rows []Assignment) (int, error)
 	// CarryAssignments settles the assignments of key, a child handed over as a tree of its own,
 	// from the tree it left: every tree-unit assignment of from's root copied verbatim — its arm,
@@ -4647,7 +4669,9 @@ type Store interface {
 	// is what a claim's record of the rows it has taken a task from rests on. A row a lane holds
 	// now is not touched, including one it takes while the call waits on its row lock, and the
 	// caller's row is written beside it. A lapsed lease holds nothing and is taken out like any
-	// other.
+	// other. A row taken out of another claim, of any generation, whose claim the project release
+	// stopped leaves that claim its start in its place (ReleaseStoppedStart), at the generation a
+	// start of its role serves now (Issue.GenerationOf).
 	EnqueueStart(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 	// OwedStarts is every pending worker start of the Dispatch project key project that waits for
 	// its issue's admission slot and that no live lease holds, a row whose lease has lapsed among
@@ -4739,6 +4763,11 @@ type Store interface {
 	// join it opens one: a new row made at now and due window after now.
 	NameUndeliveredHookPrompt(ctx context.Context, tx pgx.Tx, issue string, role claim.Role, paragraph string, now time.Time, window time.Duration) (posts time.Time, opened bool, err error)
 	RetryOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string, awaitsPodAt *time.Time) error
+	// HoldOutbox returns row id to the outbox unrun while leaseToken holds it, a lease an enqueue
+	// marked queued again included: due again at nextAt with lastErr as its last error and its
+	// lease cleared, and its attempts as they were, since nothing of the row was tried. A stale
+	// lease's hold is a no-op.
+	HoldOutbox(ctx context.Context, tx pgx.Tx, id int64, leaseToken string, nextAt time.Time, lastErr string) error
 	PendingStatusWrites(ctx context.Context, tx pgx.Tx, project string) ([]OutboxRow, error)
 	// StatePublication is project's counter row (state_publication): the sequence of the newest
 	// state row project's daemon committed, 0 while the project has none, and the store id the
@@ -4751,6 +4780,27 @@ type Store interface {
 	// DeleteHandoverAt deletes issue's fence only while it is the one tree and linger generation
 	// name: a newer linger's fence on the same issue belongs to its own outbox row.
 	DeleteHandoverAt(ctx context.Context, tx pgx.Tx, issue, tree string, generation uint64) error
+	// PutStatusWriteAttempt keeps the attempt of the identity of a next change's status write,
+	// made at the row's first attempt and moved to the attempt's read sequence at a later one,
+	// only while leaseToken holds the row, and answers false, writing nothing, where it does not
+	// (status_write_ids.go).
+	PutStatusWriteAttempt(ctx context.Context, tx pgx.Tx, id StatusWriteID, leaseToken string) (bool, error)
+	// StatusWriteOfRow is the identity outbox row row kept, nil for none.
+	StatusWriteOfRow(ctx context.Context, tx pgx.Tx, row int64) (*StatusWriteID, error)
+	// StatusWriteByID is the identity whose UUID writeID names, nil for none.
+	StatusWriteByID(ctx context.Context, tx pgx.Tx, writeID string) (*StatusWriteID, error)
+	// MatchStatusWrite records seq, the sequence of the write's event the consumer met, on the
+	// identity writeID names where it has none.
+	MatchStatusWrite(ctx context.Context, tx pgx.Tx, writeID string, seq int64) error
+	// BumpStatusWriteKey adds one to the key round of outbox row row's identity while leaseToken
+	// holds the row, and answers whether it did.
+	BumpStatusWriteKey(ctx context.Context, tx pgx.Tx, row int64, leaseToken string) (bool, error)
+	// OpenStatusWrites is whether issue has an identity the consumer has not matched whose read
+	// sequence is at or above seq, the record's.
+	OpenStatusWrites(ctx context.Context, tx pgx.Tx, issue string, seq int64) (bool, error)
+	// SweepStatusWrites deletes each identity of project's issues whose outbox row is gone and
+	// whose read sequence is below its issue's record's, and answers how many it deleted.
+	SweepStatusWrites(ctx context.Context, tx pgx.Tx, project string) (int64, error)
 	ReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) (*ReleaseRetry, error)
 	PutReleaseRetry(ctx context.Context, tx pgx.Tx, retry ReleaseRetry) error
 	DeleteReleaseRetry(ctx context.Context, tx pgx.Tx, issue string) error
@@ -4848,6 +4898,15 @@ type Store interface {
 	QueuedLookStarts(ctx context.Context, tx pgx.Tx, issue string, role claim.Role) ([]SuperviseRequest, error)
 }
 
+// SuspendedClaim is one suspended claim as Store.SuspendedClaims names it: its token, the issue
+// it is on and its role. The reader asks the rest of the claim of the role's run
+// (Store.RoleRuns), as its issue's record stands (RunKey).
+type SuspendedClaim struct {
+	Token claim.Token
+	Issue string
+	Role  claim.Role
+}
+
 // WaitingStart is a start row that waits because its issue's pod was built without the slot its
 // claim runs in or the role of its step, or cannot adopt the task branch it starts on, and when
 // that wait began: the oldest awaits_pod_since of the rows that wait with that role, claim and
@@ -4941,14 +5000,17 @@ type QueuedSupervise struct {
 // (last_ready), its handshake of the last entry it was queued a task of (handshake_entry,
 // handshake_generation, handshake_queued_at, handshake_confirmed_at), the moment its agent last
 // stepped (step_at, turn_started_at), what its own session last reported it was doing
-// (activity_at, activity_background, activity_next_reminder_at), and the task it holds, nil for
-// none, with the task's delivery id, generation, phase, entry, the moments it was queued and
-// confirmed, whether a let-go took it back from a turn (interrupted), and the production check
-// look it was queued for with that look's id (check_look, check_opened_at, look_id). The
-// delivery id is what says the task is the daemon's own delivery of a relaunch's record
-// (supervise.Delivery.Relaunch), which a reader of a run reads as no work of the claim's
-// (supervise.HoldsTask: workflow's owed and readyWorkerTask), and the look and its id are what say
-// a look's task whose look no longer holds is no work either (LookHolds: readyWorkerTask).
+// (activity_at, activity_background, activity_next_reminder_at), the retro run and the production
+// check look it was left serving (serving_retro_run, serving_check_look, serving_check_opened_at),
+// and the task it holds, nil for none, with the task's delivery id, generation, phase, entry, the
+// moments it was queued and confirmed, whether a let-go took it back from a turn (interrupted),
+// the production check look it was queued for with that look's id (check_look, check_opened_at,
+// look_id), and the retro run it is of (retro_run). The delivery id is what says the task is the
+// daemon's own delivery of a relaunch's record (supervise.Delivery.Relaunch), which a reader of a
+// run reads as no work of the claim's (supervise.HoldsTask: workflow's owed and readyWorkerTask),
+// and the look and its id are what say a look's task whose look no longer holds is no work either
+// (LookHolds: readyWorkerTask). The two served values and the task's retro run are what say a
+// turn is a retro's or a look's rather than its phase's (workflow's phaseTurn).
 type RoleClaim struct {
 	State supervise.ClaimState
 	// Launch is the claim's launch (claims.generation, supervise.Claim.Generation). Its one reader
@@ -5036,7 +5098,21 @@ type RoleClaim struct {
 	// architectSlowBeforeGate), which counts its bound from no earlier than that first
 	// confirmation where there is one.
 	Handshake supervise.EntryHandshake
-	Pending   *supervise.Delivery
+	// ServingRetroRun and ServingCheckLook are what the claim was left serving when it retired its
+	// last confirmed task (supervise.Claim.ServingRetroRun and ServingCheckLook): the retro of no
+	// phase and the production check look a turn with no task of its own behind it still works,
+	// zero for none. Their one reader is the close's notice to a kept turn, which tells no turn of
+	// a retro or of an open look that its phase work stops (workflow's phaseTurn).
+	ServingRetroRun  supervise.RetroRun
+	ServingCheckLook supervise.CheckLook
+	Pending          *supervise.Delivery
+}
+
+// ProjectReleased is whether the project release stopped the claim and the claim waits for the
+// daemon's next boot to start it: the same rule as supervise.Claim.ProjectReleased, for the
+// store's read of a role's claim. A nil claim, a role that holds none, is not one.
+func (c *RoleClaim) ProjectReleased() bool {
+	return c != nil && c.State == supervise.StateSuspended && c.SuspendedBy == supervise.SuspendedByProjectRelease
 }
 
 // TreeLingers says whether tree lingers after its close: its root is recorded with a linger

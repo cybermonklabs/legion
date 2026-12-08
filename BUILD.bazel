@@ -141,11 +141,13 @@ filegroup(
     name = "reads_daemon_textcheck",
     srcs = [
         # guide_and_skill_texts_test.go and operator_guides_code_test.go read these two, and
-        # way_back_doc_test.go every Markdown file of docs/rollbacks, from the directory as it
-        # stands.
+        # way_back_doc_test.go every Markdown file of docs/rollbacks and its sections directory.
         "deploy/kubernetes/daemon/legion.yaml.example",
         "deploy/kubernetes/operator-route/README.md",
-    ] + glob(["docs/rollbacks/*.md"]),
+    ] + glob([
+        "docs/rollbacks/*.md",
+        "docs/rollbacks/sections/*.md",
+    ]),
     visibility = ["//packages/daemon/internal/textcheck:__pkg__"],
 )
 
@@ -190,8 +192,8 @@ filegroup(
         "docs/kubernetes.md",
         "docs/testing.md",
     ] + glob([
-        "docs/rollbacks/*.md",
-        "docs/testing/*.md",
+        "docs/rollbacks/**/*.md",
+        "docs/testing/**/*.md",
     ]),
     visibility = ["//scripts:__pkg__"],
 )
@@ -762,6 +764,7 @@ filegroup(
         "//packages/envoy/deploy/scripts:all_files",
         "//packages/envoy/dispatchblocks:all_files",
         "//packages/envoy/dispatchbody:all_files",
+        "//packages/envoy/dispatchwire/live:all_files",
         "//packages/envoy/envoybus:all_files",
         "//packages/envoy/fileerr:all_files",
         "//packages/envoy/githubrate:all_files",
@@ -1004,6 +1007,7 @@ filegroup(
         "//packages/envoy/internal/kvwatch/kvwatchtest:all_files",
         "//packages/envoy/internal/legionagents:all_files",
         "//packages/envoy/internal/legionclaim:all_files",
+        "//packages/envoy/internal/listenertest:all_files",
         "//packages/envoy/internal/logging:all_files",
         "//packages/envoy/internal/logtest:all_files",
         "//packages/envoy/internal/mcpbridge:all_files",
@@ -1085,6 +1089,7 @@ filegroup(
         "//packages/envoy/testnatscallout:all_files",
         "//packages/envoy/testnatsimages:all_files",
         "//packages/envoy/testnatsinprocess:all_files",
+        "//packages/envoy/testnatsstream:all_files",
         "//packages/envoy/testparallel:all_files",
         "//packages/envoy/testpool:all_files",
         "//packages/envoy/tlstimeout:all_files",

@@ -44,7 +44,10 @@ type KindBackfill struct {
 	// is when the arm of graph_edges over that kind's table answers nothing: each of the four
 	// old arms answers a row only while that row names no node (migration 20261109215947).
 	Complete bool
-	// Remaining is how many rows of the kind still name no node.
+	// Remaining is how many rows of the kind still name no node, which the pass counts after its
+	// last batch. A pass an error stopped before that count leaves Remaining at zero and Complete
+	// false: that zero is no count of the rows left, so a zero Remaining says the kind is done
+	// only where Complete is true.
 	Remaining int64
 }
 

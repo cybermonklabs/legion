@@ -493,8 +493,7 @@ export function legionToolDescription(host: {
     "a refused completion changed " +
     "nothing, so fix what it names and complete again. " +
     "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
-    "daemon takes your answer for that round alone. The reviewer creates no commit and pushes nothing, so each commit " +
-    "and push this description names is not its own, and the merger pushes the merge of the base it made. Push every commit you want kept to the issue branch " +
+    "daemon takes your answer for that round alone. The merger pushes the merge of the base it made. Push every commit you want kept to the issue branch " +
     "first. Then let each subagent and each background job that you started finish, or stop it. Commit and push what it made " +
     "before you answer. The daemon replaces the pod and its disk when the round ends. A kept volume stays with its Sandbox " +
     "through the round, but a reset or a change of its disk shape still deletes it, so push first there too. If the daemon " +
@@ -582,11 +581,17 @@ export async function mintClaimGrant(
 }
 
 /** One issue's record, read from the record route (`LegionDaemonClient.record`), which answers
- * about two kilobytes where the whole-project body answers megabytes. The words for an issue
- * the daemon records nothing of are the ones `read_record` answered while it read the project.
- * Every other refusal of the route throws as it came. */
-async function recordFrom(daemon: LegionDaemonClient, issue: string): Promise<LegionIssue> {
-  const record = await daemon.record(issue);
+ * about two kilobytes where the whole-project body answers megabytes, with the claim's own
+ * credential, its token and secret, which every state read presents (daemon API contract entry
+ * 20261130025255). The words for an issue the daemon records nothing of are the ones
+ * `read_record` answered while it read the project. Every other refusal of the route throws as
+ * it came. */
+async function recordFrom(
+  daemon: LegionDaemonClient,
+  claim: ClaimCapability,
+  issue: string
+): Promise<LegionIssue> {
+  const record = await daemon.record(issue, { reader: claim });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -702,7 +707,7 @@ export async function executePhaseOp(
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
-      return { record: await recordFrom(daemon, issue) };
+      return { record: await recordFrom(daemon, claim, issue) };
     }
     case "read_release_records":
       return releaseRecords(runtime, args.since);
@@ -1040,7 +1045,7 @@ async function completeHandoff(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
     );
   }
-  const record = await recordFrom(daemon, claim.issue);
+  const record = await recordFrom(daemon, claim, claim.issue);
   // A completion carrying a rating of the plan and no verdict is the report of a retro Legion runs
   // as a task of no phase: on a done issue, the retro after the close, and, from the implementer
   // while the issue stands in merging or is held from it, the retro beside the merge, which goes on

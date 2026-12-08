@@ -216,8 +216,13 @@ var topLevelKeys = func() []keyDescriptor {
 		},
 		{
 			Name: "operator_token_file", Default: "none: the boot refuses a daemon that names no operator token", RequiredBy: "yes",
-			Description: "The file holding the operator's bearer token, which `legion controller start`, `legion claims`, `legion project`, `legion intake` and `legion issue status` present and the daemon's operator routes authenticate against; make it one long random string readable by its owner alone.",
+			Description: "The file holding the operator's bearer token, which the daemon's operator routes authenticate against: `legion controller start`, every `legion claims` command, every `legion project` and `legion intake` command and `legion issue status` present it, and `legion state` presents it when given it, to name who suspended each claim nothing will wake; make it one long random string readable by its owner alone.",
 			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.OperatorTokenFile = v }),
+		},
+		{
+			Name: "state_token_file", Default: "no service reads the state: `GET /legion/v1/state` and an issue's record admit the operator's bearer and the sessions the daemon registered alone", RequiredBy: "when Dispatch reads this daemon (a project's Legion daemon setting names it)",
+			Description: "The file holding the read-only bearer Dispatch presents when it reads the daemon's state whole (`GET /legion/v1/state?view=observed`), which opens that route and an issue's record (`GET /legion/v1/issues/{key}/record`) and nothing else; make it one long random string of its own, never the operator's, and give Dispatch the same value as its file for this project (`DISPATCH_LEGION_STATE_TOKEN_DIR`).",
+			Read:        reads(readNonEmptyString, func(f *fileConfig, v *string) { f.StateTokenFile = v }),
 		},
 		{
 			Name: "dispatch_url", Default: "the daemon runs no workflow", RequiredBy: "when runtime is kubernetes: the workflow is what launches every pod",

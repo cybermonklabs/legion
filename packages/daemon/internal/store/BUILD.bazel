@@ -27,6 +27,7 @@ go_library(
         "pod_replacement.go",
         "pool.go",
         "project_lock.go",
+        "project_release.go",
         "release_cancel.go",
         "release_records.go",
         "role_holders.go",
@@ -170,6 +171,7 @@ go_test(
         "migration_20261114061900_test.go",
         "migration_20261114064234_test.go",
         "migration_20261114232555_test.go",
+        "migration_20261115073241_test.go",
         "migration_20261115121838_test.go",
         "migration_20261115194357_test.go",
         "migration_20261116165926_test.go",
@@ -249,6 +251,7 @@ go_test(
         "migration_20261205212853_test.go",
         "migration_20261205224500_test.go",
         "migration_20261207001429_test.go",
+        "migration_20261207052802_test.go",
         "migration_gate_of_one_document_test.go",
         "migration_upgrade_from_main_test.go",
         "nested_acquire_test.go",
@@ -268,6 +271,8 @@ go_test(
         "pool_bounds_test.go",
         "project_lock_test.go",
         "project_pause_way_back_test.go",
+        "project_release_idle_test.go",
+        "project_release_test.go",
         "refusal_through_a_shared_forwarder_test.go",
         "release_cancel_test.go",
         "release_records_test.go",
@@ -328,6 +333,7 @@ go_test(
 # keep
 exports_files(
     [
+        "check_look_way_back_extract.txt",
         "followed_topic_way_back_extract.txt",
         "owner_does_a_step_way_back_extract.txt",
         "plan_needs_way_back_extract.txt",

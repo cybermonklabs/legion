@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -27,6 +28,7 @@ type documentTestHooks interface {
 	ReleaseLiveWritePause(artifactID string, point docs.LiveWritePausePoint) (bool, error)
 	DropDocumentNotices(artifactID string, drop bool) error
 	DroppedDocumentNotices(artifactID string) (int, error)
+	ArmOwedVersionFaultForTest(artifactID string, fault docs.OwedVersionFault) error
 }
 
 // liveWriteParkedWait is how long GET .../_test/live-write-pauses/{point} waits for a write to
@@ -57,6 +59,8 @@ func writeDocumentTestHookError(w http.ResponseWriter, r *http.Request, err erro
 		writeError(w, r, apicode.PauseArmed, err.Error())
 	case errors.Is(err, docs.ErrLiveWritePauseNotArmed):
 		writeError(w, r, apicode.PauseNotArmed, err.Error())
+	case errors.Is(err, docs.ErrOwedVersionFault):
+		writeError(w, r, apicode.FaultInput, fmt.Sprintf("%v; want one of %q", err, docs.OwedVersionFaults))
 	default:
 		writeError(w, r, apicode.TestHookFailed, err.Error())
 	}
@@ -267,4 +271,20 @@ func (s *server) writeDroppedDocumentNotices(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	WriteJSON(w, http.StatusOK, documentNoticesState{Dropped: dropped})
+}
+
+// armOwedVersionFault arms {fault} (docs.OwedVersionFaults) on this process's version writes of the
+// document and their payments of the block index its latest version owes
+// (docs.Service.ArmOwedVersionFaultForTest). 204 once armed, an armed fault included; 400
+// FAULT_INPUT for another fault.
+func (s *server) armOwedVersionFault(w http.ResponseWriter, r *http.Request) {
+	hooks, ok := s.requireDocumentTestHooks(w, r)
+	if !ok {
+		return
+	}
+	if err := hooks.ArmOwedVersionFaultForTest(r.PathValue("id"), docs.OwedVersionFault(r.PathValue("fault"))); err != nil {
+		writeDocumentTestHookError(w, r, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }

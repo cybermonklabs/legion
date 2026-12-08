@@ -105,8 +105,8 @@ func TestTheRecordIsShapedAsTheIssueInsideTheStateIs(t *testing.T) {
 	}
 }
 
-// The route answers any issue the caller names, not the caller's own alone: it authenticates
-// nobody, and the pod it places the caller in decides the shape of the answer and nothing about
+// The route answers any issue the caller names, not the caller's own alone: every credential of
+// the daemon reads every issue, and the pod it places the caller in decides the shape of the answer and nothing about
 // which issue may be read. The caller here is the pod running LEGION-208's workers, and it reads
 // LEGION-210, an issue of another tree whose claims run elsewhere.
 func TestTheRecordRouteAnswersAnIssueThatIsNotTheCallersOwn(t *testing.T) {

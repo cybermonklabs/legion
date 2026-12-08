@@ -13,6 +13,7 @@ import { Plugin, PluginKey } from "@milkdown/kit/prose/state";
 import type { EditorView, NodeView, ViewMutationRecord } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { type MermaidDrawer, type MermaidDrawing, showMermaidSvg } from "./mermaid-svg";
+import { overflows, resizeObserverOf, type ScrollerLabels } from "./scroller-names";
 
 /** How long after the last edit of a mermaid block's source the view asks for a new drawing. */
 export const EDIT_REDRAW_DELAY_MS = 300;
@@ -51,11 +52,15 @@ class MermaidCodeBlockView implements NodeView {
   private currentSource = "";
   private cancelRequest: (() => void) | undefined;
   private redrawTimer: number | undefined;
+  private readonly sizes: ResizeObserver | undefined;
+  private observedSvg: Element | null = null;
+  private destroyed = false;
 
   constructor(
     node: ProseMirrorNode,
     view: EditorView,
-    private readonly drawMermaid: MermaidDrawer | undefined
+    private readonly drawMermaid: MermaidDrawer | undefined,
+    private readonly scrollerLabels: ScrollerLabels | undefined
   ) {
     const document = view.dom.ownerDocument;
     this.dom = document.createElement("div");
@@ -88,6 +93,20 @@ class MermaidCodeBlockView implements NodeView {
     this.pre.appendChild(this.contentDOM);
     this.sourceDetails.append(this.sourceSummary);
     this.dom.append(this.pre);
+
+    if (
+      (this.scrollerLabels?.diagram !== undefined && this.scrollerLabels.diagram !== "") ||
+      (this.scrollerLabels?.code !== undefined && this.scrollerLabels.code !== "")
+    ) {
+      const ResizeObs = resizeObserverOf(view);
+      if (ResizeObs !== undefined) {
+        this.sizes = new ResizeObs(() => this.syncScrollerNames());
+        this.sizes.observe(this.dom);
+        this.sizes.observe(this.preview);
+        this.sizes.observe(this.pre);
+        this.sizes.observe(this.contentDOM);
+      }
+    }
 
     this.update(node);
   }
@@ -124,6 +143,13 @@ class MermaidCodeBlockView implements NodeView {
         this.requestDrawing();
       }, EDIT_REDRAW_DELAY_MS);
     }
+    // ProseMirror writes the node's new content into `contentDOM` after this call (its view runs
+    // a node view's `update` before `updateInner`), so the names are measured once it has: on the
+    // text a paste, an undo or a collaborator's edit wrote. No observer reports a longer line,
+    // since the `pre` keeps its box and the `code` inside it is inline.
+    queueMicrotask(() => {
+      if (!this.destroyed) this.syncScrollerNames();
+    });
     return true;
   }
 
@@ -139,7 +165,10 @@ class MermaidCodeBlockView implements NodeView {
   /** Cancels the redraw timer and the request, so no answer reaches a removed view and no source
    *  stays queued in the host for it. */
   destroy(): void {
+    this.destroyed = true;
     this.stopDrawing();
+    this.sizes?.disconnect();
+    this.observedSvg = null;
   }
 
   /** Preview and status (both hidden until an answer fills them) above the `pre` inside the open
@@ -154,6 +183,7 @@ class MermaidCodeBlockView implements NodeView {
   private showPlainLayout(): void {
     this.stopDrawing();
     this.dom.classList.remove("proof-mermaid-block");
+    this.unobserveSvg();
     this.clearPreview();
     this.dom.replaceChildren(this.pre);
   }
@@ -190,11 +220,17 @@ class MermaidCodeBlockView implements NodeView {
   /** Fills the preview's shadow root with a drawing, or clears it and shows a refusal's text, or
    *  clears both when no renderer can draw the source, leaving the source shown. */
   private show(drawing: MermaidDrawing): void {
+    this.unobserveSvg();
     if ("svg" in drawing) {
       showMermaidSvg(this.preview, drawing.svg, EDITOR_SHEET);
       this.preview.hidden = false;
       this.status.hidden = true;
       this.status.textContent = "";
+      const svg = this.preview.shadowRoot?.querySelector("svg") ?? null;
+      if (svg !== null && this.sizes !== undefined) {
+        this.sizes.observe(svg);
+        this.observedSvg = svg;
+      }
     } else if ("error" in drawing) {
       this.preview.shadowRoot?.replaceChildren();
       this.preview.hidden = true;
@@ -203,19 +239,54 @@ class MermaidCodeBlockView implements NodeView {
     } else {
       this.clearPreview();
     }
+    // The observer's first callback after it observes a drawing's svg measures the block.
+    if (this.observedSvg === null) this.syncScrollerNames();
+  }
+
+  private unobserveSvg(): void {
+    if (this.observedSvg !== null) {
+      this.sizes?.unobserve(this.observedSvg);
+      this.observedSvg = null;
+    }
+  }
+
+  /** Gives `this.preview` and `this.pre` `role="region"` and their host-supplied `aria-label`
+   *  only while visible and overflowing, and removes both once their content fits. */
+  private syncScrollerNames(): void {
+    this.syncScrollBoxName(this.preview, this.scrollerLabels?.diagram, !this.preview.hidden);
+    this.syncScrollBoxName(this.pre, this.scrollerLabels?.code, true);
+  }
+
+  private syncScrollBoxName(
+    element: HTMLElement,
+    label: string | undefined,
+    active: boolean
+  ): void {
+    if (label !== undefined && label !== "" && active && overflows(element)) {
+      if (element.getAttribute("aria-label") !== label) element.setAttribute("aria-label", label);
+      if (element.getAttribute("role") !== "region") element.setAttribute("role", "region");
+    } else {
+      element.removeAttribute("aria-label");
+      element.removeAttribute("role");
+    }
   }
 }
 
 /** The editor's code-block view, its mermaid blocks drawn by `drawMermaid`; without one they
- *  show their source. */
-export function mermaidCodeBlockPlugin(drawMermaid: MermaidDrawer | undefined) {
+ *  show their source. When `scrollerLabels` gives names, overflowing previews and code blocks
+ *  carry `role="region"` and their label while they overflow. */
+export function mermaidCodeBlockPlugin(
+  drawMermaid: MermaidDrawer | undefined,
+  scrollerLabels?: ScrollerLabels
+) {
   return $prose(
     () =>
       new Plugin({
         key: mermaidCodeBlockKey,
         props: {
           nodeViews: {
-            code_block: (node, view) => new MermaidCodeBlockView(node, view, drawMermaid),
+            code_block: (node, view) =>
+              new MermaidCodeBlockView(node, view, drawMermaid, scrollerLabels),
           },
         },
       })

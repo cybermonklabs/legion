@@ -2355,7 +2355,7 @@ describe("executeDispatchTool", () => {
     });
     expect(result.text).toBe(
       "Created project CORE (Core) at 2026-10-11T00:00:00Z: http://dispatch.test/projects/CORE\n" +
-        "Its unowned work lands on alice@example.com: a question on an issue nobody holds reaches them."
+        "Its unowned work lands on alice@example.com: a question without an explicit recipient on an issue nobody holds reaches them."
     );
     expect(result.details).toEqual({
       project: "CORE",
@@ -2826,7 +2826,7 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(requests).toEqual(["/api/v1/agents/session-1/answers"]);
+    expect(requests).toEqual(["/api/v1/agents/session-1/answers?command_outcomes=true"]);
     expect(result.text).toBe(renderSessionAnswersList(items, { now: Date.now() }));
     expect(result.text.length).toBeGreaterThan(10_000);
     expect(result.text.split("\n")[0]).toBe(

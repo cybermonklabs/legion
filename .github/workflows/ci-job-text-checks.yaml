@@ -16,13 +16,13 @@ name: CI job text-checks
 # What runs here is the tests whose subject is text: a guide's wording against the code it
 # pins, a file copied from one tree to another, the imports a package may have, the Dispatch
 # API's static source checks - its source guards and one_expression_guard_test.go -
-# which read the module's own source, and the two pure pins of the daemon's supervise table,
+# which read the module's own source, and the four pure pins of the daemon's supervise package,
 # which read that package's own source and, with it, the source of every package it imports,
 # since their type-check resolves imports from source (`packages/daemon/internal/supervise/table_test.go#readSealedSet`). None of them starts a
 # server, a container or a database, so none of them belongs in a Postgres-backed product
 # suite, where it waited behind that suite's fixtures and ran again on every change to the
 # module. Each module keeps its own package of them, internal/textcheck, and this job runs those
-# three packages, those checks' tests, those two pins, and every test that reads the whole tree
+# three packages, those checks' tests, those four pins, and every test that reads the whole tree
 # (`//:tree` in its data) that lint does not run itself: the daemon's credential check
 # (`textcheck_repository_walk_test`), Envoy's test-support and program check (envoy's
 # `textcheck_go_list_test`), Envoy's census of the key-set routes' callers
@@ -162,7 +162,7 @@ jobs:
           base=$(.github/scripts/edited-migrations-base.sh --require-ancestor)
           git update-ref refs/remotes/origin/main "$base"
       # Runs the reached targets of internal/textcheck (envoy, envoy/infra, daemon), tools/...,
-      # the Dispatch API's static source guards, the supervise table's two pure pins, and the
+      # the Dispatch API's static source guards, the supervise package's four pure pins, and the
       # whole-tree tests the header names.
       - name: Run the reached text checks with Bazel
         uses: ./.github/actions/bazel-test

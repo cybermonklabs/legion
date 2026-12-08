@@ -24,6 +24,7 @@ import {
   phaseHookToolDefinition,
   phaseStallFile,
 } from "../src/legion-phase-hook"
+import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
 import { waitFor } from "./channel-session-harness"
 
 const SESSION = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
@@ -46,6 +47,9 @@ const REMINDER = owedReminder(WORK)
 /** The stand-in daemon's answers to `POST /legion/v1/claims/owed`. */
 const owesWork = () => Response.json({ owes: true, work: WORK })
 const owesNothing = () => Response.json({ owes: false, work: "" })
+/** The daemon's answer to a claim it has failed, which holds no secret it could prove: the
+ * refusal of every caller that cannot prove its claim (contract entry 20261130025255). */
+const refusesFailedClaim = () => Response.json({ error: "Invalid session secret" }, { status: 403 })
 
 /**
  * The four numbers every case runs on, through the environment the endpoint is given: no test
@@ -91,6 +95,8 @@ interface Harness {
   readonly boot: () => void
   /** How often the endpoint has said a turn of this session started (`firstTurnStarted`). */
   readonly turnsStarted: () => number
+  /** The session's Dispatch state directory, where `update-answered` lives. */
+  readonly stateDirectory: string
   readonly lines: readonly string[]
   readonly close: () => Promise<void>
 }
@@ -119,6 +125,7 @@ async function harness(
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
+  const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
   const record = async (): Promise<unknown> => {
     const raw = await readFile(file, "utf8").catch(() => undefined)
@@ -159,6 +166,7 @@ async function harness(
     firstTurnStarted: () => {
       turnsStarted += 1
     },
+    sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => daemon.owed(question, { signal }),
     // Through the daemon client, as the channel server sends it, so the signal the bound aborts
     // reaches the stand-in daemon's request.
@@ -196,6 +204,7 @@ async function harness(
     },
     boot: booted.resolve,
     turnsStarted: () => turnsStarted,
+    stateDirectory,
     lines,
     close: async () => {
       // As the server's own `stop` does: no armed timer outlives the case that armed it.
@@ -719,8 +728,8 @@ test("a settle that says what it waits on buys the quiet wait, and is reminded o
 // idle. A refusal that can clear fails no claim (dispatch://INFRA-4508), so the reminders keep
 // their pace; the daemon fails the claim at once for a refusal whose status cannot clear, a
 // reminder's own turn included, which it judges from the bridge's turn-outcome report, and
-// answers then that it owes nothing, and the test below this one holds that a failed claim's
-// session is reminded of nothing.
+// refuses then the owed check of the failed claim, which holds no secret, and the test below this
+// one holds that a failed claim's session is reminded of nothing.
 test("a turn that ended on an API error carries no continuation, and is woken once by its timer", async () => {
   const { endpoint, record, inbox, close } = await harness({
     record: recorded("active", 0, { lastMessage: "I pushed the branch." }),
@@ -840,8 +849,9 @@ test("a stop answered nothing to stop, or one that did not take, changes nothing
   }
 })
 
-// The daemon failing this role's claim is its word that this session is finished, and the daemon
-// answers that the failed claim owes nothing.
+// The daemon failing this role's claim is its word that this session is finished. The failed
+// claim holds no secret, so the daemon refuses its owed check, and the reminder reads the refusal
+// as an answer it could not read, which reminds no one.
 // It is what ends the reminding here, since this host sees a refused turn only as the
 // `StopFailure` of the turn it refused: the timer that turn arms asks the daemon, and reminds
 // nothing.
@@ -849,7 +859,7 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
   const { endpoint, record, inbox, asked, lines, close } = await harness({
     record: recorded("active", 1),
     claim: implementer,
-    owed: owesNothing,
+    owed: refusesFailedClaim,
   })
   try {
     expect(
@@ -865,9 +875,11 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
     await Bun.sleep(60)
     expect(inbox).toEqual([])
     expect(await record()).toEqual({ state: "active", count: 1, reported: false })
-    expect(lines.some((line) => line.includes("the daemon says this claim owes nothing"))).toBe(
-      true,
-    )
+    expect(
+      lines.some((line) =>
+        line.includes("the daemon did not say what this claim owes; no reminder is sent"),
+      ),
+    ).toBe(true)
   } finally {
     await close()
   }
@@ -973,6 +985,40 @@ test("every prompt submitted says a turn of this session has started, before the
   })
   expect(worker.turnsStarted()).toBe(2)
   await worker.close()
+})
+
+// `UserPromptSubmit` also removes the `ready_for_update` marker the `legion` tool left for the
+// turn-end stale-ask check (`../src/update-answered-marker`), before the claim gate, so a pane
+// with no claim yet and an architect's pane clear it too: the new turn is a run the check may
+// continue again, and a refused call moves nothing.
+test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {
+  for (const [label, claim] of [
+    ["with no claim yet", undefined],
+    ["for an architect", { ...implementer, role: "architect" as const }],
+    ["for a phase worker", implementer],
+  ] as const) {
+    const run = await harness(claim === undefined ? {} : { claim })
+    try {
+      markUpdateAnswered(run.stateDirectory)
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: marked before`).toBe(true)
+      // An unknown event is refused before anything runs, marker removal included.
+      expect(await run.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
+        error: PHASE_HOOK_REFUSAL,
+      })
+      expect(updateAnsweredMarked(run.stateDirectory), `${label}: still marked after refusal`).toBe(
+        true,
+      )
+      expect(
+        await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start the next turn." }),
+      ).toEqual({})
+      expect(
+        updateAnsweredMarked(run.stateDirectory),
+        `${label}: cleared on UserPromptSubmit`,
+      ).toBe(false)
+    } finally {
+      await run.close()
+    }
+  }
 })
 
 // Every prompt but this endpoint's own reminder is an inbound message — the daemon's task, an

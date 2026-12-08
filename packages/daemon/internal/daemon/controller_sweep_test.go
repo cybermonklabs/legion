@@ -37,6 +37,9 @@ func (s liveTrees) ClaimUnretired(_ context.Context, token claim.Token) (bool, e
 	return token != "" && token == s.unretired, nil
 }
 func (liveTrees) Claims(context.Context) ([]supervise.Claim, error) { return nil, nil }
+func (liveTrees) ReadClaim(context.Context, claim.Token) (supervise.Claim, bool, error) {
+	return supervise.Claim{}, false, nil
+}
 func (liveTrees) PlanAgents(context.Context, string, string) (map[claim.Agent]claim.Role, error) {
 	return nil, nil
 }

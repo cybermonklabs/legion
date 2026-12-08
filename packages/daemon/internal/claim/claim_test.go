@@ -502,6 +502,29 @@ func TestATokensSlotIsItsAgentOrTheControllers(t *testing.T) {
 	}
 }
 
+// A claim reads as its role alone where its token names the agent named for that role, and as
+// "role (agent)" where the agent is another, so two agents of one role read apart; a token that
+// names no agent of an issue reads as the role.
+func TestATokensDisplayNameIsItsRoleAndAnyOtherAgent(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		token Token
+		role  Role
+		want  string
+	}{
+		{"legion-legion-infra-12-implementer", RoleImplementer, "implementer"},
+		{"legion-legion-infra-12-implementer-2", RoleImplementer, "implementer (implementer-2)"},
+		{"legion-legion-infra-12-worker-a", RoleTester, "tester (worker-a)"},
+		{"legion-legion-infra-12-implementer", RoleTester, "tester (implementer)"},
+		{ControllerToken("legion"), RoleController, "controller"},
+		{"legion-legion-infra-12", RoleReviewer, "reviewer"},
+	} {
+		if got := tc.token.DisplayName(tc.role); got != tc.want {
+			t.Errorf("%s.DisplayName(%s) = %q, want %q", tc.token, tc.role, got, tc.want)
+		}
+	}
+}
+
 // NewToken is the token of a role's agent, and it still refuses a name that is no role: its callers
 // read that refusal as "no claim of this key". A deployment's role can be any name of the role
 // grammar, an agent's name such as `implementer-2` among them. Both builders refuse reserved

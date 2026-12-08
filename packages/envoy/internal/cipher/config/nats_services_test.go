@@ -50,7 +50,7 @@ func TestParseNATSServicesReadsEachEntry(t *testing.T) {
 
 // An edge listener's entry names its machine id and, in place of a scope, the projects it serves,
 // comma separated: edge-listener/<machine id>/<KEY>[,<KEY>…]=<account>. The projects are read
-// sorted, each once, and no other kind's entry carries any.
+// sorted, each once. The plain listener's entry does not carry project keys.
 func TestParseNATSServicesReadsAnEdgeListenersProjects(t *testing.T) {
 	edge, listener := "edge-listener/edge-a/PRIV,OTHER="+edgeAccount, "listener/host-a/*="+listenerAccount
 	services, err := ParseNATSServices(edge + " " + listener)
@@ -209,7 +209,53 @@ func TestParseNATSServicesRefusesAJSReadEntryWithAMachineIDOrExchangeProjects(t 
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
 	_, err := ParseNATSServices("relay/-/*=" + account)
-	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, stepdown, ossv-find, ossv-find-consumers, operator or probe")
+	require.ErrorContains(t, err, "the kind one of dispatch, listener, webhook-listener, edge-listener, daemon, measure, jsread, proof-frontier, stepdown, ossv-find, ossv-find-consumers, operator or probe")
+}
+
+func TestParseNATSServicesReadsProofFrontierProjects(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-proof-frontier"
+	const raw = "proof-frontier/-/SECOND,EXAMPLE=" + account
+	services, err := ParseNATSServices(raw)
+	require.NoError(t, err)
+	require.Equal(t, []NATSService{
+		{Kind: NATSProofFrontier, Account: inCluster(account), Projects: []string{"EXAMPLE", "SECOND"}, Text: raw},
+	}, services)
+	require.Equal(t, "proof-frontier/"+account, services[0].Name())
+	require.Equal(t, natscred.ServiceUser, services[0].User())
+}
+
+func TestParseNATSServicesRefusesInvalidProofFrontierEntries(t *testing.T) {
+	const account = "system:serviceaccount:example-ns:example-proof-frontier"
+	const first = "proof-frontier/-/EXAMPLE=" + account
+	for _, row := range []struct {
+		name, entry, why string
+	}{
+		{"machine id", "proof-frontier/host-a/EXAMPLE=" + account, "names a machine id"},
+		{"wildcard scope", "proof-frontier/-/*=" + account, "is not a project key"},
+		{"exchange scope", "proof-frontier/-/-=" + account, "is not a project key"},
+		{"empty scope", "proof-frontier/-/=" + account, "is not a project key"},
+		{"empty key", "proof-frontier/-/EXAMPLE,=" + account, "is not a project key"},
+		{"wildcard mixed with keys", "proof-frontier/-/EXAMPLE,*=" + account, "is not a project key"},
+		{"lowercase", "proof-frontier/-/example=" + account, "is not a project key"},
+		{"repeated key", "proof-frontier/-/EXAMPLE,EXAMPLE=" + account, "not sorted and named once each"},
+		{"dotted", "proof-frontier/-/EXAMPLE.SECOND=" + account, "is not a project key"},
+		{"too many keys", "proof-frontier/-/AA,AB,AC,AD,AE,AF,AG,AH,AI,AJ,AK,AL,AM,AN,AO,AP,AQ=" + account, "names at most 16"},
+		{"consumer selector", "proof-frontier/-/proof-frontier-dispatch-EXAMPLE=" + account, "is not a project key"},
+		{"Google account", "proof-frontier/-/EXAMPLE=google:" + measureAccount, "must name a Kubernetes ServiceAccount"},
+		{"namespace default account", "proof-frontier/-/EXAMPLE=system:serviceaccount:example-ns:default", "default service account"},
+		{"static credential shape", "proof-frontier/-/EXAMPLE=nkey:example", "account system:serviceaccount:"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			_, err := ParseNATSServices(row.entry)
+			require.ErrorContains(t, err, strconv.Quote(row.entry))
+			require.ErrorContains(t, err, row.why)
+		})
+	}
+	const second = "proof-frontier/-/EXAMPLE=system:serviceaccount:example-other-ns:example-proof-frontier"
+	_, err := ParseNATSServices(first + " " + second)
+	require.ErrorContains(t, err, "lists a second proof-frontier entry")
+	require.ErrorContains(t, err, strconv.Quote(first))
+	require.ErrorContains(t, err, strconv.Quote(second))
 }
 
 // The leader step-down service's entries are of their own kind, stepdown, each with no machine id
@@ -239,19 +285,20 @@ func TestParseNATSServicesReadsTheStepDownKind(t *testing.T) {
 // A stepdown entry is refused at the broker's start, naming the entry, when it names a machine id,
 // which the service's grant does not take, or holds the service to anything narrower than every
 // project: its exchange projects (-), which its grant cannot be held to, since it holds the leader
-// step-down of the notification stream, which serves every project, or a list of projects, which
-// only an edge listener's entry writes.
+// step-down of the notification stream, which serves every project, or an explicit project list.
 func TestParseNATSServicesRefusesAStepDownEntryWithAMachineIDOrANarrowerScope(t *testing.T) {
 	const account = "system:serviceaccount:example-ns:example-stepdown"
 	for raw, why := range map[string]string{
 		"stepdown/host-a/*=" + account: "names a machine id, which a stepdown's grant does not take",
 		"stepdown/-/-=" + account:      "holds the leader step-down service to its exchange projects, which its grant cannot be held to",
-		"stepdown/-/ACME=" + account:   "must be <kind>/<machine id or ->/<* or ->=<account> entries",
 	} {
 		_, err := ParseNATSServices(raw)
 		require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 		require.ErrorContains(t, err, why, "ParseNATSServices(%q)", raw)
 	}
+	raw := "stepdown/-/ACME=" + account
+	_, err := ParseNATSServices(raw)
+	require.ErrorContains(t, err, strconv.Quote(raw), "ParseNATSServices(%q)", raw)
 }
 
 // The OSS Verify find-index runner's entry and the entry of the Job that makes its durable are
@@ -288,7 +335,7 @@ func TestParseNATSServicesRefusesAnOSSVFindEntryWithAMachineIDOrANarrowerScope(t
 		runner    = "system:serviceaccount:ossv-find:ossv-find-builder"
 		consumers = "system:serviceaccount:ossv-find:ossv-find-consumers"
 		heldBy    = "which its grant cannot be held to: it names a consumer of the notification stream, which serves every project, so write *"
-		form      = "must be <kind>/<machine id or ->/<* or ->=<account> entries"
+		form      = "must be <kind>/<machine id or ->/<scope>=<account> entries"
 	)
 	for raw, why := range map[string]string{
 		"ossv-find/host-a/*=" + runner:              "names a machine id, which a ossv-find's grant does not take",

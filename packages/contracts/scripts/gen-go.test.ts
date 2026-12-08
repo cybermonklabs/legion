@@ -24,6 +24,10 @@ const dispatchFrameOutputs = [
   resolve(import.meta.dir, "../schemas/dispatch-frame.schema.json"),
   resolve(import.meta.dir, "../fixtures/dispatch-frame-verdicts.json"),
 ];
+const historicalTreeShapesOutput = resolve(
+  import.meta.dir,
+  "../../envoy/internal/dispatch/api/issue_tree_history_fields_generated_test.go"
+);
 // Every file the generator writes, so a copy of the whole set is checked and only the hand-edit
 // below is stale.
 const generated = [
@@ -34,6 +38,7 @@ const generated = [
   blockSchemaTypes,
   dashboardPagesCopy,
   ...dispatchFrameOutputs,
+  historicalTreeShapesOutput,
 ];
 const questionSchema = resolve(import.meta.dir, "../schemas/dispatch-question.schema.json");
 const generator = resolve(import.meta.dir, "gen-go.ts");

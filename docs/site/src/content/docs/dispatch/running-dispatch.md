@@ -45,7 +45,7 @@ docker buildx imagetools inspect ghcr.io/cybermonklabs/legion/envoy:<that commit
 | The GitHub App | `DISPATCH_APP_CLIENT_ID`, `DISPATCH_APP_PEM_B64` | `DISPATCH_APP_PEM_B64` holds the App's private key as the PEM GitHub gives or the base64 of that PEM; a key that does not parse stops boot. Without the App the server starts, but the web app's GitHub reads answer `503` and architecture sources cannot be saved. |
 | A stable session key | `DISPATCH_SIGNING_KEY` | Signs sign-in cookies and seals the issuer's refresh tokens Dispatch stores. It holds one key, or several separated by spaces: the first signs and seals, and every one is accepted, which is how the key is changed without signing anyone out ([Changing the session key](#changing-the-session-key)). When unset, Dispatch creates one under `~/.local/share/dispatch`; keep that directory on a volume, or every restart signs everyone out. Give every server the same keys when you run more than one: a server whose keys another running server does not share refuses to start ([Running more than one copy](#running-more-than-one-copy)). |
 | An Envoy listener | `ENVOY_URL` | Where the Agents page finds live agent sessions. Defaults to `http://127.0.0.1:9020`. A user name, a password, an `@` after its host, a query or a fragment is refused, naming the setting alone, as for each model endpoint, `DISPATCH_AGENT_SECRETS_URL` and `DISPATCH_GITHUB_API_BASE`. |
-| NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. A NATS that is down, or refuses Dispatch's credential, when Dispatch starts does not stop it: Dispatch serves, connects once NATS answers, and publishes what was written meanwhile. Set `DISPATCH_NATS_DISABLED=1` to run without it. |
+| NATS | `NATS_URLS`, `NATS_NKEY_SEED_FILE` | Where Dispatch publishes its events for agents. The Agents page's live view also needs it. Dispatch refuses a NATS server on another machine unless `ENVOY_ALLOW_REMOTE_NATS=1`. Dispatch starts if it cannot reach NATS, but refuses to start if NATS confirms that the notification stream is missing. Set `DISPATCH_NATS_DISABLED=1` to run without NATS. |
 | An address to listen on | `DISPATCH_LISTEN_HOST`, `DISPATCH_PORT` | Port `8766` by default. |
 | Meaning search | `DISPATCH_EMBEDDER`, and for Azure the `DISPATCH_AZURE_*` settings | Search by meaning embeds text with Cohere Embed v4 on AWS Bedrock (the default, with the AWS SDK's region and credentials) or on Azure AI Foundry (`DISPATCH_EMBEDDER=azure`: the endpoint, the deployment's tokens-per-minute quota, and either the deployment's key or a keyless sign-in through a federated token). Without it, search answers by words alone and says so. The server embeds everything it already holds by itself, at start and every ten minutes; `GET /api/v2/search-coverage` shows how far it has got. |
 
@@ -58,16 +58,18 @@ A Dispatch that reaches NATS only through a SOCKS5 proxy, such as a tailnet side
 `ENVOY_NATS_SOCKS5_PROXY` to the proxy's `host:port` (for example `127.0.0.1:1055`) with
 `ENVOY_ALLOW_REMOTE_NATS=1`, and every NATS connection then goes through the proxy, which is
 handed each server's host name unresolved.
-Dispatch's server creates and updates the `ENVOY_NOTIFICATIONS` stream as the Envoy listener
-does, so give it the listener's `ENVOY_NATS_REPLICAS` and `ENVOY_STREAM_MAX_BYTES`
-([Running the listener](/legion/dispatch/envoy/#running-the-listener)): it creates the stream and
-its webhook redelivery bucket with that many copies, raises one it finds with fewer, raises a
-smaller byte limit, or none, to its own, never lowers either, and with no byte limit of its own
-keeps the one the stream has. The stream holds the most copies and the largest limit any Envoy
-program of the deployment carries, so a clustered deployment sets both alike in every listener and
-in Dispatch's server. Like the listener, it reads the stream again every 30 seconds and raises
-copies and a limit a start with other settings lowered
-([Keeping the stream](/legion/dispatch/envoy/#keeping-the-stream)).
+Dispatch never creates or changes `ENVOY_NOTIFICATIONS`.
+Before starting Dispatch on a new bus, start a [shared Envoy listener](/legion/dispatch/envoy/#running-the-listener) and wait for it to provision the stream.
+Dispatch waits up to five seconds to connect, then up to five seconds for a stream read.
+If the stream exists, Dispatch starts.
+If NATS confirms it is missing, Dispatch exits with an error before binding a port.
+If Dispatch cannot connect or cannot read the stream, it logs the problem and starts serving.
+It checks again after connecting and while connected, and the outbox retries unpublished events once the stream is available.
+
+Dispatch uses `ENVOY_NATS_REPLICAS` only for its webhook redelivery bucket.
+It creates the bucket or raises its replica count when the sweep opens it.
+Set `ENVOY_STREAM_MAX_BYTES` on the listener alone.
+Dispatch ignores the setting and warns at startup if it is set.
 
 People sign in through a Cognito sign-in pool or with Google directly by default, and Dispatch
 names each person by their lowercase email. `DISPATCH_IDENTITY=iap` names people from the
@@ -404,9 +406,10 @@ Sign in, then open **Settings**:
 
 - **Projects**: create your first project, with a key such as `CORE` and a name.
 - **Projects → Default assignee**: name the person each project's unowned work lands on, in the
-  projects table's own column. An issue created with no assignee, by an agent on the shared token
-  and under no parent that names one, goes to that person, and so does every question on an issue
-  nobody holds. Every project names one, so the page moves a default from one person to another
+  projects table's own column. An issue created without `unassigned: true` or an assignee, by an
+  agent on the shared token and under no parent that names one, goes to that person. A question
+  without an explicit recipient on an unassigned issue also reaches that person. Every project
+  names one, so the page moves a default from one person to another
   and clears none. A person moves it here, and an agent names a project's first one in the call
   that creates the project.
 - **Projects → Default repository**: name the repository each project's work is done in, in the
@@ -439,7 +442,7 @@ Sign in, then open **Settings**:
 while Postgres answers:
 
 ```json
-{"ok":true,"db":true,"nats":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
+{"ok":true,"db":true,"nats":null,"missing_streams":null,"files":null,"signin":null,"service_tokens":null,"github":null,"commit":null,"fleet_commit":null,"schema_version":121,"outbox_publisher":false}
 ```
 
 It is a readiness check, not a liveness check: it fails while the database cannot be reached, so a
@@ -452,6 +455,9 @@ balancer's or Kubernetes' readiness probe at it.
 - `nats` is whether NATS is connected, or `null` when NATS is turned off. A server serves while NATS
   is down, so it never decides `ok` or the status, and a NATS that stops answering without closing
   the connection reads `false` within three seconds.
+- `missing_streams` is `[]` if the last stream read found `ENVOY_NOTIFICATIONS` and `["ENVOY_NOTIFICATIONS"]` if it confirmed the stream was missing.
+  It is `null` when presence is unknown or NATS is turned off.
+  It reports a cached result and does not decide `ok` or the status.
 - `files` is whether the file store's bucket (`DISPATCH_FILE_STORE_BUCKET`) answered within two
   seconds, or `null` when no bucket is set. It never decides `ok` or the status: a bucket that
   stops answering is `200` with `files: false`, so an outage of the bucket fails uploads and
@@ -471,8 +477,8 @@ balancer's or Kubernetes' readiness probe at it.
   server publishes at a time, so a healthy server can say `false`, and it always does when NATS is
   turned off. It never decides `ok` or the status.
 
-A check that needs NATS, the bucket or sign-in asserts `nats: true`, `files: true` or `signin: true`
-itself.
+A check that needs the notification stream asserts both `nats: true` and `missing_streams: []`.
+A check that needs the bucket or sign-in asserts `files: true` or `signin: true` itself.
 
 ### GitHub reads
 
@@ -624,6 +630,33 @@ attempt and counts in `envoy_dispatch_outbox_publish_failures_total`.
 A refused request writes no report line, so the two together say whether the count of reports is whole.
 Both labels take a fixed set of values, though anyone who reaches the route writes them.
 
+Four more counters count events worth watching.
+`envoy_dispatch_document_replacements_unguarded_total` counts the whole-document uploads that
+replaced a document without naming the version they replace, which Dispatch takes unchecked until
+every client names one, and `envoy_dispatch_file_replacements_unguarded_total` counts the same for
+files and pictures. `envoy_dispatch_result_roles_named_total` counts the result writes whose body
+named a role, labelled `held`: `yes` where that role is the one Dispatch recorded, `no` where it is
+not. `envoy_dispatch_search_record_failures_total` counts the search records that could not be
+stored; each of those searches still answered.
+
+The other three series count this server's calls to GitHub, from every part of Dispatch, the calls
+signed with the App's own credential included. `envoy_dispatch_github_requests_total` counts each
+call, labelled `installation`, `resource`, `caller` and `status_class`. `installation` is the
+installation whose token the call carried, `app-<id>` for a call the App's own credential signed
+(the App's id, else its client ID), or `none`. `resource` is the budget GitHub named for the call
+(`core`, `graphql`, `search` or another), or `none` where the answer named none or there was no
+answer. `caller` is the part of Dispatch that made the call, one of the kinds the
+[rate reading](#github-rate-reading) lists. `status_class` is `2xx`, `3xx`, `4xx`, `5xx`, or
+`error` for a call that got no answer. `envoy_dispatch_github_request_seconds` is a histogram of the
+seconds each call took to its answer's headers or to its error, labelled `resource` and `caller`,
+in buckets up to 20 seconds, the client's own limit on a call.
+`envoy_dispatch_github_graphql_points_total` counts the GraphQL points that the calls with an
+installation's token cost, labelled `installation` and `caller`: how far each answer raised
+GitHub's used count over the largest this server had read in that hour, none for the first answer
+of an hour. GitHub's used count covers the whole installation, so a rise can include points another
+server or program spent. An answer of `304 Not Modified` and a call to `GET /rate_limit` cost
+nothing and are in none of the three. No label holds a repository, a path or a token.
+
 ## GitHub rate reading
 
 Each server with the GitHub App's private key reads the App's rate counters: at start, every 10
@@ -657,10 +690,13 @@ before. It holds:
   used count is the largest observed in the established window, not necessarily the latest answer.
 - `core_own` and `graphql_own`: the calls this server made on that counter since its last reset,
   by the part of Dispatch that made them. Those are `architecture_import`, `delivery_reconcile`
-  and `ci_reconcile` (three of the loops above), `webhook_intake` (the delivery intakes), `api`
-  (the API and the GitHub proxy), `rate_reading` (the reading itself) and `other` (anything
-  else). `webhook_redelivery` appears only if the sweep calls GitHub with an installation's token;
-  today it calls with the App's own credential alone.
+  and `ci_reconcile` (three of the loops above; the import a push of a source's branch starts
+  counts as `architecture_import` too), `ci_verify` (the CI verify loop), `merge_window` (the
+  merge window's reconcile and its evaluator), `webhook_intake` (the delivery intakes), `results`
+  (the results read, whichever route reads it), `proxy` (the GitHub proxy), `api` (every other
+  route of the API), `rate_reading` (the reading itself) and `other` (a call no part of Dispatch
+  names, which none makes). `webhook_redelivery` appears only if the sweep calls GitHub with an
+  installation's token; today it calls with the App's own credential alone.
 
 A reading of an installation that has used its whole budget still carries the counters. Its reads
 are sent even while the server holds back its other reads of that installation, and GitHub names
@@ -691,9 +727,14 @@ GitHub counts every caller of an installation together. Its used counts are REST
 GraphQL points, while the server's own counts are answered calls. A GraphQL query can cost several
 points, and a refused REST call can cost nothing, so subtracting the own counts does not measure
 the use of the other servers or programs. A call that only the App's own credential makes, such as
-the webhook redelivery sweep's, is charged to no installation and is in no count. Neither is a
-call to GitHub's `GET /rate_limit` endpoint, nor an answer of `304 Not Modified`, which GitHub
-does not charge. A read of a repository that is named `rate_limit` is counted.
+the webhook redelivery sweep's, the installation list, an installation lookup or a token mint, is
+charged to no installation, so neither own count holds it: the line's `app_jwt_own` counts those
+calls instead, every one GitHub answered since the server started, by the part of Dispatch that
+made them. `/metrics` counts them with every other call (`envoy_dispatch_github_requests_total`,
+under the installation `app-<id>`), a call GitHub did not answer among them, with the status class
+`error`. No count holds a call to GitHub's `GET /rate_limit` endpoint, nor an answer of
+`304 Not Modified`, which GitHub does not charge. A read of a repository that is named
+`rate_limit` is counted.
 
 ## Behind a proxy
 

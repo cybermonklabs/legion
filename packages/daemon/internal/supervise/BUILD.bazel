@@ -1,9 +1,11 @@
 load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
-# The two pins of the supervision table that text-checks runs (supervise_table_pins_test).
+# The four pure pins of internal/supervise that text-checks runs (supervise_table_pins_test).
 # keep
 TABLE_PINS = [
     "TestNoTwoEventTypesShareAKind",
+    "TestStatesIsEveryDeclaredStateOnce",
+    "TestSuspendSourcesIsEveryDeclaredSourceOnce",
     "TestTheTableHasARowOrANamedIgnoreForEveryEventInEveryState",
 ]
 
@@ -29,6 +31,7 @@ go_library(
         "readprocess.go",
         "rebuild.go",
         "relaunch.go",
+        "release_task.go",
         "repoint.go",
         "reviewhead.go",
         "secrets.go",
@@ -141,9 +144,11 @@ go_test(
         "pod_end_test.go",
         "pod_session_test.go",
         "podroundwait_test.go",
+        "podstart_release_test.go",
         "podstart_stop_test.go",
         "podstart_test.go",
         "podupdate_test.go",
+        "project_release_test.go",
         "promptrefused_test.go",
         "providererror_test.go",
         "readmark_test.go",

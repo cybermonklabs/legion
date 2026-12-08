@@ -90,7 +90,7 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 	view.store, view.records, view.project, view.projectToken = st, r.records, "LEGION", "legion"
 	view.deployment = func([]sandbox.CacheStatus) capabilities.Deployment { return capabilities.Deployment{} }
 	view.reports = func() map[claim.Token]capabilities.Report { return nil }
-	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), Log: quietLogger()}).Handler)
+	server := httptest.NewServer(api.NewServer("127.0.0.1", 0, api.Options{State: &view, StateTransactions: st.Pool(), OperatorToken: testOperatorToken, Log: quietLogger()}).Handler)
 	t.Cleanup(server.Close)
 	r.stateURL = server.URL
 	return st
@@ -99,7 +99,7 @@ func (r *stateRig) serveState(t *testing.T, view source) *store.Store {
 // getState is the body GET /legion/v1/state serves now (serveState), which a case expects served.
 func (r *stateRig) getState(t *testing.T) []byte {
 	t.Helper()
-	response, err := http.Get(r.stateURL + "/legion/v1/state")
+	response, err := operatorGet(context.Background(), http.DefaultClient, r.stateURL+"/legion/v1/state")
 	if err != nil {
 		t.Fatalf("GET the state: %v", err)
 	}

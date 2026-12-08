@@ -1,0 +1,36 @@
+kind: Fixed
+body: |-
+    A task's prompt whose frame the daemon wrote and that got no answer within
+    worker_rpc_timeout_seconds is now held as the task's prompt, outside a compaction too, and is no
+    longer taken for a prompt lost to the transport. An Oh My Pi build that carries upstream's
+    95575be8240a parks a prompt that meets a run the agent started, and answers it only when that run
+    ends. Before, the daemon recorded a failed send, took back the task's confirmation and let a newer
+    task take the pending task's place, so the old prompt ran one turn on the old text. Now no newer
+    task takes the place of a task while a send of it has no answer or a prompt of it is held, and the
+    held prompt's own turn and result settle the task, charged nothing. The hold ends at the prompt's
+    result, at its refusal, at a death, a let-go, the end of the claim, the task's retirement by the
+    workflow or the claim's rebuild, and when the agent says that it is in no prompt, which the daemon
+    asks one wait after the agent's own run ends. That last release counts one failed send, and the
+    task goes again under its delivery id at the next sweep, hello or turn end; a hold that a
+    compaction alone made still sends the task again at once, charged nothing. A refusal of the
+    prompt that comes after its wait ran out now reaches the claim once, as a late refusal of the
+    prompt its request id names. Such a refusal of a released prompt that reaches the daemon after
+    the send again is written is dropped and charges nothing. Where the shim still holds the
+    released prompt when the send again comes under the same delivery id, the shim answers that send
+    with the prompt's refusal, and the daemon charges it once, as that send's own answer. A
+    confirmation that rests on held prompts alone is marked on the delivery's row (migration
+    20261204100329_tentative_confirmation, which adds the nullable column
+    pending_task_deliveries.tentative_confirmed_at), and a daemon restart or a claim's rebuild takes
+    it back: the claim asks the agent before it sends the task again. A confirmation that rests on a
+    send with no answer is not marked: after a restart or a rebuild it waits for the task's own
+    result, and the task goes out again if none comes. After a daemon restart, a task
+    that was dropped while the claim's session was being compacted, or whose retirement the store did
+    not take at once, no longer leaves the next task to be taken for a turn the agent started by
+    itself: before, that next task was confirmed and retired without ever being sent. The daemon
+    logs `supervise: the prompt got no answer within its wait; it is held as the task's prompt` when
+    a hold starts, and `supervise: the task's held prompt is no longer held`, with its end, when it
+    ends. A send that wrote no prompt, or whose connection closed, is still lost and sent again as
+    before.
+time: 2026-12-04T05:50:41Z
+custom:
+    Issue: INFRA-7662

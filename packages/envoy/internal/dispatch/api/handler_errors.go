@@ -210,6 +210,17 @@ func (s *server) writeHandlerError(w http.ResponseWriter, r *http.Request, err e
 		WriteJSON(w, status, open.body(code))
 		return
 	}
+	// A version write whose document's latest version still owes its block index, which the write
+	// pays before its own transaction and could not (docs.ErrBlockIndexOwed): the payment failed,
+	// or another write left an owed version after each try. Checked ahead of documentErrorAnswer so
+	// a payment failure whose cause wraps a document error (such as docs.ErrServiceUnavailable)
+	// stays 409 EARLIER_VERSION_INDEX_OWED with Retry-After rather than 503. The requested next
+	// version was not written, and the same write can be sent again at once.
+	if message, refused := refusalWords[*docs.BlockIndexOwedError](err, docs.ErrBlockIndexOwed); refused {
+		w.Header().Set("Retry-After", strconv.Itoa(earlierVersionIndexOwedRetryAfter))
+		writeError(w, r, apicode.EarlierVersionIndexOwed, message)
+		return
+	}
 	documentCode, documentMessage, documentError := documentErrorAnswer(err)
 	switch {
 	case documentError && documentCode == apicode.DocServiceUnavailable:

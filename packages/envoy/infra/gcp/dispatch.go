@@ -635,16 +635,16 @@ type DispatchArgs struct {
 	// Unset, the SOCKS5 path renders as it does today, for a deployment whose NATS hub is outside
 	// this cluster.
 	NatsInCluster *bool `pulumi:"natsInCluster,optional"`
-	// NatsReplicas is the number of copies JetStream keeps of every stream and bucket, from 1 to
-	// bus.MaxReplicas: ENVOY_NATS_REPLICAS on the app's and the listener's containers, which every
-	// Envoy program of a deployment carries alike. It is not replicas, the app Deployment's pod
-	// count above: more than one copy needs a clustered NATS, which no pod count gives. Unset
-	// renders nothing and both binaries keep one copy (bus.ParseNATSReplicas).
+	// NatsReplicas is the number of copies JetStream keeps, from 1 to bus.MaxReplicas:
+	// ENVOY_NATS_REPLICAS on the listener's container for the streams and buckets it owns and on
+	// the app's container for the webhook redelivery bucket. It is not replicas, the app
+	// Deployment's pod count above: more than one copy needs a clustered NATS, which no pod count
+	// gives. Unset renders nothing and both binaries default to one copy (bus.ParseNATSReplicas).
 	NatsReplicas *int `pulumi:"natsReplicas,optional"`
-	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the same two
-	// containers. A deployed limit is never lowered, so programs carrying different limits leave
-	// the largest. Unset renders nothing and both binaries set no limit, so a deployed stream keeps
-	// the one it has (bus.ParseStreamMaxBytes).
+	// StreamMaxBytes is the stream's byte limit, at least 1: ENVOY_STREAM_MAX_BYTES on the
+	// dispatch-listener's container alone, since the listener owns the stream.
+	// The listener never lowers a deployed limit, so listeners with different limits leave the
+	// largest. Unset renders nothing and the listener leaves a deployed stream's limit as it is.
 	StreamMaxBytes *int `pulumi:"streamMaxBytes,optional"`
 	// SenderMessagesPerMinute and SenderMessageBurst limit the messages each agent session sends
 	// through the listener: ENVOY_SENDER_MESSAGES_PER_MINUTE, from 1 to 60000, and
@@ -786,6 +786,21 @@ type DispatchArgs struct {
 	ChatModel       *string            `pulumi:"chatModel,optional"`
 	ChatTokenSecret pulumi.StringInput `pulumi:"chatTokenSecret,optional" provider:"secret"`
 
+	// LegionStateTokens are the read-only bearers Dispatch's Legion state intake presents to the
+	// Legion daemon of each project it reads (daemon API contract entry 20261130025255), each the
+	// project's key and the Secret Manager secret's resource path (projects/<project>/secrets/<id>)
+	// whose value is the bearer that daemon's state_token_file holds. All are mounted through one
+	// SecretProviderClass, <hostname>-legion-state-tokens, as the files of
+	// /var/run/secrets/legion-state-tokens named by the project keys, the directory
+	// DISPATCH_LEGION_STATE_TOKEN_DIR names, each under a grant of its own
+	// (<hostname>-legion-state-token-<key>-accessor) the app's Deployment waits for. The CSI driver
+	// writes the files when a pod starts, and the cluster turns on no Secret Manager rotation, so a
+	// new version reaches Dispatch only when its pods restart: after a rotation, restart the
+	// project's daemon and then Dispatch. A key that is no Dispatch project key, a key named twice
+	// and an entry with no secret are refused. Unset renders nothing, and the intake's reads present
+	// no credential.
+	LegionStateTokens []DispatchLegionStateTokenArgs `pulumi:"legionStateTokens,optional"`
+
 	// The embedder's endpoint takes exactly one credential. AzureEmbedKeySecret is the key form:
 	// the Secret Manager secret's resource path (projects/<project>/secrets/<id>) holding the
 	// deployment's API key, mounted through the Secret Manager CSI driver as the file
@@ -837,6 +852,55 @@ type DispatchClusterArgs struct {
 // Annotate names the type gcp:DispatchCluster in the schema, for the reason NATSUserArgs's
 // gives.
 func (c *DispatchClusterArgs) Annotate(a infer.Annotator) { a.SetToken("gcp", "DispatchCluster") }
+
+// DispatchLegionStateTokenArgs is one project's Legion state reader token (legionStateTokens).
+type DispatchLegionStateTokenArgs struct {
+	// Project is the Dispatch project key whose daemon presents this token's value as its
+	// state_token_file, and the name of the file Dispatch reads it from.
+	Project string `pulumi:"project"`
+	// Secret is the Secret Manager secret's resource path whose value is the token.
+	Secret pulumi.StringInput `pulumi:"secret" provider:"secret"`
+}
+
+// Annotate names the type gcp:DispatchLegionStateToken in the schema, for the reason
+// NATSUserArgs's gives.
+func (t *DispatchLegionStateTokenArgs) Annotate(a infer.Annotator) {
+	a.SetToken("gcp", "DispatchLegionStateToken")
+}
+
+// dispatchLegionStateTokenKeys is the project key of each entry of legionStateTokens, in its order.
+// A key that is no Dispatch project key (^[A-Z][A-Z0-9]{1,9}$, the file's name Dispatch reads), a
+// key named twice and an entry with no secret are refused, naming the input and the entry.
+func dispatchLegionStateTokenKeys(tokens []DispatchLegionStateTokenArgs) ([]string, error) {
+	keys := make([]string, 0, len(tokens))
+	for i, token := range tokens {
+		if !dispatchProjectKey(token.Project) {
+			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens[%d].project %q is no Dispatch project key: an upper-case letter, then 1 to 9 upper-case letters or digits", i, token.Project)
+		}
+		if slices.Contains(keys, token.Project) {
+			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens names project %s twice: Dispatch reads one token file for each project", token.Project)
+		}
+		if token.Secret == nil {
+			return nil, core.InputErrorf("legionStateTokens", "legionStateTokens[%d] (%s) names no secret: the Secret Manager secret whose value is that project's token", i, token.Project)
+		}
+		keys = append(keys, token.Project)
+	}
+	return keys, nil
+}
+
+// dispatchProjectKey reports whether key is a Dispatch project key: an upper-case letter, then 1
+// to 9 upper-case letters or digits.
+func dispatchProjectKey(key string) bool {
+	if len(key) < 2 || len(key) > 10 || key[0] < 'A' || key[0] > 'Z' {
+		return false
+	}
+	for _, c := range key[1:] {
+		if (c < 'A' || c > 'Z') && (c < '0' || c > '9') {
+			return false
+		}
+	}
+	return true
+}
 
 // dispatchSeededInput names the first plain string input that holds an nkey seed. No component
 // input takes an nkey seed here: each value reaches a cloud resource, a Kubernetes object, or the
@@ -1118,6 +1182,8 @@ type dispatchSettings struct {
 	signInWorkspaceDomains                      []string
 	parentStatusRule                            bool
 	legionStatusScope                           bool
+	// legionStateTokens are the project keys of legionStateTokens, in its order, each named once.
+	legionStateTokens                           []string
 	databaseVersion, databaseTier               string
 	databaseAvailabilityType                    string
 	agentSecretsURL, agentSecretsAudience       string
@@ -1488,6 +1554,7 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"signInWorkspaceDomains", len(args.SignInWorkspaceDomains) > 0},
 		{"parentStatusRule", args.ParentStatusRule},
 		{"legionStatusScope", args.LegionStatusScope},
+		{"legionStateTokens", len(args.LegionStateTokens) > 0},
 		{"publicOrigin", args.PublicOrigin != ""},
 		{"servedOrigins", len(args.ServedOrigins) > 0},
 		{"formerOrigins", len(args.FormerOrigins) > 0},
@@ -2590,6 +2657,9 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	s.signInOutside = args.SignInOutside
 	s.parentStatusRule = args.ParentStatusRule
 	s.legionStatusScope = args.LegionStatusScope
+	if s.legionStateTokens, err = dispatchLegionStateTokenKeys(args.LegionStateTokens); err != nil {
+		return dispatchSettings{}, err
+	}
 	s.outsideOrigin = outsideOrigin
 	s.signInPasskey = args.SignInPasskey
 	if len(args.SignInWorkspaceDomains) > 0 {
@@ -2656,9 +2726,8 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 		return dispatchSettings{}, err
 	}
 	s.natsInCluster = args.NatsInCluster != nil && *args.NatsInCluster
-	// The two deployment settings both NATS clients carry, each unset (0) rendering nothing: the
-	// binaries then keep one copy and set no byte limit (bus.ParseNATSReplicas,
-	// bus.ParseStreamMaxBytes).
+	// Both containers take the replica count; only the listener takes the stream's byte limit.
+	// Each unset input stays 0 here and renders no environment variable.
 	if args.NatsReplicas != nil {
 		replicas := *args.NatsReplicas
 		switch {

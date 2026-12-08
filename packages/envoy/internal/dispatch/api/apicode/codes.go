@@ -176,6 +176,7 @@ var (
 	AssigneeNotAllowed             = both("ASSIGNEE_NOT_ALLOWED", http.StatusBadRequest)
 	AuthorSessionOrProjectConflict = both("AUTHOR_SESSION_OR_PROJECT_CONFLICT", http.StatusBadRequest)
 	AuthorSessionOrProjectRequired = both("AUTHOR_SESSION_OR_PROJECT_REQUIRED", http.StatusBadRequest)
+	BlockIndexOwed                 = both("BLOCK_INDEX_OWED", http.StatusConflict)
 	BlockedByInput                 = both("BLOCKED_BY_INPUT", http.StatusBadRequest)
 	BroadcastEmpty                 = both("BROADCAST_EMPTY", http.StatusBadRequest)
 	BroadcastInput                 = both("BROADCAST_INPUT", http.StatusBadRequest)
@@ -218,6 +219,9 @@ var (
 	DocumentWriterNotArchitect = both("DOCUMENT_WRITER_NOT_ARCHITECT", http.StatusForbidden)
 	DueDateInput               = both("DUE_DATE_INPUT", http.StatusBadRequest)
 	DurationInput              = both("DURATION_INPUT", http.StatusBadRequest)
+	// EarlierVersionIndexOwed refuses a version write, with Retry-After, whose document's latest
+	// version still owes its block index and which could not pay it first (docs.ErrBlockIndexOwed).
+	EarlierVersionIndexOwed    = both("EARLIER_VERSION_INDEX_OWED", http.StatusConflict)
 	EditLostToConcurrentChange = both("EDIT_LOST_TO_CONCURRENT_CHANGE", http.StatusConflict)
 	EditQueueFull              = both("EDIT_QUEUE_FULL", http.StatusTooManyRequests)
 	EnvoyRefilling             = both("ENVOY_REFILLING", http.StatusServiceUnavailable)
@@ -226,6 +230,7 @@ var (
 	ExcludeIssueInput          = both("EXCLUDE_ISSUE_INPUT", http.StatusBadRequest)
 	ExternalLinkTaken          = both("EXTERNAL_LINK_TAKEN", http.StatusConflict)
 	ExternalProjectMismatch    = both("EXTERNAL_PROJECT_MISMATCH", http.StatusBadRequest)
+	FaultInput                 = both("FAULT_INPUT", http.StatusBadRequest)
 	FeatureOff                 = both("FEATURE_OFF", http.StatusNotFound)
 	FileMissing                = both("FILE_MISSING", http.StatusInternalServerError)
 	FindCrossesSpan            = both("FIND_CROSSES_SPAN", http.StatusBadRequest)
@@ -353,6 +358,7 @@ var (
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput      = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -361,6 +367,13 @@ var (
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
+	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
+	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
+	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
+	// the event that carries its UUID, so the two spellings change together: no mechanism shares a
+	// value between the two Go modules.
+	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the
 	// priority stores now: somebody else wrote it after the writer's edit began, and the patch
 	// would write over that change unseen (the api package's priorityChangedRefusal).
@@ -638,11 +651,17 @@ var (
 // row is served in both versions by one declaration), while every route of the /api/v1 table
 // keeps the answer it gave.
 var (
+	MapTooLarge = both("MAP_TOO_LARGE", http.StatusUnprocessableEntity)
 	// StepNotFound is a step record's {id} that no record holds, under a write that does not
 	// name the run's identity and so cannot make one (StepMissing). The step, rating and
 	// experiment routes of the /api/v1 table answer that write 400 STEP_INPUT; the commits row,
 	// PUT /issues/{key}/steps/{id}/commit-set, answers it 404 STEP_NOT_FOUND at both its paths.
 	StepNotFound = both("STEP_NOT_FOUND", http.StatusNotFound)
+	// ServiceCallerRequired refuses a read that only a service may make to an authenticated caller
+	// whose credential its rule does not admit: GET /api/v2/covered-repositories and its /api/v1
+	// path, whose set holds the repositories of private projects. The rule is the api package's
+	// provesServiceAlone (covered_repositories.go).
+	ServiceCallerRequired = both("SERVICE_CALLER_REQUIRED", http.StatusForbidden)
 )
 
 // The codes only /api/v2 answers.

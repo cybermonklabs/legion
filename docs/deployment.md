@@ -873,7 +873,7 @@ under the operator's `HOME`, it finds that config as a parent directory's config
 record and exits 1, and boot refuses with `scrub the private tmux server's environment: … not
 trusted`. Put a real tmux binary first on the daemon's `PATH`
 (`mise which tmux` prints its install path), as the live proofs do with `real_bin_path`
-(`scripts/e2e/README.md`).
+(`scripts/e2e/docs/lib/rig.md`).
 
 The private server reads no tmux configuration file: the command that starts it carries
 `-f /dev/null`, so the server's start does not run, or wait for, the operator's `~/.tmux.conf`
@@ -1645,6 +1645,10 @@ The instance lock of `legion start` is still a file on each machine, claim recor
    for the look its own `wake_at` asked for among them) is left to wake. From then on a resume
    over a locator of the other runtime is refused, and a tmux daemon pointed at a store a
    Kubernetes daemon still drives waits at least 90 seconds for that daemon's hold and then stops, with or without `take_over`.
+
+`legion project release` does not serve this move. It releases a project's pods for a move between
+Kubernetes clusters, and no test boots a daemon of the tmux runtime after a release, so take step 1
+by hand as it says (`docs/kubernetes.md`, "Releasing a project's pods").
 
 ## Rotating broker-held App keys
 

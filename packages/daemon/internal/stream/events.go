@@ -114,17 +114,24 @@ type PromptResult struct {
 
 // LateRefusal is OMP answering `{success:false}` for a prompt it had already answered
 // `{success:true}` — its busy answer once it finds a turn it did not start, and whatever a prompt
-// that failed before any turn began says (worker-rpc.ts:359-368). DeliveryID is the delivery that
-// prompt carried, so a delivery the supervisor counted as started by a turn that was never its own
-// can be taken back. A refusal OMP gave while no daemon was connected reaches the next connection
-// from the shim's backlog; the prompt's request id names its delivery, so it is a LateRefusal
-// there too. Error is OMP's reason, verbatim, for the log, and Outcome the member minted here from
-// the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
+// that failed before any turn began says (worker-rpc.ts:359-368). It is pushed too for a refusal
+// of the connection's unanswered prompt, the last one whose wait for its answer ran out after its
+// frame was written, which Oh My Pi may still have parked and later refuse (Conn.answer). DeliveryID
+// is the delivery that prompt carried, so a delivery the supervisor counted as started by a turn
+// that was never its own, or a prompt it holds, can be taken back. A refusal OMP gave while no
+// daemon was connected reaches the next connection from the shim's backlog; the prompt's request
+// id names its delivery, so it is a LateRefusal there too. Each kind carries that request id
+// (RequestID). Error is OMP's reason, verbatim, for the log, and Outcome the member minted here
+// from the code beside it (PromptRefusalOutcome), which is what the supervisor decides on.
 type LateRefusal struct {
 	Claim      claim.Token
 	DeliveryID string
 	Error      string
 	Outcome    runtime.Outcome
+	// RequestID is the request id of the prompt the refusal refuses (the response's id), which
+	// every LateRefusal carries, so the supervisor counts the refusal against that prompt alone and
+	// never against a later send of the same delivery (supervise.StreamLateRefusal's RequestID).
+	RequestID string
 	// Replayed is a refusal for a prompt this connection did not send, read from the shim's
 	// backlog: it answers a prompt an earlier connection sent.
 	Replayed bool

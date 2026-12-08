@@ -79,7 +79,9 @@ func TestAReviewStuckNoticeNamesTheReviewersAgent(t *testing.T) {
 // engine reach that claim: the boot's resume of a suspended phase owner starts it, the silence
 // watch reads its run, and the catch-up of its ready sends it the work of the entry it stands
 // behind. A token derived from the role names `…-tester`, a claim that does not exist, so none of
-// the three finds a run.
+// the three finds a run. The boot's resume of a claim the daemon suspended by rule names that
+// claim on its start, behind its entry as level with it (startSuspendedOwner), since the outbox
+// acts on the claim a row names and a start that names none reaches the tester's own token.
 func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: entryIssue, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
@@ -129,6 +131,22 @@ func TestASuspendedAgentOnItsSecondRoleIsResumedAndWatched(t *testing.T) {
 			t.Fatalf("apply the boot: %v", err)
 		}
 		sentTheEntry(t, pool, "the boot")
+		if start := superviseRowsOf(t, pool, entryIssue, "start")[0]; start.Claim != keyed {
+			t.Fatalf("the boot's start names the claim %q, want %s, the tester's step's agent", start.Claim, keyed)
+		}
+	})
+
+	t.Run("the boot resumes it level with its entry", func(t *testing.T) {
+		pool := seed(t, "suspended", "daemon")
+		seedGivenEntry(t, pool, keyed, seededEntry)
+		engine := testEngine(config.DesignGateRootIssues, nil)
+		if _, err := intake.ApplyFact(t.Context(), pool, "daemon", "boot:LEGION:1", intake.DaemonBooted{Boot: 1}, engine, admissionStub{}); err != nil {
+			t.Fatalf("apply the boot: %v", err)
+		}
+		starts := superviseRowsOf(t, pool, entryIssue, "start")
+		if len(starts) != 1 || starts[0].Role != claim.RoleTester || starts[0].Claim != keyed || !starts[0].ResumeTask || starts[0].Entry != 0 || !starts[0].RuleResume {
+			t.Fatalf("the boot queued %+v, want the one resume start of the tester's step, naming %s, at entry 0, marked ruleResume", starts, keyed)
+		}
 	})
 
 	t.Run("the silence watch reads its run", func(t *testing.T) {

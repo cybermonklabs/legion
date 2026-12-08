@@ -40,3 +40,81 @@ func TestUntilIsAWaitThatNamesItsMoment(t *testing.T) {
 		}
 	}
 }
+
+func TestARoutineWaitIsTheWaitItMarks(t *testing.T) {
+	held := New("the project release holds every start until the daemon's next boot")
+	routine := Routine(held)
+	if !errors.Is(routine, ErrWaiting) || !errors.Is(routine, held) {
+		t.Fatalf("a routine wait matches ErrWaiting %t and its own sentinel %t, want both", errors.Is(routine, ErrWaiting), errors.Is(routine, held))
+	}
+	if routine.Error() != held.Error() {
+		t.Fatalf("a routine wait's message = %q, want the wait's, %q", routine.Error(), held.Error())
+	}
+	at := time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
+	parked := Routine(Until(at, "a delivery waits for its launch's turn"))
+	if got, ok := UntilAt(parked); !ok || !got.Equal(at) {
+		t.Fatalf("UntilAt of a routine Until = %s, %v; want %s, true", got, ok, at)
+	}
+	for name, err := range map[string]error{
+		"a routine wait":                 routine,
+		"a routine Until":                parked,
+		"a routine wait wrapped with %w": fmt.Errorf("launch LEGION-209: %w", routine),
+		"a routine wait joined":          errors.Join(routine),
+		"a joined routine wait wrapped":  fmt.Errorf("retire LEGION-209: %w", errors.Join(parked)),
+		"a wrapped routine wait wrapped": fmt.Errorf("outbox row 7: %w", fmt.Errorf("start: %w", routine)),
+	} {
+		if !OnlyRoutine(err) || !errors.Is(err, ErrWaiting) {
+			t.Errorf("%s: OnlyRoutine = %t, a wait = %t; want both", name, OnlyRoutine(err), errors.Is(err, ErrWaiting))
+		}
+	}
+	if joined := errors.Join(errors.New("the store did not answer"), routine); OnlyRoutine(joined) || !errors.Is(joined, ErrWaiting) {
+		t.Errorf("a routine wait joined to a fault: OnlyRoutine = %t, a wait = %t; want a wait that is not routine: the fault beside it is no wait nobody has to act on",
+			OnlyRoutine(joined), errors.Is(joined, ErrWaiting))
+	}
+	if got, ok := UntilAt(fmt.Errorf("retire LEGION-209: %w", errors.Join(parked))); !ok || !got.Equal(at) {
+		t.Fatalf("UntilAt of a routine Until joined and wrapped = %s, %v; want %s, true", got, ok, at)
+	}
+	refusal := errors.New("the project release holds every pod of the project until the daemon's next boot")
+	if marked := Routine(refusal); !OnlyRoutine(marked) || errors.Is(marked, ErrWaiting) || !errors.Is(marked, refusal) {
+		t.Fatalf("a marked refusal is routine %t, a wait %t, the refusal %t; want routine, no wait, the refusal",
+			OnlyRoutine(marked), errors.Is(marked, ErrWaiting), errors.Is(marked, refusal))
+	}
+}
+
+func TestOnlyRoutineIsEveryErrorInTheChainMarked(t *testing.T) {
+	held := Routine(New("the project release holds every start until the daemon's next boot"))
+	parked := Routine(Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn"))
+	for name, err := range map[string]error{
+		"a routine wait":                        held,
+		"a routine wait wrapped with %w":        fmt.Errorf("launch LEGION-209: %w", held),
+		"a routine wait joined":                 errors.Join(held),
+		"a routine wait joined to another":      errors.Join(held, parked),
+		"two routine waits joined and wrapped":  fmt.Errorf("retire LEGION-209: %w", errors.Join(fmt.Errorf("check: %w", held), parked)),
+		"two routine waits wrapped with two %w": fmt.Errorf("%w; %w", held, parked),
+	} {
+		if !OnlyRoutine(err) {
+			t.Errorf("OnlyRoutine(%s) = false, want true: every error in it is marked", name)
+		}
+	}
+	for name, err := range map[string]error{
+		"a routine wait joined to a failure":         errors.Join(held, errors.New("the store did not answer")),
+		"a routine wait joined to a plain wait":      errors.Join(held, New("start waits for a turn")),
+		"a wrapped routine wait joined to a failure": fmt.Errorf("retire LEGION-209: %w", errors.Join(errors.New("the store did not answer"), held)),
+		"a routine wait and a failure with two %w":   fmt.Errorf("%w; %w", held, errors.New("the store did not answer")),
+	} {
+		if OnlyRoutine(err) {
+			t.Errorf("OnlyRoutine(%s) = true, want false: a mark is in the chain, beside an error without one", name)
+		}
+	}
+	for name, err := range map[string]error{
+		"a plain wait":         New("start waits for a turn"),
+		"a wrapped plain wait": fmt.Errorf("launch LEGION-209: %w", Errorf("start of %s waits", "LEGION-209")),
+		"a plain Until":        Until(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC), "a delivery waits for its launch's turn"),
+		"a failure":            errors.New("GitHub refused"),
+		"nil":                  nil,
+	} {
+		if OnlyRoutine(err) {
+			t.Errorf("OnlyRoutine(%s) = true, want false: nothing marked it", name)
+		}
+	}
+}

@@ -508,8 +508,18 @@ function visits(seed: Seeded, dist: Dist): readonly Visit[] {
       url: `${issue}/conversation`,
     },
     {
+      // The child's row of the list, and the child's card on the map above it, which the map's own
+      // chunk draws: the list is read alone, since the card carries the child's title too.
+      loads: ["issue-map"],
       route: "/issues/:key/*",
-      shows: (page) => [page.locator("#issue-children-panel").getByText(shown.child)],
+      shows: (page) => [
+        page.locator("#issue-children-panel > ul > li").getByText(shown.child),
+        page
+          .locator("#issue-children-panel")
+          .getByTestId("issue-map")
+          .locator("[data-map-card]")
+          .getByText(shown.child, { exact: true }),
+      ],
       url: `${issue}/children`,
     },
     {

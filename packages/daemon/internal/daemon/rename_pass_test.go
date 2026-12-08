@@ -700,7 +700,8 @@ type closingRuntime struct {
 	stopped int
 }
 
-func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error)) error {
+func (r *closingRuntime) SuspendIssue(ctx context.Context, _, _ string, authorize func(context.Context) (bool, error),
+	_ ...func(context.Context, runtime.ActRead) error) error {
 	act, err := authorize(ctx)
 	if err == nil && act {
 		r.stopped++

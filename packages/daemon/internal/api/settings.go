@@ -22,11 +22,13 @@ import (
 
 // Settings is the daemon's resolved legion.yaml as `GET /legion/v1/state` carries it (contract
 // 35): the values the daemon runs on, defaults included (a file that omits `review_round_cap`
-// answers 3), keyed as the file is. The route is unauthenticated, so the audience is every pod of
-// the deployment and anything else that reaches the daemon's API port; the block therefore leaves
-// out every credential, every source of one (a secretsd or Secret key, a key command) and every
-// path of a file holding one, and carries only what every pod may already know. Of the strings it
-// carries, the four address keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
+// answers 3), keyed as the file is. The route answers only a credential of the daemon (contract
+// entry 20261130025255), but every registered role's own secret is one, beside the operator's
+// bearer and the read-only bearer Dispatch presents and keeps what it reads with, so the audience
+// is every pod of the project and Dispatch; the block therefore leaves out every credential, every
+// source of one (a secretsd or Secret key, a key command) and every path of a file holding one,
+// and carries only what every pod may already know. Of the strings it carries, the four address
+// keys (`daemon_url`, `envoy_url`, `nats_urls`, `dispatch_url`) ride
 // endpointOf, which shows one with userinfo by its scheme and `[a URL with credentials]`; a
 // URL form rides it too (PluginSourceOf), losing its userinfo, query and fragment; and
 // `runtime.kubernetes.agent_secrets.url` rides as written, since the loader refuses userinfo, a
@@ -556,8 +558,8 @@ type CapabilitiesSettings struct {
 // HookSettings is one `hooks` entry as the state shows it: the hook's name, the event it stands
 // on, the moves back it selects, how many of them fire it, the roles its words are put in front
 // of, and the path those words are read from. The words themselves are never shown — neither the
-// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because this route
-// authenticates nobody and serves the path of `instructions` rather than its text.
+// `prompt` a hook writes inline nor the text of the file `prompt_file` names — because every registered
+// session reads this route, which serves the path of `instructions` rather than its text.
 type HookSettings struct {
 	Name string `json:"name"`
 	On   string `json:"on"`
@@ -585,9 +587,9 @@ type RoleSettings struct {
 	PromptFile string `json:"prompt_file"`
 }
 
-// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of an
-// unauthenticated route may read, and no credential, credential source or credential file path
-// (Settings). Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
+// SettingsOf is cfg as the state shows it: every setting of the resolved file the audience of the
+// state route may read (Settings), and no credential, credential source or credential file path.
+// Of the URLs it emits, the four address keys ride endpointOf and a plugin source in
 // URL form rides PluginSourceOf, so no userinfo reaches the wire; `agent_secrets.url` is the one
 // URL that rides as written, which the loader has made safe by refusing userinfo, a path, a query
 // and a fragment on it (internal/config/kubernetes.go, readAgentSecrets). Every slice and map it

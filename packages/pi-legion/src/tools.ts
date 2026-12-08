@@ -29,6 +29,7 @@ import {
   type DaemonRestartRetry,
   type LegionDaemonClient,
   retryWhileDaemonRestarts,
+  type StateReader,
 } from "@legion/pi-shared/daemon-client";
 import type { HandoffReporter } from "@legion/pi-shared/handoff-record";
 import {
@@ -64,10 +65,13 @@ export interface LegionClaimToolSession extends ClaimCapability {
 }
 
 /** The controller's session: no tree, no issue; its grants are minted with its registration's
- * secret (`controllerGrant`, the `/grants` controller-session form). */
+ * secret (`controllerGrant`, the `/grants` controller-session form), and its state reads present
+ * `reader`, the controller's claim token and that secret (daemon API contract entry
+ * 20261130025255). */
 export interface LegionControllerToolSession {
   readonly kind: "controller";
   readonly sessionID: string;
+  readonly reader: StateReader;
 }
 
 export type LegionToolSession = LegionClaimToolSession | LegionControllerToolSession;
@@ -1022,7 +1026,9 @@ export function createLegionTool(deps: {
         "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
         "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
-        "not have (VERSION_NOT_IN_DISPATCH), a version below the plan in force (PLAN_VERSION_OLD; the plan in force given " +
+        "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
+        "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +
+        "(PLAN_VERSION_OLD; the plan in force given " +
         "again is answered as taken, and adds you to its givers), another document than the plan " +
         "in force (PLAN_DOCUMENT_CHANGED), a document of another issue (ARTIFACT_NOT_ON_ISSUE), an issue outside your tree " +
         "(ISSUE_OUTSIDE_TREE), an issue the daemon has not recorded whose Dispatch status is not triage, backlog, icebox or todo " +
@@ -1071,7 +1077,13 @@ export function createLegionTool(deps: {
         "Before the done of a fold, make each issue that is blocked_by the child wait on the carrier instead. " +
         "Done starts those issues, and the Referenced by list of dispatch read names each of them as blocks, or as blocked_by in an older dispatch. " +
         "Before done on a running child, have its worker push the work that the carrier needs. " +
-        "Done ends the worker's turn and the pod at once, but keeps the agent and session of a retro it starts or finds running. " +
+        "Done stops workers the close does not keep. " +
+        "It keeps the agent and session of a retro it starts or finds open. " +
+        "A merged child's production-check worker is also kept. " +
+        "The pod stays while an agent it keeps still needs it. " +
+        "A move out of the workflow keeps the running turn of any agent it keeps. " +
+        "The daemon tells a kept phase turn that its phase work stops. " +
+        "For a retro's agent, the notice also says the retro follows. " +
         "Unless the work of the child's open pull request should land, close that pull request with your own App (gh pr close). " +
         "When it is in the merge queue, first take it out (GraphQL dequeuePullRequest). " +
         "Do this before done, or at once after a done that you wrote first. " +
@@ -1261,7 +1273,8 @@ export function createLegionTool(deps: {
         "other role stops with its conversation kept, an idle one at once and one in a turn when that turn ends, and the " +
         "pause deletes no pod. Each task, notice and wake for a stopped role waits for the resume. The answer is the " +
         "pause: its id, since, by and reason. The daemon refuses a second pause (PROJECT_ALREADY_PAUSED, naming the " +
-        "pause that stands) and a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting). " +
+        "pause that stands), a pause its configuration cannot hold (PAUSE_UNAVAILABLE, naming the setting) and a pause " +
+        "while a project release runs (PROJECT_RELEASING, naming the release). " +
         "resume ends the pause whoever made it, the operator's included. Each role the pause held something for then " +
         "starts once, at the daemon's wake pacing, and every other role it stopped stays stopped until its next wake. " +
         "The answer is the pause with endedAt and endedBy, and released, how many held rows the resume let out. The " +
@@ -1342,7 +1355,8 @@ export function createLegionTool(deps: {
           if (operation === "read_build") {
             return jsonSuccess(await readBuild({ daemon: client, build: BUILD }));
           }
-          if (operation === "read_state") return readState(await client.state(), parameters);
+          if (operation === "read_state")
+            return readState(await client.state(active.reader), parameters);
           if (isAgentAction(operation)) {
             // Validated whole before its grant is minted with the registration's secret. The
             // daemon decides which agents it reaches.

@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test";
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 
+import { installResizeObserver } from "../__tests__/scroll-box";
 import { TABLE_SHELL } from "../__tests__/table-shell";
+import { overflowing } from "../features/issue-page/words-scroll-fixtures";
+import { SCROLLER_LABELS } from "./scroller-labels";
 import {
   TableBody,
   TableCell,
@@ -24,14 +27,15 @@ const SHELL_CSS =
   ".sticky{position:sticky}.py-3{padding-top:0.75rem;padding-bottom:0.75rem}" +
   ".py-1{padding-top:0.25rem;padding-bottom:0.25rem}" +
   ".py-0\\.5{padding-top:0.125rem;padding-bottom:0.125rem}" +
-  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}";
+  ".border{border-style:solid;border-width:1px}.rounded{border-radius:0.25rem}" +
+  ".overflow-x-auto{overflow-x:auto}";
 
-function withStylesheet(body: () => void): void {
+async function withStylesheet(body: () => void | Promise<void>): Promise<void> {
   const style = document.createElement("style");
   style.textContent = SHELL_CSS;
   document.head.appendChild(style);
   try {
-    body();
+    await body();
   } finally {
     style.remove();
   }
@@ -139,8 +143,8 @@ test("a head cell carries the caller's own attributes through", () => {
   }
 });
 
-test("the head stays at the top of the box only when the caller asks for it", () => {
-  withStylesheet(() => {
+test("the head stays at the top of the box only when the caller asks for it", async () => {
+  await withStylesheet(() => {
     const loose = render(
       <TableShell label="Per day">
         <TableHead>
@@ -182,8 +186,8 @@ test("the head stays at the top of the box only when the caller asks for it", ()
   });
 });
 
-test("the compact density draws a shorter cell than the comfortable one", () => {
-  withStylesheet(() => {
+test("the compact density draws a shorter cell than the comfortable one", async () => {
+  await withStylesheet(() => {
     // happy-dom reports the computed length in pixels: 0.75rem and 0.25rem at the 16px root.
     for (const [size, padding] of [
       ["comfortable", "12px"],
@@ -211,8 +215,8 @@ test("the compact density draws a shorter cell than the comfortable one", () => 
   });
 });
 
-test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", () => {
-  withStylesheet(() => {
+test("the tight density pads a cell half as much as the compact one, in a box with a rounded border", async () => {
+  await withStylesheet(() => {
     const view = render(
       <TableShell label="Per day" size="tight" stickyHead>
         <TableHead>
@@ -310,4 +314,46 @@ test("a box whose rows hold no control takes no tabindex at any density", () => 
       view.unmount();
     }
   }
+});
+
+// A table box that holds no control keeps the browser's default Tab stop and takes region +
+// SCROLLER_LABELS.table while it overflows; it drops both when it fits or when holdsControls turns
+// on (taking tabindex -1 instead).
+test("a box whose rows hold no control takes region and table label while overflowing, and drops them when it fits or holds controls", async () => {
+  await withStylesheet(async () => {
+    const sizes = installResizeObserver();
+    let restore = overflowing(TABLE_SHELL);
+    try {
+      const view = render(<Removable rows={[]} />);
+      try {
+        // The box is named in the microtask after the commit that draws it.
+        await act(async () => {});
+        expect(shell().hasAttribute("tabindex")).toBe(false);
+        expect(shell().getAttribute("role")).toBe("region");
+        expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+
+        // Content fits after a resize: label and role go back.
+        restore();
+        restore = () => {};
+        sizes.resize(shell());
+        expect(shell().getAttribute("role")).toBeNull();
+        expect(shell().getAttribute("aria-label")).toBeNull();
+
+        // Overflows again, then rows with controls arrive: tabindex -1 and unnamed.
+        restore = overflowing(TABLE_SHELL);
+        sizes.resize(shell());
+        expect(shell().getAttribute("aria-label")).toBe(SCROLLER_LABELS.table);
+        view.rerender(<Removable rows={["CORE"]} />);
+        expect(shell().getAttribute("tabindex")).toBe("-1");
+        expect(shell().getAttribute("role")).toBeNull();
+        expect(shell().getAttribute("aria-label")).toBeNull();
+      } finally {
+        view.unmount();
+      }
+      expect(sizes.live()).toBe(0);
+    } finally {
+      restore();
+      sizes.restore();
+    }
+  });
 });

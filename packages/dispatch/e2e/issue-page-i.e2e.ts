@@ -1,6 +1,8 @@
 /** @stack real the server's reads fold the outline; read marks and typed words persist */
 import AxeBuilder from "@axe-core/playwright";
 import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
+import { KEPT_SCROLLER } from "../web/src/components/scroll-box-names";
+import { SCROLLER_LABELS, STAGED_DOCUMENT_LABEL } from "../web/src/components/scroller-labels";
 import { ownWords } from "../web/src/features/issue/decision-words";
 import { firstLineOf } from "../web/src/features/issue-page/first-line";
 import {
@@ -51,7 +53,7 @@ import {
   resolveComment,
 } from "./api";
 import { countDocumentSockets, cursorLabel } from "./editor";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import {
   seedNoChildren,
   seedReplyNesting,
@@ -133,6 +135,12 @@ import {
 import { composerField } from "./issue-page-l";
 import { withIssuePage } from "./issue-page-option";
 import { expectIssueReference } from "./reference-surfaces";
+import {
+  expectMarkedBoxIsNamedStop,
+  expectNoUnnamedScrollStop,
+  expectRunsPast,
+  walkTabStops,
+} from "./scroll-box-stops";
 import { expect, test } from "./test";
 import { expectLoadSettled, watchApiRequests } from "./traffic";
 import { assertPageFits } from "./unclipped";
@@ -3727,7 +3735,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     await expect(
       focused,
       "the code block's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(CONTROL_LABELS.scrolls_code);
+    ).toHaveAccessibleName(SCROLLER_LABELS.code);
 
     // On the code block the keys that scroll a box are the browser's: Right scrolls it sideways
     // with the focus still on it, and End, which the browser scrolls by in the other direction
@@ -3789,7 +3797,7 @@ test("Tab from the focused row stops on its code block and its table, then leave
     await expect(
       focused,
       "the table's tab stop is not named for what it holds"
-    ).toHaveAccessibleName(CONTROL_LABELS.scrolls_table);
+    ).toHaveAccessibleName(SCROLLER_LABELS.table);
     await page.keyboard.press("Tab");
     await expect
       .poll(() => focusAgainstRow(row), {
@@ -5072,4 +5080,207 @@ test("Tab from a row's editor stops at the references button of the node's own b
       await expect(editable, "Tab out of the editor's box did not end the editing").toHaveCount(0);
     }
   );
+});
+
+/** What a reader can Tab to inside a box: a link, a control, a field, an element with a
+ *  `tabindex` other than -1, and an editable region. */
+const TABBABLE =
+  'a[href], area[href], button, input, select, textarea, iframe, summary, [tabindex]:not([tabindex="-1"]), [contenteditable]:not([contenteditable="false"])';
+
+// @firefox: the engine makes a box that scrolls a Tab stop of its own,
+// holding controls or not.
+// SLOW(>=2s): opening a row's staged document editor on a tall spec, walking every Tab stop on
+// the page, then closing the issue, opening the editor read-only and walking them again.
+test("a tall staged document box makes no unnamed Tab stop @firefox", async ({ browser }) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    const paragraphs = Array.from(
+      { length: 40 },
+      (_unused, index) =>
+        `Paragraph ${index + 1}: the staged editor holds the full document inside a bounded scroll box so the surrounding row stays in view.`
+    );
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A tall staged document",
+        "",
+        "## Problem",
+        "",
+        ...paragraphs.flatMap((line) => [line, ""]),
+        "## Requirements",
+        "",
+        ":::requirement{#r-tall}",
+        "A statement in a tall staged document.",
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue with a tall staged document",
+    });
+    const statement = blockNodeId(await primarySlug(spec.key), "r-tall");
+    await enterNode(page, spec.key, statement, "the statement", { enter: true });
+    const box = nodeRow(page, statement).first().locator("[data-editor-box]");
+    await expect(box, "the staged document editor box is not drawn").toBeVisible();
+    await expect(
+      box.locator('[contenteditable="true"]'),
+      "the staged document editor box holds no editable region"
+    ).toBeVisible();
+    await expectRunsPast(box, "the staged document editor box", { axis: "y" });
+
+    // One reader key satisfies `useNodeEditing`'s post-open watch (`abortOnReaderAct`) so the
+    // walk's start (`askIn`'s `start` in `scroll-box-stops.ts`: it blurs the focused element and
+    // collapses the selection at the start of the body) does not put focus back into the
+    // editable; moving focus to the skip link first keeps the editor open and starts the walk at
+    // the top of the document.
+    await page.keyboard.press("ArrowRight");
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await expect(box, "moving focus outside the tree closed the staged editor").toBeVisible();
+
+    const stops = await walkTabStops(page, { bound: 400 });
+    expectNoUnnamedScrollStop({ "tall staged document box at 1280": stops });
+
+    // Closed, the issue's documents are read-only: the editor opens with no caret and nothing in
+    // the box takes the focus, so a document that runs past the box with no link in it can be
+    // scrolled by the keyboard only through the box itself, which keeps its stop as a region with
+    // a name (`EditorBox`'s `takesTyping`). Enter on the statement's row opens its editor.
+    await patchIssue(spec.key, { status: "done" });
+    const openReadOnly = async (): Promise<void> => {
+      await enterNode(page, spec.key, statement, "the closed issue's statement", { enter: false });
+      await page.keyboard.press("Enter");
+      await expect(
+        box.locator(".dispatch-doc"),
+        "Enter drew no read-only document in the closed issue's statement row"
+      ).toHaveAttribute("data-read-only", "true");
+      await expectRunsPast(box, "the closed issue's staged document box", { axis: "y" });
+    };
+    await openReadOnly();
+    await expect(
+      box.locator(TABBABLE).filter({ visible: true }),
+      "the closed issue's staged document box holds a control a reader can Tab to"
+    ).toHaveCount(0);
+    // Read before the walk: Tab out of the box ends the editing, which takes the box off the page.
+    await expect(box).toHaveRole("region");
+    await expect(box).toHaveAccessibleName(STAGED_DOCUMENT_LABEL);
+    // The document runs past the box, so the box carries the mark that leaves the keys the
+    // browser scrolls it by to the browser (`KEPT_SCROLLER`).
+    await expect(box).toHaveAttribute(KEPT_SCROLLER, "");
+    await expect(
+      page.getByRole("region", { exact: true, name: STAGED_DOCUMENT_LABEL }),
+      "the staged document's name stands on more than one region"
+    ).toHaveCount(1);
+
+    // The box is the closed document's only way to the keyboard, so while it holds the focus the
+    // keys the browser scrolls it by are the browser's: each scrolls the box, moves no row, and
+    // leaves the editing open (`useTreeKeymap.ts`'s `scrollsABlock`).
+    await box.focus();
+    await expect(box, "the read-only staged document box took no focus").toBeFocused();
+    const scrollKeys = [
+      { key: "ArrowDown", way: "down" },
+      { key: "End", way: "down" },
+      { key: "ArrowUp", way: "up" },
+      { key: "Home", way: "up" },
+    ] as const;
+    for (const { key, way } of scrollKeys) {
+      const before = await settledScrollTop(box);
+      await page.keyboard.press(key);
+      await expect(
+        box,
+        `${key} on the read-only staged document box moved the focus off it`
+      ).toBeFocused();
+      await expect(
+        box,
+        `${key} on the read-only staged document box closed the editing`
+      ).toBeVisible();
+      const scrolled = expect.poll(() => box.evaluate((node) => node.scrollTop), {
+        message: `${key} on the read-only staged document box did not scroll it ${way}`,
+      });
+      if (way === "down") await scrolled.toBeGreaterThan(before);
+      else await scrolled.toBeLessThan(before);
+    }
+
+    // The focus that left the box ended the editing, so the walk reads an editor opened again,
+    // and moving the focus to the skip link keeps it open as it did before the keys.
+    await openReadOnly();
+    await page.getByRole("link", { name: "Skip to content" }).focus();
+    await expect(box, "moving focus outside the tree closed the read-only editor").toBeVisible();
+
+    const readOnlyStops = await walkTabStops(page, { bound: 400 });
+    // The box holds no focusable control (read above), so Firefox and Chromium alike make it a
+    // Tab stop of its own.
+    expectMarkedBoxIsNamedStop(
+      readOnlyStops,
+      "[data-editor-box]",
+      "the closed issue's tall staged document box"
+    );
+    expectNoUnnamedScrollStop({ "closed issue's tall staged document box at 1280": readOnlyStops });
+  });
+});
+
+// A box that fits its document is no Tab stop, and a link in the read-only document in it is a
+// control of its row, which the tree's own keys reach from that link: Down there goes to the next
+// row, as it does from any link of a row. The box carries the mark that leaves the keys the
+// browser scrolls by to the browser (`KEPT_SCROLLER`) only while its content runs past it.
+// SLOW(>=2s): seeding a spec, closing the issue and opening a row's read-only document.
+test("Down on a link in a read-only staged document that fits its box moves to the next row", async ({
+  browser,
+}) => {
+  test.setTimeout(120_000);
+  await phase(browser, seedNoChildren, async (page) => {
+    await page.setViewportSize({ height: 720, width: 1280 });
+    const spec = await createIssue({
+      force: true,
+      project: PROJECT,
+      spec: [
+        "# A short staged document",
+        "",
+        "## Requirements",
+        "",
+        ":::requirement{#r-linked}",
+        "A statement that cites [the guide](https://example.com/guide).",
+        ":::",
+        "",
+        ":::requirement{#r-next}",
+        "The statement after it.",
+        ":::",
+        "",
+      ].join("\n"),
+      title: "An issue with a short staged document",
+    });
+    const slug = await primarySlug(spec.key);
+    const linked = blockNodeId(slug, "r-linked");
+    const next = blockNodeId(slug, "r-next");
+
+    // Closed, the issue's documents are read-only: Enter on the statement's row opens its editor
+    // with no caret.
+    await patchIssue(spec.key, { status: "done" });
+    await gotoIssue(page, `/issues/${spec.key}/conversation`);
+    await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
+    await focusRow(page, linked);
+    await page.keyboard.press("Enter");
+    const box = nodeRow(page, linked).first().locator("[data-editor-box]");
+    await expect(
+      box.locator(".dispatch-doc"),
+      "Enter drew no read-only document in the closed issue's statement row"
+    ).toHaveAttribute("data-read-only", "true");
+    await expectRunsPast(box, "the closed issue's short staged document box", {
+      axis: "either",
+      runsPast: false,
+    });
+    await expect(
+      box,
+      "a staged document box that fits its document carries the mark of a scroller that keeps its stop"
+    ).not.toHaveAttribute(KEPT_SCROLLER);
+
+    const link = box.getByRole("link", { name: "the guide" });
+    await expect(link, "the read-only document draws no link").toBeVisible();
+    await link.focus();
+    await expect(link, "the link in the read-only document took no focus").toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(
+      nodeRow(page, next).first(),
+      "Down on a link in a read-only staged document that fits its box did not move to the next row"
+    ).toBeFocused();
+  });
 });

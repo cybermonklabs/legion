@@ -117,6 +117,8 @@ var (
 
 // The conditions of the state the object a request's path names stands in.
 var (
+	// MapWalkTooLarge is an issue map walk that reads more descendants than its bound.
+	MapWalkTooLarge = Condition{"issue map walk too large"}
 	// OwnerIssueClosed is a write a closed issue refuses, into the issue or a row it owns.
 	OwnerIssueClosed = Condition{"issue closed"}
 	// PostWithdrawn is a write that would put text on a post its author deleted, or under it.
@@ -345,6 +347,9 @@ var (
 	BroadcastReachesNobody = Condition{"broadcast reaches no session"}
 	// ReferenceNodeMissing is a reference read of a node nothing holds.
 	ReferenceNodeMissing = Condition{"reference node missing"}
+	// ReferencedBlockIndexOwed is a reference read of a block of a document whose block index is
+	// owed, one no node of a decision or a reading the store holds answers for.
+	ReferencedBlockIndexOwed = Condition{"referenced block index owed"}
 	// RefPrefixAmbiguous is a reference's id written short that two items or more carry.
 	RefPrefixAmbiguous = Condition{"reference prefix ambiguous"}
 	// QuestionSourceWithoutDocument is an ask list's source whose text belongs to no document.
@@ -433,6 +438,10 @@ var (
 	EditPreconditionMalformed = Condition{"edit precondition malformed"}
 	// ConditionalEditsQueued is a conditional edit while the document's queue of them is full.
 	ConditionalEditsQueued = Condition{"conditional edits queued"}
+	// EarlierVersionIndexUnpaid is a version write whose document's latest version still owes its
+	// block index, where the payment the write makes first failed, or another write left an owed
+	// version at each of its tries.
+	EarlierVersionIndexUnpaid = Condition{"earlier version index unpaid"}
 )
 
 // The conditions of an issue's write and of the members of an issue's body.
@@ -471,6 +480,15 @@ var (
 	ParentStatusRuleBroken     = Condition{"parent status would be out of line with child status"}
 	StatusChangeOptionsInvalid = Condition{"status change options or fields invalid"}
 	StatusCascadeNeedsBrowser  = Condition{"closing descendants requires a signed-in browser"}
+	// StatusWriteInputInvalid is a marked status write's body (POST
+	// /api/v2/issues/{key}/status-writes) without status or expected_sequence, or whose write_id
+	// is no UUID: the write stores write_id on its own event, so it writes nothing without the
+	// three.
+	StatusWriteInputInvalid = Condition{"marked status write without status, expected sequence or a uuid write id"}
+	// WriteIDCarried is a marked status write whose write_id an event already carries, on that
+	// issue or another: the unique key of event_write_ids, which the write's own transaction meets,
+	// refuses it, so the transaction writes no event.
+	WriteIDCarried = Condition{"marked status write whose uuid an event already carries"}
 	// RankInvalid is a rank a write refuses: an issue's rank, or a priority's, naming no neighbour
 	// or one it cannot land beside.
 	RankInvalid           = Condition{"rank invalid"}
@@ -736,6 +754,11 @@ var (
 	// of: GET /api/v2/artifacts/{id}/changes's version_from and version_to, each answered as GET
 	// /api/v1/artifacts/{id}/changes answers its from and to, since the path names no version.
 	QueryVersionMissing = Condition{"query version missing"}
+	// QueryVersionStoresFile is a version a request's query names that stores a file's bytes and
+	// no Markdown, one a document holds from before a Markdown upload made the file or the image
+	// it was that document: GET /api/v2/artifacts/{id}/changes's version_from and version_to,
+	// which compare two versions' Markdown.
+	QueryVersionStoresFile = Condition{"query version stores a file"}
 	// ArtifactNotDocument is an artifact a route reads as a document that is a file or an image.
 	ArtifactNotDocument = Condition{"artifact not a document"}
 	// QueryProjectMalformed is a project a request's query names that is no project key: the
@@ -754,6 +777,11 @@ var (
 	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
 	// belongs to the deployment is refused the same code in front of its handler, from its class.
 	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
+	// CallerProvesNoService is a read only a service may make, from an authenticated caller whose
+	// credential its rule does not admit: GET /api/v2/covered-repositories, whose set holds the
+	// repositories of private projects. The handler decides it from the caller it resolves, by
+	// the api package's provesServiceAlone, before it reads anything.
+	CallerProvesNoService = Condition{"caller proves no service"}
 	// AdmissionBlocksScoped is the list of every project's admission blocks under a project scope.
 	AdmissionBlocksScoped = Condition{"admission blocks requested under a project scope"}
 )

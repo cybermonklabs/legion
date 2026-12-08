@@ -9,7 +9,9 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
+	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 )
 
 // Every line push.go logs: each message is held once, here, for the code and the tests alike.
@@ -122,7 +124,10 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 // and when the process is stopping. A source deleted since the push answers ErrNoSource, which
 // covers the pushes as any answer does while the process runs, so the worker returns, unless a
 // push recorded after that answer names the source again (a source added again under the same
-// project and repository), which it then imports.
+// project and repository), which it then imports. A flight the worker starts counts its calls to
+// GitHub under the architecture import's caller kind (githubreads.ArchitectureImport), the kind
+// the leased pass's own calls count under, since it is the same import; it records no attempt,
+// as only a leased pass does.
 //
 // One INFO line is logged for each import and one WARN line for each failed one; the failure is
 // already on the source row, as the timer's failures are, so the line is for the operator. A
@@ -136,12 +141,13 @@ func (i *Importer) recordPush(source EnabledSource, branch string) {
 func (i *Importer) importPushes(source EnabledSource) {
 	defer i.running.done()
 	key := syncKey(source.Project, source.Repo)
+	owner := githubrate.WithCaller(i.owner, string(githubreads.ArchitectureImport))
 	for {
 		i.pushMu.Lock()
 		pending := i.pushes[key]
 		newest, branch := pending.at[len(pending.at)-1], pending.branch
 		i.pushMu.Unlock()
-		synced, servedAt, err := i.syncAfter(i.owner, source.Project, source.Repo, newest)
+		synced, servedAt, err := i.syncAfter(owner, source.Project, source.Repo, newest)
 		covered, uncovered, stopping, again := i.coverPushes(key, servedAt, err == nil || errors.Is(err, ErrNoSource))
 		switch {
 		case err == nil:

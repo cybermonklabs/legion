@@ -25,9 +25,27 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// openServerStore opens the server's database at production's pool sizes (store.Open), or for a
+// test process given DISPATCH_TEST_POOL_BUDGET within that budget (store.OpenWithin), whose scaled
+// pool sizes (store.PoolSizes) it logs so a test can read them.
+func openServerStore(ctx context.Context, boot bootConfig) (*store.Store, error) {
+	if boot.PoolBudget == 0 {
+		return store.Open(ctx, boot.DatabaseURL)
+	}
+	database, err := store.OpenWithin(ctx, boot.DatabaseURL, boot.PoolBudget)
+	if err != nil {
+		return nil, err
+	}
+	sizes := database.Pool.Sizes()
+	slog.Info("dispatch: pools scaled to the test connection budget", "budget", boot.PoolBudget,
+		"shared", sizes.Shared, "rooms", sizes.Rooms, "room_appends", sizes.RoomAppends, "leases", sizes.Leases,
+		"outbox", sizes.Outbox, "compaction", sizes.Compaction, "text_trees", sizes.TextTrees, "horizon", sizes.Horizon)
+	return database, nil
+}
+
 func (startup *startupState) openDatabase() {
 	ctx, boot, appCfg := startup.ctx, startup.boot, startup.appCfg
-	database, err := store.Open(ctx, boot.DatabaseURL)
+	database, err := openServerStore(ctx, boot)
 	if err != nil {
 		slog.Error("dispatch: open database", "error", err)
 		os.Exit(1)

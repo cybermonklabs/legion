@@ -131,6 +131,8 @@ func getStatus(ctx context.Context, d *daemon, path string) int {
 	if err != nil {
 		return 0
 	}
+	// The operator's bearer, which a state read needs and the readiness route ignores.
+	request.Header.Set("Authorization", "Bearer "+testOperatorToken)
 	response, err := d.client.Do(request)
 	if err != nil {
 		return 0

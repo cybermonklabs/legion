@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
-	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -103,6 +102,10 @@ type Options struct {
 	DispatchProject string
 	// OperatorToken is the bearer every operator route compares against; empty admits no one.
 	OperatorToken string
+	// StateToken is the read-only bearer GET /legion/v1/state and an issue's record admit beside
+	// the operator's and a registered session's (stateReader): Dispatch's whole read presents it.
+	// It opens no other route; empty admits no service reader.
+	StateToken string
 	// Controller is the project's controller record, which the controller secret route mints,
 	// the claim registration route registers a session on, and the grants route authenticates
 	// the registered session against.
@@ -148,9 +151,9 @@ type Options struct {
 	Backend func(role claim.Role) runtime.Backend
 	// CallerPod is the runtime's pod at a request's address: the uid of the project's pod that
 	// holds addr, and false for an address no pod of the project holds (the Sandbox runtime's
-	// PodAt). GET /legion/v1/state authenticates nobody, so this is how it knows which claims'
-	// plugin asked (contractsFor). Nil is a runtime that runs no pods, whose every caller is served
-	// the state as this contract writes it.
+	// PodAt). It chooses the shape of the state a caller that states no contract is served
+	// (contractsFor), never whether it is served (stateReader). Nil is a runtime that runs no pods,
+	// whose every such caller is served the state as this contract writes it.
 	CallerPod func(addr netip.Addr) (string, bool)
 	// Ready reads the daemon's readiness latch, which GET /readyz answers from: false until the
 	// daemon has built its runtime, installed its launcher acceptor and begun serving this API,
@@ -167,6 +170,19 @@ type Options struct {
 	// first and reaches this for every other failure: while the request is live, and once it has
 	// ended when the call failed with something that is not that ending. Nil is never.
 	Stopping context.Context
+	// ProjectReleaseHolds is whether the daemon's project release holds every start of the
+	// project now (internal/daemon's projectRelease). While it answers true an operator's spawn,
+	// retry, resume and deliver, either door's fresh session and compaction, and the controller's
+	// agent retry, agent resume and pod update, which start or prompt a role, are refused 409
+	// with ProjectReleaseHeldSentence (releaseRefused), and nothing of the claim is asked. A
+	// role's own calls still record their facts: the starts those queue wait in the outbox for
+	// the boot. Nil holds nothing.
+	ProjectReleaseHolds func() bool
+	// ProjectRelease is the daemon's project release (internal/daemon's projectReleaser), which
+	// the operator's `POST` and `GET /legion/v1/operator/project/release` start and read, and to
+	// which a role's ready_for_update naming the running release's ask is handed (readyForUpdate).
+	// Nil answers both routes 500, and hands no answer anywhere but the claim's machine.
+	ProjectRelease ProjectRelease
 	// Drained is done once the daemon's stop has drained the API, or the drain ran out, and ends
 	// every decision a route asked of a machine (decision). A decision in flight at the stop's
 	// start gets the drain to finish, so an operator's suspension whose process is already exiting
@@ -405,7 +421,10 @@ type server struct {
 	dispatchProject string
 	operatorSet     bool
 	operatorHash    [sha256.Size]byte
-	controller      ControllerStore
+	// stateTokenSet and stateTokenHash are Options.StateToken's, as the operator's are.
+	stateTokenSet  bool
+	stateTokenHash [sha256.Size]byte
+	controller     ControllerStore
 	// steps is Options.Steps, resolved: the deployment's design-gate steps, nil never.
 	steps []record.DesignStep
 	// deployment is Options.Deployment, resolved: Legion's own roles where none was given.
@@ -483,10 +502,12 @@ type server struct {
 	// a server that is ready, since a caller that sets no latch is serving already.
 	readiness func() bool
 	// stopping and drained are Options.Stopping and Options.Drained, decisions Options.Decisions.
-	stopping  context.Context
-	drained   context.Context
-	decisions *RouteDecisions
-	log       *slog.Logger
+	stopping       context.Context
+	drained        context.Context
+	decisions      *RouteDecisions
+	releaseHolds   func() bool
+	projectRelease ProjectRelease
+	log            *slog.Logger
 	// otherViews spaces the warning for a state request whose `view` is other than exactly one
 	// `observed` (otherViewWarnings).
 	otherViews otherViewWarnings
@@ -505,10 +526,10 @@ type server struct {
 // only when bind is 0.0.0.0 or ::, as a daemon that runs as a pod binds. The caller owns its
 // lifecycle (ListenAndServe, Shutdown).
 //
-// Three audiences, three kinds of route: the state everyone reads; the claim lifecycle an agent's
-// plugin drives (register, ready, exit), authenticated by its pane's boot token and then by the
-// secret its registration was issued; and the operator's spawn surface, authenticated by the
-// operator bearer.
+// Three audiences, three kinds of route: the state, which the operator, a registered session and
+// Dispatch's read-only bearer read (stateReader); the claim lifecycle an agent's plugin drives
+// (register, ready, exit), authenticated by its pane's boot token and then by the secret its
+// registration was issued; and the operator's spawn surface, authenticated by the operator bearer.
 func NewServer(bind string, port int, opts Options) *http.Server {
 	serving := opts.Serving
 	if serving == nil {
@@ -581,9 +602,14 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		stopping:            opts.Stopping,
 		drained:             opts.Drained,
 		decisions:           opts.Decisions,
+		releaseHolds:        opts.ProjectReleaseHolds,
+		projectRelease:      opts.ProjectRelease,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
+	}
+	if opts.StateToken != "" {
+		s.stateTokenSet, s.stateTokenHash = true, sha256.Sum256([]byte(opts.StateToken))
 	}
 	if s.stateBound == 0 {
 		s.stateBound = stateReadBound
@@ -657,8 +683,8 @@ type route struct {
 // routes is every route the API serves, the one table NewServer registers.
 func (s *server) routes() []route {
 	return []route{
-		{"GET /legion/v1/state", s.stateRoute},
-		{"GET /legion/v1/issues/{key}/record", s.issueRecordRoute},
+		{"GET /legion/v1/state", s.stateReader(s.stateRoute)},
+		{"GET /legion/v1/issues/{key}/record", s.stateReader(s.issueRecordRoute)},
 		{"GET /healthz", s.healthRoute},
 		{"GET /readyz", s.readyz},
 
@@ -716,6 +742,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/intake/discard", s.operator(s.operatorIntakeDiscard)},
 		{"POST /legion/v1/operator/project/pause", s.operator(s.operatorProjectPause)},
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
+		{"POST " + ProjectReleaseRoute, s.operator(s.startProjectRelease)},
+		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 
@@ -830,11 +858,17 @@ func (d *RouteDecisions) begin(tokens []claim.Token) func() {
 // logFailure logs a route's failure at Error, or at Info once the daemon's stop has begun
 // (Options.Stopping): the stop is what cut it short, and the next boot takes the claim up.
 func (s *server) logFailure(msg string, args ...any) {
+	s.logFailureAt(slog.LevelError, msg, args...)
+}
+
+// logFailureAt logs a failure at level, or at Info once the daemon's stop has begun
+// (Options.Stopping): the stop is what cut it short. logFailure is it at Error; a caller whose
+// failure has a level of its own passes that level (logStartEnded).
+func (s *server) logFailureAt(level slog.Level, msg string, args ...any) {
 	if s.stopping.Err() != nil {
-		s.log.Info(msg, args...)
-		return
+		level = slog.LevelInfo
 	}
-	s.log.Error(msg, args...)
+	s.log.Log(context.Background(), level, msg, args...)
 }
 
 // logRequestFailure logs the failure of a call a route made on the request's own context: at Error
@@ -856,93 +890,6 @@ func (s *server) logRequestFailure(r *http.Request, err error, msg string, args 
 	s.logFailure(msg, args...)
 }
 
-// stopped answers 503 and reports true once the daemon's stop has begun (Options.Stopping): an
-// operator's request that would change a claim is refused then, rather than decided without the
-// claim's worker stream connection, which the stop closes for every claim no route holds. The
-// caller asks only after it has recorded its claims (decision, RouteDecisions.begin), so a request
-// recorded too late for the stop to keep its connections always finds the stop begun; closeTree's
-// second record, after the root's close, is the one exception, and says why. A request reaches
-// this once the stop has begun only if the server accepted it before the stop began, or while the
-// halt waits on the supervisor's lock before the daemon's serve shuts the server down, which closes
-// its listener.
-func (s *server) stopped(w http.ResponseWriter, r *http.Request, request string) bool {
-	refusal := s.stopRefusal(request)
-	if refusal == "" {
-		return false
-	}
-	s.refuse(w, r, http.StatusServiceUnavailable, refusal)
-	return true
-}
-
-// stopRefusal is that refusal's sentence, and empty while the daemon runs: one caller writes it
-// as its own answer (stopped), and one hands it back for a caller that answers something else
-// around it (restartWorkedPhase, whose fresh session started the claim and reports only that
-// nothing restarted its phase). The log line is written here, so a request refused by the stop
-// is logged once whichever of the two gives it.
-func (s *server) stopRefusal(request string) string {
-	if s.stopping.Err() == nil {
-		return ""
-	}
-	s.log.Info("api: refused an operator request: the daemon is stopping", "request", request)
-	return request + " refused: the daemon is stopping; ask again once it is back"
-}
-
-// refusedWhilePaused refuses request for c's agent, answering PROJECT_PAUSED, while the project is
-// paused and c is not the controller's claim (decision 20): a turn a paused project's role would
-// start — a compaction, a fresh session, a resume or a retry the controller asks for, the
-// operator's resume, retry, compaction, spawn or delivery — waits for the resume, and nothing of
-// the claim changes. The pause flag decides (pause.Service.Paused), as it decides every launch the
-// machines hold; the refusal names the standing pause when the store's read finds it. A stop, a
-// suspension, an issue's status and the daemon's own status are not turns, and no caller of this
-// asks of them. A claim of another project's issue, which the operator's spawn makes under the
-// daemon's own project token, is refused as every other claim is, its spawn included: the daemon
-// runs it.
-func (s *server) refusedWhilePaused(w http.ResponseWriter, r *http.Request, request string, c supervise.Claim) bool {
-	if claim.IsController(c.Role, c.Issue, c.Tree) {
-		return false
-	}
-	return s.refusedForPause(w, r, request, string(c.Token), "a paused project starts no turn of a role but the controller's", "claim", c.Token)
-}
-
-// refusedForPause answers request with 409 PROJECT_PAUSED while the project is paused, why
-// saying what of the request the pause holds, and reports whether it answered. It is the one
-// writer of that refusal: refusedWhilePaused's for a claim, and the controller's request for an
-// issue's pod update round (issuePodUpdate), whose round would ask each role of the pod for a turn
-// and replace the pod under them. The sentence says the project is paused and what lifts the
-// refusal: the project's resume, named as the controller's `resume` operation of its `legion`
-// tool and the operator's `legion project resume` (pauseLifts), so a caller that asked for an
-// agent's resume or retry meaning the project's learns which operation that is. logArgs name what
-// the request was about in the log line.
-func (s *server) refusedForPause(w http.ResponseWriter, r *http.Request, request, of, why string, logArgs ...any) bool {
-	if s.pause == nil {
-		return false
-	}
-	id, paused := s.pause.Paused()
-	if !paused {
-		return false
-	}
-	body := PauseFailure{Failure: Failure{Code: projectPaused}}
-	named := fmt.Sprintf("pause %d", id)
-	standing, found, err := s.pause.OpenPause(r.Context())
-	switch {
-	case err != nil:
-		s.logRequestFailure(r, err, "api: read the open pause for a refusal", "pause", id)
-	case found:
-		view := pauseViewOf(standing)
-		body.Pause, named = &view, describePause(standing)
-	}
-	body.Error = fmt.Sprintf("%s of %s refused: the project is paused (%s), and %s; nothing of %s changed. %s",
-		request, of, named, why, of, pauseLifts)
-	s.log.Info("api: refused a request: the project is paused", append([]any{"request", request, "pause", id}, logArgs...)...)
-	s.writeAnswer(w, r, AnswerRefusal, http.StatusConflict, body)
-	return true
-}
-
-// pauseLifts is the sentence every PROJECT_PAUSED refusal ends with (refusedForPause): what lifts
-// the pause, which is the project's resume and no action on one agent, named as each
-// caller asks for it.
-const pauseLifts = "The pause lifts only at the project's resume: the controller's resume operation of its legion tool, which names no issue, or the operator's legion project resume. Ask again once the project runs"
-
 // recordNotFound is the code of the one refusal this route makes, and no other refusal of this
 // daemon uses it: a caller that reads one issue's record tells "this daemon holds no record for
 // the issue you named" from every other 404 by the code alone (`ISSUE_NOT_FOUND` is the
@@ -950,8 +897,8 @@ const pauseLifts = "The pause lifts only at the project's resume: the controller
 const recordNotFound = "RECORD_NOT_FOUND"
 
 // issueRecordRoute answers one issue's record, the value the whole-project body holds under
-// `issues.<key>`, for any issue the caller names and not the caller's own alone. It
-// authenticates nobody and places its caller by its address, as the state route does.
+// `issues.<key>`, for any issue the caller names and not the caller's own alone. It admits the
+// callers the state route admits (stateReader) and places its caller as that route does.
 //
 // It builds the project's state exactly as the state route does (projectState) and answers
 // `state.Issues[key]` out of it, rather than asking the store a cheaper question of one issue,

@@ -522,16 +522,20 @@ func compactStart(m *Machine, ctx context.Context, _ Event) error {
 // (turnEnded, promptResulted). Idling the claim here would send the owed task into a running
 // turn and leave the daemon reading the agent as free while it works.
 //
-// A prompt of the pending delivery that the agent accepted, or that a send held past its wait left
-// outstanding (keepHeldPrompt), and whose turn has not started yet is the task sent, not a task
-// owed (compactStart): Oh My Pi parks a prompt that reaches it while a handoff runs, and its turn
-// starts once the handoff is over. The wait for that turn is armed again
-// here, from the moment the turn can start, so the send below holds the task rather than
-// prompting it a second time (sendPending), and a turn that never starts is answered as the wait
-// always answers one (noTurn). The wait armed at the acknowledgement may have run out under the
-// compaction, where a working claim ignores it. A prompt of an earlier id that the wait already
-// took the task back from is no such prompt: the task under its new id is still owed, and the
-// send below sends it, as it would have with no compaction.
+// A prompt of the pending delivery that the agent accepted and whose turn has not started yet, or
+// a held prompt (keepHeldPrompt), whose frame was written and whose wait ran out, is the task
+// sent, not a task owed (compactStart): Oh My Pi parks a prompt that reaches it while a handoff
+// runs, and its turn starts once the handoff is over. The wait for that turn is armed again here,
+// from the moment the turn can start, so the send below holds the task rather than prompting it a
+// second time (sendPending), and a turn that never starts is answered as the wait always answers
+// one (noTurn): an acknowledged prompt's is charged, and a held prompt's asks the agent whether it
+// is in a prompt (askOverHeld). An acknowledged prompt's wait is armed only while no turn has
+// confirmed the task; a held prompt's whether a turn confirmed the task tentatively or not, since
+// only its result or the agent in no prompt ends the hold. The wait armed at the acknowledgement
+// may have run out under the compaction, where a working claim ignores it. Nothing under the
+// compaction ends a hold: no wait runs and no sweep asks while it does (askTurnOver). A prompt of an
+// earlier id that the wait already took the task back from is no such prompt: the task under its
+// new id is still owed, and the send below sends it, as it would have with no compaction.
 //
 // A suspension held over the claim is the one end that gives the claim back to nothing, and it
 // says so to whoever asked for the compaction (ErrCompactSuspended). The hold runs here, as
@@ -592,11 +596,12 @@ func (m *Machine) compactionOver(ctx context.Context, run compacting, ended Comp
 	// which starts no turn (Machine.processGone, watchAgain): a compaction taken over such a
 	// process, one whose relaunch was refused while its connection was still registered, ends
 	// here.
-	if p := m.claim.Pending; p != nil && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) && !m.processGone {
-		m.disarm(TimerTurn)
+	m.claim.State = run.back
+	if m.holdsPrompt() {
+		m.armHeldWait()
+	} else if p := m.claim.Pending; p != nil && !m.processGone && p.ConfirmedAt.IsZero() && m.outstandingPrompt(p.ID) {
 		m.arm(TimerTurn, m.deps.Timeouts.RPC, p.ID)
 	}
-	m.claim.State = run.back
 	if err := m.persist(ctx); err != nil {
 		return err
 	}
