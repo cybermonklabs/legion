@@ -278,7 +278,7 @@ var runsAndLabelsReadings = map[string]linearReading{
 	"a run of ~/Parse":                                   {512, countedReading{past: 222, most: 229.216796875, scanMost: 1.999755859375, pastMost: 270.1005791015625, bytesPastMost: 8.505700000000001, targetC: 0.011598326365152995, bytesTargetC: 0.0009509819878472223}},
 	"a run of ~/Render":                                  {512, countedReading{past: 631, most: 649.517578125, scanMost: 6.001953125, pastMost: 767.677413671875, bytesPastMost: 29.586339285714285, targetC: 0.03295655229356554, bytesTargetC: 0.0020143296983506946}},
 	"a\\~~ repeated/ParseRendering":                      {128, countedReading{past: 756.015625, most: 783.3515625, scanMost: 5, pastMost: 919.2302664062499, bytesPastMost: 812.4658285714286, targetC: 0.15742152913411459, bytesTargetC: 0.15077788628472222}},
-	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 347.799206640625, bytesPastMost: 704.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
+	"line feeds/Render":                                  {256, countedReading{past: 286, most: 287.15234375, pastMost: 371.799206640625, bytesPastMost: 466.2229107142857, targetC: 0.029802858140733506, bytesTargetC: 0.060497300889756946}},
 }
 
 // TestParseIsLinearInATableOfEscapedPipes guards against comparing every code span with every
@@ -460,8 +460,8 @@ func bareURLShapes() []countedShape {
 
 // Bare URL readings (Go 1.27.3).
 var bareURLReadings = map[string]linearReading{
-	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5721.184315032959, bytesPastMost: 5523.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
-	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4198.7124703125, bytesPastMost: 5263.463535714285, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
+	" \"'https://-a.b/ParseRendering+Render":                          {16, countedReading{past: 5194, most: 5568.375, scanMost: 30.25, pastMost: 5827.18431503296, bytesPastMost: 5371.70810546875, targetC: 4.067780208587647, bytesTargetC: 4.016563415527344}},
+	" \".www.a/ParseRendering+Render":                                 {32, countedReading{past: 3789, most: 3969.84375, scanMost: 16.125, pastMost: 4328.7124703125, bytesPastMost: 5111.24925, targetC: 1.5806808268229167, bytesTargetC: 1.997609592013889}},
 	"&amp;https://-a./ParseRendering+Render":                          {16, countedReading{past: 2896, most: 3475.625, scanMost: 28.3125, pastMost: 3211.7588265625, bytesPastMost: 726.1645857142857, targetC: 2.436410698784722, bytesTargetC: 1.0151935763888889}},
 	"&lt;!-- a@b.cc …-->/ParseRendering+Render":                       {32, countedReading{past: 6353, most: 6633.5, searchedMost: 65.8125, scanMost: 45.34375, pastMost: 8297, bytesPastMost: 6089.464285714285, targetC: 7.5, bytesTargetC: 7.5}},
 	"&lt;!X a@b.cc …>/ParseRendering+Render":                          {16, countedReading{past: 5754, most: 6270.8125, searchedMost: 33.8046875, scanMost: 43.4375, pastMost: 6661.2, bytesPastMost: 5075.828571428571, targetC: 7, bytesTargetC: 7}},
@@ -480,7 +480,7 @@ var bareURLReadings = map[string]linearReading{
 	"HTTP://a /ParseRendering+Render":                                 {56, countedReading{past: 2204, most: 2332.4464285714284, scanMost: 18.089285714285715, pastMost: 2674.0919169006347, bytesPastMost: 4036.397856377551, targetC: 1.036357841491699, bytesTargetC: 1.7377558593749998}},
 	"\\*/ParseRendering+Render":                                       {128, countedReading{past: 216, most: 284.0078125, scanMost: 4.0625, pastMost: 239.67852539062503, bytesPastMost: 20.585121428571433, targetC: 0.022838083902994792, bytesTargetC: 0.005188313802083334}},
 	"\\*https://-a/ParseRendering+Render":                             {20, countedReading{past: 2706, most: 3091.8, scanMost: 24.25, pastMost: 2981.731564086914, bytesPastMost: 365.00260267857146, targetC: 1.7020466918945312, bytesTargetC: 0.341486328125}},
-	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5624.981412460327, bytesPastMost: 2967.008275273703, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
+	"_www.a/ParseRendering+Render":                                    {42, countedReading{past: 5082, most: 5622.238095238095, scanMost: 40.26190476190476, pastMost: 5608.981412460328, bytesPastMost: 3255.171540579826, targetC: 1.5960652923583984, bytesTargetC: 0.903929931640625}},
 	"http\\://-a./ParseRendering+Render":                              {40, countedReading{past: 2074, most: 2295.375, scanMost: 21.125, pastMost: 2462.226240112305, bytesPastMost: 508.00103250558044, targetC: 1.1982291361490889, bytesTargetC: 0.36786072794596364}},
 	"unreadableRun before repeated lorem ipsum/ParseRendering+Render": {160, countedReading{past: 165728, most: 197302.975, scanMost: 886.58125, pastMost: 184368.56322265626, bytesPastMost: 13575.803339285714, targetC: 14.383150634765625, bytesTargetC: 7.2700673828125}},
 	"www./ParseRendering+Render":                                      {64, countedReading{past: 420, most: 562.015625, scanMost: 8.078125, pastMost: 466.09274765624997, bytesPastMost: 193.59205357142858, targetC: 0.08891347927517361, bytesTargetC: 0.046702745225694446}},
@@ -532,14 +532,191 @@ func readAndRenderShape(name, head, repeat, tail string) countedShape {
 		func(n int) string { return head + strings.Repeat(repeat, n) + tail + "._\n" }, false)
 }
 
+// A cut fragment of many `<!--` that no `-->` closes is balanced (balanceCutMarkdown), and its tags
+// read (headlineTags), in time linear in its length. A comment runs to the first `-->` past its
+// `<!--`, and the reader searches for that `-->` once over any byte: where a search finds none, a
+// search from a later `<!--` reads nothing (headlineTagReader). Each `<!--` below opens no tag, and
+// each `*` pairs with the next, so the text holds no tag and the balancer keeps every byte of it.
+// The search is one call into the standard library, which no counter sees, so each reader is a
+// timed row (unclosedCommentCutRows), held by its CPU time in a process of its own (runTimedRow).
+func TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments(t *testing.T) {
+	t.Parallel()
+	runTimedRow(t, t.Name())
+}
+
+// commentCloserScan is the call the rows of unclosedCommentCutRows would repeat from each `<!--`
+// were a failed search for a comment's end not remembered (headlineTagReader).
+const commentCloserScan = "headlineTagReader's strings.Index for the `-->` that ends a comment, over the rest of the text"
+
+// unclosedCommentCutRows are TestBalanceCutMarkdownAndHeadlineTagsAreLinearInUnclosedComments's
+// timed rows, one for each reader, each up to timedCommentTarget bytes.
+func unclosedCommentCutRows() []timedRow {
+	const shape = "<!--*"
+	var rows []timedRow
+	for _, reader := range []struct {
+		name string
+		read func(text string) bool
+	}{
+		{"balanceCutMarkdown", func(text string) bool { balanced, _ := balanceCutMarkdown(text); return balanced == text }},
+		{"headlineTags", func(text string) bool { return len(headlineTags(text)) == 0 }},
+	} {
+		rows = append(rows, timedRow{
+			shape: shape, operation: reader.name, name: fmt.Sprintf("%s of %q", reader.name, shape),
+			full: timedCommentTarget, walk: commentCloserScan,
+			input: func(size int) func() (string, error) {
+				// An even count of them, so that every `*` has another to pair with.
+				text := strings.Repeat(shape, size/len(shape)/2*2)
+				return func() (string, error) {
+					if !reader.read(text) {
+						return "", fmt.Errorf("%s of %d bytes of %q read a tag or took a byte out", reader.name, size, shape)
+					}
+					return "no tag, every byte kept", nil
+				}
+			},
+		})
+	}
+	return rows
+}
+
+// A search hit's snippet is answered in work linear in its source, up to the most characters a
+// source holds (searchSnippetWindow), on the shapes of searchSnippetCostRows: a source of many
+// lines whose cut draws code, and a cut of many code spans the balancer takes leftovers from
+// between. SearchSnippet reads a hit three times at most, each read one display parse of a text no
+// longer than the source (TestASearchSnippetReadsAHitThreeTimesAtMost), and the rest of its work
+// is walks of the source, so its work grows with the source alone. Each shape is a counted leaf
+// (searchSnippetShapes): the display parse is goldmark's, which the counted build counts, and the
+// calls into the standard library and its regular expressions are made once a hit, not once a
+// line.
+func TestSearchSnippetIsLinearInItsSource(t *testing.T) {
+	runLinearRow(t)
+}
+
+// searchSnippetWindow is the most characters of a body a search hit's source holds: api/search.go
+// hands ts_headline the 4000 characters around the query's first term, and SearchSnippet is given
+// the text ts_headline read.
+const searchSnippetWindow = 4_000
+
+// searchSnippetShapes are TestSearchSnippetIsLinearInItsSource's leaves, one for each shape of
+// searchSnippetCostRows, each counted at its shape's size (searchSnippetCostRow.full) and at a
+// growthStep-th of it, a count of the source's characters. A snippet that marks no zqai fails its
+// leaf.
+func searchSnippetShapes() []countedShape {
+	var shapes []countedShape
+	for _, row := range searchSnippetCostRows() {
+		leaf := linearShape(row.name, "SearchSnippet", "character")
+		leaf.sizes = [2]int{row.full / growthStep, row.full}
+		leaf.prepare = func(t *testing.T, size int) (int, int, func() countedResult) {
+			headline, source := row.build(size)
+			return size, len(source), func() countedResult {
+				snippet := SearchSnippet(headline, source, snippetStart, snippetStop, DisplayLatest)
+				if !strings.Contains(snippet, snippetStart+"zqai"+snippetStop) {
+					t.Fatalf("the snippet %q of a source of %d characters marks no zqai", snippet, size)
+				}
+				return countedResult{text: snippet}
+			}
+		}
+		shapes = append(shapes, leaf)
+	}
+	return withLinearReadings(shapes, searchSnippetReadings)
+}
+
+// Search snippet readings (Go 1.27.3).
+var searchSnippetReadings = map[string]linearReading{
+	"a comment over blank-line paragraphs/SearchSnippet":                         {500, countedReading{past: 152.2462857142857, most: 151.1905, scanMost: 1.312, pastMost: 605.9341707142856, bytesPastMost: 1343.6287085714284, targetC: 0.1120217, bytesTargetC: 0.2614448}},
+	"a fenced code block under a block of HTML, in lines of \"c\"/SearchSnippet": {500, countedReading{past: 164.00714285714287, most: 163.42475, scanMost: 1.19, pastMost: 656.0285714285715, bytesPastMost: 1271.1758171428573, targetC: 0.1257856, bytesTargetC: 0.2532936}},
+	"a fenced code block under a block of HTML, in lines of \"€\"/SearchSnippet": {500, countedReading{past: 167.49971428571428, most: 166.80675, scanMost: 1.8695, pastMost: 669.9988571428571, bytesPastMost: 1288.73504, targetC: 0.1275624, bytesTargetC: 0.2542664}},
+	"a fenced code block under a block of HTML, in lines of \"😀\"/SearchSnippet": {500, countedReading{past: 169.68257142857144, most: 168.9205, scanMost: 2.29225, pastMost: 678.7302857142857, bytesPastMost: 1314.1782400000002, targetC: 0.1286729, bytesTargetC: 0.2613784}},
+	"a token of code spans with a leftover after each/SearchSnippet":             {2000, countedReading{past: 590.2031428571429, most: 587.1616875, scanMost: 1.7954375, pastMost: 2360.8125714285716, bytesPastMost: 2740.5133142857144, targetC: 0.1108575, bytesTargetC: 0.13455025}},
+}
+
+// searchSnippetCostRow is a shape of a search hit: its name, the display reads SearchSnippet makes
+// of it, the larger size its leaf of TestSearchSnippetIsLinearInItsSource is counted at, and the
+// hit with a source of size characters, its headline the window ts_headline answers for zqai there
+// with headlineOptions.
+type searchSnippetCostRow struct {
+	name  string
+	reads int
+	full  int
+	build func(size int) (headline, source string)
+}
+
+// searchSnippetCostRows are hits whose cut draws code. In the first a comment runs over blank-line
+// paragraphs to the line of the match, so the source is one block of HTML that draws no code, the
+// cut draws the code span `y`, and the run of blocks that holds the cut is the whole source. In the
+// next three a block of HTML ends in a line that text.CodeRanges reads as a fence's opening line,
+// so it reads the cut as prose, where the display read opens a fenced code block under the block of
+// HTML and holds the cut's code span in it: 1,491 characters of a source of 3,941 stand above the
+// match, in lines of `c`, `€` or `😀`, and the rest below it, in lines of `m`, `€` or `😀`. In the
+// last the cut is one token of code spans with a `_` after each, which opens nothing the cut
+// closes, so the balancer takes every `_` out and the answer draws every code span: each byte it
+// draws as code is checked against the ranges the balancer took out, which grow with the spans,
+// so a check that read every range taken out for each span it read would read pairs of them
+// (drawsCodeOutside). Each is read twice, the answer and the source. Each is counted up to the
+// window, but the last up to four windows: such pairs are a few statements each, so a check that
+// read them would stay under its leaf's growth bound (countedVerdict) at one window and pass it at
+// four.
+func searchSnippetCostRows() []searchSnippetCostRow {
+	const words = " end one two three four five six seven eight nine ten eleven twelve thirteen fourteen " +
+		"fifteen sixteen seventeen eighteen nineteen twenty"
+	rows := []searchSnippetCostRow{{
+		name:  "a comment over blank-line paragraphs",
+		reads: 2,
+		full:  searchSnippetWindow,
+		build: func(size int) (string, string) {
+			head, tail := "<!-- note\n", "--> zqai `y`"+words
+			return snippetStart + "zqai" + snippetStop + " `y`" + words,
+				head + strings.Repeat("w\n\n", (size-len(head)-len(tail))/3) + tail
+		},
+	}}
+	var match strings.Builder
+	match.WriteString("`y-z` zqai")
+	for index := range 21 {
+		fmt.Fprintf(&match, " w%d", index)
+	}
+	for _, lines := range [][2]string{{"c", "m"}, {"€", "€"}, {"😀", "😀"}} {
+		rows = append(rows, searchSnippetCostRow{
+			name:  fmt.Sprintf("a fenced code block under a block of HTML, in lines of %q", lines[0]),
+			reads: 2,
+			full:  searchSnippetWindow,
+			build: func(size int) (string, string) {
+				head, line, tail := "<!-- a note\n\n```--> closes it\n\n```\n\n", match.String()+"\n\n", "\n```"
+				// Each line above is three characters and each below two, split as the 1,455 and
+				// 2,360 characters of the source of 3,941.
+				room := size - len(head) - len(line) - len(tail)
+				above := room * 1_455 / 3_815 / 3
+				below := (room - 3*above) / 2
+				source := head + strings.Repeat(lines[0]+"\n\n", above) + line + strings.Repeat(lines[1]+"\n", below) + tail
+				return strings.Replace(match.String(), "zqai", snippetStart+"zqai"+snippetStop, 1), source
+			},
+		})
+	}
+	var before strings.Builder
+	before.WriteString("Before")
+	for index := 1; index <= 25; index++ {
+		fmt.Fprintf(&before, " w%d", index)
+	}
+	rows = append(rows, searchSnippetCostRow{
+		name:  "a token of code spans with a leftover after each",
+		reads: 2,
+		full:  4 * searchSnippetWindow,
+		build: func(size int) (string, string) {
+			head, tail := before.String()+" ", "zqai After."
+			return snippetStart + "zqai" + snippetStop, head + strings.Repeat("`a`_b", (size-len(head)-len(tail))/5) + tail
+		},
+	})
+	return rows
+}
+
 // TestUpdateIsLinearInTheBlockCount counts the work of seeding or replacing contiguous blocks.
 // Inserting contiguous children one at a time is quadratic if ygo walks to each index.
 // A rebuild writes the stored rendering whole, whatever its block count.
 //
-// Replacing every other block requires a separate delete and insert at each index. Those walks
-// already grow quadratically. An extra traversal of the live fragment for each replaced block
-// adds work to that baseline. The test counts the items reached and compares Update's statement
-// count with ygo's count for the same edits.
+// Replacing every other block requires a separate delete and insert at each index. ygo finds each
+// index from the fragment's nearest search marker (crdt/yxml.go findXMLChildMarker, in the pinned
+// fork), which the run before left beside it, so those calls grow linearly, as the growth leaf
+// "replacing every other heading with a paragraph" holds. A traversal of the live fragment for
+// each replaced block makes the write quadratic. The test counts the items Update reaches and
+// compares Update's statement count with ygo's count for the same edits.
 func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 	runLinearRow(t)
 }
@@ -547,13 +724,14 @@ func TestUpdateIsLinearInTheBlockCount(t *testing.T) {
 // updateShapes builds a fresh document outside each measured Update.
 func updateShapes() []countedShape {
 	var shapes []countedShape
-	for _, test := range []struct{ name, from, to string }{
-		{"seeding paragraphs", "", "a\n\n"},
-		{"seeding a quote of rules", "", "> ***\n"},
-		{"replacing headings with paragraphs", "#\n", "a\n\n"},
-		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n"},
+	for _, test := range []struct{ name, from, to, unit string }{
+		{"seeding paragraphs", "", "a\n\n", "block"},
+		{"seeding a quote of rules", "", "> ***\n", "block"},
+		{"replacing headings with paragraphs", "#\n", "a\n\n", "block"},
+		{"replacing every other heading with a paragraph", "#\n\na\n\n", "a\n\na\n\n", "block pair"},
+		{"replacing a quote of headings with a quote of rules", "> #\n", "> ***\n", "block"},
 	} {
-		leaf := linearShape(test.name, "Update", "block")
+		leaf := linearShape(test.name, "Update", test.unit)
 		leaf.prepare = func(t *testing.T, blocks int) (int, int, func() countedResult) {
 			doc := crdt.New(crdt.WithClientID(1))
 			fragment := doc.GetXmlFragment("prosemirror")
@@ -573,36 +751,46 @@ func updateShapes() []countedShape {
 // Update readings (Go 1.27.3).
 var updateReadings = map[string]linearReading{
 	"replacing a quote of headings with a quote of rules/Update": {128, countedReading{past: 774.875, most: 773.443359375, pastMost: 1016.4742062500001, bytesPastMost: 3441.3816089285715, targetC: 0.23302392578125, bytesTargetC: 0.7756380615234375}},
-	"replacing every other block/Update":                         {512, countedReading{past: 15522.466145833334, most: 12576.9443359375, pastMost: 16792, bytesPastMost: 6951, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing every other block/Update":                         {512, countedReading{past: 935.3646763392857, most: 934.33740234375, pastMost: 3219.6424363392857, bytesPastMost: 10297.287132857144, targetC: 0.5508, bytesTargetC: 2.0466}},
+	"replacing every other heading with a paragraph/Update":      {128, countedReading{past: 1865.7566964285713, most: 1863.7724609375, pastMost: 2465.0463972098214, bytesPastMost: 7071.8543, targetC: 0.5780186157226562, bytesTargetC: 1.6943134765625}},
 	"replacing headings with paragraphs/Update":                  {128, countedReading{past: 1178.205357142857, most: 1176.337890625, pastMost: 1361.8663154436383, bytesPastMost: 4652.445022767857, targetC: 0.17714212799072265, bytesTargetC: 0.6324486389160157}},
 	"seeding a quote of rules/Update":                            {128, countedReading{past: 337, most: 341.53125, pastMost: 440.5528521484375, bytesPastMost: 2235.7545124999997, targetC: 0.09987736511230469, bytesTargetC: 0.5150059814453125}},
 	"seeding paragraphs/Update":                                  {128, countedReading{past: 769, most: 770.78125, pastMost: 887.4410120605468, bytesPastMost: 3911.47883125, targetC: 0.11423708724975586, bytesTargetC: 0.49578594970703127}},
 }
 
-// alternatingBlocks uses a fourfold step for the index walks this shape cannot avoid.
-var alternatingBlocks = [2]int{512, 2048}
-
-// alternatingAllowance gives Update room to reach items outside ygo's index walks.
+// alternatingAllowance is how many items a block Update may reach replacing every other block
+// (UpdateWork). It reaches 3 a block at 512 and 4,096 blocks: it lists each child, lists the text of
+// each kept paragraph, and deletes each heading and inserts a paragraph and its text in its place
+// (work_test.go's row U6). ygo's search for each index is no item of Update's; its statements are
+// in the ratio below. A count moves with no load, so 4 leaves one item a block for a change of
+// Update's own work, while a counted listing of the live fragment for each replaced block reaches
+// half the blocks squared.
 const alternatingAllowance = 4
 
-// alternatingStatementRatio allows for building and comparing blocks, which takes
-// linear work beside ygo's quadratic index walks. At the two measured sizes, Update
-// uses 1.04 to 1.17 times ygo's statements; one more walk to each replaced index
-// raises that to 1.49 to 1.59.
-const alternatingStatementRatio = 1.25
+// alternatingStatementRatio is how many times the statements of ygo's own Delete and Insert at each
+// replaced index, each inserting the very paragraph Update writes there, Update's may be. Both grow
+// linearly, so the ratio is Update's own work for each block: comparing each kept block and aligning
+// the runs. It reads 1.412026 at 512 blocks and 1.407012 at 4,096 (474,699 and 3,827,046 statements
+// against ygo's 336,183 and 2,719,981). A count moves with no load, so 1.6 leaves room only for a
+// small change of that work, and a walk of the live fragment before each run's Delete (a Children
+// call), which grows with the blocks, is far past it: 6.0034 at 512 blocks and 37.6550 at 4,096
+// (2,018,251 and 102,420,838 statements).
+const alternatingStatementRatio = 1.6
 
 // alternatingFloor and alternatingCeiling bound statements per allowed item. The readings
-// are 14.386073 at 512 blocks and 12.234382 at 2,048 blocks.
+// are 231.786621 at 512 blocks and 233.584351 at 4,096 blocks.
 // The bounds are a quarter of the lower reading and four times the higher reading.
 const (
-	alternatingFloor   = 12.234382 / countedMargin
-	alternatingCeiling = 14.386073 * countedMargin
+	alternatingFloor   = 231.786621 / countedMargin
+	alternatingCeiling = 233.584351 * countedMargin
 )
 
-// alternatingShape replaces each heading between two kept paragraphs as a run of its own.
+// alternatingShape replaces each heading between two kept paragraphs as a run of its own. Its
+// ygo comparison deletes each heading and inserts in its place the very paragraph Update writes
+// there (createTypeFromElementNode of want's own node), so the two write the same content and
+// differ only in Update's own work.
 func alternatingShape() countedShape {
 	leaf := linearShape("replacing every other block", "Update", "block")
-	leaf.sizes = alternatingBlocks
 	seed := func(t *testing.T, blocks int) (*crdt.Doc, *crdt.YXmlFragment, *Node) {
 		doc, fragment := writeTree(t, repeatedBlocks(t, "#\n\na\n\n", blocks/2), crdt.WithClientID(1))
 		return doc, fragment, repeatedBlocks(t, "a\n\n", blocks)
@@ -614,27 +802,26 @@ func alternatingShape() countedShape {
 		}
 	}
 	leaf.prepareWalks = func(t *testing.T, blocks int) (int, int, func() countedResult) {
-		doc, fragment, _ := seed(t, blocks)
+		doc, fragment, want := seed(t, blocks)
 		return 2 * (blocks / 2), len("a\n\n") * blocks, func() countedResult {
-			doc.Transact(func(txn *crdt.Transaction) {
+			err := doc.TransactE(func(txn *crdt.Transaction) error {
 				for index := 0; index < blocks; index += 2 {
 					fragment.Delete(txn, index, 1)
-					fragment.InsertElement(txn, index, crdt.NewYXmlElement("paragraph"))
+					paragraph, err := createTypeFromElementNode(txn, want.Children[index])
+					if err != nil {
+						return err
+					}
+					fragment.Insert(txn, index, paragraph)
 				}
+				return nil
 			})
+			if err != nil {
+				t.Fatalf("ygo's Delete and Insert of %d blocks: %v", blocks, err)
+			}
 			return countedResult{blocks: blocks / 2}
 		}
 	}
 	return leaf
-}
-
-// ygoWalks counts the items ygo's Delete and Insert walk over, and the item each edits.
-func ygoWalks(blocks int) uint64 {
-	var walked uint64
-	for index := 0; index < blocks; index += 2 {
-		walked += 2 * (uint64(index) + 1)
-	}
-	return walked
 }
 
 // countedUpdate reads back only in the invoking build so the count covers the write alone.
@@ -667,7 +854,13 @@ func repeatedBlocks(t *testing.T, unit string, blocks int) *Node {
 
 func writeUpdate(t *testing.T, doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) {
 	t.Helper()
-	if err := doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) }); err != nil {
+	if err := updateDocument(doc, fragment, tree); err != nil {
 		t.Fatalf("update: %v", err)
 	}
+}
+
+// updateDocument is writeUpdate for a call that answers its error rather than failing a test
+// (BenchmarkUpdateReplacingEveryOtherBlock's scatteredSeed).
+func updateDocument(doc *crdt.Doc, fragment *crdt.YXmlFragment, tree *Node) error {
+	return doc.TransactE(func(txn *crdt.Transaction) error { return Update(txn, fragment, tree) })
 }
