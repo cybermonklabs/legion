@@ -755,7 +755,7 @@ func TestTheSpecVectorPassNarrowsOnlyWithNoEarlierBuildOnFreshAndUpgradedSchemas
 			if sc.upgraded {
 				processestest.SetMainProcessHeartbeat(t, database, time.Hour)
 			}
-			head, err := processes.Register(ctx, database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()})
+			head, err := processes.Register(ctx, database.Pool, processes.Instance{Commit: "head", SigningKeys: keys.Fingerprints()}, nil)
 			if err != nil {
 				t.Fatalf("register head: %v", err)
 			}
