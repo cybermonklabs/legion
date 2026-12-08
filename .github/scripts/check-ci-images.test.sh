@@ -1306,9 +1306,7 @@ import ci_router_outputs as expressions
 # step, which reports the row's digest when decide published nothing.
 STEPS = (("prepare", "row"), ("prepare", "decide"), ("publish", "record"))
 REFUSED = ("shell", "if", "working-directory", "continue-on-error")
-IMAGE_CONTEXT = re.compile(
-    r"needs\.(?:prepare|build)\.(?:result|outputs\.[\w-]+)|github\.workspace", re.IGNORECASE
-)
+IMAGE_CONTEXT = re.compile(r"needs\.(?:prepare|build)\.(?:result|outputs\.[\w-]+)", re.IGNORECASE)
 
 
 class ImageEvaluator(expressions.Evaluator):
@@ -1402,9 +1400,10 @@ def step(steps: str, name: str, case: str) -> None:
     values = context(case)
     Path(case, f"{name}.sh").write_text(fill(Path(steps, f"{name}.run").read_text(), values))
     env = json.loads(Path(steps, f"{name}.json").read_text())
-    Path(case, f"{name}.env").write_text(
-        "".join(f"{key}={fill(value, values)}\0" for key, value in env.items())
-    )
+    Path(case, f"{name}.env").write_text("".join(
+        f"{key}={value}\0"
+        for key, value in expressions.evaluated_env({"env": env}, ImageEvaluator(values)).items()
+    ))
 
 
 def outputs(file: str, prefix: str) -> None:
@@ -1589,8 +1588,9 @@ YAML
 }
 
 # run_reader <root> <dockerfile> <context>: runs the tree's reader, .github/scripts/ci_images.py,
-# as a program from the tree's root, as the row step runs it, and prints what it wrote. Sets
-# reader_status, reader_stdout, its standard output alone, and reader_out, both of its streams.
+# as a program from the tree's root, the working directory the row step runs its staged copy in,
+# and prints what it wrote. Sets reader_status, reader_stdout, its standard output alone, and
+# reader_out, both of its streams.
 run_reader() {
   set +e
   reader_stdout=$(cd "$1" && python3 .github/scripts/ci_images.py "$2" "$3" \
@@ -1654,8 +1654,8 @@ run_prepare() {
     : > "$prepare_dir/configs"
   fi
   : > "$prepare_dir/crane.calls"
-  printf '%s\t%s\n' inputs.dockerfile "$3" inputs.context "$4" github.workspace "$2" \
-    runner.temp "$prepare_dir/runner-temp" fixture.cancelled false > "$prepare_dir/context"
+  printf '%s\t%s\n' inputs.dockerfile "$3" inputs.context "$4" fixture.cancelled false \
+    > "$prepare_dir/context"
   run_step "$prepare_dir" "$2" prepare.row
   row_status=$step_status
   decide_status=
@@ -1877,6 +1877,20 @@ not-a-list "linux/amd64"
 unregistered ["linux/s390x"]
 LIST
 
+echo "case: a duplicated digest key"
+# The real complete answer with a second, empty digest= line after its digest line. That line
+# would set the digest output again, to the empty digest of a first push, so a complete answer
+# holds each of the six keys once.
+awk '{ print } index($0, "digest=") == 1 { print "digest=" }' "$records/complete" \
+  > "$records/answer-duplicate-digest"
+answer_with "$root" "$records/answer-duplicate-digest"
+run_prepare answer-duplicate-digest "$root" .github/docker/browser.Dockerfile .github/docker
+row_refused "a duplicated digest key" digest
+check "the row log holds no traceback" \
+  "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" Traceback)" false)"
+check "and no merge-main advice" \
+  "$(is "$(contains "$(cat "$prepare_dir/prepare.row.log")" "$MERGE_MAIN")" false)"
+
 echo "case: the first push of each registered image, from a tree with no built row"
 # The row step answers digest=, and decide publishes, which the build matrix and the publish job
 # admit: the first push publishes the digest a later push records in a row.
@@ -1994,10 +2008,10 @@ dockerfile .github/docker/browser.Dockerfile
 manifest .github/ci-images.yaml
 LIST
 
-# A manifest whose own fields are wrong. They are the built tree's own, so the refusal names the
-# field and recommends no merge of main.
+# A manifest that is not YAML, an empty one, or one whose own fields are wrong. They are the built
+# tree's own, so the refusal names the file or the field and recommends no merge of main.
 for name in without-images without-registry registry-malformed registry-empty \
-  registry-whitespace registry-null; do
+  registry-whitespace registry-null registry-tag not-yaml empty; do
   root=$(fixture "image-row-manifest-$name")
   browser_row "$root"
   stage_run_reader "$root" "$real_reader" other
@@ -2034,6 +2048,28 @@ for name in without-images without-registry registry-malformed registry-empty \
       field=registry
       sed -i 's|^registry: .*|registry: null|' "$manifest"
       ;;
+    registry-tag)
+      what="a registry with a tag"
+      field=registry
+      sed -i 's|^registry: .*|registry: ghcr.io/example/legion/ci:latest|' "$manifest"
+      ;;
+    not-yaml)
+      # The browser row as a merge leaves it when two sides recorded different digests. Each
+      # conflict marker is built from pieces here, so that no line of this file starts with one:
+      # ci-reads-convert stops a forward merge while a tracked line does.
+      what="a manifest that is not YAML"
+      field=.github/ci-images.yaml
+      printf '%s\n' "registry: $REGISTRY" '' 'images:' \
+        '  - built: .github/docker/browser.Dockerfile' "$(printf '<%.0s' {1..7}) HEAD" \
+        '    tag: browser-60718293' "    digest: $BROWSER" "$(printf '=%.0s' {1..7})" \
+        '    tag: browser-9f8e7d6c' "    digest: $UNKNOWN" "$(printf '>%.0s' {1..7}) other" \
+        > "$manifest"
+      ;;
+    empty)
+      what="an empty manifest"
+      field=registry
+      : > "$manifest"
+      ;;
   esac
   echo "case: $what"
   reader_refuses "$root" "$what" "$field" "manifest-$name" no-merge
@@ -2056,6 +2092,17 @@ for name in missing null empty invalid; do
   } >> "$root/.github/ci-images.yaml"
   reader_refuses "$root" "a built row whose digest is $name" digest "row-digest-$name" no-merge
 done
+
+echo "case: a row whose built key is misspelled"
+# The browser row with built: written buil: names neither kind of row. The reader refuses it
+# rather than read the tree as one with no built row and answer digest=, which would start a
+# first publication.
+root=$(fixture image-row-without-kind)
+browser_row "$root"
+stage_run_reader "$root" "$real_reader" other
+sed -i 's|- built: .github/docker/browser.Dockerfile|- buil: .github/docker/browser.Dockerfile|' \
+  "$root/.github/ci-images.yaml"
+reader_refuses "$root" "a row whose built key is misspelled" built row-without-kind no-merge
 
 echo "case: both registered images, each with its built row and that row's recipe published"
 root=$(fixture image-row-both-images)

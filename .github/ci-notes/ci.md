@@ -1037,21 +1037,18 @@ this filter does name. The `container:` jobs that run the image are in
 That check also fails the build when this list misses a file the image build reads;
 it reads this filter only as a flat list, so the one anchor it names is ci_router,
 which stands for a single glob and leaves the list flat.
-.github/scripts/ci_images.py is named, and is the one file here the build does
-not read as a file: the build's `labels:` is
+.github/scripts/ci_images.py is also named in this filter. The Docker build does
+not read that file: the build's `labels:` is
 <the row step's label output>=<the row step's source output>, the label being
-legion.browser-image.source-sha256 for this image.
-The row step runs the run revision's reader from a sparse checkout at .ci-image-run-reader,
+legion.browser-image.source-sha256 for this image, and the row step runs that file to compute both.
+The row step runs the copy of it at github.sha from a sparse checkout at .ci-image-run-reader,
 by absolute path, with its working directory still at the built checkout.
 That checkout is at BUILT_SHA (`github.event.pull_request.head.sha || github.sha`).
-The reader's BUILT_IMAGES supplies the registered label and platforms.
+The staged copy's BUILT_IMAGES supplies the registered label and platforms.
 Its recipe_sha256 hashes the built tree's Dockerfile, context and shared workflow, not the staged tree's files.
 The staging directory is outside both image contexts.
-The row step checks all six outputs before exposing any to later steps.
-A missing built row still returns an empty digest so the first push can publish.
-The later report checkout does not supply build inputs.
-The reader's own bytes therefore decide a label of the image this build pushes.
-Without it a change to the rule
+So the staged copy's own bytes decide a label of the image this build pushes.
+Without this filter naming the file, a change to the rule
 that defines the hash selected the ci-images job, whose rule 10 then refused the
 published image for carrying a hash this tree no longer computes, while no build
 ran and no row could move. check-image-trigger-paths.sh reads it as an input of
@@ -2641,10 +2638,10 @@ the queue", and every ci-ok-report post are merge-group mechanics; ci-ok's step 
 ci-ok on this head to this job's conclusion" runs on an approval's run, as on a pull request's;
 and two payload reads take the pull request's values on an approval's run, where a merge group's
 take the group's: ci-image-build.yaml's BUILT_SHA
-(`github.event.pull_request.head.sha || github.sha`) supplies the pull request's head as the
-build tree, while its row step runs the reader staged from github.sha over that tree.
-The manifest and recipe inputs remain at BUILT_SHA.
-ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`. The
+(`github.event.pull_request.head.sha || github.sha`) builds the pull request's head, and
+ci-job-tool-fallback.yaml's checkout of the base checks out the pull request's `base.sha`.
+ci-image-build.yaml's row step runs the reader staged from github.sha over the tree BUILT_SHA
+checks out, so the manifest and recipe inputs stay at BUILT_SHA. The
 tree an approval's run tests is the head merged with its base as GitHub last merged it, not with
 the entries ahead of it in the queue.
 
@@ -4700,6 +4697,9 @@ itself and .github/scripts/ci_images.py.
 The `prepare` job runs the reader staged from the run revision to obtain the registered platforms and recipe hash.
 It reads the built checkout's manifest and recipe inputs, as the browser-image call does.
 It reads the row once and compares the amd64 image config's label with that hash.
+Its row step checks all six outputs before exposing any to later steps.
+A missing built row returns an empty digest, so the first push can publish.
+The later report checkout does not supply build inputs.
 A row-only change does not prompt a build. The ci-images job checks that the row's digest
 exists and that each registered platform carries the correct recipe hash.
 
