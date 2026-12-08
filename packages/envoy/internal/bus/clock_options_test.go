@@ -565,22 +565,30 @@ func TestABucketCallsRequestTimeoutRunsOnItsClientsClock(t *testing.T) {
 
 // The bound of a publish that names no deadline (PublishReportingDuplicate, which Publish calls),
 // and of a core publish (PublishCoreContext), runs on the client's clock: a core publish while the
-// client reconnects waits for the reconnect, still waiting while the fake stands just before
-// publishBound, and ends with ErrReconnecting and context.DeadlineExceeded once the fake reaches it.
-// PublishReportingDuplicate arms its own bound beside the one PublishCoreContext arms under it, so
-// two are due then.
+// client reconnects waits for the reconnect, still waiting while the fake stands just before its
+// bound, and ends with ErrReconnecting and context.DeadlineExceeded once the fake reaches it. The
+// bound is publishBound, and PublishReportingDuplicate arms its own beside the one
+// PublishCoreContext arms under it, so two are due then. A client that set WithCorePublishWait
+// arms that wait in publishBound's place for PublishCoreContext, so with a wait of a minute the
+// core publish is still waiting at publishBound and ends at the minute; a wait of zero keeps
+// publishBound.
 func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 	t.Parallel()
 	item := contracts.Envelope{EventID: "evt-clock-options", Topic: "notifications.role.clock-options"}
+	core := func(client *Client) error {
+		return client.PublishCoreContext(context.Background(), item.Topic, item)
+	}
 	for _, row := range []struct {
 		name    string
+		options []ConnectOption
 		bounds  int
+		ends    time.Duration
 		publish func(client *Client) error
 	}{
-		{name: "PublishCoreContext", bounds: 1, publish: func(client *Client) error {
-			return client.PublishCoreContext(context.Background(), item.Topic, item)
-		}},
-		{name: "PublishReportingDuplicate", bounds: 2, publish: func(client *Client) error {
+		{name: "PublishCoreContext", bounds: 1, ends: publishBound, publish: core},
+		{name: "PublishCoreContext on WithCorePublishWait(0)", options: []ConnectOption{WithCorePublishWait(0)}, bounds: 1, ends: publishBound, publish: core},
+		{name: "PublishCoreContext on WithCorePublishWait(1m)", options: []ConnectOption{WithCorePublishWait(time.Minute)}, bounds: 1, ends: time.Minute, publish: core},
+		{name: "PublishReportingDuplicate", bounds: 2, ends: publishBound, publish: func(client *Client) error {
 			_, err := client.PublishReportingDuplicate(item)
 			return err
 		}},
@@ -589,13 +597,13 @@ func TestAPublishsBoundRunsOnItsClientsClock(t *testing.T) {
 			t.Parallel()
 			start := time.Now()
 			fake := clocktest.New(start)
-			client, server := ownServerClient(t, WithClock(fake))
+			client, server := ownServerClient(t, append([]ConnectOption{WithClock(fake)}, row.options...)...)
 			if !client.UsesCoreTransport(item.Topic) {
 				t.Fatalf("control: %s does not travel over core NATS", item.Topic)
 			}
 			cutUntilDisconnected(t, client, server)
 			ended := runCall(func() (struct{}, error) { return struct{}{}, row.publish(client) })
-			end := start.Add(publishBound)
+			end := start.Add(row.ends)
 			fake.AwaitArmedCountAt(t, "the publish's bound", end, row.bounds)
 			endsOnlyAt(t, fake, end, "the publish's bound", ended.done)
 			_, err := ended.await(t, "the publish that its bound ended")
