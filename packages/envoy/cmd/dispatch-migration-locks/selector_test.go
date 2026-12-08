@@ -72,16 +72,28 @@ create function n() returns bigint language sql stable as $$ select count(*) fro
 drop function "other.pick"();
 `
 
+// dependentSchema is what the database holds for a release's reach through relations no
+// statement names: a column default that calls a function which writes another table, and the
+// partitions of a partitioned table, which a read or a write of the parent locks.
+const dependentSchema = `create table default_target (id bigint);
+create function default_fill() returns bigint language plpgsql as $$ begin insert into default_target (id) values (1); return 1; end $$;
+create table default_source (id bigint default default_fill());
+create table event_root (id bigint) partition by range (id);
+create table event_lo partition of event_root for values from (0) to (10);
+create table event_hi partition of event_root for values from (10) to (20);
+`
+
 // The selector keeps the existing relations a migration touches that the newest release's code
 // reaches, read from the release's commit and not the head's: a relation only the release names is
-// kept and one only the head names is not; a view, a called function and a write's trigger carry
-// the release's reach to their tables; a name the release's Go spells across constants is read
+// kept and one only the head names is not; a view, a called function, a write's trigger, a column
+// default's function and a partitioned table's partitions carry the release's reach to their
+// tables; a name the release's Go spells across constants is read
 // folded, and a quoted name with a dot, a space or a quote is read whole; every overload and
 // schema's namesake of a function the release calls is followed, by the release's definitions and
 // by the base's bodies, which can differ, and a quoted function name with a dot stays apart from a
 // schema's function of that spelling; dynamic SQL in the release's reach, in a function body or
-// built by its Go around a relation's name, and a constant whose values the reader cannot list,
-// keep every existing table; and a relation the migration creates is never kept.
+// built by its Go around a relation's name, after its schema too, and a constant whose values the
+// reader cannot list, keep every existing table; and a relation the migration creates is never kept.
 func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 	t.Parallel()
 	ctx := testwait.Context(t)
@@ -135,6 +147,15 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 	overflow := later("overflow", "a release whose Go folds more texts than the reader lists", files(
 		"packages/envoy/internal/dispatch/api/overflow.go", overflowGo.String(),
 	))
+	qualified := later("qualified", "a release whose Go formats a relation's name into SQL after its schema", files(
+		"packages/envoy/internal/dispatch/api/count_public.go", "package api\n\nimport \"fmt\"\n\nfunc countPublic(table string) string { return fmt.Sprintf(\"select count(*) from public.%s\", table) }\n",
+	))
+	defaulted := later("defaulted", "a release that inserts a row whose column default writes another table", files(
+		"packages/envoy/internal/dispatch/api/defaulted.go", "package api\n\nconst defaulted = \"insert into default_source default values\"\n",
+	))
+	partitioned := later("partitioned", "a release that reads a partitioned table", files(
+		"packages/envoy/internal/dispatch/api/partitioned.go", "package api\n\nconst partitioned = \"select id from event_root\"\n",
+	))
 	atRelease, err := readReleaseSource(ctx, r.dir, release)
 	if err != nil {
 		t.Fatal(err)
@@ -152,7 +173,7 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	sources := map[string]releaseSource{}
-	for name, commit := range map[string]string{"built": built, "concatenated": concatenated, "formatted": formatted, "quoted": quoted, "dollar": dollar, "picks": picks, "overflow": overflow} {
+	for name, commit := range map[string]string{"built": built, "concatenated": concatenated, "formatted": formatted, "quoted": quoted, "dollar": dollar, "picks": picks, "overflow": overflow, "qualified": qualified, "defaulted": defaulted, "partitioned": partitioned} {
 		if sources[name], err = readReleaseSource(ctx, r.dir, commit); err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +203,7 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close(ctx) })
-	if _, err := conn.Exec(ctx, selectorSchema+dynamicSchema+laterSchema); err != nil {
+	if _, err := conn.Exec(ctx, selectorSchema+dynamicSchema+laterSchema+dependentSchema); err != nil {
 		t.Fatal(err)
 	}
 	cat, err := readCatalog(ctx, conn)
@@ -207,6 +228,9 @@ func TestTheSelectorKeepsTouchedRelationsTheReleaseUses(t *testing.T) {
 		{"dynamic_go_concatenation", sources["concatenated"], "alter table omega add column c text", []string{"omega"}, nil, true},
 		{"dynamic_go_format", sources["formatted"], "alter table omega add column c text", []string{"omega"}, nil, true},
 		{"constant_overflow", sources["overflow"], "alter table omega add column c text", []string{"omega"}, nil, true},
+		{"dynamic_go_format_after_a_schema", sources["qualified"], "alter table omega add column c text", []string{"omega"}, nil, true},
+		{"column_default_function", sources["defaulted"], "alter table default_target add column c text", []string{"default_target"}, nil, false},
+		{"partitions_of_a_read_table", sources["partitioned"], "set local lock_timeout = '500ms';\nlock table event_lo, event_hi in share mode;", []string{"event_hi", "event_lo"}, nil, false},
 		{"quoted_names", sources["quoted"], "alter table \"with.dot\" add column c text;\nalter table \"Mixed Case\" add column c text;\nalter table \"quo\"\"te\" add column c text;",
 			[]string{`"Mixed Case"`, `"quo""te"`, `"with.dot"`}, nil, false},
 		{"dollar_names_and_boundaries", sources["dollar"], "alter table a$b add column c text;\nalter table a add column c text;\nalter table b add column c text;\nalter table aa$b add column c text;\nalter table a$bb add column c text;\nalter table dollar_function_table add column c text;\nalter table dollar_unmatched_function_table add column c text;",
