@@ -26,7 +26,9 @@ const catchupBucket = "envoy_catchup_test"
 // member leaves them unanswered, which never draws an answer later: a start's (EnsureKeyValue;
 // sentAgain, awaitStream), a keeper's raise (raiseReplicas; readAgain, updateStream) and a row's
 // own wait that asks again (testwait.Until). A request of a row's own that is sent once goes
-// through a context of the same connection that waits to the test's deadline (testnats.MaxWait).
+// through a context of the same connection that waits to the test's deadline (testnats.MaxWait),
+// and so does a start's bucket lookup where the row then reads or writes through the handle the
+// start answered with (deadlineHandleJetStream).
 func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn, nats.JetStreamContext) {
 	t.Helper()
 	conn := testnats.Connect(t, cluster.Servers[i].URL())
@@ -36,6 +38,37 @@ func memberJetStream(t *testing.T, cluster *testnats.Cluster, i int) (*nats.Conn
 		t.Fatalf("open JetStream on member %s: %v", cluster.Name(i), err)
 	}
 	return conn, js
+}
+
+// deadlineHandleJetStream is js, the context a row hands a start whose handle it then reads or
+// writes through, with the start's bucket lookups (KeyValue) sent through deadline, one context of
+// js's connection that waits to the test's deadline (testnats.MaxWait). nats.go's legacy handle
+// keeps the context it was looked up on and sends each of its reads and writes with that context's
+// wait, so the handle the start answers with waits to the test's deadline for the Get or Put a row
+// sends once through it. The start still makes the one lookup it makes, each send of it ended at
+// the start's read limit (readAgain), and every other request of the start keeps js's wait. A
+// lookup the start abandons waits to the test's deadline, and the row's conn.Close cleanup ends it.
+// A context that scripts a start's misses wraps this one (missingOnceJetStream), so a scripted miss
+// is answered before any lookup is sent. deadline serves a row's own request that is sent once
+// too, such as its read of the bucket's stream after the start (hasLeader).
+type deadlineHandleJetStream struct {
+	nats.JetStreamContext
+	deadline nats.JetStreamContext
+}
+
+// deadlineHandles is js, a context on conn, with its bucket lookups sent through a context of conn
+// that waits to the test's deadline, made once here (deadlineHandleJetStream).
+func deadlineHandles(t *testing.T, conn *nats.Conn, js nats.JetStreamContext) deadlineHandleJetStream {
+	t.Helper()
+	deadline, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("open JetStream for the bucket's handle: %v", err)
+	}
+	return deadlineHandleJetStream{JetStreamContext: js, deadline: deadline}
+}
+
+func (js deadlineHandleJetStream) KeyValue(bucket string) (nats.KeyValue, error) {
+	return js.deadline.KeyValue(bucket)
 }
 
 // behindMember is a JetStream context on a real cluster that answers as a member which has not
@@ -308,34 +341,27 @@ func TestAStartThatRaisesNothingWaitsForNothing(t *testing.T) {
 
 // The value a raise kept is readable at once through the handle the raise answered with, on a real
 // three-member cluster: the row above makes the wait happen, this one shows the bucket the wait
-// hands over is the one the caller reads keys from. The put and the get are each sent once, so
-// the handles they go through pair the jetstream handles each start answered with and the
-// bucket's legacy handle opened again on a context that waits to the test's deadline
-// (NewKeyValue), opened before the raise, as the raise's start opens its own.
+// hands over is the one the caller reads keys from. The put goes through the handle the create
+// answered with and the get through the one the raise answered with. Each is sent once, so both
+// starts look the bucket up, which is where each handle's legacy part comes from, through a context
+// that waits to the test's deadline (deadlineHandles).
 func TestARaisedBucketServesItsKeysAtOnce(t *testing.T) {
 	t.Parallel()
 	cluster := testnats.StartCluster(t, 3)
 	conn, js := memberJetStream(t, cluster, 0)
-	created, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
+	startJS := deadlineHandles(t, conn, js)
+	created, err := EnsureKeyValue(t.Context(), conn, startJS, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 1})
 	if err != nil {
 		t.Fatalf("create the one-copy bucket: %v", err)
 	}
-	bucketJS, err := conn.JetStream(testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("open JetStream for the bucket: %v", err)
-	}
-	legacy, err := bucketJS.KeyValue(catchupBucket)
-	if err != nil {
-		t.Fatalf("open the bucket: %v", err)
-	}
-	if _, err := NewKeyValue(legacy, created.WatchHandle(), created.Streams()).Put("key", []byte("value")); err != nil {
+	if _, err := created.Put("key", []byte("value")); err != nil {
 		t.Fatalf("put: %v", err)
 	}
-	raised, err := EnsureKeyValue(t.Context(), conn, js, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
+	raised, err := EnsureKeyValue(t.Context(), conn, startJS, &nats.KeyValueConfig{Bucket: catchupBucket, Storage: nats.FileStorage, Replicas: 3})
 	if err != nil {
 		t.Fatalf("raise the bucket to three copies: %v", err)
 	}
-	entry, err := NewKeyValue(legacy, raised.WatchHandle(), raised.Streams()).Get("key")
+	entry, err := raised.Get("key")
 	if err != nil || string(entry.Value()) != "value" {
 		t.Fatalf("get after the raise = %v, %v; want value", entry, err)
 	}
