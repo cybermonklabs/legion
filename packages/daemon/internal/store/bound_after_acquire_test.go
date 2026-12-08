@@ -9,8 +9,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/claim"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/supervise"
 )
 
 // A claim write queued behind the pool's other writers is bounded by its own time, not by the

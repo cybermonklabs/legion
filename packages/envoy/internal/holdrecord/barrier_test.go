@@ -9,8 +9,8 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
 
-	"github.com/sjawhar/envoy/internal/holdrecord"
-	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/holdrecord"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testnats"
 )
 
 // lastBySubject is the bucket stream's last message on subject, read with STREAM.MSG.GET, which

@@ -9,7 +9,7 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sjawhar/legion/tools/models/internal/manifest"
+	"github.com/cybermonklabs/legion/tools/models/internal/manifest"
 )
 
 type Error struct{ Message string }

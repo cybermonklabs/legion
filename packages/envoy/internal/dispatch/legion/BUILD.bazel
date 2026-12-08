@@ -19,7 +19,7 @@ go_library(
         "waiting_line.go",
         "whole_read.go",
     ],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/legion",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/legion",
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/internal/bus",

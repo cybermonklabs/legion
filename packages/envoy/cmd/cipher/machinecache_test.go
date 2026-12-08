@@ -14,7 +14,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/secretstore/gcp/gcptest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/secretstore/gcp/gcptest"
 )
 
 // TestAMachineWithNowhereToKeepItsSessionTradesNothing: with neither XDG_STATE_HOME nor HOME, and

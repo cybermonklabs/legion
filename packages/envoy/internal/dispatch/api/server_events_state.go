@@ -3,7 +3,7 @@ package api
 import (
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/events"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/events"
 )
 
 // serverEventState holds the process-wide event-log horizon and marks.

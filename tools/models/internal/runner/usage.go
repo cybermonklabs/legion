@@ -5,7 +5,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/sjawhar/legion/tools/models/internal/report"
+	"github.com/cybermonklabs/legion/tools/models/internal/report"
 )
 
 // A meter adds up what one check's checker processes used: their user and system CPU time, each

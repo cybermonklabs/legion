@@ -10,9 +10,9 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/pgmigrate"
-	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/lockwaittest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/pgmigrate"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/testwait"
+	"github.com/cybermonklabs/legion/packages/envoy/lockwaittest"
 )
 
 // The first and the last of the migrations of the fields priority_members stores: the columns
@@ -340,8 +340,8 @@ func TestThePriorityMembersFieldsMigrationsApplyBesideIssueWrites(t *testing.T) 
 	}
 }
 
-// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of the partial index
-// of the open issues in flight that the priorities read over the stored fields reads.
+// inFlightIndexVersion is 20261206010103_issues_in_flight, the concurrent build of a partial index
+// on issues.
 const inFlightIndexVersion = 20261206010103
 
 // aboveShareUpdateExclusive are the table lock modes stronger than SHARE UPDATE EXCLUSIVE, the mode

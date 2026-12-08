@@ -4,7 +4,7 @@ import (
 	"context"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/explaintest"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/explaintest"
 )
 
 // TestCoverageFetchesNoWindowRowByRowWhileTheStatisticsLagTheVisibilityMap holds the recount's
