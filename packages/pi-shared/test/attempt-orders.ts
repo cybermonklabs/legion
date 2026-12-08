@@ -12,6 +12,7 @@ import {
   formatOrderStep,
   handoffModesFor,
   initialOrderState,
+  modelStateName,
   nextOrderSteps,
   type OrderModelState,
   type OrderStep,
@@ -49,8 +50,21 @@ export interface GeneratedOrders extends OrderVariant {
   readonly orders: Iterable<AttemptOrder>;
   readonly count: bigint;
   readonly excluded: readonly ExcludedOrders[];
+  /** The state before the initial frame; its one edge is that frame. */
+  readonly root: OrderGraphNode;
   readonly graph: readonly OrderGraphNode[];
   readonly buildMs: number;
+}
+
+/** Claude has two handoff modes and the other hosts one; refuse any other pairing. */
+function orderVariant(
+  host: AttemptHost,
+  kind: AttemptKind,
+  mode: AttemptHandoffMode
+): OrderVariant {
+  if (!handoffModesFor(host).includes(mode))
+    throw new Error(`Invalid handoff mode ${host}/${mode}`);
+  return { host, kind, mode };
 }
 
 /**
@@ -66,10 +80,8 @@ export function ordersFor(
   kind: AttemptKind,
   mode: AttemptHandoffMode = handoffModesFor(host)[0]
 ): GeneratedOrders {
-  if (!handoffModesFor(host).includes(mode))
-    throw new Error(`Invalid handoff mode ${host}/${mode}`);
   const started = performance.now();
-  const variant = { host, kind, mode };
+  const variant = orderVariant(host, kind, mode);
   const memo = new Map<string, OrderGraphNode>();
   const visit = (
     state: OrderModelState,
@@ -131,9 +143,34 @@ export function ordersFor(
     orders: { [Symbol.iterator]: () => walk(root, []) },
     count: root.paths,
     excluded: root.excluded,
+    root,
     graph: [...memo.values()],
     buildMs: performance.now() - started,
   };
+}
+
+/** One link of a prefix chain: the state an order leaves and the step it takes there. */
+export interface OrderPrefixLink {
+  readonly parent?: OrderGraphNode;
+  readonly via?: OrderStep;
+}
+
+/**
+ * The order that reaches `node`, following `link` back to the root. The default link
+ * is the node's own first-visit parent; the covers pass breadth-first parents.
+ */
+export function witnessOrder(
+  node: OrderGraphNode,
+  link: (node: OrderGraphNode) => OrderPrefixLink = (node) => node
+): AttemptOrder {
+  const order: OrderStep[] = [];
+  for (
+    let cursor = link(node);
+    cursor.parent !== undefined && cursor.via !== undefined;
+    cursor = link(cursor.parent)
+  )
+    order.push(cursor.via);
+  return order.reverse();
 }
 
 export type DispatchRoute = "accept" | "recover" | "written" | "reply" | "stop-answer";
@@ -931,4 +968,306 @@ export function orderSummary(generated: GeneratedOrders, ordersRun?: bigint | nu
       (rule) => `${rule.key}: ${rule.count} rejected causal extensions — ${rule.reason}`
     ),
   ].join("\n");
+}
+
+/** One order as the failure messages print it. */
+export function formatOrder(order: AttemptOrder): string {
+  return order.map(formatOrderStep).join(" → ");
+}
+
+/** The two covers take every target of their kind; a random selection is a seeded sample. */
+export interface CoverSelection extends OrderVariant {
+  /** `transition-cover` targets every reference-DAG edge; `cell-cover` every reached `/order` cell. */
+  readonly selection: "transition-cover" | "cell-cover";
+  /** Complete orders for `runOrder`, each starting with the initial frame. */
+  readonly orders: readonly AttemptOrder[];
+  /** Wall time of the cover alone; the graph's own is `GeneratedOrders.buildMs`. */
+  readonly buildMs: number;
+}
+export interface RandomSelection extends OrderVariant {
+  readonly selection: "random";
+  readonly seed: number;
+  /** `orders[index]` is `randomOrder(variant, seed, index)`. */
+  readonly orders: readonly AttemptOrder[];
+  readonly buildMs: number;
+}
+export type OrderSelection = CoverSelection | RandomSelection;
+export interface RandomOrderOptions {
+  /** An unsigned 32-bit integer, which the host test prints. */
+  readonly seed: number;
+  readonly count: number;
+}
+export interface CoverageCount {
+  readonly covered: number;
+  readonly total: number;
+}
+export interface OrderCoverage {
+  readonly orders: number;
+  readonly steps: number;
+  readonly longest: number;
+  readonly transitions: CoverageCount;
+  /** Reference states, the root before the initial frame included. */
+  readonly states: CoverageCount;
+  readonly cells: CoverageCount;
+}
+
+/** The `/order` table cell an edge takes: the table state it leaves and the event it runs. */
+function orderCell(state: OrderModelState, step: OrderStep): string {
+  return `${modelStateName(state)}/${step.event}/order`;
+}
+
+/** Walk `order` through the graph from its root, handing each edge it takes to `take`. */
+function follow(
+  generated: GeneratedOrders,
+  order: AttemptOrder,
+  take: (node: OrderGraphNode, index: number) => void
+): OrderGraphNode {
+  if (order.length === 0) throw new Error("An empty order has no initial frame");
+  let node = generated.root;
+  for (const [position, step] of order.entries()) {
+    let index = node.edges.findIndex((edge) => edge.step === step);
+    if (index < 0) index = node.edges.findIndex((edge) => isDeepStrictEqual(edge.step, step));
+    if (index < 0)
+      throw new Error(
+        `${generated.host}/${generated.kind}/${generated.mode}: ${formatOrderStep(step)} is no allowed step after [${formatOrder(order.slice(0, position))}]`
+      );
+    take(node, index);
+    node = node.edges[index].target;
+  }
+  return node;
+}
+
+/**
+ * A greedy path cover of the targets `ids` gives each edge. Take the first edge, in
+ * breadth-first order, whose target no order has taken; reach it by a shortest prefix;
+ * extend through the first successor edge that takes a new target; stop when none does.
+ * Each order takes at least one new target, and the loop leaves no state while one of
+ * its edges' targets is untaken, so the orders together take every target.
+ */
+function greedyCover(
+  generated: GeneratedOrders,
+  selection: CoverSelection["selection"],
+  ids: ReadonlyMap<OrderGraphNode, readonly number[]>,
+  targets: number,
+  started: number
+): CoverSelection {
+  const links = new Map<OrderGraphNode, OrderPrefixLink>([[generated.root, {}]]);
+  const nodes = [generated.root];
+  for (let position = 0; position < nodes.length; position++) {
+    const node = nodes[position];
+    for (const edge of node.edges) {
+      if (links.has(edge.target)) continue;
+      links.set(edge.target, { parent: node, via: edge.step });
+      nodes.push(edge.target);
+    }
+  }
+  if (nodes.length !== generated.graph.length)
+    throw new Error(
+      `${generated.host}/${generated.kind}/${generated.mode}: the breadth-first walk reached ${nodes.length} of ${generated.graph.length} reference states`
+    );
+  const idsOf = (node: OrderGraphNode): readonly number[] => {
+    const found = ids.get(node);
+    if (found === undefined) throw new Error("A cover reached a state outside its graph");
+    return found;
+  };
+  const taken = new Uint8Array(targets);
+  const take = (node: OrderGraphNode, index: number): void => {
+    taken[idsOf(node)[index]] = 1;
+  };
+  const untaken = (node: OrderGraphNode): number => idsOf(node).findIndex((id) => taken[id] === 0);
+  const orders: AttemptOrder[] = [];
+  for (const node of nodes) {
+    for (let index = untaken(node); index >= 0; index = untaken(node)) {
+      const order = [
+        ...witnessOrder(node, (state) => links.get(state) ?? {}),
+        node.edges[index].step,
+      ];
+      let cursor = follow(generated, order, take);
+      for (let next = untaken(cursor); next >= 0; next = untaken(cursor)) {
+        take(cursor, next);
+        order.push(cursor.edges[next].step);
+        cursor = cursor.edges[next].target;
+      }
+      orders.push(order);
+    }
+  }
+  const { host, kind, mode } = generated;
+  return { host, kind, mode, selection, orders, buildMs: performance.now() - started };
+}
+
+/** Complete orders that together take every edge of the variant's reference DAG. */
+export function transitionCover(generated: GeneratedOrders): CoverSelection {
+  const started = performance.now();
+  let transitions = 0;
+  const ids = new Map(
+    generated.graph.map((node) => [node, node.edges.map(() => transitions++)] as const)
+  );
+  return greedyCover(generated, "transition-cover", ids, transitions, started);
+}
+
+/** Complete orders that together take every `/order` cell the variant's DAG reaches. */
+export function cellCover(generated: GeneratedOrders): CoverSelection {
+  const started = performance.now();
+  const cells = new Map<string, number>();
+  const ids = new Map(
+    generated.graph.map(
+      (node) =>
+        [
+          node,
+          node.edges.map((edge) => {
+            const cell = orderCell(node.state, edge.step);
+            const id = cells.get(cell) ?? cells.size;
+            cells.set(cell, id);
+            return id;
+          }),
+        ] as const
+    )
+  );
+  return greedyCover(generated, "cell-cover", ids, cells.size, started);
+}
+
+const UINT32 = 2 ** 32;
+function uint32(name: string, value: number): number {
+  if (!Number.isInteger(value) || value < 0 || value >= UINT32)
+    throw new RangeError(`${name} ${value} is not an unsigned 32-bit integer`);
+  return value;
+}
+/** murmur3's 32-bit finalizer, a bijection on unsigned 32-bit integers. */
+function mix32(value: number): number {
+  let word = value >>> 0;
+  word = Math.imul(word ^ (word >>> 16), 0x85ebca6b);
+  word = Math.imul(word ^ (word >>> 13), 0xc2b2ae35);
+  return (word ^ (word >>> 16)) >>> 0;
+}
+/**
+ * Mulberry32 from a state that mixes the seed and the index, so order `index` needs
+ * no draw of an earlier order. `below(options)` is exactly uniform on 0..options-1:
+ * it rejects the top `2^32 mod options` words.
+ */
+function draws(seed: number, index: number): (options: number) => number {
+  let state = mix32(mix32(seed) ^ Math.imul(index, 0x9e3779b9));
+  const word = (): number => {
+    state = (state + 0x6d2b79f5) | 0;
+    let mixed = Math.imul(state ^ (state >>> 15), state | 1);
+    mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61);
+    return (mixed ^ (mixed >>> 14)) >>> 0;
+  };
+  return (options) => {
+    const limit = UINT32 - (UINT32 % options);
+    for (;;) {
+      const drawn = word();
+      if (drawn < limit) return drawn % options;
+    }
+  };
+}
+
+/**
+ * Rebuild random order `index` of `seed`: a walk from the initial state over
+ * `nextOrderSteps`. Before the initial frame that frame is the only choice; after it,
+ * stopping weighs the same as each next step, so every in-bound prefix can be drawn.
+ */
+export function randomOrder(variant: OrderVariant, seed: number, index: number): AttemptOrder {
+  const checked = orderVariant(variant.host, variant.kind, variant.mode);
+  const below = draws(uint32("seed", seed), uint32("index", index));
+  let state = initialOrderState();
+  const order: OrderStep[] = [];
+  for (;;) {
+    const { steps } = nextOrderSteps(state, checked);
+    const choice = state.framed ? below(steps.length + 1) : 0;
+    if (choice === steps.length) return order;
+    order.push(steps[choice]);
+    state = advanceOrderState(state, steps[choice], checked);
+  }
+}
+
+/** `count` random orders of `seed`; order `index` replays alone through `randomOrder`. */
+export function randomOrders(
+  variant: OrderVariant,
+  { seed, count }: RandomOrderOptions
+): RandomSelection {
+  const started = performance.now();
+  const checked = orderVariant(variant.host, variant.kind, variant.mode);
+  uint32("seed", seed);
+  const orders = Array.from({ length: uint32("count", count) }, (_, index) =>
+    randomOrder(checked, seed, index)
+  );
+  return {
+    ...checked,
+    selection: "random",
+    seed,
+    orders,
+    buildMs: performance.now() - started,
+  };
+}
+
+/** Name selected order `index` for a failure message, with the call that replays it. */
+export function formatSelectedOrder(selection: OrderSelection, index: number): string {
+  const order = selection.orders[index];
+  if (order === undefined)
+    throw new RangeError(
+      `${selection.selection} has no order ${index} of ${selection.orders.length}`
+    );
+  const { host, kind, mode } = selection;
+  const [name, replay] =
+    selection.selection === "random"
+      ? [
+          `random seed ${selection.seed}`,
+          `randomOrder(${JSON.stringify({ host, kind, mode })}, ${selection.seed}, ${index})`,
+        ]
+      : [
+          selection.selection,
+          `${selection.selection === "transition-cover" ? "transitionCover" : "cellCover"}(ordersFor("${host}", "${kind}", "${mode}")).orders[${index}]`,
+        ];
+  return `${host}/${kind}/${mode} ${name} order ${index} of ${selection.orders.length}; replay ${replay}\n[${formatOrder(order)}]`;
+}
+
+/** What `orders` take of the variant's graph; refuses a step the graph does not allow. */
+export function orderCoverage(
+  generated: GeneratedOrders,
+  orders: readonly AttemptOrder[]
+): OrderCoverage {
+  const transitions = new Set<object>();
+  const states = new Set<OrderGraphNode>();
+  const cells = new Set<string>();
+  let steps = 0;
+  let longest = 0;
+  for (const order of orders) {
+    states.add(generated.root);
+    follow(generated, order, (node, index) => {
+      const edge = node.edges[index];
+      transitions.add(edge);
+      states.add(edge.target);
+      cells.add(orderCell(node.state, edge.step));
+    });
+    steps += order.length;
+    longest = Math.max(longest, order.length);
+  }
+  let total = 0;
+  const reached = new Set<string>();
+  for (const node of generated.graph) {
+    total += node.edges.length;
+    for (const edge of node.edges) reached.add(orderCell(node.state, edge.step));
+  }
+  return {
+    orders: orders.length,
+    steps,
+    longest,
+    transitions: { covered: transitions.size, total },
+    states: { covered: states.size, total: generated.graph.length },
+    cells: { covered: cells.size, total: reached.size },
+  };
+}
+
+/** Print once per selection a host test runs: what it takes of the graph, and its build time. */
+export function selectionSummary(generated: GeneratedOrders, selection: OrderSelection): string {
+  const { host, kind, mode } = selection;
+  if (generated.host !== host || generated.kind !== kind || generated.mode !== mode)
+    throw new Error(
+      `A ${host}/${kind}/${mode} selection summarized against the ${generated.host}/${generated.kind}/${generated.mode} graph`
+    );
+  const coverage = orderCoverage(generated, selection.orders);
+  const name =
+    selection.selection === "random" ? `random seed ${selection.seed}` : selection.selection;
+  const share = ({ covered, total }: CoverageCount): string => `${covered}/${total}`;
+  return `${host}/${kind}/${mode} ${name}: ${coverage.orders} orders, ${coverage.steps} steps, longest ${coverage.longest}; transitions ${share(coverage.transitions)}, states ${share(coverage.states)}, cells ${share(coverage.cells)}; built in ${selection.buildMs.toFixed(2)} ms`;
 }
