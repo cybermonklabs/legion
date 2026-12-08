@@ -772,9 +772,8 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   // placements the margin holds; the held map is kept then, which changes no state. A new map at
   // each report would draw `ProofDocument`, which reads the margin, again, and with it the
   // decision cards inside the editor, whose redraw changes the editor's DOM and so makes another
-  // report. Every report still has each card stack on screen measure again (`PlacementReports`).
-  // A stack whose maps changed measures again as it draws them too; a measure that finds the
-  // stack's cards where they stood keeps its state and draws nothing again.
+  // report. The editor publishes block placements last in each report, so the block publish is
+  // the one that has each card stack on screen measure again (`PlacementReports`).
   const publishBlockPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
     setBlockPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
@@ -783,7 +782,6 @@ export function MarginProvider({ children }: { children: ReactNode }): ReactNode
   const publishMarkPlacements = useCallback((placements: ReadonlyMap<string, MarkPlacement>) => {
     setMarkPlacements((held) => (samePlacements(held, placements) ? held : placements));
     setPlacementsReported(true);
-    for (const listener of reportListeners.current) listener();
   }, []);
   const filterToBlock = useCallback((blockId: string) => {
     setBlockFilterId(blockId);
