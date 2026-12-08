@@ -17,7 +17,7 @@ import {
 import { useNavigate } from "react-router-dom";
 
 import { projectsQuery, whoAmIQuery } from "../../api/queries";
-import { drawsFailure, standsFailed } from "../../api/read-failure";
+import { drawsFailure, drawsLoading, standsFailed } from "../../api/read-failure";
 import { personWaitsOn } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type { Project, SearchResult } from "../../api/types";
@@ -671,8 +671,11 @@ function PaletteDialog({
   // names a project leads to.
   const projects = useQuery(projectsQuery());
   const narrowing = useSearchNarrowing({ filters, onFilters: setFilters, projects });
-  // Each read's Retry is the reader's read, which joins a read out and promotes it, and a read
-  // that failed keeps its failure while it is read again (`useReadRetry`, `standsFailed`).
+  // Each read's Retry is the reader's read, which joins a read out and promotes it. A read that
+  // failed keeps its failure and Retry while an automatic refetch reads it again, however long
+  // that refetch waits for admission (`standsFailed`). Once the reader waits on a failed
+  // search's read, as after its Retry, the bar says Searching… in place of the failure while
+  // that read is out (`useReadRetry`'s `retrying`).
   const searchRead = useReadRetry(search, searchKey);
   const projectsRead = useReadRetry(projects, projectsQuery().queryKey);
   const results = search.data?.results ?? emptyResults;
@@ -1131,7 +1134,9 @@ function PaletteDialog({
               Search with a short phrase: {searchText.length} characters is over the{" "}
               {SEARCH_QUERY_MAX}-character limit
             </p>
-          ) : waitingForQuery || (search.isPending && !standsFailed(search)) ? (
+          ) : waitingForQuery ||
+            drawsLoading(search) ||
+            (standsFailed(search) && searchRead.retrying) ? (
             <p className={`shrink-0 px-3 py-3 text-sm ${textMutedOnSurface}`}>Searching…</p>
           ) : standsFailed(search) ? (
             <div className="shrink-0 p-3">
@@ -1140,7 +1145,6 @@ function PaletteDialog({
                 onRetry={() => {
                   void searchRead.retry();
                 }}
-                retrying={searchRead.retrying}
               />
             </div>
           ) : results.length === 0 ? (

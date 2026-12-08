@@ -1,4 +1,4 @@
-import { standsFailed } from "./read-failure";
+import { drawsFailure } from "./read-failure";
 import type { ArtifactVersionContent, ArtifactVersionText } from "./types";
 
 /**
@@ -24,19 +24,15 @@ export interface ComparedRead {
  * included; `"failed"` once either read failed or answered no text, such as a stored file's bytes
  * that a document keeps from the file it was before a Markdown upload made it one, since that read
  * is done and leaves nothing to diff; and `"loading"` only while a read is out and neither side has
- * failed. A read that failed with no answer stays failed while it is read again (`standsFailed`):
- * TanStack sets it back to pending, its error cleared, as that fetch starts, so a refetch still
- * waiting for the page's read budget would otherwise put the loading line where the failure was.
+ * failed. A read that failed with no answer stays failed while it is read again (`drawsFailure`).
  */
 export function comparedTexts(
   before: ComparedRead,
   after: ComparedRead
 ): { before: string; after: string } | "failed" | "loading" {
   if (
-    before.isError ||
-    after.isError ||
-    standsFailed(before) ||
-    standsFailed(after) ||
+    drawsFailure(before) ||
+    drawsFailure(after) ||
     (before.isSuccess && !isText(before.data)) ||
     (after.isSuccess && !isText(after.data))
   ) {

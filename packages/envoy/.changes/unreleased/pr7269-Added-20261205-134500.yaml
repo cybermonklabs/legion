@@ -20,6 +20,7 @@ body: |-
   An automatic refresh of a failed read keeps the failure and its Retry on the page while it waits.
   Retry promotes and joins the read already out, and is busy only while a person's read is out.
   The read purpose a request sends and its API scope do not follow that busy state.
+  The search bar shows Searching… in place of a failed search while a person's read of it is out.
 
   An event's `references_changed` marks an issue named only as the owner of content the write
   changed with `issue_key` equal to the issue's key; an issue the write names itself stays unmarked.
