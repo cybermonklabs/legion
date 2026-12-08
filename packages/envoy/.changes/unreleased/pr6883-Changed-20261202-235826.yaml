@@ -7,10 +7,7 @@ body: |-
   It preserves valid session settings, function-local paths and mixed `ALTER TABLE` effects.
   Catalog comparisons no longer depend on `search_path`, including for pgvector objects.
   The check refuses `COPY PROGRAM` before execution and explains missing tables in bodies.
-  It reads view queries, policies, defaults, constraints, indexes, rules and trigger conditions as
-  effects of the statement, and refuses calls to built-ins that run argument-chosen queries, cursors
-  or relation reads by name (`table_to_xml*`, `schema_to_xml*`, `database_to_xml*`, `query_to_xml*`,
-  `cursor_to_xml*`, `ts_stat` and `ts_rewrite`).
+  It reads view queries, policies, partition-key expressions, defaults, constraints, indexes, rules and trigger conditions as effects of the statement, and refuses calls to built-ins that run argument-chosen queries, cursors or relation reads, or build OID-chosen partition keys, by name (`table_to_xml*`, `schema_to_xml*`, `database_to_xml*`, `query_to_xml*`, `cursor_to_xml*`, `ts_stat`, `ts_rewrite`, `satisfies_hash_partition` and `pg_get_partition_constraintdef`).
   Another owner's trigger writes only that owner's tables or writes listed in both functions baselines.
   Stored bodies' writes and foreign-key actions read those triggers again at the file's end.
   Added migrations create, alter and use no domain, create no base or shell type, and create no

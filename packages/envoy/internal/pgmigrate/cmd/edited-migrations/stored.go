@@ -12,37 +12,39 @@ import (
 )
 
 // A statement runs more than the calls its text spells. PostgreSQL runs the query of each view and
-// materialized view it reads, and of each view that query reads in turn, and each row-level
-// security policy of each table it reads; for each table it writes, each child and partition the
-// write reaches, and each table a foreign key cascades the write to, it also runs each column
-// default and generated column, each check constraint, each check constraint and default of its
-// columns' domains, each index expression and predicate, each rule's action and each trigger, with
-// its WHEN condition; and a statement that rewrites, rebuilds or validates a table evaluates its
-// column, check and index expressions over its rows (rebuiltTables). The catalog holds each of them
-// (catalog.stored), bound to the objects it names. The check reads them before the statement, as
-// PostgreSQL deparses them under the session's search_path, so each name they hold resolves as
-// PostgreSQL resolves it when they run, and judges each as part of the statement: each query,
-// rule's action, policy and expression by the rules of the file (judgeStored), each call it makes
-// as a call of the statement's command for the rules of a body's order (addStored), and the
-// function of each trigger another owner owns as that owner's (readTrigger).
+// materialized view it reads, and of each view that query reads in turn, each row-level security
+// policy of each table it reads, and any partition-key expression of each table or ancestor
+// partitioned table it reads; for each table it writes, each child and partition the write reaches,
+// and each table a foreign key cascades the write to, it also runs each column default and
+// generated column, each check constraint, each check constraint and default of its columns'
+// domains, each index expression and predicate, each rule's action and each trigger, with its WHEN
+// condition; and a statement that rewrites, rebuilds or validates a table evaluates its
+// partition-key, column, check and index expressions over its rows (rebuiltTables). The catalog
+// holds each of them (catalog.stored), bound to the objects it names. The check reads them before
+// the statement, as PostgreSQL deparses them under the session's search_path, so each name they
+// hold resolves as PostgreSQL resolves it when they run, and judges each as part of the statement:
+// each query, rule's action, policy and expression by the rules of the file (judgeStored), each
+// call it makes as a call of the statement's command for the rules of a body's order (addStored),
+// and the function of each trigger another owner owns as that owner's (readTrigger).
 
 // storedSource is what a stored text of a relation is, which says when PostgreSQL runs it (runs)
 // and how the check reads it (parse).
 type storedSource uint8
 
 const (
-	sourceQuery   storedSource = iota // A view's or a materialized view's query.
-	sourcePolicy                      // A row-level security policy's expression.
-	sourceColumn                      // A column's default or generation expression, or a check constraint or default of its domain.
-	sourceCheck                       // A check constraint of the table.
-	sourceIndex                       // An index's expression or predicate.
-	sourceRule                        // A rule: CREATE RULE, whose condition and actions run.
-	sourceTrigger                     // A trigger: CREATE TRIGGER, whose WHEN condition runs.
+	sourceQuery     storedSource = iota // A view's or a materialized view's query.
+	sourcePolicy                        // A row-level security policy's expression.
+	sourcePartition                     // A partitioned table's partition-key expressions (on the table or an ancestor).
+	sourceColumn                        // A column's default or generation expression, or a check constraint or default of its domain.
+	sourceCheck                         // A check constraint of the table.
+	sourceIndex                         // An index's expression or predicate.
+	sourceRule                          // A rule: CREATE RULE, whose condition and actions run.
+	sourceTrigger                       // A trigger: CREATE TRIGGER, whose WHEN condition runs.
 )
 
 // storedSources names each storedSource as the catalog's read of them does (session.stored).
-var storedSources = map[string]storedSource{"query": sourceQuery, "policy": sourcePolicy, "column": sourceColumn,
-	"check": sourceCheck, "index": sourceIndex, "rule": sourceRule, "trigger": sourceTrigger}
+var storedSources = map[string]storedSource{"query": sourceQuery, "policy": sourcePolicy, "partition": sourcePartition,
+	"column": sourceColumn, "check": sourceCheck, "index": sourceIndex, "rule": sourceRule, "trigger": sourceTrigger}
 
 // storedReach is how a statement reaches a relation: it reads its rows, writes them, or rewrites,
 // rebuilds or validates the table, which evaluates its stored expressions over its rows and fires
@@ -59,17 +61,19 @@ const (
 func (r storedReach) runs(source storedSource) bool {
 	switch r {
 	case reachRead:
-		return source == sourceQuery || source == sourcePolicy
+		return source == sourceQuery || source == sourcePolicy || source == sourcePartition
 	case reachRebuild:
-		return source == sourceColumn || source == sourceCheck || source == sourceIndex
+		return source == sourcePartition || source == sourceColumn || source == sourceCheck || source == sourceIndex
 	}
 	return true
 }
 
-// storedSQL is one stored query or expression of a relation: what it is (source, and a label such
-// as "policy p" or "the default of column x"), and its text.
+// storedSQL is one stored query or expression of a relation: what it is (source, the partitioned
+// table OID for sourcePartition, and a label such as "policy p" or "the default of column x"), and
+// its text.
 type storedSQL struct {
 	source storedSource
+	origin uint32
 	label  string
 	text   string
 }
@@ -87,6 +91,7 @@ type storedRelation struct {
 // storedTree is a tree of a stored text, with what the text is.
 type storedTree struct {
 	source storedSource
+	origin uint32
 	label  string
 	tree   protoreflect.Message
 }
@@ -170,101 +175,72 @@ type routineDefinition struct {
 	stmt *pg.Node
 }
 
+// fetch returns (*cache)[key], or runs load once to populate and store it.
+func fetch[K comparable, V any](cache *map[K]V, key K, load func() (V, error)) (V, error) {
+	if v, ok := (*cache)[key]; ok {
+		return v, nil
+	}
+	v, err := load()
+	if err != nil {
+		var zero V
+		return zero, err
+	}
+	if *cache == nil {
+		*cache = map[K]V{}
+	}
+	(*cache)[key] = v
+	return v, nil
+}
+
 // readRelation reads the relation that name resolves to (catalog.relation), once for each search_path
 // a statement reads it under.
 func (w *writeReader) readRelation(name relation, want pg.ObjectType) (object, error) {
-	key := relationRead{name, want, w.readPath}
-	if o, ok := w.fetched.relations[key]; ok {
-		return o, nil
-	}
-	o, err := w.catalog.relation(name, want)
-	if err != nil {
-		return object{}, err
-	}
-	if w.fetched.relations == nil {
-		w.fetched.relations = map[relationRead]object{}
-	}
-	w.fetched.relations[key] = o
-	return o, nil
+	return fetch(&w.fetched.relations, relationRead{name, want, w.readPath}, func() (object, error) {
+		return w.catalog.relation(name, want)
+	})
 }
 
 // readChildren reads the inheritance children or the partitions of table (catalog.children) once in
 // a statement.
 func (w *writeReader) readChildren(table object, partitionsOnly bool) ([]object, error) {
-	key := childrenRead{table.oid, partitionsOnly}
-	if children, ok := w.fetched.children[key]; ok {
-		return children, nil
-	}
-	children, err := w.catalog.children(table, partitionsOnly)
-	if err != nil {
-		return nil, err
-	}
-	if w.fetched.children == nil {
-		w.fetched.children = map[childrenRead][]object{}
-	}
-	w.fetched.children[key] = children
-	return children, nil
+	return fetch(&w.fetched.children, childrenRead{table.oid, partitionsOnly}, func() ([]object, error) {
+		return w.catalog.children(table, partitionsOnly)
+	})
 }
 
 // readFunctions reads the functions a call of name can reach (catalog.functions), once for each
 // search_path a statement reads it under.
 func (w *writeReader) readFunctions(name sqltree.FunctionName) ([]routine, error) {
-	key := functionsRead{name, w.readPath}
-	if routines, ok := w.fetched.functions[key]; ok {
-		return routines, nil
-	}
-	routines, err := w.catalog.functions(name)
-	if err != nil {
-		return nil, err
-	}
-	if w.fetched.functions == nil {
-		w.fetched.functions = map[functionsRead][]routine{}
-	}
-	w.fetched.functions[key] = routines
-	return routines, nil
+	return fetch(&w.fetched.functions, functionsRead{name, w.readPath}, func() ([]routine, error) {
+		return w.catalog.functions(name)
+	})
 }
 
 // readDomain reads the first domain that the type ref reaches (catalog.domain), once for each
 // search_path a statement reads it under.
 func (w *writeReader) readDomain(ref typeRef) (domainUse, error) {
-	key := domainRead{ref, w.readPath}
-	if use, ok := w.fetched.domains[key]; ok {
-		return use, nil
-	}
-	use, err := w.catalog.domain(ref)
-	if err != nil {
-		return domainUse{}, err
-	}
-	if w.fetched.domains == nil {
-		w.fetched.domains = map[domainRead]domainUse{}
-	}
-	w.fetched.domains[key] = use
-	return use, nil
+	return fetch(&w.fetched.domains, domainRead{ref, w.readPath}, func() (domainUse, error) {
+		return w.catalog.domain(ref)
+	})
 }
 
 // definition reads the CREATE FUNCTION statement of r (catalog.definition) and parses it, once in a
 // statement.
 func (w *writeReader) definition(r routine) (routineDefinition, error) {
-	if definition, ok := w.fetched.definitions[r.oid]; ok {
-		return definition, nil
-	}
-	text, err := w.catalog.definition(r)
-	if err != nil {
-		return routineDefinition{}, err
-	}
-	parsed, err := pgquery.Parse(text)
-	if err != nil {
-		return routineDefinition{}, err
-	}
-	if len(parsed.Stmts) != 1 || parsed.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
-		return routineDefinition{}, fmt.Errorf("expected one CREATE FUNCTION")
-	}
-	definition := routineDefinition{text, parsed.Stmts[0].Stmt}
-	if w.fetched.definitions == nil {
-		w.fetched.definitions = map[uint32]routineDefinition{}
-	}
-	w.fetched.definitions[r.oid] = definition
-	return definition, nil
+	return fetch(&w.fetched.definitions, r.oid, func() (routineDefinition, error) {
+		text, err := w.catalog.definition(r)
+		if err != nil {
+			return routineDefinition{}, err
+		}
+		parsed, err := pgquery.Parse(text)
+		if err != nil {
+			return routineDefinition{}, err
+		}
+		if len(parsed.Stmts) != 1 || parsed.Stmts[0].Stmt.GetCreateFunctionStmt() == nil {
+			return routineDefinition{}, fmt.Errorf("expected one CREATE FUNCTION")
+		}
+		return routineDefinition{text, parsed.Stmts[0].Stmt}, nil
+	})
 }
 
 // parse reads the trees of s that PostgreSQL runs: a view's query, a rule's condition and actions,
@@ -272,7 +248,7 @@ func (w *writeReader) definition(r routine) (routineDefinition, error) {
 func (s storedSQL) parse() ([]protoreflect.Message, error) {
 	text := s.text
 	switch s.source {
-	case sourcePolicy, sourceColumn, sourceCheck, sourceIndex:
+	case sourcePolicy, sourcePartition, sourceColumn, sourceCheck, sourceIndex:
 		text = "select " + text
 	}
 	parsed, err := pgquery.Parse(text)
@@ -313,29 +289,23 @@ func (s storedSQL) parse() ([]protoreflect.Message, error) {
 // storedOf reads what a statement that reads the relation o, or with written writes it, runs
 // (catalog.stored), and parses it, once for each search_path a statement reads it under.
 func (w *writeReader) storedOf(o object, written bool) (storedReads, error) {
-	key := storedKey{o.oid, written, w.readPath}
-	if reads, ok := w.fetched.stored[key]; ok {
-		return reads, nil
-	}
-	relation, err := w.catalog.stored(o, written)
-	if err != nil {
-		return storedReads{}, err
-	}
-	reads := storedReads{triggers: relation.triggers, cascades: relation.cascades}
-	for _, sql := range relation.sql {
-		trees, err := sql.parse()
+	return fetch(&w.fetched.stored, storedKey{o.oid, written, w.readPath}, func() (storedReads, error) {
+		relation, err := w.catalog.stored(o, written)
 		if err != nil {
-			return storedReads{}, fmt.Errorf("cannot read %s of %s %q: %w", sql.label, objectKind(o.kind), o.name, err)
+			return storedReads{}, err
 		}
-		for _, tree := range trees {
-			reads.trees = append(reads.trees, storedTree{sql.source, sql.label, tree})
+		reads := storedReads{triggers: relation.triggers, cascades: relation.cascades}
+		for _, sql := range relation.sql {
+			trees, err := sql.parse()
+			if err != nil {
+				return storedReads{}, fmt.Errorf("cannot read %s of %s %q: %w", sql.label, objectKind(o.kind), o.name, err)
+			}
+			for _, tree := range trees {
+				reads.trees = append(reads.trees, storedTree{sql.source, sql.origin, sql.label, tree})
+			}
 		}
-	}
-	if w.fetched.stored == nil {
-		w.fetched.stored = map[storedKey]storedReads{}
-	}
-	w.fetched.stored[key] = reads
-	return reads, nil
+		return reads, nil
+	})
 }
 
 // relationsRead is each relation node reads rows of: each relation of its FROM, of a join in it and
@@ -721,6 +691,7 @@ func (w *writeReader) addStored(c *bodyCommand, tree protoreflect.Message) error
 		reach storedReach
 	}
 	seen := map[reached]bool{}
+	seenPart := map[uint32]bool{}
 	var add func(protoreflect.Message) error
 	reach := func(o object, how storedReach) error {
 		if seen[reached{o.oid, how}] {
@@ -734,6 +705,12 @@ func (w *writeReader) addStored(c *bodyCommand, tree protoreflect.Message) error
 		for _, stored := range reads.trees {
 			if !how.runs(stored.source) {
 				continue
+			}
+			if stored.source == sourcePartition {
+				if seenPart[stored.origin] {
+					continue
+				}
+				seenPart[stored.origin] = true
 			}
 			inner := readCommand(stored.tree)
 			c.calls = append(c.calls, inner.calls...)

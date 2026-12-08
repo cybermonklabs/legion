@@ -385,16 +385,21 @@ func (s *session) triggerFunctions(owner string) ([]routine, error) {
 // storedTexts read what PostgreSQL may run for a statement that reads the relation $1 or, where $2
 // is set, writes it, outside pg_catalog, information_schema and every extension: each row is what
 // the text is (storedSources, and a label), and the text, as PostgreSQL deparses it under the
-// session's search_path. A read runs a view's or a materialized view's query and a table's
-// row-level security policies. A write also runs each column default and generated column
-// (pg_attrdef), each check constraint, each check constraint and default of the domain of a column
-// and of the domains and element types it is built on, each index expression and predicate, the
-// condition and actions of each rule but a view's own (_RETURN), and the WHEN condition of each
-// enabled trigger that PostgreSQL did not make for a constraint.
+// session's search_path. A read runs a view's or a materialized view's query, a table's row-level
+// security policies, and the partition-key expressions of the relation and its ancestors. A write
+// also runs each column default and generated column (pg_attrdef), each check constraint, each
+// check constraint and default of the domain of a column and of the domains and element types it is
+// built on, each index expression and predicate, the condition and actions of each rule but a
+// view's own (_RETURN), and the WHEN condition of each enabled trigger that PostgreSQL did not make
+// for a constraint.
 var storedTexts = `with recursive
 	r as (select c.oid, c.relkind from pg_catalog.pg_class c
 		where c.oid = $1 and c.relnamespace in (` + userNamespacesSQL + `)
 			and not ` + isExtensionMemberSQL("pg_class", "c.oid") + `),
+	ancestors(oid) as (
+		select r.oid from r
+		union
+		select i.inhparent from pg_catalog.pg_inherits i join ancestors a on a.oid = i.inhrelid),
 	types(oid) as (
 		select a.atttypid from pg_catalog.pg_attribute a join r on r.oid = a.attrelid
 		where $2 and a.attnum > 0 and not a.attisdropped
@@ -402,36 +407,44 @@ var storedTexts = `with recursive
 		select case when t.typtype = 'd' then t.typbasetype else t.typelem end
 		from pg_catalog.pg_type t join types y on y.oid = t.oid
 		where t.typtype = 'd' or t.typelem <> 0)
-	select 'query', 'the query', pg_catalog.pg_get_viewdef(r.oid) from r where r.relkind in ('v', 'm')
+	select 'query', 0::oid, 'the query', pg_catalog.pg_get_viewdef(r.oid) from r where r.relkind in ('v', 'm')
 	union all
-	select 'policy', 'policy ' || pg_catalog.quote_ident(p.polname), pg_catalog.pg_get_expr(e.expr, p.polrelid)
+	select 'policy', 0::oid, 'policy ' || pg_catalog.quote_ident(p.polname), pg_catalog.pg_get_expr(e.expr, p.polrelid)
 	from pg_catalog.pg_policy p join r on r.oid = p.polrelid
 	cross join lateral (values (p.polqual), (p.polwithcheck)) e(expr) where e.expr is not null
 	union all
-	select 'column', case when a.attgenerated <> '' then 'generated column ' else 'the default of column ' end || pg_catalog.quote_ident(a.attname),
+	select 'partition', pt.partrelid,
+		case when pt.partrelid = $1 then 'the partition key' else 'the partition key of ' || pg_catalog.quote_ident(pc.relname) end,
+		pg_catalog.pg_get_expr(pt.partexprs, pt.partrelid)
+	from pg_catalog.pg_partitioned_table pt join pg_catalog.pg_class pc on pc.oid = pt.partrelid
+	where pt.partrelid in (select oid from ancestors) and pt.partexprs is not null
+		and pc.relnamespace in (` + userNamespacesSQL + `)
+		and not ` + isExtensionMemberSQL("pg_class", "pc.oid") + `
+	union all
+	select 'column', 0::oid, case when a.attgenerated <> '' then 'generated column ' else 'the default of column ' end || pg_catalog.quote_ident(a.attname),
 		pg_catalog.pg_get_expr(d.adbin, d.adrelid)
 	from pg_catalog.pg_attrdef d join r on r.oid = d.adrelid
 	join pg_catalog.pg_attribute a on a.attrelid = d.adrelid and a.attnum = d.adnum
 	where $2
 	union all
-	select 'check', 'check constraint ' || pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_expr(k.conbin, k.conrelid)
+	select 'check', 0::oid, 'check constraint ' || pg_catalog.quote_ident(k.conname), pg_catalog.pg_get_expr(k.conbin, k.conrelid)
 	from pg_catalog.pg_constraint k join r on r.oid = k.conrelid where $2 and k.contype = 'c'
 	union all
-	select 'column', 'check constraint ' || pg_catalog.quote_ident(k.conname) || ' of domain ' || pg_catalog.format_type(k.contypid, null),
+	select 'column', 0::oid, 'check constraint ' || pg_catalog.quote_ident(k.conname) || ' of domain ' || pg_catalog.format_type(k.contypid, null),
 		pg_catalog.pg_get_expr(k.conbin, 0)
 	from pg_catalog.pg_constraint k join types y on y.oid = k.contypid where k.contype = 'c'
 	union all
-	select 'column', 'the default of domain ' || pg_catalog.format_type(t.oid, null), pg_catalog.pg_get_expr(t.typdefaultbin, 0)
+	select 'column', 0::oid, 'the default of domain ' || pg_catalog.format_type(t.oid, null), pg_catalog.pg_get_expr(t.typdefaultbin, 0)
 	from pg_catalog.pg_type t join types y on y.oid = t.oid where t.typtype = 'd' and t.typdefaultbin is not null
 	union all
-	select 'index', 'index ' || pg_catalog.quote_ident(x.relname), pg_catalog.pg_get_expr(e.expr, i.indrelid)
+	select 'index', 0::oid, 'index ' || pg_catalog.quote_ident(x.relname), pg_catalog.pg_get_expr(e.expr, i.indrelid)
 	from pg_catalog.pg_index i join r on r.oid = i.indrelid join pg_catalog.pg_class x on x.oid = i.indexrelid
 	cross join lateral (values (i.indexprs), (i.indpred)) e(expr) where $2 and e.expr is not null
 	union all
-	select 'rule', 'rule ' || pg_catalog.quote_ident(w.rulename), pg_catalog.pg_get_ruledef(w.oid)
+	select 'rule', 0::oid, 'rule ' || pg_catalog.quote_ident(w.rulename), pg_catalog.pg_get_ruledef(w.oid)
 	from pg_catalog.pg_rewrite w join r on r.oid = w.ev_class where $2 and w.rulename <> '_RETURN'
 	union all
-	select 'trigger', 'the WHEN condition of trigger ' || pg_catalog.quote_ident(t.tgname), pg_catalog.pg_get_triggerdef(t.oid)
+	select 'trigger', 0::oid, 'the WHEN condition of trigger ' || pg_catalog.quote_ident(t.tgname), pg_catalog.pg_get_triggerdef(t.oid)
 	from pg_catalog.pg_trigger t join r on r.oid = t.tgrelid
 	where $2 and not t.tgisinternal and t.tgenabled <> 'D' and t.tgqual is not null`
 
@@ -447,8 +460,9 @@ func (s *session) stored(o object, written bool) (storedRelation, error) {
 	}
 	var stored storedRelation
 	var source, label, text string
-	_, err = pgx.ForEachRow(rows, []any{&source, &label, &text}, func() error {
-		stored.sql = append(stored.sql, storedSQL{source: storedSources[source], label: label, text: text})
+	var origin uint32
+	_, err = pgx.ForEachRow(rows, []any{&source, &origin, &label, &text}, func() error {
+		stored.sql = append(stored.sql, storedSQL{source: storedSources[source], origin: origin, label: label, text: text})
 		return nil
 	})
 	if err != nil {

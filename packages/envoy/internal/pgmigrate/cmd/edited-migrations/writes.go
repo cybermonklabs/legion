@@ -731,24 +731,27 @@ func (w *writeReader) nodeRule(node protoreflect.ProtoMessage, mode sqlMode) err
 }
 
 // refusedBuiltins lists pg_catalog built-ins that run a query, cursor or relation chosen by their
-// arguments, so the check refuses each call by name instead of trusting its catalog volatility.
+// arguments, or build the partition key of a relation chosen by OID, so the check refuses each call
+// by name instead of trusting its catalog volatility.
 var refusedBuiltins = map[string]string{
-	"table_to_xml":                  "reads rows of a relation chosen by its argument",
-	"table_to_xmlschema":            "reads a relation chosen by its argument",
-	"table_to_xml_and_xmlschema":    "reads rows of a relation chosen by its argument",
-	"schema_to_xml":                 "reads rows of an unresolved set of relations in a schema",
-	"schema_to_xmlschema":           "reads an unresolved set of relations in a schema",
-	"schema_to_xml_and_xmlschema":   "reads rows of an unresolved set of relations in a schema",
-	"database_to_xml":               "reads rows of an unresolved set of relations in the database",
-	"database_to_xmlschema":         "reads an unresolved set of relations in the database",
-	"database_to_xml_and_xmlschema": "reads rows of an unresolved set of relations in the database",
-	"query_to_xml":                  "runs a SQL query passed as text",
-	"query_to_xmlschema":            "runs a SQL query passed as text",
-	"query_to_xml_and_xmlschema":    "runs a SQL query passed as text",
-	"cursor_to_xml":                 "fetches from a cursor whose query the check cannot read",
-	"cursor_to_xmlschema":           "describes a cursor whose query the check cannot read",
-	"ts_stat":                       "runs a SQL query passed as text",
-	"ts_rewrite":                    "runs a SQL query passed as text",
+	"table_to_xml":                   "reads rows of a relation chosen by its argument",
+	"table_to_xmlschema":             "reads a relation chosen by its argument",
+	"table_to_xml_and_xmlschema":     "reads rows of a relation chosen by its argument",
+	"schema_to_xml":                  "reads rows of an unresolved set of relations in a schema",
+	"schema_to_xmlschema":            "reads an unresolved set of relations in a schema",
+	"schema_to_xml_and_xmlschema":    "reads rows of an unresolved set of relations in a schema",
+	"database_to_xml":                "reads rows of an unresolved set of relations in the database",
+	"database_to_xmlschema":          "reads an unresolved set of relations in the database",
+	"database_to_xml_and_xmlschema":  "reads rows of an unresolved set of relations in the database",
+	"query_to_xml":                   "runs a SQL query passed as text",
+	"query_to_xmlschema":             "runs a SQL query passed as text",
+	"query_to_xml_and_xmlschema":     "runs a SQL query passed as text",
+	"cursor_to_xml":                  "fetches from a cursor whose query the check cannot read",
+	"cursor_to_xmlschema":            "describes a cursor whose query the check cannot read",
+	"ts_stat":                        "runs a SQL query passed as text",
+	"ts_rewrite":                     "runs a SQL query passed as text",
+	"satisfies_hash_partition":       "builds the partition key of a relation chosen by OID, evaluating constant partition-key expressions",
+	"pg_get_partition_constraintdef": "builds the partition key of a relation chosen by OID, evaluating constant partition-key expressions",
 }
 
 func refusedBuiltin(name sqltree.FunctionName) error {

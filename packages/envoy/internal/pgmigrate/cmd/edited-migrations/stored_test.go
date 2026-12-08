@@ -33,15 +33,16 @@ func readTreeFunctionBaseline() (tables.Baseline, error) {
 }
 
 // PostgreSQL runs what the catalog holds for each relation a statement reads or writes: the query
-// of a view and of a materialized view, the policies of a table it reads, and, for a table it
-// writes and each table a foreign key cascades the write to, its column defaults, generated
-// columns, check constraints, the check constraints of its columns' domains, its triggers, its
-// index expressions and predicates, and its rules' actions; a REINDEX and an ALTER TABLE …
-// VALIDATE CONSTRAINT run a table's index expressions and check constraints. For each, a file that
-// runs another owner's write or a search_path change through it is refused, and the rows of another
-// owner's table stay as they were; a file that runs the owner's own function through it passes. The
-// function of a trigger that another owner owns runs as that owner's: it passes where everything its
-// body writes is that owner's, and a function the rules cannot read is refused by its name.
+// of a view and of a materialized view, the policies of a table it reads, the partition-key
+// expressions of a partitioned table and its partitions, and, for a table it writes and each table
+// a foreign key cascades the write to, its column defaults, generated columns, check constraints,
+// the check constraints of its columns' domains, its triggers, its index expressions and
+// predicates, and its rules' actions; a REINDEX and an ALTER TABLE … VALIDATE CONSTRAINT run a
+// table's index expressions and check constraints. For each, a file that runs another owner's write
+// or a search_path change through it is refused, and the rows of another owner's table stay as they
+// were; a file that runs the owner's own function through it passes. The function of a trigger that
+// another owner owns runs as that owner's: it passes where everything its body writes is that
+// owner's, and a function the rules cannot read is refused by its name.
 func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 	t.Parallel()
 	all := loadTestRecords(t)
@@ -212,6 +213,13 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 			`select pg_catalog.ts_rewrite('a'::tsquery, 'select ''a''::tsquery, ''b''::tsquery');`, "built-in pg_catalog.ts_rewrite is not allowed:"},
 		{"XML ts_rewrite tsquery overload is refused by name",
 			`select pg_catalog.ts_rewrite('a'::tsquery, 'a'::tsquery, 'b'::tsquery);`, "built-in pg_catalog.ts_rewrite is not allowed:"},
+		{"partition satisfies_hash_partition is refused by name",
+			`create table public.issues_hp (id int) partition by hash (id);
+			select satisfies_hash_partition('public.issues_hp'::regclass, 2, 0, 1);`, "built-in satisfies_hash_partition is not allowed:"},
+		{"partition pg_get_partition_constraintdef is refused by name",
+			`create table public.issues_pt (id int) partition by list (id);
+			create table public.issues_pt_1 partition of public.issues_pt for values in (1);
+			select pg_get_partition_constraintdef('public.issues_pt_1'::regclass);`, "built-in pg_get_partition_constraintdef is not allowed:"},
 		{"XML a decoy user overload does not hide an unqualified table_to_xml", clearEvents +
 			`create function public.table_to_xml(int) returns int language sql as $$ select $1 $$;
 			create view public.issues_view as select public.issues_del_ev() as n;` + dropTemporary +
@@ -366,6 +374,20 @@ func TestWhatARelationRunsIsJudgedAsTheStatementsOwn(t *testing.T) {
 			create table public.issues_partition partition of public.issues_target for values from (0) to (10);
 			alter table public.issues_partition add constraint issues_partition_check check (public.issues_touch() is null or id > 0);
 			insert into public.issues_target values (1);`, ""},
+		{"a block inserts into a partitioned table whose partition-key expression calls set_config, then runs another command",
+			`create function public.issues_part_path(int) returns text language sql immutable as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;
+			create table public.issues_pt (id int) partition by list ((public.issues_part_path(id)));
+			create table public.issues_pt_1 partition of public.issues_pt for values in ('public, pg_temp');
+			do $$ begin insert into public.issues_pt values (1); delete from events; end $$;`, pathRefusal},
+		{"a block inserts directly into a child partition whose parent's partition-key expression calls set_config, then runs another command",
+			`create function public.issues_part_path(int) returns text language sql immutable as $$ select pg_catalog.set_config('search_path', 'public, pg_temp', false) $$;
+			create table public.issues_pt (id int) partition by list ((public.issues_part_path(id)));
+			create table public.issues_pt_1 partition of public.issues_pt for values in ('public, pg_temp');
+			do $$ begin insert into public.issues_pt_1 values (1); delete from events; end $$;`, pathRefusal},
+		{"a block inserts into a partitioned table whose partition-key expression calls the owner's function", plusOne +
+			`create table public.issues_pt (id int) partition by list ((public.issues_plus(id)));
+			create table public.issues_pt_1 partition of public.issues_pt for values in (2);
+			do $$ begin insert into public.issues_pt values (1); delete from events; end $$;`, ""},
 		{"reach REFRESH rebuilds a path-changing index", changeLocalPath +
 			`create materialized view public.issues_mat as select 1 as id with no data;
 			create index issues_mat_expr on public.issues_mat ((public.issues_path_local(id)));
