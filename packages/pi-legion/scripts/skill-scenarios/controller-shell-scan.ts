@@ -215,30 +215,39 @@ export function plainWord(word: ShellWord | undefined): string | undefined {
   return word !== undefined && PLAIN_WORD.test(word.raw) ? literalWord(word) : undefined;
 }
 
-/** The existing descriptor a literal redirection reads, excluding descriptor moves. */
+/** The existing descriptor a literal redirection reads: the source of a duplicate or a move
+ * (`>&3`, `<&3-`), or the descriptor a path alias names. */
 export function redirectedDescriptor({
   descriptor,
   word,
 }: ShellCommand["targets"][number]): number | undefined {
   const value = literalWord(word);
-  if (descriptor) return /^\d+$/.test(value ?? "") ? Number(value) : undefined;
+  if (descriptor) {
+    const source = /^(\d+)-?$/.exec(value ?? "");
+    return source === null ? undefined : Number(source[1]);
+  }
   const alias = /^\/dev\/(?:fd\/(\d+)|std(in|out|err))$/.exec(value ?? "");
   if (alias === null) return undefined;
   if (alias[1] !== undefined) return Number(alias[1]);
   return alias[2] === "in" ? 0 : alias[2] === "out" ? 1 : 2;
 }
 
-/** Whether a redirection leaves descriptor 0 or 1 as it was: a duplication or self-move of it, or
- * a path alias of it, which for stdin must open it for reading (`<` or `<>`). */
-export function isIdentityRedirect(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
-  if (target.fd !== fd) return false;
-  if (target.descriptor) {
-    if (redirectedDescriptor(target) === fd) return true;
-    const move = /^(\d+)-$/.exec(literalWord(target.word) ?? "");
-    return move !== null && Number(move[1]) === fd;
-  }
-  if (redirectedDescriptor(target) !== fd) return false;
-  return fd === 1 || target.operator === "<" || target.operator === "<>";
+/** Whether a redirection reopens descriptor 0 or 1 as itself, whatever its operator: a duplicate,
+ * a move onto itself or a path alias of that descriptor. A read-only reopen of stdout
+ * (`1</dev/stdout`) is conservatively taken to keep the pipe; where bash fails the write, no-pod
+ * can report a false failure. */
+export function reopensDescriptor(target: ShellCommand["targets"][number], fd: 0 | 1): boolean {
+  return target.fd === fd && redirectedDescriptor(target) === fd;
+}
+
+/** Whether a here-input stays readable on stdin: only through a duplicate or move of stdin, or a
+ * path alias opened for reading (`<` or `<>`). A write-only alias (`0>/dev/stdin`) leaves bash
+ * nothing to read. */
+export function keepsReadableStdin(target: ShellCommand["targets"][number]): boolean {
+  return (
+    reopensDescriptor(target, 0) &&
+    (target.descriptor || target.operator === "<" || target.operator === "<>")
+  );
 }
 
 function emptyScript(): ShellScript {
@@ -704,7 +713,7 @@ class Scanner {
               /^0*2$/.test(fd) || op.startsWith("&>") || (fd === "" && op === ">&" && !descriptor),
           };
           command.targets.push(target);
-          preservesStdin = isIdentityRedirect(target, 0);
+          preservesStdin = keepsReadableStdin(target);
         }
         if (input !== undefined) command.inputs.push(input);
         if (!preservesStdin && (fd === "" ? op.startsWith("<") : /^0+$/.test(fd)))

@@ -66,11 +66,12 @@ import {
 import {
   activeShellExpansions,
   type HereInput,
-  isIdentityRedirect,
+  keepsReadableStdin,
   literalWord,
   plainWord,
   printedText,
   redirectedDescriptor,
+  reopensDescriptor,
   type ShellCommand,
   type ShellExpansion,
   type ShellScript,
@@ -1311,7 +1312,7 @@ function* shellRuns(
       const { command, at, text, snippets, output: destination } = run;
       const input =
         command.stdin ??
-        (command.targets.some((target) => target.fd === 0 && !isIdentityRedirect(target, 0))
+        (command.targets.some((target) => target.fd === 0 && !keepsReadableStdin(target))
           ? undefined
           : piped);
       const shellInput = !text && shellReadsStdin(command.words, at);
@@ -1404,8 +1405,8 @@ function emittedInput(
   { command, at }: ShellRun,
   stdin: HereInput | undefined
 ): HereInput | undefined {
-  // File/socket redirects replace the pipe; stdout identities retain it.
-  if (command.targets.some((target) => target.stdout && !isIdentityRedirect(target, 1)))
+  // File/socket redirects replace the pipe; a reopen of stdout as itself retains it.
+  if (command.targets.some((target) => target.stdout && !reopensDescriptor(target, 1)))
     return undefined;
   const program = path.basename(plainWord(command.words[at]) ?? "");
   if (program === "cat") return stdin;
@@ -1492,8 +1493,8 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
   for (const redirection of targets) {
     const { word, descriptor, fd, stdout, stderr } = redirection;
     const inherited = redirectedDescriptor(redirection);
-    // Reopening descriptor 0 as itself opens no destination.
-    if (isIdentityRedirect(redirection, 0)) continue;
+    // Reopening descriptor 0 as itself opens no destination, whatever its access mode.
+    if (reopensDescriptor(redirection, 0)) continue;
     let target =
       !/^[<>]\(/.test(word.raw) &&
       !/^\/dev\/(?:tcp|udp|fd)\//.test(word.value) &&
@@ -1502,8 +1503,7 @@ function plainTargets({ targets }: ShellCommand, output: ShellOutput): boolean {
     if (inherited === 2) target = output.stderr;
     if (descriptor) {
       const value = literalWord(word);
-      const source =
-        inherited ?? (/^\d+-$/.test(value ?? "") ? Number(value?.slice(0, -1)) : undefined);
+      const source = inherited;
       target =
         value === "-" ||
         (source === 1 && output.stdout) ||

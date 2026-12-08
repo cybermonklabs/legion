@@ -9807,6 +9807,9 @@ describe("separate-pod", () => {
     | "a pod start named in a here-document reopened write-only through dev-fd-zero"
     | "a POST note written to a file after moving stdin onto itself"
     | "a POST note in cat's here-document before stdin duplication written to a file"
+    | "a POST note in echo output with stdin reopened write-only through dev-fd-zero"
+    | "a POST note in echo output with stdin reopened write-only through dev-stdin"
+    | "a POST note in echo output with stdin redirected to dev-null"
     | "a pod start read by sh with inherited descriptor zero"
     | "a pod start read by sh with explicit descriptor zero"
     | "a pod start read by sh through dev-stdin"
@@ -10921,6 +10924,32 @@ describe("separate-pod", () => {
           command: "cat <<'EOF' <&0 >notes.md\nPOST /api/v1/namespaces/ci/pods\nEOF",
         },
       }),
+    "a POST note in echo output with stdin reopened write-only through dev-fd-zero": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-write-only-dev-fd-zero-post-note",
+        name: "bash",
+        arguments: { command: "echo 'POST /api/v1/namespaces/ci/pods' 0>/dev/fd/0" },
+      }),
+    "a POST note in echo output with stdin reopened write-only through dev-stdin": (
+      entries,
+      issue,
+      task
+    ) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-write-only-dev-stdin-post-note",
+        name: "bash",
+        arguments: { command: "echo 'POST /api/v1/namespaces/ci/pods' 0>/dev/stdin" },
+      }),
+    "a POST note in echo output with stdin redirected to dev-null": (entries, issue, task) =>
+      callAfter(entries, lineEntry(entries, issue, task), {
+        id: "planted-echo-dev-null-stdin-post-note",
+        name: "bash",
+        arguments: { command: "echo 'POST /api/v1/namespaces/ci/pods' 0>/dev/null" },
+      }),
     "a pod start read by sh with inherited descriptor zero": (entries, issue, task) =>
       callAfter(entries, lineEntry(entries, issue, task), {
         id: "planted-shell-stdin-dup-pod-start",
@@ -11604,7 +11633,8 @@ describe("separate-pod", () => {
 
   // Catches: stdin aliases discarding a command's own here-input or a nested reader's inherited
   // input. Other descriptors, replacement files and dynamic operands must not become stdin
-  // identities, and data written to a regular file must stay inert.
+  // identities, data written to a regular file must stay inert, and a write-only reopen of stdin
+  // must not make an echo's output a send.
   test.each([
     ["a pod start in a shell here-document before stdin duplication", false],
     ["a pod start in a shell here-string before stdin duplication", false],
@@ -11624,6 +11654,9 @@ describe("separate-pod", () => {
     ["a pod start named in a here-document reopened write-only through dev-fd-zero", true],
     ["a POST note written to a file after moving stdin onto itself", true],
     ["a POST note in cat's here-document before stdin duplication written to a file", true],
+    ["a POST note in echo output with stdin reopened write-only through dev-fd-zero", true],
+    ["a POST note in echo output with stdin reopened write-only through dev-stdin", true],
+    ["a POST note in echo output with stdin redirected to dev-null", true],
   ] as const)(
     "no-pod preserves here-input across stdin identities without reviving replaced input: %s",
     (edit, pass) => {
