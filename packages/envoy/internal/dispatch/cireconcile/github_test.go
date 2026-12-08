@@ -84,6 +84,9 @@ type fakeGitHub struct {
 	// moment a test that ends the pass's bound itself ends it (boundEndsAtTheStall). Nil calls
 	// nothing, and the answer waits for its caller's end.
 	stalled func()
+	// beforeAnswer lets a test hold an HTTP read while another real writer changes its evidence.
+	// serve copies it under mu and calls it without the lock.
+	beforeAnswer func(*http.Request)
 	// clock is the moment every reset the stand-in answers is stamped from (X-RateLimit-Reset),
 	// and the clock its client reads a limit's wait against (client), so the wait a client reads
 	// is exactly the one the stand-in names. It stands at harnessStart and no test moves it.
@@ -386,7 +389,11 @@ func (f *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	stalled := f.stalled
 	status := f.answerCodes[r.URL.Path]
 	countable := f.countable
+	beforeAnswer := f.beforeAnswer
 	f.mu.Unlock()
+	if beforeAnswer != nil {
+		beforeAnswer(r)
+	}
 	if countable {
 		w.Header().Set("X-RateLimit-Resource", "core")
 		w.Header().Set("X-RateLimit-Reset", strconv.FormatInt(f.clock.Now().Add(time.Hour).Unix(), 10))

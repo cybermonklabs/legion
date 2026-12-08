@@ -314,11 +314,12 @@ func (h *harness) endBound() {
 // real summary loop, both on ciClock at cmd/listener's debounce and tick, and mounts the
 // listener's real webhook handler over them: the pass's job is to make this listener settle, and
 // a record alone does not prove that.
-func (h *harness) startListener() {
+func (h *harness) startListener(options ...cistore.Option) {
 	h.t.Helper()
 	h.summary = &summaryWitness{records: map[string]scheduledRecord{}, ended: make(chan struct{})}
-	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
-		cistore.WithClock(h.ciClock), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp))
+	options = append([]cistore.Option{cistore.WithReplicas(1), cistore.WithTTL(time.Hour),
+		cistore.WithClock(h.ciClock), cistore.WithVerify(h.verify), cistore.WithSummaryObserver(h.summary), cistore.WithMergeWindowApp(h.mergeWindowApp)}, options...)
+	listener, err := cistore.Open(h.ctx, h.bus.Conn, logging.New("listener"), options...)
 	if err != nil {
 		h.t.Fatalf("open the listener's CI store: %v", err)
 	}

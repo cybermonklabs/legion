@@ -565,9 +565,12 @@ const (
 
 // runningSuiteHarness starts the listener's real wait with finished runs but a suite GitHub
 // still runs. requests observes actual puts on the verify key, not the watch's listings.
-func runningSuiteHarness(t *testing.T) (h *harness, settlements, requests *nats.Subscription) {
+func runningSuiteHarness(t *testing.T, options ...cistore.Option) (h *harness, settlements, requests *nats.Subscription) {
 	t.Helper()
-	h = newVerifyHarness(t, verdictAppID)
+	h = newHarnessBeforeTheListener(t, verdictAppID)
+	h.verify = true
+	h.github.setRepository(gitHubRepository, gitHubRepository, repositoryID)
+	h.startListener(options...)
 	h.listHead()
 	settlements = h.subscribe()
 	subject := testnats.KVSubject(bus.CIStateBucket, verifyRequestKey(ciHeadOf(fakePull{number: 7, sha: headSHA})))
