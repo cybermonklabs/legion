@@ -34,10 +34,14 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	mergeWindowReposValid := err == nil
 	boot.MergeWindowWorkerURL, err = mergeWindowWorkerURL(env, boot.MergeWindowRepos)
 	problems.invalid("DISPATCH_MERGE_WINDOW_WORKER_URL", err)
+	// A refused repository list names no repository to hold a queue cap or the approval check to,
+	// so while it is refused they are judged only by the rules that need no list.
 	if mergeWindowReposValid {
 		boot.MergeWindowQueueCaps, err = mergeWindowQueueCaps(env, boot.MergeWindowRepos)
-		problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
+	} else {
+		err = mergeWindowQueueCapsWithoutRepos(env)
 	}
+	problems.invalid("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", err)
 	boot.MergeGroupCancels, err = mergeGroupCancels(env, boot.NATSDisabled)
 	problems.invalid("DISPATCH_MERGE_GROUP_CANCELS", err)
 	if boot.CancelApp, err = cancelApp(env, boot.MergeGroupCancels); err != nil {
@@ -53,10 +57,11 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 		}
 	}
 	if mergeWindowReposValid {
-		if boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos); err != nil {
-			problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
-		}
+		boot.MergeWindowApprovalCheck, err = mergeWindowApprovalCheck(env, boot.MergeWindowRepos)
+	} else {
+		err = mergeWindowApprovalCheckWithoutRepos(env)
 	}
+	problems.group("invalid", err, "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK", "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")
 	if value, set := env.lookup("DISPATCH_CLOSE_PULL_REQUESTS"); set {
 		if value != "on" {
 			problems.invalid("DISPATCH_CLOSE_PULL_REQUESTS", errors.New(`DISPATCH_CLOSE_PULL_REQUESTS must be unset or set to "on"`))

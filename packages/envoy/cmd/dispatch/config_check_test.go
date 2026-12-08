@@ -296,6 +296,61 @@ func TestConfigCheckNamesOnlyTheInvalidMergeWindowSetting(t *testing.T) {
 	}
 }
 
+// While DISPATCH_MERGE_WINDOW_REPOS is refused, config check and migrate still judge the queue
+// caps and the approval pair by the rules that need no repository list: an entry's shape, its
+// cap and a repository named twice, wherever the entry stands in the list, and a pair with one
+// half set or an App id that is no number. Each command names the repository list and each
+// setting so refused, by its name alone, names no valid setting beside them, and connects to
+// nothing.
+func TestConfigCheckReportsIndependentMergeWindowErrors(t *testing.T) {
+	t.Parallel()
+	var calls atomic.Int64
+	peer := releaseNetworkRecorder(t, &calls, false)
+	const (
+		repos = "DISPATCH_MERGE_WINDOW_REPOS"
+		caps  = "DISPATCH_MERGE_WINDOW_QUEUE_CAPS"
+		check = "DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"
+		appID = "DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID"
+	)
+	for _, row := range []struct {
+		name string
+		env  map[string]string
+		want []string // the names config check prints, in its order
+	}{
+		{"an approval check alone", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
+		{"an approval App id that is no number", map[string]string{caps: "acme/widgets=3", check: "dispatch-approval", appID: "app-1"}, []string{appID, check, repos}},
+		{"a malformed queue cap", map[string]string{caps: configCheckCases[caps].value, check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
+		{"an entry with no cap after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
+		{"a cap of zero after a valid one", map[string]string{caps: "acme/widgets=3,acme/gadgets=0", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
+		{"a repository capped twice", map[string]string{caps: "acme/widgets=3,ACME/Widgets=4", check: "dispatch-approval", appID: "123456"}, []string{caps, repos}},
+		{"an approval check alone beside a list refused for NATS", map[string]string{repos: "acme/widgets", "DISPATCH_NATS_DISABLED": "1", caps: "acme/widgets=3", check: "dispatch-approval"}, []string{appID, check, repos}},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			env := map[string]string{
+				"DATABASE_URL":                     "postgres://" + strings.TrimPrefix(peer.URL, "http://") + "/dispatch",
+				repos:                              configCheckCases[repos].value,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": peer.URL,
+			}
+			maps.Copy(env, row.env)
+			want := ""
+			for _, name := range row.want {
+				want += name + ": invalid\n"
+			}
+			for _, args := range [][]string{{"config", "check"}, {"migrate"}} {
+				t.Run(strings.Join(args, " "), func(t *testing.T) {
+					code, out, errOut := runReleaseCommand(t, env, args...)
+					if code != 1 || out != "" || errOut != want {
+						t.Errorf("%s: exit %d, stdout %q, stderr %q; want exit 1, no stdout and the stderr %q", strings.Join(args, " "), code, out, errOut, want)
+					}
+				})
+			}
+		})
+	}
+	if n := calls.Load(); n != 0 {
+		t.Errorf("commands with invalid merge-window settings made %d connections, want none", n)
+	}
+}
+
 func TestConfigCheckMakesNoNetworkCall(t *testing.T) {
 	t.Parallel()
 	var calls atomic.Int64

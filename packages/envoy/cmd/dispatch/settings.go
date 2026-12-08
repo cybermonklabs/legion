@@ -280,6 +280,17 @@ func mergeWindowQueueCaps(env settingValues, repos []string) (mergewindow.QueueC
 	return caps, nil
 }
 
+// mergeWindowQueueCapsWithoutRepos is DISPATCH_MERGE_WINDOW_QUEUE_CAPS as the boot judges it while
+// DISPATCH_MERGE_WINDOW_REPOS is refused, so no list holds a repository to check an entry against
+// (mergewindow.CheckQueueCaps): an entry refused whatever the list refuses the start, naming the
+// setting.
+func mergeWindowQueueCapsWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckQueueCaps(env.get("DISPATCH_MERGE_WINDOW_QUEUE_CAPS")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_QUEUE_CAPS: %w", err)
+	}
+	return nil
+}
+
 // mergeWindowApprovalCheck is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
 // DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot takes them, with repos,
 // DISPATCH_MERGE_WINDOW_REPOS as mergeWindowRepos takes it (mergewindow.ParseApprovalCheck): both
@@ -291,6 +302,18 @@ func mergeWindowApprovalCheck(env settingValues, repos []string) (mergewindow.Ap
 		return mergewindow.ApprovalCheck{}, fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
 	}
 	return check, nil
+}
+
+// mergeWindowApprovalCheckWithoutRepos is DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and
+// DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID as the boot judges them while DISPATCH_MERGE_WINDOW_REPOS
+// is refused, so no list says whether the window serves a repository
+// (mergewindow.CheckApprovalCheck): a pair refused whatever the list refuses the start, naming the
+// settings.
+func mergeWindowApprovalCheckWithoutRepos(env settingValues) error {
+	if err := mergewindow.CheckApprovalCheck(env.get("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK"), env.get("DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID")); err != nil {
+		return fmt.Errorf("DISPATCH_MERGE_WINDOW_APPROVAL_CHECK and DISPATCH_MERGE_WINDOW_APPROVAL_APP_ID: %w", err)
+	}
+	return nil
 }
 
 // mergeWindowWorkerURL is DISPATCH_MERGE_WINDOW_WORKER_URL as the boot takes it, with no trailing
