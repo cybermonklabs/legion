@@ -15,7 +15,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/mergewindowtest"
@@ -102,9 +101,9 @@ var sequenceScenarios = []sequenceScenario{
 // (rankCause), never as agreement, logs each, and goes on through the step and the trace; its log states that full
 // conformance stays FAIL while one remains. On a base whose CompareRank has INFRA-6648's one rank (rankProbe) none is
 // a known failure: each fails as any other difference does (classify). Any other difference fails the trace at its
-// step, a step that holds a known failure too. A state the decoder refuses (modelRefusal) is counted by its reason and
-// fails the trace. Each issue the replay writes is created at its place in the model's order of creation
-// (modelCreatedAt), so the one board order ranks two issues at one board place as the model does.
+// step, a step that holds a known failure too. A malformed record fails the trace.
+// Each issue the replay writes is created at its place in the model's order of creation (modelCreatedAt),
+// so the one board order ranks two issues at one board place as the model does.
 //
 // The scripted runs and the saved race run at once, beside the sample's Quint run (replayGroup), and the
 // sampled traces' replays as parallel subtests; each counts on its own, and once every one has ended the
@@ -305,7 +304,6 @@ func replaySequence(t *testing.T, origin *mergewindowtest.Origin, trace modelrep
 	for i, s := range trace.States {
 		state, err := decodeSequenceState(s, vars)
 		if err != nil {
-			countRefusal(count.refused, err)
 			t.Fatalf("%s state %d (%s): read the model's state: %v", trace.Name, s.Index, s.Action, err)
 		}
 		states[i] = state
@@ -596,7 +594,7 @@ func newWindowDriver(t *testing.T, origin *mergewindowtest.Origin, start sequenc
 		}
 		h.Open(n, issue, sequenceCommit(p.head), p.headRef, p.baseRef)
 		if p.checksHead != 0 {
-			h.Settle(n, sequenceCommit(p.checksHead), p.failedChecks()...)
+			h.Settle(n, sequenceCommit(p.checksHead), p.checksWith(modelFailed)...)
 		}
 		for _, c := range p.approvals {
 			d.approve(n, c)
@@ -728,7 +726,9 @@ func newModelWorker(t *testing.T, f modelFacts) *conflicts.Client {
 		}
 		res := conflicts.ForwardMergeResponse{Answers: make([]conflicts.ForwardMergeAnswer, len(req.Pairs))}
 		for k, p := range req.Pairs {
-			res.Answers[k] = conflicts.ForwardMergeAnswer{Pair: p, ForwardMergeOnly: carries[p]}
+			// The sequence replay starts without resolution history and drives no push step.
+			// An empty, non-nil list is the worker's complete proof of no conflict merges.
+			res.Answers[k] = conflicts.ForwardMergeAnswer{Pair: p, ForwardMergeOnly: carries[p], ConflictMerges: []string{}}
 		}
 		reply(w, res)
 	})
@@ -827,7 +827,7 @@ func (d *windowDriver) lose(delivered bool, action func()) {
 
 // queuePlaces is Dispatch's queue place of each pull request the window reads now.
 func (d *windowDriver) queuePlaces() (map[int]queuePlace, error) {
-	s, err := delivery.LoadWindowSnapshot(d.t.Context(), d.h.Store.Pool, mergewindowtest.Repo, d.h.Clock.Now())
+	s, err := d.h.Evaluator.Load(d.t.Context(), mergewindowtest.Repo, d.h.Clock.Now())
 	if err != nil {
 		return nil, fmt.Errorf("read Dispatch's records: %w", err)
 	}
@@ -880,7 +880,7 @@ func (d *windowDriver) compare(prev modelFacts, next sequenceState, control *mod
 	if refreshed != nil {
 		differences = append(differences, refreshed.preserved(prev))
 	}
-	snapshot, err := delivery.LoadWindowSnapshot(d.t.Context(), d.h.Store.Pool, mergewindowtest.Repo, d.h.Clock.Now())
+	snapshot, err := d.h.Evaluator.Load(d.t.Context(), mergewindowtest.Repo, d.h.Clock.Now())
 	if err != nil {
 		differences = append(differences, fmt.Errorf("read Dispatch's records: %w", err))
 	} else if err := d.compareRecords(snapshot, next.recorded, next.facts); err != nil {
@@ -992,20 +992,30 @@ func (d *windowDriver) comparePull(p mergewindow.PullRequest, m, g modelPull) er
 	if !slices.Equal(approvals, m.approvals) {
 		return fmt.Errorf("approved at %v, and the model's records at %v", approvals, m.approvals)
 	}
-	// Ready reads the checks of a pull request approved at its head and not queued (plan-window:305). The code on the
-	// base records a check's failure alone, so the replay compares the checks the model holds failed. The loader joins
-	// the checks record on the head, so checks the model's records hold at another head are no checks fact there, as
-	// none is (the model's readiness, dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442).
+	// Ready reads every required check's result at the head once an approval stands outside the queue.
+	// The loader joins checks on that head, so a record at another head is no checks fact there
+	// (the model's readiness, dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442).
 	if slices.Contains(m.approvals, m.head) && !m.queued {
 		none := p.ChecksHead == "" || slices.Contains(p.Unread, mergewindow.UnreadChecks)
 		modelNone := m.checksHead != m.head || slices.Contains(m.unread, "checks")
-		failed := slices.Clone(p.FailedChecks)
-		slices.Sort(failed)
 		switch {
 		case none != modelNone:
 			return fmt.Errorf("checks unread %t, and the model's records %t", none, modelNone)
-		case !none && (p.ChecksHead != sequenceCommit(m.checksHead) || !slices.Equal(failed, m.failedChecks())):
-			return fmt.Errorf("checks at %s with %v failed; the model's at %d with %v", p.ChecksHead, failed, m.checksHead, m.checkResults)
+		case !none && p.ChecksHead != sequenceCommit(m.checksHead):
+			return fmt.Errorf("checks at %s; the model's at %d", p.ChecksHead, m.checksHead)
+		}
+		if !none {
+			for _, result := range []struct {
+				name   string
+				checks []string
+			}{{modelPassed, p.PassedChecks}, {modelRunning, p.RunningChecks}, {modelFailed, p.FailedChecks}} {
+				names := slices.Clone(result.checks)
+				slices.Sort(names)
+				if !slices.Equal(names, m.checksWith(result.name)) {
+					return fmt.Errorf("checks at %s with %v %s; the model's at %d with %v",
+						p.ChecksHead, names, result.name, m.checksHead, m.checkResults)
+				}
+			}
 		}
 	}
 	var unread, want []string
@@ -1258,20 +1268,18 @@ func postedCheck(s sequenceState, head int) windowCheck {
 // fails: the steps by kind, the lost events, the reconciles that recorded what GitHub held, the
 // entries, the races, the agreeing check runs by kind, those that name a queued holder, and the
 // states at which the evaluator was held to owing nothing (owesNothing). rank counts agreements and
-// known failures separately, by gap, with a denominator for all check comparisons; refused counts the
-// states the decoder refused, by reason (modelRefusal). A replay that runs at once with others counts on
-// its own, and merge adds every field of it to the test's.
+// known failures separately, by gap, with a denominator for all check comparisons.
+// A replay that runs at once with others counts on its own, and merge adds every field of it to the test's.
 type sequenceCount struct {
 	states, steps, lost, recovered, entered, raced, queueHeld, owedNothing int
 	checks, kinds                                                          map[string]int
 	rank                                                                   rankTally
 	entryRefusals                                                          rankTally
-	refused                                                                map[refusalReason]int
 }
 
 func newSequenceCount() *sequenceCount {
 	return &sequenceCount{checks: map[string]int{}, kinds: map[string]int{}, rank: newRankTally(),
-		entryRefusals: newRankTally(), refused: map[refusalReason]int{}}
+		entryRefusals: newRankTally()}
 }
 
 // merge adds o, the count of a replay that ran apart from c's, to c: every count, and the rank's
@@ -1291,9 +1299,6 @@ func (c *sequenceCount) merge(t *testing.T, o *sequenceCount) {
 	}
 	for kind, n := range o.kinds {
 		c.kinds[kind] += n
-	}
-	for reason, n := range o.refused {
-		c.refused[reason] += n
 	}
 	c.rank.merge(t, &o.rank)
 	c.entryRefusals.merge(t, &o.entryRefusals)
@@ -1327,7 +1332,6 @@ func (c *sequenceCount) require(t *testing.T) {
 	t.Logf("compared %d states; drove %d steps, by kind %v: %d lost events, %d reconciles that recorded what GitHub held, %d entries, %d races; agreed check runs by kind %v, %d naming a queued holder; held the evaluator to owing nothing at %d states",
 		c.states, c.steps, c.kinds, c.lost, c.recovered, c.entered, c.raced, c.checks, c.queueHeld, c.owedNothing)
 	c.rank.report(t, "the sequence replay")
-	reportRefusals(t, "the sequence replay", c.refused)
 	c.entryRefusals.report(t, "the sequence replay's model-directed entry continuations after known production refusals")
 	t.Log("Entry continuations are counted separately, never as agreements or successful production admissions; every later queue, dequeue, record and verdict assertion still runs")
 	for _, kind := range []string{"free", "held", "queued"} {

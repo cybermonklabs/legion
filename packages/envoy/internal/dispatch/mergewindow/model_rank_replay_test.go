@@ -1,7 +1,6 @@
 package mergewindow_test
 
 import (
-	"errors"
 	"maps"
 	"math/big"
 	"reflect"
@@ -298,15 +297,10 @@ func TestKnownRankFailuresCloseOnTheOneRank(t *testing.T) {
 	}
 }
 
-// Strict record shapes and unsupported-producer refusals use actual model data, not a synthetic schema. The
-// queue cap's and the read gap's facts and verdicts decode, into the code's terms where the two name them
-// apart; a malformed one still fails. The check results, the base conflict and the blocked_by facts decode strictly,
-// and each state that needs INFRA-8208's readiness code is refused with its reason, only where readiness reads the
-// approvals: an approval behind a conflict-resolving merge is refused on an open pull request outside the queue, and
-// the same record queued decodes. A base conflict is no refusal: the directed scripted runs of
-// TestVerdictAgreesWithTheModel (baseConflict* in modelScenarios) compare it with the code. Nor are checks read only
-// at an older head: they decode, and modelSnapshot maps them as the loader does, to no checks fact at the head, which
-// Ready leaves unread as the model's readiness does (pushedHeadChecksUnread in modelScenarios compares it).
+// Strict record shapes and readiness mappings use actual model data, not a synthetic schema.
+// Queue-cap, read-gap, per-check, approval-carry, base-conflict and blocked_by facts decode strictly.
+// Checks at an older head map as the loader does: no checks fact at the current head, which Ready
+// leaves unread (pushedHeadChecksUnread in modelScenarios compares it).
 func TestModelDecoderBoundaries(t *testing.T) {
 	trace := rankGapTrace(t)
 	vars := modelVarsOf(t, trace)
@@ -347,12 +341,74 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			p["resolvedFrom"] = modelreplay.Set{big.NewInt(5)}
 		}
 	}
-	refusals := map[string]refusalReason{
-		"resolution-producer-still-required":          refusedResolution,
-		"unqueued-resolution-producer-still-required": refusedResolution,
-		"running-check-producer-still-required":       refusedCheck,
-		"missing-check-producer-still-required":       refusedCheck,
-		"unnamed-check-producer-still-required":       refusedCheck,
+	for name, row := range map[string]struct {
+		change                  func(modelreplay.Record)
+		ready, proof            bool
+		passed, running, failed []string
+	}{
+		"passed-check-readiness": {
+			change: approvedWith(modelreplay.Map{{Key: modelRequired, Value: modelPassed}}, 1),
+			ready:  true, proof: true, passed: []string{modelRequired},
+		},
+		"running-check-readiness": {
+			change: approvedWith(modelreplay.Map{{Key: modelRequired, Value: modelRunning}}, 1),
+			proof:  true, running: []string{modelRequired},
+		},
+		"failed-check-readiness": {
+			change: approvedWith(modelreplay.Map{{Key: modelRequired, Value: modelFailed}}, 1),
+			proof:  true, failed: []string{modelRequired},
+		},
+		"missing-check-readiness": {
+			change: approvedWith(modelreplay.Map{{Key: modelRequired, Value: modelMissing}}, 1),
+			proof:  true,
+		},
+		"unnamed-check-readiness": {change: approvedWith(modelreplay.Map{}, 1), proof: true},
+		"clean-carry-readiness": {
+			change: func(p modelreplay.Record) {
+				behindResolvingMerge(false)(p)
+				p["resolvedFrom"] = modelreplay.Set{}
+			},
+			ready: true, proof: true, passed: []string{modelRequired},
+		},
+		"resolved-carry-readiness": {
+			change: behindResolvingMerge(false), passed: []string{modelRequired},
+		},
+		"uncarried-approval-readiness": {
+			change: func(p modelreplay.Record) { p["approvals"] = modelreplay.Set{big.NewInt(5)} },
+			passed: []string{modelRequired},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			r := maps.Clone(facts)
+			withPull(row.change)(r)
+			d := &modelDecoder{}
+			f := d.facts(r, "facts")
+			if d.err != nil {
+				t.Fatalf("valid readiness facts did not decode: %v", d.err)
+			}
+			s, err := modelSnapshot(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, pr := range s.PullRequests {
+				if pr.Number != 1 {
+					continue
+				}
+				if pr.ChecksHead != modelCommit(1) || !slices.Equal(pr.PassedChecks, row.passed) ||
+					!slices.Equal(pr.RunningChecks, row.running) || !slices.Equal(pr.FailedChecks, row.failed) {
+					t.Fatalf("checks were not mapped: %+v", pr)
+				}
+				if len(pr.Approvals) != 1 || pr.Approvals[0].Proof.Ready != row.proof {
+					t.Fatalf("approval proof was not mapped: %+v", pr.Approvals)
+				}
+				got := mergewindow.Ready(pr, s.RequiredChecks, mergewindow.ApprovalCheck{})
+				if got.Ready != row.ready || got.Unread != "" {
+					t.Fatalf("Ready = %+v, want ready=%t with no unread fact", got, row.ready)
+				}
+				return
+			}
+			t.Fatal("snapshot omitted #1")
+		})
 	}
 	for name, change := range map[string]func(modelreplay.Record){
 		"unknown-field":                func(r modelreplay.Record) { r["newFact"] = true },
@@ -376,15 +432,6 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		"malformed-blocks":             withRank(func(r modelreplay.Record) { r["blocks"] = "ACME-1" }),
 		"missing-finished":             withRank(func(r modelreplay.Record) { delete(r, "finished") }),
 		"malformed-finished":           withRank(func(r modelreplay.Record) { r["finished"] = "false" }),
-		"resolution-producer-still-required": withPull(func(p modelreplay.Record) {
-			p["approvals"] = modelreplay.Set{big.NewInt(5)}
-			p["carriedFrom"] = modelreplay.Set{big.NewInt(5)}
-			p["resolvedFrom"] = modelreplay.Set{big.NewInt(5)}
-		}),
-		"unqueued-resolution-producer-still-required": withPull(behindResolvingMerge(false)),
-		"running-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "running"}}, 1)),
-		"missing-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "missing"}}, 1)),
-		"unnamed-check-producer-still-required":       withPull(approvedWith(modelreplay.Map{}, 1)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			r := maps.Clone(facts)
@@ -392,11 +439,7 @@ func TestModelDecoderBoundaries(t *testing.T) {
 			d := &modelDecoder{}
 			d.facts(r, "facts")
 			if d.err == nil {
-				t.Fatal("malformed or unsupported model input was accepted")
-			}
-			refusal, refused := errors.AsType[*modelRefusal](d.err)
-			if want, ok := refusals[name]; ok != refused || ok && refusal.reason != want {
-				t.Fatalf("refused %t for %+v; want refused %t for %q", refused, refusal, ok, want)
+				t.Fatal("malformed model input was accepted")
 			}
 			t.Log(d.err)
 		})
@@ -441,7 +484,9 @@ func TestModelDecoderBoundaries(t *testing.T) {
 		},
 		"failed-check-at-the-head": {
 			withPull(approvedWith(modelreplay.Map{{Key: "ci-ok", Value: "failed"}}, 1)),
-			func(f modelFacts) bool { return slices.Equal(f.prs[1].failedChecks(), []string{modelRequired}) },
+			func(f modelFacts) bool {
+				return slices.Equal(f.prs[1].checksWith(modelFailed), []string{modelRequired})
+			},
 		},
 		// Checks read only at the older head 5, a failure among them, are no checks fact at #1's head 1: the loader
 		// joins the checks record on the head (delivery/window_facts.go), so the code gets no ChecksHead and no failed
@@ -455,15 +500,15 @@ func TestModelDecoderBoundaries(t *testing.T) {
 				}
 				for _, pr := range s.PullRequests {
 					if pr.Number == 1 {
-						return pr.ChecksHead == "" && len(pr.FailedChecks) == 0 &&
-							strings.HasPrefix(mergewindow.Ready(pr, s.RequiredChecks).Unread, "the checks of #1 at ")
+						return pr.ChecksHead == "" && len(pr.FailedChecks) == 0 && len(pr.PassedChecks) == 0 && len(pr.RunningChecks) == 0 &&
+							strings.HasPrefix(mergewindow.Ready(pr, s.RequiredChecks, mergewindow.ApprovalCheck{}).Unread, "the checks of #1 at ")
 					}
 				}
 				return false
 			},
 		},
 		// A queued pull request is ready on its queue place, in the model's readiness and the code's Ready alike, so
-		// its approval behind a conflict-resolving merge decides nothing and is no refusal.
+		// its approval behind a conflict-resolving merge decides nothing, but is still decoded.
 		"queued-resolution-history": {
 			withPull(behindResolvingMerge(true)),
 			func(f modelFacts) bool {

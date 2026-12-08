@@ -306,15 +306,12 @@ var modelScenarios = []modelScenario{
 // (headView) and its admission list (compareAdmissions) with what the model's verdicts imply. A head's conflict with
 // the base is compared as every other fact: the code reads GitHub's answer as PullRequest.Conflicting, which Ready
 // reads before the reviews, the approval carry and the checks, and the replay maps the model's baseConflict to it
-// (modelSnapshot). The code on the base reads no blocked_by fact and no running or missing check, so the replay maps
-// neither. Checks the model holds read at a head other than the pull request's head are compared as every other fact:
+// (modelSnapshot). The code on the base reads no blocked_by fact, so the replay does not map it.
+// Checks the model holds read at a head other than the pull request's head are compared as every other fact:
 // the loader joins the checks record on the head, so the replay maps them to no checks fact at the head (modelSnapshot),
 // and Ready and the model's readiness alike leave the checks unread (the architect's decision,
-// dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442). A state that needs INFRA-8208's readiness code,
-// which is not on the base, is refused, with its reason counted (modelRefusal): a required check running or missing at
-// the head of an unqueued pull request whose approval stands, or an approval behind a conflict-resolving merge, each
-// only where that pull request's readiness reads its approvals (approvalReadinessRead). Such a failure is not a rank
-// exception or a skipped state.
+// dispatch://INFRA-6540/comment/f3f1c606-e963-497c-8329-0643381cb442). At the head, the replay maps each check's
+// result and each approval's clean-carry proof, including running or missing checks and resolving merges.
 //
 // The scripted runs and the saved race run at once, beside the sample's Quint run (replayGroup), and the sampled
 // traces' replays as parallel subtests. Each replay counts on its own; once every one has ended, the test adds the
@@ -637,9 +634,8 @@ func (r *rankControls) of(facts modelFacts, own *modelControl, ownErr error) (*m
 // facts (rankControls): the trace's own rankControl, or, for a trace that records none (the saved race), start, the
 // control of the model's start. A known failure of the rank (compareModelHead) is counted apart by its gap, logged
 // once, and the replay goes on through the state and the trace (Verification v33, c-conformance). It fails at the
-// first state with any other difference, at the first it refuses, whose reason it counts (modelRefusal), and a trace
-// in which no state posts a verdict. seen, when set, is given each post compared with no difference but a known
-// failure.
+// first state with any other difference or malformed record, and a trace in which no state posts a verdict.
+// seen, when set, is given each post compared with no difference but a known failure.
 func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelReplayCount, seen func(modelPost), start *modelControl) {
 	t.Helper()
 	vars := modelVarsOf(t, trace)
@@ -652,7 +648,6 @@ func replayModelVerdicts(t *testing.T, trace modelreplay.Trace, count *modelRepl
 		d := &modelDecoder{}
 		posts := d.posts(state.Vars[vars.state])
 		if d.err != nil {
-			count.refusal(d.err)
 			return fmt.Errorf("read the model's state: %w", d.err)
 		}
 		if len(posts) == 0 {
@@ -1469,15 +1464,16 @@ const (
 	modelMissing = "missing"
 )
 
-// failedChecks is the checks p's record names failed at its checks head, sorted: the code's FailedChecks.
-func (p modelPull) failedChecks() []string {
-	var failed []string
-	for _, name := range sortedKeys(p.checkResults) {
-		if p.checkResults[name] == modelFailed {
-			failed = append(failed, name)
+// checksWith is the check names with result at p's checks head, sorted.
+func (p modelPull) checksWith(result string) []string {
+	var names []string
+	for name, got := range p.checkResults {
+		if got == result {
+			names = append(names, name)
 		}
 	}
-	return failed
+	slices.Sort(names)
+	return names
 }
 
 // checkResult is check name's result at p's checks head: a check p's record does not name has not run there
@@ -1538,12 +1534,11 @@ var modelPullUnread = map[string]string{"reviews": mergewindow.UnreadReviews, "c
 // fact: an issue's blocked_by links and status are not mapped, and a rank the model leaves unread only for a failed
 // read of those facts is the issue's rank, read. It reads the checks record of the head alone, as the loader joins it
 // on the head (delivery/window_facts.go, c.head_sha = h.head_sha): checks the model holds read at a head other than
-// the pull request's head, like no checks fact (checksHead 0), are no record there, so no ChecksHead and no failed
-// check, which Ready reads as unread checks, as the model's readiness does. Of the record at the head it reads a
-// check's failure alone: the checks the model holds failed there are FailedChecks, and one running or missing is no
-// failure (the decoder refuses each state where that would decide a verdict, modelRefusal). It reads GitHub's answer
-// that a head conflicts with its base: the model's baseConflict, the head's conflict with the base branch, is
-// Conflicting, which delivery keeps at the head and base GitHub answered for (delivery/window_facts.go).
+// the pull request's head, like no checks fact (checksHead 0), are no record there, so no ChecksHead or check
+// results, which Ready reads as unread checks, as the model's readiness does. At the head, each check's result
+// supplies PassedChecks, RunningChecks or FailedChecks; a missing check supplies none. It reads GitHub's answer
+// that a head conflicts with its base: the model's baseConflict is Conflicting, which delivery keeps at the head
+// and base GitHub answered for (delivery/window_facts.go).
 //
 // Each issue is created at its place in the model's order of creation (modelCreatedAt), written into whichever field
 // of IssueFacts holds a creation time (writeOwnRank): the base before INFRA-6648's change holds none, so its
@@ -1589,19 +1584,16 @@ func modelSnapshot(f modelFacts) (mergewindow.Snapshot, error) {
 			Draft: p.draft, Queued: p.queued, Conflicting: p.baseConflict, StackKnown: true,
 		}
 		if p.checksHead != 0 && p.checksHead == p.head {
-			pr.ChecksHead, pr.FailedChecks = modelCommit(p.checksHead), p.failedChecks()
+			pr.ChecksHead = modelCommit(p.checksHead)
+			pr.PassedChecks, pr.RunningChecks, pr.FailedChecks = p.checksWith(modelPassed), p.checksWith(modelRunning), p.checksWith(modelFailed)
 		}
 		for _, c := range p.approvals {
-			pr.Approvals = append(pr.Approvals, mergewindow.Approval{Reviewer: "model", Commit: modelCommit(c)})
-		}
-		for _, c := range p.carriedFrom {
-			if slices.Contains(p.resolvedFrom, c) {
-				continue
-			}
-			if pr.CarriedFrom == nil {
-				pr.CarriedFrom = map[string]bool{}
-			}
-			pr.CarriedFrom[modelCommit(c)] = true
+			// The snapshot path calls Ready without the evaluator. The model's carriedFrom minus
+			// resolvedFrom is its clean suffix proof, as ready_test.go supplies Approval.Proof.
+			ready := c == p.head || slices.Contains(p.carriedFrom, c) && !slices.Contains(p.resolvedFrom, c)
+			pr.Approvals = append(pr.Approvals, mergewindow.Approval{
+				Reviewer: "model", Commit: modelCommit(c), Proof: mergewindow.Readiness{Ready: ready},
+			})
 		}
 		if p.stack != 0 {
 			pr.Stack = &mergewindow.StackPlace{Number: p.stack, Trunk: modelTrunk}
@@ -1697,48 +1689,6 @@ func modelAnswers(s mergewindow.Snapshot, f modelFacts) (mergewindow.Answers, er
 // modelUnreadKinds is every category of unread fact the verdict replay must compare (codeUnreadCategories).
 var modelUnreadKinds = []string{"checks", "conflict", "issue", "reviews", "stack", "state"}
 
-// refusalReason is why the decoder refuses a model record (modelRefusal): its verdict needs readiness code of
-// INFRA-8208 that is not on the base, which reads no running or missing check, and carries an approval across every
-// forward merge.
-type refusalReason string
-
-const (
-	refusedCheck      refusalReason = "a required check running or missing at the head of an unqueued pull request whose approval stands"
-	refusedResolution refusalReason = "an approval behind a conflict-resolving merge"
-)
-
-// refusalReasons is every reason, in the order a report names them.
-var refusalReasons = []refusalReason{refusedCheck, refusedResolution}
-
-// modelRefusal is the decoder's refusal of a record, with its reason: a replay counts it by reason and fails at it,
-// never comparing the state with the old rule's answer and never counting it as a known failure of the rank.
-type modelRefusal struct {
-	reason refusalReason
-	detail string
-}
-
-func (r *modelRefusal) Error() string { return r.detail }
-
-// countRefusal counts err in refused, by its reason, where err is a refusal (modelRefusal).
-func countRefusal(refused map[refusalReason]int, err error) {
-	if r, ok := errors.AsType[*modelRefusal](err); ok {
-		refused[r.reason]++
-	}
-}
-
-// reportRefusals logs how many states a replay refused, and a line for each reason's.
-func reportRefusals(t *testing.T, what string, refused map[refusalReason]int) {
-	t.Helper()
-	n := 0
-	for _, k := range refused {
-		n += k
-	}
-	t.Logf("%s, refusals: %d states refused, each one that needs INFRA-8208's readiness code, which is not on the base, each failing its trace", what, n)
-	for _, reason := range refusalReasons {
-		t.Logf("%s, refused for %s: %d", what, reason, refused[reason])
-	}
-}
-
 // modelReplayCount counts what the replay compared, so a run that compared nothing of a kind fails.
 // states and heads count comparisons: a state repeats the posts of the last evaluation until the next
 // one, and every trace starts with the start's posts, so the same post is compared in many states.
@@ -1751,9 +1701,8 @@ func reportRefusals(t *testing.T, what string, refused map[refusalReason]int) {
 // repository never read completely; baseConflicted counts those compared on facts where an open pull request outside
 // the queue conflicts with the base, which Ready refuses, and queuedBaseConflicted those where one in the queue does,
 // which stays ready. rank tallies every comparison: agreed, a known failure of the rank, or another difference
-// (rankTally); admissions tallies the admission list's (compareAdmissions); refused counts the states the decoder
-// refused, by reason (modelRefusal). A replay that runs at once with others counts on its own, and merge adds every
-// field of it to the test's.
+// (rankTally); admissions tallies the admission list's (compareAdmissions). A replay that runs at once with
+// others counts on its own, and merge adds every field of it to the test's.
 type modelReplayCount struct {
 	states, heads, members, holders, queueHeld int
 	capped, pastGap, neverRead                 int
@@ -1764,7 +1713,6 @@ type modelReplayCount struct {
 	distinctUnread                             map[string]int
 	rank                                       rankTally
 	admissions                                 admissionTally
-	refused                                    map[refusalReason]int
 }
 
 // admissionTally counts the admission list's comparisons, one for each head compared (compareAdmissions): those
@@ -1797,11 +1745,8 @@ func (a *admissionTally) knownFailures() int {
 func newModelReplayCount() *modelReplayCount {
 	return &modelReplayCount{kinds: map[string]int{}, unread: map[string]int{}, distinct: map[string]modelPost{},
 		distinctKinds: map[string]int{}, distinctUnread: map[string]int{}, rank: newRankTally(),
-		admissions: admissionTally{known: map[rankGap]int{}}, refused: map[refusalReason]int{}}
+		admissions: admissionTally{known: map[rankGap]int{}}}
 }
-
-// refusal counts err where it is the decoder's refusal of a state (modelRefusal).
-func (c *modelReplayCount) refusal(err error) { countRefusal(c.refused, err) }
 
 // member counts one pull request verdict that agreed with the model, judged on facts f.
 func (c *modelReplayCount) member(v modelMember, f modelFacts) {
@@ -1889,9 +1834,6 @@ func (c *modelReplayCount) merge(t *testing.T, o *modelReplayCount) {
 		c.distinctPost(key, p)
 	}
 	c.admissions.add(o.admissions)
-	for reason, n := range o.refused {
-		c.refused[reason] += n
-	}
 	c.rank.merge(t, &o.rank)
 }
 
@@ -1915,7 +1857,6 @@ func (c *modelReplayCount) summary(t *testing.T, what string) {
 			what, n, knownByGap(a.known))
 	}
 	c.rank.report(t, what)
-	reportRefusals(t, what, c.refused)
 }
 
 // require fails the test unless the replay agreed with the model on a verdict of each kind, one naming a
@@ -2044,8 +1985,8 @@ func (c *modelControl) at(p modelPost) (controlVerdicts, bool) {
 // queue cap and the read gap (facts' queueCap, readAge and everRead; a verdict's wait and
 // lowerLayer) are read, the facts into the code's inputs (modelSnapshot) and the verdict's into the
 // code's verdict (modelWaitFields), and compared. The base-conflict, conflict-resolving-merge, check-result
-// and blocked_by fields are strict too: the base conflict is read into the code's Conflicting (modelSnapshot), and
-// readiness inputs that need INFRA-8208's code are refused in pull.
+// and blocked_by fields are strict too: modelSnapshot maps the readiness inputs, and the rank control keeps
+// the base's missing blocked_by rule separate from readiness.
 // A rank control (rankControl) is merge_window.qnt's RankControl.
 var (
 	modelPostedFields  = []string{"present", "head", "facts", "verdict"}
@@ -2073,13 +2014,6 @@ type modelDecoder struct{ err error }
 func (d *modelDecoder) failf(format string, args ...any) {
 	if d.err == nil {
 		d.err = fmt.Errorf(format, args...)
-	}
-}
-
-// refuse refuses the record for reason (modelRefusal), unless an earlier value failed.
-func (d *modelDecoder) refuse(reason refusalReason, format string, args ...any) {
-	if d.err == nil {
-		d.err = &modelRefusal{reason: reason, detail: fmt.Sprintf(format, args...)}
 	}
 }
 
@@ -2200,58 +2134,7 @@ func (d *modelDecoder) pull(v modelreplay.Value, path string) modelPull {
 			finished: d.flag(rank["finished"], path+".rank.finished"),
 		},
 	}
-	// Refuse the readiness inputs whose producer is not on the base, rather than fabricating the old rule's
-	// answer or counting a rank exception as agreement. Decode every field even on a refused record. Each is refused
-	// only where p's readiness reads it (approvalReadinessRead): where p's queue place, its base conflict (on the base
-	// as Conflicting, modelSnapshot), its draft, its facts or its reviews settle its readiness first, the code and the
-	// model read neither p's approval carry nor its checks, and both stay in p as the model wrote them.
-	switch {
-	case p.resolutionReadinessNeeded():
-		d.refuse(refusedResolution, "%s carries an approval behind a conflict-resolving merge: readiness needs its producer on the base", path)
-	case p.checkReadinessNeeded():
-		d.refuse(refusedCheck, "%s stands approved at its head %d, unqueued, with its required check %q %s there: the version 41 readiness of a running or missing check needs its producer on the base",
-			path, p.head, modelRequired, p.checkResult(modelRequired))
-	}
 	return p
-}
-
-// approvalReadinessRead is whether p's readiness reads its approvals, and with them the approval carry and then the
-// checks. The model's readiness and the code's Ready both read these facts before p's approvals (merge_window.qnt,
-// readiness; ready.go, Ready and approvalReadiness): p is open and outside the queue, its head does not conflict with
-// the base, its facts were read at its head and its reviews were read. The code also reads no approval of a draft; no
-// model action writes one. Where any of these fails, p's readiness is settled before its approvals, and they decide
-// nothing.
-func (p modelPull) approvalReadinessRead() bool {
-	return p.status == "open" && !p.queued && !p.draft && !p.baseConflict && p.factsHead == p.head &&
-		!slices.Contains(p.unread, "reviews")
-}
-
-// resolutionReadinessNeeded is whether p's readiness needs the carry rule of INFRA-8208, which the code on the base
-// does not have: its readiness reads its approvals (approvalReadinessRead), and one of them is at an older head behind a
-// conflict-resolving merge, which the code on the base carries and the model does not (merge_window.qnt, readiness).
-func (p modelPull) resolutionReadinessNeeded() bool {
-	return p.approvalReadinessRead() && slices.ContainsFunc(p.approvals, func(h int) bool {
-		return h != p.head && slices.Contains(p.carriedFrom, h) && slices.Contains(p.resolvedFrom, h)
-	})
-}
-
-// checkReadinessNeeded is whether p's readiness needs the rule of the window's spec at version 41 for a required
-// check that is running or missing at its head, which the code on the base does not have: its readiness reads its
-// approvals (approvalReadinessRead), an approval stands at its head or is carried there, its checks were read at its
-// head, and no required check failed there, where the base would read a failure too, but one has not passed there,
-// because it is running or missing. The code on the base then counts p ready, and the model does not
-// (merge_window.qnt, readiness). Checks read only at another head are no refusal: the model's readiness leaves them
-// unread, and modelSnapshot gives the code no checks fact at the head, as the loader does, so Ready leaves them unread
-// too.
-func (p modelPull) checkReadinessNeeded() bool {
-	approved := slices.ContainsFunc(p.approvals, func(h int) bool {
-		return h == p.head || slices.Contains(p.carriedFrom, h) && !slices.Contains(p.resolvedFrom, h)
-	})
-	if !p.approvalReadinessRead() || !approved || p.checksHead == 0 || p.checksHead != p.head || slices.Contains(p.unread, "checks") {
-		return false
-	}
-	result := p.checkResult(modelRequired)
-	return result == modelRunning || result == modelMissing
 }
 
 // results is the map v of check names to results at path, each one of the model's four (merge_window.qnt,

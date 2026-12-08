@@ -1,12 +1,12 @@
 --- a/packages/envoy/internal/dispatch/mergewindow/ready.go
 +++ b/packages/envoy/internal/dispatch/mergewindow/ready.go
-@@ -50,9 +50,6 @@
+@@ -67,9 +67,6 @@
  	if pr.FactsHead != pr.Head || slices.Contains(pr.Unread, UnreadState) {
  		return Readiness{Unread: fmt.Sprintf("the state of #%d at %s", pr.Number, short)}
  	}
 -	if pr.Conflicting {
 -		return Readiness{Reason: fmt.Sprintf("GitHub answers that #%d at %s conflicts with %s", pr.Number, short, pr.BaseRef)}
 -	}
- 	if slices.Contains(pr.Unread, UnreadReviews) {
- 		return Readiness{Unread: fmt.Sprintf("the reviews of #%d", pr.Number)}
- 	}
+ 	var approved Readiness
+ 	approvalCheck := "" // the approval check's name in check mode, which requiredChecksRefusal skips
+ 	if approval.CheckMode(required) {
