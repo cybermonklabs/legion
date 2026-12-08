@@ -45,6 +45,366 @@
         "x-auth": "public"
       }
     },
+    "/api/v1/_test/backlink-claim-hold": {
+      "post": {
+        "description": "Test hook: {issue} marks the issue and holds this process's next count of its backlinks before its commit, once that count has deleted its marks and either stored its changed parts and notified, or, its parts unchanged, locked its part rows and sent no notice, holding the issue's claim and count rows; 204 once the count stands there, 409 PAUSE_ARMED while a hold is armed already. DELETE of the same path lets it go.",
+        "operationId": "postApiV1TestBacklinkClaimHold",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacklinkClaimHoldInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      },
+      "delete": {
+        "description": "Test hook: let go the backlink count POST of the same path holds in this process, which then commits; 204 whether or not one was held.",
+        "operationId": "deleteApiV1TestBacklinkClaimHold",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/backlink-hold": {
+      "delete": {
+        "description": "Test hook: count again the issues this process was started holding from its backlink count's fill and mark loop (DISPATCH_TEST_BACKLINK_HOLD_ISSUES); its fill and mark loop count them at their next pass. 204 whether or not any were held.",
+        "operationId": "deleteApiV1TestBacklinkHold",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/backlink-relay-pause": {
+      "put": {
+        "description": "Test hook: {held: true} holds this process's backlink count relay at the scan after its next LISTEN, once the LISTEN has committed and before the scan reads which subscribed issues' counts moved; 204 once the relay stands there, 409 PAUSE_ARMED while a hold is armed already. {held: false} lets the held scan go on; 204 whether or not one was held.",
+        "operationId": "putApiV1TestBacklinkRelayPause",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacklinkRelayPauseInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/backlink-subscribe-hold": {
+      "get": {
+        "description": "Test hook: whether a backlink_count subscription of ?issue= stands at this process's hold now, joined to the relay and before its reads: {held: true|false}. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
+        "operationId": "getApiV1TestBacklinkSubscribeHold",
+        "parameters": [
+          {
+            "name": "issue",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "200": {
+            "description": "OK",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacklinkSubscribeHoldState"
+                }
+              }
+            }
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true
+      },
+      "post": {
+        "description": "Test hook: {issue} holds this process's next backlink_count subscription of the issue once it has joined the backlink count relay and before it reads the issue's generations and its reader's stored count for its first frame; 204 once armed, 409 PAUSE_ARMED while a hold of the issue is armed already. GET of the same path answers whether a subscription stands held there, and DELETE lets it go.",
+        "operationId": "postApiV1TestBacklinkSubscribeHold",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BacklinkSubscribeHoldInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      },
+      "delete": {
+        "description": "Test hook: let go the backlink_count subscription of ?issue= that this process's hold stopped, which then reads and sends its first frame, and disarm the hold; 204 whether or not one was held.",
+        "operationId": "deleteApiV1TestBacklinkSubscribeHold",
+        "parameters": [
+          {
+            "name": "issue",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/node-visibility": {
+      "post": {
+        "description": "Test hook: {kind, id, visibility} restates one node's visibility, project or author, through the store's own writer in one transaction, keeping its author and everything else it holds; 204, or 404 NOT_FOUND for a node the store does not hold.",
+        "operationId": "postApiV1TestNodeVisibility",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NodeVisibilityInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
+    "/api/v1/_test/reindex-owed": {
+      "post": {
+        "description": "Test hook: re-index, with no event, the oldest comment, ask or issue message a queue owes an index of its text (refs.ReindexOwed), once; 204 once it is indexed, 404 NOT_FOUND when no queue owes one.",
+        "operationId": "postApiV1TestReindexOwed",
+        "parameters": [
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "deployment"
+      }
+    },
     "/api/v1/agents": {
       "get": {
         "description": "Live sessions with roles, capabilities, open asks, and last activity, from Dispatch's copy of the Envoy listener's session list, at most 5 s old. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -1480,6 +1840,51 @@
         "x-write-scope": "project"
       }
     },
+    "/api/v1/artifacts/{id}/_test/remove": {
+      "post": {
+        "description": "Test hook: remove an artifact of an issue that the test itself made - a document it wrote in, or a file or picture it uploaded - through the removal DELETE /api/v1/artifacts/{id} runs, without its untouched checks (the person scope): the same locks, the rows cleared, the artifact's graph node stated gone, artifact.removed appended on the issue and the editor rooms closed, and besides, for a document written in, each of its block nodes stated gone, keeping the supertag it holds, and each link and each copied_from out of those blocks retracted under the same event. It answers 204 and leaves no row behind; the issue's spec and a document that plays a role are 409 ARTIFACT_NOT_UNTOUCHED, a project's document is 400 ARTIFACT_PROJECT_DOCUMENT, an artifact of an agent's conversation 400 ARTIFACT_AGENT_OWNED, a closed issue's 409 ISSUE_CLOSED, and an id nothing carries 404 ARTIFACT_NOT_FOUND.",
+        "operationId": "postApiV1ArtifactsByIdTestRemove",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-oauth-scopes": [
+          "person"
+        ],
+        "x-test-hook": true,
+        "x-write-scope": "project"
+      }
+    },
     "/api/v1/artifacts/{id}/_test/room-counters": {
       "get": {
         "description": "Test hook: count this process's room failures, lock-waiting compactions and room closes of a document, the heads its notified and swept catch-ups left, its LISTENs, the issue closes its notifications and its rechecks applied, and the awareness it took from other processes, time its settlement resumptions of it, and read the awareness client entries its room holds now. This route keeps no history and answers the present only. It refuses as_of with 400 AS_OF_NOT_SERVED, and a read-only token that carries a cut with 403 AS_OF_TOKEN_NOT_SERVED.",
@@ -1526,6 +1931,58 @@
         },
         "x-auth": "any",
         "x-test-hook": true
+      }
+    },
+    "/api/v1/artifacts/{id}/_test/suggestion-mark": {
+      "post": {
+        "description": "Test hook: {mark_id, quote} writes an insert suggestion mark of the caller's over the one match of quote in the document, as a browser's editor in suggestion mode writes one, so a test can anchor an insert suggestion on it and reject it; 204, 400 INVALID_JSON for a quote the document does not hold once.",
+        "operationId": "postApiV1ArtifactsByIdTestSuggestionMark",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "query",
+            "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SuggestionMarkInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "default": {
+            "description": "A refusal: its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "No Content"
+          }
+        },
+        "x-auth": "any",
+        "x-test-hook": true,
+        "x-write-scope": "project"
       }
     },
     "/api/v1/artifacts/{id}/approval-requests": {
@@ -6648,7 +7105,7 @@
     },
     "/api/v1/issues/{key}": {
       "get": {
-        "description": "Read an issue with its open asks, primary document, children, and progress: {tasks, children}, its spec's task-list items (`- [ ]` / `- [x]`, nested lists included) and its direct children as {done, total}, each null when it has none. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none; GET /api/v1/issues lists no blocks. comment_count is how many comments GET /api/v1/issues/{key}/comments lists, left out when the issue holds none. At a cut the route reads the issue from its newest state event at or before the cut, with the asks, the documents and the children that existed then. progress.tasks counts the task items of the primary document's newest version at the cut. An issue made after the cut is 404. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /route_status, /route_holder, /route_status_reason, /holder_state, /last_seen, /takeable_at, /design_gates, /pull_request, /referenced_by_count, /open_asks/*/referenced_by_count, /components/ids, /components/unknown, /open_asks/*/revision, /open_asks/*/options/*/id, /open_asks/*/answer/id, /open_asks/*/waiting_on_person, /open_asks/*/approval/documents, /open_asks/*/anchor/block_id, /open_asks/*/rewrite, /artifacts/*/approval/documents, /artifacts/*/approval/content_sha256, /artifacts/*/approval/content_sha256_source, /approval_gate/*/approval/documents, /approval_gate/*/approval/content_sha256, /approval_gate/*/approval/content_sha256_source, /open_asks/*/question, /open_asks/*/options, /open_asks/*/multiple, /open_asks/*/urgency, /open_asks/*/question_tree. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+        "description": "Read an issue with its open asks, primary document, children, and progress: {tasks, children}, its spec's task-list items (`- [ ]` / `- [x]`, nested lists included) and its direct children as {done, total}, each null when it has none. It carries priority, the issue's own, null where it sets none; resolved_priority, the priority it works at: its own, else that of the nearest issue above it on its parent chain that has one, in any project and within 32 links, else null; and priority_from, the key of the issue resolved_priority comes from, null where it is the issue's own or there is none. resolved_priority and priority_from are always present, null included. blocks is the keys of the issues whose blocked_by names this one, sorted, [] when none; GET /api/v1/issues lists no blocks. comment_count is how many comments GET /api/v1/issues/{key}/comments lists, left out when the issue holds none. referenced_by_count is how many references to the issue stand, counted live; ?referenced_by_count=stored answers the count kept in the background instead, or null where none of this build's definition is stored, and sends no count statement; ?referenced_by_count=stored_or_live answers that stored count, or the live count where none is stored. At a cut the answer leaves referenced_by_count out in every form. Any other value, an empty one or the key given twice is 400 INVALID_QUERY. At a cut the route reads the issue from its newest state event at or before the cut, with the asks, the documents and the children that existed then. progress.tasks counts the task items of the primary document's newest version at the cut. An issue made after the cut is 404. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /route_status, /route_holder, /route_status_reason, /holder_state, /last_seen, /takeable_at, /design_gates, /pull_request, /referenced_by_count, /open_asks/*/referenced_by_count, /components/ids, /components/unknown, /open_asks/*/revision, /open_asks/*/options/*/id, /open_asks/*/answer/id, /open_asks/*/waiting_on_person, /open_asks/*/approval/documents, /open_asks/*/anchor/block_id, /open_asks/*/rewrite, /artifacts/*/approval/documents, /artifacts/*/approval/content_sha256, /artifacts/*/approval/content_sha256_source, /approval_gate/*/approval/documents, /approval_gate/*/approval/content_sha256, /approval_gate/*/approval/content_sha256_source, /open_asks/*/question, /open_asks/*/options, /open_asks/*/multiple, /open_asks/*/urgency, /open_asks/*/question_tree. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
         "operationId": "getApiV1IssuesByKey",
         "parameters": [
           {
@@ -6656,6 +7113,17 @@
             "in": "path",
             "required": true,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "referenced_by_count",
+            "in": "query",
+            "schema": {
+              "enum": [
+                "stored",
+                "stored_or_live"
+              ],
               "type": "string"
             }
           },
@@ -20216,6 +20684,53 @@
         ],
         "type": "object"
       },
+      "BacklinkClaimHoldInput": {
+        "properties": {
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue"
+        ],
+        "type": "object"
+      },
+      "BacklinkRelayPauseInput": {
+        "properties": {
+          "held": {
+            "type": [
+              "null",
+              "boolean"
+            ]
+          }
+        },
+        "required": [
+          "held"
+        ],
+        "type": "object"
+      },
+      "BacklinkSubscribeHoldInput": {
+        "properties": {
+          "issue": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "issue"
+        ],
+        "type": "object"
+      },
+      "BacklinkSubscribeHoldState": {
+        "properties": {
+          "held": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "held"
+        ],
+        "type": "object"
+      },
       "BandEntries": {
         "properties": {
           "band": {
@@ -29226,7 +29741,10 @@
             "type": "string"
           },
           "referenced_by_count": {
-            "type": "integer"
+            "type": [
+              "null",
+              "integer"
+            ]
           },
           "repo": {
             "type": [
@@ -32891,6 +33409,25 @@
         "required": [
           "node",
           "previous"
+        ],
+        "type": "object"
+      },
+      "NodeVisibilityInput": {
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "visibility": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "kind",
+          "id",
+          "visibility"
         ],
         "type": "object"
       },
@@ -38786,6 +39323,21 @@
         "required": [
           "replace_with",
           "accepted"
+        ],
+        "type": "object"
+      },
+      "SuggestionMarkInput": {
+        "properties": {
+          "mark_id": {
+            "type": "string"
+          },
+          "quote": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "mark_id",
+          "quote"
         ],
         "type": "object"
       },
