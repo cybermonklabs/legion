@@ -166,8 +166,11 @@ name does not carry is answered `403 ACCOUNT_LACKS_POWER`, naming the caller and
 entry naming a caller the broker does not know refuses the start, naming that name and the names
 it knows, so a typo cannot quietly produce a caller that reaches nothing.
 
-Each broker process currently builds at most one `GET /v1/grant-log` page at a time.
-This bound of 1 is a measurement candidate, not an adopted production value.
+Each broker process builds at most one `GET /v1/grant-log` page at a time.
+This bound of 1, with the two-second wait below, is the adopted value.
+[CI run 48073437478](https://github.com/cybermonklabs/legion/actions/runs/48073437478) measured it with two racing exporters, each broker with 500m CPU, 1 GiB and six reader accounts offering about 30 pages a second.
+The brokers delivered 25,000 ordinary rows in 60.95 seconds and a 12,290,785-byte judged row in 64.33 seconds.
+That measurement covers those multi-account workloads only: it does not show that 1 is the best value, or that one account alone gets full service.
 A page takes its place before it reads the audit table on the store's work pool, and keeps it
 until its answer is written, so pages always leave at least one of the work pool's four
 connections to the audit exporter's fills and runs, and the bound also bounds the memory of the
@@ -182,7 +185,7 @@ A new value requires a measurement on the code it ships with.
 The measurement uses continuous pages at the admitted rate across a period that holds one 8-MiB audit row.
 The exporter must still deliver within two minutes and end each source transaction within ten seconds.
 The allowed maximum remains three, below the work pool's four connections.
-Each pod keeps its own bound, so candidate 1 permits up to N pages building across N pods.
+Each pod keeps its own bound, so bound 1 permits up to N pages building across N pods.
 Only separate capacity tests use `BROKER_AUDIT_TEST_GRANT_LOG_PAGE_BOUND=3`, through a `cipher_test_time_unit` build.
 That input permits integer values 1 through 3 on a development store outside Kubernetes.
 Unset or empty, it preserves the compiled defaults.
@@ -3098,7 +3101,7 @@ own listing.
 | `broker_nats_callout_seconds` | histogram | | How long the auth service took to answer one connection, from the request reaching the replica. Its buckets straddle the decision's 1.5-second budget and the two seconds the hub waits for an answer. |
 | `broker_nats_callout_dropped_total` | counter | `reason` | Each authorization request the auth service answered not at all; the hub refuses that client at its own timeout. `reason` is `past_bounds` (the replica already held 1024 requests waiting and 1024 being refused), `hub_gave_up` (the hub had stopped waiting for the answer, read from the hub's own clock, so no skew between the broker's clock and the hub's counts here), `unopened` (not sealed to the service's curve key), `not_a_request`, or `pending_limit` (dropped by the NATS client on arrival, past the subscription's pending limits). The count moves every second whether or not the log takes writes. The broker logs the first drop in a minute, at WARN, `natscallout: dropped authorization requests unanswered` with each reason's count since the last such line and each reason's first drop (`<reason>_first`); a replica that stops logs what it counted since its last line. |
 | `broker_nats_callout_hold_unknown` | gauge | | 1 while the auth service's last reading of the NATS writer hold's row was unknown: no row, a row no key of `BROKER_NATS_HOLD_SIGNING_KEYS` signed, a gen below the one this replica already read, a phase outside `released`, `prepare` and `held`, or a failed read. Every client but the operator is then refused `hold_unknown`, so it alerts. 0 otherwise, and 0 on a broker whose `BROKER_NATS_HOLD_READ` is false, which reads no row. |
-| `cipher_grant_log_pages_building` | gauge | | The `GET /v1/grant-log` pages this pod builds now: 0 to its effective bound, currently candidate 1, or 3 in the separate guarded capacity tests. A page holds its place from before its read until its answer is written ([What to run](#what-to-run)). A page waiting for a place holds none and is not counted. |
+| `cipher_grant_log_pages_building` | gauge | | The `GET /v1/grant-log` pages this pod builds now: 0 to its effective bound, which is the adopted 1, or 3 in the separate guarded capacity tests. A page holds its place from before its read until its answer is written ([What to run](#what-to-run)). A page waiting for a place holds none and is not counted. |
 | `cipher_grant_log_pages_refused_total` | counter | | Each `GET /v1/grant-log` page refused `429 RATE_LIMITED` because every place of the pod's effective page bound stayed taken through the page's 2-second wait. `broker_answers_total` counts the same answer `rate_limited`. A page whose caller went away while it waited is not counted here: `broker_answers_total` counts it `cancelled`. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.
