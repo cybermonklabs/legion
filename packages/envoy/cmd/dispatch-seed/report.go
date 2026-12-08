@@ -51,6 +51,8 @@ var reportTables = []string{
 	"comment_blocks", "comment_block_texts", "comment_block_state", "messages", "message_blocks",
 	"message_block_state", "refs", "block_refs", "comment_block_refs", "message_block_refs",
 	"events", "embeddings", "search_term_stats", "search_term_totals",
+	"legion_settings", "legion_observations", "legion_current", "workflow_nodes", "workflow_tuples",
+	"issue_facts", "issue_facts_computed", "issue_filings",
 }
 
 // report prints every row count, every distribution the spec states as one, the measurement
@@ -345,6 +347,14 @@ func (r *seedRun) reportSubjects(ctx context.Context) error {
 	fmt.Fprintf(r.out, "  query vector                 the embedding of %s; read it with:\n", r.subject.QueryVectorRow)
 	fmt.Fprintf(r.out, "                               select embedding from embeddings where kind = '%s' and id = '%s'\n",
 		strings.Fields(r.subject.QueryVectorRow)[0], strings.Fields(r.subject.QueryVectorRow)[1])
+	if l := r.legion; len(l.issues) > 0 {
+		page := l.page()
+		large := l.trees[len(l.trees)-r.sizes.legionPageTrees()]
+		fmt.Fprintf(r.out, "  legion admission page        %s: %d open rows over %d trees, %d issues, %d of the project's %d observations, %d runs, %d plan nodes\n",
+			plan.projects[legionProject].Key, len(l.open), r.sizes.legionPageTrees(), page.Issues, page.Observations,
+			r.sizes.legionObservations(), page.Runs, page.PlanNodes)
+		fmt.Fprintf(r.out, "  legion large tree            %s with %d issues\n", plan.issues[l.first+large.root].Key, large.size)
+	}
 	fmt.Fprintf(r.out, "  server URL of every mention  %s\n", serverURL)
 	return nil
 }

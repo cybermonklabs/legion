@@ -177,12 +177,15 @@ const parentChainCap = 5
 // issue takes HubLinks instead.
 const childCap = 30
 
-// newPlan settles every key, uuid and time of the run.
-func newPlan(s sizes) *seedPlan {
+// newPlan settles every key, uuid and time of the run. The Legion history (legion) settles the
+// status of each issue it works right after planIssues, before any plan that reads an issue's
+// status, as planAsks reads whether its issue is closed.
+func newPlan(s sizes, legion *legionPlan) *seedPlan {
 	p := &seedPlan{sizes: s, vocabulary: newVocabulary(), random: newRandom(), hub: -1}
 	p.planProjects()
 	p.planSessions()
 	p.planIssues()
+	legion.settleStatuses(p.issues)
 	p.planDocuments()
 	p.planComponents()
 	p.planAsks()
@@ -398,7 +401,8 @@ func (p *seedPlan) planComponents() {
 // So an ask the cycle leaves open on a closed issue is resolved and withdrawn, as its issue's
 // close leaves it (api's planWithdrawal). An ask of an open issue or of a document keeps the state
 // the cycle gives it, so no open issue holds a withdrawn ask, which RepairIssueAsks would restore.
-// planIssues has settled every issue's status by now, so this reads the plan alone.
+// planIssues and the Legion history (legionPlan.settleStatuses) have settled every issue's status
+// by now, so this reads the plan alone.
 func (p *seedPlan) planAsks() {
 	s := p.sizes
 	p.asks = make([]askPlan, s.Asks)

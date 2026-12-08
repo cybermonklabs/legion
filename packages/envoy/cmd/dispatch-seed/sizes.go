@@ -95,6 +95,34 @@ type sizes struct {
 	// the corpus advancing nothing.
 	Priorities int
 	Advances   int
+
+	// The Legion history of the big project (write_legion.go), at the shape production INFRA
+	// held per issue Legion worked on, every count of rows times Scale. These figures are
+	// production's own, not ten times it as the rest of this struct is: the Legion facts
+	// consumer's admission page of INFRA is the subject they are sized for, and its four counts
+	// are the bar a measurement on this data set must reach (admissionPage).
+	//
+	// LegionIssues is the issues of the big project that carry Legion phase work, 3,423 as INFRA
+	// held stored rows: the last LegionIssues of the project's issues, so no issue of the rest has
+	// a parent among them (planIssues writes each issue after its parent) and the trees a scope
+	// walk reaches from one of them hold none of the rest (newLegionPlan).
+	LegionIssues int
+	// LegionPageIssues is how many of them stand in the trees that hold an open stored row: the
+	// admission page of the project, every open row with every issue of its tree. LegionLargeTree
+	// is the one large tree among those trees; the rest of the page is trees of
+	// legionPageTreeIssues, and the issues outside the page trees are trees of
+	// legionClosedTreeIssues, all of them closed.
+	LegionPageIssues int
+	LegionLargeTree  int
+	// LegionOpenRows is the stored rows with no close, 822 of the 3,423 (24%), as INFRA held 806 of
+	// its 3,423: every page tree's root, and the rest spread over the page.
+	LegionOpenRows int
+	// LegionAdmissionBlocks is the admission-block observations the daemon's moves of its waiting
+	// line wrote under the empty issue key (legion.AdmissionKey).
+	LegionAdmissionBlocks int
+	// LegionStrayFilings is the issues outside Legion's trees that a Legion session filed: each
+	// is an issue of the big project before the worked ones, filed by the tester of an open row.
+	LegionStrayFilings int
 }
 
 // versionBandBytes is the markdown size band of an ordinary document version, and
@@ -150,6 +178,13 @@ func newSizes(scale float64) sizes {
 		WindowSessions:             at(400),
 		OldDeliveries:              at(10_000),
 		OldSessionWindowDeliveries: at(20),
+
+		LegionIssues:          at(3_423),
+		LegionPageIssues:      at(2_240),
+		LegionLargeTree:       at(560),
+		LegionOpenRows:        at(822),
+		LegionAdmissionBlocks: at(1_200),
+		LegionStrayFilings:    at(1_000),
 	}
 	// Each issue owns a primary document, so the extra documents are what is left; and a scale
 	// that leaves fewer documents than issues still gives every issue its primary one.
@@ -195,6 +230,19 @@ func newSizes(scale float64) sizes {
 	if s.WindowSessions < 2 {
 		s.WindowSessions = 2
 	}
+	// Legion works the tail of the big project and never its hub, whose children are all the rest
+	// of it at a small scale. A page holds at most the worked issues, and each of its trees holds
+	// an open row, its root's, so the open rows are at least the page's trees and at most its
+	// issues. A stray filing files an issue of the big project Legion did not work, one each, and
+	// its filer is an open row.
+	s.LegionIssues = max(0, min(s.LegionIssues, s.BigProjectIssues-1))
+	s.LegionPageIssues = min(s.LegionPageIssues, s.LegionIssues)
+	s.LegionLargeTree = min(s.LegionLargeTree, s.LegionPageIssues)
+	s.LegionOpenRows = min(max(s.LegionOpenRows, s.legionPageTrees()), s.LegionPageIssues)
+	s.LegionStrayFilings = min(s.LegionStrayFilings, s.BigProjectIssues-s.LegionIssues)
+	if s.LegionOpenRows == 0 {
+		s.LegionStrayFilings = 0
+	}
 	return s
 }
 
@@ -232,4 +280,83 @@ func share(position, n, total int) int {
 		return 0
 	}
 	return (position+1)*total/n - position*total/n
+}
+
+// The shape of the Legion history (write_legion.go) per issue and per tree, at every scale: each
+// is a fact of one issue or one tree, not a count of rows.
+const (
+	// legionPageTreeIssues is the most issues a tree of the page holds beside the large one, and
+	// legionClosedTreeIssues the most a tree outside the page holds.
+	legionPageTreeIssues   = 40
+	legionClosedTreeIssues = 10
+	// observationsPerPageIssue is the observations of each issue of the page, and
+	// observationsPerClosedIssue of each worked issue outside it: on production the trees of the
+	// open rows held 936,594 of INFRA's 1,007,969 observations (93%), so an issue of the page
+	// holds many and an issue outside it few. At the sizes of newSizes(1) the two average 294 an
+	// issue, INFRA's 1,007,969 over its 3,423.
+	observationsPerPageIssue   = 420
+	observationsPerClosedIssue = 55
+	// legionClaimShare is the percentage of an issue's observations that are its roles' claim
+	// states, as about 94% of INFRA's are; the rest are its phase, slot, tree and wait.
+	legionClaimShare = 94
+	// runsPerLegionIssue is the step nodes (runs) of each worked issue, legionRuns, as INFRA held
+	// 25,626 runs over the 2,207 issues of its admission page.
+	runsPerLegionIssue = 12
+	// planVersionsPerNode is the versions of each plan node, each one write of a `tasks` and a
+	// `version` value tuple at one moment.
+	planVersionsPerNode = 5
+	// legionSettingsObservations is the observations of the daemon's settings, under the empty
+	// issue key beside the admission blocks.
+	legionSettingsObservations = 1
+)
+
+// admissionPageCounts is what the Legion facts consumer reads for an admission page of the big
+// project: the issues of every open stored row's tree (metrics.ReadIssues widens the open rows
+// to whole trees, its treeScopeKeys), their observations, their runs and their plan nodes.
+type admissionPageCounts struct {
+	Issues, Observations, Runs, PlanNodes int
+}
+
+// admissionPage is the admission page the Legion history lays out at these sizes, by
+// arithmetic: the page trees are LegionPageIssues issues, each with observationsPerPageIssue
+// observations and runsPerLegionIssue runs, two in three of them with a plan node
+// (plannedIssues). The issues outside the page stand in trees with no open row, and no issue
+// Legion did not work has a parent among the worked ones (LegionIssues), so a scope walk from
+// an open row reaches the page and nothing else. newLegionPlan lays the trees out by these
+// figures, and the seed's tests hold the arithmetic to that plan and to a seeded database.
+func (s sizes) admissionPage() admissionPageCounts {
+	return admissionPageCounts{
+		Issues:       s.LegionPageIssues,
+		Observations: s.LegionPageIssues * observationsPerPageIssue,
+		Runs:         s.LegionPageIssues * runsPerLegionIssue,
+		PlanNodes:    plannedIssues(s.LegionPageIssues),
+	}
+}
+
+// legionObservations is every observation of the big project: its worked issues', its admission
+// blocks and its settings.
+func (s sizes) legionObservations() int {
+	return s.LegionPageIssues*observationsPerPageIssue +
+		(s.LegionIssues-s.LegionPageIssues)*observationsPerClosedIssue +
+		s.LegionAdmissionBlocks + legionSettingsObservations
+}
+
+// legionPageTrees is how many trees the page holds: the large one, and the rest of the page in
+// trees of legionPageTreeIssues.
+func (s sizes) legionPageTrees() int {
+	if s.LegionPageIssues == 0 {
+		return 0
+	}
+	return 1 + ceilDiv(s.LegionPageIssues-s.LegionLargeTree, legionPageTreeIssues)
+}
+
+// plannedIssues is how many of n issues laid out in a row carry a plan node: every issue but the
+// third of each three (legionPlan.planned), so n less n/3.
+func plannedIssues(n int) int {
+	return n - n/3
+}
+
+// ceilDiv is a divided by b, rounded up.
+func ceilDiv(a, b int) int {
+	return (a + b - 1) / b
 }

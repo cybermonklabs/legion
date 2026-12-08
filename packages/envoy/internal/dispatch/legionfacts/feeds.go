@@ -165,7 +165,9 @@ func readFeedHeads(ctx context.Context, q Querier, safe int64, checked time.Time
 // which the change cursor keeps for the lost-cursor rule (delivery.CursorLost): at is when the
 // change at position was recorded, nil where no change holds position, and readAt when a page
 // last read the change log to its end, the page's own reading of the clock where it did and the
-// cursor's earlier one where its page was full.
+// cursor's earlier one where its page was full. count and oldest are the events feed's alone:
+// how many events its page read and the oldest created_at among them, the zero time where it read
+// none, which the pass's end line takes once the page commits (readEventPage, pageLine).
 type feed struct {
 	position int64
 	ahead    int64
@@ -175,6 +177,8 @@ type feed struct {
 	filings  []filing
 	full     bool
 	held     bool
+	count    int
+	oldest   time.Time
 }
 
 // filing is one issue a session of the page filed whose stored filing the page can have moved
@@ -267,9 +271,14 @@ type touch struct {
 // move, api's putProjectDefaultRepository), moves no stored row: a row's repo is the repository its
 // issue's own chain names, or ':default' where none does (ReadRepos), which a reader takes as the
 // project's default repository at read time (DefaultRepo), so a default move rewrites no row.
+//
+// The page also answers how many events it read and the oldest created_at among them
+// (feed.count, feed.oldest), which its own select reads, so the pass's end line says how long the
+// page's events stood before the commit that passed the cursor over them (passLine) with no read
+// of its own.
 func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int) (feed, error) {
 	rows, err := q.Query(ctx, `
-		select event.id, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
+		select event.id, event.created_at, coalesce(issue.project_key, ''), coalesce(event.issue_key, ''),
 		       coalesce(event.payload -> 'changed' @> '["parent"]', false),
 		       coalesce(event.payload -> 'changed' @> '["repo"]', false),
 		       case when event.actor ->> 'kind' = 'session' then coalesce(event.actor ->> 'id', '') else '' end,
@@ -286,16 +295,19 @@ func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int)
 	}
 	defer rows.Close()
 	page := feed{position: after}
-	count := 0
 	carried := map[string]map[string]bool{}
 	titles := map[string]bool{}
 	for rows.Next() {
 		var touched touch
+		var created time.Time
 		var session, title string
-		if err := rows.Scan(&page.position, &touched.project, &touched.issue, &touched.moved, &touched.repo, &session, &title); err != nil {
+		if err := rows.Scan(&page.position, &created, &touched.project, &touched.issue, &touched.moved, &touched.repo, &session, &title); err != nil {
 			return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 		}
-		count++
+		if page.count == 0 || created.Before(page.oldest) {
+			page.oldest = created
+		}
+		page.count++
 		if session != "" {
 			if carried[session] == nil {
 				carried[session] = map[string]bool{}
@@ -314,7 +326,7 @@ func readEventPage(ctx context.Context, q Querier, after, safe int64, limit int)
 	if err := rows.Err(); err != nil {
 		return feed{}, fmt.Errorf("read the events after %d: %w", after, err)
 	}
-	page.full = count == limit
+	page.full = page.count == limit
 	retitled, err := retitledSessions(ctx, q, after, carried)
 	if err != nil {
 		return feed{}, err
@@ -413,10 +425,10 @@ type sessionFiling struct {
 // the session on the page that carries it, so the page's sessions are every session that can
 // have moved one.
 //
-// filed is every filing the page's sessions made, which sessionIssues reads in the scan of those
-// sessions' events it makes for the issues they worked. A broad session, a controller's, has
-// filed many issues, and the read answers them all on every page it writes on, while the pass
-// computes only the ones its newest title moved.
+// filed is every filing the page's sessions made, which sessionIssues reads from those sessions'
+// `issue.created` events alone, one event per filing, through events_session_issue_created. A
+// broad session, a controller's, has filed many issues, and the read answers them all on every
+// page it writes on, while the pass computes only the ones its newest title moved.
 func sessionFilings(ctx context.Context, q Querier, filed []sessionFiling) ([]filing, error) {
 	if len(filed) == 0 {
 		return nil, nil
@@ -486,19 +498,37 @@ func sessionFilings(ctx context.Context, q Querier, filed []sessionFiling) ([]fi
 // (rowsTouchedBy). Compute takes 133 ms over 1,008 issues and 695 ms over 4,032, which is about
 // 2.3 s for each such page at INFRA's 13,103 issues.
 //
-// It is one read beside retitledSessions' probe of each session's title before the page, and the
-// titles of the page cost no read: each is read off the events the page already holds. It scans
-// events_session_actor_created_at_idx (migration 0026), the partial index on ((actor->>'id'),
-// created_at desc) for a session actor, once for each session the page named, over every event
-// that session ever wrote, because the read has no order and no limit; the scan is materialized
-// once and read twice, for the issues the retitled sessions worked and for the `issue.created`
-// events of every session, which is why the filings take no scan of their own. Each issue it
-// finds is joined to the row issue_facts holds under that project and key, which is that table's
-// primary key, and each filed issue to its issue_filings row by that table's primary key. The
-// index bounds the read to the sessions the page named and not to the events the page read,
-// which is the trap delivery/agents.go documents of the same index. legion.PhaseWorkKeys would
-// answer the same pairs and reads the session half of the whole log to do it, which is why a page
-// does not call it.
+// It is one statement beside retitledSessions' probe of each session's title before the page,
+// and the titles of the page cost no read: each is read off the events the page already holds.
+// Its bound, in rows read of each table it reads:
+//
+//   - events: the `issue.created` events of the page's sessions, one per filing answered, through
+//     events_session_issue_created (migration 20261208022538), the partial index on
+//     (actor->>'id') of the `issue.created` events a session wrote on an issue. No other event of
+//     those sessions is read. The statement writes the index's three conditions as literals,
+//     which is what lets the planner prove its predicate under the generic plan as under the plan
+//     for its values.
+//   - issue_sessions: one row per issue each retitled session wrote on, through
+//     issue_sessions_session (migration 20261208022548), by session_id. The table holds exactly
+//     the (issue, session) pairs that events holds for a session actor and an issue key
+//     (migration 20261204124951's triggers, and store.FillIssueSessions, which boot runs before
+//     this consumer starts), so these are the issues the retitled sessions wrote an event on,
+//     read without reading those events. retitled is a subset of sessions (readEventPage), so the
+//     pairs need no test of sessions.
+//   - issues, issue_facts and issue_filings: one primary-key probe for each row an arm carries:
+//     each pair's issue and that issue's stored row under its project and key, each filing's
+//     issue_filings row, and the issues the titles name, by key.
+//
+// Each probe is a lateral subquery with `limit 1`, which Postgres does not pull up into a join,
+// so it stays a nested loop whose inner side probes the primary key once for each row of its
+// outer side, whatever the statistics say. Written as plain joins, the statement let the planner
+// take a shape whose rows read grow with the tables: on the rig of
+// TestEachGrowingTableReadOfAPassStaysWithinItsBound, with sequential scans off, it merge-joined
+// the pairs with the whole of issues_pkey, and read the filings through
+// events_issue_created_by_session by its `issue_key is not null`, every filing of every session.
+// With each probe a lateral one, it reads the filings through events_session_issue_created under
+// both plans. legion.PhaseWorkKeys would answer the same pairs and reads the session half of the
+// whole log to do it, which is why a page does not call it.
 func sessionIssues(ctx context.Context, q Querier, sessions, retitled, titles []string) ([]touch, []sessionFiling, error) {
 	named := make([]string, 0, len(titles))
 	for _, title := range titles {
@@ -510,28 +540,31 @@ func sessionIssues(ctx context.Context, q Querier, sessions, retitled, titles []
 		return nil, nil, nil
 	}
 	rows, err := q.Query(ctx, `
-		with written as materialized (
-			select event.id, event.type, event.issue_key, event.actor ->> 'id' as session
-			from events event
-			where event.actor ->> 'id' = any($1::text[])
-			  and event.actor ->> 'kind' = 'session'
-			  and event.issue_key is not null
-		)
 		select false as filed, issue.project_key, issue.key, '' as session, '' as role, '' as filer, 0::bigint as id
-		from written
-		join issues issue on issue.key = written.issue_key
-		join issue_facts fact on fact.project_key = issue.project_key and fact.issue_key = issue.key
-		where written.session = any($3::text[])
+		from issue_sessions pair
+		cross join lateral (
+			select issue.project_key, issue.key from issues issue where issue.key = pair.issue_key limit 1
+		) issue
+		cross join lateral (
+			select from issue_facts fact where fact.project_key = issue.project_key and fact.issue_key = issue.key limit 1
+		) fact
+		where pair.session_id = any($3::text[])
 		union
 		select false, issue.project_key, issue.key, '', '', '', 0
 		from issues issue
 		where issue.key = any($2::text[])
 		union all
-		select true, coalesce(filing.project_key, ''), written.issue_key, written.session,
-		       coalesce(filing.filer_role, ''), coalesce(filing.filer_issue, ''), written.id
-		from written
-		left join issue_filings filing on filing.issue_key = written.issue_key
-		where written.type = 'issue.created'
+		select true, coalesce(filing.project_key, ''), event.issue_key, event.actor ->> 'id',
+		       coalesce(filing.filer_role, ''), coalesce(filing.filer_issue, ''), event.id
+		from events event
+		left join lateral (
+			select filing.project_key, filing.filer_role, filing.filer_issue
+			from issue_filings filing where filing.issue_key = event.issue_key limit 1
+		) filing on true
+		where event.actor ->> 'id' = any($1::text[])
+		  and event.type = 'issue.created'
+		  and event.actor ->> 'kind' = 'session'
+		  and event.issue_key is not null
 		order by filed, key, id
 	`, sessions, named, retitled)
 	if err != nil {

@@ -24,6 +24,10 @@ type seedRun struct {
 	plan   *seedPlan
 	random *rand.Rand
 
+	// legion is the Legion history of the big project, laid out from the sizes alone
+	// (newLegionPlan); the plan's worked issues take the statuses their stored rows say.
+	legion *legionPlan
+
 	// progressAt is when the last progress line was written, so a phase reports often enough to
 	// be watched and seldom enough to be read.
 	progressAt time.Time
@@ -80,10 +84,12 @@ const (
 // projects, then their architecture and issues, then the priorities the issues of every project
 // advance, then the documents the issues own, then the asks, comments and messages over both,
 // then the events, then the deliveries of a person's words to agent sessions, whose ids follow
-// every event's and whose seqs follow their owners', and last the state a server would otherwise
-// have to settle for itself. The priorities answer to no foreign key — a priority belongs to no
-// project — and are written after the issues because the relations they take are stated on
-// issue keys.
+// every event's and whose seqs follow their owners', then the Legion history of the big project,
+// and last the state a server would otherwise have to settle for itself. The priorities answer
+// to no foreign key — a priority belongs to no project — and are written after the issues
+// because the relations they take are stated on issue keys. The Legion history's sessions write
+// their events in the filler log (writeEvents), and its own tables follow the log, whose filing
+// events its stored filings record.
 func (r *seedRun) do(ctx context.Context) error {
 	r.bands = map[string]int{}
 	r.random = rand.New(rand.NewPCG(randomSeed+1, randomSeed^0x5851f42d4c957f2d))
@@ -100,10 +106,15 @@ func (r *seedRun) do(ctx context.Context) error {
 	}
 
 	planned := time.Now()
-	r.plan = newPlan(r.sizes)
+	r.legion = newLegionPlan(r.sizes)
+	r.plan = newPlan(r.sizes, r.legion)
 	fmt.Fprintf(r.out, "planned %d issues, %d documents, %d asks, %d comments and %d messages in %s\n",
 		len(r.plan.issues), len(r.plan.documents), len(r.plan.asks), len(r.plan.comments),
 		len(r.plan.messages), time.Since(planned).Round(time.Millisecond))
+	if big := r.plan.projects[legionProject]; big.FirstIssue != 0 || big.Issues != r.sizes.BigProjectIssues {
+		return fmt.Errorf("the big project holds issues %d to %d of the plan, not the first %d the Legion history works the tail of",
+			big.FirstIssue, big.FirstIssue+big.Issues, r.sizes.BigProjectIssues)
+	}
 
 	steps := []struct {
 		name string
@@ -121,6 +132,7 @@ func (r *seedRun) do(ctx context.Context) error {
 		{"messages", r.writeMessages},
 		{"events", r.writeEvents},
 		{"deliveries", r.writeDeliveries},
+		{"legion", r.writeLegion},
 		{"event counters", r.settleEventCounters},
 		{"keyword fill", r.settleKeywordFill},
 		{"owed work", r.settleOwedWork},

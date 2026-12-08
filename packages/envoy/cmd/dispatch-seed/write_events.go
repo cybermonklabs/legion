@@ -289,7 +289,9 @@ type issueUpdate struct {
 // odds chose none, one of its events of that turn is drawn to be the move. An issue that
 // stands in triage takes no move or at least two, since one move takes it out of triage. No move
 // goes into `done`: a move into `done` is an `issue.closed` event (api's patch route), which the
-// filler log does not carry. So an issue that stands in `done` takes no move.
+// filler log does not carry. So an issue that stands in `done` takes no move. The first event of
+// an issue a Legion session filed is its `issue.created` (legionPlan.files), which comes before
+// every update of it, so it is neither a move nor a re-rank.
 //
 // An issue in `backlog` or `icebox` is still edited there, as production's are: each event of
 // the turn after its newest move is a re-rank, a write of its rank alone. The backlog move read
@@ -309,7 +311,9 @@ func (r *seedRun) planIssueUpdates(events []eventRow) map[int]issueUpdate {
 		updates = updates[:0]
 		for ; position < len(events) && events[position].owner == "issue" && events[position].index == issue; position++ {
 			if fillerTurn(position) == issueUpdateTurn {
-				updates = append(updates, position)
+				if _, filed := r.legion.files(events[position]); !filed {
+					updates = append(updates, position)
+				}
 			}
 		}
 		status := r.plan.issues[issue].Status
@@ -466,15 +470,21 @@ func rankBefore(row string, steps int) string {
 	return key
 }
 
-// fillerEvent is the type and the payload of the filler event at position, event in the plan. An
-// update (updates, planIssueUpdates), a status move or a re-rank, is an `issue.updated` carrying
-// the payload the patch route gives one (issueUpdatePayload): the issue whole, whose key, title
-// and primary document are what the keyword fill reads of it. An event of the seed's person's
-// message turn (personMessageTurn) on a document or a project is a `message.created` carrying an id
+// fillerEvent is the type and the payload of the filler event at position, event in the plan. The
+// first event of an issue a Legion session filed (legionPlan.files) is its `issue.created`,
+// carrying the payload the create route gives one (issueCreatedPayload). An update (updates,
+// planIssueUpdates), a status move or a re-rank, is an `issue.updated` carrying the payload the
+// patch route gives one (issueUpdatePayload): the issue whole, whose key, title and primary
+// document are what the keyword fill reads of it. An event of the seed's person's message turn
+// (personMessageTurn) on a document or a project is a `message.created` carrying an id
 // (fillerMessagePayload). Every other event is of its turn's type (eventTurns), with a payload that
 // only says it is seeded.
 func (r *seedRun) fillerEvent(position int, event eventRow, updates map[int]issueUpdate,
 	payloads map[string]model.IssueEventPayload) (string, string, error) {
+	if _, filed := r.legion.files(event); filed {
+		payload, err := issueCreatedPayload(payloads[r.plan.issues[event.index].Key], event)
+		return "issue.created", payload, err
+	}
 	if update, planned := updates[position]; planned {
 		payload, err := issueUpdatePayload(payloads[r.plan.issues[event.index].Key], update, event)
 		return "issue.updated", payload, err
@@ -498,17 +508,20 @@ func fillerMessagePayload(position int) string {
 // with. Every event is published (`notify` false and `published_at` set), so a server with NATS
 // publishes no backlog of a million events on the first boot after the seed. Each event takes its
 // type and its payload from fillerEvent, so the keyword fill reads the whole log to its newest
-// event: it passes over the turns' types and reads what the updates of the issues and the person's
-// messages carry.
+// event: it passes over the turns' types and reads what the filings, the updates of the issues and
+// the person's messages carry. Its actor is the turn's (fillerActor), but where the Legion history
+// names it (legionPlan.actor): a filing's session, and on an issue Legion worked the sessions of
+// its roles and the daemon's own.
 //
 // That choice, types the fill passes over rather than payloads that name seeded items, keeps what
-// the measured statements read of the log. Every event keeps the id, the owner, the seq, the actor
-// and the time the plan gives it, and every payload but those of the person's messages on a
-// document or a project and of the re-ranks keeps its few bytes, so the statements that read
-// events by owner and seq (the appends of the five write routes, the priorities read's newest
-// event), by actor and time (agentLastActivity) or in id order read the rows they read before. The
-// status moves are drawn as before. The answers read reads a person's words only
-// inside its window, the last 72 hours of the seed's span, where every filler event is a
+// the measured statements read of the log. Every event keeps the id, the owner, the seq and the
+// time the plan gives it, and every payload but those of the person's messages on a document or
+// a project, the filings, the status moves and the re-ranks keeps its few bytes, so the statements
+// that read events by owner and seq (the appends of the five write routes, the priorities read's
+// newest event) or in id order read the rows they read before; those that read by actor and time
+// (agentLastActivity) read the seed's sessions on every issue Legion did not work. The status
+// moves are drawn as before, never on a filing's event. The answers read reads a person's words
+// only inside its window, the last 72 hours of the seed's span, where every filler event is a
 // project's (planEvents lays the owners out over the span: the issues first, then the documents,
 // then the projects, which take its last 4%), and the person's messages there stay
 // `message.created`; what leaves its indexes (events_person_words_with_declines,
@@ -546,6 +559,9 @@ func (r *seedRun) writeEvents(ctx context.Context) error {
 					projectKey = r.plan.projects[event.index].Key
 				}
 				actor := fillerActor(index, sessions)
+				if legionActor, named := r.legion.actor(r.plan, index, event); named {
+					actor = legionActor
+				}
 				eventType, payload, err := r.fillerEvent(index, event, updates, payloads)
 				if err != nil {
 					return err

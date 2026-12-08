@@ -168,18 +168,31 @@ type Deps struct {
 }
 
 // schedule is what a test replaces of the loop: page is the most rows a page reads of each feed
-// (feedPage); now is the consumer's clock; and started is when this process started, which a
-// record another build wrote is judged against (legionProjects). run sets started from now where
-// the schedule leaves it zero. The loop reads now for three moments: the moment a pass runs at,
-// read once after its safe horizon, which the events cursor's and the roll row's stamps carry
-// (pass); the moment each page computes at, read right before the page reads its page of the
-// observations, which a row's updated_at, the observations cursors' stamps and the record of a
-// whole read carry (readPages); and checked, which each page reads before it reads its feeds,
-// and judges and stamps its change cursor by (readPages).
+// (feedPage); now is the consumer's clock; started is when this process started, which a record
+// another build wrote is judged against (legionProjects); and clock is the clock a pass's lines
+// read (passLine): its start, the commit of each of its pages and its return. run sets started
+// from now where the schedule leaves it zero, and runPass sets clock to the clock the loop's
+// timer runs on (duty.WokenLoop.Clock), which a test replaces with a clocktest.Fake; a pass a
+// test makes itself with no clock reads the wall clock (lineClock). The loop reads now for three
+// moments: the moment a pass runs at, read once after its safe horizon, which the events cursor's
+// and the roll row's stamps carry (pass); the moment each page computes at, read right before the
+// page reads its page of the observations, which a row's updated_at, the observations cursors'
+// stamps and the record of a whole read carry (readPages); and checked, which each page reads
+// before it reads its feeds, and judges and stamps its change cursor by (readPages).
 type schedule struct {
 	page    int
 	now     func() time.Time
 	started time.Time
+	clock   clock.Clock
+}
+
+// lineClock is the clock a pass's lines read (schedule.clock): the wall clock where the schedule
+// leaves it nil.
+func (s schedule) lineClock() clock.Clock {
+	if s.clock == nil {
+		return clock.Real()
+	}
+	return s.clock
 }
 
 // serverSchedule is the schedule the server runs the loop under.
@@ -293,7 +306,12 @@ func run(ctx context.Context, deps Deps, sched schedule) {
 // other pass, which begins held's waits again. A failed pass left its cursors where they were, so
 // the event whose wake started it is still unread, and with no retry it would wait for an
 // unrelated wake. A pass whose context ended answers the zero time: the loop is stopping.
+//
+// The pass reads its lines on c as well (schedule.clock, passLine), so its start, the commit of
+// each of its pages and its return stand on the clock the loop runs on. A pass that failed while
+// the loop runs gets a Warn line with its error here, after the end line that says it failed.
 func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff, c clock.Clock) time.Time {
+	sched.clock = c
 	changed, heldBack, err := pass(ctx, deps, sched)
 	if ctx.Err() != nil {
 		return time.Time{}
@@ -351,17 +369,29 @@ func runPass(ctx context.Context, deps Deps, sched schedule, held *duty.Backoff,
 // so every such pass would hold one, and the observations cursor's stamp, which moves only with a
 // pass that ends holding none, would never move. A pass whose write found a reset says it held an
 // input back too, and the next pass reads the reset logs from their heads.
-func pass(ctx context.Context, deps Deps, sched schedule) ([]string, bool, error) {
+//
+// Each pass writes two Info lines, from which its length and how long its events waited for the
+// cursor can be read: `dispatch: Legion facts pass started`, with started, before its horizon
+// read, and `dispatch: Legion facts pass` when it returns, on success and on failure, with
+// started, took (until its return, the drain of each page's changes included, writePass), failed,
+// and what its committed pages did with the events feed (passLine). Both read the schedule's
+// clock (schedule.clock), and neither changes a row or a filing.
+func pass(ctx context.Context, deps Deps, sched schedule) (changed []string, held bool, err error) {
+	c := sched.lineClock()
+	line := passLine{started: c.Now()}
+	slog.Info("dispatch: Legion facts pass started", "started", line.started)
+	defer func() { line.end(c, err) }()
 	safe, err := safeHorizon(ctx, deps)
 	if err != nil {
 		return nil, false, err
 	}
 	ran := sched.now()
-	changed := []string{}
+	changed = []string{}
 	page := nextPage{more: true, unfed: true}
 	for page.more {
 		var keys []string
 		keys, page, err = passPage(ctx, deps, sched, safe, ran, page.unfed)
+		line.add(page.line)
 		changed = append(changed, keys...)
 		if err != nil {
 			return changed, false, err
@@ -402,17 +432,72 @@ func safeHorizon(ctx context.Context, deps Deps) (int64, error) {
 // at all, because a feed holds more rows, and whether it must carry the work no feed names
 // (unfed); and what it tells the pass itself: whether this page held an input back (held), an
 // observation its observations' page holds, newer than the page's own moment
-// (readObservationPage), or the logs reset under it, which its write found (writePage). held is
-// this page's hold alone, and the pass answers its last page's (pass): a later page reads again
-// each row an earlier page held.
+// (readObservationPage), or the logs reset under it, which its write found (writePage), and its
+// part of the pass's end line (line). held is this page's hold alone, and the pass answers its
+// last page's (pass): a later page reads again each row an earlier page held.
 type nextPage struct {
 	more, unfed, held bool
+	line              pageLine
 }
 
-// passPage is one page of one pass: it reads where each feed stands, reads a page of each,
-// computes the rows those pages name, and writes those rows, the deletion of the stale rows
-// inside the set it stated, and the cursors in one transaction. It answers the keys whose
-// stored rows it changed and what the page after it owes (nextPage).
+// pageLine is one page's part of its pass's end line (passLine). cursor is where the page left
+// the events cursor: where its write moved it where the page committed, and where the page read
+// it where it did not, 0 where it failed before it read it (passPage). committed is when the page
+// committed, read on the pass's clock right after its transaction committed (writePass), and the
+// zero time where it did not; events is how many events it read and oldest the oldest created_at
+// among them (readEventPage), both left zero by a page that did not commit.
+type pageLine struct {
+	cursor    int64
+	committed time.Time
+	events    int
+	oldest    time.Time
+}
+
+// passLine is what a pass's end line says of it (pass): when it started (started), whether a page
+// of it committed, how many events its committed pages read (events), the largest age of those
+// pages' events (max_event_age, add), and where the events cursor stands after its last commit, or
+// where its first page read it where none committed (events_cursor).
+type passLine struct {
+	started   time.Time
+	committed bool
+	events    int
+	maxAge    time.Duration
+	cursor    int64
+}
+
+// add takes one page's part of the line. A page that committed moves the line's cursor to where
+// its write left it and adds its events and their age: its commit less the oldest created_at
+// among its events. The cursor passes an event at the commit of the page that reads it
+// (writePass), and no event is readable before its created_at, so that age bounds how long the
+// cursor stood behind each event the page read. maxAge is the largest over the pass's committed
+// pages, and 0 where none read an event or the database's clock stood ahead of the process's. A
+// page that did not commit ends its pass and adds its cursor alone, and only where no page before
+// it committed: it is then the cursor the pass started with.
+func (l *passLine) add(page pageLine) {
+	if page.committed.IsZero() {
+		if !l.committed {
+			l.cursor = page.cursor
+		}
+		return
+	}
+	l.committed, l.cursor, l.events = true, page.cursor, l.events+page.events
+	if page.events > 0 {
+		l.maxAge = max(l.maxAge, page.committed.Sub(page.oldest))
+	}
+}
+
+// end writes the pass's end line, took read on c as the pass returns err.
+func (l passLine) end(c clock.Clock, err error) {
+	slog.Info("dispatch: Legion facts pass", "started", l.started, "took", c.Now().Sub(l.started), "failed", err != nil,
+		"events", l.events, "max_event_age", l.maxAge, "events_cursor", l.cursor)
+}
+
+// passPage is one page of one pass: it reads where each feed stands (readCursors), reads a page
+// of each, computes the rows those pages name, and writes those rows, the deletion of the stale
+// rows inside the set it stated, and the cursors in one transaction. It answers the keys whose
+// stored rows it changed and what the page after it owes, with its part of the pass's end line,
+// which a page that failed answers too (nextPage): a page that failed after its read of the
+// cursors answers the events cursor that read found, and a page whose read of them failed 0.
 //
 // unfed says the page carries the work no feed names: the whole read of a project the running
 // build has not read whole, the whole read the stop of another stamped build's last process calls
@@ -437,9 +522,13 @@ type nextPage struct {
 // backlog for long enough crosses the change log's retention between two of its pages, and a page
 // judged at the pass's start would read on past what a prune took meanwhile.
 func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran time.Time, unfed bool) ([]string, nextPage, error) {
-	page, err := readPage(ctx, deps, sched, safe, ran, unfed)
+	cursors, committed, err := readCursors(ctx, deps.Pool)
 	if err != nil {
 		return nil, nextPage{}, err
+	}
+	page, err := readPage(ctx, deps, sched, cursors, committed, safe, ran, unfed)
+	if err != nil {
+		return nil, nextPage{line: pageLine{cursor: cursors.events}}, err
 	}
 	return writePage(ctx, deps, sched, page)
 }
@@ -448,8 +537,9 @@ func passPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 // feeds stood when the page read them (from, and committed, whether any cursor row stood at all,
 // readCursors), the projects it computed, where the feeds stand after it (to), the moment it
 // computed at (now, the moment it read the observations at, pages.at), the moment its pass ran at
-// (ran), which stamps the events cursor and the roll row, what the page after it owes, and what it
-// took of the workflow feed (workflow), which a write that writes nothing gives back.
+// (ran), which stamps the events cursor and the roll row, what the page after it owes with the
+// page's part of the pass's end line, which the write completes once the page commits (next),
+// and what it took of the workflow feed (workflow), which a write that writes nothing gives back.
 type pageRead struct {
 	from      feedCursors
 	committed bool
@@ -461,15 +551,14 @@ type pageRead struct {
 	workflow  workflowWork
 }
 
-// readPage is the first half of passPage: it reads where each feed stands, reads a page of each and
-// computes the rows those pages name, all before the write's transaction opens. A page that fails
-// after it took the workflow feed gives the feed back what it took (WorkflowSignals.restore).
-func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran time.Time, unfed bool) (_ pageRead, err error) {
+// readPage is the first half of passPage: from where the feeds stood when passPage read their
+// cursors (cursors, and committed, whether any cursor row stood at all, readCursors), it reads a
+// page of each and computes the rows those pages name, all before the write's transaction opens.
+// A page that fails after it took the workflow feed gives the feed back what it took
+// (WorkflowSignals.restore). It answers no page beside an error: the events cursor the pass's
+// end line reports for a page that failed is the one passPage read (pageLine).
+func readPage(ctx context.Context, deps Deps, sched schedule, cursors feedCursors, committed bool, safe int64, ran time.Time, unfed bool) (_ pageRead, err error) {
 	self := process{build: deps.Build, started: sched.started}
-	cursors, committed, err := readCursors(ctx, deps.Pool)
-	if err != nil {
-		return pageRead{}, err
-	}
 	read, err := readPages(ctx, deps.Pool, cursors, committed, safe, sched.now, sched.page, unfed)
 	if err != nil {
 		return pageRead{}, err
@@ -631,9 +720,12 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 			changes: delivery.ChangeCursor{Seq: read.changes.position, At: read.changes.at, ReadAt: read.changes.readAt},
 			rollAt:  rollAt,
 		},
-		now:      now,
-		ran:      ran,
-		next:     nextPage{more: read.more, unfed: read.unfed, held: read.observations.held},
+		now: now,
+		ran: ran,
+		next: nextPage{
+			more: read.more, unfed: read.unfed, held: read.observations.held,
+			line: pageLine{cursor: read.events.position, events: read.events.count, oldest: read.events.oldest},
+		},
 		workflow: workflow,
 	}, nil
 }
@@ -645,20 +737,27 @@ func readPage(ctx context.Context, deps Deps, sched schedule, safe int64, ran ti
 // pass soon (runPass), which finds the cursors where the reset left them and reads the logs from
 // their heads. A write that failed or found the reset gives the workflow feed back what the page
 // took of it (WorkflowSignals.restore), so the next pass computes those issues.
+//
+// It also answers the page's part of the pass's end line (pageLine): where the page found the
+// events cursor where it committed nothing, and where it left it, when it committed and what it
+// read of the events feed where it did.
 func writePage(ctx context.Context, deps Deps, sched schedule, page pageRead) ([]string, nextPage, error) {
 	self := process{build: deps.Build, started: sched.started}
-	changed, reset, err := writePass(ctx, deps.Pool, page, self)
+	changed, committed, reset, err := writePass(ctx, deps.Pool, page, self, sched.lineClock())
 	if err != nil || reset {
 		deps.Workflow.restore(page.workflow)
 	}
+	unwritten := pageLine{cursor: page.from.events}
 	if err != nil {
-		return changed, nextPage{}, err
+		return changed, nextPage{line: unwritten}, err
 	}
 	if reset {
 		slog.Warn("dispatch: the event log or the Legion observations were reset under a Legion facts pass; it wrote nothing and the next pass reads them from their heads")
-		return nil, nextPage{held: true}, nil
+		return nil, nextPage{held: true, line: unwritten}, nil
 	}
-	return changed, page.next, nil
+	next := page.next
+	next.line.committed = committed
+	return changed, next, nil
 }
 
 // projectWork is what one page owes one project: the issues its feeds named and the rows another
@@ -737,8 +836,11 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 // a newer build has its stale rows and filings stamped instead, WriteProject and WriteFilings),
 // records the projects it computed whole and moves the cursors, all in one transaction. It
 // answers the keys whose stored rows changed, the deleted and stamped keys among them, because a
-// row that went is a change of the stored facts as much as a row that moved. A failure leaves the
-// cursors and the marks where they were, so the next pass reads the same rows again.
+// row that went is a change of the stored facts as much as a row that moved, and when the
+// transaction committed, read on c right after the commit returns and before the drain below:
+// the moment the cursor passed the page's events, which the pass's end line takes (pageLine). A
+// failure leaves the cursors and the marks where they were, so the next pass reads the same rows
+// again.
 //
 // The transaction first locks issue_facts_cursor in share row exclusive mode (lockCursors), then
 // asks whether the logs were reset since the page read them (resetSinceRead), and writes nothing
@@ -760,17 +862,17 @@ func computeProjectWork(ctx context.Context, pool *store.Pool, project string, w
 // the next drain of any process moves their changes (delivery.DrainPending states the bound). The
 // drain's notification is also the wake of the other process of a roll, whose build the project's
 // record may name (Deps.Deliveries).
-func writePass(ctx context.Context, pool *store.Pool, page pageRead, self process) (changed []string, reset bool, err error) {
+func writePass(ctx context.Context, pool *store.Pool, page pageRead, self process, c clock.Clock) (changed []string, committed time.Time, reset bool, err error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
-		return nil, false, fmt.Errorf("open the Legion facts' write: %w", err)
+		return nil, time.Time{}, false, fmt.Errorf("open the Legion facts' write: %w", err)
 	}
 	defer func() { _ = tx.Rollback(context.Background()) }()
 	if err := lockCursors(ctx, tx); err != nil {
-		return nil, false, err
+		return nil, time.Time{}, false, err
 	}
 	if reset, err := resetSinceRead(ctx, tx, page); err != nil || reset {
-		return nil, reset, err
+		return nil, time.Time{}, reset, err
 	}
 	changed = []string{}
 	for _, project := range page.computed {
@@ -778,26 +880,27 @@ func writePass(ctx context.Context, pool *store.Pool, page pageRead, self proces
 		facts.Build, filings.Build = self.build, self.build
 		written, err := WriteProject(ctx, tx, facts)
 		if err != nil {
-			return nil, false, err
+			return nil, time.Time{}, false, err
 		}
 		changed = append(changed, written...)
 		if err := WriteFilings(ctx, tx, filings); err != nil {
-			return nil, false, err
+			return nil, time.Time{}, false, err
 		}
 	}
 	if err := markComputedWhole(ctx, tx, page.computed, page.now, self); err != nil {
-		return nil, false, err
+		return nil, time.Time{}, false, err
 	}
 	if err := advanceCursors(ctx, tx, page.to, page.ran); err != nil {
-		return nil, false, err
+		return nil, time.Time{}, false, err
 	}
 	if err := tx.Commit(ctx); err != nil {
-		return nil, false, fmt.Errorf("commit the Legion facts: %w", err)
+		return nil, time.Time{}, false, fmt.Errorf("commit the Legion facts: %w", err)
 	}
+	committed = c.Now()
 	if _, err := delivery.DrainPending(ctx, pool); err != nil && ctx.Err() == nil {
 		slog.Warn("dispatch: the Legion facts consumer could not move its changes into the delivery change log; the next drain moves them", "error", err)
 	}
-	return changed, false, nil
+	return changed, committed, false, nil
 }
 
 // markComputedWhole records that each project this write read whole was computed whole as of now,

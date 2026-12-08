@@ -523,7 +523,8 @@ func TestSeedOnTheSchemaBeforeTheExcerptOwedTable(t *testing.T) {
 
 func TestSeedReplyPlansInheritTheirOwnersAndAskThreads(t *testing.T) {
 	t.Parallel()
-	plan := newPlan(newSizes(testScale))
+	s := newSizes(testScale)
+	plan := newPlan(s, newLegionPlan(s))
 	for index, comment := range plan.comments {
 		parent := comment.ReplyTo
 		if comment.RepliesTo >= 0 {
@@ -830,6 +831,23 @@ var checksums = []struct {
 	{"search_term_totals", `project_key, items`},
 	{"search_items", `kind, id, project_key, issue_key, author::text, written_at, node_kind, node_id, name,
 		md5(text), md5(search::text)`},
+	// The Legion history (write_legion.go), and the two tables the events' triggers fill from
+	// the sessions it gives the log. A tuple's seq and an observation's id are in their samples
+	// for the reason the priority tuples' seq is.
+	{"legion_settings", `project, state_url, created_by::text, updated_at`},
+	{"legion_observations", `id, project, issue_key, field, value::text, observed_at`},
+	{"legion_current", `project, issue_key, field, value::text, observed_at`},
+	{"workflow_nodes", `kind, id, supertag, visibility, state, attributes::text, made_at, made_by::text, source_event`},
+	{"workflow_tuples", `seq, from_kind, from_id, kind, to_kind, to_id, at, who::text, source_event, asserted`},
+	{"issue_facts", `project_key, issue_key, opened_at, closed_at, hours_by_phase::text, work_hours, review_rounds,
+		root_key, tree_depth, slot_hours, waiting_reason, work_first_at, work_last_at, updated_at,
+		backlog_or_icebox_hours, queued_hours, started_at, merged_at, bars::text, idle_by_role::text,
+		slot_wait_hours, sent_back, implementing_after_first_review, testing_after_first_review, children,
+		repo, as_of, growth::text, written_build, plan_tuples, run_tuples`},
+	{"issue_facts_computed", `project_key, computed_at, computed_rows, computed_build`},
+	{"issue_filings", `issue_key, project_key, filed_at, filer_role, filer_issue, filer_phase, class, root_key, written_build`},
+	{"session_titles", `session_id, title, titled_at`},
+	{"issue_sessions", `issue_key, session_id, first_at`},
 }
 
 func assertSameChecksums(t *testing.T, first, second *store.Store) {

@@ -32,7 +32,8 @@ const (
 	headReadStatusMarksSQL   = `select issue_key, created_at, payload->>'status' from events where issue_key = any($1::text[]) and type like 'issue.%' and payload->>'status' is not null order by created_at, id`
 )
 
-// mainStatementsDir holds main's four frozen statements at commit 6fe28d84 of cybermonklabs/legion.
+// mainStatementsDir holds main's eight frozen statements at commit 6fe28d84 of cybermonklabs/legion,
+// one file each.
 var mainStatementsDir = filepath.Join("testdata", "main-6fe28d84")
 
 // firstIssueSessionsMigration is the first of this change's five migrations,

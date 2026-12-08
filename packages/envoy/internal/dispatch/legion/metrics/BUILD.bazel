@@ -38,6 +38,7 @@ go_test(
         "grow_test.go",
         "issue_sessions_test.go",
         "main_reads_oracle_test.go",
+        "observations_oracle_test.go",
         "observed_partition_test.go",
         "out_of_workflow_test.go",
         "population_test.go",
