@@ -194,8 +194,10 @@ type decisionStepCases struct {
 }
 
 // carryInput is what carryVerdict decides on: A's tree and the markdown it is stored with, whether
-// another renderer version stored that markdown or none stamped it (approvedOtherRenderer,
-// pmdoc.OtherRenderer; false for a version this renderer version stored), and N's tree, each as its
+// that markdown may spell A's tree otherwise than this build renders it (approvedOtherRenderer:
+// another renderer version stored it or none stamped it, or it is of another grammar,
+// approvedVersion; false for a version this renderer version stored in the grammar this build
+// writes A's tree in), and N's tree, each as its
 // own read gives it, which of N's ask blocks show an ask the approver answered after the
 // approval (approverAnswered, approverAnswers), which show an ask that holds an answer among those
 // closing with readings (answeredAskBlocks) and among them all (decided), the answered ask blocks
@@ -451,11 +453,12 @@ func cutBlocks(tree *pmdoc.Node, drop func(*pmdoc.Node) bool, fill bool) (*pmdoc
 // (asksAgreeWithTheirNodes, which its callers hold first): N, input.version, carries the approval
 // of A, input.approved, when A's stored text,
 // input.approvedText, is what this build renders A's tree to, so that what is compared is the
-// bytes the person approved, or a text another renderer version stored or none stamped
-// (input.approvedOtherRenderer), which A's tree holds as this build renders it, as the restore
-// compares it (restoresApprovedText, holdsRendering), so a renderer change between A and N is no
-// difference a case must carry; both trees, taken through every carry case (carryCases), render
-// byte for byte the same; at least one case is one the two trees render apart without, since a
+// bytes the person approved, or a text another renderer version stored, none stamped or another
+// grammar spelled (input.approvedOtherRenderer), which A's tree holds as this build renders it, as
+// the restore compares it (restoresApprovedText, holdsRendering), so a renderer change between A
+// and N is no difference a case must carry; both trees, taken through every carry case
+// (carryCases), render byte for byte the same in one grammar (renderSame); at least one case is
+// one the two trees render apart without, since a
 // version that equals A without any is the restore's to carry (restoresApprovedText), or a change
 // nobody approved; and every block id A holds, but for the readings readingCase took out of it,
 // still stands in N (blockIDsStand over the two trees each case left). It answers what the carried
@@ -471,9 +474,9 @@ func carryVerdict(input carryInput) (string, bool, error) {
 
 // carryVerdictOver is carryVerdict over cases alone, in their order: carryCases for the carry, and
 // R10's case alone for the turn of an approval request (changesAskAttributesAlone). A's tree is
-// ParseRendering's read of its stored text, so for an A another renderer version stored, A's text
-// read and rendered again by this build (readsAs) is the rendering of that tree, which no second
-// parse needs to say.
+// the read of its stored text by its stamp (pmdoc.ParseStoredRendering), so for an A another
+// renderer version or grammar stored, A's text read and rendered again by this build (readsAs) is
+// the rendering of that tree, which no second parse needs to say.
 func carryVerdictOver(input carryInput, cases []carryCase) (string, bool, error) {
 	approvedText, err := pmdoc.Render(input.approved)
 	if err != nil || approvedText != input.approvedText && !input.approvedOtherRenderer {
@@ -538,24 +541,25 @@ func (input carryInput) neutral(cases []carryCase, skipped []bool) (approved, ve
 var turnCases = []carryCase{attributeRemovalCase}
 
 // changesAskAttributesAlone reports whether the version number of artifactID, written as markdown
-// from tree, differs from its stored version earlier in the server-owned attributes of its ask
-// blocks alone, by the test R10's case makes for the carry: every ask block of the version agrees
-// with its node (asksAgreeWithTheirNodes), and the two texts, earlier's as stored, or as this build
-// renders it where another renderer version stored it or none stamped it, and this version's, are
-// byte for byte the same once the eight attributes are taken off every ask block of each
-// (carryVerdictOver with attributeRemovalCase alone), every block id earlier holds still standing.
-// It is MoveApprovalAsk's keep-turn rule beside restoresApprovedText: the version a person's
-// answer, resolve or decline writes, or a reopen's settlement, changes no more than that when the
-// answer, resolve, decline or reopen is that version's whole change. Text a person was editing in
-// the browser and settled into the same version makes this false, and the request goes back to its
-// agent. A nil tree is markdown's read-back, parsed here; a version holding no ask block differs in
-// no ask attribute. Its reads run where it is called, and its lines go to the logger of the service
-// whose ledger ctx holds (Ledger.logger), as the move that calls it holds no service
-// (MoveApprovalAsk).
-func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, tree *pmdoc.Node) (bool, error) {
+// from tree and stamped stamp (the renderer version its row stores, nil for none), differs from
+// its stored version earlier in the server-owned attributes of its ask blocks alone, by the test
+// R10's case makes for the carry: every ask block of the version agrees with its node
+// (asksAgreeWithTheirNodes), and the two texts, earlier's as stored, or as this build renders it
+// where another renderer version stored it, none stamped it or it is of another grammar, and this
+// version's, are byte for byte the same in one grammar once the eight attributes are taken off
+// every ask block of each (carryVerdictOver with attributeRemovalCase alone), every block id
+// earlier holds still standing. It is MoveApprovalAsk's keep-turn rule beside restoresApprovedText:
+// the version a person's answer, resolve or decline writes, or a reopen's settlement, changes no
+// more than that when the answer, resolve, decline or reopen is that version's whole change. Text
+// a person was editing in the browser and settled into the same version makes this false, and the
+// request goes back to its agent. A nil tree is markdown's read-back, parsed here as its row is
+// read (pmdoc.ParseStoredRendering by stamp); a version holding no ask block differs in no ask
+// attribute. Its reads run where it is called, and its lines go to the logger of the service whose
+// ledger ctx holds (Ledger.logger), as the move that calls it holds no service (MoveApprovalAsk).
+func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string, earlier, number int, markdown string, stamp *int, tree *pmdoc.Node) (bool, error) {
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		parsed, err := pmdoc.ParseRendering(markdown)
+		parsed, err := pmdoc.ParseStoredRendering(markdown, stamp)
 		if err != nil {
 			return false, skipUnreadableVersion(logger, artifactID, number, err)
 		}
@@ -576,14 +580,16 @@ func changesAskAttributesAlone(ctx context.Context, tx pgx.Tx, artifactID string
 	return alone, nil
 }
 
-// renderSame reports whether the trees a and b render byte for byte the same.
+// renderSame reports whether the trees a and b render byte for byte the same in one grammar: the
+// grammar each one's writer chooses (pmdoc.WritesMath) is part of its rendering, since equal bytes
+// in two grammars are two trees (`$y$` is a formula in one and text in the other).
 func renderSame(a, b *pmdoc.Node) (bool, error) {
 	aText, err := pmdoc.Render(a)
 	if err != nil {
 		return false, err
 	}
 	bText, err := pmdoc.Render(b)
-	return err == nil && aText == bText, err
+	return err == nil && aText == bText && pmdoc.WritesMath(a) == pmdoc.WritesMath(b), err
 }
 
 // blockIDsStand reports whether every typed block id approved holds - the ids a stored version

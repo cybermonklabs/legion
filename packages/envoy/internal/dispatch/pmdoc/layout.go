@@ -80,6 +80,15 @@ func (l *Layout) Blocks() int {
 	return len(l.ends)
 }
 
+// WritesMath reports whether the render that recorded l wrote its document in the math grammar
+// (writesMath, renderer.math), so that two renderings are one only where their bytes and their
+// grammars are: `$y$` is a formula in one and text in the other. A Splice keeps the grammar of the
+// layout it continues, or declines. Every render that records a layout records it with its
+// grammar, so a nil layout, which no render left, answers the base grammar rather than panic.
+func (l *Layout) WritesMath() bool {
+	return l != nil && l.math
+}
+
 // CreditedBlocks lists, in order, the index of each top-level block holding a credited block - an
 // ask, a decision or a reading (WalkCreditedBlocks) - anywhere in it. The credited blocks of the
 // document are the credited blocks of these blocks, since the document node itself is never one.
@@ -98,8 +107,10 @@ func newLayout(blocks int) *Layout {
 	return &Layout{ends: make([]uint32, 0, blocks), flags: make([]blockFlags, 0, blocks), incremental: true}
 }
 
-func onlyAnEmptyParagraphLayout() *Layout {
-	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}}
+// onlyAnEmptyParagraphLayout is the layout of a document holding one empty paragraph, which writes
+// no text, recorded with the grammar math its render chose (writesMath), as every layout is.
+func onlyAnEmptyParagraphLayout(math bool) *Layout {
+	return &Layout{ends: []uint32{0}, flags: []blockFlags{blockEmptyParagraph}, math: math}
 }
 
 func (l *Layout) record(r *renderer, written *Node, otherMarker bool, spans int) {

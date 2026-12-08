@@ -47,10 +47,12 @@ type roomShadow struct {
 
 	mu  sync.Mutex
 	doc *crdt.Doc
-	// markdown is doc's rendering, nil while doc does not render; rendered says it was taken.
-	// repaired is how many of repairs doc holds. released marks a shadow that has let go of its
-	// document (release), whose measures stand down.
+	// markdown is doc's rendering, nil while doc does not render, and math whether it is written
+	// in the math grammar; rendered says it was taken. repaired is how many of repairs doc holds.
+	// released marks a shadow that has let go of its document (release), whose measures stand
+	// down.
 	markdown *string
+	math     bool
 	rendered bool
 	repaired int
 	released bool
@@ -262,9 +264,10 @@ func storedClasses(room string, window shadowWindow, classes []*queuedClass) []s
 }
 
 // measure applies class's update to the shadow, after the repairs before it, and reports whether
-// it changed the rendered markdown: true when either side does not render, the measure the room's
-// replica uses (updateChangesMarkdown). A class is measured once: a flush that rolled back leaves
-// its measure for the next, since the shadow holds the update already.
+// it changed the rendered markdown or its writer's grammar. Either side failing to render counts
+// as a change too, as the room's replica measures it (updateChangesMarkdown). A class is measured
+// once: a flush that rolled back leaves its measure for the next, since the shadow holds the update
+// already.
 //
 // A shadow released since the flush copied the room's window (release) has no document left to
 // measure on, so the class stands as its room's observer recorded it - what a flush that starts
@@ -290,10 +293,12 @@ func (sh *roomShadow) measure(room string, class *queuedClass, repairs []shadowR
 		}
 		sh.renderLocked()
 	}
-	before := sh.markdown
+	before, beforeMath := sh.markdown, sh.math
 	sh.applyLocked(room, class.update)
 	sh.renderLocked()
-	changed := before == nil || sh.markdown == nil || *before != *sh.markdown
+	// The same bytes in two grammars are two trees, so a change of the grammar the rendering is
+	// written in is a change of content, as the replica measures it (replicaRendering.sameAs).
+	changed := before == nil || sh.markdown == nil || *before != *sh.markdown || beforeMath != sh.math
 	class.shadowed, class.shadowChanged = true, changed
 	return changed
 }
@@ -310,16 +315,16 @@ func (sh *roomShadow) applyLocked(room string, update []byte) {
 	}
 }
 
-// renderLocked takes the shadow's rendering. A shadow holding no document renders none. The
-// caller holds sh.mu.
+// renderLocked takes the shadow's rendering and the grammar it is written in. A shadow holding no
+// document renders none. The caller holds sh.mu.
 func (sh *roomShadow) renderLocked() {
 	sh.markdown = nil
 	if sh.doc == nil {
 		return
 	}
-	markdown, err := renderFragmentMarkdown(sh.doc.GetXmlFragment(fragmentName))
+	markdown, math, err := renderFragmentMarkdown(sh.doc.GetXmlFragment(fragmentName))
 	if err != nil {
 		return
 	}
-	sh.markdown = &markdown
+	sh.markdown, sh.math = &markdown, math
 }

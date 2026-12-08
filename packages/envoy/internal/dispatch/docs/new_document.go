@@ -206,8 +206,12 @@ func stringOf(value *string) string {
 // the seed of a document CreateDocument creates whose tree a settlement has nothing to write into
 // (seedOwesSettlement), which records nothing owed (SeedText).
 type WrittenText struct {
-	Markdown       string
-	Version        model.Version
+	Markdown string
+	Version  model.Version
+	// Renderer is the renderer version the version's row is stamped with (QueueVersion's
+	// RenderStampOf, nil where it stores none), which names the grammar Markdown is read in
+	// (pmdoc.StampReadsMath).
+	Renderer       *int
 	ReadBack       *pmdoc.Node
 	Changes        model.ReferenceChanges
 	Blocks         graphstore.Uncaused
@@ -267,7 +271,7 @@ func WriteDocumentText(ctx context.Context, documents API, artifactID, markdown 
 		return WrittenText{}, err
 	}
 	owes := !created || ledger.seedOwes(artifactID)
-	return WrittenText{Markdown: stored, Version: version, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
+	return WrittenText{Markdown: stored, Version: version, Renderer: ledger.latest[artifactID].rendererVersion, ReadBack: readBack, Changes: changes, Blocks: blocks, OwesSettlement: owes}, nil
 }
 
 // CreateDocument creates a markdown document with no request behind it: it queues row's insert

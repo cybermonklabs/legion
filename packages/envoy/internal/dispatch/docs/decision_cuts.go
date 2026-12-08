@@ -112,11 +112,14 @@ type sectionKey struct {
 // alone as it stands.
 //
 // A document the parser refuses gives no cuts, and read false: a version the conversion could not
-// read, whose Keep it carries by its sum alone.
+// read, whose Keep it carries by its sum alone. The markdown is read in the math grammar where
+// readMath says so, the grammar its version's renderer version stamp names (pmdoc.StampReadsMath)
+// or the one this build writes its rendering in (pmdoc.WritesMath), never by what this build
+// creates.
 //
 // kept for one release: decisions-step
-func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) {
-	outline, err := pmdoc.RenderingOutline(markdown)
+func decisionCuts(markdown string, readMath bool) (cuts map[sectionKey]decisionCut, read bool) {
+	outline, err := pmdoc.RenderingOutline(markdown, readMath)
 	if err != nil {
 		return map[sectionKey]decisionCut{}, false
 	}

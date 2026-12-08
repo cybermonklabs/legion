@@ -1031,6 +1031,9 @@ func (s *server) storeArtifact(
 		documentSummary = &input.summary
 	}
 	var documentMarkdown string
+	// documentRenderer is the renderer version the document's version row is stamped with
+	// (docs.WrittenText.Renderer), which names the grammar documentMarkdown is read in.
+	var documentRenderer *int
 	// documentReadBack is the rendering this write stored, read back by its own parse (docs'
 	// Ledger.ReadBackOf), which the task count and the advice's blocks read in place of parsing
 	// the same markdown again (docs.RecordWrittenTaskProgress, documentBlocksFor).
@@ -1067,7 +1070,7 @@ func (s *server) storeArtifact(
 			s.writeUploadDocumentError(w, r, tx, err, input.name, artifact.ID)
 			return
 		}
-		documentMarkdown, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Version, written.ReadBack, written.Changes, written.Blocks
+		documentMarkdown, documentRenderer, version, documentReadBack, documentChanges, indexedBlocks = written.Markdown, written.Renderer, written.Version, written.ReadBack, written.Changes, written.Blocks
 	} else {
 		// An upload over a file or an image that already exists names the token of the version
 		// it is replacing, as a document's does, checked here under the owner's lock against the
@@ -1102,7 +1105,7 @@ func (s *server) storeArtifact(
 		// stores (docs.MoveApprovalAsk). The move's writes and its event are queued after the
 		// version's; Commit publishes the event before this route publishes its own.
 		if err := docs.MoveApprovalAsk(
-			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, actor, false, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, artifact.ID, version, documentMarkdown, documentRenderer, actor, false, s.deps.Origins,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return
@@ -1116,7 +1119,7 @@ func (s *server) storeArtifact(
 		// are as this transaction's own queued writes leave them, its own writes join the queue,
 		// and its events reach the ledger beside the move's.
 		if err := docs.CarryUploadedApproval(
-			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentReadBack, s.deps.Origins,
+			documentCtx, tx, s.deps.Events, s.deps.SpecForm.carryBreaksForm, artifact.ID, version.Number, documentMarkdown, documentRenderer, documentReadBack, s.deps.Origins,
 		); err != nil {
 			s.writeHandlerError(w, r, err)
 			return

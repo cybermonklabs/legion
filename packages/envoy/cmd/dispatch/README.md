@@ -2773,6 +2773,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   Ordinary text keeps `pmdoc.RendererVersion`, 4, and an empty inline formula selects no math grammar; an empty display formula still does.
   An actual build that makes both math nodes creatable must raise `RendererVersion` above 100, so it renders this release's math-grammar versions again rather than serving them as its own.
   A rebuild from any version stamped below 100, or with no stamp, reads every dollar as text, even on a build that creates math.
+  Every comparison of a stored version with another rendering reads each side in the grammar its own stamp or writer names: a save, a settlement, a rebuild, an approval's restore and carry, an edit notice, a Keep of a decisions section, the block index and `envoy-dispatch stored-order` all treat formula `y` and the same bytes `$y$` as text as two texts.
+  All but the block index treat `$x$` at 4 and `\$x\$` at 100 as one text; a block whose changed version is of the other grammar keeps that version only where its text is the same bytes and holds no `$`, and any other such block takes the new version, since a block's row records no grammar of its own sum.
+  The room's update observer and a live write's shadow count a change of grammar as a content change even when the rendered bytes match, so settlement saves a last formula replaced with the same bytes as literal text.
+  If a document token cannot be encoded, or an unchanged upload holds only its parsed read-back, the version still records the writer's renderer number without a token.
+  That version is not served by the stored-text fast path, but a rebuild still reads its formulas by its renderer number.
 
 - **Stored documents: the document socket, and ygo's encoding.**
   A page's document socket is writable by the whole fleet's numbers (`internal/dispatch/docs/socket_admission.go`, `authorize`):

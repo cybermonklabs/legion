@@ -198,6 +198,32 @@ func TestMathStoredRenderingReadsFormulasOnlyFromMathRendererVersion(t *testing.
 	}
 }
 
+// Markdown that holds no `$` reads as one tree in the math grammar and in the base grammar, as a
+// stored rendering is read (ReadsAlikeInEitherGrammar), which the block index takes a block's
+// unchanged sum by across a version of the other grammar; markdown holding a `$` may not, as
+// `$y$` reads a formula in one and text in the other.
+func TestReadsAlikeInEitherGrammarIsTheStoredReadWithoutADollar(t *testing.T) {
+	for _, markdown := range []string{
+		"Plain *text*, `code` and [a link](https://example.com).\n",
+		"```math\nx^2\n```\n",
+		"- a\n  - b\n\n> quoted \\\\ text\n",
+		"| a | b |\n| --- | --- |\n| 1 | 2 |\n",
+	} {
+		base, baseErr := parseMathRendering(markdown, false)
+		formulas, mathErr := parseMathRendering(markdown, true)
+		if !ReadsAlikeInEitherGrammar(markdown) || baseErr != nil || mathErr != nil || !base.Equal(formulas) {
+			t.Errorf("%q reads alike %t: base %v, math %v, one tree %t; want one tree in either grammar",
+				markdown, ReadsAlikeInEitherGrammar(markdown), baseErr, mathErr, baseErr == nil && mathErr == nil && base.Equal(formulas))
+		}
+	}
+	const formula = "$y$\n"
+	base, baseErr := parseMathRendering(formula, false)
+	formulas, mathErr := parseMathRendering(formula, true)
+	if ReadsAlikeInEitherGrammar(formula) || baseErr != nil || mathErr != nil || base.Equal(formulas) {
+		t.Fatalf("%q reads alike %t and as one tree in both grammars (%v, %v); want it read apart", formula, ReadsAlikeInEitherGrammar(formula), baseErr, mathErr)
+	}
+}
+
 // crossBuildDocuments are new documents a build writes from Markdown. formula says that a build
 // that creates math writes a formula from the markdown; a build that does not reads its dollars as
 // text. Markdown that holds no formula on either build spells its text dollars escaped, so both

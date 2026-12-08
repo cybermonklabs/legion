@@ -11,8 +11,8 @@ import (
 
 // respellCandidate is a block the document's index holds whose text's sum a version moved, and
 // whose stored changed version, storedAt, another renderer version stored or none stamped
-// (pmdoc.OtherRenderer): the block, with its text at this version (markdown[From:To]), that text's
-// sha256 and its excerpt (BlockExcerptRunes).
+// (pmdoc.OtherRenderer) in that version's grammar (planBlockTexts): the block, with its text at
+// this version (markdown[From:To]), that text's sha256 and its excerpt (BlockExcerptRunes).
 type respellCandidate struct {
 	block              model.ArtifactBlock
 	body, sum, excerpt string
@@ -54,8 +54,9 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 // respelledBlocks keeps, of candidates (aloneCandidates), each block that holds the same tree as
 // the text recorded for it at its storedAt (document_block_texts), spelled by another renderer
 // version: that text stood where it reads alone there (startsLinesOnly), and reads as its text
-// now, both alone (pmdoc.FragmentReadsAs). A text that does not occur in storedAt's stored
-// markdown, and a version that holds no markdown, keep nothing.
+// now, both alone and both in the math grammar where math, the grammar of the version and of each
+// candidate's storedAt (planBlockTexts), says so (pmdoc.FragmentReadsAs). A text that does not
+// occur in storedAt's stored markdown, and a version that holds no markdown, keep nothing.
 //
 // It returns the candidates it keeps, and writes nothing: each such block's row takes the new
 // text's sha256 and excerpt and keeps its changed version and time in the write phase
@@ -64,7 +65,7 @@ func aloneCandidates(blocks []model.ArtifactBlock, candidates []respellCandidate
 // it has nothing to read, so a version with no candidate reads nothing here. The candidates'
 // changed versions are stored ones, written before the transaction that indexes this version, so
 // both reads see them as they stand. It filters candidates in place.
-func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidates []respellCandidate) ([]respellCandidate, error) {
+func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidates []respellCandidate, math bool) ([]respellCandidate, error) {
 	if len(candidates) == 0 {
 		return nil, nil
 	}
@@ -99,7 +100,7 @@ func respelledBlocks(ctx context.Context, q Queryer, artifactID string, candidat
 	var numbers []int
 	markdowns := make(map[int]string)
 	for _, candidate := range candidates {
-		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, candidate.body) {
+		if body, held := recorded[candidate.block.ID]; held && pmdoc.FragmentReadsAs(body, math, candidate.body, math) {
 			readsAlone = append(readsAlone, candidate)
 			if _, named := markdowns[candidate.storedAt]; !named {
 				markdowns[candidate.storedAt] = ""

@@ -148,7 +148,26 @@ func parseMathRendering(markdown string, readMath bool) (*Node, error) {
 // what this build creates as any write is, and keeps a formula only where the document already
 // holds it (refuseUncreatable, UpdateHolding).
 func ParseStoredRendering(markdown string, rendererVersion *int) (*Node, error) {
-	return parseMathRendering(markdown, rendererVersion != nil && *rendererVersion >= MathRendererVersion)
+	return parseMathRendering(markdown, StampReadsMath(rendererVersion))
+}
+
+// StampReadsMath reports whether a stored rendering stamped stamp (a version's renderer_version,
+// nil where no renderer stamped it) is read in the math grammar: at or above MathRendererVersion,
+// whatever this build creates. It is ParseStoredRendering's choice, which every comparison of a
+// stored rendering takes for that rendering's side (RenderingOf, FragmentReadsAs,
+// RenderingOutline's readMath).
+func StampReadsMath(stamp *int) bool {
+	return stamp != nil && *stamp >= MathRendererVersion
+}
+
+// ReadsAlikeInEitherGrammar reports whether markdown, a stored rendering or a slice of one, reads
+// as one tree in the math grammar and in the base grammar, as a stored rendering is read
+// (parseMathRendering, a math-language fence as code in both): where it holds no `$`, the one byte
+// either math parser opens on (mathInlineParser's and mathBlockParser's Trigger), the two reads
+// are one parse. Markdown holding a `$` may read otherwise in the two, as `$y$` does, a formula in
+// one and text in the other.
+func ReadsAlikeInEitherGrammar(markdown string) bool {
+	return !strings.Contains(markdown, "$")
 }
 
 func (mathInlineParser) Trigger() []byte { return []byte{'$'} }

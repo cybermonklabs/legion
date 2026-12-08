@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -170,19 +171,22 @@ func BlockInDocument(record IndexedVersion, blockID string, at time.Time, event 
 // ReadIndexedVersion is what the version's own row and its document's row say of the pass
 // (IndexedVersion), read through q: the document's ref_key, the first actor the version's row
 // records as its writer, the project the document belongs to or the session whose conversation
-// holds it, and the issue that holds it.
+// holds it, the issue that holds it, and whether the version's markdown is written in the math
+// grammar, by the renderer version its row is stamped with (pmdoc.StampReadsMath).
 func ReadIndexedVersion(ctx context.Context, q Queryer, artifactID string, version int) (IndexedVersion, error) {
 	var record IndexedVersion
 	var project, session, issue *string
 	var authors []byte
+	var stamp *int
 	if err := q.QueryRow(ctx, `
-		select a.ref_key, a.project_key, a.session_id, a.issue_key, v.authors
+		select a.ref_key, a.project_key, a.session_id, a.issue_key, v.authors, v.renderer_version
 		from artifacts a
 		left join artifact_versions v on v.artifact_id = a.id and v.number = $2
 		where a.id = $1::uuid
-	`, artifactID, version).Scan(&record.RefKey, &project, &session, &issue, &authors); err != nil {
+	`, artifactID, version).Scan(&record.RefKey, &project, &session, &issue, &authors, &stamp); err != nil {
 		return IndexedVersion{}, fmt.Errorf("read version %d of %s for its block index: %w", version, artifactID, err)
 	}
+	record.Math = pmdoc.StampReadsMath(stamp)
 	var projectKey, conversation string
 	if project != nil {
 		projectKey = *project

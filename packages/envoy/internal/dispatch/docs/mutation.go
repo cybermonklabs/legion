@@ -428,16 +428,20 @@ func (s *Service) applyLiveOperation(ctx context.Context, artifactID string, act
 	// A write over a tree outside the Proof schema that leaves it readable is a repair, so it
 	// necessarily changes the content a version stores, and what it leaves is weighed as a new
 	// document's rendering is (SeedText): against nothing, with no anchor marks before it and no
-	// typed-block state to be the only change. Other writes compare the markdown before and after,
-	// the measure the room's update observer classifies a live update by (updateChangesMarkdown): a
-	// write that leaves the rendered markdown alone - an anchor mark, an attribute no rendering
-	// carries - changes nothing a version stores.
+	// typed-block state to be the only change. Other writes compare the markdown and its grammar
+	// before and after, as the room's update observer classifies a live update
+	// (updateChangesMarkdown): a write that leaves both alone - an anchor mark, an attribute no
+	// rendering carries - changes nothing a version stores.
 	contentChanged, weighedFrom := true, (*pmdoc.Node)(nil)
 	err = start()
 	if err != nil && !errors.Is(err, ErrDocOutsideSchema) {
 		return err
 	}
-	unchanged := beforeMarkdown == markdown
+	// The same bytes in two grammars are two trees (`$y$` is a formula in one and text in the
+	// other), so equal bytes leave the content alone only where both trees are written in one
+	// grammar (pmdoc.WritesMath, read only for equal bytes), as the update observer measures it
+	// (replicaRendering.sameAs).
+	unchanged := beforeMarkdown == markdown && (err != nil || pmdoc.WritesMath(before.Node()) == pmdoc.WritesMath(tree.Node()))
 	if unchanged {
 		// One string retained, not two equal ones: the write's rendering and the one it was
 		// compared with.
@@ -1973,7 +1977,10 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	if err != nil {
 		return VersionResult{}, err
 	}
-	if latest.holds(rendered.markdown) {
+	// The rendering's grammar is the one its writer chooses for its tree (pmdoc.WritesMath), which
+	// the version this writes would be stamped by (renderStampOf), never the latest version's.
+	math := pmdoc.WritesMath(rendered.tree)
+	if latest.holds(rendered.markdown, math) {
 		return VersionResult{Version: latest.Version}, nil
 	}
 	// A latest version another renderer version wrote holds that renderer's spelling of the
@@ -1985,13 +1992,14 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	// no update since changed the content (contentChangedSinceVersion), as settlement's test has
 	// it, and its markdown reads as this rendering too, since an edit the room holds that its
 	// persistence has not stored yet is in no update row. Either way the line feeds the two end in
-	// do not count (pmdoc.SameRendering).
-	if !pmdoc.OtherRenderer(latest.rendererVersion) {
+	// do not count (pmdoc.SameRendering). A latest version of the other grammar was read so by
+	// holds already, which compares each side in its own grammar (holdsRendering).
+	if !pmdoc.OtherRenderer(latest.rendererVersion) && pmdoc.StampReadsMath(latest.rendererVersion) == math {
 		changed, err := contentChangedSinceVersion(ctx, tx, artifactID, latest.docUpdateVersion)
 		if err != nil {
 			return VersionResult{}, err
 		}
-		if !changed && readsAs(latest.markdown, rendered.markdown) {
+		if !changed && readsAs(latest.markdown, math, rendered.markdown, math) {
 			return VersionResult{Version: latest.Version}, nil
 		}
 	}
@@ -2036,35 +2044,45 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
 }
 
-// readsAs reports whether stored, a version's markdown that any build may have rendered, reads as
-// the document whose rendering is markdown: this build reads stored and renders it again
-// (renderAgain, which counts the render), and the two are one rendering (pmdoc.SameRendering).
-// It is the one rule a whole document is compared by; a fragment cut from one is compared by
-// pmdoc.FragmentReadsAs.
-func readsAs(stored, markdown string) bool {
-	again, rendered := renderAgain(stored)
-	return rendered && pmdoc.SameRendering(again, markdown)
+// readsAs reports whether stored, a version's markdown that any build may have rendered, read in
+// the math grammar where storedMath says so (pmdoc.StampReadsMath of its stamp), reads as the
+// document whose rendering is markdown, written in the math grammar where markdownMath says so:
+// this build reads stored and renders it again (renderAgain, which counts the render), and the two
+// are one rendering (pmdoc.SameRendering) in one grammar, since equal bytes in two grammars are two
+// trees (`$y$` is a formula in one and text in the other). It is the one rule a whole document is
+// compared by; a fragment cut from one is compared by pmdoc.FragmentReadsAs.
+func readsAs(stored string, storedMath bool, markdown string, markdownMath bool) bool {
+	again, againMath, rendered := renderAgain(stored, storedMath)
+	return rendered && againMath == markdownMath && pmdoc.SameRendering(again, markdown)
 }
 
 // renderAgain is what this build renders stored, a version's markdown that any build may have
-// rendered, as (pmdoc.RenderingOf), and false where stored reads as no document or its tree does
-// not render. The render it makes is recorded as every render of a whole document is
+// rendered, read in the math grammar where readMath says so, as (pmdoc.RenderingOf), whether that
+// rendering is written in the math grammar, and false where stored reads as no document or its
+// tree does not render. The render it makes is recorded as every render of a whole document is
 // (countDocumentRender).
-func renderAgain(stored string) (string, bool) {
-	again, read, err := pmdoc.RenderingOf(stored)
+func renderAgain(stored string, readMath bool) (string, bool, bool) {
+	again, math, read, err := pmdoc.RenderingOf(stored, readMath)
 	if read {
 		countDocumentRender(again)
 	}
-	return again, err == nil
+	return again, math, err == nil
 }
 
 // holdsRendering reports whether stored, a version's markdown stamped stamp (renderer_version),
-// holds rendering, the document as this build renders it: byte for byte, or, for a version another
-// renderer version wrote or none stamped (pmdoc.OtherRenderer), as markdown this build reads as
-// that rendering (readsAs). The read is made only for such a version and only once the bytes
-// differ, so a version this renderer version wrote pays nothing for it.
-func holdsRendering(stored string, stamp *int, rendering string) bool {
-	return stored == rendering || pmdoc.OtherRenderer(stamp) && readsAs(stored, rendering)
+// holds rendering, the document as this build renders it in the math grammar where renderingMath
+// says so (pmdoc.WritesMath of its tree, or the stamp its version is written with): byte for byte
+// where stored is read in that grammar too (pmdoc.StampReadsMath), or, for a version another
+// renderer version wrote or none stamped (pmdoc.OtherRenderer) and for one of the other grammar, as
+// markdown this build reads as that rendering (readsAs). The read is made only for such a version
+// and only once the bytes or the grammars differ, so a version this renderer version wrote in the
+// rendering's grammar pays nothing for it.
+func holdsRendering(stored string, stamp *int, rendering string, renderingMath bool) bool {
+	storedMath := pmdoc.StampReadsMath(stamp)
+	if storedMath == renderingMath && stored == rendering {
+		return true
+	}
+	return (storedMath != renderingMath || pmdoc.OtherRenderer(stamp)) && readsAs(stored, storedMath, rendering, renderingMath)
 }
 
 // prevalidateLiveOperations performs database-backed table-anchor checks
@@ -3003,14 +3021,15 @@ type latestVersionRow struct {
 	rendererVersion  *int
 }
 
-// holds reports whether the version holds rendering, the document as this build renders it, by
-// holdsRendering's rule: byte for byte, or, for a version another renderer version wrote or none
-// stamped, as markdown this build reads as that rendering (readsAs). A version a renderer change
-// alone left in another spelling of the same tree is unchanged by that rule, so no version is
-// written for the change, and a document whose latest version this renderer version wrote pays
-// nothing for the read.
-func (v latestVersionRow) holds(rendering string) bool {
-	return holdsRendering(v.markdown, v.rendererVersion, rendering)
+// holds reports whether the version holds rendering, the document as this build renders it in the
+// math grammar where math says so, by holdsRendering's rule: byte for byte in one grammar, or, for
+// a version another renderer version wrote or none stamped, or one of the other grammar, as
+// markdown this build reads as that rendering (readsAs). A version a renderer change alone left in
+// another spelling of the same tree is unchanged by that rule, so no version is written for the
+// change, and a document whose latest version this renderer version wrote in the rendering's
+// grammar pays nothing for the read.
+func (v latestVersionRow) holds(rendering string, math bool) bool {
+	return holdsRendering(v.markdown, v.rendererVersion, rendering, math)
 }
 
 // latestVersion is artifactID's latest version as tx sees it: the last one this transaction has
@@ -3123,8 +3142,11 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 	}
 
 	// What the version's markdown was rendered from, so a text read of a document still standing
-	// there serves it rather than rendering the document again (storedText).
-	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, renderStampOf(s.logger, artifactID, tree))
+	// there serves it rather than rendering the document again (storedText). Its renderer version
+	// names the grammar the version's markdown is read in, by the move and the carry below as by
+	// every later read of the row.
+	stamp := renderStampOf(s.logger, artifactID, tree)
+	version, err := queueVersionInsert(ctx, tx, artifactID, markdown, spec.authors, spec.named, spec.summary, spec.docUpdateVersion, stamp)
 	if err != nil {
 		return versionWriteResult{}, err
 	}
@@ -3157,7 +3179,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// closed names the editor a closed issue's settlement kept, where this version names
 		// SettlementActor only because it adds none of that editor's text
 		// (versionWrite.keptEditor).
-		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
+		if err := moveApprovalAsk(ctx, tx, s.events, artifactID, version, markdown, stamp.Renderer, tree, actor, spec.keptEditor, spec.settlement, s.origins); err != nil {
 			return versionWriteResult{}, err
 		}
 		// The document's newest approval carries to the version this writes by carryApproval's
@@ -3165,7 +3187,7 @@ func (s *Service) writeVersionTx(ctx context.Context, tx pgx.Tx, artifactID stri
 		// approved text again or every difference from it is one of the carry cases
 		// (carryVerdict). It runs after the move, so an open request already names this version
 		// when the carry answers it in the approver's name.
-		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, spec.steps, eventSink(ctx)); err != nil {
+		if err := s.carryApproval(ctx, tx, artifactID, version, rendered, stamp.Renderer, spec.steps, eventSink(ctx)); err != nil {
 			return versionWriteResult{}, err
 		}
 	}

@@ -351,16 +351,16 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	if err := json.Unmarshal(lastEditor, &actor); err != nil {
 		return false, fmt.Errorf("decode edit notice last editor: %w", err)
 	}
-	before, beforeFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.FromVersion)
+	before, beforeStamp, beforeFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.FromVersion)
 	if err != nil {
 		return false, err
 	}
-	after, afterFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.ToVersion)
+	after, afterStamp, afterFound, err := editNoticeVersionMarkdown(ctx, tx, artifactID, payload.ToVersion)
 	if err != nil {
 		return false, err
 	}
 	if beforeFound && afterFound {
-		if serverStateOnly(before, after) {
+		if serverStateOnly(before, beforeStamp, after, afterStamp) {
 			// An answer, a resolve or a retraction wrote only the server's own attributes of a
 			// typed block, as the person who made it: that change reaches the spec's writers as
 			// its own ask event, so the window goes with no notice, as a closed issue's does.
@@ -391,24 +391,26 @@ func (s *Service) sendEditNotice(ctx context.Context, artifactID string) (bool, 
 	return true, nil
 }
 
-// serverStateOnly reports whether two stored versions differ only in the attributes the server
-// keeps on its typed blocks: an ask's state, who answered it and when, the options selected and
-// the answer's words, which a version written while another build serves keeps in step with the
-// ask. Both are compared without those attributes (pmdoc.StripServerOwnedAttrs), so a version a
-// person's answer or resolve wrote is no edit of theirs. Block ids are left out too
-// (pmdoc.Node.Equal): a stored version carries only a typed block's id, and each parse mints the
-// others afresh. A list's and a list item's spread is left
-// out as well, but only of a list whose item holds a typed block (stripListSpread): that is the
-// shape whose reading changed, a document stored before the reader learned to read a blank line
-// inside a typed block in a list item as that item's reading back spread where the live tree is
-// tight. A person's own spacing edit of any other list still sends its notice. A version that
+// serverStateOnly reports whether two stored versions, before and after, each stamped with the
+// renderer version its row stores (nil for none), differ only in the attributes the server keeps
+// on its typed blocks: an ask's state, who answered it and when, the options selected and the
+// answer's words, which a version written while another build serves keeps in step with the ask.
+// Each is read by its own stamp (pmdoc.ParseStoredRendering), so a formula and the same bytes as
+// text are two trees, and text spelled in either grammar is one. Both are compared without those
+// attributes (pmdoc.StripServerOwnedAttrs), so a version a person's answer or resolve wrote is no
+// edit of theirs. Block ids are left out too (pmdoc.Node.Equal): a stored version carries only a
+// typed block's id, and each parse mints the others afresh. A list's and a list item's spread is
+// left out as well, but only of a list whose item holds a typed block (stripListSpread): that is
+// the shape whose reading changed, a document stored before the reader learned to read a blank
+// line inside a typed block in a list item as that item's reading back spread where the live tree
+// is tight. A person's own spacing edit of any other list still sends its notice. A version that
 // does not read back is not judged, and its notice goes.
-func serverStateOnly(before, after string) bool {
-	beforeTree, err := pmdoc.ParseRendering(before)
+func serverStateOnly(before string, beforeStamp *int, after string, afterStamp *int) bool {
+	beforeTree, err := pmdoc.ParseStoredRendering(before, beforeStamp)
 	if err != nil {
 		return false
 	}
-	afterTree, err := pmdoc.ParseRendering(after)
+	afterTree, err := pmdoc.ParseStoredRendering(after, afterStamp)
 	if err != nil {
 		return false
 	}
@@ -457,18 +459,21 @@ func listItemHoldsTypedBlock(list *pmdoc.Node) bool {
 	return false
 }
 
-// editNoticeVersionMarkdown reads the markdown of artifactID's version number, and reports whether that
-// version is stored: a rebuild can leave a notice naming a version that is not.
-func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, bool, error) {
+// editNoticeVersionMarkdown reads the markdown of artifactID's version number and the renderer
+// version its row is stamped with (nil for none), which names the grammar that markdown is read in,
+// and reports whether that version is stored: a rebuild can leave a notice naming a version that
+// is not.
+func editNoticeVersionMarkdown(ctx context.Context, tx pgx.Tx, artifactID string, number int) (string, *int, bool, error) {
 	var markdown string
+	var stamp *int
 	err := tx.QueryRow(ctx, `
-		select coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = $2
-	`, artifactID, number).Scan(&markdown)
+		select coalesce(markdown, ''), renderer_version from artifact_versions where artifact_id = $1 and number = $2
+	`, artifactID, number).Scan(&markdown, &stamp)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return "", false, nil
+		return "", nil, false, nil
 	}
 	if err != nil {
-		return "", false, fmt.Errorf("read document version %d: %w", number, err)
+		return "", nil, false, fmt.Errorf("read document version %d: %w", number, err)
 	}
-	return markdown, true, nil
+	return markdown, stamp, true, nil
 }

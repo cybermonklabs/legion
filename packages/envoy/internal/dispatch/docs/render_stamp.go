@@ -16,10 +16,13 @@ import (
 // the transaction that wrote the update row standing there - is read in the insert itself
 // (RenderStampHead, RenderStampValues), so it is the head that insert's own appends left.
 //
-// Both are nil together: for a write holding no tree of the markdown it stores - an upload whose
-// replacement changed nothing writes no tree - and for a tree holding a value no token encodes.
-// The row then carries no token and no renderer version, and every read of it renders the
-// document, as a read of a version written before the stamp existed does.
+// A write holding neither the rendered tree nor its read-back has no stamp. A whole-text upload
+// that changes nothing still holds its parse's read-back, so it records the renderer alone
+// (Ledger.RenderStampOf). The read-back's block ids need not be the live tree's, so they cannot
+// give that tree a token. A tree holding a value no token encodes also records the renderer alone:
+// losing that grammar would make a later stored read turn formulas into text. A null token keeps
+// storedText off its fast path and is returned as no token by a read at a cut; readers of the
+// renderer do not need the token.
 type RenderStamp struct {
 	Token    *string
 	Renderer *int
@@ -49,23 +52,32 @@ const RenderStampValues = `(select version from head),
 // renderStampOf is the stamp a version write of tree stores: the tree's document token and the
 // renderer version of its writing grammar. This release stamps the math grammar MathRendererVersion
 // and the base grammar RendererVersion; a later build's newer RendererVersion stays its own.
-// A nil tree, or one holding a value no token encodes (nodeToken), is the empty stamp, which stores
-// neither and reads as an unstamped version does; the warning goes to logger (logTo).
+// A nil tree is the empty stamp, which stores neither and reads as an unstamped version does; a
+// tree holding a value no token encodes (nodeToken) stores its renderer version alone, and the
+// warning goes to logger (logTo).
 func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) RenderStamp {
 	if tree == nil {
 		return RenderStamp{}
 	}
+	renderer := rendererVersionOf(tree)
 	token, err := nodeToken(tree)
 	if err != nil {
-		logTo(logger).Warn("dispatch: a document version stored no render stamp: its tree has no document token",
+		logTo(logger).Warn("dispatch: a document version stored no document token: its tree has none",
 			"artifact", artifactID, "error", err)
-		return RenderStamp{}
+		return RenderStamp{Renderer: &renderer}
 	}
+	return RenderStamp{Token: &token, Renderer: &renderer}
+}
+
+// rendererVersionOf is the renderer stamp for the grammar this build writes tree in, whether
+// tree is the rendered tree itself or the read-back of that same rendering. The shared writer
+// rule ignores empty inline math, and every formula it writes survives the read-back.
+func rendererVersionOf(tree *pmdoc.Node) int {
 	renderer := pmdoc.RendererVersion
 	if renderer < pmdoc.MathRendererVersion && pmdoc.WritesMath(tree) {
 		renderer = pmdoc.MathRendererVersion
 	}
-	return RenderStamp{Token: &token, Renderer: &renderer}
+	return renderer
 }
 
 // RenderStampOf is the render stamp of a version row storing markdown, for a version a caller
@@ -74,13 +86,19 @@ func renderStampOf(logger *slog.Logger, artifactID string, tree *pmdoc.Node) Ren
 // and an issue's first spec (api/issue_create.go). It stamps the tree this transaction's write of
 // artifactID left, and only where that tree is what markdown was rendered from, as
 // IndexDocumentReferences shares the write's rendering only where it is the version's markdown.
-// Any other markdown takes the empty stamp.
+// A whole-text write that changed nothing holds only its parse's read-back (ReadBackOf): its
+// grammar is the writer's too, so the row keeps the renderer but no token, since the parse's
+// block ids need not be the live tree's. Markdown neither tree accounts for takes the empty stamp.
 func (l *Ledger) RenderStampOf(artifactID, markdown string) RenderStamp {
 	rendered := l.writtenRendering(artifactID)
-	if rendered.tree == nil || rendered.markdown != markdown {
-		return RenderStamp{}
+	if rendered.tree != nil && rendered.markdown == markdown {
+		return renderStampOf(l.logger(), artifactID, rendered.tree)
 	}
-	return renderStampOf(l.logger(), artifactID, rendered.tree)
+	if tree := l.ReadBackOf(artifactID, markdown); tree != nil {
+		renderer := rendererVersionOf(tree)
+		return RenderStamp{Renderer: &renderer}
+	}
+	return RenderStamp{}
 }
 
 // storedVersionSQL reads, for the room $1 names, everything a stored text read weighs, in one

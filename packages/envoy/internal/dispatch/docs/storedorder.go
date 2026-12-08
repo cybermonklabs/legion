@@ -24,13 +24,13 @@ import (
 // version, the markdown that version stores. Its rules:
 //
 //  1. Classes. An update's content_changed is measured against the state its stored prefix folds
-//     to: true when either side does not render, otherwise whether the rendered markdown differs
-//     (the measure updateChangesMarkdown applies to a live update).
+//     to: true when either side does not render, otherwise whether the rendered markdown or its
+//     writer's grammar differs (the measure updateChangesMarkdown applies to a live update).
 //  2. Versions. A version's markdown is the render of the fold through its doc_update_version. A
-//     version another renderer version wrote, or none stamped (renderer_version), holds that
-//     render where its markdown reads as it (readsAs): a renderer change leaves every
-//     version stored before it in its renderer's spelling of the same tree. Such a version's
-//     markdown is read for that alone, and only where its md5 and length differ from the render's
+//     version another renderer version wrote, none stamped, or whose stamp names another grammar
+//     (renderer_version), holds that render where its markdown reads as it (readsAs). A renderer
+//     change leaves stored versions in their renderer's spelling of the same tree. Their markdown
+//     is read only where the md5, length or grammar differs from the fold's render
 //     (judgeRespelledVersions).
 //  3. Pending. No update is stored ahead of one it depends on: a row that adds parked structs or
 //     deletions is a mismatch unless a later row carries what it parked again, which the commit
@@ -66,7 +66,9 @@ const (
 	// prefix measures.
 	StoredOrderClass StoredOrderMismatchKind = "class"
 	// StoredOrderVersion is a version whose stored markdown is not the render of the fold through
-	// its doc_update_version.
+	// its doc_update_version: other bytes, or the same bytes in another grammar than the fold's
+	// render is written in (its renderer version stamp, pmdoc.StampReadsMath), which read by that
+	// stamp are another tree.
 	StoredOrderVersion StoredOrderMismatchKind = "version"
 	// StoredOrderPending is an update that adds parked content, stored ahead of an update it
 	// depends on that no later row carries again: a misordered store (judgeParkedRows).
@@ -90,7 +92,8 @@ type StoredOrderMismatch struct {
 	Version          int
 	DocUpdateVersion int64
 	// StoredMD5 and StoredLength are the version's markdown; FoldMD5 and FoldLength the fold's
-	// render through DocUpdateVersion, empty and zero when FoldRenders is false.
+	// render through DocUpdateVersion, empty and zero when FoldRenders is false. Equal sums and
+	// lengths name a version whose markdown is the fold's bytes in the other grammar.
 	StoredMD5    string
 	StoredLength int
 	FoldMD5      string
@@ -159,7 +162,8 @@ func (r StoredOrderReport) Checked() bool {
 }
 
 // storedVersion is one artifact_versions row as the check reads it: its markdown by md5 and
-// length, and the renderer version that wrote it (renderer_version), nil where none was stamped.
+// length, and the renderer version that wrote it (renderer_version), nil where none was stamped,
+// which names the grammar its markdown is read in (pmdoc.StampReadsMath).
 type storedVersion struct {
 	number           int
 	docUpdateVersion int64
@@ -239,8 +243,8 @@ func checkStoredOrderTx(ctx context.Context, tx pgx.Tx, artifactID string, since
 
 // readStoredVersions reads the document's versions in number order, each markdown as Postgres
 // hashes and measures it, so no document text leaves the database here: the markdown of a version
-// another renderer version wrote is read after the fold, and only where it differs from the fold's
-// render (judgeRespelledVersions).
+// another renderer version wrote, or one of another grammar, is read after the fold, and only where
+// it differs from the fold's render (judgeRespelledVersions).
 func readStoredVersions(ctx context.Context, tx pgx.Tx, artifactID string) ([]storedVersion, error) {
 	rows, err := tx.Query(ctx, `
 		select number, doc_update_version, created_at, md5(coalesce(markdown, '')), octet_length(coalesce(markdown, '')), renderer_version
@@ -290,15 +294,20 @@ func rewrittenHistory(versions []storedVersion, first, last, count int64) string
 	return ""
 }
 
-// storedRender is what the fold renders at one update: its markdown, or that it does not render.
+// storedRender is what the fold renders at one update: its markdown, whether that markdown is
+// written in the math grammar (pmdoc.WritesMath of the tree it was rendered from), or that it does
+// not render.
 type storedRender struct {
 	markdown string
+	math     bool
 	renders  bool
 }
 
+// renderStoredFold is what the fold renders now and the grammar it is written in
+// (renderFragmentMarkdown).
 func renderStoredFold(doc *crdt.Doc) storedRender {
-	markdown, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
-	return storedRender{markdown: markdown, renders: err == nil}
+	markdown, math, err := renderFragmentMarkdown(doc.GetXmlFragment(fragmentName))
+	return storedRender{markdown: markdown, math: math, renders: err == nil}
 }
 
 // foldStoredOrder folds the document's updates in version order into one document, reading one row
@@ -306,10 +315,11 @@ func renderStoredFold(doc *crdt.Doc) storedRender {
 // row that adds parked content is tracked until its own inserted and deleted clocks integrate,
 // independently of unrelated parked content. Resolved rows are judged individually
 // (judgeParkedRows); unresolved rows are counted as awaiting their predecessor. A version another
-// renderer version wrote that differs from the fold's render is judged once the fold is read
-// (judgeRespelledVersions), since the fold's read of the updates holds the transaction until then;
-// until then the fold keeps, by that version's number, the sum of the render it was compared with
-// (pmdoc.RenderingSum), not the render, which is as large as the document.
+// renderer version wrote, or one of another grammar than the fold's render, that differs from the
+// fold's render is judged once the fold is read (judgeRespelledVersions), since the fold's read of
+// the updates holds the transaction until then; until then the fold keeps, by that version's
+// number, the sum of the render it was compared with (pmdoc.RenderingSum) and that render's
+// grammar, not the render, which is as large as the document.
 func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since time.Time, at map[int64][]storedVersion, report *StoredOrderReport) error {
 	rows, err := tx.Query(ctx, `
 		select version, update, content_changed, created_at from doc_updates where artifact_id = $1 order by version
@@ -327,7 +337,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 	var parked crdt.ContentIDs
 	base := true
 	var waiting, resolved []*parkedRow
-	var respelled map[int][sha256.Size]byte
+	var respelled map[int]foldRendering
 	for rows.Next() {
 		var version int64
 		var update []byte
@@ -368,7 +378,7 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			report.UpdatesSkipped++
 		default:
 			report.UpdatesChecked++
-			expected := !previous.renders || !current.renders || previous.markdown != current.markdown
+			expected := !previous.renders || !current.renders || previous.markdown != current.markdown || previous.math != current.math
 			if expected != stored {
 				report.Mismatches = append(report.Mismatches, StoredOrderMismatch{
 					Kind: StoredOrderClass, Update: version, StoredClass: stored, ExpectedClass: expected,
@@ -406,11 +416,11 @@ func foldStoredOrder(ctx context.Context, tx pgx.Tx, artifactID string, since ti
 			if !differs {
 				continue
 			}
-			if current.renders && pmdoc.OtherRenderer(written.rendererVersion) {
+			if current.renders && (pmdoc.OtherRenderer(written.rendererVersion) || pmdoc.StampReadsMath(written.rendererVersion) != current.math) {
 				if respelled == nil {
-					respelled = make(map[int][sha256.Size]byte)
+					respelled = make(map[int]foldRendering)
 				}
-				respelled[written.number] = pmdoc.RenderingSum(current.markdown)
+				respelled[written.number] = foldRendering{sum: pmdoc.RenderingSum(current.markdown), math: current.math}
 			}
 			report.Mismatches = append(report.Mismatches, mismatch)
 		}
@@ -603,7 +613,10 @@ func sameDeletes(was, now *crdt.IDSet) bool {
 }
 
 // compareStoredVersion compares a version's stored markdown with the fold's render at the update
-// it records, by md5 and length.
+// it records, by md5 and length, and by grammar: equal bytes of a version whose renderer version
+// stamp names the other grammar than the fold's render is written in (pmdoc.StampReadsMath) are
+// another tree read by that stamp, so they differ too, and judgeRespelledVersions decides whether
+// the version reads as the fold's tree.
 func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrderMismatch, bool) {
 	mismatch := StoredOrderMismatch{
 		Kind:             StoredOrderVersion,
@@ -618,18 +631,28 @@ func compareStoredVersion(version storedVersion, fold storedRender) (StoredOrder
 	}
 	sum := md5.Sum([]byte(fold.markdown))
 	mismatch.FoldMD5, mismatch.FoldLength = hex.EncodeToString(sum[:]), len(fold.markdown)
-	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length
+	return mismatch, mismatch.FoldMD5 != version.md5 || mismatch.FoldLength != version.length ||
+		pmdoc.StampReadsMath(version.rendererVersion) != fold.math
 }
 
-// judgeRespelledVersions reads the markdown of each version respelled names, and of no other, and
-// takes out of the report the version mismatch of each whose markdown reads as the fold's render
-// it was compared with, whose sum respelled holds by the version's number: this build renders that
-// markdown again (renderAgain, as readsAs does), and the sum of what it renders is the fold's
-// (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the markdown is its
-// renderer's spelling of the fold's tree. The fold compares each version once, at the one update
-// it records, so a version gives at most one mismatch, which its kind and its version's number
-// name. Every other mismatch keeps its place.
-func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int][sha256.Size]byte, report *StoredOrderReport) error {
+// foldRendering is what the fold keeps of its render a version was compared with, until the fold
+// is read (judgeRespelledVersions): the render's sum (pmdoc.RenderingSum) and whether it is
+// written in the math grammar.
+type foldRendering struct {
+	sum  [sha256.Size]byte
+	math bool
+}
+
+// judgeRespelledVersions reads the markdown of each version respelled names, with the renderer
+// version stamp it is read by, and of no other, and takes out of the report the version mismatch
+// of each whose markdown reads as the fold's render it was compared with, which respelled holds by
+// the version's number: this build reads that markdown by its stamp and renders it again
+// (renderAgain, as readsAs does), in the fold render's grammar, and the sum of what it renders is
+// the fold's (pmdoc.RenderingSum, the sum of what pmdoc.SameRendering compares), so the markdown
+// is its renderer's or its grammar's spelling of the fold's tree. The fold compares each version
+// once, at the one update it records, so a version gives at most one mismatch, which its kind and
+// its version's number name. Every other mismatch keeps its place.
+func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, respelled map[int]foldRendering, report *StoredOrderReport) error {
 	if len(respelled) == 0 {
 		return nil
 	}
@@ -638,7 +661,7 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 		numbers = append(numbers, number)
 	}
 	rows, err := tx.Query(ctx, `
-		select number, coalesce(markdown, '') from artifact_versions where artifact_id = $1 and number = any($2::int[])
+		select number, coalesce(markdown, ''), renderer_version from artifact_versions where artifact_id = $1 and number = any($2::int[])
 	`, artifactID, numbers)
 	if err != nil {
 		return fmt.Errorf("read the markdown of the document's versions another renderer wrote: %w", err)
@@ -648,10 +671,12 @@ func judgeRespelledVersions(ctx context.Context, tx pgx.Tx, artifactID string, r
 	for rows.Next() {
 		var number int
 		var markdown string
-		if err := rows.Scan(&number, &markdown); err != nil {
+		var stamp *int
+		if err := rows.Scan(&number, &markdown, &stamp); err != nil {
 			return fmt.Errorf("scan a document version's markdown: %w", err)
 		}
-		if again, rendered := renderAgain(markdown); rendered && pmdoc.RenderingSum(again) == respelled[number] {
+		fold := respelled[number]
+		if again, math, rendered := renderAgain(markdown, pmdoc.StampReadsMath(stamp)); rendered && math == fold.math && pmdoc.RenderingSum(again) == fold.sum {
 			readsAsFold[number] = true
 		}
 	}

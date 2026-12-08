@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 // commitVersion renders the document the settlement settled, writes its version when the document
@@ -89,15 +90,17 @@ func (st *settlement) commitVersion(ctx context.Context) (settleStep, settleOutc
 	// contentChanged stays the first half of the test: a version an older renderer wrote is not
 	// this settlement's to canonicalise when nothing has touched the document since. The second
 	// half is whether the latest version holds this rendering (latestVersionRow.holds): byte for
-	// byte, or, for a version another renderer version wrote or none stamped, as markdown that
-	// reads as it. So a renderer change leaves no version behind it either where an edit was made
-	// and undone since, which changed the content and changed it back: the version holds the
-	// same tree in the spelling its renderer wrote.
+	// byte in one grammar, or, for a version another renderer version wrote or none stamped, or one
+	// of the other grammar, as markdown that reads as it. So a renderer change leaves no version
+	// behind it either where an edit was made and undone since, which changed the content and
+	// changed it back: the version holds the same tree in the spelling its renderer wrote. The
+	// rendering's grammar is the one its writer chooses for the versioned tree (pmdoc.WritesMath),
+	// which its version would be stamped by.
 	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
 	if err != nil {
 		return settleDone, st.abandon(err)
 	}
-	versioning := contentChanged && !st.latest.holds(markdown)
+	versioning := contentChanged && !st.latest.holds(markdown, pmdoc.WritesMath(st.versioned))
 	// A retired document (RetireDocument) takes no new version: no list holds it and no reader
 	// looks for text in it. Whether it is retired is the read beside the owner's lock this
 	// settlement took (lockArtifactOwner, artifactOwner.Retired), the lock the retirement takes

@@ -276,9 +276,11 @@ func (s *Service) RebuildDocument(ctx context.Context, artifactID string, markdo
 		// kept for one release: roll-window-attributes
 		logUnindexedAskBlocks(s.logger, *owner.IssueKey, closedStates.marked)
 	}
-	// Supplied markdown whose rendering the latest version holds - byte for byte, or as another
-	// renderer version's spelling of the same tree (latestVersionRow.holds) - writes no version.
-	if markdown == nil || latest.holds(canonical) {
+	// Supplied markdown whose rendering the latest version holds - byte for byte in one grammar, or
+	// as another renderer version's or the other grammar's spelling of the same tree
+	// (latestVersionRow.holds) - writes no version. The rendering's grammar is the one its writer
+	// chooses for the rebuilt tree (pmdoc.WritesMath).
+	if markdown == nil || latest.holds(canonical, pmdoc.WritesMath(tree)) {
 		return report, VersionResult{Version: latest.Version}, nil
 	}
 	// RebuildTx holds the document's advisory lock until this transaction ends, so the pending

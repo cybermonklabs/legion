@@ -9,6 +9,9 @@ body: |-
   Stored versions use the writer's grammar: this release stamps existing math and staged writes 100, and ordinary text 4; an empty inline formula does not select math.
   Every other version reads its dollars as text, whether or not the reading build creates math.
   An actual math-creating release must raise its renderer version above 100.
+  Each comparison of a stored version reads both sides by their own grammar, so replacing a formula with the same bytes as text writes a new version, sends the edit notice, carries no approval or Keep, and moves the block's changed version, while literal dollars respelled for the other grammar still read as the same text everywhere but the block index, which dates such a block at the new version.
+  Settlement counts a change of writing grammar as content even when rendered bytes match.
+  A failed token encoding or an unchanged whole-text upload retains the renderer stamp, so losing a token never makes a later rebuild drop formulas.
   Formula source stays literal through CLI display-math edits and reference decoration; streaming prose retains unchanged previews.
   Both parsers avoid repeated scans after an unclosed inline-math opener, keeping failed lookahead linear in the source length.
   Surrounding inline formula marks survive collaborative saves, including link updates and removal.

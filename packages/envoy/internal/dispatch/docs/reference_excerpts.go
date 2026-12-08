@@ -296,7 +296,7 @@ func blockPointers(blocks []model.ArtifactBlock, tree *pmdoc.Node) []refs.Pointe
 // (refs.OweExcerpts, replaceVersionRefs), for the excerpt reconciliation, which reads the document
 // itself, or the block-index pass, whichever records the version first.
 func (s *Service) indexUnrenderedVersion(ctx context.Context, tx pgx.Tx, artifactID string, version int, versionAt time.Time, markdown string) (model.ReferenceChanges, error) {
-	writer, err := versionWriterOf(ctx, tx, artifactID, version)
+	writer, _, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return model.ReferenceChanges{}, err
 	}
@@ -452,39 +452,41 @@ func recordBlockIndex(ctx context.Context, tx pgx.Tx, artifactID string, index r
 
 // indexedVersionOf is what version's own row says of its block index (refs.IndexedVersion): the
 // document's ref_key, issue and scope, from its address as this transaction leaves it
-// (addressOfDocument), and the version's writer (versionWriterOf).
+// (addressOfDocument), and the version's writer and grammar (versionWriterOf).
 func indexedVersionOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (refs.IndexedVersion, error) {
 	address, err := addressOfDocument(ctx, tx, artifactID)
 	if err != nil {
 		return refs.IndexedVersion{}, err
 	}
-	writer, err := versionWriterOf(ctx, tx, artifactID, version)
+	writer, math, err := versionWriterOf(ctx, tx, artifactID, version)
 	if err != nil {
 		return refs.IndexedVersion{}, err
 	}
-	record := refs.IndexedVersion{RefKey: address.RefKey, Issue: address.IssueKey, Writer: writer}
+	record := refs.IndexedVersion{RefKey: address.RefKey, Issue: address.IssueKey, Writer: writer, Math: math}
 	record.Project, record.Parties = graphstore.SessionScope(address.Project, address.Session)
 	return record, nil
 }
 
-// versionWriterOf is the writer version's own row records, its first author: from the version
-// this transaction queued and has not written where that is the version, which no read of the
-// table answers yet, and else from the stored row (refs.ReadIndexedVersion). A version that
-// records no author has the zero actor, nobody.
-func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (model.Actor, error) {
+// versionWriterOf is the writer version's own row records, its first author, and whether its
+// markdown is written in the math grammar, by the renderer version the row is stamped with
+// (pmdoc.StampReadsMath): from the version this transaction queued and has not written where that
+// is the version, which no read of the table answers yet, and else from the stored row
+// (refs.ReadIndexedVersion). A version that records no author has the zero actor, nobody.
+func versionWriterOf(ctx context.Context, tx pgx.Tx, artifactID string, version int) (model.Actor, bool, error) {
 	if ledger := queueFor(ctx, tx); ledger != nil {
 		if pending, queued := ledger.latest[artifactID]; queued && pending.Number == version {
+			math := pmdoc.StampReadsMath(pending.rendererVersion)
 			if len(pending.Authors) > 0 {
-				return pending.Authors[0], nil
+				return pending.Authors[0], math, nil
 			}
-			return model.Actor{}, nil
+			return model.Actor{}, math, nil
 		}
 	}
 	record, err := refs.ReadIndexedVersion(ctx, tx, artifactID, version)
 	if err != nil {
-		return model.Actor{}, err
+		return model.Actor{}, false, err
 	}
-	return record.Writer, nil
+	return record.Writer, record.Math, nil
 }
 
 // planReplacement plans the reconciliation of fromKind/fromID's references with found, a new edge

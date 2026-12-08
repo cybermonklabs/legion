@@ -198,9 +198,11 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 	return nil
 }
 
-// carryApproval carries the document's newest approval to version, just written from rendered,
-// when version's text is the approved text, or when every difference from it is one of the carry
-// cases (the rules above). It hands sink the events it appends - the open approval request's
+// carryApproval carries the document's newest approval to version, just written from rendered
+// with the renderer version stamp (its row's renderer_version, nil for none, which names the
+// grammar the version's markdown is read in), when version's text is the approved text, or when
+// every difference from it is one of the carry cases (the rules above). It hands sink the events
+// it appends - the open approval request's
 // ask.answered, when one is open and this carry leaves every document it names approved
 // (NamedDocumentsApproved), then artifact.approved - and appends nothing when the version carries
 // no approval. A version approved that holds an element this build does not know is a
@@ -219,7 +221,7 @@ func refuseSecondCarry(ctx context.Context, tx pgx.Tx, artifactID string) error 
 // own queued writes leave them (loadAskBlocks, openApprovalAsk). The answer and the review are
 // written through write, so a transaction whose writes are queued runs them in its write phase,
 // after the version they carry to.
-func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, steps decisionStepCases, sink func(model.Event)) error {
+func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID string, version model.Version, rendered renderedTree, stamp *int, steps decisionStepCases, sink func(model.Event)) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
@@ -229,20 +231,22 @@ func (s *Service) carryApproval(ctx context.Context, tx pgx.Tx, artifactID strin
 	if err != nil || newest == nil || newest.State != "approved" {
 		return err
 	}
-	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, *newest, steps, sink)
+	return s.carryStandingApproval(ctx, tx, artifactID, version.Number, rendered, stamp, *newest, steps, sink)
 }
 
 // carryStandingApproval is carryApproval once newest, the document's newest review, is known to be
 // an approval (carryNewestApproval). It hands sink the events it appends, as carryApproval does.
-func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
-	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, rendered.tree, newest, s.origins, steps, sink)
+func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifactID string, number int, rendered renderedTree, stamp *int, newest model.ArtifactReview, steps decisionStepCases, sink func(model.Event)) error {
+	return carryNewestApproval(ctx, s.logger, tx, s.events, s.gate(), artifactID, number, rendered.markdown, stamp, rendered.tree, newest, s.origins, steps, sink)
 }
 
 // CarryUploadedApproval is carryApproval for the route that writes a document version itself
 // rather than through writeVersionTx - an upload that replaces a document (the api package's
-// storeArtifact) - once that version, number, is queued with markdown (Ledger.QueueVersion) and
-// the open approval request has moved to it (MoveApprovalAsk). tree is markdown's read-back, which
-// the caller holds when its write left one, and nil otherwise, when markdown is parsed here. The
+// storeArtifact) - once that version, number, is queued with markdown and the renderer version
+// stamp its row stores (Ledger.QueueVersion, WrittenText.Renderer) and the open approval request
+// has moved to it (MoveApprovalAsk). tree is markdown's read-back, which the caller holds when its
+// write left one, and nil otherwise, when markdown is read here as its row will be read
+// (pmdoc.ParseStoredRendering by stamp). The
 // upload runs the same rules as every other version write but the decisions step's: an upload
 // that adds, edits or removes the readings of its decisions and answered asks, or that drops the
 // server-owned attributes of an ask block, as every upload does, carries its approval where those
@@ -253,7 +257,7 @@ func (s *Service) carryStandingApproval(ctx context.Context, tx pgx.Tx, artifact
 // (eventSink), which publishes them after its Commit, beside the version move's own. gate judges
 // the version's form, as every carry's (writeCarriedReview). Its lines go to the logger of that
 // ledger's service (Ledger.logger).
-func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, origins text.Origins) error {
+func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, stamp *int, tree *pmdoc.Node, origins text.Origins) error {
 	if err := refuseSecondCarry(ctx, tx, artifactID); err != nil {
 		return err
 	}
@@ -263,16 +267,17 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 	}
 	logger := ledgerFrom(ctx).logger()
 	if tree == nil {
-		if tree, err = pmdoc.ParseRendering(markdown); err != nil {
+		if tree, err = pmdoc.ParseStoredRendering(markdown, stamp); err != nil {
 			return skipUnreadableVersion(logger, artifactID, number, err)
 		}
 	}
-	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
+	return carryNewestApproval(ctx, logger, tx, broker, gate, artifactID, number, markdown, stamp, tree, *newest, origins, decisionStepCases{}, eventSink(ctx))
 }
 
 // carryNewestApproval carries newest, the document's newest review and an approval of version A,
-// to version number of artifactID, written as markdown from tree: when every ask block of the
-// version agrees with its node (asksAgreeWithTheirNodes), and then either the version's text is
+// to version number of artifactID, written as markdown from tree and stamped stamp (the renderer
+// version its row stores, which names the grammar markdown is read in): when every ask block of
+// the version agrees with its node (asksAgreeWithTheirNodes), and then either the version's text is
 // A's stored text byte for byte (restoresApprovedText), or every difference from it is one of the
 // carry cases (carryVerdict). It appends nothing otherwise, and hands sink what it appends, as
 // carryApproval does. The carry cases read A (approvedVersion) only for a version holding an ask
@@ -289,12 +294,12 @@ func CarryUploadedApproval(ctx context.Context, tx pgx.Tx, broker *events.Broker
 // approvalOrigin, which reads newest's stored carry alone, is read before the verdict, which closes
 // the reason. gate is the form gate every carry asks (writeCarriedReview), and logger the carrying
 // service's, which its lines go to (logTo).
-func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
+func carryNewestApproval(ctx context.Context, logger *slog.Logger, tx pgx.Tx, broker *events.Broker, gate FormGate, artifactID string, number int, markdown string, stamp *int, tree *pmdoc.Node, newest model.ArtifactReview, origins text.Origins, steps decisionStepCases, sink func(model.Event)) error {
 	shown, agrees, err := asksAgreeWithTheirNodes(ctx, tx, artifactID, tree)
 	if err != nil || !agrees {
 		return err
 	}
-	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown)
+	restored, err := restoresApprovedText(ctx, tx, artifactID, newest.Version, markdown, stamp)
 	if err != nil {
 		return err
 	}
@@ -707,37 +712,42 @@ func writeCarriedReview(ctx context.Context, logger *slog.Logger, tx pgx.Tx, bro
 }
 
 // restoresApprovedText reports whether markdown, the text a new version of artifactID is written
-// with, holds the stored text of its version earlier, the one a person approved, by the rule a
-// latest version holds a rendering (holdsRendering): byte for byte, or, where another renderer
-// version stored that text or none stamped it (pmdoc.OtherRenderer), as stored text this build
-// reads and renders again as markdown (readsAs), so a renderer change between the two versions
-// leaves the text held. A version that stores no markdown, a file's, holds no text and compares
-// false. The text compared against it is the caller's own, which it holds already - the version it
-// just wrote or queued - so only the earlier version is read, and that version is a stored one by
-// construction: the version of a review NewestReview read from artifact_reviews, or the version an
-// open approval request names for a settlement's move (MoveApprovalAsk). One read takes the stored
-// text's stamp, and the text itself only where its size is markdown's (octet_length, which reads a
-// stored text's size without decompressing it) or another renderer version stored it or none
-// stamped it: a version this renderer version wrote is read only for a text of its size, so the
-// write of any other text reads no document, and the version of another renderer version is
-// parsed and rendered only once its bytes are not markdown's. It writes nothing, so a
-// transaction whose writes are queued runs it in its read phase, and that parse and render hold
-// no transaction id.
-func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string) (bool, error) {
+// with, stamped stamp (the renderer version its row stores, nil for none, which names the grammar
+// markdown is read in: pmdoc.StampReadsMath), holds the stored text of its version earlier, the
+// one a person approved, by the rule a latest version holds a rendering (holdsRendering): byte for
+// byte in one grammar, or, where another renderer version stored that text or none stamped it
+// (pmdoc.OtherRenderer), or where it is of the other grammar, as stored text this build reads by
+// its own stamp and renders again as markdown (readsAs), so a renderer change between the two
+// versions leaves the text held, and a formula and the same bytes as text are two texts. A version
+// that stores no markdown, a file's, holds no text and compares false. The text compared against
+// it is the caller's own, which it holds already - the version it just wrote or queued - so only
+// the earlier version is read, and that version is a stored one by construction: the version of a
+// review NewestReview read from artifact_reviews, or the version an open approval request names
+// for a settlement's move (MoveApprovalAsk). One read takes the stored text's stamp, and the text
+// itself only where its size is markdown's (octet_length, which reads a stored text's size without
+// decompressing it), another renderer version stored it or none stamped it, or markdown is of the
+// other grammar than this renderer version writes a stored text in: a version this renderer
+// version wrote is read only for a text of its size or grammar, so the write of any other text
+// reads no document, and the version of another renderer version or grammar is parsed and
+// rendered only once its bytes or grammar are not markdown's. It writes nothing, so a transaction
+// whose writes are queued runs it in its read phase, and that parse and render hold no
+// transaction id.
+func restoresApprovedText(ctx context.Context, tx pgx.Tx, artifactID string, earlier int, markdown string, stamp *int) (bool, error) {
+	math, own := pmdoc.StampReadsMath(stamp), pmdoc.RendererVersion
 	var stored *string
-	var stamp *int
+	var storedStamp *int
 	err := tx.QueryRow(ctx, `
-		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 then markdown end, renderer_version
+		select case when octet_length(markdown) = $3 or renderer_version is distinct from $4 or $5::boolean then markdown end, renderer_version
 		from artifact_versions
 		where artifact_id = $1 and number = $2 and markdown is not null
-	`, artifactID, earlier, len(markdown), pmdoc.RendererVersion).Scan(&stored, &stamp)
+	`, artifactID, earlier, len(markdown), own, math != pmdoc.StampReadsMath(&own)).Scan(&stored, &storedStamp)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("read document version %d: %w", earlier, err)
 	}
-	return stored != nil && holdsRendering(*stored, stamp, markdown), nil
+	return stored != nil && holdsRendering(*stored, storedStamp, markdown, math), nil
 }
 
 // carriedAtNamedVersion reports whether the version this carry approves is the version the open
@@ -796,15 +806,17 @@ func askNodes(tree *pmdoc.Node) (map[string]*pmdoc.Node, bool) {
 	return nodes, true
 }
 
-// approvedVersion is the tree of the stored version number of artifactID, the markdown it is
-// stored with, whether another renderer version stored that markdown or none stamped it
-// (pmdoc.OtherRenderer), and whether that version could be read: a version outside the Proof
-// schema is logged, to logger, and not readable, a number below 1, before the document's first
-// version, is no version and not readable either, and a version holding an element this build does
-// not know is an error (skipUnreadableVersion). A version that stores no markdown is not readable:
-// a document holds one from before an upload made a file or an image that document (the api
-// package's storeArtifact), and an approval of it - a plan review of a plan stored as a file -
-// approved no text, so it carries nothing.
+// approvedVersion is the tree of the stored version number of artifactID, read by its renderer
+// version stamp (pmdoc.ParseStoredRendering), the markdown it is stored with, whether that markdown
+// may spell the tree otherwise than this build renders it - another renderer version stored it or
+// none stamped it (pmdoc.OtherRenderer), or it is of another grammar than this build writes the
+// tree in (pmdoc.StampReadsMath, pmdoc.WritesMath) - and whether that version could be read: a
+// version outside the Proof schema is logged, to logger, and not readable, a number below 1, before
+// the document's first version, is no version and not readable either, and a version holding an
+// element this build does not know is an error (skipUnreadableVersion). A version that stores no
+// markdown is not readable: a document holds one from before an upload made a file or an image
+// that document (the api package's storeArtifact), and an approval of it - a plan review of a plan
+// stored as a file - approved no text, so it carries nothing.
 func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifactID string, number int) (tree *pmdoc.Node, markdown string, otherRenderer, readable bool, err error) {
 	if number < 1 {
 		return nil, "", false, false, nil
@@ -817,10 +829,10 @@ func approvedVersion(ctx context.Context, logger *slog.Logger, q Queryer, artifa
 	if stored == nil {
 		return nil, "", false, false, nil
 	}
-	if tree, err = pmdoc.ParseRendering(*stored); err != nil {
+	if tree, err = pmdoc.ParseStoredRendering(*stored, stamp); err != nil {
 		return nil, "", false, false, skipUnreadableVersion(logger, artifactID, number, err)
 	}
-	return tree, *stored, pmdoc.OtherRenderer(stamp), true, nil
+	return tree, *stored, pmdoc.OtherRenderer(stamp) || pmdoc.StampReadsMath(stamp) != pmdoc.WritesMath(tree), true, nil
 }
 
 // answerApprovalAsk answers the open approval request ask of artifactID with Approve in actor's

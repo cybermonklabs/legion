@@ -111,12 +111,14 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // (versionWrite.settlement), or the reopen's follow of a version written while the issue was
 // closed, which a settlement or a comment anchor's snapshot wrote, and which no stored version
 // tells apart (FollowClosedIssueVersions). Only then, when the document waits on the human (its
-// requested_version is the version the request names), and markdown either holds the stored text
-// of that version as the approval's restore compares it (restoresApprovedText: byte for byte, or,
-// for a version another renderer version stored or none stamped, as this build renders it) or
-// differs from it in the server-owned attributes of its ask blocks alone, every ask block agreeing
-// with its node (R5's test, changesAskAttributesAlone, which holds that version to its rendering
-// by the same rule), does its requested_version move with its version, quietly: a settlement saves
+// requested_version is the version the request names), and markdown, read in the grammar its
+// version's renderer version stamp names (pmdoc.StampReadsMath, nil where the row stores none),
+// either holds the stored text of that version as the approval's restore compares it
+// (restoresApprovedText: byte for byte in one grammar, or, for a version another renderer version
+// stored or none stamped, or one of the other grammar, as this build renders it) or differs from
+// it in the server-owned attributes of its ask blocks alone, every ask block agreeing with its
+// node (R5's test, changesAskAttributesAlone, which holds that version to its rendering by the
+// same rule), does its requested_version move with its version, quietly: a settlement saves
 // what the room already holds - the blocks a close and a reopen wrote back, or the state a
 // person's answer, resolve or decline wrote into the ask's block - so the text the person was
 // asked about did not change and the request keeps its turn as if it had not moved, waking nobody.
@@ -135,8 +137,8 @@ func openApprovalAsk(ctx context.Context, tx pgx.Tx, artifactID string) (*model.
 // Commit. Where its writes are queued, the ledger records the request as moved
 // (recordPendingApproval), so the carry that follows in the same version write reads the request
 // as this move leaves it.
-func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, mover model.Actor, bySettlement bool, origins text.Origins) error {
-	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, nil, mover, nil, bySettlement, origins)
+func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, stamp *int, mover model.Actor, bySettlement bool, origins text.Origins) error {
+	return moveApprovalAsk(ctx, tx, broker, artifactID, version, markdown, stamp, nil, mover, nil, bySettlement, origins)
 }
 
 // moveApprovalAsk is MoveApprovalAsk with tree, the tree markdown was rendered from where the
@@ -156,7 +158,7 @@ func MoveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 // writes at most one version of the document (a settlement's) or none (the reopen's follow). The
 // rule compares with that version, the one the request names, whatever versions a closed issue's
 // settlements wrote since, which moved no request.
-func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
+func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, artifactID string, version model.Version, markdown string, stamp *int, tree *pmdoc.Node, mover model.Actor, keptEditor *model.Actor, bySettlement bool, origins text.Origins) error {
 	ask, err := openApprovalAsk(ctx, tx, artifactID)
 	if err != nil {
 		return err
@@ -177,11 +179,11 @@ func moveApprovalAsk(ctx context.Context, tx pgx.Tx, broker *events.Broker, arti
 	}
 	keepsTurn := false
 	if bySettlement && moved.RequestedVersion == moved.Version {
-		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, markdown); err != nil {
+		if keepsTurn, err = restoresApprovedText(ctx, tx, artifactID, moved.Version, markdown, stamp); err != nil {
 			return err
 		}
 		if !keepsTurn {
-			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, tree); err != nil {
+			if keepsTurn, err = changesAskAttributesAlone(ctx, tx, artifactID, moved.Version, version.Number, markdown, stamp, tree); err != nil {
 				return err
 			}
 		}

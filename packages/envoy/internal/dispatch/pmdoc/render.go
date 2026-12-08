@@ -214,9 +214,11 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells}
+		// Such a document writes nothing, in either grammar; its renderer still states the grammar
+		// the rule chooses (writesMath), as a version's stamp of it does.
+		r = &renderer{spanBudget: spanCells, math: writesMath(false)}
 		if recordLayout {
-			r.layout = onlyAnEmptyParagraphLayout()
+			r.layout = onlyAnEmptyParagraphLayout(r.math)
 		}
 		return r, nil
 	}

@@ -298,7 +298,9 @@ func documentAdding(doc, block *Node) *Node {
 // another spelling and a list written with the other marker among them, except where either side
 // holds `[^`: literal text shaped like a footnote reference, escaped because its document defines
 // the label, and a reference to that label read alone as one, though the two documents that hold
-// them read as two trees.
+// them read as two trees. Each side is read in its own grammar: `$y$` in the math grammar is a
+// formula and in the base grammar text, so the two never read as one, while `\$x\$` in the math
+// grammar and `$x$` in the base grammar are one text.
 func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 	const unclosed = ":::callout{#b7 kind=\"note\" title=\"T\"}\nBody.\n"
 	const unknown = ":::future_block{#b1}\nBody.\n:::\n"
@@ -327,16 +329,36 @@ func TestAStoredTextReadsAsAnotherSpellingOfTheSameTree(t *testing.T) {
 		{"a list written with the other marker whose items differ", "* a\n* b\n\n* c", "* a\n\n* b\n\n* d", false, false},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if got := readsAsRendering(test.stored, test.rendering); got != test.reads {
+			if got := readsAsRendering(test.stored, false, test.rendering, false); got != test.reads {
 				t.Fatalf("readsAsRendering(%q, %q) = %t, want %t", test.stored, test.rendering, got, test.reads)
 			}
-			if got := FragmentReadsAs(test.stored, test.rendering); got != test.fragmentReads {
+			if got := FragmentReadsAs(test.stored, false, test.rendering, false); got != test.fragmentReads {
 				t.Fatalf("FragmentReadsAs(%q, %q) = %t, want %t", test.stored, test.rendering, got, test.fragmentReads)
 			}
 		})
 	}
+	for _, test := range []struct {
+		name                 string
+		stored               string
+		storedMath           bool
+		rendering            string
+		renderingMath, reads bool
+	}{
+		{"a formula and the same bytes as text", "$y$", true, "$y$", false, false},
+		{"text and the same bytes as a formula", "$y$", false, "$y$", true, false},
+		{"escaped dollars and bare dollars of one text", "\\$x\\$", true, "$x$", false, true},
+		{"bare dollars and escaped dollars of one text", "$x$", false, "\\$x\\$", true, true},
+		{"one formula in one grammar", "$y$", true, "$y$", true, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := FragmentReadsAs(test.stored, test.storedMath, test.rendering, test.renderingMath); got != test.reads {
+				t.Fatalf("FragmentReadsAs(%q in math %t, %q in math %t) = %t, want %t",
+					test.stored, test.storedMath, test.rendering, test.renderingMath, got, test.reads)
+			}
+		})
+	}
 	for _, stored := range []string{unclosed, unknown} {
-		if rendering, read, err := RenderingOf(stored); read || err == nil || rendering != "" {
+		if rendering, _, read, err := RenderingOf(stored, false); read || err == nil || rendering != "" {
 			t.Errorf("RenderingOf(%q) = %q, read %t, %v; want nothing read and the refusal", stored, rendering, read, err)
 		}
 	}

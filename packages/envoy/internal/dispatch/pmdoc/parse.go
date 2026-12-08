@@ -191,15 +191,16 @@ type OutlineTypedBlock struct {
 }
 
 // RenderingOutline reads markdown the renderer wrote, a stored rendering, with the parse
-// ParseRendering makes of it, its tables' padding spending the read-back's budget, and answers
-// its Outline: its headings and typed blocks as the parser places them. A list item's fenced code
-// or typed block, whose closing line carries the item's indentation, so holds no heading after the
-// item and closes none of the document's typed blocks. A caller reads a heading's level and title
-// from its line, from its Start on. Markdown the parser refuses answers that refusal and no
-// outline.
-func RenderingOutline(markdown string) (Outline, error) {
+// ParseStoredRendering makes of it, in the math grammar where readMath says so (StampReadsMath of
+// its stamp) and with a math-language fence as code, its tables' padding spending the read-back's
+// budget, and answers its Outline: its headings and typed blocks as the parser places them. A list
+// item's fenced code or typed block, whose closing line carries the item's indentation, so holds no
+// heading after the item and closes none of the document's typed blocks. A caller reads a
+// heading's level and title from its line, from its Start on. Markdown the parser refuses answers
+// that refusal and no outline.
+func RenderingOutline(markdown string, readMath bool) (Outline, error) {
 	var outline Outline
-	_, err := parseMarkdown(blockReader, markdown, fromStart, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
+	_, err := parseMarkdown(blockReader.withMath(readMath, true), markdown, fromStart, true, "", readBackBudget(), func(_ *Node, root ast.Node, source []byte, rest int) {
 		outline = outlineOf(root, source, rest, markdown)
 	})
 	if err != nil {

@@ -207,6 +207,13 @@ type replicaRendering struct {
 	whole    bool
 }
 
+// sameAs reports whether rendering and other are one rendering of the document: the same bytes in
+// the same grammar (pmdoc.Layout.WritesMath of the render each came from), since the same bytes
+// in two grammars are two trees (`$y$` is a formula in one and text in the other).
+func (rendering *replicaRendering) sameAs(other *replicaRendering) bool {
+	return rendering.markdown == other.markdown && rendering.layout.WritesMath() == other.layout.WritesMath()
+}
+
 // wholeReplicaRendering packages a whole render and its block offsets for reuse.
 func wholeReplicaRendering(markdown string, offsets []pmdoc.BlockOffset, layout *pmdoc.Layout) *replicaRendering {
 	return &replicaRendering{markdown: markdown, offsets: offsets, layout: layout, whole: true}
@@ -455,8 +462,8 @@ func fragmentChange(root, changed crdt.SharedType) (block crdt.SharedType, whole
 
 // changedBy classifies the update the replica has just applied and counted (consumed), published
 // when a published live write made it, nil otherwise, and rendering that write's operation's
-// rendering of it: whether it changed the room's rendered markdown, and the ask blocks it left
-// when it did (drainClassifier). It measures the update against the replica
+// rendering of it: whether it changed the room's rendered markdown or its writer's grammar, and
+// the ask blocks it left when it did (drainClassifier). It measures the update against the replica
 // (updateChangesMarkdown) only when nothing else tells. A published live write's update can tell
 // in two ways, tried in this order:
 //
@@ -467,8 +474,8 @@ func fragmentChange(root, changed crdt.SharedType) (block crdt.SharedType, whole
 //   - its operation's rendering (publishedRendering), when that rendering was made on this
 //     replica's epoch and foreign count and the replica still stands at both (standsAt): the
 //     replica is then the fork the operation rendered, so the rendering is the replica's, and the
-//     update changed the markdown exactly when it differs from the replica's before it. The
-//     replica keeps its layout and offsets even when the markdown is unchanged. A change the
+//     update changed the rendering exactly when its bytes or grammar differ from the replica's
+//     before it (sameAs). The replica keeps its layout and offsets even when both are unchanged. A change the
 //     operation did not see as one carries no ask blocks, so it is measured after all.
 //
 // renderedReplica says why the last one is exact. The caller holds mu.
@@ -479,7 +486,7 @@ func (r *renderedReplica) changedBy(room string, published *liveWriteOrigin, ren
 	}
 	if published != nil && r.standsAt(rendering.forkReadMark) {
 		if rendered := rendering.rendered; rendered != nil {
-			if r.rendering != nil && r.rendering.markdown == rendered.markdown {
+			if r.rendering != nil && r.rendering.sameAs(rendered) {
 				r.keep(rendered)
 				r.paths.observerReused.Add(1)
 				return false, nil
@@ -999,12 +1006,13 @@ func (r *renderedReplica) spliceTouched(room string) (changed bool, asks func() 
 	}, true
 }
 
-// keep takes an exact rendering of the replica and reports whether its markdown changed.
-// Even for identical markdown, the new layout and offsets belong to the new tree. The
-// caller holds mu, and no published rendering is modified.
+// keep takes an exact rendering of the replica and reports whether it changed the replica's
+// rendering: its markdown, or the grammar that markdown is written in (sameAs). Even for an
+// identical rendering, the new layout and offsets belong to the new tree. The caller holds mu,
+// and no published rendering is modified.
 func (r *renderedReplica) keep(rendered *replicaRendering) bool {
 	r.recordVerdict(nil)
-	if held := r.rendering; held != nil && held.markdown == rendered.markdown {
+	if held := r.rendering; held != nil && held.sameAs(rendered) {
 		kept := *rendered
 		kept.markdown = held.markdown
 		r.rendering = &kept

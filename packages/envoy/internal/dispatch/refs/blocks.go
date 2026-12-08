@@ -258,17 +258,20 @@ func versionBlockTexts(markdown string) map[string]struct{} {
 // holds no markdown document (api's agentOwnsFilesOnly), so no block has parties today; the record
 // keeps the one rule every document's node follows. Issue is the issue that holds the document, ""
 // for one a project holds, which a decision's or an ask's tie to another issue is read against
-// (DecisionFacts). A version no row records - a caller indexing blocks of its own, as the seed
-// does - leaves the writer nobody, the zero actor, exactly as a node of the store written on a
-// credential that names nobody carries. A writer whose version row is only queued hands it over
-// from what that row will hold (docs' planBlockIndex), since no read of the row answers yet; one
-// whose row is stored reads it (ReadIndexedVersion).
+// (DecisionFacts). Math is whether the version's markdown is written in the math grammar, as the
+// renderer version its row is stamped with says (pmdoc.StampReadsMath), which the block index
+// compares each block's text in (planBlockTexts). A version no row records - a caller indexing
+// blocks of its own, as the seed does - leaves the writer nobody, the zero actor, exactly as a node
+// of the store written on a credential that names nobody carries. A writer whose version row is
+// only queued hands it over from what that row will hold (docs' planBlockIndex), since no read of
+// the row answers yet; one whose row is stored reads it (ReadIndexedVersion).
 type IndexedVersion struct {
 	RefKey  string
 	Writer  model.Actor
 	Project string
 	Parties []string
 	Issue   string
+	Math    bool
 }
 
 // VersionBlocks is the version a block-index pass indexes (PlanBlocks), the inputs that travel
@@ -306,6 +309,9 @@ type BlockIndexing struct {
 	versionAt     time.Time
 	firstIndexing bool
 	won           bool
+	// math is whether the version's markdown is written in the math grammar
+	// (IndexedVersion.Math), which each block's text is compared in (planBlockTexts).
+	math bool
 	// rule is the marking rule of the build planning the pass (BlockIndexMarkingRule), which the
 	// fence decides the pass's win at the version the row stands at on, and whether its stand
 	// clears the document's mark (queueStand).
@@ -325,9 +331,10 @@ type BlockIndexing struct {
 	since, textVersions                          []int32
 	sinceAt                                      []time.Time
 	// candidates are the blocks among ids whose changed version another renderer version stored
-	// or none stamped and that aloneCandidates keeps, which KeepRespelled reads and decides;
-	// respelledIDs, respelledSums and respelledExcerpts are those it keeps the changed version of,
-	// with their text's sha256 and excerpt at this version, which Queue writes.
+	// or none stamped, in the version's grammar, and that aloneCandidates keeps, which
+	// KeepRespelled reads and decides; respelledIDs, respelledSums and respelledExcerpts are those
+	// it keeps the changed version of, with their text's sha256 and excerpt at this version, which
+	// Queue writes.
 	candidates                                     []respellCandidate
 	respelledIDs, respelledSums, respelledExcerpts []string
 	pairs                                          []blockPair
@@ -490,7 +497,7 @@ type BlockIndexing struct {
 // facts as they stand. A pass that loses the fence states Beside alone, and Queue writes its
 // nodes and nothing else. The zero Beside changes nothing.
 func PlanBlocks(ctx context.Context, q Queryer, index BlockIndex, rule int, now time.Time, version VersionBlocks) (BlockIndexing, error) {
-	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, rule: rule, held: index}
+	indexing := BlockIndexing{artifactID: version.ArtifactID, refKey: version.Record.RefKey, version: version.Number, versionAt: version.At, math: version.Record.Math, rule: rule, held: index}
 	beside := version.Beside
 	// The fence decides first, so a pass that loses it plans nothing and writes nothing of its own.
 	if !index.stand.admits(version.Number, rule) {
@@ -558,6 +565,15 @@ func (b *BlockIndexing) indexedNodes(blocks []model.ArtifactBlock) ([]model.Arti
 // version changed, with their types, sums, excerpts (BlockExcerpt, around the dashboard URLs of
 // origins) and texts, and the blocks it deleted, and answers what the later steps read of them
 // (blockTexts). now is the transaction's now(), the time a row the pass inserts is dated by.
+//
+// A sum names bytes, and the same bytes in the two grammars can be two texts (`$y$` is a formula
+// in one and text in the other), so a block's row holds its text unchanged where its sum is this
+// text's and its changed version is of the version's grammar (storedBlock.math, b.math), or where
+// the text reads alike in either grammar (pmdoc.ReadsAlikeInEitherGrammar); a block whose text
+// holds a `$` and whose changed version is of the other grammar takes this version. A row's sum is
+// of its changed version's grammar, which a candidate KeepRespelled keeps holds only while that
+// grammar is the version's, so a block whose changed version is of the other grammar is no
+// candidate either and takes this version.
 func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origins text.Origins, nodes []model.ArtifactBlock, fits []bool, now time.Time) blockTexts {
 	stored, refKey := maps.Clone(index.blocks), b.refKey
 	b.firstIndexing = len(stored) == 0
@@ -566,9 +582,9 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 	// document in this transaction plans against (Held): a row the pass writes names its node
 	// wherever its address fits, since the parents' projection names it on every placed row.
 	// A block the index holds whose changed version another renderer version stored, or none
-	// stamped, may hold its tree in that renderer's spelling, and is a candidate for
-	// KeepRespelled; every other block whose text moved takes this version, which this build
-	// renders, so the index holds it as respellable no longer.
+	// stamped, in the version's grammar, may hold its tree in that renderer's spelling, and is a
+	// candidate for KeepRespelled; every other block whose text moved takes this version, which
+	// this build renders, so the index holds it as respellable no longer.
 	held := make(map[string]storedBlock, len(nodes))
 	respellable := maps.Clone(index.respellable)
 	// The blocks of this version whose row names no node, each with the time that row was
@@ -591,8 +607,8 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept && previous.node == "" {
 			nodeless = append(nodeless, nodelessBlock{id: block.ID, typ: block.Type, joined: previous.joined, fits: fits[position]})
 		}
-		if kept && previous.sum == string(sum[:]) {
-			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position])}
+		if kept && previous.sum == string(sum[:]) && (previous.math == b.math || pmdoc.ReadsAlikeInEitherGrammar(body)) {
+			held[block.ID] = storedBlock{sum: previous.sum, joined: previous.joined, node: namedNode(refKey, block.ID, fits[position]), math: previous.math}
 			continue
 		}
 		hexSum := string(sum[:])
@@ -600,10 +616,12 @@ func (b *BlockIndexing) planBlockTexts(index BlockIndex, markdown string, origin
 		if kept {
 			joined = previous.joined
 		}
-		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position])}
+		held[block.ID] = storedBlock{sum: hexSum, joined: joined, node: namedNode(refKey, block.ID, fits[position]), math: b.math}
 		excerpt := BlockExcerpt(body, origins)
 		if storedAt, other := respellable[block.ID]; other {
-			b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
+			if previous.math == b.math {
+				b.candidates = append(b.candidates, respellCandidate{block: block, body: body, sum: hexSum, excerpt: excerpt, storedAt: storedAt})
+			}
 			delete(respellable, block.ID)
 		}
 		b.ids, b.types, b.sums = append(b.ids, block.ID), append(b.types, block.Type), append(b.sums, hexSum)
@@ -731,7 +749,7 @@ func (b *BlockIndexing) moveChangedBlockLinks(changed map[string]struct{}) {
 // reads nothing when the plan named no candidate (aloneCandidates), as for a pass that lost the
 // revision fence, so a version that moves no such block pays nothing for it.
 func (b *BlockIndexing) KeepRespelled(ctx context.Context, q Queryer) error {
-	kept, err := respelledBlocks(ctx, q, b.artifactID, b.candidates)
+	kept, err := respelledBlocks(ctx, q, b.artifactID, b.candidates, b.math)
 	b.candidates = nil
 	if err != nil || len(kept) == 0 {
 		return err
@@ -1413,11 +1431,14 @@ func BlockTextSum(body string) string {
 
 // storedBlock is what the document's index already holds of one block: the sha256 of its text,
 // when its document_blocks row was written, which is the time a membership of the document is
-// dated from (TupleInDocument), and the node that row names, "" for a row that names none.
+// dated from (TupleInDocument), the node that row names, "" for a row that names none, and whether
+// the version its text last changed in is written in the math grammar (math, its renderer version
+// stamp: pmdoc.StampReadsMath), which that sum's bytes are read in.
 type storedBlock struct {
 	sum    string
 	joined time.Time
 	node   string
+	math   bool
 }
 
 // namedNode is the node a block's row names once a pass has written or placed it: its address
@@ -1467,9 +1488,11 @@ func heldSupertags(ctx context.Context, q Queryer, refKey string, ids []string) 
 	return held, rows.Err()
 }
 
-// storedBlocks is each block the document's index holds, by id, and, by id, the version its text
-// last changed in for each block whose changed version another renderer version stored or none
-// stamped (pmdoc.OtherRenderer), which a version the document no longer has counts as.
+// storedBlocks is each block the document's index holds, by id, with the grammar its changed
+// version is read in (storedBlock.math, pmdoc.StampReadsMath of that version's renderer stamp),
+// and, by id, the version its text last changed in for each block whose changed version another
+// renderer version stored or none stamped (pmdoc.OtherRenderer), which a version the document no
+// longer has counts as.
 //
 // It reads the node columns, the row's created_at and the renderer stamp of its changed version
 // beside the digest, in the one read of the document's rows the plan takes, because the pass
@@ -1498,6 +1521,7 @@ func storedBlocks(ctx context.Context, q Queryer, artifactID string) (map[string
 		if err := rows.Scan(&id, &held.sum, &held.joined, &held.node, &changedVersion, &stamp); err != nil {
 			return nil, nil, fmt.Errorf("scan a block of %s: %w", artifactID, err)
 		}
+		held.math = pmdoc.StampReadsMath(stamp)
 		stored[id] = held
 		if pmdoc.OtherRenderer(stamp) {
 			if respellable == nil {

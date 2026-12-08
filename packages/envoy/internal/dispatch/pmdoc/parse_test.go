@@ -794,7 +794,7 @@ func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			outline, err := RenderingOutline(test.markdown)
+			outline, err := RenderingOutline(test.markdown, false)
 			if err != nil {
 				t.Fatalf("RenderingOutline(%q): %v", test.markdown, err)
 			}
@@ -823,7 +823,7 @@ func TestRenderingOutlinePlacesHeadingsAndTypedBlocksAsTheParserDoes(t *testing.
 // ParseRendering does, here a typed block unclosed at the document's level.
 func TestRenderingOutlineAnswersTheParsersRefusal(t *testing.T) {
 	const markdown = ":::callout{#b7 kind=\"note\" title=\"T\"}\n## Inside\n"
-	outline, err := RenderingOutline(markdown)
+	outline, err := RenderingOutline(markdown, false)
 	if _, parseErr := ParseRendering(markdown); !errors.Is(err, ErrSchema) || err.Error() != fmt.Sprint(parseErr) ||
 		outline.Headings != nil || outline.TypedBlocks != nil {
 		t.Fatalf("RenderingOutline(%q) = %#v, %v, want no outline and ParseRendering's refusal %v", markdown, outline, err, parseErr)
