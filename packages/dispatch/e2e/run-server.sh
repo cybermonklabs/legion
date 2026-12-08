@@ -256,7 +256,8 @@ fi
 # its calls name the deployment stand-in-rewrite-define, which the rows of e2e/ask-card-*.e2e.ts
 # script the stand-in by (e2e/ask-card.ts), and nothing calls it unless a row presses Rewrite or
 # Define. A caller that starts no stand-in (an acceptance script, the skill-scenarios rig) sets no
-# FAKE_MODEL_PORT, and its server has neither the stand-in nor the group, so it calls no model.
+# FAKE_MODEL_PORT, and its server has neither the stand-in nor the group, so it calls no model. A run
+# with DISPATCH_E2E_TEST_HOOKS=0 takes no test setting, so it drops these settings too (below).
 model_env=()
 if [ -n "${FAKE_MODEL_PORT:-}" ]; then
   model_env=(
@@ -439,11 +440,13 @@ else
   nats_env=(DISPATCH_NATS_DISABLED=1)
 fi
 
-# The ordinary release-compatibility run must use no test settings at all.
+# The ordinary release-compatibility run must use no test settings at all, so it also takes none
+# of the stand-in model's settings: DISPATCH_TEST_MODEL_URL is a test setting the server refuses
+# without DISPATCH_TEST_HOOKS=1, and without it the Rewrite and Define group needs a real endpoint.
 # Other runs keep the suite's timing hooks and may opt in to staged creation.
 test_env=()
 case "${DISPATCH_E2E_TEST_HOOKS:-1}" in
-  0) ;;
+  0) model_env=() ;;
   1)
     test_env=(
       DISPATCH_TEST_HOOKS=1
