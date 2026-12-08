@@ -120,9 +120,9 @@ jobs:
     name: ${{ (github.event.changes.title || github.event.changes.body) && 'pr-title' || 'pr-title (not run)' }}
     if: (github.event.changes.title || github.event.changes.body)
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 10
+    timeout-minutes: 90
     env:
-      JOB_TIMEOUT_MINUTES: 10 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)
+      JOB_TIMEOUT_MINUTES: 90 # late-row fixture only: finite post-failure hold
     permissions:
       contents: read
       issues: read
@@ -155,3 +155,18 @@ jobs:
           PRIVATE_NAME_PUBLIC_ONLY: 'yes'
         run: |
           "$GITHUB_WORKSPACE/.github/scripts/check-pr-text.sh"
+
+      - name: Hold the failed legacy attempt after checking, at most 80 minutes
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          body=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" --jq '.body // ""')
+          case $body in
+            *INFRA-7843-LEGACY-HOLD*)
+              for ((i=0; i<320; i++)); do
+                gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/scratch/infra-7843/edits/hold-$PR_NUMBER" >/dev/null 2>&1 || break
+                sleep 15
+              done ;;
+          esac
