@@ -251,9 +251,9 @@ func (l *recordingListener) find(remote string) *serverSocket {
 	return nil
 }
 
-// socketWrite is one Write to a server socket: when it began, the bytes it asked to send, when it
-// returned (zero while it has not), and the bytes the connection accepted of it - the n it
-// returned - which are the bytes that went on the wire.
+// socketWrite is one Write to a server socket: when it began, the bytes it asked to send, when the
+// underlying connection's Write returned (zero while it has not), and the bytes it accepted - the
+// n it returned - which are the bytes that went on the wire, before any hold of that return.
 type socketWrite struct {
 	startedAt  time.Time
 	asked      []byte
@@ -268,11 +268,12 @@ type socketWrite struct {
 // WriteControl a revoke's close frame goes out on.
 type serverSocket struct {
 	net.Conn
-	read        atomic.Int64
-	mu          sync.Mutex
-	writes      []socketWrite
-	closed      bool
-	closedAfter int
+	read                atomic.Int64
+	mu                  sync.Mutex
+	writes              []socketWrite
+	closed              bool
+	closedAfter         int
+	revokedCloseRelease <-chan struct{}
 }
 
 func (s *serverSocket) Read(buffer []byte) (int, error) {
@@ -291,8 +292,29 @@ func (s *serverSocket) Write(payload []byte) (int, error) {
 	s.mu.Lock()
 	s.writes[at].returnedAt = returnedAt
 	s.writes[at].bytes = append([]byte(nil), payload[:n]...)
+	release := s.revokedCloseRelease
 	s.mu.Unlock()
+	if release != nil && err == nil && n > 0 {
+		if code, ok := closeFrameCode(payload[:n]); ok && code == contracts.DocumentAdmissionRevokedCloseCode {
+			<-release
+		}
+	}
 	return n, err
+}
+
+// holdTheRevokedClose holds a successful admission-revoked close write after recording the bytes
+// the connection accepted. ygo starts its closing-handshake timer only after that write returns,
+// so the caller can wait for the server to read the page's input before releasing it. Register
+// this hold after the server's and service's cleanups so its release runs before their shutdowns.
+func (s *serverSocket) holdTheRevokedClose(t *testing.T) func() {
+	t.Helper()
+	release := make(chan struct{})
+	s.mu.Lock()
+	s.revokedCloseRelease = release
+	s.mu.Unlock()
+	letGo := sync.OnceFunc(func() { close(release) })
+	testcleanup.Add(t, letGo)
+	return letGo
 }
 
 func (s *serverSocket) Close() error {

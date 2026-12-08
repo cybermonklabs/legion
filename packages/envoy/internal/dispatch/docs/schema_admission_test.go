@@ -762,15 +762,17 @@ func TestARevokeWaitsForTheMessageTheServerHasInFlight(t *testing.T) {
 // close frame goes out at once.
 const ygoCloseFrameTimeout = time.Second
 
-// ygoCloseHandshakeTimeout is how long ygo waits, once a revoked socket's close frame is out, for
-// the page's own close frame in reply before it closes the connection anyway (the pinned fork,
-// cybermonklabs/ygo, provider/websocket/peer.go, closeHandshakeTimeout, which closeForCause waits
-// out). The wait is the closing handshake of RFC 6455: a connection closed right after its close
-// frame, with the page's input unread, is reset, and the reset discards the close frame with
-// whatever else the page had not yet received, so the page reads 1006 and not the code
-// (sendCloseFrame, peer.go). The slow page below reads nothing, so it never replies and the wait
-// runs out in full. The read loop drops each message the page begins meanwhile (inputClosed), and
-// the room refuses one the page began before the close (onPeerUpdate).
+// ygoCloseHandshakeTimeout is how long ygo waits after a revoked socket's close WriteControl
+// returns for the page's own close frame in reply before it closes the connection anyway (the
+// pinned fork, cybermonklabs/ygo, provider/websocket/peer.go, closeHandshakeTimeout, which
+// closeForCause waits out). The wait is the closing handshake of RFC 6455: a connection closed
+// right after its close frame, with the page's input unread, is reset, and the reset discards the
+// close frame with whatever else the page had not yet received, so the page reads 1006 and not the
+// code (sendCloseFrame, peer.go). The slow page below reads nothing, so it never replies and the
+// wait runs out in full. The test holds the close write's return until the server has read all
+// the page's input, then releases it to start that timer. The read loop drops each message the
+// page begins after the close (inputClosed), and the room refuses one it began before
+// (onPeerUpdate).
 const ygoCloseHandshakeTimeout = 5 * time.Second
 
 // revokedPageMarker is the word the revoked page itself types once the revoke's close frame is
@@ -831,13 +833,15 @@ const postRevokeMarker = "afterrevoke"
 //   - that stream holds the whole document, past 64 KB in several frames up to the SyncStep2
 //     that ends ygo's answer, so this is a page that really was owed more than its buffers could
 //     take;
-//   - nothing the revoked page sends once the close frame is out reaches the document: it types
-//     an edit while the closing handshake holds its socket open, and that edit is in neither the
-//     room, the stored history nor the document a reader is served;
+//   - nothing the revoked page sends once the close frame is out reaches the document: the test
+//     holds the close write's return until the server has read the page's edit, so ygo's handshake
+//     timer cannot end that read first; the edit is in neither the room, the stored history nor
+//     the document a reader is served;
 //   - nor does a message the page began before the revoke and finishes once the close frame is
-//     out: ygo's read loop takes its first frame before the revoke and reads it whole during the
-//     closing handshake, so the room refuses it on the revoked socket's ended context, and that
-//     edit too is in neither the room, the stored history nor the document a reader is served;
+//     out: ygo's read loop takes its first frame before the revoke, and the test waits for the
+//     server to read the rest before releasing the close write to start the handshake timer, so
+//     the room refuses it on the revoked socket's ended context; that edit too is in neither the
+//     room, the stored history nor the document a reader is served;
 //   - the page's reconnect syncs the server's whole document, the edit made after the revoke
 //     included.
 //
@@ -938,6 +942,9 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 		t.Fatal("the server closed its side of the revoked page's socket before the revoke")
 	}
 	revokedAfter := len(begunWrites)
+	// Registered after the server's and service's cleanups, so the held close is released
+	// before either shutdown runs, even when an assertion below fails.
+	letRevokedCloseReturn := serverConn.holdTheRevokedClose(t)
 	revoked := service.schemaAdmissions.revokeUnless(fleet)
 	if len(revoked) != 1 {
 		t.Fatalf("the re-check revoked %d sockets, want the slow page's alone", len(revoked))
@@ -953,9 +960,9 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 		strings.ReplaceAll(markdown, "document ", postRevokeMarker+" "))
 
 	// The revoked page types once the revoke's close frame is out, as a page with queued typing
-	// does: ygo's closing handshake holds its socket open for ygoCloseHandshakeTimeout after that
-	// frame, and nothing the page sends in that window may reach the document. It first finishes
-	// the message it began before the revoke.
+	// does. The close write's return stays held until the server has read all this input, so
+	// ygo's handshake timer cannot end its read first. It first finishes the message it began
+	// before the revoke; nothing it sends may reach the document.
 	waitForTheRevokedClose(t, serverConn, revokedAfter)
 	if _, err := spanningWriter.Write(rest); err != nil {
 		t.Fatalf("write the rest of the slow page's spanning message: %v", err)
@@ -966,6 +973,8 @@ func TestARevokedSlowPageEndsOnACodeItReconnectsOnAndSyncsWhole(t *testing.T) {
 	t.Logf("the slow page put %d bytes of a %d-byte message on the wire before the revoke, the server read them, and the page sent the rest once the revoke's close frame was out",
 		firstFrame, len(spanning))
 	sendUpdate(t, reader, artifactID, typedParagraph(t, revokedPageMarker))
+	waitForTheServerToReadThePage(t, serverConn, pageConn)
+	letRevokedCloseReturn()
 
 	// The revoke's own work, and all of it: the server has closed that socket and its ServeHTTP
 	// has returned, and the end is the revoke's own close (requireTheRevokesCloseFrame).
@@ -1057,8 +1066,8 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAfter int
 	t.Helper()
 	testwait.Until(t, "the server to write the admission-revoked close frame to the revoked page, in a write begun after the revoke", func() (string, bool) {
 		writes, _, _ := socket.record()
-		// A write still going out has no bytes yet (serverSocket.Write records them once it
-		// returns), and closeFrameCode reads a frame that must not be empty.
+		// A write still going out has no bytes yet: serverSocket.Write records them once the
+		// underlying write returns, before its optional hold. closeFrameCode needs nonempty bytes.
 		return fmt.Sprintf("%d writes", len(writes)), slices.ContainsFunc(writes[revokedAfter:], func(write socketWrite) bool {
 			if len(write.bytes) == 0 {
 				return false
@@ -1069,13 +1078,15 @@ func waitForTheRevokedClose(t *testing.T, socket *serverSocket, revokedAfter int
 	})
 }
 
-// waitForTheServerToReadThePage waits until the server has read every byte
-// the page has written to its connection. The server reads the socket through the document
-// filter's 4096-byte bufio.Reader (newAwarenessLimitConn), which net/http's reader and gorilla
-// read through in turn. The filter hands on the rest of a frame only as ygo reads it. One of the
-// page's frames with its header is larger than that buffer. So the server reads the last bytes of
-// a frame only within ygo's read of that message, after its read loop has taken the message's
-// first frame and checked for a close.
+// waitForTheServerToReadThePage waits until the server has read every byte the page has written
+// to its connection. Before the revoke this proves ygo has begun the spanning message; after the
+// page finishes that message and sends its next edit, it lets the test release the held close
+// write so ygo's handshake timer starts only once the server has read all that input. The server
+// reads the socket through the document filter's 4096-byte bufio.Reader (newAwarenessLimitConn),
+// which net/http's reader and gorilla read through in turn. The filter hands on the rest of a
+// frame only as ygo reads it. One of the page's frames with its header is larger than that buffer.
+// So the server reads the last bytes of a frame only within ygo's read of that message, after its
+// read loop has taken the message's first frame and checked for a close.
 func waitForTheServerToReadThePage(t *testing.T, server *serverSocket, page *pageSocket) {
 	t.Helper()
 	testwait.Until(t, "the server to read every byte the slow page wrote to its socket", func() (string, bool) {
