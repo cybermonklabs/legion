@@ -1,0 +1,549 @@
+load("//bazel/go:defs.bzl", "all_files", "go_vet_darwin")  # keep
+load("//bazel/go:srcs.bzl", "go_srcs")  # keep
+load("//bazel/sh:defs.bzl", "step_test")  # keep
+
+# This package's all_files, context_files and go_files (bazel/go/defs.bzl).
+all_files()
+
+# Job worker-image: the build of its step "Build and push" (.github/workflows/worker-image.yaml),
+# its image target. Its data are the Dockerfile, the .dockerignore that shapes the
+# context (the root's), and every source a COPY, ADD or RUN bind mount of the Dockerfile reads, a
+# directory by its tree, so a change to any of them reaches this target;
+# .github/scripts/check-image-trigger-paths.sh holds the list to the Dockerfile. A directory whose
+# Go test files or testdata the .dockerignore drops is held by its context_tree (bazel/go/defs.bzl,
+# context_files), so a change to those alone reaches no image target, as it reaches no build's
+# context. The job keeps its step for the build, which pushes on every run but a merge group's:
+# the same workflow pushes release.yaml's images, and that step's provenance, metadata and cache
+# settings guard what a release pins. This target runs the same build (the context, the
+# Dockerfile, the platform, the four build arguments) with no output, so it proves the build; run
+# after that step on the job's builder (with --test_env=HOME), it reads that build's cache. A run
+# passes the build arguments with --test_env, as the step computes them: the built commit, the
+# contract entries' merge order (scripts/daemon-contract-order.sh over git history, an input no
+# file holds) and the two plugin versions.
+# keep
+step_test(
+    name = "worker_image",
+    timeout = "eternal",
+    command = [
+        "docker",
+        "buildx",
+        "build",
+        "--file",
+        "packages/daemon/docker/worker.Dockerfile",
+        "--platform",
+        "linux/amd64",
+        "--provenance=false",
+        "--build-arg",
+        "LEGION_REVISION",
+        "--build-arg",
+        "LEGION_CONTRACT_ORDER",
+        "--build-arg",
+        "PI_LEGION_VERSION",
+        "--build-arg",
+        "PI_ENVOY_VERSION",
+        ".",
+    ],
+    data = [
+        "docker/worker.Dockerfile",
+        # packages/daemon, its docker/ directory among it.
+        ":context_tree",
+        "//:.dockerignore",
+        "//:.omp-pin",
+        # package.json, bun.lock, patches/, .bun-version, the proof SDK's tarball and every
+        # workspace manifest the install stage copies.
+        "//:bun_install_inputs",
+        "//:go.work",
+        "//:go.work.sum",
+        "//packages/cipher-client:tree",
+        "//packages/claude-envoy:tree",
+        "//packages/contracts:context_files",
+        "//packages/envoy:context_tree",
+        "//packages/envoy-client:tree",
+        "//packages/pi-envoy:tree",
+        "//packages/pi-legion:context_tree",
+        "//packages/pi-shared:tree",
+        "//scripts:assemble-third-party-notices.sh",
+        "//scripts:daemon-contract.sh",
+        "//scripts:go-third-party-notices.sh",
+        "//scripts:pi-plugin-prepack.sh",
+        "//scripts:third-party-notices.ts",
+        "//skills:tree",
+    ],
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job typecheck (step "Vet the Go daemon, its e2e-tagged live proofs
+# included"):
+# `go vet -tags e2e ./...` (.github/workflows/ci-job-typecheck.yaml), the host go's vet with its
+# analyzers, in the checkout: no compile-only build stands in for it, and no nogo, which would run
+# in every Go compile of every job. The host go reads this module, the envoy module it imports
+# through go.work, the workspace files and the module cache, so its data are both modules' trees
+# and the workspace files.
+# keep
+step_test(
+    name = "go_vet_e2e",
+    timeout = "long",
+    command = [
+        "go",
+        "vet",
+        "-tags",
+        "e2e",
+        "./...",
+    ],
+    data = [
+        ":tree",
+        "//:go_work",
+        "//packages/envoy:tree",
+    ],
+    directory = "packages/daemon",
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],
+)
+
+# Job typecheck: the module's darwin vet, its e2e-tagged live proofs
+# included (bazel/go/defs.bzl, go_vet_darwin).
+# keep
+go_vet_darwin(
+    name = "go_vet_darwin",
+    data = ["//packages/envoy:tree"],
+)
+
+# The Azure CLI lock and the requirements it is compiled from, which the harness of lint's lock
+# check copies into each of its fixtures.
+# keep
+exports_files(
+    [
+        "docker/azure-cli/requirements.in",
+        "docker/azure-cli/requirements.txt",
+    ],
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/gh",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+        "//packages/daemon/internal/runtime/workerbin:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/worker.Dockerfile",
+    ],
+    visibility = [
+        "//packages/daemon/internal/ghroute:__pkg__",
+        "//packages/daemon/internal/podsafety:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/workspace:__pkg__",
+        "//packages/pi-legion:__pkg__",
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/legion-testpg",
+    ],
+    visibility = [
+        "//packages/daemon/internal/launcher:__pkg__",
+        "//packages/envoy/internal/dispatch/testlimits:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/jj",
+    ],
+    visibility = [
+        "//packages/daemon/cmd/legion:__pkg__",
+    ],
+)
+
+# The worker image's forbidden-text plugin, which scripts/e2e/codegraph-text.ts imports, for the
+# typecheck of that driver (//scripts/e2e/lib:typecheck).
+# keep
+exports_files(
+    [
+        "docker/omp-plugins/codegraph-text-forbidden.ts",
+    ],
+    visibility = [
+        "//scripts/e2e/lib:__pkg__",
+    ],
+)
+
+# Files the tests of other packages read, each named in the data of that test.
+# keep
+exports_files(
+    [
+        "docker/git",
+    ],
+    visibility = [
+        "//packages/daemon/internal/workspace:__pkg__",
+    ],
+)
+
+# The image's wrappers and installs, which the leak guard's tests read beside its own copies of
+# them (internal/leakguard/wrappers_test.go).
+# keep
+filegroup(
+    name = "files_docker_all",
+    srcs = glob(["docker/**"]),
+    visibility = ["//packages/daemon/internal/leakguard:__pkg__"],
+)
+
+# The Claude Code install the image pins, which the capability and sandbox tests hold the image
+# to (internal/capabilities/image_test.go, internal/runtime/sandbox/plugins_test.go).
+# keep
+filegroup(
+    name = "files_docker_claude_code_all",
+    srcs = glob(["docker/claude-code/**"]),
+    visibility = [
+        "//packages/daemon/internal/capabilities:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+    ],
+)
+
+# The all_files of every package under this directory, for the tests that read the whole tree:
+# bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "tree",
+    srcs = [
+        ":all_files",
+        "//packages/daemon/cmd/legion:all_files",
+        "//packages/daemon/internal/admit:all_files",
+        "//packages/daemon/internal/api:all_files",
+        "//packages/daemon/internal/apifixture:all_files",
+        "//packages/daemon/internal/appauth:all_files",
+        "//packages/daemon/internal/backoff:all_files",
+        "//packages/daemon/internal/blockers:all_files",
+        "//packages/daemon/internal/bootprobe:all_files",
+        "//packages/daemon/internal/capabilities:all_files",
+        "//packages/daemon/internal/capabilities/capabilitiestest:all_files",
+        "//packages/daemon/internal/cipher:all_files",
+        "//packages/daemon/internal/claim:all_files",
+        "//packages/daemon/internal/classify:all_files",
+        "//packages/daemon/internal/claudebridge:all_files",
+        "//packages/daemon/internal/claudelaunch:all_files",
+        "//packages/daemon/internal/clock:all_files",
+        "//packages/daemon/internal/clock/clocktest:all_files",
+        "//packages/daemon/internal/config:all_files",
+        "//packages/daemon/internal/controller:all_files",
+        "//packages/daemon/internal/credential:all_files",
+        "//packages/daemon/internal/daemon:all_files",
+        "//packages/daemon/internal/dispatch:all_files",
+        "//packages/daemon/internal/envlisting:all_files",
+        "//packages/daemon/internal/execfile:all_files",
+        "//packages/daemon/internal/experiment:all_files",
+        "//packages/daemon/internal/fixtureenv:all_files",
+        "//packages/daemon/internal/fixturegit:all_files",
+        "//packages/daemon/internal/fleetalert:all_files",
+        "//packages/daemon/internal/ghbranch:all_files",
+        "//packages/daemon/internal/ghconfig:all_files",
+        "//packages/daemon/internal/ghrepo:all_files",
+        "//packages/daemon/internal/ghroute:all_files",
+        "//packages/daemon/internal/ghroute/ghroutetest:all_files",
+        "//packages/daemon/internal/githubrest:all_files",
+        "//packages/daemon/internal/githubtest:all_files",
+        "//packages/daemon/internal/intake:all_files",
+        "//packages/daemon/internal/issuelock:all_files",
+        "//packages/daemon/internal/launcher:all_files",
+        "//packages/daemon/internal/leakguard:all_files",
+        "//packages/daemon/internal/leakguard/leakguardtest:all_files",
+        "//packages/daemon/internal/lookpath:all_files",
+        "//packages/daemon/internal/memoryguard:all_files",
+        "//packages/daemon/internal/modeltoken:all_files",
+        "//packages/daemon/internal/natsauth:all_files",
+        "//packages/daemon/internal/notify:all_files",
+        "//packages/daemon/internal/notify/publishcapture:all_files",
+        "//packages/daemon/internal/notify/publishfixture:all_files",
+        "//packages/daemon/internal/ompdirs:all_files",
+        "//packages/daemon/internal/omplaunch:all_files",
+        "//packages/daemon/internal/ompsessions:all_files",
+        "//packages/daemon/internal/pause:all_files",
+        "//packages/daemon/internal/phase:all_files",
+        "//packages/daemon/internal/plan:all_files",
+        "//packages/daemon/internal/pods:all_files",
+        "//packages/daemon/internal/podsafety:all_files",
+        "//packages/daemon/internal/procgroup:all_files",
+        "//packages/daemon/internal/programbound:all_files",
+        "//packages/daemon/internal/projection:all_files",
+        "//packages/daemon/internal/promptrefs:all_files",
+        "//packages/daemon/internal/prompts:all_files",
+        "//packages/daemon/internal/record:all_files",
+        "//packages/daemon/internal/redact:all_files",
+        "//packages/daemon/internal/registry:all_files",
+        "//packages/daemon/internal/repocache:all_files",
+        "//packages/daemon/internal/repocache/fakegcs:all_files",
+        "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:all_files",
+        "//packages/daemon/internal/reviewround:all_files",
+        "//packages/daemon/internal/rolefile:all_files",
+        "//packages/daemon/internal/runtime:all_files",
+        "//packages/daemon/internal/runtime/fake:all_files",
+        "//packages/daemon/internal/runtime/sandbox:all_files",
+        "//packages/daemon/internal/runtime/sandbox/rolegitconfig:all_files",
+        "//packages/daemon/internal/runtime/shellprefix:all_files",
+        "//packages/daemon/internal/runtime/tmux:all_files",
+        "//packages/daemon/internal/runtime/workerbin:all_files",
+        "//packages/daemon/internal/sessionproxy:all_files",
+        "//packages/daemon/internal/shim:all_files",
+        "//packages/daemon/internal/shimwire:all_files",
+        "//packages/daemon/internal/signals:all_files",
+        "//packages/daemon/internal/startwalk:all_files",
+        "//packages/daemon/internal/stateevent:all_files",
+        "//packages/daemon/internal/store:all_files",
+        "//packages/daemon/internal/store/migrations:all_files",
+        "//packages/daemon/internal/store/storetext:all_files",
+        "//packages/daemon/internal/stream:all_files",
+        "//packages/daemon/internal/subreaper:all_files",
+        "//packages/daemon/internal/supervise:all_files",
+        "//packages/daemon/internal/supervise/supervisetest:all_files",
+        "//packages/daemon/internal/termsafe:all_files",
+        "//packages/daemon/internal/testbin:all_files",
+        "//packages/daemon/internal/testbinary:all_files",
+        "//packages/daemon/internal/testbuild:all_files",
+        "//packages/daemon/internal/testdoc:all_files",
+        "//packages/daemon/internal/testenvoy:all_files",
+        "//packages/daemon/internal/testfifo:all_files",
+        "//packages/daemon/internal/testgolden:all_files",
+        "//packages/daemon/internal/testkernel:all_files",
+        "//packages/daemon/internal/testlog:all_files",
+        "//packages/daemon/internal/testnats:all_files",
+        "//packages/daemon/internal/testnkeys:all_files",
+        "//packages/daemon/internal/testpg:all_files",
+        "//packages/daemon/internal/testpg/testdb:all_files",
+        "//packages/daemon/internal/testport:all_files",
+        "//packages/daemon/internal/testrank:all_files",
+        "//packages/daemon/internal/testtmp:all_files",
+        "//packages/daemon/internal/testtypes:all_files",
+        "//packages/daemon/internal/testwait:all_files",
+        "//packages/daemon/internal/textcheck:all_files",
+        "//packages/daemon/internal/timewords:all_files",
+        "//packages/daemon/internal/tlsalert:all_files",
+        "//packages/daemon/internal/treelifecycle:all_files",
+        "//packages/daemon/internal/volumestat:all_files",
+        "//packages/daemon/internal/wait:all_files",
+        "//packages/daemon/internal/wakepace:all_files",
+        "//packages/daemon/internal/workflow:all_files",
+        "//packages/daemon/internal/workspace:all_files",
+        "//packages/daemon/internal/yamlerr:all_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The context_files of every package under this directory, for the image targets whose builds copy
+# it whole: bazel/tree-aggregates.sh writes the list.
+# keep
+filegroup(
+    name = "context_tree",
+    srcs = [
+        ":context_files",
+        "//packages/daemon/cmd/legion:context_files",
+        "//packages/daemon/internal/admit:context_files",
+        "//packages/daemon/internal/api:context_files",
+        "//packages/daemon/internal/apifixture:context_files",
+        "//packages/daemon/internal/appauth:context_files",
+        "//packages/daemon/internal/backoff:context_files",
+        "//packages/daemon/internal/blockers:context_files",
+        "//packages/daemon/internal/bootprobe:context_files",
+        "//packages/daemon/internal/capabilities:context_files",
+        "//packages/daemon/internal/capabilities/capabilitiestest:context_files",
+        "//packages/daemon/internal/cipher:context_files",
+        "//packages/daemon/internal/claim:context_files",
+        "//packages/daemon/internal/classify:context_files",
+        "//packages/daemon/internal/claudebridge:context_files",
+        "//packages/daemon/internal/claudelaunch:context_files",
+        "//packages/daemon/internal/clock:context_files",
+        "//packages/daemon/internal/clock/clocktest:context_files",
+        "//packages/daemon/internal/config:context_files",
+        "//packages/daemon/internal/controller:context_files",
+        "//packages/daemon/internal/credential:context_files",
+        "//packages/daemon/internal/daemon:context_files",
+        "//packages/daemon/internal/dispatch:context_files",
+        "//packages/daemon/internal/envlisting:context_files",
+        "//packages/daemon/internal/execfile:context_files",
+        "//packages/daemon/internal/experiment:context_files",
+        "//packages/daemon/internal/fixtureenv:context_files",
+        "//packages/daemon/internal/fixturegit:context_files",
+        "//packages/daemon/internal/fleetalert:context_files",
+        "//packages/daemon/internal/ghbranch:context_files",
+        "//packages/daemon/internal/ghconfig:context_files",
+        "//packages/daemon/internal/ghrepo:context_files",
+        "//packages/daemon/internal/ghroute:context_files",
+        "//packages/daemon/internal/ghroute/ghroutetest:context_files",
+        "//packages/daemon/internal/githubrest:context_files",
+        "//packages/daemon/internal/githubtest:context_files",
+        "//packages/daemon/internal/intake:context_files",
+        "//packages/daemon/internal/issuelock:context_files",
+        "//packages/daemon/internal/launcher:context_files",
+        "//packages/daemon/internal/leakguard:context_files",
+        "//packages/daemon/internal/leakguard/leakguardtest:context_files",
+        "//packages/daemon/internal/lookpath:context_files",
+        "//packages/daemon/internal/memoryguard:context_files",
+        "//packages/daemon/internal/modeltoken:context_files",
+        "//packages/daemon/internal/natsauth:context_files",
+        "//packages/daemon/internal/notify:context_files",
+        "//packages/daemon/internal/notify/publishcapture:context_files",
+        "//packages/daemon/internal/notify/publishfixture:context_files",
+        "//packages/daemon/internal/ompdirs:context_files",
+        "//packages/daemon/internal/omplaunch:context_files",
+        "//packages/daemon/internal/ompsessions:context_files",
+        "//packages/daemon/internal/pause:context_files",
+        "//packages/daemon/internal/phase:context_files",
+        "//packages/daemon/internal/plan:context_files",
+        "//packages/daemon/internal/pods:context_files",
+        "//packages/daemon/internal/podsafety:context_files",
+        "//packages/daemon/internal/procgroup:context_files",
+        "//packages/daemon/internal/programbound:context_files",
+        "//packages/daemon/internal/projection:context_files",
+        "//packages/daemon/internal/promptrefs:context_files",
+        "//packages/daemon/internal/prompts:context_files",
+        "//packages/daemon/internal/record:context_files",
+        "//packages/daemon/internal/redact:context_files",
+        "//packages/daemon/internal/registry:context_files",
+        "//packages/daemon/internal/repocache:context_files",
+        "//packages/daemon/internal/repocache/fakegcs:context_files",
+        "//packages/daemon/internal/repocache/fakegcs/cmd/fakegcs:context_files",
+        "//packages/daemon/internal/reviewround:context_files",
+        "//packages/daemon/internal/rolefile:context_files",
+        "//packages/daemon/internal/runtime:context_files",
+        "//packages/daemon/internal/runtime/fake:context_files",
+        "//packages/daemon/internal/runtime/sandbox:context_files",
+        "//packages/daemon/internal/runtime/sandbox/rolegitconfig:context_files",
+        "//packages/daemon/internal/runtime/shellprefix:context_files",
+        "//packages/daemon/internal/runtime/tmux:context_files",
+        "//packages/daemon/internal/runtime/workerbin:context_files",
+        "//packages/daemon/internal/sessionproxy:context_files",
+        "//packages/daemon/internal/shim:context_files",
+        "//packages/daemon/internal/shimwire:context_files",
+        "//packages/daemon/internal/signals:context_files",
+        "//packages/daemon/internal/startwalk:context_files",
+        "//packages/daemon/internal/stateevent:context_files",
+        "//packages/daemon/internal/store:context_files",
+        "//packages/daemon/internal/store/migrations:context_files",
+        "//packages/daemon/internal/store/storetext:context_files",
+        "//packages/daemon/internal/stream:context_files",
+        "//packages/daemon/internal/subreaper:context_files",
+        "//packages/daemon/internal/supervise:context_files",
+        "//packages/daemon/internal/supervise/supervisetest:context_files",
+        "//packages/daemon/internal/termsafe:context_files",
+        "//packages/daemon/internal/testbin:context_files",
+        "//packages/daemon/internal/testbinary:context_files",
+        "//packages/daemon/internal/testbuild:context_files",
+        "//packages/daemon/internal/testdoc:context_files",
+        "//packages/daemon/internal/testenvoy:context_files",
+        "//packages/daemon/internal/testfifo:context_files",
+        "//packages/daemon/internal/testgolden:context_files",
+        "//packages/daemon/internal/testkernel:context_files",
+        "//packages/daemon/internal/testlog:context_files",
+        "//packages/daemon/internal/testnats:context_files",
+        "//packages/daemon/internal/testnkeys:context_files",
+        "//packages/daemon/internal/testpg:context_files",
+        "//packages/daemon/internal/testpg/testdb:context_files",
+        "//packages/daemon/internal/testport:context_files",
+        "//packages/daemon/internal/testrank:context_files",
+        "//packages/daemon/internal/testtmp:context_files",
+        "//packages/daemon/internal/testtypes:context_files",
+        "//packages/daemon/internal/testwait:context_files",
+        "//packages/daemon/internal/textcheck:context_files",
+        "//packages/daemon/internal/timewords:context_files",
+        "//packages/daemon/internal/tlsalert:context_files",
+        "//packages/daemon/internal/treelifecycle:context_files",
+        "//packages/daemon/internal/volumestat:context_files",
+        "//packages/daemon/internal/wait:context_files",
+        "//packages/daemon/internal/wakepace:context_files",
+        "//packages/daemon/internal/workflow:context_files",
+        "//packages/daemon/internal/workspace:context_files",
+        "//packages/daemon/internal/yamlerr:context_files",
+    ],
+    visibility = ["//visibility:public"],
+)
+
+# The module's go.mod, which a host go reads, for //:go_work (bazel/go/srcs.bzl) and for the
+# harnesses that run the Go the test job installs from it (.github/scripts, scripts).
+# keep
+exports_files(
+    ["go.mod"],
+    visibility = [
+        "//:__pkg__",
+        "//.github/scripts:__pkg__",
+        "//scripts:__pkg__",
+    ],
+)
+
+# The module's go.sum, which a host go reads, for //:go_work (bazel/go/srcs.bzl).
+# keep
+exports_files(
+    ["go.sum"],
+    visibility = [
+        "//:__pkg__",
+    ],
+)
+
+# The daemon's legion, which .github/scripts/check-private-names-port.test.sh and the tests of
+# internal/runtime/sandbox, internal/runtime/tmux and internal/stream build with the host go
+# (bazel/go:srcs.bzl): none of them runs a binary Bazel built, so their runs compile none of it.
+# keep
+go_srcs(
+    name = "legion_go_srcs",
+    visibility = [
+        "//.github/scripts:__pkg__",
+        "//packages/daemon/internal/runtime/sandbox:__pkg__",
+        "//packages/daemon/internal/runtime/tmux:__pkg__",
+        "//packages/daemon/internal/stream:__pkg__",
+    ],
+    deps = ["//packages/daemon/cmd/legion"],
+)
+
+# The module's changelog configuration and the fragments it has not released, for the check that
+# renders each fragment (//.github/scripts:release_push_fold_check).
+# keep
+filegroup(
+    name = "changelog",
+    srcs = [".changie.yaml"] + glob(
+        [".changes/unreleased/**"],
+        allow_empty = True,
+    ),
+    visibility = ["//.github/scripts:__pkg__"],
+)
+
+# The daemon packages packages/pi-legion/scripts/skill-scenarios/daemon-pane.go imports, which
+# daemon-pane.ts runs with `go run -overlay` inside this module (bazel/go:srcs.bzl): their
+# targets are visible inside this module alone, so the go_srcs lives here.
+# keep
+go_srcs(
+    name = "daemon_pane_go_srcs",
+    visibility = ["//packages/pi-legion:__pkg__"],
+    deps = [
+        "//packages/daemon/internal/claim",
+        "//packages/daemon/internal/config",
+        "//packages/daemon/internal/daemon",
+        "//packages/daemon/internal/ghconfig",
+        "//packages/daemon/internal/ghrepo",
+        "//packages/daemon/internal/phase",
+        "//packages/daemon/internal/prompts",
+        "//packages/daemon/internal/record",
+        "//packages/daemon/internal/runtime",
+        "//packages/daemon/internal/runtime/shellprefix",
+        "//packages/daemon/internal/runtime/tmux",
+        "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/supervise",
+        "//packages/daemon/internal/workflow",
+    ],
+)

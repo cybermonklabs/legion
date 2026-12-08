@@ -1,0 +1,71 @@
+load("//bazel/bun:defs.bzl", "GEN_API", "bun_script_test", "bun_test")
+
+# What the census scripts import beside their directory: envoy-client's Dispatch client and its
+# test helpers (route-answers.ts and keyed-layer.ts, by path), contracts' sources and the API
+# document route-answers.ts reads, and @legion/test-fixtures.
+_DATA = glob(
+    ["**"],
+    exclude = ["**/*.test.ts"],
+) + [
+    "//packages/contracts:srcs",
+    "//packages/envoy-client:test_support",
+    "//packages/test-fixtures:srcs",
+]
+
+# Job test: the Dispatch census script's test (`bun test scripts/dispatch` from
+# the root).
+bun_test(
+    name = "bun_test",
+    srcs = glob(["**/*.test.ts"]),
+    bun_args = ["scripts/dispatch"],
+    data = _DATA,
+    directory = "",
+    script = None,
+)
+
+# Job tooling-checks: the Dispatch census script's lint
+# (`bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none
+# scripts/dispatch` from the root).
+bun_script_test(
+    name = "lint",
+    command = [
+        "bun",
+        "x",
+        "biome",
+        "check",
+        "--error-on-warnings",
+        "--diagnostic-level=warn",
+        "--max-diagnostics=none",
+        "scripts/dispatch",
+    ],
+    data = glob(["**"]) + ["//:biome_config"],
+    directory = "",
+)
+
+# Job tooling-checks: the Dispatch census script's
+# typecheck (`bunx tsc --noEmit -p scripts/dispatch` from the root), over the Dispatch API's
+# generated types (GEN_API).
+bun_script_test(
+    name = "typecheck",
+    before = GEN_API,
+    command = [
+        "bun",
+        "x",
+        "tsc",
+        "--noEmit",
+        "-p",
+        "scripts/dispatch",
+    ],
+    data = _DATA + glob(["**/*.test.ts"]) + [
+        "//packages/contracts:api_documents",
+        "//packages/pi-shared:srcs",
+    ],
+    directory = "",
+)
+
+# Every file of this package, for the tree aggregates that hold it (bazel/go/defs.bzl, all_files).
+filegroup(
+    name = "all_files",
+    srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
