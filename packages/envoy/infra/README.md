@@ -340,7 +340,8 @@ The hub and `gcp:Dispatch` add no rollout wait of their own: each leaves that wa
 Kubernetes provider. Without `pulumi.com/skipAwait`, an apply waits for the provider's readiness
 checks of each Deployment that it creates or updates. Passing them does not prove that old
 `Terminating` pods or their processes have exited. The provider's default readiness timeout is
-600 seconds (10 minutes). Under the writer hold's update rule
+600 seconds (10 minutes); only `gcp:Dispatch`'s app Deployment sets longer Create and Update
+timeouts ([The pods](#the-pods)). Under the writer hold's update rule
 ([The consumer-name mode and the writer hold's update
 rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)), the Deployments that create
 consumers carry `pulumi.com/skipAwait: "true"`, so the provider does not wait for them.
@@ -897,7 +898,7 @@ resources each of those is, the sandbox and the public origin in the paragraph u
 | Secret `<hostname>-tailnet-auth-key` (only with `tailnetAuthKey`) | The front door's Tailscale auth key, under `TS_AUTHKEY`. | Not built |
 | Secret `<hostname>-tailnet-tls` | The Tailscale Service's certificate, its key and the ACME account key (keys `tls.crt`, `tls.key` and `acme-account.key.pem`), which the front door's pods publish and seed from ([The front door](#the-front-door)). The component declares it with no data and ignores its contents, so a later preview never plans to undo what the pods wrote, and no pod template carries its checksum, so a renewed certificate rolls no pod. | Not built |
 | Three ClusterIP Services and three NetworkPolicies (two Services with `natsInCluster`) | Dispatch's API on port 8766, to the `allowedNamespaces` and the front door; the front door's SOCKS5 proxy on port 1055, to the app and the listener, neither the Service nor that rule rendered with `natsInCluster`, which leaves the front door's policy admitting nothing; the listener's API on port 9020, to the app. Each policy admits those sources alone among pods (Kubernetes still admits each pod's own node). | Not built |
-| Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. The app Deployment carries `pulumi.com/timeoutSeconds` on its own metadata, 2,735 seconds with the default grace period ([The pods](#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"` beside their existing annotations; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
+| Three Deployments | The app at `replicas` pods, the front door at `frontDoorReplicas` (2 by default) and the listener at `listenerReplicas` (1 by default), each `Recreate` at one pod and `RollingUpdate` (`maxUnavailable: 0`, `maxSurge: 1`) above one, by its own count. An apply waits up to 2,735 seconds for the app Deployment's create or update with the default grace period, through the Deployment's Create and Update timeouts; its delete and every other Deployment keep the provider's default ([The pods](#the-pods)). With `replaceUnderHold: true`, the app and the listener are `Recreate` at any count, with no `rollingUpdate` block, and carry `pulumi.com/skipAwait: "true"`; the front door keeps its strategy ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)). Every pod carries required pod anti-affinity on `kubernetes.io/hostname` and a `topology.kubernetes.io/zone` spread with `minDomains: 2`, both over its own Deployment's pods, and every serving container a startup and a liveness probe ([The pods](#the-pods)). The app's pre-stop wait and termination grace period are `preStopSeconds` and `terminationGracePeriodSeconds`, 5 and 35 seconds by default, around the stop it is built for; the listener has a five-second pre-stop wait and a 40-second grace period for its own. The front door has 60 seconds, for its drain ([The front door](#the-front-door)). Every container has equal requests and limits. A pod template whose Deployment has no PodDisruptionBudget carries `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`; one whose Deployment has a budget does not. | Not built |
 | Up to three PodDisruptionBudgets | `<hostname>` with `appPdbMinAvailable`, `<hostname>-tailnet` with `frontDoorPdbMinAvailable` and `<hostname>-listener` with `listenerPdbMinAvailable`, each over its own Deployment's pods (`app=<name>`) alone, with that `minAvailable` and Kubernetes' default `unhealthyPodEvictionPolicy`, so a drain cannot take that workload below that many ready pods. | Not built |
 | With `mergeWindowImage` only: Deployment, ClusterIP Service and NetworkPolicy `<hostname>-merge-window` | The merge window's conflict worker, `envoy-merge-window` from the image `mergeWindowImage` pins by digest: one pod (16 CPU, 32Gi of memory and 1Gi of ephemeral storage, `Recreate`, probes on `/livez`; at 16 CPU the worker answered one base of cybermonklabs/legion, 14,960 questions, and one of the deployment repository, 8,871 questions, within the evaluator's 5-minute ask bound in each of four runs of each repository, as it did in three more runs on legion bases of 22,318 and 23,079 questions (eleven runs in all), each with a maintenance pass inside the base: `dispatchMergeWindowPod`) that runs as the image's non-root user with a read-only root filesystem, mounts no account token, and holds no Dispatch secret, since each request carries the fetch token it needs. Like the pods of the three Deployments above, it names `priorityClassName` when that input is set, carries the required anti-affinity on `kubernetes.io/hostname` and the `topology.kubernetes.io/zone` spread over its own Deployment's pods, and, with no PodDisruptionBudget, `cluster-autoscaler.kubernetes.io/safe-to-evict: "false"`. Its clones live on a generic ephemeral volume of 20Gi at `/var/lib/merge-window`, made and deleted with the pod by the cluster's default StorageClass, because Autopilot rejects a pod with more than 10Gi of ephemeral storage, an `emptyDir` included. The Service serves port 8780 and the policy admits the app's pods alone, since the worker's API has no authentication of its own. The app's `DISPATCH_MERGE_WINDOW_WORKER_URL` is `http://<hostname>-merge-window.<namespace>.svc.cluster.local:8780`. A non-empty `mergeWindowRepos` also renders `DISPATCH_MERGE_WINDOW_REPOS` in the app pod, with the entries joined by commas in input order, and a non-empty `mergeWindowQueueCaps` renders `DISPATCH_MERGE_WINDOW_QUEUE_CAPS` there, its `owner/name=<cap>` entries in the order of the names. The component renders no image pull secret, and the release's first push creates the GHCR package `ghcr.io/cybermonklabs/legion/envoy-merge-window` private, so an organization owner sets that package public after that first push; until then the pod's pull fails and so does the update that renders it. Without `mergeWindowImage`, the worker and the settings are absent. `clusterOnly` refuses `mergeWindowImage`, a non-empty `mergeWindowRepos` and a non-empty `mergeWindowQueueCaps`. | Not built |
 
@@ -2345,9 +2346,8 @@ operator who runs a workload above one pod runs such builds and wants no gap in 
 replica an input or image update recreates that workload's one pod, which is a brief outage, and
 the front door, at its default of two, rolls. The one input that sets a strategy is
 `replaceUnderHold`: with `true`, the app and the listener are recreated at any count and carry
-`pulumi.com/skipAwait: "true"` beside their existing annotations, including the app's
-`pulumi.com/timeoutSeconds`. The provider skips their readiness waits for this replacement under
-the writer hold; the front door keeps the strategy its count gives it
+`pulumi.com/skipAwait: "true"`, for a replacement under the writer hold, and the front door keeps
+the strategy its count gives it
 ([The consumer-name mode and the writer hold's update rule](#the-consumer-name-mode-and-the-writer-holds-update-rule)).
 
 Every pod carries two rules over its own Deployment's pods, at any replica count. Required pod
@@ -2399,12 +2399,23 @@ before tailscaled starts, and `cert-publish` and the advertiser have no liveness
 no traffic, their loops log a failure and try again, and `cert-publish` exits on the one state it
 cannot recover from, a certificate cache it cannot read.
 
-The app Deployment alone carries `pulumi.com/timeoutSeconds` on its own metadata. Its budget
-adds the app pod's `terminationGracePeriodSeconds`, 300 seconds for `cloud-sql-proxy` startup
-(60 attempts with a 5-second timeout), 1,800 seconds for `envoy-dispatch` startup (180 attempts
-with a 10-second period), and a 600-second margin for scheduling, image pulls and readiness:
-2,735 seconds with the default grace period. No pod template carries the annotation, so changing
-only this timeout rolls no pod.
+An apply that creates or updates the app Deployment waits for its rollout up to that Deployment's
+Create and Update timeouts, which the component sets through Pulumi's `customTimeouts` resource
+option. They add the app pod's `terminationGracePeriodSeconds`, 300 seconds for
+`cloud-sql-proxy` startup (60 attempts with a 5-second timeout), 1,800 seconds for
+`envoy-dispatch` startup (180 attempts with a 10-second period) and a 600-second margin: 2,735
+seconds with the default grace period, and longer with a longer one. The margin covers
+scheduling, image pulls, readiness and any `minReadySeconds`. In a roll above one replica it also
+covers the pods after the first, which run no migration; the budget does not grow with the
+replica count, so at a high count those pods can need more than the margin. A delete of the app
+Deployment keeps the provider's default timeout, and so does every other Deployment. The timeouts
+are no part of the object: no Deployment and no pod template carries an annotation for them, so
+a change to them rolls no pod.
+
+A consumer's apply job must budget for that wait: its deadline must exceed the app's wait plus the
+job's Preview, its other work and the reserves it keeps after the apply. Nothing bounds the rest
+of an apply, so a job with a finite deadline can still stop Pulumi in the middle of another
+operation and leave the stack's lock held.
 
 Readiness is the other question. `envoy-dispatch` is ready while `curl -fsS` of its `/healthz`
 succeeds (every 10 seconds, three failures), which Postgres alone decides: the server serves while
@@ -4067,8 +4078,8 @@ message is. The listener's own two settings are on the documentation site's
 Two optional inputs prepare a deployment for a replacement under the writer hold, which refuses
 every NATS client but the operator's. `gcp:ClusteredNatsHub` takes them under `listener` or
 `tailnet.listener`, and `gcp:Dispatch` takes them as its own inputs. With neither set, creators use
-fixed consumer names and Deployments keep their default update strategies and provider waits,
-including `pulumi.com/timeoutSeconds` on Dispatch's app ([The pods](#the-pods)).
+fixed consumer names, each Deployment keeps its default update strategy, and the provider waits
+for each Deployment.
 
 `consumerNames` is how each consumer creator names the JetStream consumers it creates: `fixed`,
 one name for each consumer, or `fresh`, a new physical name at each creation behind a selection
@@ -4095,12 +4106,12 @@ beside a new pod that never becomes ready. With `true`:
 The creators are the hub's listener, `<n>-listener`, and Dispatch's app, `<hostname>`, and
 listener, `<hostname>-listener`. The pod template does not change, so the rule by itself rolls no
 pod. Dispatch's front door keeps the strategy its replica count gives it. With `false`, each
-Deployment uses its default strategy and provider readiness wait: the hub's listener rolls with
-`maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one replica and rolls with those
-bounds above one. Each of those rolling strategies writes its bounds itself, so the component's
-field manager owns `rollingUpdate`, and server-side apply removes it when `true` stops rendering
-it. Set `replaceUnderHold` back to `false` once the hold is released: under Recreate every later
-release stops every pod before its replacement serves.
+Deployment uses its default strategy, and the provider waits for it: the hub's listener rolls
+with `maxSurge: 1` and `maxUnavailable: 0`, and each Dispatch Deployment is recreated at one
+replica and rolls with those bounds above one. Each of those rolling strategies writes its bounds
+itself, so the component's field manager owns `rollingUpdate`, and server-side apply removes it
+when `true` stops rendering it. Set `replaceUnderHold` back to `false` once the hold is released:
+under Recreate every later release stops every pod before its replacement serves.
 
 ## NATS seeds
 

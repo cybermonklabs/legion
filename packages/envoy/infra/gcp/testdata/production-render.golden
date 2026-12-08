@@ -620,7 +620,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -635,9 +638,6 @@
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": {
-                "annotations": {
-                  "pulumi.com/timeoutSeconds": "2735"
-                },
                 "name": "example-dispatch",
                 "namespace": "example-dispatch"
               },
@@ -4099,7 +4099,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -4114,9 +4117,6 @@
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": {
-                "annotations": {
-                  "pulumi.com/timeoutSeconds": "2735"
-                },
                 "name": "example-dispatch",
                 "namespace": "example-dispatch"
               },
@@ -12080,7 +12080,10 @@
               }
             ],
             "custom": true,
-            "customTimeouts": {},
+            "customTimeouts": {
+              "create": "45m35s",
+              "update": "45m35s"
+            },
             "dependencies": [
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:container/cluster:Cluster::example-dispatch",
               "urn:pulumi:stack::project::envoy-infra:gcp:Dispatch$gcp:secretmanager/secretIamMember:SecretIamMember::example-dispatch-nats-seed-accessor",
@@ -12095,9 +12098,6 @@
               "apiVersion": "apps/v1",
               "kind": "Deployment",
               "metadata": {
-                "annotations": {
-                  "pulumi.com/timeoutSeconds": "2735"
-                },
                 "name": "example-dispatch",
                 "namespace": "example-dispatch"
               },

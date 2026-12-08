@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	gcpsdk "github.com/pulumi/pulumi-gcp/sdk/v10/go/gcp"
 	randomsdk "github.com/pulumi/pulumi-random/sdk/v4/go/random"
@@ -2589,8 +2590,11 @@ func podProbes(t *testing.T, m *pulumitest.Mocks, deployment string) map[string]
 	return containers
 }
 
-// requireAppAwaitCoversItsStart checks the provider timeout against the rendered grace and probes.
-// Only the app Deployment gets the longer timeout; no pod template gets it.
+// requireAppAwaitCoversItsStart checks the app Deployment's Create and Update timeouts against the
+// rendered grace and startup probes, with the provider's ten minutes beside them, and requires its
+// Delete timeout unset, so a delete keeps the provider's default. Every other Deployment keeps the
+// provider's timeouts. No Deployment's own metadata and no pod template carries the timeout
+// annotation, which would stretch the delete's wait too and, on a pod template, roll the pods.
 func requireAppAwaitCoversItsStart(t *testing.T, m *pulumitest.Mocks) {
 	t.Helper()
 	const timeoutAnnotation = "pulumi.com/timeoutSeconds"
@@ -2600,19 +2604,25 @@ func requireAppAwaitCoversItsStart(t *testing.T, m *pulumitest.Mocks) {
 		return max(probe["periodSeconds"].(float64), probe["timeoutSeconds"].(float64)) * probe["failureThreshold"].(float64)
 	}
 	grace, _ := appDrain(t, m)
+	budget := grace + startup("cloud-sql-proxy") + startup("envoy-dispatch") + 10*60
 	for _, r := range registrationsOf(m, deploymentType) {
+		timeouts := r.RPC.GetCustomTimeouts()
+		if r.Name == "example-dispatch" {
+			for op, value := range map[string]string{"create": timeouts.GetCreate(), "update": timeouts.GetUpdate()} {
+				wait, err := time.ParseDuration(value)
+				require.NoError(t, err, "the app Deployment's %s timeout", op)
+				require.GreaterOrEqual(t, wait.Seconds(), budget,
+					"the app's %s wait covers the old pod's grace, both startup windows and the provider's ten minutes", op)
+			}
+			require.Empty(t, timeouts.GetDelete(), "a delete of the app keeps the provider's timeout")
+		} else {
+			for _, value := range []string{timeouts.GetCreate(), timeouts.GetUpdate(), timeouts.GetDelete()} {
+				require.Empty(t, value, "%s keeps the provider's timeouts", r.Name)
+			}
+		}
 		metadata := normalizedProperty(r.Inputs["metadata"]).(map[string]any)
 		annotations, _ := metadata["annotations"].(map[string]any)
-		if r.Name == "example-dispatch" {
-			value, ok := annotations[timeoutAnnotation].(string)
-			require.True(t, ok, "the app Deployment's own metadata names its wait")
-			timeout, err := strconv.Atoi(value)
-			require.NoError(t, err)
-			require.GreaterOrEqual(t, float64(timeout), grace+startup("cloud-sql-proxy")+startup("envoy-dispatch")+10*60,
-				"the app's wait covers the old pod's grace, both startup windows and the provider's ten minutes")
-		} else {
-			require.NotContains(t, annotations, timeoutAnnotation, r.Name)
-		}
+		require.NotContains(t, annotations, timeoutAnnotation, r.Name)
 		templateAnnotations, _ := deploymentPodTemplate(t, m, r.Name)["metadata"].(map[string]any)["annotations"].(map[string]any)
 		require.NotContains(t, templateAnnotations, timeoutAnnotation, "%s's pod template", r.Name)
 	}

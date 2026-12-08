@@ -3224,6 +3224,18 @@ func mebibytes(bytes *big.Rat) string {
 // instance is the one existingDatabaseInstance names, for which the component registers no
 // DatabaseInstance, Database or User, or else the component's own. Whichever they are, the
 // component registers its network (newDispatchNetwork).
+//
+// An apply that creates or updates the app's Deployment waits for its rollout up to that
+// Deployment's Create and Update timeouts: terminationGracePeriodSeconds, 300 seconds of
+// cloud-sql-proxy startup, 1,800 seconds of envoy-dispatch startup and a 600-second margin, 2,735
+// seconds with the default grace period and longer with a longer one. The margin covers
+// scheduling, image pulls, readiness and any minReadySeconds, and in a roll above one replica the
+// pods after the first, which run no migration; it does not grow with the replica count. A
+// consumer's job deadline must budget for this wait plus its Preview, its other work and the
+// reserves it keeps after the apply. Nothing bounds the rest of an apply, so a job with a finite
+// deadline can still stop Pulumi in the middle of another operation and leave the stack's lock
+// held. A delete of the app's Deployment, and every other Deployment, keeps the provider's default
+// timeout.
 func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...pulumi.ResourceOption) (*Dispatch, error) {
 	// The name is quoted in every refusal below and the component registers under it, so a seed
 	// there is refused first, as NewNatsHub refuses one in its own name.

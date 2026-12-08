@@ -16,19 +16,10 @@ const skipAwaitAnnotation = "pulumi.com/skipAwait"
 // pod has stopped before a new one starts, where a rolling update would keep an old pod serving
 // beside a new one that cannot become ready under the hold; and skipAwaitAnnotation on the
 // Deployment's own metadata, so the apply does not wait for that readiness, and the operator's
-// check of the running pods, not the apply, shows the replacement. It preserves meta's existing
-// annotations, including the app's timeoutSecondsAnnotation. The pod template is untouched, so
-// the rule rolls no pod by itself.
-// meta.Annotations must be nil or a caller-owned pulumi.StringMap; the map is updated in place.
+// check of the running pods, not the apply, shows the replacement. It adds the annotation to meta,
+// which carries none of its own, and returns the strategy. The pod template is untouched, so the
+// rule rolls no pod by itself.
 func heldReplacement(meta *metav1.ObjectMetaArgs) dispatchStrategy {
-	annotations, ok := meta.Annotations.(pulumi.StringMap)
-	if !ok && meta.Annotations != nil {
-		panic("heldReplacement requires nil annotations or a caller-owned pulumi.StringMap")
-	}
-	if annotations == nil {
-		annotations = pulumi.StringMap{}
-	}
-	annotations[skipAwaitAnnotation] = pulumi.String("true")
-	meta.Annotations = annotations
+	meta.Annotations = pulumi.StringMap{skipAwaitAnnotation: pulumi.String("true")}
 	return dispatchStrategy{strategyType: dispatchStrategyRecreate}
 }

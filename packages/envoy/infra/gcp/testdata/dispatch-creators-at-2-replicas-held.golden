@@ -4,8 +4,7 @@
     "kind": "Deployment",
     "metadata": {
       "annotations": {
-        "pulumi.com/skipAwait": "true",
-        "pulumi.com/timeoutSeconds": "2735"
+        "pulumi.com/skipAwait": "true"
       },
       "name": "example-dispatch",
       "namespace": "dispatch"
