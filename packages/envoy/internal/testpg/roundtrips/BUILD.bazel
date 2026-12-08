@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+
+go_library(
+    name = "roundtrips_lib",
+    srcs = ["main.go"],
+    importpath = "github.com/sjawhar/envoy/internal/testpg/roundtrips",
+    visibility = ["//visibility:private"],
+    deps = [
+        "//packages/envoy/internal/clock",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgconn",
+    ],
+)
+
+go_binary(
+    name = "roundtrips",
+    embed = [":roundtrips_lib"],
+    # packages/envoy's go_tree holds its sources, through go_tree_srcs.
+    visibility = [
+        "//packages/envoy:__pkg__",
+    ],  # keep
+)
+
+go_test(
+    name = "roundtrips_test",
+    srcs = ["main_test.go"],
+    embed = [":roundtrips_lib"],
+    deps = [
+        "//packages/envoy/internal/clock/clocktest",
+        "//packages/envoy/internal/testpg",
+        "//packages/envoy/internal/testwait",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
