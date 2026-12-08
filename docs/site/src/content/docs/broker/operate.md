@@ -3115,11 +3115,17 @@ is incomplete from its last line on: read that coverage as incomplete, never as 
 passes stop at the first SIGTERM, and a pass running then writes no line of an installation it had
 not yet logged; that installation's counts and `mints` go on to its stop line. The stop pass starts
 its reads as the broker starts shutting down, after `BROKER_DRAIN_SECONDS`, beside the ports'
-drains: every installation at once, under one bound of 10 seconds on a context of its own. It
-writes each installation's final line once every port has drained and before the broker closes its
-store, so a call the airlock answered during its drain is on it, and a read that did not answer in
-time leaves `error` and the local counts. The stop line is therefore each installation's last line,
-and it comes inside the stop budget the broker logs at boot
+drains: every installation it knows at that point, under one bound of 10 seconds on a context of
+its own. It writes each installation's final line once every port has drained and before the
+broker closes its store, so a call the airlock answered during its drain is on it.
+A read that did not answer in time leaves `error` and the local counts.
+An installation first minted for or served after those
+reads started gets a final line without a quota read: `final` true, its local counts, `mints`
+and pending ended windows, and `error` in place of the quota fields. That line can complete the
+installation's collection when its `seq` runs from 1 without a gap; the quota error does not make
+it incomplete. No extra quota read starts, so the 10-second bound is unchanged.
+The stop line is therefore each installation's last line, and it comes inside the stop budget
+the broker logs at boot
 ([Running more than one pod](#running-more-than-one-pod)).
 
 ## Metrics
@@ -3349,7 +3355,9 @@ requesting session's enrollment. Each fenced write reads its account's row for t
 `FOR SHARE`, in the transaction that makes the write and before its first write, and refuses an
 epoch below it `409 STALE_EPOCH`, and an epoch above it, or any epoch where the account holds no
 row for the project, `409 EPOCH_NOT_RAISED`: no row reads as epoch 0. Each refusal names the
-project, the epoch sent and the fence's, and changes nothing. A raise moves the row `FOR UPDATE`,
+project, the epoch sent and the fence's, and leaves the handler's rows unchanged.
+Authentication has already recorded the identifier from any `Proof` header; that identifier
+stays recorded. A raise moves the row `FOR UPDATE`,
 so it waits for every write that read the row first, and a write that reads it later reads the
 raised epoch: no write of a lower epoch commits after a raise has committed. A credential request
 also reads the row once with no lock, before it hands back or ends a grant, or asks

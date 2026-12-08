@@ -309,8 +309,13 @@ knows, and once more as it stops. A line carries GitHub's core and GraphQL quota
 its place, and on every line the process's own calls and content writes by consumer
 (`airlock:<name>:<runner>` or `cipherd`), its token requests since its last line (`mints`), the
 windows that ended since then, and the `incarnation`, `seq` and `final` that show a missing line.
-The stop line, `final` true, is read beside the ports' drains, under a bound of 10 seconds, and
-written once every port has drained, so a call the airlock answered during its drain is on it.
+The stop line, `final` true, is written once every port has drained, so a call the airlock
+answered during its drain is on it. For installations known when the stop reads start, quota
+reads run beside the ports' drains under one bound of 10 seconds.
+An installation first minted for or served after those reads started gets a final line with
+its local counts and `error` in place of quota, without a quota read.
+That line can still complete the installation's collection when its `seq` runs from 1 without
+a gap, and it does not extend the stop-read bound.
 The operate page's "GitHub rate readings" lists every field.
 
 ## Test
