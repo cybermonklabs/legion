@@ -1393,8 +1393,10 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
             { queryKey: ["issues"] },
             { queryKey: ["issue"] },
             // The issue detail also carries the gate, and so do the thread rows, which need a
-            // target of their own. The Inbox's ask rows are its view's, which Dispatch reads again
-            // for a project's update (`inboxMarkRules` in the server's live_list_inbox.go).
+            // target of their own. The Inbox's ask rows come from their view, which Dispatch marks
+            // for gated-step changes and conservatively for older payloads (`inboxMarkRules` in the
+            // server's live_list_inbox.go). Project default-assignee moves have a separate event and
+            // are not part of this project.updated branch.
             inboxThreadRowsWhere((row) => row.kind !== "agent" && row.project === event.project),
           ]),
     ];
