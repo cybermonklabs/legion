@@ -2,6 +2,8 @@
 
 Rules for this repository's tests that the code under test does not show.
 
+The links below open the testing rules for this repository.
+
 Add a testing rule in a new file under [`docs/testing/`](testing/), rather than in this index.
 
 Each heading below is a section this file held before its rules moved to files of their own.
