@@ -509,11 +509,14 @@ function clarificationPage(client: QueryClient, open: Ask) {
   );
 }
 
-/** Writes `text` in the card's answer box and presses Ask back. */
+/** Writes `text` in the card's answer box and presses Ask back, from the split button's menu,
+ *  which turns the action into Ask back. */
 async function askBack(text: string): Promise<void> {
   const user = userEvent.setup();
   await user.click(await screen.findByLabelText("Your answer"));
   await user.paste(text);
+  await user.click(screen.getByRole("button", { name: "More actions" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Ask back" }));
   await user.click(screen.getByRole("button", { name: "Ask back" }));
 }
 
@@ -739,9 +742,10 @@ test("a kept answer that lands with no answer to give lets the box's words go wh
   }
 });
 
-// A question back the card made again is held as its own press is while it is out - Ask back says
-// Sending… and takes no press - and its landing lets the box's words go only while they are
-// still the ones it sent.
+// A question back the card made again is held as its own press is while it is out - the action
+// reads Ask back, says Sending… and takes no press - and its landing lets the box's words go only
+// while they are still the ones it sent. Once it lands the action is Answer again, as it is after
+// a question back of the card's own lands (`useAskCardMenu`).
 test("a kept question back's Retry holds Ask back as Sending… while it is out, and its landing leaves words the draft took meanwhile", async () => {
   const open = answeredAsk({ answer: null, state: "open" });
   const posted = answerIssueComments().mockImplementation(() => new Promise<never>(() => {}));
@@ -780,8 +784,9 @@ test("a kept question back's Retry holds Ask back as Sending… while it is out,
     act(() => setAnswerDraft(open.id, "Ship it once the tests pass."));
     await act(async () => landed.resolve({ body: "Ship what, exactly?" } as Comment));
     await waitFor(() =>
-      expect(screen.getByRole("button", { name: ASK_FORM_WORDS.ask_back })).toBeInTheDocument()
+      expect(screen.getByRole("button", { name: ASK_FORM_WORDS.answer })).toBeInTheDocument()
     );
+    expect(screen.queryByRole("button", { name: ASK_FORM_WORDS.sending })).toBeNull();
     expect(answerDraft(open.id)).toBe("Ship it once the tests pass.");
     expect(screen.getByLabelText("Your answer")).toHaveValue("Ship it once the tests pass.");
     expect(posted).toHaveBeenCalledTimes(2);
