@@ -62,7 +62,7 @@ type auditBurst struct {
 // startAuditBurst installs every relay's hook before it inserts the fixture row, so no exporter's
 // fill of that row precedes its relay's hook: a fill made before the hook is never held, and once
 // that fill's broker confirms the row, no exporter fills it again for that relay's hook to arm on.
-func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
+func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, broker, dsn string, relays []*pgrelay.Relay, bound int, read func(context.Context, int, time.Time, time.Time) pageAnswer) *auditBurst {
 	t.Helper()
 	b := &auditBurst{t: t, ctx: ctx, relays: relays, Since: time.Now().Add(-3 * time.Hour).Truncate(time.Second), release: make(chan struct{}), done: make(chan pageAnswer, len(relays)*burstPages), Active: make([]int, len(relays)), ActiveWanted: min(bound+1, store.WorkPoolSize), armed: make([]atomic.Bool, len(relays))}
 	b.Until = b.Since.Add(time.Minute)
@@ -73,6 +73,7 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 		t.Fatal(e)
 	}
 	b.db = conn
+	factsReady := make(chan struct{})
 	for slot, relay := range relays {
 		var logs, fills atomic.Int32
 		armed := &b.armed[slot]
@@ -90,7 +91,11 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 					b.workers.Add(1)
 					go func(slot int) {
 						defer b.workers.Done()
-						b.done <- read(ctx, slot, b.Since, b.Until)
+						select {
+						case <-factsReady:
+							b.done <- read(ctx, slot, b.Since, b.Until)
+						case <-ctx.Done():
+						}
 					}(slot)
 				}
 				return pgrelay.Steering{HoldAnswer: b.release}
@@ -113,6 +118,12 @@ func startAuditBurst(t *testing.T, ctx context.Context, admin *pgx.Conn, relays 
 	b.Fixture.Kind = "audit.resource.fixture"
 	actor := "fixture"
 	b.Fixture.Actor = &actor
+	// Keep the hooks and fixture publication above in place. Only the page reads wait for
+	// frozen facts; the exporter's fill still arms each hook on its normal round.
+	if !bfrRunCommand(t, broker, dsn, []string{"audit-facts", "backfill"}).complete(-1) {
+		t.Fatal("UNKNOWN: the real backfill did not complete before the burst's grant-log reads")
+	}
+	close(factsReady)
 	return b
 }
 func (b *auditBurst) AwaitActive() bool {
@@ -199,19 +210,17 @@ func (b *auditBurst) answersReceived() ([]pageAnswer, error) {
 func (b *auditBurst) StopLoad() { b.Release(); b.cancel(); b.workers.Wait() }
 
 // grantLogPageSQLPrefix is how the one read behind GET /v1/grant-log, store.readGrantLog, begins,
-// in the text the server and pg_stat_activity hold. Its facts join (grantLogFactsJoins) is not the
-// page's alone: AppendAudit's own facts read, projectFactsQuery, carries the same join for every
-// audit row a request writes, so a matcher of that join takes a request's audit write for a page.
+// in the text the server and pg_stat_activity hold. The prefix stays the same when the reader
+// takes frozen facts from audit or audit_facts_backfill rather than joining live identity rows.
 const grantLogPageSQLPrefix = "select a.id, a.at, a.kind, a.actor,"
 
 // resourceLogSQL reports whether a statement the relay recorded is a grant-log page's read: it
-// begins as store.readGrantLog does, reads the audit table as a with the facts join beside it, and
-// ends in that read's id order and page limit. projectFactsQuery, the same join over the keys of the
-// rows AppendAudit is about to write, begins with the join's columns, reads no audit table as a
-// and ends in its keys' order with no limit.
+// begins as store.readGrantLog does, joins SQL NULL facts to the one backfill row with the same
+// generation, id and at, and ends in that read's id order and page limit. AppendAudit's
+// projectFactsQuery still joins live identity rows over its keys and is never a page read.
 func resourceLogSQL(sql string) bool {
 	q := sourceSQL(sql)
 	return strings.HasPrefix(q, grantLogPageSQLPrefix) &&
-		strings.Contains(q, " from audit a left join enrollments e on e.id = a.enrollment_id ") &&
+		strings.Contains(q, " from audit a left join audit_facts_backfill b on a.facts is null and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at) ") &&
 		strings.HasSuffix(q, " order by a.id limit $4")
 }

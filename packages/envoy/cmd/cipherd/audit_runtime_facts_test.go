@@ -320,12 +320,12 @@ func (f auditFieldsRun) legacyFacts(t *testing.T) bool {
 	w.in = f.in
 	r.boot(fieldsReviewEnv)
 	if f.selected["facts-reader-contract"] {
-		fieldsReaderContract(f, r)
+		return fieldsReaderContract(f, r)
 	}
 	return true
 }
 
-func fieldsReaderContract(f auditFieldsRun, r *writerRig) {
+func fieldsReaderContract(f auditFieldsRun, r *writerRig) bool {
 	ctx := context.Background()
 	// Insert immutable fixtures with explicit historical at values; no default is changed here.
 	// The identifier-before-clock proof reads the installed defaults on a rig of its own.
@@ -338,6 +338,10 @@ func fieldsReaderContract(f auditFieldsRun, r *writerRig) {
 		}
 		ids = append(ids, id)
 	}
+	if !bfrRunCommand(r.t, f.in.broker, r.dbURL, []string{"audit-facts", "backfill"}).complete(-1) {
+		f.unknown("facts-reader-contract", "existing-id-cursor-page-and-hour-close", "the supplied broker's real backfill did not complete before the read")
+		return false
+	}
 	status, _, first := fieldsGrantLog(r, at, 0, 2)
 	nextStatus, _, next := fieldsGrantLog(r, at, ids[1], 2)
 	params := url.Values{"since": {time.Now().Add(-2 * time.Hour).UTC().Format(time.RFC3339)}, "until": {time.Now().UTC().Format(time.RFC3339)}}
@@ -347,8 +351,13 @@ func fieldsReaderContract(f auditFieldsRun, r *writerRig) {
 	pageOK := len(first) == 2 && first[0].ID == ids[0] && first[1].ID == ids[1] && len(next) == 1 && next[0].ID == ids[2]
 	f.judge("facts-reader-contract", "existing-id-cursor-page-and-hour-close", status == 200 && nextStatus == 200 && pageOK && openStatus == 400, "numeric exclusive id cursor, actual page size and one-hour settle rejection remain unchanged", map[string]any{"page_status": status, "next_status": nextStatus, "page_contract_equal": pageOK, "open_period_status": openStatus})
 	r.sql(`insert into audit(at,kind,actor,detail) select $1,'launcher_credential.retired','fixture','{}'::jsonb from generate_series(1,1001)`, at)
+	if !bfrRunCommand(r.t, f.in.broker, r.dbURL, []string{"audit-facts", "backfill"}).complete(-1) {
+		f.unknown("facts-reader-contract", "existing-effective-page-cap", "the supplied broker's real backfill did not complete before the read")
+		return false
+	}
 	capStatus, _, capped := fieldsGrantLog(r, at, 0, 5000)
 	f.judge("facts-reader-contract", "existing-effective-page-cap", capStatus == 200 && len(capped) == 1000, "the unchanged route clamps large limits to 1000", map[string]int{"status": capStatus, "events": len(capped)})
+	return true
 }
 
 func (f auditFieldsRun) atomicFacts(t *testing.T) bool {

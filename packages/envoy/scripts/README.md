@@ -182,11 +182,13 @@ Serializing false as a string must fail `judged-applied-types`.
 It then runs the tested broker's real `migrate` command and boots that broker on the same database.
 Request reasons, call reasons, commands and model answers carry synthetic known-shape credentials.
 Release values of seven, eight and more than eight bytes, a JSON value, overlapping values and clipped command arguments test the exact-value boundary.
+Before the grant-log API read, the tested broker's real `audit-facts backfill` command must complete, so every legacy row has frozen facts.
 The scenario reads the stored detail and facts, the grant-log API, the grant-log and release log lines, and the objects the real exporter writes to a Cloud Storage stand-in.
 One legacy credential crosses a 4-MiB fragment cut of an exported row.
 The original signed request, authority reason, canonical record, its hash and its events must not change.
 Evidence records counts and booleans only, never the synthetic values.
-Skipping request-reason redaction must fail `redaction-request-reason`.
+Skipping request-reason redaction must fail `redaction-request-reason` through its grant-log line case.
+The API's facts were already redacted when frozen.
 Returning legacy raw detail unchanged must fail `redaction-legacy-raw`.
 Redacting the stored request reason must fail `authority-unchanged`.
 
@@ -197,6 +199,7 @@ Later changes to requests, request secrets, enrollments and launcher credentials
 Keyless credential kinds store `{}`, and a failed COMMIT leaves no facts.
 With the pinned previous broker still serving, the real `migrate` command keeps the old relation, tuples and enabled append-only trigger.
 Rows from before the expansion and rows the previous broker writes after it keep NULL facts.
+After each direct-insert reader fixture batch, the tested broker's real `audit-facts backfill` command must complete before the scenario reads those rows.
 The existing grant-log cursor, page size and one-hour settle rule do not change.
 A probe transaction evaluates the installed `at` default, which must assign the transaction id before it reads the clock.
 A marker transaction reads the clock and takes its id before the probe evaluates the `xact_id` default; the marker must still have a later id and a later time than the probe.
@@ -269,6 +272,9 @@ For the whole of that case, the ordinary two-minute case and `export-large`'s ju
 The in-flight probe's and burst's pages stay inside an account's burst of 20.
 Each ordinary burst offers three real pages and requires `min(effective bound + 1, 4)` active work backends per broker: two at candidate 1.
 The separate tagged reader-resource burst also offers three real pages and requires four active work backends at bound 3.
+The shared burst fixture installs its relay hooks before publishing the 8-MiB row, then runs the tested broker's real `audit-facts backfill` command.
+The burst's page goroutines wait for that command to complete.
+Exporter rounds, hook installation, fixture publication and delivery timers keep their existing order.
 Before the timed case starts, readiness waits for a full building-gauge sample from every broker whose scrape started after the paced readers started; probe samples and pre-run scrapes answered late cannot satisfy it.
 All samples remain in the gauge history, and every sample in the timed case is still judged.
 `page-bound-holds` holds, for each broker of those cases: every 100-ms `cipher_grant_log_pages_building` sample of the case reads the bound and none ever reads more, the samples at most a second apart; the relay never carries more page reads in flight at once than the bound, an in-flight probe at the load's start holding every page read that reaches it; each page past the bound answers 200 or is refused after at least the wait; and the 100-ms backend samples show four work backends active at once where the bound and the fill reach four, the evidence saying so with the bound where they cannot.

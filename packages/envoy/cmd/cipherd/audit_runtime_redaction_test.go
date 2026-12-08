@@ -191,6 +191,12 @@ func (f auditFieldsRun) redaction(t *testing.T) bool {
 		t.Fatal("read all new typed projections")
 	}
 	f.judge("redaction-new-rows", "all-actual-new-detail-and-facts", len(allNew) > 0 && fieldsMatches(allNew, known) == 0, "every new typed detail and frozen facts projection contains no known sentinel", map[string]int{"projection_bytes": len(allNew), "matches": fieldsMatches(allNew, known)})
+	if !bfrRunCommand(t, f.in.broker, r.dbURL, []string{"audit-facts", "backfill"}).complete(-1) {
+		for property := range f.selected {
+			f.unknown(property, "actual-api-backfill", "the supplied broker's real backfill did not complete before the read")
+		}
+		return false
+	}
 	status, apiBody, events := fieldsGrantLog(r, closedAt, 0, 1000)
 	requestObserved := false
 	for _, ev := range events {
@@ -198,6 +204,8 @@ func (f auditFieldsRun) redaction(t *testing.T) bool {
 			requestObserved = strings.Contains(ev.Reason, "[redacted]")
 		}
 	}
+	// Frozen facts are already redacted at freeze, so actual-grant-log-line below is the case
+	// that catches the request-reason mutant; this API case is not independent proof of it.
 	f.judge("redaction-request-reason", "actual-api-top-level", status == 200 && requestObserved && fieldsMatches(apiBody, known) == 0, "HTTP 200, the actual request's projected reason, and no sentinel", map[string]any{"status": status, "events": len(events), "request_observed": requestObserved, "matches": fieldsMatches(apiBody, known)})
 	seen := 0
 	legacyOK := status == 200

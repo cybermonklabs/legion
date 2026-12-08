@@ -232,7 +232,7 @@ func exportBacklogDelivery(t *testing.T, x *exportRun) {
 	// Commit only after both startup drains. This uses normal 60-second ticks,
 	// not a restart, a sleep masquerading as a tick, or a head-only clock hook.
 	token := r.readerToken()
-	burst := startAuditBurst(t, r.ctx, r.db, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
+	burst := startAuditBurst(t, r.ctx, r.db, r.x.in.broker, r.dsn, []*pgrelay.Relay{r.relays[0], r.relays[1]}, r.pageBound, func(ctx context.Context, slot int, since, until time.Time) pageAnswer {
 		return r.readPage(ctx, slot, token, since, until)
 	})
 	pages.run(burst.Since, burst.Until)

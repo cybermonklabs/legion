@@ -14,23 +14,31 @@ import (
 
 // The page-bound judgments, apart from the brokers and the load that feed them.
 
-// The two reads that carry the grant log's facts join, as the relay records them: the grant-log
-// page's (store.readGrantLog) and AppendAudit's facts read of the rows it is about to write
-// (store.projectFactsQuery). Each is cut to the parts that tell one from the other.
+// The grant-log page's frozen-facts read (store.readGrantLog), as the relay records it, and
+// AppendAudit's live facts read (store.projectFactsQuery), cut to the parts that distinguish it.
 const (
-	pageReadSQL  = "select a.id, a.at, a.kind, a.actor,\n\t\tcoalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),\n\t\tcoalesce(e.kind, ''), s.secrets, a.detail\n\tfrom audit a\n\tleft join enrollments e on e.id = a.enrollment_id\n\tleft join requests r on r.id = a.request_id\n\twhere a.at >= $1 and a.at < $2 and a.id > $3\n\torder by a.id\n\tlimit $4"
+	pageReadSQL = `select a.id, a.at, a.kind, a.actor,
+		coalesce(a.enrollment_id::text, ''), coalesce(a.request_id::text, ''), coalesce(a.grant_id::text, ''),
+		a.source_generation::text, coalesce(a.facts, b.facts), b.frozen_at,
+		a.facts is null and b.audit_id is null, a.detail
+	from audit a
+	left join audit_facts_backfill b on a.facts is null
+		and (b.source_generation, b.audit_id, b.at) = (a.source_generation, a.id, a.at)
+	where a.at >= $1 and a.at < $2 and a.id > $3
+	order by a.id
+	limit $4`
 	factsReadSQL = "select coalesce(e.kind, ''), coalesce(e.session_id, ''),\n\t\ts.secrets,\n\t\ta.enrollment_id is null or e.id is not null, a.request_id is null or r.id is not null\n\tfrom (select k.enrollment_id::uuid as enrollment_id, k.request_id::uuid as request_id, k.n\n\t\tfrom unnest($1::text[], $2::text[]) with ordinality as k(enrollment_id, request_id, n)) a\n\tleft join enrollments e on e.id = a.enrollment_id\n\tleft join requests r on r.id = a.request_id\n\torder by a.n"
 )
 
-// A request's audit write reads the same facts join as a page: only the page's own read is a page,
-// so neither the burst nor a page count holds or counts an audit write's facts read.
+// Only the page's own read is a page, so neither the burst nor a page count holds or counts an
+// audit write's live facts read.
 func TestTheGrantLogPageMatcherTakesNoAuditWriteForAPage(t *testing.T) {
 	t.Parallel()
 	if !resourceLogSQL(pageReadSQL) {
 		t.Error("the grant-log page's read is not taken for a page")
 	}
 	if resourceLogSQL(factsReadSQL) {
-		t.Error("AppendAudit's facts read, which carries the same join, is taken for a page")
+		t.Error("AppendAudit's live facts read is taken for a page")
 	}
 	if resourceLogSQL("select count(*) from audit a left join enrollments e on e.id = a.enrollment_id") {
 		t.Error("a read of the join with no page order and limit is taken for a page")
