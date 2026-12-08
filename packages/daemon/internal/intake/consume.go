@@ -293,6 +293,8 @@ type Consumers struct {
 	remade     *remadeFailures
 	sweepEvery time.Duration
 
+	stageTiming *stageSample
+
 	mu    sync.Mutex
 	repos []ghrepo.Repository
 }
@@ -359,6 +361,7 @@ func OpenConsumers(ctx context.Context, js jetstream.JetStream, pool store.TxPoo
 	}
 	consumers := &Consumers{spec: spec, pool: pool, js: js, stream: stream, dispatch: dispatch, github: github, wake: wake,
 		maxAge: stream.CachedInfo().Config.MaxAge, remade: remade, sweepEvery: failureSweepEvery, repos: slices.Clone(spec.Repositories)}
+	consumers.stageTiming = newStageSample(spec.Project, spec.Logger)
 	opened := spec.Now()
 	consumers.progress.dispatch = &consumerProgress{name: dispatchConsumerName(spec.Project), opened: opened}
 	consumers.progress.github = &consumerProgress{name: githubConsumerName(spec.Project), opened: opened}
@@ -836,18 +839,20 @@ func (c *Consumers) firstStoredAfter(ctx context.Context, info *jetstream.Consum
 // daemon's boot-owned concern (workflowRuntime.pollHoldRelease), not intake's: this loop knows
 // nothing about either.
 func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
+	c.stageTiming.start()
+	defer c.stageTiming.stop()
 	c.mu.Lock()
 	dispatch, github := c.dispatch, c.github
 	c.mu.Unlock()
 	group, consumeContext := errgroup.WithContext(ctx)
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, handlers)
+		return c.consumeConsumer(consumeContext, dispatch, c.progress.dispatch, &c.stageTiming.consumers[0], handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, github, c.progress.github, handlers)
+		return c.consumeConsumer(consumeContext, github, c.progress.github, &c.stageTiming.consumers[1], handlers)
 	})
 	group.Go(func() error {
-		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, handlers)
+		return c.consumeConsumer(consumeContext, c.wake, c.progress.wake, &c.stageTiming.consumers[2], handlers)
 	})
 	group.Go(func() error {
 		return c.sweepFailures(consumeContext)
@@ -861,7 +866,7 @@ func (c *Consumers) Run(ctx context.Context, handlers ...Handler) error {
 // message handled is recorded in progress at spec.Now. A message's metadata is parsed once here,
 // for the lag watch and the handling both: the parse tokenizes the acknowledgement subject and
 // allocates.
-func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, handlers []Handler) error {
+func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Consumer, progress *consumerProgress, timing *consumerSample, handlers []Handler) error {
 	lag := &lagWatch{consumer: consumer.CachedInfo().Name, logger: c.spec.Logger, now: time.Now}
 	names := &issueNames{}
 	dropped := newDroppedSettlements()
@@ -872,7 +877,7 @@ func (c *Consumers) consumeConsumer(ctx context.Context, consumer jetstream.Cons
 			metadata = nil
 		}
 		lag.observe(message, metadata)
-		run := consumerRun{spec: c.spec, repositories: c.repositories(), pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped, applied: applied}
+		run := consumerRun{spec: c.spec, repositories: c.repositories(), pool: c.pool, maxAge: c.maxAge, names: names, remade: c.remade, dropped: dropped, applied: applied, timing: timing}
 		if consumeMessage(ctx, message, metadata, run, handlers) {
 			progress.handle(c.spec.Now())
 		}
@@ -1174,22 +1179,28 @@ func consumeMessage(ctx context.Context, message jetstream.Msg, metadata *jetstr
 	// Dispatch publishes every issue event under both forms of its name, so the Dispatch durable
 	// would otherwise prepare each issue event of the daemon's project twice before ApplyFact
 	// found the second copy applied. Its position is recorded and its open failure deleted as a
-	// duplicate's are, and it writes the duplicate line as ApplyFact's duplicate does.
+	// duplicate's are, and it writes the duplicate line as ApplyFact's duplicate does. The stage
+	// sample is taken only past this check: a copy enters no handleMessage, so it is no fact the
+	// sample times, and a place taken for it and never finished would hold the sample's end lines
+	// back for good (stageSample).
 	if run.appliedCopy(work, metadata, position, decoded) {
 		stop()
 		logDuplicate(log, decoded, consumerOf(metadata), deliveredCount(metadata))
 		return acknowledged(ctx, message, metadata, run, mayHaveFailed, true)
 	}
+	timing := run.timing.take()
+	work = withFactTiming(work, timing)
 	started := time.Now()
 	outcome := handleMessage(work, log, position, spec, run.pool, decoded, handlers, run.dropped)
+	timing.mark(returnedStage)
 	took := time.Since(started)
 	stop()
+	run.timing.finish(timing, decoded, metadata, outcome)
 
 	// A fact outliving its acknowledgement window is what the progress signal makes harmless,
 	// while its signals reach the server in time (the delivery mechanism: HandlerLimit's comment
-	// above). So the daemon says when one did: this is the only line that reports how long a fact
-	// took, nothing else times one, and the consumer-lag warning (lagWatch) speaks only five
-	// minutes late.
+	// above). The daemon reports every such fact, even after the bounded stage sample ends.
+	// The consumer-lag warning (lagWatch) instead speaks only five minutes late.
 	outlived := outcome.kind != outcomeNak && took > spec.AckWait
 	// A handler the limit cut is otherwise hard to see while it still holds the message: for as
 	// long as it holds, the cut shows neither as repeated preparation work nor as a rising

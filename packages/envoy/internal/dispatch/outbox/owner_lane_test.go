@@ -293,7 +293,7 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	})
 	// T-2's issue subjects are owed this event once the denied event's copies of them are
 	// answered, and that is the send the batch's stop leaves unmade.
-	appendEvent(t, database, broker, model.Event{
+	next := appendEvent(t, database, broker, model.Event{
 		IssueKey: new("T-2"), Type: "message.created", Actor: alice,
 		Payload: model.Message{ID: "c6f1bd4b-6d0e-4a53-9a2e-0c3d4fbb1b4a", IssueKey: new("T-2"), Body: "Next"},
 	})
@@ -326,6 +326,13 @@ func TestAnOwnerLeftForTheBatchsEndIsSettledOnce(t *testing.T) {
 	if row := readEventRow(t, database, unreachable.ID); attempts != 0 || failure != nil || row.publishedAt != nil || row.nextAttempt != nil {
 		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_at %v and next_attempt_at %v, want it released with no attempt counted: 0, none, none and none",
 			unreachable.ID, attempts, publishFailure(failure), row.publishedAt, row.nextAttempt)
+	}
+	// The send the stop left unmade leaves Next as the batch read it: nothing sent, no attempt
+	// counted and due again at once. A Next that was sent, or backed off behind the denial, fails.
+	attempts, failure, destinations = eventState(t, database, next.ID)
+	if row := readEventRow(t, database, next.ID); attempts != 0 || failure != nil || len(destinations) != 0 || row.publishedAt != nil || row.nextAttempt != nil {
+		t.Fatalf("event %d has attempt_count %d, publish_error %s, published_destinations %v, published_at %v and next_attempt_at %v, want it released unsent with no attempt counted: 0, none, none, none and none",
+			next.ID, attempts, publishFailure(failure), destinations, row.publishedAt, row.nextAttempt)
 	}
 }
 
