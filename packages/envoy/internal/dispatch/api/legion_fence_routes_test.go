@@ -286,12 +286,12 @@ const daemonClientSource = "packages/daemon/internal/dispatch/client.go"
 // the client to, so a write route added to the client, or taken out of it, is seen here.
 const (
 	daemonClientWriteRouteCount = 14
-	daemonClientWriteCallCount  = 16
+	daemonClientWriteCallCount  = 17
 )
 
 // daemonClientWriteRoute is one write route the Legion daemon's client calls: the mounted route
-// that serves it, "<method> <pattern>", and how many calls of the client's
-// request or requestKeyed methods name it.
+// that serves it, "<method> <pattern>", and how many concrete calls of the client's request,
+// requestKeyed, call or callKeyed methods name it.
 type daemonClientWriteRoute struct {
 	Name  string
 	Calls int
@@ -302,13 +302,14 @@ type daemonClientWriteRoute struct {
 var wildcardSegment = regexp.MustCompile(`\{[^}]*\}`)
 
 // daemonClientWriteRoutes is every write route the Legion daemon's client calls, read
-// from its source (daemonClientSource) with go/parser rather than written out here: each call
-// c.request(ctx, http.Method<X>, <path>, …) or c.requestKeyed(ctx, http.Method<X>, <path>, …)
+// from its source (daemonClientSource) with go/parser rather than written out here: each call to
+// c.request, c.requestKeyed, c.call or c.callKeyed with (ctx, http.Method<X>, <path>, …)
 // whose X is not Get, its pattern built from the path's string literals, each other operand of
 // the path standing for one wildcard ({}), and a query dropped. Each is the route of routes whose
-// pattern matches it, sorted by name. request's forwarding call to requestKeyed is not a separate
-// caller. It fails t on a call of either method whose method is no http.Method* name or whose path
-// it cannot read, on a pattern no mounted route matches or that two match, and on a count of
+// pattern matches it, sorted by name. The four transport methods' bodies take their method and
+// path from their callers, so the walk skips them rather than count forwarding as an operation.
+// It fails t on a call of any of the four methods whose method is no http.Method* name or whose
+// path it cannot read, on a pattern no mounted route matches or that two match, and on a count of
 // routes or of calls other than daemonClientWriteRouteCount and daemonClientWriteCallCount.
 // TestEveryWriteRouteIsBehindTheFence finds each among the fenced routes, and a test of the
 // commit-time check walks the same set.
@@ -330,16 +331,25 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 	calls := map[string]int{}
 	total := 0
 	ast.Inspect(file, func(node ast.Node) bool {
-		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil && function.Name.Name == "request" {
-			// request only forwards its caller's method and path to requestKeyed.
-			return false
+		if function, ok := node.(*ast.FuncDecl); ok && function.Recv != nil {
+			switch function.Name.Name {
+			case "request", "requestKeyed", "call", "callKeyed":
+				// Transport implementations forward their callers' method and path.
+				return false
+			}
 		}
 		call, ok := node.(*ast.CallExpr)
 		if !ok {
 			return true
 		}
 		selector, ok := call.Fun.(*ast.SelectorExpr)
-		if !ok || (selector.Sel.Name != "request" && selector.Sel.Name != "requestKeyed") {
+		if !ok {
+			return true
+		}
+		name := selector.Sel.Name
+		switch name {
+		case "request", "requestKeyed", "call", "callKeyed":
+		default:
 			return true
 		}
 		if receiver, ok := selector.X.(*ast.Ident); !ok || receiver.Name != "c" {
@@ -348,12 +358,12 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 		at := fset.Position(call.Pos())
 		where := fmt.Sprintf("%s:%d", daemonClientSource, at.Line)
 		if len(call.Args) < 3 {
-			t.Errorf("%s: c.%s with %d arguments, want ctx, a method and a path", where, selector.Sel.Name, len(call.Args))
+			t.Errorf("%s: c.%s with %d arguments, want ctx, a method and a path", where, name, len(call.Args))
 			return true
 		}
 		method, ok := httpMethodName(call.Args[1])
 		if !ok {
-			t.Errorf("%s: c.%s's method is no http.Method* name", where, selector.Sel.Name)
+			t.Errorf("%s: c.%s's method is no http.Method* name", where, name)
 			return true
 		}
 		if method == http.MethodGet {
@@ -361,12 +371,12 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 		}
 		expression, ok := clientPathExpression(file, call.Args[2])
 		if !ok {
-			t.Errorf("%s: c.%s's %s path is a variable that is not declared once by := and never assigned again", where, selector.Sel.Name, method)
+			t.Errorf("%s: c.%s's %s path is a variable that is not declared once by := and never assigned again", where, name, method)
 			return true
 		}
 		pattern, ok := clientPathPattern(expression)
 		if !ok {
-			t.Errorf("%s: c.%s's %s path is no concatenation of string literals and operands, starting with a literal", where, selector.Sel.Name, method)
+			t.Errorf("%s: c.%s's %s path is no concatenation of string literals and operands, starting with a literal", where, name, method)
 			return true
 		}
 		names := mounted[method+" "+pattern]
@@ -383,7 +393,7 @@ func daemonClientWriteRoutes(t *testing.T, routes []apiRoute) []daemonClientWrit
 		written = append(written, daemonClientWriteRoute{Name: name, Calls: calls[name]})
 	}
 	if len(written) != daemonClientWriteRouteCount || total != daemonClientWriteCallCount {
-		t.Errorf("the daemon's client writes through %d routes at %d call sites, want %d at %d: %v",
+		t.Errorf("the daemon's client writes through %d routes at %d operation call sites (request/requestKeyed/call/callKeyed), want %d at %d: %v",
 			len(written), total, daemonClientWriteRouteCount, daemonClientWriteCallCount, written)
 	}
 	return written
@@ -402,10 +412,10 @@ func httpMethodName(expression ast.Expr) (string, bool) {
 	return strings.ToUpper(strings.TrimPrefix(selector.Sel.Name, "Method")), true
 }
 
-// clientPathExpression is the expression a path argument of c.request or c.requestKeyed stands
-// for: the argument itself, or, for a local variable, the expression its one := declaration gives
-// it. It is false for a variable declared otherwise, or assigned again anywhere in file, whose
-// value at the call the declaration does not say.
+// clientPathExpression is the expression a path argument of c.request, c.requestKeyed, c.call or
+// c.callKeyed stands for: the argument itself, or, for a local variable, the expression its one :=
+// declaration gives it. It is false for a variable declared otherwise, or assigned again anywhere
+// in file, whose value at the call the declaration does not say.
 func clientPathExpression(file *ast.File, argument ast.Expr) (ast.Expr, bool) {
 	ident, ok := ast.Unparen(argument).(*ast.Ident)
 	if !ok {
