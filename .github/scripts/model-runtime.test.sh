@@ -237,6 +237,7 @@ class NativeRuntime(unittest.TestCase):
         original_atomic, original_credit = runtime.atomic, runtime.Credit
         release = threading.Event()
         writes = [0]
+        credits = []
         def stalled(path, value):
             if Path(path).name == 'credit.json':
                 writes[0] += 1
@@ -246,12 +247,21 @@ class NativeRuntime(unittest.TestCase):
         options = SimpleNamespace(timeout=30.0, result=str(output), save=[], tlc_meta=None, tlc_main=None,
                                   command=['--', sys.executable, '-c', 'import time; time.sleep(30)'])
         env = {'MODEL_CHECKPOINT_DIR': str(store), 'MODEL_STEP_ID': 'stalled-store', 'MODEL_SOURCE_KEY': 'source'}
+        def credit_of(directory, bound):
+            credits.append(original_credit(directory, bound, beat=0.05, slice_seconds=0.5))
+            return credits[-1]
         with patch.dict(os.environ, env), patch.object(runtime, 'atomic', stalled), \
-                patch.object(runtime, 'Credit', lambda directory, bound: original_credit(directory, bound, beat=0.05, slice_seconds=0.5)):
+                patch.object(runtime, 'Credit', credit_of):
             try:
                 code = runtime.process(options)
             finally:
                 release.set()
+                # The renewal thread may still be inside a stalled write: let it end before the
+                # directory it writes to is removed.
+                for credit in credits:
+                    renewal = getattr(credit, 'renewal', None)
+                    if renewal is not None:
+                        renewal.join(10)
         value = json.loads(output.read_text())
         self.assertEqual((code, value['reason']), (125, 'ledger'))
         directory = next((store/'checks').iterdir())

@@ -349,217 +349,260 @@ jobs:
         - part: merge-window-ci-stale-becomes-current-id6a8ac7d1
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-holder-eventually-released-id0387812c
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-ready-reaches-queue-idf42c6bd6
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-top-reaches-queue-idf898d88c
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-stale-without-evaluator-id624b289a
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-stale-without-reconcile-id78ce9abe
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-holder-without-evaluator-id9c152ff2
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-ready-without-merger-id4914e52c
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-top-without-merger-id226ea96f
           go: false
           java: true
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-entry-respects-current-at-ci-ide733b2f7
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-holders-ready-at-ci-id2e90f207
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-holders-higher-at-ci-id72760aec
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-holders-conflict-at-ci-id3a05820a
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-highest-never-held-at-ci-id99b1b357
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-window-never-dequeues-at-ci-id7ee3f815
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-stack-never-holds-itself-at-ci-id1446a4d5
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-queued-conflict-never-free-at-ci-id3d27392d
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-no-race-in-one-transition-at-ci-id5803390e
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-cap-respected-at-ci-id6e045565
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-cap-by-rank-at-ci-idbc22f755
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-give-way-only-past-read-gap-at-ci-id3235481c
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-no-race-at-ci-idf968b82d
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-no-race-in-two-transitions-at-ci-id7aec0f12
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-entered-at-ci-id6282fc62
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-held-at-ci-id310ea83b
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-freed-at-ci-idf99f84ab
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-landed-at-ci-idc69f05e0
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-stack-landed-at-ci-id2372cbe6
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-stack-held-at-ci-id4540e645
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-some-gave-way-at-ci-idfe74c148
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-verdict-agrees-with-the-model-id57ac7084
           go: true
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-window-sequence-agrees-with-the-model-id2437a59a
           go: true
           java: false
-          postgres: true
+          service:
+            postgres: true
           model: merge-window
         - part: merge-window-ci-captured-trace-is-accepted-by-the-model-idb2b6b082
           go: true
           java: false
-          postgres: true
+          service:
+            postgres: true
           model: merge-window
         - part: merge-window-ci-conflict-only-sample-takes-every-non-order-event-ida52ec5d6
           go: true
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-stack-join-agrees-with-the-model-idb973e34b
           go: true
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-window-cap-tail-and-never-read-agree-with-the-model-id430d352b
           go: true
           java: false
-          postgres: true
+          service:
+            postgres: true
           model: merge-window
         - part: merge-window-ci-window-carry-agrees-with-the-model-ide0edf014
           go: true
           java: false
-          postgres: true
+          service:
+            postgres: true
           model: merge-window
         - part: merge-window-ci-typecheck-merge-window-checks-qnt-id07d318ef
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-typecheck-merge-window-fast-qnt-id05caee46
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-test-merge-window-test-qnt-id4116665f
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-test-merge-window-fast-test-qnt-id066e7cdb
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-test-merge-window-deep-test-qnt-id0c06a66e
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
         - part: merge-window-ci-placement-id50352d01
           go: false
           java: false
-          postgres: false
+          service:
+            postgres: false
           model: merge-window
     env:
       JOB_TIMEOUT_MINUTES: 5
@@ -579,11 +622,11 @@ jobs:
       BAZEL_TARGETS_7: //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test //.github/ci/jobs:model-merge-window_steps
       MODEL_RUN: ${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.part }}
       MODEL_COMMIT: ${{ github.sha }}
-      DISPATCH_TEST_DATABASE_URL: ${{ matrix.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
-      LEGION_TEST_PG_DSN: ${{ matrix.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+      DISPATCH_TEST_DATABASE_URL: ${{ matrix.service.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+      LEGION_TEST_PG_DSN: ${{ matrix.service.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
     services:
       postgres:
-        image: ${{ matrix.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11' || '' }}
+        image: ${{ matrix.service.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11' || '' }}
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -609,7 +652,7 @@ jobs:
       with:
         java: ${{ matrix.java }}
     - name: Read the service's settings back
-      if: matrix.postgres
+      if: matrix.service.postgres
       timeout-minutes: 2
       env:
         WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
@@ -710,52 +753,52 @@ jobs:
         # model.
         include: >-
           ${{ fromJSON((inputs.models == '' || contains(format(' {0} ', inputs.models), ' merge-window ')) && '[
-          {"part":"merge-window-deep-entry-respects-current-id4eae146a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-entry-respects-current-fault-top-layer-only-idd4a21f5c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-holders-ready-idb2cc6100","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-holders-higher-id69b1deca","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-holders-higher-fault-per-layer-rank-id7c304df8","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-holders-conflict-id4c389d1f","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-holders-conflict-fault-ignore-conflicts-id1aa46c42","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-highest-never-held-id3b437967","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-window-never-dequeues-idafc8542c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-stack-never-holds-itself-ide4b4871e","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-stack-never-holds-itself-fault-no-stacks-id4e1d6c87","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-stack-never-holds-itself-fault-same-stack-alias-id2a148b7b","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-queued-conflict-never-free-id2b84709c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-queued-conflict-never-free-fault-no-queue-hold-id856ef7ab","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-no-race-in-one-transition-id8923e440","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-cap-respected-idb35c85ad","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-cap-respected-fault-no-cap-id48e263ac","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-cap-by-rank-ide3a61923","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-give-way-only-past-read-gap-idaea72cb2","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-give-way-only-past-read-gap-fault-early-give-way-id42ac4f41","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-no-race-id2e4eeba5","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-no-race-in-two-transitions-idba8c1e1a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-entered-idcac878c8","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-held-idb204e12d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-freed-idf35e4f0a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-landed-id989aa76e","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-stack-landed-idc937629d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-stack-held-idf3af23be","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-some-gave-way-id28c5f9c6","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":false},
-          {"part":"merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
-          {"part":"merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
-          {"part":"merge-window-deep-conflict-only-sample-takes-every-non-order-event-id839744d3","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":false},
-          {"part":"merge-window-deep-stack-join-agrees-with-the-model-id2995d467","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":false},
-          {"part":"merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
-          {"part":"merge-window-deep-window-carry-agrees-with-the-model-id3ca09367","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"postgres":true},
-          {"part":"merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-typecheck-merge-window-deep-qnt-idbfd037e0","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-typecheck-merge-window-fast-qnt-iddd66c295","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-typecheck-race-bounds-qnt-id12c7c82f","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-typecheck-temporal-scenarios-qnt-idd0506e80","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-test-merge-window-test-qnt-id397e5db6","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false},
-          {"part":"merge-window-deep-test-merge-window-deep-test-qnt-id69cb7406","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"postgres":false}
+          {"part":"merge-window-deep-entry-respects-current-id4eae146a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-entry-respects-current-fault-unread-as-none-id88100af1","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-entry-respects-current-fault-top-layer-only-idd4a21f5c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-holders-ready-idb2cc6100","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-holders-higher-id69b1deca","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-holders-higher-fault-per-layer-rank-id7c304df8","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-holders-conflict-id4c389d1f","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-holders-conflict-fault-ignore-conflicts-id1aa46c42","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-highest-never-held-id3b437967","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-window-never-dequeues-idafc8542c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-stack-never-holds-itself-ide4b4871e","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-stack-never-holds-itself-fault-no-stacks-id4e1d6c87","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-stack-never-holds-itself-fault-same-stack-alias-id2a148b7b","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-queued-conflict-never-free-id2b84709c","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-queued-conflict-never-free-fault-no-queue-hold-id856ef7ab","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-no-race-in-one-transition-id8923e440","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-cap-respected-idb35c85ad","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-cap-respected-fault-no-cap-id48e263ac","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-cap-by-rank-ide3a61923","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-cap-by-rank-fault-cap-lowest-first-id1894665d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-give-way-only-past-read-gap-idaea72cb2","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-give-way-only-past-read-gap-fault-early-give-way-id42ac4f41","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-no-race-id2e4eeba5","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-no-race-in-two-transitions-idba8c1e1a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-entered-idcac878c8","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-held-idb204e12d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-freed-idf35e4f0a","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-landed-id989aa76e","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-stack-landed-idc937629d","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-stack-held-idf3af23be","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-some-gave-way-id28c5f9c6","model":"merge-window","route":"github","minutes":350,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-verdict-agrees-with-the-model-id1e6e0d26","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-window-sequence-agrees-with-the-model-id26ad8f32","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":true}},
+          {"part":"merge-window-deep-captured-trace-is-accepted-by-the-model-idf70bf417","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":true}},
+          {"part":"merge-window-deep-conflict-only-sample-takes-every-non-order-event-id839744d3","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-stack-join-agrees-with-the-model-id2995d467","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-window-cap-tail-and-never-read-agree-with-the-model-id171df399","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":true}},
+          {"part":"merge-window-deep-window-carry-agrees-with-the-model-id3ca09367","model":"merge-window","route":"github","minutes":350,"go":true,"java":false,"service":{"postgres":true}},
+          {"part":"merge-window-deep-typecheck-merge-window-checks-qnt-id6072136e","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-typecheck-merge-window-deep-qnt-idbfd037e0","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-typecheck-merge-window-fast-qnt-iddd66c295","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-typecheck-race-bounds-qnt-id12c7c82f","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-typecheck-temporal-scenarios-qnt-idd0506e80","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-test-merge-window-test-qnt-id397e5db6","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-test-merge-window-fast-test-qnt-id2d18bbcb","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}},
+          {"part":"merge-window-deep-test-merge-window-deep-test-qnt-id69cb7406","model":"merge-window","route":"github","minutes":15,"go":false,"java":false,"service":{"postgres":false}}
           ]' || '[]') }}
         exclude:
         - part: ${{ inputs.models != '' && !contains(format(' {0} ', inputs.models), ' fixture ') && 'fixture-simulate' || '' }}
@@ -782,11 +825,11 @@ jobs:
       BAZEL_TARGETS_8: //packages/envoy/internal/dispatch/mergewindow:mergewindow_model_test //.github/ci/jobs:formal-models-deep_steps
       MODEL_RUN: ${{ github.run_id }}/${{ github.run_attempt }}/${{ matrix.part }}
       MODEL_COMMIT: ${{ github.sha }}
-      DISPATCH_TEST_DATABASE_URL: ${{ matrix.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
-      LEGION_TEST_PG_DSN: ${{ matrix.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+      DISPATCH_TEST_DATABASE_URL: ${{ matrix.service.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
+      LEGION_TEST_PG_DSN: ${{ matrix.service.postgres && 'postgres://postgres:ci@localhost:5432/postgres?sslmode=disable' || '' }}
     services:
       postgres:
-        image: ${{ matrix.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11' || '' }}
+        image: ${{ matrix.service.postgres && 'ghcr.io/cybermonklabs/legion/ci@sha256:2358fcba361ed2233a5ed81b5fe4ca779ccb304120ce531a3bf51c0ed7e2bc11' || '' }}
         env:
           POSTGRES_PASSWORD: ci
         ports:
@@ -812,7 +855,7 @@ jobs:
       with:
         java: 'false'
     - name: Read the service's settings back
-      if: matrix.postgres
+      if: matrix.service.postgres
       timeout-minutes: 2
       env:
         WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
