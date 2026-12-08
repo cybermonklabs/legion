@@ -991,9 +991,9 @@ and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
 The lint-base configuration's `//.github/scripts:shellcheck_check` runs .github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of .github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error` over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit, through the pathspec `:(attr:quality-class=shell)`.
 When the change edits .gitattributes, the script or a ShellCheck row, it reads every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches files the diff does not list.
-The manifest's pins and tools lists contribute rows named shellcheck or starting with shellcheck-.
-An edit of unrelated tool rows keeps the incremental scan.
-When the manifest changed, an unreadable or invalid manifest on either side, or one with no ShellCheck rows, selects the full scan.
+The Go command reads rows with `tools/bazelci/pins.ParseRows` and selects every row whose name starts with `shellcheck`, regardless of its section.
+An edit outside those selected rows keeps the incremental scan.
+When the manifest changed, an unreadable or invalid manifest on either side, or an empty selection, selects the full scan.
 `--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
 The base is CI_BASE_SHA (#the-commit-a-change-is-measured-against), which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the base, and which the script fetches from origin, one commit deep and without blobs, where the checkout lacks it; the daemon API contract check reads the same commit.
 When the `shell` class lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census, since every path still has a value, and would leave this check nothing to read and a pass.
