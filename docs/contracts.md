@@ -307,6 +307,8 @@ A generated Go file is committed only where `go build` or `go test` reads it, on
 Every other generated file is a build output that git ignores, except the tracked files a register entry marks `tracked` with its reason and the child that ends it.
 Never edit a generated file: change its source and run its generator.
 That is `bun run contracts` for each file it writes; `packages/contracts/src/dashboard-pages.json`, which the register holds as a source, is written by `bun web/src/features/refs/dashboard-pages-file.ts --write` in `packages/dispatch`.
+For conflicts in generated documents, merge their sources first.
+Then run their generator.
 `bun run contracts:check` fails on an output its entry marks `tracked` that git does not track or that names no reason or child, a generated file other than Go that git tracks with no such mark or that lies outside `packages/contracts/generated/`, any file under `packages/contracts/generated/` that git tracks and no entry names, a file at an entry's `baseline_path` that git tracks and that no entry names as an output or covers by a source path, and a committed Go file without that one-line header before its `package` clause (`scripts/contracts/drift.ts#drift`).
 It also fails on an output with more than one source whose entry names no `multiple_sources` child that ends that (`scripts/contracts/register-check.ts#checkRegister`).
 
