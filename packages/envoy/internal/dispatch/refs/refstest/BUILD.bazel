@@ -1,0 +1,19 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "refstest",
+    srcs = [
+        "backlink_counts.go",
+        "backlink_kinds.go",
+        "main_16d6d3e2_backlink_count.go",
+    ],
+    embedsrcs = [
+        "main-16d6d3e2-backlink-count/ask-many.sql",
+        "main-16d6d3e2-backlink-count/ask-one.sql",
+        "main-16d6d3e2-backlink-count/issue-many.sql",
+        "main-16d6d3e2-backlink-count/issue-one.sql",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/refs/refstest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["@com_github_jackc_pgx_v5//:pgx"],
+)
