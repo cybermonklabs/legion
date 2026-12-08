@@ -791,7 +791,8 @@ func TestAPortReservedOnAnAddressTakesItsServerAndNoOtherBind(t *testing.T) {
 	t.Logf("reserved %s: binds without SO_REUSEADDR refused there and on 0.0.0.0, a dial refused, and a Go listener bound it twice", address)
 }
 
-// The caller owns cleanup of the returned process, including on error.
+// startReady returns the process also when its start fails. The test's cleanup kills it, so a
+// caller that starts again kills a failed process first (startFirstTime).
 func startReady(t *testing.T, name string, cmd *exec.Cmd, ready func(*cmdtest.Process) error) (*cmdtest.Process, error) {
 	t.Helper()
 	p := startLogged(t, name, cmd)
