@@ -382,10 +382,10 @@ const plainTextSyntax = "\\*_~`[]<"
 const lineFeedWeight = (blockWeight + inlineWeight) / 2
 
 // RefusePlainText is the refusal of texts, which a caller writes into a document as plain text -
-// an ask's question and its options - when what their rendering weighs at least, an element for
-// each syntax character (plainTextSyntax) and lineFeedWeight for each line feed, would take the
-// write b budgets past its element limit, or nil. Plain text is made into nodes, rendered escaped
-// and read back run by run (inlineWithEscapes) before any parse of its rendering counts what it
+// an ask's question and its options - when their rendering's minimum weight would take the write
+// past its element limit: an element for each syntax character (plainTextSyntax) or lone carriage
+// return written as a reference, and lineFeedWeight for each line feed. Plain text is made into
+// nodes, rendered escaped and read back run by run (inlineWithEscapes) before any parse counts what it
 // makes: a 920 KB option description of `)_` held 417 MiB to render, and one of 330,000 lines
 // did not finish its write in twenty minutes. Nothing is charged here; the parse of the rendering
 // charges the write what it makes.
@@ -396,7 +396,7 @@ func (b *WriteBudget) RefusePlainText(texts ...string) error {
 			switch {
 			case text[index] == '\n':
 				weight += lineFeedWeight
-			case strings.IndexByte(plainTextSyntax, text[index]) >= 0:
+			case loneCRAt(text, index) || strings.IndexByte(plainTextSyntax, text[index]) >= 0:
 				weight += escapeWeight
 			}
 		}

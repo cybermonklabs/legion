@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/itemblocks"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox/copyrule"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -1498,6 +1499,8 @@ func (s *server) answerCommentDelivery(w http.ResponseWriter, r *http.Request, i
 		return
 	}
 	if input.Body != nil {
+		body := pmdoc.LineFeeds(*input.Body)
+		input.Body = &body
 		if strings.TrimSpace(*input.Body) == "" {
 			writeError(w, r, apicode.MentionInput, "comment body is required")
 			return

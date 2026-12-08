@@ -88,8 +88,13 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 		return offset+1 < len(value) && isASCIIPunctuation(value[offset+1]) ||
 			offset+1 < len(value) && value[offset+1] == '\n' ||
 			offset+1 == len(value) && context.followed ||
-			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t') &&
+			offset+1 < len(value) && (value[offset+1] == ' ' || value[offset+1] == '\t' || value[offset+1] == '\r') &&
 				needsInlineEscape(value, offset+1, rune(value[offset+1]), context)
+	case '\r':
+		// A lone carriage return ends a line to every reader of stored text (parseMarkdown), where
+		// the text holds it as a character, so it is written as the reference both parsers decode
+		// back to it. One a line feed follows is half of a CR LF, which is written as it stands.
+		return loneCRAt(value, offset)
 	case '*':
 		return (blockStart(value, textLineStart, offset) && markerTerminator(value, offset+1)) ||
 			emphasisDelimiter(value, offset, '*', context.scan) || besideDelimiter(value, offset, '*', context) ||
@@ -148,17 +153,25 @@ func needsInlineEscape(value string, offset int, char rune, context escapeContex
 
 // escaped is how an escaped character is written: `&` as the `&amp;` reference; whitespace, which
 // takes no backslash, as the numeric reference the parser decodes back to it, which it neither
-// trims nor reads as the indentation that opens indented code; and anything else behind a
-// backslash.
+// trims nor reads as the indentation that opens indented code, nor, for a carriage return, as a
+// line ending; and anything else behind a backslash.
 func escaped(char rune) string {
 	switch char {
 	case '&':
 		return "&amp;"
-	case ' ', '\t':
+	case ' ', '\t', '\r':
 		return numericEntity(char)
 	default:
 		return "\\" + string(char)
 	}
+}
+
+// loneCRAt reports whether value holds a carriage return at index that no line feed follows: a
+// lone one, which every reader of stored text reads as a line ending (parseMarkdown). The writer
+// writes one it holds in text, a title or an alt text as its character reference, and one in
+// code, raw HTML or front matter, where no reference is read, as a line feed (literalLineFeeds).
+func loneCRAt(value string, index int) bool {
+	return value[index] == '\r' && (index+1 == len(value) || value[index+1] != '\n')
 }
 
 // textEscape is how the text writer spells an escaped character: a tilde as its numeric reference,
@@ -422,8 +435,24 @@ func quotedBy(line, quote string) bool {
 	return true
 }
 
+// blockKinds is the kind of every block of markdown, and of every task checkbox, in document
+// order, as goldmark's tree holds them, or nil where the reader refuses markdown or it holds no
+// block. It reads each lone carriage return as a line feed, as every reader of stored text does
+// (loneCRsAsLineFeeds); where that reading answers nil, it reads markdown again with them as
+// goldmark reads them, as the document's parse does (parseMarkdown), so a line it read before lone
+// carriage returns ended lines is read as it was then.
 func blockKinds(markdown string) []ast.NodeKind {
 	source := []byte(markdown)
+	if !loneCRsAsLineFeeds(source) {
+		return sourceBlockKinds(source)
+	}
+	if kinds := sourceBlockKinds(source); kinds != nil {
+		return kinds
+	}
+	return sourceBlockKinds([]byte(markdown))
+}
+
+func sourceBlockKinds(source []byte) []ast.NodeKind {
 	root, err := blockReader.parse(source, false, readBackBudget(), fromStart)
 	if err != nil {
 		return nil
@@ -799,32 +828,35 @@ func orderedListMarkerPunctuation(value string, offset int, lineStart int) bool 
 // and otherwise with every ASCII punctuation character escaped as the text writer escapes it and
 // each line feed written as a character reference, which both parsers read back as the
 // character. That is kept only if it reads back, so an alt that fails for another
-// reason keeps the bytes it had, as inlineWithEscapes does.
+// reason keeps the bytes it had, as inlineWithEscapes does. Both forms write every carriage return
+// as its character reference, so a legacy reader fallback cannot make the writer choose a raw CR.
+// The fallback also encodes line feeds, which would otherwise leave a CR of a CR LF lone.
 //
 // An alt holding no ASCII punctuation, no line feed and no carriage return is written as it
 // stands, without reading it back at all: it holds no `]` and no `|`, so the written form is the
 // alt itself, and the escaped form below is the alt itself as well, since that loop writes a
-// character reference only for a line feed and an escape only for ASCII punctuation. The two
-// forms being the same string, they read back to the same depth, and the writer keeps the written
-// form whatever that depth is - so the two reads back it costs to find that out are two parses of
-// a document whose answer is known, about 30 microseconds of the writer's work per alt. A
-// carriage return is held out of the fast path with the line feed: a lone one is a line ending to
-// the parser as well, and an alt holding one is left to the reads back rather than reasoned about
-// here (plainAlt).
+// character reference only for a line feed and a carriage return and an escape only for ASCII
+// punctuation. The two forms being the same string, they read back to the same depth, and the
+// writer keeps the written form whatever that depth is - so the two reads back it costs to find
+// that out are two parses of a document whose answer is known, about 30 microseconds of the
+// writer's work per alt. Carriage returns stay out of the fast path because both spellings write
+// them as references (plainAlt).
 func imageAlt(alt string, context inlineContext) string {
 	if plainAlt(alt) {
 		return alt
 	}
-	written := escapeTablePipes(strings.ReplaceAll(alt, "]", "\\]"), context.tableCell)
+	written := escapeTablePipes(altEscapes.Replace(alt), context.tableCell)
 	writtenDepth := altReadsBackFn(written, alt, context)
 	if writtenDepth == 2 {
 		return written
 	}
 	var out strings.Builder
-	for index := 0; index < len(alt); index++ {
+	for index := range len(alt) {
 		switch {
 		case alt[index] == '\n':
 			out.WriteString("&#10;")
+		case alt[index] == '\r':
+			out.WriteString("&#13;")
 		case isASCIIPunctuation(alt[index]) && (alt[index] != '|' || !context.tableCell):
 			out.WriteString(escaped(rune(alt[index])))
 		default:
@@ -837,6 +869,10 @@ func imageAlt(alt string, context inlineContext) string {
 	}
 	return written
 }
+
+// altEscapes writes each `]` of an alt behind a backslash and each carriage return as its
+// character reference: the written form imageAlt reads back first.
+var altEscapes = strings.NewReplacer("]", "\\]", "\r", "&#13;")
 
 func plainAlt(alt string) bool {
 	for index := range len(alt) {

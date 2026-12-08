@@ -205,6 +205,11 @@ func (readBack askReadBack) commit(ctx context.Context, ledger *docs.Ledger, id 
 func (s *server) openAsk(
 	w http.ResponseWriter, r *http.Request, owner owner, input createAskInput, readBack askReadBack,
 ) (model.Ask, *writeAdvice, *model.Suggestions, bool) {
+	input.Question = pmdoc.LineFeeds(input.Question)
+	for index := range input.Options {
+		input.Options[index].Label = pmdoc.LineFeeds(input.Options[index].Label)
+		input.Options[index].Description = pmdoc.LineFeeds(input.Options[index].Description)
+	}
 	actor, ok := s.requireActor(w, r, input.Actor)
 	if !ok {
 		return model.Ask{}, nil, nil, false

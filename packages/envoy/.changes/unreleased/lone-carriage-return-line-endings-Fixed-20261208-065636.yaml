@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  Stored Markdown readers now end a line at a lone carriage return while preserving source byte
+  offsets and text accepted by the previous reading. Document versions no longer store new lone
+  carriage returns: ordinary text and titles keep the character as a reference, while code, raw
+  HTML and front matter use line feeds. New asks, broadcasts and delivery replies also store line
+  feeds, and item block cuts keep the original stored bytes.
+time: 2026-12-08T06:56:36Z
+custom:
+    Issue: lone-carriage-return-line-endings

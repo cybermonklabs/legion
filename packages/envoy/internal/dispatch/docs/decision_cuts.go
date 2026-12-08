@@ -144,7 +144,13 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 	// most separator line feeds, and so over fewer where fewer stand there.
 	ended := func(closing, separator int) int {
 		end := closing
-		for end > open.start && closing-end < separator && markdown[end-1] == '\n' {
+		for end > open.start && closing-end < separator {
+			char := markdown[end-1]
+			// A lone CR ends a line in the outline's read. Keep the existing CR LF handling:
+			// backing over its LF still stops at its CR.
+			if char != '\n' && (char != '\r' || end < len(markdown) && markdown[end] == '\n') {
+				break
+			}
 			end--
 		}
 		return end
@@ -168,7 +174,7 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 		// ahead of that line.
 		for index := len(holders) - 1; index >= 0; index-- {
 			if end == typed[holders[index]].End {
-				end = strings.LastIndexByte(markdown[:end], '\n')
+				end = strings.LastIndexAny(markdown[:end], "\r\n")
 			}
 		}
 		// A list, quote or footnote definition that holds the heading that closes the decision is
@@ -190,7 +196,10 @@ func decisionCuts(markdown string) (cuts map[sectionKey]decisionCut, read bool) 
 		open = nil
 	}
 	for _, at := range outline.Headings {
-		line, _, _ := strings.Cut(markdown[at.Start:], "\n")
+		line := markdown[at.Start:]
+		if end := strings.IndexAny(line, "\r\n"); end >= 0 {
+			line = line[:end]
+		}
 		level, heading := markdownHeading(line)
 		if level == 0 {
 			continue

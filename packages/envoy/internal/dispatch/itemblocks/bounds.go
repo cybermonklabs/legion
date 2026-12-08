@@ -84,17 +84,15 @@ func (e *DecisionBlock) Error() string {
 // position named here is the tree's own top-level index, which the fallback's count can differ
 // from.
 //
-// A body the browser's own reader reads differently from this parser is read for an ask block
-// a second time, over the copy that reader reads: one leading byte-order mark dropped and every
-// lone carriage return written as a line feed. That reader drops one U+FEFF before it reads a
-// line, where this parser reads the mark as the first character of a paragraph, and it ends a
-// line at a lone carriage return, where this parser ends none; so a body written either way
-// reaches the parse here as text holding no block while the reader reads the ask block
-// standing in it and draws its card. The copy is this rule's own reading and reaches nothing
-// else: the bounds above are measured on the body as written, Split's blocks are the body as
-// written, and the body a caller goes on to store is the one it passed in, byte for byte. The
-// position named from that reading is the reader's own top-level index, which is the one the
-// card stands at.
+// A body the browser's reader reads differently from this parser is read for an ask block a
+// second time, over a copy with one leading byte-order mark dropped and every lone carriage
+// return written as a line feed. The browser drops one U+FEFF before reading the first line,
+// where the parser reads it as paragraph text. Both readers end a line at a lone carriage
+// return, but Parse keeps its legacy reading as text where the line-feed reading refuses the
+// body. That accepted tree can hold no ask where the browser draws one, so this check still needs
+// the line-feed copy. The copy changes no stored bytes or bounds: Split measures the original
+// body, and the caller stores the body it passed in. A position found in the copy is that reading's
+// top-level index.
 func Check(field, body string) error {
 	blocks, doc := split(body)
 	if len(blocks) > contracts.DispatchItemBlocks {
@@ -146,12 +144,12 @@ func decisionCard(body string, doc *pmdoc.Node) (pmdoc.DecisionCard, bool) {
 	return pmdoc.DecisionCard{}, false
 }
 
-// readerCopy is body as the browser's own reader reads it, and whether that reading differs from
-// the body at all: one leading U+FEFF dropped, since that reader drops one byte-order mark before
-// it reads a line and reads a second as the text it is, and every line ending written as a line
-// feed (pmdoc.LineFeeds), since it ends a line at a lone carriage return where this parser ends
-// none. A body the reader reads as it stands is answered as it came, unread and uncopied, so an
-// ordinary body pays one scan for its carriage returns and nothing more.
+// readerCopy drops one leading U+FEFF. It writes each line ending as a line feed
+// (pmdoc.LineFeeds) only when the body holds a lone carriage return, so a body whose carriage
+// returns all stand in CR LF pairs keeps them. The browser drops one byte-order mark and ends a
+// line at every lone carriage return. Parse can retain its legacy reading of those returns as
+// text when the line-feed reading refuses the body, so the check must also read this copy. A body
+// needing neither change is returned without a copy.
 func readerCopy(body string) (string, bool) {
 	withoutTheMark := strings.TrimPrefix(body, "\ufeff")
 	// pmdoc.LineFeeds writes a CR LF pair as one line feed, as both parsers end one line there,

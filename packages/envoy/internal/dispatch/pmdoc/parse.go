@@ -337,7 +337,9 @@ func parseForWriteHolding(markdown string, live, held *Node, readFrontmatter boo
 // LineFeeds is text with each CR LF and each lone carriage return written as a line feed. Both
 // end a line in CommonMark and in the browser editor, so text a caller writes into a document is
 // converted where it enters (ParseForWrite, ParseInline, and the server's other writes of caller
-// text), and the parser and the renderer see line feeds alone.
+// text), and the parser and the renderer see line feeds alone. A reader of stored text reads a
+// lone carriage return as a line feed in place instead (loneCRsAsLineFeeds), which keeps each
+// offset into the text it was given.
 func LineFeeds(text string) string {
 	if !strings.Contains(text, "\r") {
 		return text
@@ -346,6 +348,28 @@ func LineFeeds(text string) string {
 }
 
 var lineEndings = strings.NewReplacer("\r\n", "\n", "\r", "\n")
+
+// loneCRsAsLineFeeds writes each carriage return of source that no line feed follows, a lone one,
+// as a line feed, in place, and reports whether it wrote one. Both are one byte, so every offset
+// into source stands where it stood, and a CR LF stays the two bytes it is. It is where every
+// reader of stored text reads a lone carriage return as the line ending CommonMark, the browser
+// editor and the display read take it for: the document's parse (parseMarkdown), the first
+// decision card (findDecisionCard) and the writer's reading of a line's blocks (blockKinds).
+func loneCRsAsLineFeeds(source []byte) bool {
+	wrote := false
+	for from := 0; ; {
+		index := bytes.IndexByte(source[from:], '\r')
+		if index < 0 {
+			return wrote
+		}
+		at := from + index
+		if at+1 == len(source) || source[at+1] != '\n' {
+			source[at] = '\n'
+			wrote = true
+		}
+		from = at + 1
+	}
+}
 
 func LineFeedAttrs(attrs map[string]any) map[string]any {
 	if attrs == nil {
@@ -406,12 +430,48 @@ func parseUnstamped(markdown string, at origin, readFrontmatter bool, budget *Wr
 // prefix the server itself wrote ahead of the caller's text (parseTableRows), which holds no
 // U+0000 and so keeps its length, and the offsets read hands on are offsets into source until
 // startsInMarkdown maps each of them back to the byte of markdown it stands at.
+//
+// Every carriage return that no line feed follows, a lone one, is read as a line feed
+// (loneCRsAsLineFeeds) before any parser sees the source, as CommonMark, the browser editor's
+// parser and the display read end a line there, where goldmark reads it as a character of the
+// line. Each is one byte where the line feed is one, so no offset moves, and a CR LF stays the two
+// bytes it is, so an offset past one counts markdown's bytes. Where that reading refuses
+// markdown, it is read once more with its lone carriage returns as goldmark reads them, on the
+// budget as it stood before the first reading, so markdown read before lone carriage returns
+// ended lines - such as `a`, a lone carriage return and `::x`, a leaf directive's line once the
+// return ends `a`'s - is read as it was then rather than refused. A text holding no lone carriage
+// return is read once, as it always was, and markdown both readings refuse answers the line-feed
+// reading's refusal, with what that reading spent of budget.
 func parseMarkdown(
 	reader markdownReader, markdown string, at origin, readFrontmatter bool, within string, budget *WriteBudget,
 	read func(doc *Node, root ast.Node, source []byte, rest int),
+) (*Node, error) {
+	replaced := nulAsReplacement(markdown)
+	source := []byte(replaced)
+	if !loneCRsAsLineFeeds(source) {
+		return parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, read)
+	}
+	before := *budget
+	doc, err := parseMarkdownSource(reader, source, at, readFrontmatter, within, budget, read)
+	if err == nil {
+		return doc, nil
+	}
+	spent := *budget
+	*budget = before
+	if legacy, legacyErr := parseMarkdownSource(reader, []byte(replaced), at, readFrontmatter, within, budget, read); legacyErr == nil {
+		return legacy, nil
+	}
+	*budget = spent
+	return nil, err
+}
+
+// parseMarkdownSource is parseMarkdown's one reading of source, markdown with each U+0000 read as
+// U+FFFD and each lone carriage return as parseMarkdown reads it this time.
+func parseMarkdownSource(
+	reader markdownReader, source []byte, at origin, readFrontmatter bool, within string, budget *WriteBudget,
+	read func(doc *Node, root ast.Node, source []byte, rest int),
 ) (doc *Node, err error) {
 	defer recoverPanic(&doc, &err, "reading markdown")
-	source := []byte(nulAsReplacement(markdown))
 	var front *Node
 	unclosedFrontmatter := false
 	rest := 0

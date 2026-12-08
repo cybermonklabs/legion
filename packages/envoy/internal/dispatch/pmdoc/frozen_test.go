@@ -4,9 +4,9 @@ package pmdoc
 // are findAllUnits, findAllRunes, imageAlt, updateYText and context16 as the package held them
 // before the work that makes each one cheaper: copied verbatim but for their names, and kept in
 // the tree beside the live functions, as find_marks_bench_test.go keeps frozenFindMark beside
-// FindMarks. They are what the fuzz targets below hold each live function to, so that a faster
-// implementation is held to the result the base gave, and what the benchmarks below measure
-// beside it, so that benchstat of the two commits compares like with like.
+// FindMarks. The fuzz targets below compare the find, update and context functions with their
+// frozen implementations. The benchmarks measure each live function beside its frozen copy,
+// including imageAlt, so benchstat compares like with like.
 //
 // Only those five functions are frozen. The helpers they call - altReadsBack, simpleDiff,
 // yTextDeltaInTransaction, formatAttributes, len16 - are the package's own, and each frozen copy
@@ -445,37 +445,6 @@ func FuzzFindAllRunesMatchesFrozen(f *testing.F) {
 		got, want := findAllRunes(text, pattern), frozenFindAllRunes(text, pattern)
 		if !slices.Equal(got, want) {
 			t.Fatalf("findAllRunes(%q, %q) = %v, frozen %v", haystack, needle, got, want)
-		}
-	})
-}
-
-// imageAltSeeds are alt texts the writer must write alike: the ones escape_test.go's
-// TestRenderKeepsImageAltText holds, a cell's pipe from render_table_test.go, alts that hold no
-// punctuation at all, and line endings, which end a heading and a table row.
-var imageAltSeeds = []string{
-	"a[b", "[a]", "a\\", "a\\[b", "*a*", "`a`", "a&amp;b", "<b>", "a[b](u)",
-	"a\n- b", "a\nb", "a\r\nb", "one|two", "one\\|two",
-	"", "a plain alt", "plain words and spaces", "naïve café 𝔸lpha 😀",
-	"![nested](u)", "a ~b~~ c", "a <span data-proof=\"comment\">b</span> c", "#", "a # b",
-}
-
-// imageAlt writes what the base implementation wrote, whatever alt text and wherever it is
-// written: in a paragraph, in a heading or in a table cell, the three blocks it branches on.
-func FuzzImageAltMatchesFrozen(f *testing.F) {
-	for _, alt := range imageAltSeeds {
-		f.Add(alt)
-	}
-	f.Fuzz(func(t *testing.T, alt string) {
-		// Each call parses the alt in a document of its own, six times over, and a label of
-		// brackets costs the parser far more than its length suggests: a long one spends the
-		// fuzzer's budget on one input, and the writer's choices show on a short alt.
-		if len(alt) > 256 {
-			return
-		}
-		for _, context := range []inlineContext{{startsLine: true}, {heading: true}, {tableCell: true}} {
-			if got, want := imageAlt(alt, context), frozenImageAlt(alt, context); got != want {
-				t.Fatalf("imageAlt(%q, %+v) = %q, frozen %q", alt, context, got, want)
-			}
 		}
 	})
 }

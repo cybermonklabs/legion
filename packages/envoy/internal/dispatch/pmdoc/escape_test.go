@@ -498,6 +498,53 @@ func TestRenderKeepsImageAltText(t *testing.T) {
 	}
 }
 
+// Encoding a CR LF's LF as a reference must not strand its CR as a raw lone line ending.
+// Images keep the original alt value when their Markdown is stored and read back, including in
+// headings and table cells, where a raw line ending would split the block or row.
+func TestRenderKeepsCRLFImageAltTextWithoutLoneCR(t *testing.T) {
+	t.Parallel()
+	const alt = "a\r\nb"
+	for _, row := range []struct{ name, markdown string }{
+		{"paragraph", "![seed](u)\n"},
+		{"heading", "# ![seed](u)\n"},
+		{"table", "| image |\n| - |\n| ![seed](u) |\n"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			doc, err := Parse(row.markdown)
+			if err != nil {
+				t.Fatal(err)
+			}
+			Walk(doc, func(node *Node) bool {
+				if node.Type == "image" {
+					image := attrsOf[ImageAttrs](node.Attrs.Core)
+					image.Alt = Some(alt)
+					node.Attrs.Core = image
+				}
+				return true
+			})
+			markdown := mustRender(t, doc)
+			if strings.Contains(strings.ReplaceAll(markdown, "\r\n", ""), "\r") {
+				t.Errorf("Render() stores a raw lone CR: %q", markdown)
+			}
+			back, err := ParseRendering(markdown)
+			if err != nil {
+				t.Fatalf("ParseRendering(%q): %v", markdown, err)
+			}
+			var alts []string
+			Walk(back, func(node *Node) bool {
+				if node.Type == "image" {
+					alts = append(alts, attrsOf[ImageAttrs](node.Attrs.Core).Alt.Value())
+				}
+				return true
+			})
+			if len(back.Children) != 1 || back.Children[0].Type != doc.Children[0].Type || len(alts) != 1 || alts[0] != alt {
+				t.Errorf("Render() = %q, read back as %d blocks with alts %q, want one %s with alt %q",
+					markdown, len(back.Children), alts, doc.Children[0].Type, alt)
+			}
+		})
+	}
+}
+
 // A paragraph's second line of dashes or equals signs underlines its first into a heading, so
 // the escape applies to a marker line anywhere in the paragraph, not only its first.
 func TestRenderEscapesSetextUnderlinesInsideParagraphs(t *testing.T) {
