@@ -128,9 +128,12 @@ function startFront(state: string, phase: FrontPhase): Front {
         if (pathname === "/connz") connz ??= body;
         return new Response(body, { status: answer.status });
       } catch (error) {
-        return new Response(`the stop probe's front could not read the real monitor: ${reason(error)}`, {
-          status: 502,
-        });
+        return new Response(
+          `the stop probe's front could not read the real monitor: ${reason(error)}`,
+          {
+            status: 502,
+          }
+        );
       }
     },
   });
@@ -182,7 +185,10 @@ function recordedMonitor(state: string | undefined): string | null {
  * says. It calls `stop` at most twice on every path and removes no container of its own: a
  * container a failed probe leaves is the row's to remove.
  */
-async function probe(argument: string | undefined, env: NodeJS.ProcessEnv): Promise<StopProbeReport> {
+async function probe(
+  argument: string | undefined,
+  env: NodeJS.ProcessEnv
+): Promise<StopProbeReport> {
   const started = performance.now();
   let report: StopProbeReport;
   const reached: Partial<StopProbeResult> = {};
