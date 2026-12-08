@@ -214,7 +214,7 @@ func NewNatsService(ctx *pulumi.Context, name string, args *NatsServiceArgs, opt
 		return nil, err
 	}
 
-	logGroup, err := newLogGroup(ctx, name, s.logGroupName, s.logRetentionDays, tags(name), child)
+	logGroup, err := newLogGroup(ctx, name+"-log-group", s.logGroupName, s.logRetentionDays, tags(name), child)
 	if err != nil {
 		return nil, err
 	}

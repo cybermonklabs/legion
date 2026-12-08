@@ -1,7 +1,6 @@
 package aws
 
 import (
-	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ec2"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/ecs"
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/iam"
@@ -39,13 +38,6 @@ func newNamedRole(ctx *pulumi.Context, logical string, r namedRole, child []pulu
 func attachTaskExecutionPolicy(ctx *pulumi.Context, logical string, role *iam.Role, child []pulumi.ResourceOption) (*iam.RolePolicyAttachment, error) {
 	return iam.NewRolePolicyAttachment(ctx, logical, &iam.RolePolicyAttachmentArgs{
 		Role: role.Name, PolicyArn: pulumi.String(ecsTaskExecutionPolicy),
-	}, child...)
-}
-
-// newEcsLogGroup registers logical, the log group /ecs/<group> kept days days.
-func newEcsLogGroup(ctx *pulumi.Context, logical, group string, days int, tags pulumi.StringMap, child []pulumi.ResourceOption) (*cloudwatch.LogGroup, error) {
-	return cloudwatch.NewLogGroup(ctx, logical, &cloudwatch.LogGroupArgs{
-		Name: pulumi.String("/ecs/" + group), RetentionInDays: pulumi.Int(days), Tags: tags,
 	}, child...)
 }
 

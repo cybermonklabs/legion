@@ -128,7 +128,7 @@ func (b *brokerBuild) place() onceTaskPlace {
 }
 
 func (b *brokerBuild) logGroup(part, group string, days int, service string) (*cloudwatch.LogGroup, error) {
-	return newEcsLogGroup(b.ctx, b.s.logical(part), group, days, b.tags(service), b.child)
+	return newLogGroup(b.ctx, b.s.logical(part), "/ecs/"+group, days, b.tags(service), b.child)
 }
 
 // alarmOn registers logical, paging and clearing on the alarm topic, tagged service tagService

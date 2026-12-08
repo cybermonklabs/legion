@@ -290,7 +290,7 @@ func newRunOnce(ctx *pulumi.Context, logical string, place onceTaskPlace, task *
 
 // logGroup registers <name>-<part>, the log group /ecs/<group> kept days days.
 func (b *dispatchBuild) logGroup(part, group string, days int, service string) (*cloudwatch.LogGroup, error) {
-	return newEcsLogGroup(b.ctx, b.s.logical(part), group, days, b.tags(service), b.child)
+	return newLogGroup(b.ctx, b.s.logical(part), "/ecs/"+group, days, b.tags(service), b.child)
 }
 
 // environment, secretFrom, awslogs and mountAt are a container definition's parts, as json.dumps

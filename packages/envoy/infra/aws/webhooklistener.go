@@ -185,7 +185,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 		return nil, err
 	}
 
-	logGroup, err := newLogGroup(ctx, name, s.logGroupName, s.logRetentionDays, tags, child)
+	logGroup, err := newLogGroup(ctx, name+"-log-group", s.logGroupName, s.logRetentionDays, tags, child)
 	if err != nil {
 		return nil, err
 	}
