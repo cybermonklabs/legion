@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  Load-test summaries include each advisory lock's count and share of waits at most 50 ms,
+  computed from the wait histogram's bucket counts. The Advisory locks table displays that
+  share as a percentage, rounded down to two decimal places. A missing reading displays as
+  `-`, not zero. Existing wait and hold percentile fields keep their millisecond units.
+time: 2026-12-08T00:58:17Z
+custom:
+    Issue: pr6825
