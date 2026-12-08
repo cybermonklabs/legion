@@ -44,7 +44,10 @@ def failure_sites($name):
      ["data_disk_test.go:69", "data_disk_test.go:259", "data_disk_test.go:260"],
    "TestARefusedDataDiskIsNeverFormattedOnALaterBoot":
      ["data_disk_test.go:69", "data_disk_test.go:286", "data_disk_test.go:287"],
-   "TestTailnetServiceAdvertiserExitsOnSIGTERM": ["tailnet_service_test.go:316"],
+   # shell_test.go:92 is the cmd.Cancel of shellCommandUntilTheTestDeadline, outside the pinned
+   # files. It shares untilTheTestDeadline with testwait.Until at :316, so an advertiser that
+   # never writes sleep-pid fails at both.
+   "TestTailnetServiceAdvertiserExitsOnSIGTERM": ["shell_test.go:92", "tailnet_service_test.go:316"],
    "TestTailnetServiceIsReadyOnlyOnceApproved":
      ["tailnet_service_test.go:340", "tailnet_service_test.go:346", "tailnet_service_test.go:349"],
    "TestTailnetServiceRecoversAStuckAdvertisement": ["tailnet_service_test.go:362", "tailnet_service_test.go:373"],
