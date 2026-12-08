@@ -197,7 +197,7 @@ A response without `next_after` is an older broker's complete answer, replacing 
 Without `limit`, `GET /v1/pending` returns the complete list only when at most 100 visible requests match, with no `next_after`.
 More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member; send `limit` and follow `next_after` instead.
 `after` without `limit`, or a malformed or differently scoped cursor, is `400 PAGE_INVALID`.
-While this cap serves, do not roll Dispatch back below the release whose broker client sends `limit` and follows every `next_after`.
+Before changing serving versions, follow [the pending-list rollback rule](/legion/broker/operate/#pending-list-paging-and-rollback).
 A visibility-read failure fails an explicit page, rather than claiming that unseen records end the list.
 The following example uses only the local stack's authorized caller.
 `curl -H @-` keeps its token off command lines:

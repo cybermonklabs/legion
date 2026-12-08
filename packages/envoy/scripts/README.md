@@ -96,9 +96,11 @@ without a broker, database or build.
 ## pending-cap-check.sh
 
 Builds immutable stack and mutant binaries, drives the broker and Dispatch as real processes, and saves redacted paging, statement-plan, reader-identity and production evidence.
-It needs Bash 5.1, jq, Bun, curl, psql and git; `build` also needs Go, tar, patch and sha256sum.
+It needs Bash 5.1, jq, Bun, curl, psql, git, GNU coreutils (`dd` with `iflag=skip_bytes`, `stat` and `sha256sum`); `build` also needs Go, tar and patch.
 Run `build`, `capture`, `run` and `controls` outside an issue pod.
 The runtime commands use `dev-stack.sh --binaries`, its disposable databases, its dev issuer and its Dispatch dev sign-in.
+Live deployment reads need `gh` for the apply record and pin, `kubectl` for the rollout, and `gcloud` for the complete production log window.
+Registry capture needs the Docker CLI with buildx, externally when unavailable locally; it runs only `imagetools inspect`, with no daemon, container execution or pin write.
 
 ```bash
 bash packages/envoy/scripts/pending-cap-check.sh build --source-root "$PWD" --out "$TMPDIR/pending-cap-bin"
@@ -122,28 +124,60 @@ No server-wide or template-database setting changes.
 
 `run` checks 0, 1, 99, 100, 101 and 251 records, equal-timestamp ties, another approver and mixed pending/expired rows.
 It compares ordered record ids, all v2 pagination metadata, the actual judge helper and both documented procedures, the approval page's 100 forms and exact 151 unshown, and the shared relay predicate.
-Each route-call statement window records the broker's executed list statements and top-node shared hit plus read blocks.
+Each route-call window retains every auto_explain statement and top-node shared hit plus read blocks, with a summary of their sum.
+Every statement and the call total must read fewer than 50 shared blocks, including continuations past hidden candidates.
+Only the exact harness sentinel statement is excluded from the total; unrelated background work in a process window may conservatively fail a call but cannot make it pass.
 An unmarked read over 100 must answer `409 PENDING_PAGING_REQUIRED`; a complete-list read or count before that refusal fails the trace assertion.
 `capture` shares this driver and then boots a brokerless Dispatch wrapper, which unsets only the two broker-client settings, to capture v1's `null`.
 Raw tokens, cookies, process logs, query parameters and secret names stay in the run's temporary directory.
 Evidence keeps record ids, counts, SQL plans, binary identities and predicate-redacted request lines as steps finish.
+Each scenario and positive-control run resets its own properties and replay manifest before boot; reusing its evidence directory cannot reuse an earlier verdict.
+The tie fixture fails unless all intended boundary rows share their timestamp, and its signed requests must still traverse completely.
 
 Each patch declares its scenario and causal assertions.
 A mutant is caught only after the stack booted, the corpus seeded and the scenario completed, with every declared failing assertion observed to fail and every declared passing assertion observed to pass.
 Boot or seed failure is UNKNOWN, never a catch.
+All ten mutant identities and declarations must match the patch files before any control stack boots.
+Every mutant is compiled during `build`, not merely checked for patch application, with its retained build log printed on failure.
 The healthy positive controls require a scopeless token's 403 to remain pending and a dismiss POST to be skipped.
 `proof-control` checks the predicate's committed captured cases and replays any control lines saved under its evidence directory.
 
-`readers --inventory-source packages/envoy/internal/textcheck/pending_readers_test.go --evidence DIR` expands the single reader inventory into one evidence row per member.
-`--required-commit SHA` defaults to the source checkout's HEAD.
+`readers --inventory-source packages/envoy/internal/textcheck/pending_readers_test.go --required-commit SHA --evidence DIR` expands the single reader inventory into one evidence row per member.
+Supply the compatible-reader expansion's actual merge commit on main, not the stacked branch SHA (the merge queue squashes) and not the cap checkout's HEAD.
+`PENDING_READER_COMMIT` is an alternative to `--required-commit`; omitting both or giving no full SHA is usage, before any network read.
+`reader-source.json` retains that explicit source receipt, and every member records whether it exists at that source.
+Operator procedures retain their inventory reason, released source and actual traversal test instead of being called non-readers.
 `production --merge SHA --infra-merge SHA --evidence DIR` checks serving identities, the pinned broker rollout and the complete post-apply log window.
 Both require the deployment inputs listed by `--help`; no private deployment name is a default.
 `PENDING_APPLY_RECORD_PATH` is the deploy repository's apply-record reader, and `PENDING_INFRA_MERGE` selects an optional apply read for `readers`.
-Registry identity is open when `docker buildx imagetools` is absent; it is never replaced by a guessed label.
+Capture the pinned image externally, then bring the directory back unchanged:
+
+```bash
+bash packages/envoy/scripts/pending-cap-check.sh registry-capture \
+  --image "$PINNED_BROKER_IMAGE" --evidence "$TMPDIR/pending-registry"
+bash packages/envoy/scripts/pending-cap-check.sh readers \
+  --inventory-source "$PWD/packages/envoy/internal/textcheck/pending_readers_test.go" \
+  --required-commit "$COMPATIBLE_READER_MERGE_ON_MAIN" \
+  --registry-evidence "$TMPDIR/pending-registry" --evidence "$TMPDIR/pending-readers"
+bash packages/envoy/scripts/pending-cap-check.sh production \
+  --merge "$CAP_MERGE_ON_MAIN" --infra-merge "$BROKER_PIN_MERGE_ON_MAIN" \
+  --registry-evidence "$TMPDIR/pending-registry" --evidence "$TMPDIR/pending-production"
+```
+
+The receipt binds the exact image and digest to the raw manifest's sha256, capture time and the labels of every real platform; only `unknown/unknown` attestations are skipped.
+Every platform must name this repository's canonical public source and the same full revision.
+Only the pin digest and real platform descriptor digests qualify as serving images, never attestation digests.
+Without a receipt, a live caller with Docker can capture the same documents; with no Docker and no receipt, identity stays pending.
 Production additionally requires the Dispatch log namespace and container so the window cannot mix another deployment's traffic.
-`--from-captured DIR` reads `health.json`, `apply-record.txt`, `pin.txt`, optional `image.json` and `image-manifest.json`; production also reads `deployment.json`, `pods.json`, `window.json` (`read_at`, `fleet_observed_at`) and `dispatch-lines.jsonl`.
+It records the fleet observation at the health read, verifies rollout, then closes the interval at a later read time.
+Preserve the same production evidence directory across looks to reuse its first observed compatible fleet timestamp; no earlier timestamp is inferred.
+Old or unproved serving builds and empty or refused-only traffic remain pending; a proved reverted rollout or a selected 409 or bad 200 fails.
+`--from-captured DIR` reads `health.json`, `apply-record.txt`, `pin.txt`, `deployment.json` and a complete `pods.json`; registry documents come from `--registry-evidence` or `DIR/registry`.
+Production also reads `window.json` (`read_at`, `fleet_observed_at`) and `dispatch-lines.jsonl`.
+`observations.jsonl` records the exact argv, start and end times and exit status of each external or captured-document read; the registry's original capture time remains in its retained receipt.
 `pending-cap-check.test.sh` exercises these parsers and verdict precedence without a stack.
 Exit 0 means pass, 1 a failure, 2 usage and 3 pending or unread; failure takes precedence over pending.
+The relay predicate proves traversal only for a configured broker: brokerless v1's valid `200 null` has zero pages and is not a qualifying production traversal.
 
 ## Pending-reader developer cases
 

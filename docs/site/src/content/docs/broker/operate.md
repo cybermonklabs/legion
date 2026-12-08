@@ -1733,13 +1733,16 @@ The [approval guide](/legion/broker/guides/approve-a-request/) has a complete pa
 Without `limit`, at most 100 visible matches is a complete `200` answer with no `next_after`.
 More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member, never a successful first page.
 The overflow probe stops after 101 visible matches; it does not count or materialize the complete list.
+Each page call and the unmarked overflow-probe call must read fewer than 50 shared hit plus read blocks in total across all executed statements, including batches past hidden candidates.
 The broker approval page still reads the complete in-process list: 251 eligible records means 100 decision forms and exactly 151 unshown.
 Dispatch still relays the complete list.
 
 **While the cap serves, do not roll Dispatch back below the release whose broker client sends `limit` and follows every `next_after`.**
 Read Dispatch's `/healthz` and require both `commit` and a non-null `fleet_commit` to descend from that reader release before deploying the cap.
 An HTTP `200` from the relay alone does not prove that the serving reader traverses pages.
-`packages/envoy/scripts/pending-cap-check.sh readers` records each inventoried reader's identity and compatibility.
+`packages/envoy/scripts/pending-cap-check.sh readers --required-commit "$COMPATIBLE_READER_MERGE_ON_MAIN"` records each inventoried reader's identity and compatibility, using the reader release's actual merge commit on main, never the cap checkout's HEAD.
+Its required inventory and evidence arguments, deployment inputs and bound registry receipt are documented in `packages/envoy/scripts/README.md`.
+This traversal proof applies to a configured broker: brokerless v1's valid `200 null` records zero pages and is not a qualifying production traversal.
 
 ## Rolling back past the project tags
 

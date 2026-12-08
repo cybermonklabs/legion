@@ -179,7 +179,7 @@ An empty string ends traversal, including a full final page.
 An older broker sends no `next_after` and answers the complete list, replacing any accumulated prefix.
 Without `limit`, `GET /v1/pending` answers the complete list only at 100 visible matches or fewer.
 More than 100 is `409 PENDING_PAGING_REQUIRED`, with no `pending` member; send `limit` and follow every `next_after`.
-While this cap serves, do not roll Dispatch back below the release whose broker client traverses those explicit pages.
+Before changing serving versions, follow [the pending-list rollback rule](/legion/broker/operate/#pending-list-paging-and-rollback).
 The approval page independently reads the complete list and prints at most 100 decisions with an exact count of the requests left unshown.
 Run this procedure in Bash with the stack's exports:
 

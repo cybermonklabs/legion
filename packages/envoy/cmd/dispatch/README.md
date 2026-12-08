@@ -6916,7 +6916,8 @@ Each item below names a field of the line, then what it holds.
   `pending_rows` is the rows of the list Dispatch held after its last broker page, `pending_pages` the broker pages it read and decoded, and `pending_continuation_left` is `true` where the last of those pages named a `next_after` Dispatch did not follow, because the next page failed or the request ended.
   A `/api/v2` line reports the whole broker read, which each of its offset pages repeats, and not the rows of the page it answered; a `/api/v1` line of a Dispatch with no broker reads `0`, `0` and `false` beside its `null` answer.
   The three carry no id, no login and no part of a body.
-  A healthy relay that answers `200` names at least one page and `false`; `scripts/e2e/pending-relay-predicate.sh` at the repository root reads them (`scripts/e2e/README.md`).
+  A healthy relay of a configured broker that answers `200` names at least one page and `false`; `scripts/e2e/pending-relay-predicate.sh` at the repository root reads them (`scripts/e2e/README.md`).
+  Brokerless v1's valid `200 null` is not a qualifying production traversal.
 
 - `web_build`
 

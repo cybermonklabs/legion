@@ -4,7 +4,7 @@
 # must pass: unmarked-statements
 --- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
 +++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -94,4 +94,4 @@
+@@ -89,4 +89,4 @@
 -	if beyond != "" {
 +	if beyond != "" && false {
  		writeError(w, http.StatusConflict, "PENDING_PAGING_REQUIRED", "more than 100 requests match; send limit, then send each next_after as after until next_after is empty")

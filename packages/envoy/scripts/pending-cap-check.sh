@@ -9,16 +9,19 @@ PARSER="$ROOT/scripts/e2e/lib/pending-cap-evidence.ts"
 PREDICATE="$ROOT/scripts/e2e/pending-relay-predicate.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/pg-url.sh
 . "$SCRIPT_DIR/lib/pg-url.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/stack-entries.sh
+. "$SCRIPT_DIR/lib/stack-entries.sh"
 
 usage() {
 	cat <<'EOF'
 usage: pending-cap-check.sh build --source-root DIR --out DIR
        pending-cap-check.sh capture|run|controls --binaries DIR --evidence DIR
        pending-cap-check.sh proof-control --evidence DIR
-       pending-cap-check.sh readers --inventory-source FILE --evidence DIR
-                            [--source-root DIR --required-commit SHA --from-captured DIR]
+       pending-cap-check.sh registry-capture --image REF --evidence ABS_DIR
+       pending-cap-check.sh readers --inventory-source FILE --required-commit SHA --evidence DIR
+                            [--source-root DIR --registry-evidence ABS_DIR --from-captured DIR]
        pending-cap-check.sh production --merge SHA --infra-merge SHA --evidence DIR
-                            [--source-root DIR --from-captured DIR]
+                            [--source-root DIR --registry-evidence ABS_DIR --from-captured DIR]
 
 build/run/capture/controls belong outside an issue pod. Runtime modes require
 LEGION_TEST_PG_DSN (or BROKER_TEST_DATABASE_URL), a superuser on disposable PostgreSQL 18,
@@ -31,8 +34,11 @@ Live apply reads also require PENDING_APPLY_RECORD_PATH (the deploy repo's reade
 production additionally requires PENDING_LOG_PROJECT, PENDING_LOG_BUCKET,
 PENDING_LOG_LOCATION, PENDING_LOG_VIEW, PENDING_DISPATCH_NAMESPACE and
 PENDING_DISPATCH_CONTAINER. --from-captured reads documents instead of network services.
-readers uses PENDING_INFRA_MERGE when set. It needs registry inspection for the broker
-identity; no docker buildx means open, never a guessed image revision.
+readers uses PENDING_INFRA_MERGE when set. Its required source is the compatible-reader
+merge commit on main, supplied by --required-commit or PENDING_READER_COMMIT, never cap HEAD.
+registry-capture runs only Docker CLI/buildx imagetools reads, externally when the caller has
+no Docker. Pass its bound receipt to readers/production with --registry-evidence.
+No Docker and no receipt means pending, never a guessed image revision.
 All directory arguments must be absolute. --help exits 0.
 Exit 0: pass; 1: contradiction, failed assertion or failed evidence; 2: usage;
 3: pending/unread (including an unjudged control). A failure takes precedence over pending.
@@ -52,6 +58,25 @@ patch_headers() {
 	 binary: ([.[]|select(startswith("# binary: "))|ltrimstr("# binary: ")] | if length==1 then .[0] else "" end),
 	 must_fail: [.[]|select(startswith("# must fail: "))|ltrimstr("# must fail: ")],
 	 must_pass: [.[]|select(startswith("# must pass: "))|ltrimstr("# must pass: ")]}' <"$1"
+}
+mutant_declarations() {
+	local patch_file name declaration
+	for patch_file in "$SOURCE_ROOT/packages/envoy/scripts/testdata/pending-cap-mutants/"*.patch; do
+		name="${patch_file##*/}"; name="${name%.patch}"
+		[[ "$name" =~ ^[a-z0-9-]+$ ]] || return 1
+		declaration="$(patch_headers "$patch_file")" || return 1
+		jq -ce --arg name "$name" 'select((.binary=="broker" or .binary=="dispatch") and (.check|length>0) and (.must_fail|length>0))|.+{name:$name}' <<<"$declaration" || return 1
+	done
+}
+begin_run() {
+	mkdir -p "$EVIDENCE" || return 1
+	: >"$EVIDENCE/properties.jsonl"
+	: >"$EVIDENCE/replay-cases.jsonl"
+}
+build_failed() {
+	printf 'pending-cap-check: %s %s failed; retained log: %s\n' "$1" "$2" "$3" >&2
+	cat "$3" >&2
+	return 1
 }
 property() { # <property> <assertion command...>; observations accumulate even after a failed assertion
 	local name="$1" status=PASS; shift
@@ -82,12 +107,19 @@ build_mode() (
 	trap 'rm -rf "$work"' EXIT
 	mkdir -p "$OUT/mutants" || return 1
 	SOURCE_COMMIT="$(git -C "$SOURCE_ROOT" rev-parse HEAD)" || return 1
+	mutant_declarations >"$work/declarations.jsonl" || return 1
+	jq -se 'length==10 and ([.[].name]|unique|length)==10' "$work/declarations.jsonl" >/dev/null || return 1
 	printf '[]\n' >"$work/binaries.json"
-	local entries=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch listener=./cmd/listener
-		agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe requestseed=./internal/cipher/ciphertest/requestseed)
+	local entries=("${STACK_ENTRIES[@]}" requestseed=./internal/cipher/ciphertest/requestseed) packages=()
 	for entry in "${entries[@]}"; do
-		binary="${entry%%=*}"; package="${entry#*=}"
-		(cd "$SOURCE_ROOT/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags "-X main.buildCommit=$SOURCE_COMMIT" -o "$OUT/$binary" "$package") || return 1
+		printf 'pending-cap-check: building head %s\n' "${entry%%=*}"
+		packages+=("${entry#*=}")
+	done
+	(cd "$SOURCE_ROOT/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags "-X main.buildCommit=$SOURCE_COMMIT" -o "$OUT/" "${packages[@]}") >"$OUT/build.txt" 2>&1 ||
+		{ build_failed head build "$OUT/build.txt"; return 1; }
+	for entry in "${entries[@]}"; do
+		binary="${entry%%=*}"; package="${entry#*=}"; package="${package##*/}"
+		[[ "$binary" == "$package" ]] || mv "$OUT/$package" "$OUT/$binary" || return 1
 		record="$(binary_record "$OUT/$binary" '')" || return 1
 		jq --argjson record "$record" '.+[$record]' "$work/binaries.json" >"$work/next.json" && mv "$work/next.json" "$work/binaries.json" || return 1
 	done
@@ -98,10 +130,13 @@ build_mode() (
 		jq -e '(.binary=="broker" or .binary=="dispatch") and (.check|length>0) and (.must_fail|length>0)' <<<"$declaration" >/dev/null || return 1
 		binary="$(jq -r .binary <<<"$declaration")"; package=./cmd/cipherd
 		[[ "$binary" != dispatch ]] || package=./cmd/dispatch
+		printf 'pending-cap-check: building mutant %s (%s)\n' "$name" "$binary"
 		target="$work/$name"; mkdir -p "$target/packages/envoy" "$OUT/mutants/$name" || return 1
 		tar -C "$SOURCE_ROOT/packages/envoy" --exclude='./internal/cipher/proxyrules/lean/.lake' -cf - . | tar -C "$target/packages/envoy" -xf - || return 1
-		patch -p1 --batch --forward -d "$target" -i "$patch_file" >"$OUT/mutants/$name/build.txt" 2>&1 || return 1
-		(cd "$target/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags "-X main.buildCommit=$SOURCE_COMMIT" -o "$OUT/mutants/$name/$binary" "$package") >>"$OUT/mutants/$name/build.txt" 2>&1 || return 1
+		patch -p1 --batch --forward -d "$target" -i "$patch_file" >"$OUT/mutants/$name/build.txt" 2>&1 ||
+			{ build_failed "$name" patch "$OUT/mutants/$name/build.txt"; return 1; }
+		(cd "$target/packages/envoy" && CGO_ENABLED=0 GOWORK=off go build -trimpath -ldflags "-X main.buildCommit=$SOURCE_COMMIT" -o "$OUT/mutants/$name/$binary" "$package") >>"$OUT/mutants/$name/build.txt" 2>&1 ||
+			{ build_failed "$name" build "$OUT/mutants/$name/build.txt"; return 1; }
 		cp "$patch_file" "$OUT/mutants/$name/mutation.patch" || return 1
 		record="$(binary_record "$OUT/mutants/$name/$binary" "$OUT/mutants/$name/mutation.patch")" || return 1
 		jq --argjson binary "$record" --argjson declaration "$declaration" --arg name "$name" '.+[$declaration+{name:$name,binary_record:$binary}]' "$work/mutants.json" >"$work/next.json" && mv "$work/next.json" "$work/mutants.json" || return 1
@@ -191,13 +226,19 @@ expected() {
 }
 # Timestamp edits stay within the signature's 60s skew; the trigger is bypassed only in this transaction.
 tie_boundary() {
-	broker_sql -v boundary="$1" <<'SQL'
+	broker_sql -At -v boundary="$1" -v approver="$AGENT_SECRETS_APPROVER" <<'SQL'
 begin;
 set local session_replication_role = replica;
-with ranked as (select id,created_at,row_number() over(order by created_at desc,id desc) n from credential_requests where approver='ada@example.com'),
- ties as (select * from ranked where n between :boundary-2 and :boundary+2),
- stamp as (select min(created_at) at from ties having max(created_at)-min(created_at)<interval '20 seconds')
-update credential_requests set created_at=stamp.at from stamp where id in(select id from ties);
+create temporary table boundary_ties on commit drop as
+ with ranked as (select id,created_at,row_number() over(order by created_at desc,id desc) n from credential_requests where approver=:'approver')
+ select * from ranked where n between :boundary-2 and :boundary+2;
+-- A slow seed must fail fixture setup, not silently skip the required ties.
+select 1 / ((count(*)=5 and max(created_at)-min(created_at)<interval '20 seconds')::integer) from boundary_ties;
+update credential_requests set created_at=(select min(created_at) from boundary_ties) where id in(select id from boundary_ties);
+select 1 / ((count(*)=5 and count(distinct cr.created_at)=1)::integer)
+ from credential_requests cr join boundary_ties t on t.id=cr.id;
+with ranked as (select created_at,row_number() over(order by created_at desc,id desc) n from credential_requests where approver=:'approver')
+ select 1 / ((count(*)=5 and count(distinct created_at)=1)::integer) from ranked where n between :boundary-2 and :boundary+2;
 commit;
 SQL
 }
@@ -211,16 +252,30 @@ redact_body() {
 }
 # A sentinel on a traced connection is acknowledged only after its auto_explain entry is written.
 trace_begin() { TRACE_OFFSET="$(stat -c %s "$PENDING_CAP_PG_LOG")"; }
-trace_end() {
-	local name="$1" marker="pending_cap_end_${BASHPID}_${RANDOM}" deadline=$((SECONDS+10))
-	broker_sql -Atc "select '$marker'" >/dev/null || return 1
+wait_window() {
+	local file="$1" offset="$2" dest="$3" pattern="$4" deadline=$((SECONDS+10))
 	while :; do
-		dd if="$PENDING_CAP_PG_LOG" bs=1 skip="$TRACE_OFFSET" status=none >"$WORK/pg-window.txt" || return 1
-		grep -q "$marker" "$WORK/pg-window.txt" && break
+		dd if="$file" bs=64K iflag=skip_bytes skip="$offset" status=none >"$dest" || return 1
+		grep -Eq "$pattern" "$dest" && return
 		((SECONDS<deadline)) || return 1
 		sleep 0.05
 	done
+}
+call_statements() {
+	jq -se '
+	  map(select(.harness_marker|not)) |
+	  length>0 and any(.[];.list) and
+	  all(.[];.shared_blocks<50 and (.counts|not)) and
+	  all(.[]|select(.list);.bounded and .rows<=101) and
+	  (map(.shared_blocks)|add)<50' "$1"
+}
+trace_end() {
+	local name="$1" marker="pending_cap_end_${BASHPID}_${RANDOM}"
+	broker_sql -Atc "select '$marker'" >/dev/null || return 1
+	wait_window "$PENDING_CAP_PG_LOG" "$TRACE_OFFSET" "$WORK/pg-window.txt" "$marker" || return 1
 	bun "$PARSER" plans "$WORK/pg-window.txt" >"$EVIDENCE/$name-statements.jsonl" || return 1
+	jq -s 'map(select(.harness_marker|not))|{statements:length,list_statements:map(select(.list))|length,shared_blocks:(map(.shared_blocks)|add//0)}' \
+		"$EVIDENCE/$name-statements.jsonl" >"$EVIDENCE/$name-call.json" || return 1
 }
 broker_get() {
 	local dest="$1" shape="$2" limit="$3" after="$4"; shift 4
@@ -230,6 +285,22 @@ broker_get() {
 	[[ -z "$after" ]] || query+=(--data-urlencode "after=$after")
 	HTTP="$(curl -sS --max-time 15 -o "$dest" -w '%{http_code}' -H @<(printf 'Authorization: Bearer %s' "$(cat "$AGENT_SECRETS_ACCOUNT_TOKEN_FILE")") --get "$AGENT_SECRETS_URL/v1/pending" "${query[@]}")" || return 1
 	[[ "$HTTP" != 000 ]]
+}
+verify_signed_fixture() {
+	local after="" pages=0
+	expected states "$WORK/fixture-expected.json" || return 1
+	printf '[]\n' >"$WORK/fixture-ids.json"
+	while :; do
+		pages=$((pages+1)); ((pages<=30)) || return 1
+		broker_get "$WORK/fixture-page.json" states 100 "$after" || return 1
+		[[ "$HTTP" == 200 ]] || return 1
+		jq --slurpfile page "$WORK/fixture-page.json" '.+[$page[0].pending[].record_id]' "$WORK/fixture-ids.json" >"$WORK/fixture-next.json" &&
+			mv "$WORK/fixture-next.json" "$WORK/fixture-ids.json" || return 1
+		after="$(jq -er '.next_after|select(type=="string")' "$WORK/fixture-page.json")" || return 1
+		[[ -n "$after" ]] || break
+	done
+	jq -ne --slurpfile got "$WORK/fixture-ids.json" --slurpfile want "$WORK/fixture-expected.json" \
+		'$got[0]==$want[0] and ($got[0]|length)==($got[0]|unique|length)'
 }
 traverse() {
 	local shape="$1" limit="$2" prefix="$3" want="$4" after="" pages=0 valid=true
@@ -242,7 +313,7 @@ traverse() {
 		redact_body "$WORK/page.json" "$EVIDENCE/$prefix-page-$pages.json" || return 1
 		if [[ "$HTTP" != 200 ]] || ! jq -e '(.pending|type=="array" and length<=100) and (.next_after|type=="string")' "$WORK/page.json" >/dev/null; then valid=false; break; fi
 		jq --slurpfile page "$WORK/page.json" '.+[$page[0].pending[].record_id]' "$WORK/ids.json" >"$WORK/next.json" && mv "$WORK/next.json" "$WORK/ids.json" || return 1
-		property explicit-statements jq -se 'length>0 and all(.[]; .bounded and (.counts|not) and .rows<=101 and .shared_blocks<50)' "$EVIDENCE/$prefix-page-$pages-statements.jsonl"
+		property explicit-statements call_statements "$EVIDENCE/$prefix-page-$pages-statements.jsonl"
 		after="$(jq -r .next_after "$WORK/page.json")"
 		[[ -n "$after" ]] || break
 	done
@@ -260,13 +331,13 @@ unmarked() {
 	redact_body "$WORK/unmarked.json" "$EVIDENCE/$prefix-unmarked.json" || return 1
 	if ((count<=100)); then
 		property unmarked-bound test "$HTTP" = 200
-		property unmarked-complete jq -e --slurpfile want "$want" 'has("next_after")|not' "$WORK/unmarked.json"
+		property unmarked-complete jq -e 'has("next_after")|not' "$WORK/unmarked.json"
 		property unmarked-complete jq -e --slurpfile want "$want" '[.pending[].record_id]==$want[0]' "$WORK/unmarked.json"
 	else
 		property unmarked-bound test "$HTTP" = 409
 		property unmarked-bound jq -e '.code=="PENDING_PAGING_REQUIRED" and (has("pending")|not)' "$WORK/unmarked.json"
 	fi
-	property unmarked-statements jq -se 'length>0 and all(.[];.bounded and (.counts|not) and .rows<=101 and .shared_blocks<50)' "$EVIDENCE/$prefix-unmarked-statements.jsonl"
+	property unmarked-statements call_statements "$EVIDENCE/$prefix-unmarked-statements.jsonl"
 }
 predicate_judged() {
 	# A violation is an assertion failure. Unreadable evidence and refused-only
@@ -274,29 +345,25 @@ predicate_judged() {
 	jq -e '.verdict=="pass" or (.verdict=="fail" and (.violations|type=="array" and length>0))' "$1" >/dev/null
 }
 relay_call() {
-	local route="$1" name="$2" offset deadline=$((SECONDS+10)) code=0
+	local route="$1" name="$2" offset
 	offset="$(stat -c %s "$DISPATCH_LOG")" || return 1
 	HTTP="$(curl -sS --max-time 20 -o "$WORK/relay.json" -w '%{http_code}' -H "Cookie: $DISPATCH_COOKIE" "$DISPATCH_URL$route")" || return 1
 	redact_body "$WORK/relay.json" "$EVIDENCE/$name-response.json" || return 1
-	while :; do
-		dd if="$DISPATCH_LOG" bs=1 skip="$offset" status=none >"$WORK/relay-lines.txt" || return 1
-		grep -q 'msg="dispatch: request"' "$WORK/relay-lines.txt" && break
-		((SECONDS<deadline)) || return 1
-		sleep 0.05
-	done
-	bash "$PREDICATE" --input "$WORK/relay-lines.txt" --expected-rows "$RELAY_ROWS" --expected-pages "$RELAY_PAGES" --redacted-out "$EVIDENCE/$name-lines.jsonl" >"$EVIDENCE/$name-predicate.json" || code=$?
+	wait_window "$DISPATCH_LOG" "$offset" "$WORK/relay-lines.txt" \
+		"msg=\"dispatch: request\" method=GET route=${route%%\?*}([[:space:]]|$)" || return 1
+	local code=0
+	bash "$PREDICATE" --input "$WORK/relay-lines.txt" --expected-rows "$TRAVERSAL_ROWS" --expected-pages "$TRAVERSAL_PAGES" --redacted-out "$EVIDENCE/$name-lines.jsonl" >"$EVIDENCE/$name-predicate.json" || code=$?
 	[[ "$code" != 2 ]] || return 1
 	predicate_judged "$EVIDENCE/$name-predicate.json" || return 1
 	# Redacted records are made into minimal handler records for proof-control's re-read.
 	jq -c '.+{msg:"dispatch: request"}' "$EVIDENCE/$name-lines.jsonl" >"$EVIDENCE/$name-replay.jsonl" || return 1
-	jq -cn --arg input "$name-replay.jsonl" --argjson rows "$RELAY_ROWS" --argjson pages "$RELAY_PAGES" --argjson exit "$code" --slurpfile answer "$EVIDENCE/$name-predicate.json" \
+	jq -cn --arg input "$name-replay.jsonl" --argjson rows "$TRAVERSAL_ROWS" --argjson pages "$TRAVERSAL_PAGES" --argjson exit "$code" --slurpfile answer "$EVIDENCE/$name-predicate.json" \
 		'{input:$input,rows:$rows,pages:$pages,exit:$exit,verdict:$answer[0].verdict}' >>"$EVIDENCE/replay-cases.jsonl" || return 1
 	property relay-status test "$HTTP" = 200
 	property relay-predicate jq -e '.verdict=="pass"' "$EVIDENCE/$name-predicate.json"
 }
 relays() {
 	local want="$1" prefix="$2" offset
-	RELAY_ROWS="$TRAVERSAL_ROWS"; RELAY_PAGES="$TRAVERSAL_PAGES"
 	relay_call '/api/v1/credential-requests?approver=me' "$prefix-v1" || return 1
 	property relay-v1-ids jq -e --slurpfile want "$want" '[.pending[].record_id]==$want[0]' "$WORK/relay.json"
 	printf '[]\n' >"$WORK/v2-ids.json"
@@ -345,7 +412,7 @@ scenario() (
 	local check="$1" broker="$2" dispatch="$3" count current=0 shape stage prefix deadline
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-run.XXXXXX")" || return 1
 	STACK_PID=""; trap 'stack_stop; rm -rf "$WORK"' EXIT
-	mkdir -p "$EVIDENCE" || return 1
+	begin_run || return 1
 	stack_start "$broker" "$dispatch" || return 3
 	seed 2 other || return 3
 	broker_sql -c "begin;set local session_replication_role=replica;update credential_requests set approver='other@example.com';commit" >/dev/null || return 3
@@ -360,6 +427,7 @@ scenario() (
 		property corpus-seeded true
 		if ((count==99 || count==251)); then tie_boundary 50 >/dev/null || return 3; fi
 		if ((count==251)); then tie_boundary 100 >/dev/null && tie_boundary 200 >/dev/null || return 3; fi
+		if ((count==99 || count==251)); then verify_signed_fixture >/dev/null || return 3; fi
 		for shape in none states; do
 			expected "$shape" "$EVIDENCE/$stage-$shape-expected.json" || return 3
 			prefix="$stage-$shape"
@@ -377,9 +445,16 @@ scenario() (
 	done
 	if [[ "$check" == all || "$check" == capture ]]; then
 		# Let the real sweeper end these requests; the states traversal must keep undismissed expired rows.
-		broker_sql -c "update requests set pending_expires_at=now()-interval '1 second' where record_id in(select id from credential_requests where approver='ada@example.com' order by created_at desc,id desc limit 7)" >/dev/null || return 3
+		broker_sql -v approver="$AGENT_SECRETS_APPROVER" <<'SQL' >/dev/null || return 3
+update requests set pending_expires_at=now()-interval '1 second'
+ where record_id in(select id from credential_requests where approver=:'approver' order by created_at desc,id desc limit 7);
+SQL
 		deadline=$((SECONDS+60))
 		until [[ "$(broker_sql -Atc "select count(*) from requests where state='expired'")" == 7 ]]; do ((SECONDS<deadline)) || return 3; sleep 0.1; done
+		expected states "$WORK/mixed-ids.json" || return 3
+		jq -e --arg approver "$AGENT_SECRETS_APPROVER" '
+		 [.[]|select(.approver==$approver)] |
+		 (map(select(.state=="expired"))|length)==7 and (map(select(.state=="pending"))|length)==244' "$WORK/corpus.json" >/dev/null || return 3
 		for shape in none states; do
 			prefix="mixed-$shape"; expected "$shape" "$EVIDENCE/$prefix-expected.json" || return 3
 			unmarked "$shape" "$prefix" "$EVIDENCE/$prefix-expected.json" || return 3
@@ -403,9 +478,10 @@ runtime_inputs() {
 positive_controls() (
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-positive.XXXXXX")" || return 1
 	STACK_PID=""; trap 'stack_stop; rm -rf "$WORK"' EXIT
+	begin_run || return 1
 	stack_start "$BINARIES/broker" "$BINARIES/dispatch" || return 3
 	seed 1 positive || return 3
-	local offset code id deadline name
+	local offset code id name method route
 	id="$(jq -er '.requests[0].record_id' "$WORK/seed-positive.json")" || return 3
 	for name in scopeless dismiss; do
 		offset="$(stat -c %s "$DISPATCH_LOG")" || return 3
@@ -416,13 +492,10 @@ positive_controls() (
 		else
 			curl -sS --max-time 15 -o "$WORK/positive.json" -X POST -H "Cookie: $DISPATCH_COOKIE" -H "Origin: $DISPATCH_URL" -H 'Content-Type: application/json' --data '{}' "$DISPATCH_URL/api/v1/credential-requests/$id/dismiss" >/dev/null || return 3
 		fi
-		deadline=$((SECONDS+10))
-		while :; do
-			dd if="$DISPATCH_LOG" bs=1 skip="$offset" status=none >"$WORK/positive.txt" || return 3
-			grep -q 'msg="dispatch: request"' "$WORK/positive.txt" && break
-			((SECONDS<deadline)) || return 3
-			sleep 0.05
-		done
+		method=GET; route=/api/v1/credential-requests
+		[[ "$name" != dismiss ]] || { method=POST; route='/api/v1/credential-requests/\{id\}/dismiss'; }
+		wait_window "$DISPATCH_LOG" "$offset" "$WORK/positive.txt" \
+			"msg=\"dispatch: request\" method=$method route=$route([[:space:]]|$)" || return 3
 		code=0
 		bash "$PREDICATE" --input "$WORK/positive.txt" --redacted-out "$EVIDENCE/$name-lines.jsonl" >"$EVIDENCE/$name-predicate.json" || code=$?
 		property "$name-predicate" test "$code" = 3
@@ -444,6 +517,11 @@ positive_controls() (
 controls_mode() (
 	runtime_inputs || return $?
 	local base="$EVIDENCE" control name declaration broker dispatch verdict status=0 code
+	mutant_declarations >"$EVIDENCE/expected-mutants.jsonl" || return 1
+	jq -e --slurpfile expected "$EVIDENCE/expected-mutants.jsonl" '
+	 ($expected|length)==10 and
+	 ([.mutants[]|{name,check,binary,must_fail,must_pass}]|sort_by(.name))==($expected|sort_by(.name))' "$BINARIES/manifest.json" >/dev/null ||
+		{ echo 'pending-cap-check: mutant manifest does not match all ten patch declarations' >&2; return 1; }
 	while IFS= read -r control; do
 		name="$(jq -er .name <<<"$control")" || return 1
 		[[ "$name" =~ ^[a-z0-9-]+$ ]] || return 1
@@ -461,7 +539,6 @@ controls_mode() (
 		printf '%s: %s\n' "$verdict" "$name"
 		case "$verdict" in MISSED) status=1 ;; UNKNOWN) [[ "$status" == 1 ]] || status=3 ;; esac
 	done < <(jq -c '.mutants[]' "$BINARIES/manifest.json")
-	[[ "$(jq '.mutants|length' "$BINARIES/manifest.json")" == 10 ]] || return 1
 	EVIDENCE="$base/positive"; mkdir -p "$EVIDENCE" || return 1
 	code=0; positive_controls || code=$?
 	if [[ "$code" == 1 ]]; then status=1; elif [[ "$code" != 0 && "$status" != 1 ]]; then status=3; fi
@@ -478,6 +555,7 @@ capture_mode() (
 	} >"$WORK/brokerless-dispatch"
 	chmod 700 "$WORK/brokerless-dispatch"
 	EVIDENCE="$base/brokerless"; mkdir -p "$EVIDENCE" || return 1
+	begin_run || return 1
 	stack_start "$BINARIES/broker" "$WORK/brokerless-dispatch" || return 3
 	binary_record "$BINARIES/dispatch" '' >"$EVIDENCE/wrapped-dispatch.json" || return 1
 	HTTP="$(curl -sS --max-time 15 -o "$WORK/brokerless.json" -w '%{http_code}' -H "Cookie: $DISPATCH_COOKIE" "$DISPATCH_URL/api/v1/credential-requests?approver=me")" || return 3
@@ -523,6 +601,64 @@ proof_control_mode() (
 	return "$failed"
 )
 
+observe_read() {
+	local started code=0 ended
+	started="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+	"$@" || code=$?
+	ended="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+	jq -cn --arg started "$started" --arg ended "$ended" --argjson exit "$code" \
+		--args '{started_at:$started,ended_at:$ended,exit:$exit,argv:$ARGS.positional}' -- "$@" >>"$EVIDENCE/observations.jsonl" || return 1
+	return "$code"
+}
+registry_capture() (
+	need docker && need sha256sum || return 2
+	[[ "$IMAGE" =~ ^[A-Za-z0-9][A-Za-z0-9._/:+-]*@sha256:[a-f0-9]{64}$ ]] ||
+		{ echo 'pending-cap-check: --image must be an image pinned by its full sha256 digest' >&2; return 2; }
+	local media platforms platform labels hash captured_at
+	mkdir -p "$EVIDENCE" || return 1
+	observe_read docker buildx imagetools inspect "$IMAGE" --format '{{json .Manifest.MediaType}}' >"$EVIDENCE/media-type.json" || return 1
+	observe_read docker buildx imagetools inspect "$IMAGE" --raw >"$EVIDENCE/image-manifest.json" || return 1
+	media="$(jq -er . "$EVIDENCE/media-type.json")" || return 1
+	printf '[]\n' >"$EVIDENCE/platforms.json"
+	case "$media" in
+		*image.index*|*manifest.list*)
+			platforms="$(observe_read docker buildx imagetools inspect "$IMAGE" --format '{{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}')" || return 1
+			for platform in $platforms; do
+				[[ "$platform" != unknown/unknown ]] || continue
+				[[ "$platform" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)?$ ]] || return 1
+				labels="$(observe_read docker buildx imagetools inspect "$IMAGE" --format "{{json (index .Image \"$platform\").Config.Labels}}")" || return 1
+				jq --arg platform "$platform" --argjson labels "$labels" '.+[{platform:$platform,labels:$labels}]' "$EVIDENCE/platforms.json" >"$EVIDENCE/next.json" &&
+					mv "$EVIDENCE/next.json" "$EVIDENCE/platforms.json" || return 1
+			done ;;
+		*image.manifest*|*distribution.manifest.v2*)
+			labels="$(observe_read docker buildx imagetools inspect "$IMAGE" --format '{{json .Image.Config.Labels}}')" || return 1
+			jq -n --argjson labels "$labels" '[{platform:"single",labels:$labels}]' >"$EVIDENCE/platforms.json" || return 1 ;;
+		*) echo 'pending-cap-check: unsupported registry media type' >&2; return 1 ;;
+	esac
+	hash="$(sha256sum "$EVIDENCE/image-manifest.json")" || return 1
+	captured_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+	jq -n --arg image "$IMAGE" --arg sha "${hash%% *}" --arg captured_at "$captured_at" \
+		--slurpfile manifest "$EVIDENCE/image-manifest.json" --slurpfile platforms "$EVIDENCE/platforms.json" \
+		'{image:$image,manifest_sha256:$sha,captured_at:$captured_at,manifest:$manifest[0],platforms:$platforms[0]}' >"$EVIDENCE/receipt.json" || return 1
+	bun "$PARSER" image "$EVIDENCE" "$IMAGE"
+)
+registry_proof() {
+	local pin="$1" directory="$REGISTRY_EVIDENCE" file
+	if [[ -z "$directory" && -n "$CAPTURED" && -d "$CAPTURED/registry" ]]; then directory="$CAPTURED/registry"; fi
+	if [[ -z "$directory" && -z "$CAPTURED" ]] && command -v docker >/dev/null 2>&1; then
+		(IMAGE="$pin"; EVIDENCE="$EVIDENCE/registry"; registry_capture) >"$WORK/registry-capture.json" || return 3
+		directory="$EVIDENCE/registry"
+	fi
+	[[ -n "$directory" ]] || return 3
+	mkdir -p "$EVIDENCE/registry" || return 1
+	for file in receipt.json image-manifest.json media-type.json platforms.json; do
+		[[ "$directory/$file" -ef "$EVIDENCE/registry/$file" ]] ||
+			observe_read cp "$directory/$file" "$EVIDENCE/registry/$file" || return 3
+	done
+	bun "$PARSER" image "$EVIDENCE/registry" "$pin" >"$WORK/registry.json" || return 3
+	cp "$WORK/registry.json" "$EVIDENCE/registry.json" &&
+		cp "$EVIDENCE/registry/image-manifest.json" "$WORK/image-manifest.json"
+}
 deploy_inputs() {
 	required_env DISPATCH_URL PENDING_DEPLOY_REPO PENDING_DEPLOY_PROGRAM PENDING_PIN_PATH PENDING_PIN_KEY \
 		PENDING_BROKER_NAMESPACE PENDING_BROKER_DEPLOYMENT PENDING_BROKER_CONTAINER PENDING_BROKER_SELECTOR
@@ -545,54 +681,50 @@ apply_document() {
 deployment_documents() { # live or captured; no captured input is modified
 	local infra="$1"
 	if [[ -n "$CAPTURED" ]]; then
-		cp "$CAPTURED/health.json" "$WORK/health.json" || return 1
-		cp "$CAPTURED/apply-record.txt" "$WORK/apply-record.txt" || return 1
-		cp "$CAPTURED/pin.txt" "$WORK/pin.txt" || return 1
-		if [[ -f "$CAPTURED/image.json" ]]; then cp "$CAPTURED/image.json" "$WORK/image.json" || return 1; fi
-		if [[ -f "$CAPTURED/image-manifest.json" ]]; then cp "$CAPTURED/image-manifest.json" "$WORK/image-manifest.json" || return 1; fi
+		observe_read cp "$CAPTURED/health.json" "$WORK/health.json" || return 1
+		HEALTH_OBSERVED_AT=""
+		observe_read cp "$CAPTURED/apply-record.txt" "$WORK/apply-record.txt" || return 1
+		observe_read cp "$CAPTURED/pin.txt" "$WORK/pin.txt" || return 1
 	else
 		need curl && need gh || return 1
-		curl -fsS --max-time 30 "$DISPATCH_URL/healthz" >"$WORK/health.json" || return 1
+		observe_read curl -fsS --max-time 30 "$DISPATCH_URL/healthz" >"$WORK/health.json" || return 1
+		HEALTH_OBSERVED_AT="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
 		if [[ -z "$infra" ]]; then
 			printf 'no-record: no infra merge was supplied\n' >"$WORK/apply-record.txt"
 			printf '\n' >"$WORK/pin.txt"
 			return
 		fi
 		required_env PENDING_APPLY_RECORD_PATH || return 2
-		gh api "repos/$PENDING_DEPLOY_REPO/contents/$PENDING_APPLY_RECORD_PATH?ref=main" -H 'Accept: application/vnd.github.raw' >"$WORK/apply-reader.sh" || return 1
-		bash "$WORK/apply-reader.sh" --program "$PENDING_DEPLOY_PROGRAM" --commit "$infra" >"$WORK/apply-record.txt" || {
+		observe_read gh api "repos/$PENDING_DEPLOY_REPO/contents/$PENDING_APPLY_RECORD_PATH?ref=main" -H 'Accept: application/vnd.github.raw' >"$WORK/apply-reader.sh" || return 1
+		observe_read bash "$WORK/apply-reader.sh" --program "$PENDING_DEPLOY_PROGRAM" --commit "$infra" >"$WORK/apply-record.txt" || {
 			# The reader's negative verdict is still evidence; a refusal with no verdict is not.
 			apply_document "$WORK/apply-record.txt" >/dev/null || return 1
 		}
 		local applied
 		applied="$(apply_document "$WORK/apply-record.txt" | jq -er '.appliedCommit//empty')" || { printf '\n' >"$WORK/pin.txt"; return; }
-		gh api "repos/$PENDING_DEPLOY_REPO/contents/$PENDING_PIN_PATH?ref=$applied" -H 'Accept: application/vnd.github.raw' >"$WORK/pin-source.txt" || return 1
+		observe_read gh api "repos/$PENDING_DEPLOY_REPO/contents/$PENDING_PIN_PATH?ref=$applied" -H 'Accept: application/vnd.github.raw' >"$WORK/pin-source.txt" || return 1
 		bun "$PARSER" pin "$WORK/pin-source.txt" "$PENDING_PIN_KEY" >"$WORK/pin.txt" || return 1
-		local pin; pin="$(<"$WORK/pin.txt")"
-		if command -v docker >/dev/null 2>&1 && docker buildx imagetools --help >/dev/null 2>&1; then
-			docker buildx imagetools inspect "$pin" --format '{{json .Image}}' >"$WORK/image.json" || return 1
-			docker buildx imagetools inspect "$pin" --raw >"$WORK/image-manifest.json" || return 1
-		fi
 	fi
 }
 rollout_proof() { # Shared all-replica proof for readers and production.
 	local pin="$1" digests digest status=0
 	if [[ -n "$CAPTURED" ]]; then
-		cp "$CAPTURED/deployment.json" "$WORK/deployment.json" && cp "$CAPTURED/pods.json" "$WORK/pods.json" || return 1
+		observe_read cp "$CAPTURED/deployment.json" "$WORK/deployment.json" && observe_read cp "$CAPTURED/pods.json" "$WORK/pods.json" || return 1
 	else
 		need kubectl || return 3
-		kubectl -n "$PENDING_BROKER_NAMESPACE" get deployment "$PENDING_BROKER_DEPLOYMENT" -o json >"$WORK/deployment.json" || return 1
-		kubectl -n "$PENDING_BROKER_NAMESPACE" get pods -l "$PENDING_BROKER_SELECTOR" -o json >"$WORK/pods.json" || return 1
+		observe_read kubectl -n "$PENDING_BROKER_NAMESPACE" get deployment "$PENDING_BROKER_DEPLOYMENT" -o json >"$WORK/deployment.json" || return 1
+		observe_read kubectl -n "$PENDING_BROKER_NAMESPACE" get pods -l "$PENDING_BROKER_SELECTOR" -o json >"$WORK/pods.json" || return 1
 	fi
-	jq --arg container "$PENDING_BROKER_CONTAINER" '{generation:.metadata.generation,observed_generation:.status.observedGeneration,replicas:(.spec.replicas//1),updated:(.status.updatedReplicas//0),ready:(.status.readyReplicas//0),images:[.spec.template.spec.containers[]|select(.name==$container)|.image]}' "$WORK/deployment.json" >"$EVIDENCE/deployment.json" || return 1
+	jq --arg container "$PENDING_BROKER_CONTAINER" '{generation:.metadata.generation,observed_generation:.status.observedGeneration,replicas:(.spec.replicas//1),current:(.status.replicas//0),updated:(.status.updatedReplicas//0),ready:(.status.readyReplicas//0),images:[.spec.template.spec.containers[]|select(.name==$container)|.image]}' "$WORK/deployment.json" >"$EVIDENCE/deployment.json" || return 1
 	jq --arg container "$PENDING_BROKER_CONTAINER" '[.items[]|select(.status.phase=="Running")|{deleting:(.metadata.deletionTimestamp!=null),images:[.status.containerStatuses[]?|select(.name==$container)|.imageID],ready:[.status.containerStatuses[]?|select(.name==$container)|.ready]}]' "$WORK/pods.json" >"$EVIDENCE/pods.json" || return 1
-	jq -e '.replicas>0 and .updated==.replicas and .ready==.replicas and .observed_generation>=.generation' "$EVIDENCE/deployment.json" >/dev/null || status=3
+	jq -e '.replicas>0 and .current==.replicas and .updated==.replicas and .ready==.replicas and .observed_generation>=.generation' "$EVIDENCE/deployment.json" >/dev/null || status=3
 	jq -e 'length>0 and all(.[];.ready==[true])' "$EVIDENCE/pods.json" >/dev/null || status=3
+	jq -e '(.metadata.continue//"")==""' "$WORK/pods.json" >/dev/null || status=3
 	[[ "$pin" =~ @sha256:[a-f0-9]{64}$ ]] || return 3
 	digest="${pin##*@}"
 	digests="$(jq -cn --arg digest "$digest" '[$digest]')"
-	if [[ -s "$WORK/image-manifest.json" ]]; then
-		digests="$(jq -c --argjson base "$digests" '$base+[(.manifests//[])[]|.digest]|unique' "$WORK/image-manifest.json")" || return 1
+	if [[ -s "$WORK/registry.json" ]]; then
+		digests="$(jq -c .serving_digests "$WORK/registry.json")" || return 1
 	fi
 	jq -e --arg pin "$pin" '.images==[$pin]' "$EVIDENCE/deployment.json" >/dev/null || return 1
 	jq -e --argjson allowed "$digests" 'all(.[];.images|length==1 and all(.[];capture("(?<digest>sha256:[a-f0-9]{64})$").digest as $digest|$allowed|index($digest)!=null))' "$EVIDENCE/pods.json" >/dev/null || return 1
@@ -600,11 +732,12 @@ rollout_proof() { # Shared all-replica proof for readers and production.
 }
 
 readers_mode() (
+	[[ "$REQUIRED_COMMIT" =~ ^[a-f0-9]{40}$ ]] ||
+		{ echo 'pending-cap-check: readers needs --required-commit SHA or PENDING_READER_COMMIT: use the compatible-reader merge commit on main, not the cap checkout HEAD' >&2; return 2; }
 	deploy_inputs || return 2
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-readers.XXXXXX")" || return 1
 	trap 'rm -rf "$WORK"' EXIT
-	local required dispatch fleet dispatch_verdict broker_verdict=unread revision="" pin="" applied row role identity identity_source replicas verdict source_commit status=0 rollout=0
-	required="${REQUIRED_COMMIT:-$(git -C "$SOURCE_ROOT" rev-parse HEAD)}"
+	local required="$REQUIRED_COMMIT" dispatch fleet dispatch_verdict broker_verdict=unread revision="" pin="" applied status=0 rollout=0 registry=0
 	deployment_documents "${PENDING_INFRA_MERGE:-}" || return $?
 	bun "$PARSER" inventory "$INVENTORY" >"$WORK/inventory.jsonl" || return 1
 	dispatch="$(jq -er '.commit//empty' "$WORK/health.json")" || dispatch=""
@@ -613,34 +746,33 @@ readers_mode() (
 	if [[ "$dispatch_verdict" == compatible ]]; then dispatch_verdict="$(ancestry "$required" "$fleet")"; fi
 	applied="$(apply_document "$WORK/apply-record.txt")" || return 1
 	pin="$(<"$WORK/pin.txt")"
-	if [[ -s "$WORK/image.json" ]]; then
-		revision="$(bun "$PARSER" image "$WORK/image.json" | jq -er '.revisions|if length==1 then .[0] else empty end')" || revision=""
+	registry_proof "$pin" || registry=$?
+	[[ "$registry" != 1 ]] || return 1
+	if [[ "$registry" == 0 ]]; then
+		revision="$(jq -er .revision "$WORK/registry.json")" || return 1
 		broker_verdict="$(ancestry "$required" "$revision")"
 	fi
 	rollout_proof "$pin" || rollout=$?
 	if [[ "$rollout" == 1 ]]; then return 1; fi
 	if [[ "$rollout" == 3 && "$broker_verdict" == compatible ]]; then broker_verdict=unread; fi
 	cp "$WORK/health.json" "$EVIDENCE/health.json" && printf '%s\n' "$applied" >"$EVIDENCE/apply.json" || return 1
-	: >"$EVIDENCE/readers.jsonl"
-	while IFS= read -r row; do
-		role="$(jq -r .role <<<"$row")"; replicas=false
-		case "$role" in
-			dispatch) verdict="$dispatch_verdict"; identity="$dispatch"; identity_source='Dispatch /healthz commit and fleet_commit'; [[ -z "$fleet" ]] || replicas=true ;;
-			broker)
-				verdict="$broker_verdict"; identity="${revision:-unread: needs the registry inspect route}"; identity_source='apply-record appliedCommit, pin at appliedCommit, registry image revision'
-				[[ "$rollout" != 0 || -z "$revision" ]] || replicas=true
-				[[ "$(jq -r .verdict <<<"$applied")" == applied ]] || verdict=unread
-				;;
-			web|client) verdict=no-change-needed; identity='consumes Dispatch complete list'; identity_source='inventory behavioral tests' ;;
-			*) verdict=not-serving; identity='not a deployed list reader'; identity_source='inventory reason' ;;
-		esac
-		source_commit="$required"
-		git -C "$SOURCE_ROOT" cat-file -e "$required:$(jq -r .member <<<"$row")" 2>/dev/null || source_commit='uncommitted: no source commit yet'
-		jq -cn --argjson row "$row" --arg source_commit "$source_commit" --arg identity "$identity" --arg identity_source "$identity_source" \
-			--argjson all_replica_proof "$replicas" --arg verdict "$verdict" --arg pin "$pin" \
-			'$row+{source_commit:$source_commit,deployed_identity:$identity,identity_source:$identity_source,all_replica_proof:$all_replica_proof,verdict:$verdict,pin:$pin}' >>"$EVIDENCE/readers.jsonl" || return 1
-		case "$verdict" in incompatible|unread) status=3 ;; esac
-	done <"$WORK/inventory.jsonl"
+	git -C "$SOURCE_ROOT" ls-tree -r --name-only "$required" >"$WORK/source-members.txt" 2>/dev/null || : >"$WORK/source-members.txt"
+	jq -n --arg required_commit "$required" --arg source_root "$SOURCE_ROOT" '{required_commit:$required_commit,source_root:$source_root,source:"explicit compatible-reader merge on main"}' >"$EVIDENCE/reader-source.json" || return 1
+	jq -sc --rawfile source "$WORK/source-members.txt" --arg required "$required" \
+		--arg dispatch "$dispatch" --arg fleet "$fleet" --arg dispatch_verdict "$dispatch_verdict" \
+		--arg revision "$revision" --arg broker_verdict "$broker_verdict" --arg pin "$pin" \
+		--argjson rollout "$rollout" --argjson applied "$applied" '
+		($source|split("\n")|map({key:.,value:true})|from_entries) as $members |
+		.[] | . as $row | ($members[.member]//false) as $exists |
+		(if .role=="dispatch" then {verdict:$dispatch_verdict,deployed_identity:$dispatch,identity_source:"Dispatch /healthz commit and fleet_commit",all_replica_proof:($fleet!="")}
+		 elif .role=="broker" then {verdict:(if $applied.verdict=="applied" then $broker_verdict else "unread" end),deployed_identity:(if $revision=="" then "unread: needs a bound registry receipt" else $revision end),identity_source:"apply-record appliedCommit, pin at appliedCommit, every real platform revision",all_replica_proof:($rollout==0 and $revision!="")}
+		 elif .role=="web" or .role=="client" then {verdict:"no-change-needed",deployed_identity:"consumes Dispatch complete list",identity_source:"inventory behavioral tests",all_replica_proof:false}
+		 elif .role=="operator-procedure" then {verdict:"operator-procedure",deployed_identity:$required,identity_source:"released source and inventory traversal tests",all_replica_proof:false}
+		 else {verdict:"not-serving",deployed_identity:.required_behavior,identity_source:"inventory reason",all_replica_proof:false} end) |
+		if ($exists|not) and $row.role!="artifact" then .verdict="unread" else . end |
+		$row+.+{source_commit:(if $exists then $required else "unread: member absent at required source" end),pin:$pin}' \
+		"$WORK/inventory.jsonl" >"$EVIDENCE/readers.jsonl" || return 1
+	jq -se 'all(.[];.verdict!="incompatible" and .verdict!="unread")' "$EVIDENCE/readers.jsonl" >/dev/null || status=3
 	# A served cap and an incompatible Dispatch reader contradict safe deployment order.
 	if [[ "$broker_verdict" == compatible && "$dispatch_verdict" == incompatible && "$(jq -r .verdict <<<"$applied")" == applied ]]; then status=1; fi
 	jq -s 'group_by(.verdict)|map({verdict:.[0].verdict,members:length})' "$EVIDENCE/readers.jsonl"
@@ -652,7 +784,7 @@ production_mode() (
 	required_env PENDING_LOG_PROJECT PENDING_LOG_BUCKET PENDING_LOG_LOCATION PENDING_LOG_VIEW PENDING_DISPATCH_NAMESPACE PENDING_DISPATCH_CONTAINER || return 2
 	WORK="$(mktemp -d "${TMPDIR:-/tmp}/pending-cap-production.XXXXXX")" || return 1
 	trap 'rm -rf "$WORK"' EXIT
-	local failed=0 pending=0 served fleet verdict apply pin revision="" fleet_at read_at start apply_at pred_exit=0
+	local failed=0 pending=0 served fleet verdict apply pin revision="" fleet_at read_at start apply_at pred_exit=0 registry=0
 	deployment_documents "$INFRA_MERGE" || return $?
 	cp "$WORK/health.json" "$EVIDENCE/health.json" || return 1
 	apply="$(apply_document "$WORK/apply-record.txt")" || return 1
@@ -660,41 +792,42 @@ production_mode() (
 	served="$(jq -er '.commit//empty' "$WORK/health.json")" || served=""
 	fleet="$(jq -er '.fleet_commit//empty' "$WORK/health.json")" || fleet=""
 	for verdict in "$(ancestry "$MERGE" "$served")" "$(ancestry "$MERGE" "$fleet")"; do
-		case "$verdict" in incompatible) failed=1 ;; unread) pending=1 ;; esac
+		case "$verdict" in incompatible|unread) pending=1 ;; esac
 	done
 	case "$(jq -r .verdict <<<"$apply")" in applied) ;; reverted) failed=1 ;; *) pending=1 ;; esac
 	pin="$(<"$WORK/pin.txt")"; printf '%s\n' "$pin" >"$EVIDENCE/pin.txt"
 	[[ "$pin" =~ @sha256:[a-f0-9]{64}$ ]] || pending=1
-	if [[ -s "$WORK/image.json" ]]; then
-		cp "$WORK/image.json" "$EVIDENCE/image.json"
-		revision="$(bun "$PARSER" image "$WORK/image.json" | jq -er '.revisions|if length==1 then .[0] else empty end')" || return 1
-		case "$(ancestry "$MERGE" "$revision")" in incompatible) failed=1 ;; unread) pending=1 ;; esac
-	else pending=1; fi
+	registry_proof "$pin" || registry=$?
+	if [[ "$registry" == 0 ]]; then
+		revision="$(jq -er .revision "$WORK/registry.json")" || return 1
+		case "$(ancestry "$MERGE" "$revision")" in incompatible|unread) pending=1 ;; esac
+	elif [[ "$registry" == 1 ]]; then failed=1; else pending=1; fi
 	if [[ -n "$CAPTURED" ]]; then
 		[[ -f "$CAPTURED/window.json" ]] || return 1
 		read_at="$(jq -er .read_at "$CAPTURED/window.json")" && fleet_at="$(jq -er .fleet_observed_at "$CAPTURED/window.json")" || return 1
 	else
 		need kubectl && need gcloud || return 2
-		read_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"; fleet_at="$read_at"
+		fleet_at="$HEALTH_OBSERVED_AT"
 		if [[ "$(ancestry "$MERGE" "$fleet")" == compatible ]]; then
-			jq -cn --arg merge "$MERGE" --arg fleet "$fleet" --arg at "$read_at" '{merge:$merge,fleet_commit:$fleet,observed_at:$at}' >>"$EVIDENCE/fleet-observations.jsonl"
+			jq -cn --arg merge "$MERGE" --arg fleet "$fleet" --arg at "$fleet_at" '{merge:$merge,fleet_commit:$fleet,observed_at:$at}' >>"$EVIDENCE/fleet-observations.jsonl"
 			fleet_at="$(jq -sr --arg merge "$MERGE" '[.[]|select(.merge==$merge)|.observed_at]|min' "$EVIDENCE/fleet-observations.jsonl")"
 		fi
 	fi
 	local rollout=0
 	rollout_proof "$pin" || rollout=$?
 	case "$rollout" in 1) failed=1 ;; 3) pending=1 ;; esac
+	[[ -n "$CAPTURED" ]] || read_at="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
 	apply_at="$(jq -r '.applyCompletedAt//empty' <<<"$apply")"
 	if [[ -n "$apply_at" ]]; then
 		start="$(bun "$PARSER" window "$fleet_at" "$apply_at" "$read_at")" || return 1
 	else pending=1; start="$read_at"; fi
 	jq -n --arg start "$start" --arg end "$read_at" --arg fleet_observed_at "$fleet_at" '{start:$start,end:$end,fleet_observed_at:$fleet_observed_at}' >"$EVIDENCE/window.json"
-	if [[ -n "$CAPTURED" ]]; then cp "$CAPTURED/dispatch-lines.jsonl" "$WORK/dispatch-lines.jsonl" || return 1
+	if [[ -n "$CAPTURED" ]]; then observe_read cp "$CAPTURED/dispatch-lines.jsonl" "$WORK/dispatch-lines.jsonl" || return 1
 	else
 		local filter
 		filter="resource.type=\"k8s_container\" AND resource.labels.namespace_name=\"$PENDING_DISPATCH_NAMESPACE\" AND resource.labels.container_name=\"$PENDING_DISPATCH_CONTAINER\" AND timestamp>=\"$start\" AND timestamp<=\"$read_at\" AND (textPayload:\"dispatch: request\" OR jsonPayload.message=\"dispatch: request\" OR jsonPayload.msg=\"dispatch: request\") AND (textPayload:\"/api/v1/credential-requests\" OR textPayload:\"/api/v2/credential-requests\" OR jsonPayload.route:\"/api/v1/credential-requests\" OR jsonPayload.route:\"/api/v2/credential-requests\")"
 		# gcloud has no default limit for logging read. Never add --limit here.
-		gcloud logging read "$filter" --project "$PENDING_LOG_PROJECT" --bucket "$PENDING_LOG_BUCKET" --location "$PENDING_LOG_LOCATION" --view "$PENDING_LOG_VIEW" --order=asc --format=json >"$WORK/dispatch-lines.jsonl" || return 1
+		observe_read gcloud logging read "$filter" --project "$PENDING_LOG_PROJECT" --bucket "$PENDING_LOG_BUCKET" --location "$PENDING_LOG_LOCATION" --view "$PENDING_LOG_VIEW" --order=asc --format=json >"$WORK/dispatch-lines.jsonl" || return 1
 	fi
 	bash "$PREDICATE" --input "$WORK/dispatch-lines.jsonl" --redacted-out "$EVIDENCE/dispatch-lines.jsonl" >"$EVIDENCE/predicate.json" || pred_exit=$?
 	case "$pred_exit" in 0) ;; 3) pending=1 ;; *) failed=1 ;; esac
@@ -712,22 +845,24 @@ main() {
 	if ((BASH_VERSINFO[0]<5 || (BASH_VERSINFO[0]==5 && BASH_VERSINFO[1]<1))); then echo 'pending-cap-check: needs bash 5.1' >&2; return 2; fi
 	[[ "$mode" != --help && "$mode" != -h ]] || { usage; return; }
 	[[ $# -gt 0 ]] || { usage >&2; return 2; }; shift
-	SOURCE_ROOT="$ROOT"; OUT=""; EVIDENCE=""; BINARIES=""; CAPTURED=""; INVENTORY=""; REQUIRED_COMMIT=""; MERGE=""; INFRA_MERGE=""
+	SOURCE_ROOT="$ROOT"; OUT=""; EVIDENCE=""; BINARIES=""; CAPTURED=""; INVENTORY=""; REQUIRED_COMMIT="${PENDING_READER_COMMIT:-}"; MERGE=""; INFRA_MERGE=""; REGISTRY_EVIDENCE=""; IMAGE=""
 	while [[ $# -gt 0 ]]; do
 		[[ $# -ge 2 && -n "$2" ]] || { usage >&2; return 2; }
 		option="$1"
 		case "$option" in
 			--source-root) SOURCE_ROOT="$2" ;; --out) OUT="$2" ;; --evidence) EVIDENCE="$2" ;; --binaries) BINARIES="$2" ;;
 			--inventory-source) INVENTORY="$2" ;; --required-commit) REQUIRED_COMMIT="$2" ;; --from-captured) CAPTURED="$2" ;;
+			--registry-evidence) REGISTRY_EVIDENCE="$2" ;; --image) IMAGE="$2" ;;
 			--merge) MERGE="$2" ;; --infra-merge) INFRA_MERGE="$2" ;; *) usage >&2; return 2 ;;
 		esac
 		shift 2
 	done
 	need jq && need bun && need git || return 2
-	for option in "$SOURCE_ROOT" "$OUT" "$EVIDENCE" "$BINARIES" "$CAPTURED"; do
+	for option in "$SOURCE_ROOT" "$OUT" "$EVIDENCE" "$BINARIES" "$CAPTURED" "$REGISTRY_EVIDENCE"; do
 		[[ -z "$option" || "$option" == /* ]] || { echo 'pending-cap-check: directory arguments must be absolute' >&2; return 2; }
 	done
 	case "$mode" in
+		registry-capture) [[ -n "$IMAGE" && -n "$EVIDENCE" ]] || { usage >&2; return 2; }; registry_capture ;;
 		build) [[ -n "$OUT" ]] || { usage >&2; return 2; }; build_mode ;;
 		run|capture|controls)
 			[[ -n "$BINARIES" && -n "$EVIDENCE" ]] || { usage >&2; return 2; }

@@ -22,6 +22,9 @@ exit_is() {
 check 'help exits zero' exit_is 0 bash "$script_dir/pending-cap-check.sh" --help
 check 'unknown mode is usage' exit_is 2 bash "$script_dir/pending-cap-check.sh" absent
 check 'production requires full merge SHAs' exit_is 2 bash "$script_dir/pending-cap-check.sh" production --merge bad --infra-merge bad --evidence "$work/usage"
+check 'readers requires the compatible-reader source before any deployment read' exit_is 2 env -u PENDING_READER_COMMIT bash "$script_dir/pending-cap-check.sh" readers --inventory-source "$root/packages/envoy/internal/textcheck/pending_readers_test.go" --evidence "$work/no-reader-source"
+check 'missing reader source names both supported inputs' grep -q -- '--required-commit SHA or PENDING_READER_COMMIT' "$work/stderr"
+check 'readers rejects a malformed required source before any deployment read' exit_is 2 bash "$script_dir/pending-cap-check.sh" readers --required-commit not-a-sha --inventory-source "$root/packages/envoy/internal/textcheck/pending_readers_test.go" --evidence "$work/bad-reader-source"
 # Avoid inheriting any deployment setting from the machine that runs this test.
 for key in DISPATCH_URL PENDING_DEPLOY_REPO PENDING_DEPLOY_PROGRAM PENDING_PIN_PATH PENDING_PIN_KEY PENDING_BROKER_NAMESPACE PENDING_BROKER_DEPLOYMENT PENDING_BROKER_CONTAINER PENDING_BROKER_SELECTOR PENDING_LOG_PROJECT PENDING_LOG_BUCKET PENDING_LOG_LOCATION PENDING_LOG_VIEW PENDING_DISPATCH_NAMESPACE PENDING_DISPATCH_CONTAINER; do unset "$key"; done
 sha="$(git -C "$root" rev-parse HEAD)" || exit 1
@@ -32,6 +35,32 @@ for patch_file in "$script_dir/testdata/pending-cap-mutants/"*.patch; do
 	check "patch headers ${patch_file##*/}" jq -e '.check!="" and (.binary=="broker" or .binary=="dispatch") and (.must_fail|length>0)' <<<"$declaration"
 	check "patch applies ${patch_file##*/}" git -C "$root" apply --check "$patch_file"
 done
+printf 'mutant compile diagnostic\n' >"$work/build.txt"
+check 'failed builds print and retain their named diagnostics' exit_is 1 build_failed no-fields build "$work/build.txt"
+check 'failed build diagnostics include the operation and original log' bash -c '[[ "$(<"$1")" == *"no-fields build failed"* && "$(<"$1")" == *"mutant compile diagnostic"* && -s "$2" ]]' _ "$work/stderr" "$work/build.txt"
+repeat_run() (
+	local kind="$1" code=0
+	BINARIES="$work/unused-binaries"
+	EVIDENCE="$work/repeat-$kind"; mkdir -p "$EVIDENCE"
+	printf '{"property":"scenario-complete","status":"PASS"}\n{"property":"causal","status":"FAIL"}\n' >"$EVIDENCE/properties.jsonl"
+	printf '{"input":"stale-success.jsonl","exit":0,"verdict":"pass"}\n' >"$EVIDENCE/replay-cases.jsonl"
+	stack_start() { return 1; }
+	if [[ "$kind" == scenario ]]; then scenario all unused unused || code=$?; else positive_controls || code=$?; fi
+	[[ "$code" == 3 && ! -s "$EVIDENCE/properties.jsonl" && ! -s "$EVIDENCE/replay-cases.jsonl" ]] &&
+		[[ "$(control_verdict "$EVIDENCE/properties.jsonl" '{"must_fail":["causal"],"must_pass":[]}')" == UNKNOWN ]]
+)
+check 'a repeated scenario clears stale properties and replay successes before boot' repeat_run scenario
+check 'repeated positive controls clear stale properties and replays before boot' repeat_run positive
+incomplete_controls() (
+	EVIDENCE="$work/incomplete-controls"; BINARIES="$work/incomplete-binaries"; SOURCE_ROOT="$root"
+	mkdir -p "$EVIDENCE" "$BINARIES"
+	printf '{"mutants":[]}\n' >"$BINARIES/manifest.json"
+	runtime_inputs() { return 0; }
+	stack_start() { touch "$work/unexpected-boot"; return 1; }
+	controls_mode
+)
+check 'missing mutants fail before any stack boot' exit_is 1 incomplete_controls
+check 'the incomplete manifest never boots a stack' test ! -e "$work/unexpected-boot"
 cat >"$work/properties.jsonl" <<'EOF'
 {"property":"stack-boot","status":"PASS"}
 {"property":"corpus-seeded","status":"PASS"}
@@ -49,6 +78,11 @@ SOURCE_ROOT="$root"
 check 'identical commit ancestry uses real git' test "$(ancestry "$sha" "$sha")" = compatible
 bun "$PARSER" inventory "$root/packages/envoy/internal/textcheck/pending_readers_test.go" >"$work/inventory.jsonl" || exit 1
 check 'inventory expands recordings and behavioral contracts' jq -se 'length>100 and any(.[];.role=="dispatch" and (.tests|length>0)) and any(.[];.member|endswith(".har"))' "$work/inventory.jsonl"
+check 'operator procedures retain their actual reader reason and traversal test' jq -se '
+ any(.[];.member=="packages/envoy/scripts/judge-check.sh" and .role=="operator-procedure" and
+ .required_behavior=="reader: actual listed shell function follows every explicit page before concluding absence" and
+ .tests==[{"where":"packages/envoy/scripts/judge-check.test.sh","name":"listed finds a request on page three"}]) and
+ all(.[]|select(.member|endswith("approve-a-request.md") or endswith("run-locally.md"));.role=="operator-procedure")' "$work/inventory.jsonl"
 cat >"$work/plans.txt" <<'EOF'
 2026-12-08 UTC [123] LOG:  duration: 1.0 ms  plan:
 	{
@@ -63,6 +97,29 @@ cat >"$work/plans.txt" <<'EOF'
 EOF
 check 'real-process plan parser retains the unbounded causal statement' exit_is 0 bun "$PARSER" plans "$work/plans.txt"
 check 'plan blocks come from the top node' jq -se 'length==2 and .[0].shared_blocks==22 and .[0].bounded and (.[1].bounded|not) and .[1].rows==251' "$work/stdout"
+cat >"$work/call-plans.txt" <<'EOF'
+{"message":"duration: 1 ms plan: {\"Query Text\":\"select cr.id from credential_requests cr where cr.approver=$1 limit $2\",\"Plan\":{\"Actual Rows\":101,\"Shared Hit Blocks\":24,\"Shared Read Blocks\":1}}"}
+{"message":"duration: 1 ms plan: {\"Query Text\":\"select visibility from request_visibility where id=$1\",\"Plan\":{\"Actual Rows\":1,\"Shared Hit Blocks\":24,\"Shared Read Blocks\":1}}"}
+{"message":"duration: 1 ms plan: {\"Query Text\":\"select 'pending_cap_end_123_456'\",\"Plan\":{\"Actual Rows\":1,\"Shared Hit Blocks\":100,\"Shared Read Blocks\":0}}"}
+EOF
+check 'call plans retain non-list statements and identify only the exact harness marker' exit_is 0 bun "$PARSER" plans "$work/call-plans.txt"
+cp "$work/stdout" "$work/call-statements.jsonl"
+check 'two individually below fifty statements totaling fifty fail the call bound' exit_is 1 call_statements "$work/call-statements.jsonl"
+jq -c 'if .harness_marker or .list then . else .shared_blocks=24 end' "$work/call-statements.jsonl" >"$work/below-call.jsonl"
+check 'a below-fifty call ignores only its retained harness marker' exit_is 0 call_statements "$work/below-call.jsonl"
+window_waits_for_route() (
+	local log="$work/route.log" offset child code=0
+	printf '%70003s' '' >"$log"
+	offset="$(stat -c %s "$log")"
+	printf 'msg="dispatch: request" method=GET route=/api/v1/unrelated status=200\n' >>"$log"
+	(sleep 0.1; printf 'msg="dispatch: request" method=GET route=/api/v2/credential-requests status=200\n' >>"$log") &
+	child=$!
+	wait_window "$log" "$offset" "$work/route-window.txt" 'msg="dispatch: request" method=GET route=/api/v2/credential-requests([[:space:]]|$)' || code=$?
+	wait "$child" || return 1
+	[[ "$code" == 0 ]] && [[ "$(<"$work/route-window.txt")" == 'msg="dispatch: request"'* ]] &&
+		grep -q 'route=/api/v2/credential-requests' "$work/route-window.txt"
+)
+check 'buffered windows keep the exact byte offset and wait for the actual relay route' window_waits_for_route
 printf 'no-record: no record exists\n' >"$work/no-record.txt"
 check 'an absent apply record keeps explicit null identities' jq -e '.verdict=="no-record" and .appliedCommit==null and .applyCompletedAt==null' <<<"$(apply_document "$work/no-record.txt")"
 check 'fractional apply time starts the window without rounding down' exit_is 0 bun "$PARSER" window 2026-12-08T10:00:00Z 2026-12-08T10:00:00.000001Z 2026-12-08T11:00:00Z
@@ -87,19 +144,120 @@ export PENDING_BROKER_NAMESPACE=example PENDING_BROKER_DEPLOYMENT=example-broker
 export PENDING_LOG_PROJECT=example PENDING_LOG_BUCKET=example PENDING_LOG_LOCATION=global PENDING_LOG_VIEW=example PENDING_DISPATCH_NAMESPACE=example PENDING_DISPATCH_CONTAINER=dispatch
 mkdir -p "$work/captured" "$work/git-bin"
 captured="$work/captured"
-digest="sha256:$(printf 'a%.0s' {1..64})"; pin="registry.example/envoy@$digest"
+# The tracked capture keeps the raw manifest as opaque .txt bytes, so no JSON formatter can change
+# its digest. A receipt directory names it image-manifest.json, as registry-capture writes it.
+registry_capture_dir="$script_dir/testdata/pending-cap-check/registry"
+registry_fixture="$work/registry-fixture"; mkdir -p "$registry_fixture"
+cp "$registry_capture_dir/receipt.json" "$registry_capture_dir/media-type.json" "$registry_capture_dir/platforms.json" "$registry_fixture/"
+cp "$registry_capture_dir/image-manifest.txt" "$registry_fixture/image-manifest.json"
+pin="$(jq -er .image "$registry_fixture/receipt.json")"
+digest="${pin##*@}"
+check 'the tracked raw manifest bytes hash to the captured pin digest' test "sha256:$(sha256sum <"$registry_capture_dir/image-manifest.txt" | cut -d' ' -f1)" = "$digest"
+check 'the external multi-platform registry capture is bound to its raw manifest and pin' exit_is 0 bun "$PARSER" image "$registry_fixture" "$pin"
+check 'both real platforms and only real platform digests are retained' jq -e '
+ .platforms==["linux/amd64","linux/arm64"] and (.serving_digests|length)==3 and
+ .revision=="60bb598af71ecac915c7eefcfc01cb997814a031" and
+ .source=="https://github.com/cybermonklabs/legion"' "$work/stdout"
+capture_registry_commands() (
+	IMAGE="$pin"; EVIDENCE="$work/registry-command"; export IMAGE EVIDENCE
+	# shellcheck disable=SC2317 # Called indirectly by registry_capture through observe_read.
+	docker() {
+		[[ "$1 $2 $3 $4" == "buildx imagetools inspect $IMAGE" ]] || return 1
+		printf '%s\n' "$*" >>"$work/registry-commands.txt"
+		case "${5:-} ${6:-}" in
+			"--raw ") cat "$registry_fixture/image-manifest.json" ;;
+			'--format {{json .Manifest.MediaType}}') cat "$registry_fixture/media-type.json" ;;
+			'--format {{range .Manifest.Manifests}}{{.Platform.OS}}/{{.Platform.Architecture}}{{if .Platform.Variant}}/{{.Platform.Variant}}{{end}} {{end}}') printf 'linux/amd64 unknown/unknown linux/arm64 unknown/unknown \n' ;;
+			'--format {{json (index .Image "linux/amd64").Config.Labels}}') jq '.[0].labels' "$registry_fixture/platforms.json" ;;
+			'--format {{json (index .Image "linux/arm64").Config.Labels}}') jq '.[1].labels' "$registry_fixture/platforms.json" ;;
+			*) return 1 ;;
+		esac
+	}
+	registry_capture
+)
+check 'registry capture uses the release gate inspection commands without container execution' exit_is 0 capture_registry_commands
+check 'registry capture inspects exactly the index, raw bytes, platform list and both real platforms' test "$(wc -l <"$work/registry-commands.txt")" = 5
+check 'registry capture preserves the digest-bound raw manifest' cmp "$registry_fixture/image-manifest.json" "$work/registry-command/image-manifest.json"
+check 'registry capture requires an absolute evidence directory' exit_is 2 bash "$script_dir/pending-cap-check.sh" registry-capture --image "$pin" --evidence relative
+registry_bad() (
+	local defect="$1"
+	local dir="$work/registry-$defect"; mkdir -p "$dir"
+	cp "$registry_fixture/receipt.json" "$registry_fixture/image-manifest.json" "$registry_fixture/media-type.json" "$registry_fixture/platforms.json" "$dir/"
+	case "$defect" in
+		missing-platform) jq '.[0:1]' "$dir/platforms.json" >"$dir/next.json" ;;
+		missing-label) jq '.[1].labels|=del(.["org.opencontainers.image.revision"])' "$dir/platforms.json" >"$dir/next.json" ;;
+		missing-source) jq '.[1].labels|=del(.["org.opencontainers.image.source"])' "$dir/platforms.json" >"$dir/next.json" ;;
+		wrong-source) jq '.[1].labels["org.opencontainers.image.source"]="https://github.com/example/foreign"' "$dir/platforms.json" >"$dir/next.json" ;;
+		disagree) jq --arg sha "$sha" '.[1].labels["org.opencontainers.image.revision"]=$sha' "$dir/platforms.json" >"$dir/next.json" ;;
+		wrong-digest) printf '\n' >>"$dir/image-manifest.json" ;;
+		unrelated-image) jq --arg image "registry.example/other@$digest" '.image=$image' "$dir/receipt.json" >"$dir/new-receipt.json" && mv "$dir/new-receipt.json" "$dir/receipt.json" ;;
+	esac
+	if [[ -f "$dir/next.json" ]]; then
+		mv "$dir/next.json" "$dir/platforms.json"
+		jq --slurpfile platforms "$dir/platforms.json" '.platforms=$platforms[0]' "$dir/receipt.json" >"$dir/next.json" &&
+			mv "$dir/next.json" "$dir/receipt.json" || return 2
+	fi
+	bun "$PARSER" image "$dir" "$pin"
+)
+for defect in missing-platform missing-label missing-source wrong-source disagree wrong-digest unrelated-image; do
+	check "registry refuses $defect" exit_is 1 registry_bad "$defect"
+done
+# The rollout below is synthetic. Reuse the captured descriptor bytes but name this test's source
+# in each platform's labels; no mutation of the committed capture is presented as a live read.
+mkdir -p "$captured/registry"
+cp "$registry_fixture/image-manifest.json" "$registry_fixture/media-type.json" "$captured/registry/"
+jq --arg sha "$sha" 'map(.labels["org.opencontainers.image.revision"]=$sha)' "$registry_fixture/platforms.json" >"$captured/registry/platforms.json"
+jq --slurpfile platforms "$captured/registry/platforms.json" '.platforms=$platforms[0]' "$registry_fixture/receipt.json" >"$captured/registry/receipt.json"
 printf '%s\n' "$pin" >"$captured/pin.txt"
 printf 'applied: production carries the merge. Its appliedCommit is %s. Its apply completed at 2026-12-08T10:00:00Z.\n' "$sha" >"$captured/apply-record.txt"
 jq -n --arg sha "$sha" '{commit:$sha,fleet_commit:$sha}' >"$captured/health.json"
-jq -n --arg sha "$sha" '{config:{Labels:{"org.opencontainers.image.revision":$sha}}}' >"$captured/image.json"
-printf '{"manifests":[]}\n' >"$captured/image-manifest.json"
-jq -n --arg pin "$pin" '{metadata:{generation:2},spec:{replicas:2,template:{spec:{containers:[{name:"broker",image:$pin}]}}},status:{observedGeneration:2,updatedReplicas:2,readyReplicas:2}}' >"$captured/deployment.json"
+jq -n --arg pin "$pin" '{metadata:{generation:2},spec:{replicas:2,template:{spec:{containers:[{name:"broker",image:$pin}]}}},status:{observedGeneration:2,replicas:2,updatedReplicas:2,readyReplicas:2}}' >"$captured/deployment.json"
 jq -n --arg image "registry.example/envoy@$digest" '{items:[{metadata:{},status:{phase:"Running",containerStatuses:[{name:"broker",imageID:$image,ready:true}]}},{metadata:{deletionTimestamp:"2026-12-08T10:30:00Z"},status:{phase:"Running",containerStatuses:[{name:"broker",imageID:$image,ready:true}]}},{status:{phase:"Failed"}},{status:{phase:"Succeeded"}}]}' >"$captured/pods.json"
 printf '{"read_at":"2026-12-08T11:00:00Z","fleet_observed_at":"2026-12-08T10:30:00Z"}\n' >"$captured/window.json"
 fixtures="$root/scripts/e2e/lib/testdata/pending-relay-predicate"
 cp "$fixtures/captured-json.jsonl" "$captured/dispatch-lines.jsonl"
 check 'captured healthy rollout and relay pass' exit_is 0 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/good"
 check 'deleting Running pods remain in the rollout evidence' jq -e 'length==2 and any(.[];.deleting)' "$work/good/pods.json"
+check 'production keeps the immutable registry receipt' cmp "$captured/registry/receipt.json" "$work/good/registry/receipt.json"
+jq '.metadata.continue="next-page"' "$captured/pods.json" >"$work/next.json" && mv "$work/next.json" "$captured/pods.json"
+check 'a paginated pod list cannot prove the rollout' exit_is 3 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/paginated"
+jq 'del(.metadata.continue)' "$captured/pods.json" >"$work/next.json" && mv "$work/next.json" "$captured/pods.json"
+jq '.status.replicas=3' "$captured/deployment.json" >"$work/next.json" && mv "$work/next.json" "$captured/deployment.json"
+check 'extra status replicas keep the rollout pending' exit_is 3 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/extra-replicas"
+jq '.status.replicas=2' "$captured/deployment.json" >"$work/next.json" && mv "$work/next.json" "$captured/deployment.json"
+cp "$captured/pods.json" "$work/original-pods.json"
+attestation="$(jq -r '.manifests[]|select(.platform.os=="unknown" and .platform.architecture=="unknown")|.digest' "$registry_fixture/image-manifest.json")"; attestation="${attestation%%$'\n'*}"
+jq --arg image "registry.example/envoy@$attestation" '.items[0].status.containerStatuses[0].imageID=$image' "$captured/pods.json" >"$work/next.json" && mv "$work/next.json" "$captured/pods.json"
+check 'an attestation digest can never be a serving pod image' exit_is 1 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/attestation"
+cp "$work/original-pods.json" "$captured/pods.json"
+check 'the reader environment input supplies an explicit source receipt' exit_is 0 env PENDING_READER_COMMIT="$sha" bash "$script_dir/pending-cap-check.sh" readers --inventory-source "$root/packages/envoy/internal/textcheck/pending_readers_test.go" --from-captured "$captured" --evidence "$work/environment-reader"
+check 'the source receipt names the supplied compatible-reader merge rather than cap HEAD' jq -e --arg sha "$sha" '.required_commit==$sha and .source=="explicit compatible-reader merge on main"' "$work/environment-reader/reader-source.json"
+check 'operator procedures retain released source and actual traversal test in evidence' jq -se --arg sha "$sha" '
+ any(.[];.member=="packages/envoy/scripts/judge-check.sh" and .verdict=="operator-procedure" and .source_commit==$sha and
+ .tests[0].name=="listed finds a request on page three" and .identity_source=="released source and inventory traversal tests")' "$work/environment-reader/readers.jsonl"
+check 'an external receipt can be supplied separately from deployment documents' exit_is 0 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --registry-evidence "$captured/registry" --evidence "$work/separate-registry"
+check 'an unrelated registry receipt cannot prove the serving build' exit_is 3 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --registry-evidence "$work/registry-unrelated-image" --evidence "$work/unrelated-registry"
+live_window() (
+	CAPTURED=""; EVIDENCE="$work/live-window"; MERGE="$sha"; INFRA_MERGE="$sha"; REGISTRY_EVIDENCE="$captured/registry"
+	mkdir -p "$EVIDENCE"
+	deployment_documents() {
+		cp "$captured/health.json" "$WORK/health.json"
+		cp "$captured/pin.txt" "$WORK/pin.txt"
+		HEALTH_OBSERVED_AT="$(date -u +%Y-%m-%dT%H:%M:%S.%NZ)"
+		printf 'applied: production carries the merge. Its appliedCommit is %s. Its apply completed at %s.\n' "$sha" "$HEALTH_OBSERVED_AT" >"$WORK/apply-record.txt"
+	}
+	rollout_proof() { sleep 0.02; }
+	# shellcheck disable=SC2317 # Checked through need; rollout_proof is replaced above.
+	kubectl() { return 1; }
+	# shellcheck disable=SC2317 # Called indirectly by production_mode through observe_read.
+	gcloud() { printf '[]\n'; }
+	production_mode
+)
+check 'the first live look with no traffic remains pending' exit_is 3 live_window
+check 'the first live window ends after the health observation and rollout read' jq -e '.start==.fleet_observed_at and .end>.start' "$work/live-window/window.json"
+first_fleet="$(jq -er .fleet_observed_at "$work/live-window/window.json")"
+check 'another live look can reuse the first fleet observation directory' exit_is 3 live_window
+check 'the first compatible fleet timestamp survives repeated production looks' jq -e --arg first "$first_fleet" '.fleet_observed_at==$first' "$work/live-window/window.json"
 cp "$fixtures/refused.jsonl" "$captured/dispatch-lines.jsonl"
 check 'refused-only production traffic is pending' exit_is 3 bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/refused"
 cp "$fixtures/legacy-409.jsonl" "$captured/dispatch-lines.jsonl"
@@ -122,8 +280,8 @@ EOF
 chmod 700 "$work/git-bin/git"
 cp "$script_dir/testdata/pending-cap-check/pre-paging-health.json" "$captured/health.json"
 cp "$fixtures/captured-json.jsonl" "$captured/dispatch-lines.jsonl"
-check 'an old Dispatch commit fails production ancestry despite HTTP success' exit_is 1 env PATH="$work/git-bin:$PATH" bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/old-production"
-rm "$captured/image.json"
+check 'an old Dispatch commit stays pending despite HTTP success' exit_is 3 env PATH="$work/git-bin:$PATH" bash "$script_dir/pending-cap-check.sh" production --merge "$sha" --infra-merge "$sha" --from-captured "$captured" --evidence "$work/old-production"
+mv "$captured/registry" "$work/unavailable-registry"
 check 'readers writes every member and remains open on an unread image' exit_is 3 env PATH="$work/git-bin:$PATH" bash "$script_dir/pending-cap-check.sh" readers --inventory-source "$root/packages/envoy/internal/textcheck/pending_readers_test.go" --required-commit "$sha" --from-captured "$captured" --evidence "$work/readers"
 check 'captured pre-paging Dispatch is incompatible although its health route answered' jq -se 'any(.[];.role=="dispatch") and all(.[]|select(.role=="dispatch");.verdict=="incompatible")' "$work/readers/readers.jsonl"
 check 'readers rows equal the single inventory exactly once' jq -se --slurpfile inventory "$work/inventory.jsonl" '([.[].member]|sort)==([$inventory[].member]|sort)' "$work/readers/readers.jsonl"

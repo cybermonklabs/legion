@@ -1,0 +1,6 @@
+[
+  {
+    "timestamp": "2026-12-08T14:06:15.679800701Z",
+    "textPayload": "time=2026-12-08T14:06:15.679Z level=INFO msg=\"dispatch: request\" method=GET route=/api/v1/credential-requests status=200"
+  }
+]

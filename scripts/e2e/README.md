@@ -4616,6 +4616,8 @@ scripts/e2e/pending-relay-predicate.sh --input <file> [--expected-rows <n> --exp
 
 The predicate over the request lines of Dispatch's two pending relays, which read a person's pending credential requests from the secrets broker: `GET /api/v1/credential-requests`, which answers the whole list, and `GET /api/v2/credential-requests`, which answers one page of it.
 Each relay notes on its request's line what it read of the broker (`NotePendingTraversal` in `packages/envoy/internal/dispatch/accesslog`): `pending_rows`, the rows of the list it holds after its last page, `pending_pages`, the broker pages it read, and `pending_continuation_left`, true where the last of those pages named a continuation it did not follow.
+The traversal proof applies to a configured broker.
+Brokerless v1's valid `200 null` records zero pages: it is deliberately not a qualifying production traversal and fails `no_pages`, rather than proving that any broker was read.
 The script runs `lib/pending-relay-predicate.ts` with `bun`, which reads the file `--input` names and nothing else.
 It calls no route, sets no credential, and writes nothing but `--redacted-out`, so it needs only `bun` on PATH and the two files, not a checkout's build.
 
@@ -4669,7 +4671,7 @@ In production, export the request lines of the deployed Dispatch from Cloud Logg
 A `pass` there says no relay request of the window answered 409, and each that answered 200 named at least one broker page and no continuation left unfollowed; a `pending` says none answered 200 in the window, which proves nothing.
 
 `scripts/e2e/lib/pending-relay-predicate.test.ts` (`bun test scripts/e2e/lib`, in CI's `test` job) runs it on each case it names, on both the text and the JSON form of each line, and on Cloud Logging entries of a good line and of a 409.
-Its inputs are the fixtures of `scripts/e2e/lib/testdata/pending-relay-predicate/`, whose README says which are real handlers' renderings of a relay's line, which lines are derived from them and how, and which are made.
+Its inputs are the fixtures of `scripts/e2e/lib/testdata/pending-relay-predicate/`, whose README distinguishes real handler renderings, the redacted real predeploy `textPayload` envelope with absent fields, derived lines and made envelopes.
 Each row holds the whole answer and the exit, and that no output holds the caller, host, address, peer, user agent or path of its input.
 Rows also hold `--redacted-out`'s lines, `--help` and each usage error.
 

@@ -5,7 +5,7 @@
 # must pass: corpus-seeded
 --- a/packages/envoy/internal/cipher/api/handlers_ui_pending.go
 +++ b/packages/envoy/internal/cipher/api/handlers_ui_pending.go
-@@ -80,3 +80,12 @@
+@@ -77,3 +77,12 @@
  	} else {
  		rows, beyond, err = s.deps.Machine.PendingPageForApprover(r.Context(), approver, states, requests.MaxPendingPage, "")
 +		if err == nil && beyond != "" {

@@ -237,6 +237,12 @@ const cases: Case[] = [
     answer: failsOnce({ record: 1, reason: "fields_absent" }),
   },
   {
+    name: "real_old_envelope",
+    inputs: [fixture("real-predeploy-text-payload.json")],
+    code: 1,
+    answer: failsOnce({ record: 1, reason: "fields_absent" }),
+  },
+  {
     name: "field_absent",
     inputs: forms("field-absent"),
     code: 1,

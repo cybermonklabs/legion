@@ -133,16 +133,16 @@ func requirePagingRequiredAnswer(t *testing.T, approver, query string, status in
 }
 
 // traversePending follows testApprover's explicit pages of query from the first, failing t on a
-// page of more than 100 records, one with no string next_after, or a traversal that stops
+// page of more than maxPage records, one with no string next_after, or a traversal that stops
 // progressing before count, and answers each record id in the order the pages hold them.
-func traversePending(t *testing.T, ts *testServer, query string, count int) []string {
+func traversePending(t *testing.T, ts *testServer, query string, count, maxPage int) []string {
 	t.Helper()
 	got := []string{}
 	after := ""
 	for {
 		page := pendingPage(t, ts, query+"&after="+url.QueryEscape(after))
-		if page.NextAfter == nil || len(page.Pending) > 100 {
-			t.Fatalf("explicit page %q = %+v, want at most 100 records and a string next_after", query, page)
+		if page.NextAfter == nil || len(page.Pending) > maxPage {
+			t.Fatalf("explicit page %q = %+v, want at most %d records and a string next_after", query, page, maxPage)
 		}
 		got = append(got, pendingIDs(page.Pending)...)
 		after = *page.NextAfter
@@ -157,7 +157,7 @@ func traversePending(t *testing.T, ts *testServer, query string, count int) []st
 
 func pendingPage(t *testing.T, ts *testServer, query string) wire.PendingResponse {
 	t.Helper()
-	status, body := ts.ui(t, http.MethodGet, "/v1/pending?approver="+url.QueryEscape(testApprover)+query, nil)
+	status, body := pendingAnswer(t, ts, testApprover, query)
 	if status != http.StatusOK {
 		t.Fatalf("pending page = %d %s", status, body)
 	}
@@ -191,22 +191,7 @@ func TestThePendingListAnswersPagesOfAtMostOneHundred(t *testing.T) {
 				if limit == "99" {
 					pageLimit = 99
 				}
-				var got []string
-				after := ""
-				for {
-					page := pendingPage(t, ts, "&limit="+limit+"&after="+url.QueryEscape(after))
-					if page.NextAfter == nil || len(page.Pending) > pageLimit {
-						t.Fatalf("explicit page = %+v, requested limit %d", page, pageLimit)
-					}
-					got = append(got, pendingIDs(page.Pending)...)
-					after = *page.NextAfter
-					if after == "" {
-						break
-					}
-					if len(page.Pending) == 0 || len(got) > count {
-						t.Fatalf("non-progressing traversal: %d of %d", len(got), count)
-					}
-				}
+				got := traversePending(t, ts, "&limit="+limit, count, pageLimit)
 				if !slices.Equal(got, want) {
 					t.Fatalf("limit %s: got %v want %v", limit, got, want)
 				}
@@ -300,7 +285,7 @@ func TestExplicitPendingLimitCannotExceedOneHundred(t *testing.T) {
 			want := pendingCorpus(t, ts, count)
 			for _, limit := range []string{"100", "1000"} {
 				for _, states := range pendingStateShapes {
-					if got := traversePending(t, ts, "&limit="+limit+states, count); !slices.Equal(got, want) {
+					if got := traversePending(t, ts, "&limit="+limit+states, count, 100); !slices.Equal(got, want) {
 						t.Fatalf("limit %s%s: got %v want %v", limit, states, got, want)
 					}
 				}
@@ -329,13 +314,6 @@ func TestExplicitPendingPagesAndLegacyResponseRemainComplete(t *testing.T) {
 			t.Errorf("%s = %d %s", query, status, body)
 		}
 	}
-	t.Run("unmarked_list_of_at_most_one_hundred_is_complete", func(t *testing.T) {
-		small := newTestServer(t)
-		want := pendingCorpus(t, small, 100)
-		for _, query := range pendingStateShapes {
-			requireCompleteUnmarked(t, small, testApprover, query, want)
-		}
-	})
 }
 
 func TestPendingCursorKeepsApproverAndFilters(t *testing.T) {
@@ -629,38 +607,50 @@ type probeCall struct {
 	lists  []probedStatement
 }
 
-// probedStatement is one list statement of a probeCall: the value of its limit parameter, the
-// candidate rows it answered, and the shared buffers its top plan node hit and read where it was
-// explained with the same arguments.
+// probedStatement is one list statement of a probeCall: the value of its limit parameter and the
+// candidate rows it answered.
 type probedStatement struct {
-	limit  int
-	rows   int64
-	blocks float64
+	limit int
+	rows  int64
 }
 
 // unmarked sends GET /v1/pending for testApprover with query, which sends no limit, traced, and
-// runs EXPLAIN (ANALYZE, BUFFERS) of each list statement it ran, the same SQL with the same
-// arguments on the same database. It logs each one's sha256, its plan, its candidate rows and the
-// shared hit and read blocks of its top plan node, and the total of those blocks over the call. It
-// fails t for a list statement whose top node read 50 blocks or more, for one with no limit
-// parameter, which is the complete list's statement, for one whose limit is above the page and its
-// one lookahead or that answered more rows than its limit, and for any statement that counts rows.
+// runs EXPLAIN (ANALYZE, BUFFERS) of every statement it ran, the same SQL with the same arguments
+// on the same database. It logs each one's sha256, its plan, its rows and the shared hit and read
+// blocks of its top plan node, and their total over the call. Each statement and the call total
+// must read fewer than 50 blocks. Every list statement must carry a limit of at most the page
+// and its one lookahead and answer no more rows than that limit; no statement may count rows.
 func (p *overflowProbe) unmarked(t *testing.T, query string) probeCall {
 	t.Helper()
 	route := "GET /v1/pending?approver=" + testApprover + query
 	var call probeCall
 	statements := p.tracer.trace(func() { call.status, call.body = pendingAnswer(t, p.ts, testApprover, query) })
 	total := 0.0
-	for _, statement := range statements {
+	for index, statement := range statements {
+		label := fmt.Sprintf("%s statement %d", route, index+1)
+		if statement.err != nil || statement.rows < 0 {
+			t.Fatalf("%s ended with %v, having answered %d rows", label, statement.err, statement.rows)
+		}
+		hash := sha256.Sum256([]byte(statement.sql))
+		if !p.logged[hash] {
+			p.logged[hash] = true
+			t.Logf("statement sha256=%x:\n%s", hash, statement.sql)
+		}
+		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), p.ts.Store.Pool, statement.sql, nil, statement.args...)
+		top := explaintest.Nodes(t, plan)[0]
+		blocks := top.SharedHitBlocks + top.SharedReadBlocks
+		total += blocks
+		t.Logf("%s: sha256=%x rows=%d blocks=%.0f arguments=%v", label, hash, statement.rows, blocks, statement.args)
+		explaintest.LogPlan(t, label, plan)
+		t.Logf("%s raw EXPLAIN=%s", label, plan)
+		if blocks >= 50 {
+			t.Errorf("%s read %.0f shared hit+read blocks at its top plan node, want fewer than 50", label, blocks)
+		}
 		if rowCount.MatchString(statement.sql) {
 			t.Errorf("%s ran a statement that counts rows, where the probe stops at the 101st visible record:\n%s", route, statement.sql)
 		}
 		if !listStatement.MatchString(statement.sql) {
 			continue
-		}
-		label := fmt.Sprintf("%s list statement %d", route, len(call.lists)+1)
-		if statement.err != nil || statement.rows < 0 {
-			t.Fatalf("%s ended with %v, having answered %d rows", label, statement.err, statement.rows)
 		}
 		parameter := listLimit.FindStringSubmatch(statement.sql)
 		if parameter == nil {
@@ -674,27 +664,16 @@ func (p *overflowProbe) unmarked(t *testing.T, query string) probeCall {
 		if err != nil {
 			t.Fatalf("%s's limit argument is %T %v, want a whole number", label, statement.args[at-1], statement.args[at-1])
 		}
-		hash := sha256.Sum256([]byte(statement.sql))
-		if !p.logged[hash] {
-			p.logged[hash] = true
-			t.Logf("statement sha256=%x:\n%s", hash, statement.sql)
-		}
-		plan := explaintest.AnalyzedPlanUnder(t, t.Context(), p.ts.Store.Pool, statement.sql, nil, statement.args...)
-		top := explaintest.Nodes(t, plan)[0]
-		blocks := top.SharedHitBlocks + top.SharedReadBlocks
-		t.Logf("%s: sha256=%x limit=%d candidates=%d blocks=%.0f arguments=%v", label, hash, limit, statement.rows, blocks, statement.args)
-		explaintest.LogPlan(t, label, plan)
-		t.Logf("%s raw EXPLAIN=%s", label, plan)
-		if blocks >= 50 {
-			t.Errorf("%s read %.0f shared hit+read blocks at its top plan node, want fewer than 50", label, blocks)
-		}
 		if limit > probeVisible || statement.rows > int64(limit) {
 			t.Errorf("%s has limit %d and answered %d candidates; want a limit of at most %d, the page and its one lookahead, and no more candidates than its limit", label, limit, statement.rows, probeVisible)
 		}
-		total += blocks
-		call.lists = append(call.lists, probedStatement{limit: limit, rows: statement.rows, blocks: blocks})
+		t.Logf("%s list limit=%d candidates=%d", label, limit, statement.rows)
+		call.lists = append(call.lists, probedStatement{limit: limit, rows: statement.rows})
 	}
-	t.Logf("%s ran %d list statements, whose top plan nodes read %.0f shared hit+read blocks in all", route, len(call.lists), total)
+	t.Logf("%s ran %d statements (%d list statements), whose top plan nodes read %.0f shared hit+read blocks in all", route, len(statements), len(call.lists), total)
+	if total >= 50 {
+		t.Errorf("%s read %.0f shared hit+read blocks across all %d statements, want fewer than 50 for the call", route, total, len(statements))
+	}
 	return call
 }
 
@@ -733,11 +712,11 @@ func requireReadPast(t *testing.T, query string, call probeCall) {
 // (storetest.SeedBulkHistory), which gives testApprover 100,000 decided records behind the
 // records it waits on, GET /v1/pending with no limit reads its answer by the bounded probe alone:
 // the complete list where at most 100 records are visible, and 409 PENDING_PAGING_REQUIRED where
-// more are. The broker's store is traced (pendingProbeTracer), and each statement the route ran
-// over credential_requests is explained with the arguments it ran with, on the same database: each
-// one's top plan node reads fewer than 50 shared blocks, whatever the answer, and each carries a
-// limit of at most 101 and answers no more rows than its limit; no statement reads the complete
-// list or counts rows.
+// more are. The broker's store is traced (pendingProbeTracer), and every statement the route ran
+// is explained with the arguments it ran with, on the same database: each one's top plan node
+// and their sum over the call read fewer than 50 shared blocks, whatever the answer. Each list
+// statement carries a limit of at most 101 and answers no more rows than its limit; no statement
+// reads the complete list or counts rows.
 //
 // complete_at_most_100 reads testApprover's 100 records, all visible, with one list statement of
 // limit 101 that answers them alone, so it reads on through the decided history to the end of the

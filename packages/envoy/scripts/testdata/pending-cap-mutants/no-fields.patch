@@ -13,7 +13,14 @@
  	relayBrokerResponse(w, r, body, err)
 --- a/packages/envoy/internal/dispatch/api/v2_credentials.go
 +++ b/packages/envoy/internal/dispatch/api/v2_credentials.go
-@@ -477,3 +477,3 @@
+@@ -37,6 +37,5 @@
+ 	"github.com/sjawhar/envoy/internal/cipher/record"
+ 	"github.com/sjawhar/envoy/internal/cipher/wire"
+-	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+ 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
+ 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
+ 	"github.com/sjawhar/envoy/internal/dispatch/model"
+@@ -477,3 +476,3 @@
  	body, traversal, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
 -	accesslog.NotePendingTraversal(r.Context(), traversal.Rows, traversal.Pages, traversal.ContinuationLeft)
 +	_ = traversal

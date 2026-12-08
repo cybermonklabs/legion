@@ -367,7 +367,7 @@ interface Judgement {
  * with `{` and a slog text line otherwise. A record's number is its line's, or its place in the
  * array, from 1.
  */
-function judgeInput(input: string, expected: Expected | null): Judgement {
+function judgeInput(input: string, expected: Expected | null, project: boolean): Judgement {
   const judgement: Judgement = {
     qualifying: 0,
     statuses: new Map(),
@@ -392,17 +392,19 @@ function judgeInput(input: string, expected: Expected | null): Judgement {
       return;
     }
     judgement.statuses.set(status, (judgement.statuses.get(status) ?? 0) + 1);
-    judgement.projections.push(
-      JSON.stringify({
-        ...(time === undefined ? {} : { time }),
-        method: stringOf(fields.get("method")),
-        route: stringOf(fields.get("route")),
-        status,
-        pending_rows: countOf(fields.get("pending_rows")) ?? null,
-        pending_pages: countOf(fields.get("pending_pages")) ?? null,
-        pending_continuation_left: flagOf(fields.get("pending_continuation_left")) ?? null,
-      })
-    );
+    if (project) {
+      judgement.projections.push(
+        JSON.stringify({
+          ...(time === undefined ? {} : { time }),
+          method: stringOf(fields.get("method")),
+          route: stringOf(fields.get("route")),
+          status,
+          pending_rows: countOf(fields.get("pending_rows")) ?? null,
+          pending_pages: countOf(fields.get("pending_pages")) ?? null,
+          pending_continuation_left: flagOf(fields.get("pending_continuation_left")) ?? null,
+        })
+      );
+    }
     if (status === 409) {
       judgement.violations.push({ record, reason: "status_409" });
     } else if (status === 200) {
@@ -529,7 +531,7 @@ function pendingRelayPredicate(argv: string[]): number {
       projections: [],
     };
   } else {
-    judgement = judgeInput(text, inputs.expected);
+    judgement = judgeInput(text, inputs.expected, inputs.redactedOut !== null);
   }
 
   if (inputs.redactedOut !== null) {

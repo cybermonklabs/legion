@@ -2161,10 +2161,10 @@ const pendingStatesFilter = pendingListFrom + `(
 
 const pendingOrExpiredForApproverQuery = pendingStatesFilter + ` order by s.state = 'expired', cr.created_at desc`
 
-// PendingForApprover lists the credential-request records — of either kind — that approver is
-// asked to decide, and the states they are in: GET /v1/pending's exact contract, which Dispatch
-// relays to each person's Inbox. Which records it lists is what states asks for: with no state,
-// every record still pending by what is stored, newest first (pendingForApproverQuery); with
+// PendingForApprover is the complete in-process operation for the approval page: it lists the
+// credential-request records — of either kind — that approver is asked to decide, and their
+// states. Transport calls use PendingPageForApprover. With no state it lists every record still
+// pending by what is stored, newest first (pendingForApproverQuery); with
 // states, the records a decision may still settle and the expired records nobody has dismissed,
 // as states asks, the pending ones first (pendingOrExpiredForApproverQuery). Either way each row
 // says whether it is pending or expired, and when its deadline is, by the one rule a decision

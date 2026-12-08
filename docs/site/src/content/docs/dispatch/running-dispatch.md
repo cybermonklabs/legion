@@ -479,9 +479,10 @@ itself.
 Dispatch's `GET /api/v1/credential-requests` returns the complete broker list.
 The v2 route pages over that complete list.
 Their request lines record `pending_rows`, `pending_pages` and `pending_continuation_left`.
-Every successful relay must report at least one broker page and no continuation left unfollowed.
-No relay request may answer the broker's `409 PENDING_PAGING_REQUIRED`.
-While the broker's 100-row cap serves, do not roll Dispatch back below the release whose broker client sends `limit` and follows every `next_after`.
+Every successful relay of a configured broker must report at least one broker page and no continuation left unfollowed.
+No such relay request may answer the broker's `409 PENDING_PAGING_REQUIRED`.
+Brokerless v1's valid `200 null` records zero pages and is not a qualifying production traversal.
+For serving-version changes, follow [the broker's pending-list rollback rule](/legion/broker/operate/#pending-list-paging-and-rollback).
 
 Locally, save Dispatch's stderr and give it to the shared predicate:
 
@@ -504,6 +505,9 @@ Refused-only traffic is pending, not proof of traversal; dismiss POSTs are skipp
 Keep only the redacted lines, which omit caller, address, peer, user agent and record-bearing path.
 For after-merge verification, `pending-cap-check.sh production` also checks `/healthz` ancestry, a non-null compatible `fleet_commit`, the broker's apply record, pinned image revision, deployment and every Running pod, including deleting pods.
 It reads the complete log window beginning at the later of the first compatible fleet observation and the broker apply's completion.
+Preserve its evidence directory across looks so its first observed compatible fleet timestamp stays the window's lower bound.
+The health read records that observation; a later read after rollout verification closes the window.
+Supply the image's immutable external `registry-capture` receipt with `--registry-evidence`; without Docker or a bound receipt, image identity remains pending.
 Deployment, registry and log names are required caller inputs; the script's help lists them.
 
 ### GitHub reads

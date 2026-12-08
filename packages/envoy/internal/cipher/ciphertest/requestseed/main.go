@@ -5,7 +5,7 @@
 // the binary with. The tokens come from the dev issuer's POST /_dev/mint (cmd/dev-oidc-issuer), the
 // issuer that broker trusts. It lives under internal/ so no release builds or ships it.
 //
-//	requestseed ask --broker <url> --issuer <url> --state <file> --secret <name> [--count <n>]
+//	requestseed ask --broker <url> --issuer <url> --state <file> --secret <name> [--count <n>] [--audience <audience>]
 //	requestseed state --broker <url> --state <file>
 //	requestseed withdraw --broker <url> --state <file>
 //
@@ -16,6 +16,8 @@
 // that made it. withdraw cancels each of the file's requests that is still pending, so a row
 // leaves the approver's pending list as it found it. Every exchange with the broker is logged to
 // stderr, without its credentials; any answer outside the protocol ends the command, 1.
+// ask's optional --audience selects the broker's pod-token audience; its default is
+// example-broker-pod, the browser suite's audience. An explicitly empty audience is invalid.
 package main
 
 import (
@@ -87,7 +89,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "ask":
 		if *issuer == "" || *audience == "" || *secret == "" || *count < 1 {
-			fmt.Fprintln(stderr, "requestseed ask: want --issuer, --audience, --secret and a --count of at least 1")
+			fmt.Fprintln(stderr, "requestseed ask: want --issuer, --secret, a --count of at least 1 and a nonempty --audience (optional; defaults to "+podAudience+")")
 			return exitUsageError
 		}
 		pods := podclient.Pods{T: t, Base: *broker, Token: devIssuerTokens(t, *issuer, *audience)}

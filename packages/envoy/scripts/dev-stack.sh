@@ -365,9 +365,8 @@ POSTGRES_QUERY="${BASH_REMATCH[3]:-}"
 # directory is not its binary's name is renamed after the build. The header and the usage name
 # them for a reader. dev-airlock-stands is --project-access's alone, since only that run starts
 # the airlock's stands. ---
-STACK_ENTRIES=(broker=./cmd/cipherd dev-oidc-issuer=./cmd/dev-oidc-issuer dispatch=./cmd/dispatch
-  listener=./cmd/listener agent-secrets=./cmd/cipher agent-secrets-helper=./cmd/cipher-helper
-  natsd=./internal/testnats/cmd/natsd natsprobe=./cmd/natsprobe)
+# shellcheck source-path=SCRIPTDIR source=lib/stack-entries.sh
+. "$SCRIPT_DIR/lib/stack-entries.sh"
 if [ "$PROJECT_ACCESS" = true ]; then
   STACK_ENTRIES+=(dev-airlock-stands=./cmd/dev-proxy-stands)
 fi

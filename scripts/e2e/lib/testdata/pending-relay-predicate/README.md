@@ -46,6 +46,26 @@ Every other field, `bytes` and `elapsed_ms` among them, is the capture's, even w
 | `dismiss.txt`, `dismiss.jsonl` | Line 1: `method=POST`, `route=/api/v1/credential-requests/{id}/dismiss`, `path=/api/v1/credential-requests/record-000/dismiss`, and the three fields removed. Line 2: `method=POST`, `status=409`, and the three fields of `legacy-409`. | Line 1 is the dismiss route's line, which answers 200. Line 2 is made: another method on a relay's route, which the predicate skips whatever its status. |
 | `old-fields.txt`, `old-fields.jsonl` | The three fields removed | The line a build before the relays noted their reads writes: `recorder.write` at commit `41ecd813e7c5100619ad793eaba7f1c41985fe39`, the capture commit's parent, writes the same fields up to `roster_wait_ms` and none after. |
 
+## Cloud Logging envelope: real predeploy capture
+
+`real-predeploy-text-payload.json` is a redacted, actual Cloud Logging answer captured at `2026-12-08T14:06:24.288297+00:00`.
+It preserves the JSON array and `textPayload` shape returned by the authorized request-log view, including the entry's original timestamp and the text handler's own timestamp, message, method, route and status.
+The request answered 200 before the relays recorded paging fields; none of the three was present.
+The regression therefore fails with `fields_absent`, with one status-200 record and no evidence failure, even without expected counts.
+Unlike the envelopes below, this one was not made from a handler fixture.
+
+The capture command was:
+
+```sh
+gcloud logging read '<container/request-route/status-200 filter>' \
+  --project="$PENDING_LOG_PROJECT" --bucket="$PENDING_LOG_BUCKET" \
+  --location="$PENDING_LOG_LOCATION" --view="$PENDING_LOG_VIEW" --limit=1 --format=json
+```
+
+The limit belongs only to this parser-format capture, not to production verification, which reads a complete window.
+A whole quoted-field tokenizer kept only `time`, `level`, `msg`, `method`, `route`, `status` and any of the three paging fields.
+It removed caller, address, peer, user agent, path, host and every resource or deployment identifier; it invented no paging field.
+
 ## Cloud Logging entries: made
 
 Each entry holds a line above as Cloud Logging keeps a container's output, beside a load balancer's entry of the same request, which holds `httpRequest` and no payload.
