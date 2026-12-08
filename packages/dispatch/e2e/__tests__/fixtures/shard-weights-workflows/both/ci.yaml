@@ -8,10 +8,12 @@ jobs:
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: results-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/bazel-results
       - name: Upload the merged report
         id: merged-report
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: ci-merged-report-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.report }}
+          path: |
+            ${{ runner.temp }}/browser-report/report-html
+            ${{ runner.temp }}/browser-report/report.json

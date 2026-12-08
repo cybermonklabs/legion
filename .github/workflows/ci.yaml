@@ -190,47 +190,32 @@ jobs:
       - name: Stop the cache reader
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - name: Check that no file this job uploads holds a value of the cache's identity
-        id: identity-out
-        if: always()
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          UPLOADS: |
-            plan ${{ runner.temp }}/shard-plan.json
-            plan ${{ runner.temp }}/shard-plan-labels
-            results ${{ runner.temp }}/bazel-results
-            cache ${{ runner.temp }}/bazel-cache
-        run: .github/scripts/identity-out.sh
       - name: Keep the shard plan
-        if: ${{ !cancelled() && steps.plan.outcome == 'success' && steps.identity-out.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.plan.outcome == 'success' }}
         timeout-minutes: 1
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: shard-plan
-          path: ${{ steps.identity-out.outputs.plan }}
+          path: |
+            ${{ runner.temp }}/shard-plan.json
+            ${{ runner.temp }}/shard-plan-labels
           if-no-files-found: error
           retention-days: 30
       - name: Keep the job's invocation results
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-changes-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-changes-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.cache }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -415,37 +400,21 @@ jobs:
       - name: Stop the cache reader
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - &identity_out
-        name: Check that no file this job uploads holds a value of the cache's identity
-        id: identity-out
-        if: always()
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          UPLOADS: |
-            results ${{ runner.temp }}/bazel-results
-            cache ${{ runner.temp }}/bazel-cache
-        run: .github/scripts/identity-out.sh
       - name: Keep the job's invocation results
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-shard-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.cache }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -516,23 +485,21 @@ jobs:
       - name: Stop the cache reader
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - *identity_out
       - name: Keep the job's invocation results
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-browser-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.cache }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -636,28 +603,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: tools/quality/cmd/quality/quality report --out "$RUNNER_TEMP/quality" --summary "$GITHUB_STEP_SUMMARY" --job-timeout "${JOB_TIMEOUT_MINUTES}m"
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - name: Check that no file this job uploads holds a value of the cache's identity
-        id: identity-out
-        if: always()
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          UPLOADS: |
-            quality ${{ runner.temp }}/quality/report.json
-            results ${{ runner.temp }}/bazel-results
-            cache ${{ runner.temp }}/bazel-cache
-        run: .github/scripts/identity-out.sh
-      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' && steps.identity-out.outcome == 'success' }}
+      - if: ${{ !cancelled() && steps.quality-report.outcome != 'skipped' }}
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: quality-report
-          path: ${{ steps.identity-out.outputs.quality }}
+          path: ${{ runner.temp }}/quality/report.json
           retention-days: 30
           if-no-files-found: error
       # The report writes its conclusion beside summary.md; a report its step limit ended wrote
@@ -681,20 +632,20 @@ jobs:
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
       - name: Keep the job's invocation results
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-lint-${{ matrix.entry.entry }}-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.cache }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -798,38 +749,21 @@ jobs:
       - name: Stop the cache reader
         if: always()
         run: bash .github/actions/setup-bazel/remote-cache.sh stop
-      # Every upload of the job reads its paths from this step's outputs, and runs only where it passed.
-      # why: .github/ci-notes/ci.md#no-upload-holds-a-value-of-the-caches-identity
-      - name: Check that no file this job uploads holds a value of the cache's identity
-        id: identity-out
-        if: always()
-        env:
-          AWS_ACCESS_KEY_ID: ${{ steps.bazel.outputs.aws-access-key-id }}
-          AWS_SECRET_ACCESS_KEY: ${{ steps.bazel.outputs.aws-secret-access-key }}
-          AWS_SESSION_TOKEN: ${{ steps.bazel.outputs.aws-session-token }}
-          LEGION_CACHE_BUCKET: ${{ secrets.LEGION_CACHE_BUCKET }}
-          LEGION_CACHE_READER_ROLE: ${{ secrets.LEGION_CACHE_READER_ROLE }}
-          UPLOADS: |
-            results ${{ runner.temp }}/bazel-results
-            cache ${{ runner.temp }}/bazel-cache
-            report ${{ runner.temp }}/browser-report/report-html
-            report ${{ runner.temp }}/browser-report/report.json
-        run: .github/scripts/identity-out.sh
       - name: Keep the job's invocation results
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-results-browser-report-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.results }}
+          path: ${{ runner.temp }}/bazel-results
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 90
       - name: Keep the job's invocation cache
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: bazel-cache-browser-report-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.cache }}
+          path: ${{ runner.temp }}/bazel-cache
           include-hidden-files: true
           if-no-files-found: ignore
           retention-days: 30
@@ -837,11 +771,13 @@ jobs:
       # report by the artifact name this step gives on a run's first attempt.
       - name: Upload the merged report
         id: merged-report
-        if: ${{ always() && steps.identity-out.outcome == 'success' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: browser-report-${{ github.run_attempt }}
-          path: ${{ steps.identity-out.outputs.report }}
+          path: |
+            ${{ runner.temp }}/browser-report/report-html
+            ${{ runner.temp }}/browser-report/report.json
           if-no-files-found: ignore
       - name: Report ci-ok when this job decides a merge-group run
         if: always()

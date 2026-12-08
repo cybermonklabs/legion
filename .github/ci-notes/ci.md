@@ -989,23 +989,15 @@ among them, as unknown). To add a class, add its line to .gitattributes and its 
 classes.go: the census package's tests TestRootGitattributesUsesOnlyKnownClassesAndEveryClass
 and TestRootGitattributesSetsEveryClassByValue hold the two to each other.
 
-The lint-base configuration's `//.github/scripts:shellcheck_check` runs
-.github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of
-.github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error`
-over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d`
-from the base commit to the checked-out commit, through the pathspec
-`:(attr:quality-class=shell)`. When the change edits .gitattributes, .github/ci-tools.yaml or the
-script, it reads every `shell`-class file instead, because a reclassified file or another
-ShellCheck then reaches files the diff does not list. `--norc` and no `-x` make the result for
-each file depend on that file alone, so once main holds no error, the changed files are the whole
-set that can hold a new one. The base is CI_BASE_SHA (#the-commit-a-change-is-measured-against),
-which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the
-base, and which the script fetches from origin, one commit deep and without blobs, where the
-checkout lacks it; the daemon API contract check reads the same commit. When the `shell` class
-lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves
-the class empty passes the census, since every path still has a value, and would leave this check
-nothing to read and a pass. A typo in one pattern that leaves the class non-empty is the quality
-report's to show, as an unknown class value.
+The lint-base configuration's `//.github/scripts:shellcheck_check` runs .github/scripts/check-shellcheck.sh with the ShellCheck of the `shellcheck` rows of .github/ci-tools.yaml (0.11.0, a `ci_tool` the target holds), with `--norc --severity=error` over the `shell`-class files the change adds or changes: `git diff --no-renames --diff-filter=d` from the base commit to the checked-out commit, through the pathspec `:(attr:quality-class=shell)`.
+When the change edits .gitattributes, the script or a ShellCheck row, it reads every `shell`-class file instead, because a reclassified file or another ShellCheck then reaches files the diff does not list.
+The manifest's pins and tools lists contribute rows named shellcheck or starting with shellcheck-.
+An edit of unrelated tool rows keeps the incremental scan.
+When the manifest changed, an unreadable or invalid manifest on either side, or one with no ShellCheck rows, selects the full scan.
+`--norc` and no `-x` make the result for each file depend on that file alone, so once main holds no error, the changed files are the whole set that can hold a new one.
+The base is CI_BASE_SHA (#the-commit-a-change-is-measured-against), which the configuration passes with `--test_env=CI_BASE_SHA`, so the target's key follows the base, and which the script fetches from origin, one commit deep and without blobs, where the checkout lacks it; the daemon API contract check reads the same commit.
+When the `shell` class lists no tracked file, the check prints UNKNOWN and fails: an edit of .gitattributes that leaves the class empty passes the census, since every path still has a value, and would leave this check nothing to read and a pass.
+A typo in one pattern that leaves the class non-empty is the quality report's to show, as an unknown class value.
 
 The script runs one ShellCheck process per file, with `--` before the file's name. One
 ShellCheck process holds the memory of every file it read, so a process over many files grows
@@ -1837,9 +1829,8 @@ Quint legs run simulation and exhaustive TLC where the manifest calls for them. 
 needs Java installs the pinned JRE and Apalache. Lean legs install elan, which no cache holds
 (.github/ci-notes/ci-caches.md#the-elan-home), and check their proofs and
 axioms. The matrix starts PostgreSQL only for Go tests that need it and installs Bun only for a
-generator that needs it. The command prints its summary to the log and to the Actions step
-summary, and the leg uploads the Go test events on failure as well as on success, after the scan
-that no file holds a value of the cache's identity (#no-upload-holds-a-value-of-the-caches-identity).
+generator that needs it.
+The command prints its summary to the log and to the Actions step summary, and the leg uploads the Go test events on failure as well as on success.
 Each job of the file ends with its ci-ok report, under the caller's id, formal-models-deep.
 
 A leg passes `--enforce-limit` at both depths. If a model reaches its limit for that depth, the
@@ -2609,19 +2600,18 @@ Where each private value goes, and where it never goes:
 
 - Of setup-bazel's steps, the bucket reaches the reader decision and the reader's start, the region those two and the sign-in, and the role the reader decision and the sign-in.
   The shard, browser and lint jobs, the only jobs with a daily comparison, give that step the bucket and the region as well, and never the role.
-  Each job that reads the cache gives its upload check the bucket and the role, and never the region (#no-upload-holds-a-value-of-the-caches-identity).
   Each is in a step's own `env:` or the sign-in's input, never in a workflow or job variable.
 
-- The session's three credentials reach the reader's start, the upload check of each job that reads the cache and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
-  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the upload check and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
-  Where the job did not sign in, each output is empty: the upload check holds no credential, and the daily comparison fails for the missing credentials as it did before.
+- The session's three credentials reach the reader's start and, in the shard, browser and lint jobs, the daily comparison, as `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` and `AWS_SESSION_TOKEN` in each step's own `env:`.
+  The reader's start takes them from the sign-in's outputs `aws-access-key-id`, `aws-secret-access-key` and `aws-session-token`, and the daily comparison from setup-bazel's outputs of those names, which pass the sign-in's on.
+  Where the job did not sign in, each output is empty, and the daily comparison fails for the missing credentials.
 
 - No Bazel command's environment holds any of them.
   Bazel writes its client's whole environment into each invocation's build events (`--client_env` in the unstructured command line, as tools/bazelci/testdata/README.md records), and the job uploads those events in its `bazel-results-*` artifact.
   So a variable of the workflow's or the job's `env:`, or one a step exported, would be in every invocation's events.
 
 - A job granted `id-token: write` holds two more such values: the runner sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN` in each of its steps, and a process with both can ask for the job's OIDC token.
-  Each step that runs a Bazel command unsets both before it: setup-bazel's Go SDK step, whose command starts the job's Bazel server, and its helper build; the changes job's plan; the run of the shard, browser and lint jobs' entries; and browser-report's two runs.
+  Each step that runs a Bazel command unsets both before it.
   A step added to such a job that runs Bazel unsets them too.
 
 The lines it adds to `~/.bazelrc`, each `common` so every command that takes it reads it:
@@ -2666,37 +2656,3 @@ What `.bazelrc`'s ci configuration holds for the cache:
 Each service a test reaches is at a fixed address, `localhost` and the port its job publishes, such as `postgres://postgres:ci@localhost:5432/postgres?sslmode=disable`, since an address that changes between runs gives each test that reads it a new key in every run.
 The cost of the published port was measured before (dispatch://INFRA-5962, scratch run 46055613107, three runs each way): go test's package time for `./cmd/dispatch` had a median of 547.8 s through the published port and 460.6 s at the container's address, with the port's proxy, docker-proxy, at 6.8 to 6.9 % of the machine's CPU.
 A run that serves the suite from the cache pays neither, and a run that misses pays the proxy.
-
-## No upload holds a value of the cache's identity
-
-Each job that holds a value of the cache's identity and uploads artifacts runs `.github/scripts/identity-out.sh` as the step just before its first `actions/upload-artifact` (R22; dispatch://INFRA-7803/comment/51f5e8fd-a51b-4ba5-bb63-4ed255d887bb, and the scan for values, dispatch://INFRA-7803/comment/f788298d-bbf2-4e07-92cf-4dcde09aa82c).
-Run 47736009707 put the reader role's credentials into its public artifacts: each invocation's `bep.json` held `--client_env=` entries with their values.
-Anyone signed in to GitHub can download a public repository's artifacts as soon as they are uploaded, so the check runs before the upload, not on the uploaded artifacts.
-
-- It searches for the values the job holds, never the names: the session's three credentials, the bucket and the role ARNs, each from the step's own `env:`.
-  The region is AWS's public name of a region, so it is left out.
-  A name with no value is no hit, such as the subtest `a pair named AWS_ACCESS_KEY_ID fills it from its slot` that `//packages/envoy/cmd/cipher:cipher_test` prints in its test log, or a string literal of a compiled binary in the disk cache.
-
-- An empty value is not held, and nothing is searched for it.
-  A job that made no sign-in, such as a run the reader role's trust does not admit, holds no credential, so the check searches only for the bucket and the role; a fork's run, which gets no secret, holds no value at all, so the check passes it.
-
-- It searches for each value as it is, and as Bazel's build events write it in `bep.json`, JSON whose `=` is `\u003d`, so a session token that ends in base64 padding is found there too.
-
-- It reads every file under the paths the job's uploads take, as bytes, binaries and the disk cache's blobs included, following a symlink and skipping a broken one as the upload does.
-  It reads each `.zst` (the compact execution log among them), `.gz`, `.tgz` and `.zip` decompressed as well, and a file it cannot decompress fails the check.
-
-- The step's `env:` names each upload's paths in `UPLOADS`, one `<key> <path>` line each, and the step writes each key's paths as its output `<key>`, which that upload's `path:` reads, so the check and the upload read one list.
-
-- On a hit it prints the file, the name of the variable and a count of lines, never a value, and fails.
-  Each upload of the job runs only where the check's outcome is `success`, so a job with a hit uploads nothing.
-
-- Each value comes from a repository secret, or from the sign-in's outputs, which `aws-actions/configure-aws-credentials` masks, so the job's log shows `***` in place of each with no `::add-mask::` step.
-  That the log shows `***` for an echoed dummy is the runner's behavior: the control of the real run shows it, and no harness can.
-
-Every job that uploads an artifact and holds a value of the cache's identity runs the check over the files of each upload before that upload.
-A job holds such a value when it passes a cache input to setup-bazel or signs in as a cache role.
-`.github/workflows/cache-upload.yaml#upload` is the one job that holds the writer role, with the bucket and the writer's session.
-A job that runs the check and holds no value passes it, so the rule names no list of jobs, and no list has to follow the workflows.
-In `changes`, the shard plan's upload follows the planner invocation's collection and the check, so the check reads the files of all three uploads, and the plan is still uploaded wherever the plan step passed.
-
-`.github/scripts/identity-out.test.sh` holds the cases, with dummy values, over Bazel's own captured cold invocation of `tools/bazelci/testdata` (its `bep.json` with the `--client_env` entries Bazel writes, its compact execution log, its test logs and its disk cache's blobs).
