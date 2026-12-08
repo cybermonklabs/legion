@@ -17,6 +17,30 @@ files and its human tier through the local secretsd daemon, which asks for a Yub
 installation tokens for `github-app` secrets.
 The App configuration below uses `agent-secrets`; `provider_keys` can still read secretsd keys.
 
+## Force start
+
+Run `legion issue force-start <KEY>` to request a new run outside capacity.
+The command invokes `dispatch force-start --issue <KEY>`.
+The caller must hold the explicit `force-start` scope.
+An operator bearer or worker grant does not replace that scope.
+Refused and pending requests exit nonzero.
+Keep the printed request id and use the printed Dispatch recovery command when the result is pending.
+
+The project must name its daemon in Dispatch.
+The daemon must use `dispatch_token_broker` with its own `legion-daemon:<PROJECT>` session and `legion-status`.
+Shared-token mode cannot start or publish a new Force start decision.
+Force start bypasses the ceiling and measured signals only.
+Pause, workflow membership, dependencies, the applicable design gate, tree lifecycle and intake holds still apply.
+The operation changes no board rank, numeric classification or merge preference.
+A root's architect can start to produce its design.
+A member's first phase still waits for its tree's required design gate.
+An already-started run is not a new Force start.
+
+A decision committed within the request window remains valid after its deadline.
+Retries and restarts return that decision without starting another run.
+Publication can continue through a later project pause.
+Before rollback, follow [the decision migration's guide](rollbacks/20261208121431_force_start_decisions.md).
+
 ## How the daemon launcher gets tokens
 
 Start the daemon inside an `agent-secrets` session, so every `token_command` it runs inherits that session:

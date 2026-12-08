@@ -15,7 +15,8 @@ The reader calls Dispatch outside the transaction, then applies the answer as `R
 Under the fact lock, admission checks the answer against the current line, slot holders and issues that wait for a slot, and every rank input it saw during the read.
 The holders and the inputs of their effective ranks are also rank inputs.
 Dispatch places new starts by each issue's own effective rank, not by its tree root's rank.
-Returned work stays oldest first within each band, and only an issue's own resolved P0 can start outside the cap.
+Returned work stays oldest first within each band.
+Force start selects one new-run candidate without changing that order or the issue's classification.
 The reader logs failed and refused rank reads and backs off before retrying.
 A decision with hidden inputs expires 60 seconds after the daemon starts its request.
 The Dispatch durable also hears `project.updated` for its own project and projects watched for rank.
@@ -34,7 +35,7 @@ The line of each task ends with Legion's own retro and merging phases, which no 
 A run that takes no plan from an architect walks the project's default steps (`defaultRows`), for example where its owner gave none or where its experiment group takes none from its owner.
 The exception is a run with no plan rows at all, which walks today's line (`todaysWalk`).
 
-The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line, the start of a P0 issue outside the cap and the mode of admission by signals.
+The admission line reads its choices from one slot rule value, `record.MainRule` (`record/slot_rule.go`): the phases that keep a slot (`KeepsSlotIn`), whether a wait on a blocked_by link gives a slot back, the order of the line and the mode of ordinary admission by signals.
 Each reader inside the admission pass, the engine and the projection takes the rule from the pass, the engine or the projection that it was given (`workflow.Config.SlotRule`, `record.LineFacts.Rule`), and the zero value reads as `record.MainRule` (`SlotRule.OrMain`).
 Two readers outside them read `record.MainRule`, the daemon's own rule: `blockers.WaitedOn`, the controller tick's choice of what it reads again, and the API's `restartedIssue` (`record.KeepsSlot`).
 The slots reading says what the slots in use are spent on (`record.SlotsReading`, assembled by `blockers.SlotsReading`).
@@ -50,6 +51,29 @@ The engine logs each read of a pull request's merge state that the record takes,
 It also holds the legal limit of each signal (`signals.CheckLimit`) and the pure decision of admission by signals (`signals.Decide`), over plain values that a caller supplies, and it imports the standard library alone.
 An admission pass reads the signals once through the reader that `Admission.UseSignals` registers (`admit/signal_gate.go`), and `SlotRule.SignalsLet` decides each start below P0 that takes a slot of the cap.
 The daemon registers no reader, so admission by signals is off and the pass admits below P0 under the cap.
+
+Force start is a separate target-only operation, not a project-wide promotion mode.
+Durable intake decodes `issue.force_start_requested` to its issue, request id and event sequence.
+`intake.PrepareForceStart` reads an immutable local decision first.
+For a new request it reads the authorized Dispatch resource, its resolved `force-start` scope snapshot and canonical actor with its act.
+It reads lifecycle events outside the fact transaction and captures the target's and owning root's relationships and generations.
+Status, parent and Legion-label membership transitions supersede an undecided request, including removal followed by restoration.
+Comments, unrelated labels, label order and unrelated edits do not supersede it.
+Under the fact lock, admission rechecks those local fences, project pause, target/root intake holds and the normal candidate judgement.
+It bypasses only that target's capacity ceiling and measured signals.
+Queued roots start their architect without requiring an already-open design gate.
+First-phase members keep the ordinary gate and tree prerequisites and need no Legion label of their own.
+An existing permit, slot or started/returning run is not a new force start.
+The shared `startNewCandidate` path keeps lifecycle authority checks, handout/branch ordering and ordinary first-task attribution.
+It grants the generation-fenced force permit before a slot can supply an admission permit.
+The permit names the canonical owner and only a credential-proven session.
+A savepoint and `Engine.StartTargetFact` isolate both SQL effects and fact bookkeeping.
+A missing initial task rolls back all bootstrap effects before the named refusal is stored.
+Successful target settlement releases no unrelated parent and hands no unrelated waiting agent work.
+The permit, initial task and entry, immutable decision and publication row commit together.
+Publication reads the stored decision without rechecking its deadline or generation.
+These decisions use the supplied run-permit contract without changing ordinary continuation policy or its migrations.
+
 
 The admission cap counts an issue from its start until the merge moves it out of `merging` or it leaves the workflow, and in `accepting`, `retro` and `merging` only from the effective review approval of its head; the approval gives one slot to an approved issue that holds none.
 A parent in `awaiting_children` gives its slot back even after approval because `record.MainRule.KeepsSlotIn` omits that phase.

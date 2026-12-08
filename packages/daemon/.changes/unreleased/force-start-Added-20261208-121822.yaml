@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Force start processes one explicitly authorized Dispatch request and starts its eligible new run
+  outside the capacity ceiling and measured signals. Pause, design, dependencies, tree lifecycle,
+  intake holds and other normal prerequisites remain. Its force permit, first task and entry,
+  immutable attributed decision and result outbox row commit together. A refusal starts nothing.
+  Retries return the same decision after restart, expiry or a later generation. Broker-authenticated
+  decision publication can continue through a later project pause.
+
+  `legion issue force-start <KEY>` invokes `dispatch force-start --issue <KEY>`, preserving output
+  and exit status without acquiring an operator grant. The daemon route accepts only an existing
+  authorized Dispatch request id. Daemon API contract entry: 20261208121822_force-start.
+  Shared-token daemon mode cannot make a new decision or publish its result. Before rollback,
+  follow docs/rollbacks/20261208121431_force_start_decisions.md and keep committed decisions.
+time: 2026-12-08T12:18:22Z
+custom:
+    Issue: force-start

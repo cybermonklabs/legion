@@ -37,6 +37,13 @@ func WithIssueWrites(ctx context.Context) context.Context {
 	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
 }
 
+// WithFreshIssueWrites isolates tentative writes from the surrounding fact.
+// Discarding this context discards its in-memory marks, as a SQL savepoint
+// discards its rows. The caller owns whether any of those rows may commit.
+func WithFreshIssueWrites(ctx context.Context) context.Context {
+	return context.WithValue(ctx, issueWritesKey{}, &issueWrites{seen: map[string]bool{}})
+}
+
 // IssuesWritten is the key of each issue a write in ctx touched, in the order of the first write of
 // each: nothing for a ctx that keeps no writes (WithIssueWrites).
 func IssuesWritten(ctx context.Context) []string {

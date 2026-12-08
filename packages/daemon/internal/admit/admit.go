@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -40,7 +39,9 @@ type Admission struct {
 	project string
 	log     *slog.Logger
 	now     func() time.Time
-	rank    rankReads
+	// forceStart is enabled only with the own-project broker publication path.
+	forceStart bool
+	rank       rankReads
 	// experiments are the project's declared experiments (UseExperiments,
 	// config.Project.ExperimentsDeclared), drawn for each unit this admission records: every
 	// tree-unit experiment when it opens a tree for the first time, and every issue-unit
@@ -375,6 +376,10 @@ func New(store record.Store, engine *workflow.Engine, cap int, project string, l
 // against (queueAdmissionBlock).
 func (a *Admission) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (intake.Result, error) {
 	a.last = nil
+	if _, force := fact.(intake.ForceStart); force {
+		_, refusal, err := a.applyFact(ctx, tx, fact)
+		return intake.Result{Refusal: refusal}, err
+	}
 	if read, ok := fact.(intake.RankDecisionRead); ok {
 		matched, err := a.applyRankRead(ctx, tx, read)
 		if err != nil || !matched {
@@ -542,6 +547,10 @@ func (a *Admission) SettleFact(ctx context.Context, tx pgx.Tx) error {
 // applyFact is Apply's work, and reports the issues whose slots it released and the refusal of a
 // release's adoption.
 func (a *Admission) applyFact(ctx context.Context, tx pgx.Tx, fact intake.Fact) ([]string, *intake.Refusal, error) {
+	if request, ok := fact.(intake.ForceStart); ok {
+		refusal, err := a.applyForceStart(ctx, tx, request)
+		return nil, refusal, err
+	}
 	if adoption, ok := fact.(intake.ChildAdoption); ok {
 		return a.adoptChildren(ctx, tx, adoption)
 	}
@@ -3346,6 +3355,29 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 				moves.pass(candidate, place, reason)
 				continue
 			}
+			if candidate.Kind == record.LineQueuedRoot || candidate.Kind == record.LineFirstPhase {
+				slot, refusal, err := a.startNewCandidate(ctx, tx, candidate, slots, issues, rows, facts, nil)
+				if err != nil {
+					return admitted, released, err
+				}
+				if refusal != nil {
+					moves.pass(candidate, place, record.PassedTreeCleanup)
+					continue
+				}
+				if slot != nil {
+					slots = append(slots, *slot)
+					held.Add(issue)
+					a.logSlot(ctx, "taken", issue.Key, held.Total())
+					moves.give(issue.Key, candidate.Kind, held.Total())
+					if rule.StartsOutsideCap(issue) {
+						a.logOnCommit(ctx, P0StartLine, "issue", issue.Key, "p0_holders", held.P0, "other_holders", held.Capped,
+							"cap", a.cap, "p0_bound", boundWords(gate.p0Bound))
+					}
+				}
+				opened = opened || candidate.Kind == record.LineQueuedRoot && facts.Gates[issue.Tree].Open()
+				admitted++
+				continue
+			}
 			if candidate.Kind == record.LineAnswered {
 				// The root's tree already runs: only a reason it may not resume in its own
 				// session holds it here (its label gone, a foreign Dispatch claim), which
@@ -3360,42 +3392,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					a.log.Warn("admission skips an answered root it may not resume", "issue", issue.Key, "reason", reason)
 					moves.pass(candidate, place, record.PassedNotResumable)
 					continue
-				}
-			}
-			if candidate.Kind == record.LineQueuedRoot {
-				// Claims, tree lifecycles and the runtime key a tree by the normalized project
-				// token, not the Dispatch project key the issue record carries.
-				project, err := claim.ProjectToken(a.project)
-				if err != nil {
-					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
-				}
-				lifecycle, err := a.store.OpenTreeLifecycle(ctx, tx, project, issue.Tree, treelifecycle.AuthorityWorkflow)
-				if err != nil {
-					if errors.Is(err, treelifecycle.ErrCleanupReserved) {
-						a.log.Info("admission waits for tree cleanup", "issue", issue.Key, "tree", issue.Tree)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
-						continue
-					}
-					// The operator opened a tree under this root's key: this root waits until
-					// that tree's cleanup confirms, and the candidates behind it go on.
-					if errors.Is(err, treelifecycle.ErrAuthorityHeld) {
-						a.log.Warn("admission waits for its tree's other authority", "issue", issue.Key, "tree", issue.Tree, "error", err)
-						moves.pass(candidate, place, record.PassedTreeCleanup)
-						continue
-					}
-					return admitted, released, fmt.Errorf("open admission lifecycle of %s: %w", issue.Key, err)
-				}
-				// The tree's row was created by this call, so this is the one moment the tree-unit
-				// experiments the project declares are drawn for it, in the fact's own
-				// transaction: a crash before the commit leaves neither the lifecycle nor the
-				// draws. Every later open of the tree — its next epoch after a cleanup, and every
-				// re-admission — creates nothing and draws nothing, and each answer is itself
-				// written once (record.Store.PutAssignments). The answers are recorded against
-				// the tree's root issue key, which is what a tree's unit is read by.
-				if lifecycle.Created {
-					if err := a.drawExperiments(ctx, tx, issue.Tree, config.ExperimentTree); err != nil {
-						return admitted, released, err
-					}
 				}
 			}
 			now := a.now()
@@ -3472,96 +3468,6 @@ func (a *Admission) promoteHolds(ctx context.Context, tx pgx.Tx, respectHolds bo
 					return admitted, released, fmt.Errorf("resume %s after a person's answer: %w", issue.Key, err)
 				}
 				opened = opened || facts.Gates[issue.Tree].Open()
-			case record.LineQueuedRoot:
-				// LineQueuedRoot is the QueuedRoot judgement. k12's exemption is read here whole,
-				// before the write below clears the hand-over mark it reads: a root handed over
-				// from another tree carrying its slot in implementing starts its carried phase
-				// whatever open children hold it (startMidPhaseMembers, workflow's
-				// StartPromotedWorker).
-				carriedSlot := candidate.Holds && issue.HandedOverFrom != "" && issue.Phase == phase.Implementing
-				issue.Status = "in_progress"
-				// A root whose tree is opened runs as a tree of its own, which no ancestry hold
-				// holds (workflow's Ancestry), so the chain it queued under goes now: a root
-				// coming back to the line later is never held by a chain left from before it ran.
-				issue.Ancestry = nil
-				// The hand-over mark goes with it, for the same reason and with the same reach:
-				// it says a root arrived from another tree and has still to open a tree of its
-				// own, and this is the write that opens it. Left standing it would make the
-				// record say for ever that this generation never ran (record.QueuedRoot, ran),
-				// so a person's todo on the running root would queue it again and promote it a
-				// second time, starting its merger over a merge that has already been made. The
-				// row the root holds would not stop that: the line passes over a queued root
-				// holding one only where the mark is gone (record.Waiting). Nothing else reads
-				// the mark after the tree is open: a root with an opened lifecycle is no tree's
-				// to adopt whatever the mark says (workflow's RanAsRoot), and its own record
-				// says it is a root (record.ChildOpen). The architect's first task below does not
-				// read the mark either: whether a hand-over carried the root in at its phase is the
-				// hand-over row of its generation, which the re-admission that carried it wrote
-				// (workflow.ArchitectStartOf says why the two agree here).
-				issue.HandedOverFrom = ""
-				if err := a.engine.WriteIssue(ctx, tx, issue); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
-				}
-				// The promotion opens the tree's lifecycle, writes the root in_progress and
-				// queues its architect's start below: a phase of the tree's life the record did
-				// not carry before, and a start, which the rule counts as movements
-				// (record.Store.MarkIssueMoved, the rule in workflow's dispatchIssue). The
-				// architect start writes none of its own — it is queued directly
-				// (workflow.Engine.StartArchitect), which waits for no slot and so never reaches
-				// workflow.StartOrOwe, where a phase worker's start marks one — so without this
-				// the root would keep the moved_at of the moment a person labelled it, however
-				// many hours it then waited in the line. The next pass reads that stamp:
-				// record.RunningRoots takes the root in from here on, no claim of it is at work
-				// yet because the outbox has still to build its pod, and a root at admitted
-				// with no open child under it is no wait the daemon makes by design. So that
-				// next pass would tell the controller that a tree the daemon started a moment
-				// ago has stopped.
-				if err := a.store.MarkIssueMoved(ctx, tx, issue.Key, now); err != nil {
-					return admitted, released, err
-				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.OrdinaryStatusWrite("in_progress", "todo", ""), now); err != nil {
-					return admitted, released, err
-				}
-				// A fresh admission hands the architect its tree: what it hands back to a person
-				// afterwards is what it may wait on (workflow's ReconcileAwaiting).
-				if err := a.store.StartHandout(ctx, tx, issue.Key); err != nil {
-					return admitted, released, fmt.Errorf("record admitted issue %s: %w", issue.Key, err)
-				}
-				if err := a.enqueue(ctx, tx, issue.Key, record.IssueBranch{Generation: issue.Generation}, now); err != nil {
-					return admitted, released, err
-				}
-				// The architect's start hands it work it was not on: the derivation's first task
-				// over the record as it stands, if it serves this root one, raised as the
-				// architect's phase entry and carried on the start with that entry, in this
-				// transaction (workflow.Engine.StartArchitect, which the sweep's raise makes too).
-				// A root's architect holds that row exactly as every phase worker does: the work
-				// is a fact of the record rather than of the one outbox row that carried it, so a
-				// start that reaches no claim loses none of it, and the outbox reads the entry off
-				// this row as it does for every other role. workflow.ArchitectStartTask says
-				// which of its shapes a root gets, and why a root it serves no task is started
-				// with what its tree is owed and the roots that rest on it alone, or with nothing.
-				// Every shape names each root that rests on this root's approval and is still in
-				// the workflow, apart from what its tree is owed (dispatch://INFRA-3320, R8),
-				// which is how an ancestor the daemon recorded in no live tree when such a root
-				// registered learns of that root.
-				//
-				// The architect start is not one of the starts that wait for a slot: this very
-				// transaction grants the tree whatever slot it needs, and an architect starts no
-				// phase worker. It names the root's re-admission where one opened this generation
-				// (workflow.Engine.StartPromotedArchitect): a root stands in the line only by a
-				// person's or the controller's todo, and that re-admission starts the hour of the
-				// architect's failed launches over once.
-				if err := a.engine.StartPromotedArchitect(ctx, tx, issue); err != nil {
-					return admitted, released, fmt.Errorf("start the architect of %s: %w", issue.Key, err)
-				}
-				if err := a.returnOwedMembers(ctx, tx, issue, issues, facts.OwedRows, carriedSlot, now); err != nil {
-					return admitted, released, err
-				}
-				opened = opened || facts.Gates[issue.Tree].Open()
-			case record.LineFirstPhase:
-				if err := a.engine.StartFirstPhase(ctx, tx, issue, rows[issue.Key].Blockers); err != nil {
-					return admitted, released, err
-				}
 			}
 			admitted++
 		}

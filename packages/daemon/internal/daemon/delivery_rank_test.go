@@ -211,6 +211,14 @@ type rankReaderDispatch struct {
 	read func(context.Context, string, []string, []string, []string, []string) (dispatch.DeliveryRankAnswer, error)
 }
 
+func (rankReaderDispatch) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in rankReaderDispatch")
+}
+
+func (rankReaderDispatch) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in rankReaderDispatch")
+}
+
 func (d rankReaderDispatch) DeliveryRank(ctx context.Context, project string, returned, starting, holding, waiting []string) (dispatch.DeliveryRankAnswer, error) {
 	return d.read(ctx, project, returned, starting, holding, waiting)
 }

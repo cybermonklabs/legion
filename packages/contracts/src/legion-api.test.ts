@@ -35,6 +35,8 @@ import {
   LegionErrorResponse,
   LegionEscalateRequest,
   LegionFreshSessionResponse,
+  LegionForceStartRequest,
+  LegionForceStartResponse,
   LegionGateRegisterRequest,
   LegionGrantRequest,
   LegionGrantResponse,
@@ -294,6 +296,7 @@ const schemas: Record<string, z.ZodType> = {
   "p0-bound.json": LegionP0BoundResponse,
   "p0-bound-none.json": LegionP0BoundResponse,
   "p0-bound-clear.json": LegionP0BoundResponse,
+  "force-start.json": LegionForceStartResponse,
   // The replay and the discard of the intake's give-ups (contract 228), written by internal/api's
   // TestIntakeReplayAnswerGolden and TestIntakeDiscardAnswerGolden from what each route answers:
   // a replay with one record of each outcome and one left, and the ids a discard closed.
@@ -674,6 +677,7 @@ const ANSWER_SCHEMAS: Record<string, z.ZodType> = {
   // Four of the controller's six agent actions, stop, retry, suspend and resume (the agent-actions
   // contract): the claim's `state`, and who holds a suspension over it.
   "agent-action": LegionAgentActionResponse,
+  "force-start": LegionForceStartResponse,
 };
 
 /** The schemas this module parses each answer of the daemon's table that writes a body with, by
@@ -2512,6 +2516,11 @@ test("every request the plugin sends parses and names its required fields", () =
       "issue status",
       LegionIssueStatusRequest,
       { grantId: "grant-208", issue: "LEGION-208", status: "todo", expectedSequence: 10 },
+    ],
+    [
+      "force start",
+      LegionForceStartRequest,
+      { request_id: "b812db76-195c-432d-a076-389a9ce25b14" },
     ],
     [
       "project pause",

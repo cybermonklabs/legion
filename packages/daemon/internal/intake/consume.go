@@ -46,9 +46,10 @@ const (
 // at AckWait. A review makes three — whether its pull request is recorded (recordedPullRequest),
 // its truncated body (resolveReviewBody) and its author's repository permission
 // (resolveReviewPermission) — and handleMessage makes them one after another, so they add up
-// rather than overlap. Every other fact makes one read or none. The operator's sentence for the
-// limit names those three reads in its own words (daemon.IntakeHandlerLimitLine), written by
-// hand there, so a read added here has to be named there by hand too.
+// rather than overlap. Force start makes its local replay/fence read, authorized
+// request read and paged event-log read within one shared AckWait preparation,
+// so it adds no sequential window. The operator's sentence for the limit names
+// the review's three reads (daemon.IntakeHandlerLimitLine).
 const boundedReadsPerFact = 3
 
 // HandlerLimitCeiling is the derived limit above which a wedged handler's message no longer
@@ -234,6 +235,10 @@ type ConsumerSpec struct {
 	// nak delay (nakDelay) rather than applied without it. No preparer (a test) applies the fact
 	// as decoded, with no view, which queues nothing.
 	PrepareArtifact func(ctx context.Context, artifact DispatchArtifact) (DispatchArtifact, error)
+	// PrepareForceStart reads the persisted request and local fences before the
+	// fact transaction. The whole preparation has one AckWait bound. A failed
+	// read is NAKed, never applied with asserted authorization.
+	PrepareForceStart func(context.Context, ForceStart) (ForceStart, error)
 }
 
 // RetryLater is an error that asks for the delivery to be nacked with a delay of After, whole, or
@@ -1321,6 +1326,15 @@ func handleMessage(work context.Context, log messageLog, position *streamPositio
 		return nakOutcome("prepare the review's issue", "nak the review's issue preparation", err)
 	}
 	decoded.Fact = prepared
+	if force, ok := decoded.Fact.(ForceStart); ok && spec.PrepareForceStart != nil {
+		read, cancel := context.WithTimeout(work, spec.AckWait)
+		prepared, err := spec.PrepareForceStart(read, force)
+		cancel()
+		if err != nil {
+			return nakOutcome("read the authorized Force start request", "nak Force start preparation", err)
+		}
+		decoded.Fact = prepared
+	}
 	withBody, err := resolveReviewBody(work, spec, decoded.Fact)
 	if err != nil {
 		return nakOutcome("restore the review's truncated body", "nak the review body restore", err)

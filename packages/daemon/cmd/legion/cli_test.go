@@ -72,7 +72,7 @@ var legionCommands = [][]string{
 	{"version"},
 	{"config"}, {"config", "check"}, {"config", "reference"},
 	{"start"}, {"stop"}, {"state"}, {"rank-readers"}, {"legions"}, {"status"},
-	{"issue"}, {"issue", "status"},
+	{"issue"}, {"issue", "status"}, {"issue", "force-start"},
 	{"restart"},
 	{"claims"}, {"claims", "spawn"}, {"claims", "deliver"}, {"claims", "suspend"}, {"claims", "resume"},
 	{"claims", "stop"}, {"claims", "retry"}, {"claims", "compact"}, {"claims", "forget-session"},

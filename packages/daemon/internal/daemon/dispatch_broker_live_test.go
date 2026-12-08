@@ -89,6 +89,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // The rig's two projects: P, which every account of the rig's exchange names but one, and Q, the
@@ -163,6 +164,13 @@ func (k rigToken) expiry() time.Time {
 // LEGION_TEST_PG_DSN, and a skip reads as a pass.
 func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerRig {
 	t.Helper()
+	return newDispatchBrokerRigWithSettings(t, lifetime, "", false)
+}
+
+// newDispatchBrokerRigWithSettings retains the real broker and scratch Dispatch.
+// Callers can enable the actual event bus and seed only the rig's Force start owner.
+func newDispatchBrokerRigWithSettings(t *testing.T, lifetime time.Duration, natsURL string, forceStartOwner bool) *dispatchBrokerRig {
+	t.Helper()
 	for _, name := range []string{"BROKER_TEST_DATABASE_URL", "LEGION_TEST_PG_DSN"} {
 		if os.Getenv(name) == "" {
 			t.Fatalf("%s is unset: the rig fails rather than skips without it (scripts/e2e/dispatch-broker.sh sets BROKER_TEST_DATABASE_URL to LEGION_TEST_PG_DSN)", name)
@@ -199,7 +207,7 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 	t.Cleanup(listener.Close)
 	github := httptest.NewServer(http.HandlerFunc(rigGitHub))
 	t.Cleanup(github.Close)
-	r.dispatch = startScratchDispatchOn(t, scratchDispatchOptions{root: root, env: []string{
+	settings := scratchDispatchOptions{root: root, natsURL: natsURL, env: []string{
 		"DISPATCH_SERVER_URL=" + rigServerURL,
 		"DISPATCH_AGENT_SECRETS_URL=" + r.broker.URL,
 		// UIToken is the token of the account the rig's BROKER_API_ACCOUNTS lists as the caller
@@ -210,7 +218,11 @@ func newDispatchBrokerRig(t *testing.T, lifetime time.Duration) *dispatchBrokerR
 		"DISPATCH_APP_CLIENT_ID=Iv1.rig",
 		"DISPATCH_APP_PEM_B64=" + rigAppKey(t),
 		"DISPATCH_GITHUB_API_BASE=" + github.URL,
-	}})
+	}}
+	if forceStartOwner {
+		settings.env = append(settings.env, "DISPATCH_FORCE_START_OWNER="+r.broker.Operator)
+	}
+	r.dispatch = startScratchDispatchOn(t, settings)
 	r.proxy.forward(r.dispatch.base)
 	r.registrar = r.file("daemon-account-token", r.broker.MintAccountToken(t, ciphertest.DaemonAccount, time.Hour))
 	r.setUp()
@@ -1256,7 +1268,8 @@ func (p *rigReport) write(name string) string {
 // that belongs to no issue — a session's own conversation, a direct message, the caller itself.
 func (r *dispatchBrokerRig) names(record proxyRecord) string {
 	route, _, _ := strings.Cut(record.Route, "?")
-	parts := strings.Split(strings.TrimPrefix(route, "/api/v1/"), "/")
+	path := strings.TrimPrefix(strings.TrimPrefix(route, "/api/v1/"), "/api/v2/")
+	parts := strings.Split(path, "/")
 	switch {
 	case len(parts) >= 2 && parts[0] == "issues":
 		project, _, _ := strings.Cut(parts[1], "-")
@@ -1806,6 +1819,64 @@ func (r *dispatchBrokerRig) pluginScript(clients *rigClients, role *rigRole, run
 // script reads by its id.
 type daemonRefs struct {
 	document, handoff, edited, ask string
+	forceStart                     dispatch.ForceStartResult
+}
+
+// forceStartForDaemonScript records a real scoped request and ends only its HTTP
+// wait, as a disconnected operator can. K4 tests the daemon client's authority to
+// publish a refusal, not admission: no Legion workflow records this rig's issue.
+func (r *dispatchBrokerRig) forceStartForDaemonScript(client *dispatch.HTTPClient) dispatch.ForceStartResult {
+	r.t.Helper()
+	r.call(http.MethodPut, "/api/v2/projects/"+rigP+"/legion/daemon", true, map[string]any{"state_url": r.url}, http.StatusOK, nil)
+	ctx, cancel := context.WithCancel(r.t.Context())
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, r.dispatch.base+"/api/v2/issues/"+r.pDaemon+"/force-start-requests", strings.NewReader("{}"))
+	if err != nil {
+		cancel()
+		r.t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-User", r.broker.Operator)
+	request.Header.Set(dispatch.IdempotencyKeyHeader, uuid.NewString())
+	ended := make(chan error, 1)
+	go func() {
+		response, err := r.direct.Do(request)
+		if err == nil {
+			response.Body.Close()
+			if response.StatusCode != http.StatusCreated {
+				err = fmt.Errorf("create the Force start request returned HTTP %d; want 201", response.StatusCode)
+			}
+		}
+		ended <- err
+	}()
+	defer func() {
+		cancel()
+		if err := testwait.Receive(r.t, "the pending Force start POST to end", ended); err != nil && !errors.Is(err, context.Canceled) {
+			r.t.Errorf("end the pending Force start POST = %v; want a created request or client cancellation", err)
+		}
+	}()
+	requestID := testwait.Until(r.t, "the scoped Force start request to appear in Dispatch's event log", func() (string, bool) {
+		events, err := client.EventsAfter(r.t.Context(), r.pDaemon, 0)
+		if err != nil {
+			r.t.Fatalf("read the Force start request's event: %v", err)
+		}
+		for _, raw := range events {
+			var event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					RequestID string `json:"request_id"`
+				} `json:"payload"`
+			}
+			if err := json.Unmarshal(raw, &event); err != nil {
+				r.t.Fatalf("decode the Force start request's event: %v", err)
+			}
+			if event.Type == "issue.force_start_requested" && event.Payload.RequestID != "" {
+				return event.Payload.RequestID, true
+			}
+		}
+		return "", false
+	})
+	return dispatch.ForceStartResult{RequestID: requestID, Issue: r.pDaemon, State: "refused",
+		Code: "FORCE_START_OUTSIDE_WORKFLOW", Message: "the issue is not recorded in the Legion workflow"}
 }
 
 // daemonStep is the step record the rig's daemon writes on the issue key: a retro's start at
@@ -1828,7 +1899,7 @@ func daemonPlan() dispatch.PlanWrite {
 }
 
 // daemonScript is K4's script through the daemon's client: one call of each method of
-// internal/dispatch's HTTPClient, its fifteen writes and every read, Whoami among them, on the
+// internal/dispatch's HTTPClient, its sixteen writes and every read, Whoami among them, on the
 // daemon's issue of P. The document UploadArtifact writes is named for the run, as the role
 // scripts' documents are, so each run's upload is a first upload, which names no token.
 // ArtifactToken reads that document's whole-document token by the slug the upload answered, and
@@ -1846,6 +1917,8 @@ func daemonPlan() dispatch.PlanWrite {
 // slot, which writes no row; ListChildren and IssueChildren read the issue's children, which it
 // has none of; IssueResults and IssueResultsAt read the checks of its Verification document,
 // which it has none of either, the second compared with rigCommit alone.
+// ForceStartRequest reads the real scoped request prepared for this script, and
+// PutForceStartState publishes the refusal of an issue outside Legion's workflow.
 func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string, refs *daemonRefs, since time.Time) []rigWrite {
 	r.t.Helper()
 	ctx := context.Background()
@@ -1910,6 +1983,14 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 	})
 	call("PutPlan", false, func() error { return client.PutPlan(ctx, issueKey, uuid.NewString(), daemonPlan()) })
 	call("ReleaseClaim", false, func() error { return client.ReleaseClaim(ctx, issueKey) })
+	call("ForceStartRequest", true, func() error {
+		state, err := client.ForceStartRequest(ctx, issueKey, refs.forceStart.RequestID)
+		if err == nil && (state.Request.RequestID != refs.forceStart.RequestID || state.Request.Issue != issueKey || state.Request.Project != rigP) {
+			return errors.New("the Force start read did not return the script's persisted request")
+		}
+		return err
+	})
+	call("PutForceStartState", false, func() error { return client.PutForceStartState(ctx, refs.forceStart) })
 	call("IssueRow", true, readIssue)
 	call("SetAcceptanceStatus", false, func() error {
 		_, err := client.SetAcceptanceStatus(ctx, dispatch.AcceptanceWrite{
@@ -1948,15 +2029,16 @@ func (r *dispatchBrokerRig) daemonScript(client *dispatch.HTTPClient, run string
 // Control: the same scripts with a token of OtherProjectAccount (project Q), whose entry fixes the
 // session other-project-worker. A token that names one project writes another project's objects
 // (INFRA-4799's R8), so each write of the control on P's objects is accepted, but for the records
-// only a Legion daemon's session writes: the daemon's script's step record, its rating and its
-// plan are refused 403 STEP_WRITER, and its role holders 403 ROLE_HOLDER_FORBIDDEN, because
-// other-project-worker is no daemon's session. The table names each request that names no issue,
+// only a Legion daemon's session writes: the daemon's script's step record, rating, experiment
+// and plan are refused 403 STEP_WRITER; its role holders and Force start decision are refused
+// 403 ROLE_HOLDER_FORBIDDEN, because other-project-worker is no daemon's session.
+// The table names each request that names no issue,
 // which this control cannot tell apart: the conversation file's upload to the caller's own session
 // among them. Its upload to the role of P's session, another session's conversation, is refused
 // 403 SESSION_SCOPE, which the control shows too.
 func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	t.Parallel()
-	r := newDispatchBrokerRig(t, 15*time.Minute)
+	r := newDispatchBrokerRigWithSettings(t, 15*time.Minute, "", true)
 	since := time.Now()
 	role := r.registeredRole("k4")
 	env := r.environment(role, "")
@@ -1970,6 +2052,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	withP = append(withP, r.commandScript(role, env, "P", refs, r.directMessage(role.session))...)
 	withP = append(withP, r.pluginScript(clients, role, "P", refs, role.session)...)
 	daemon := &daemonRefs{handoff: refs.handoff, edited: refs.documents["plugin"], ask: refs.asks["plugin"]}
+	daemon.forceStart = r.forceStartForDaemonScript(daemonClient)
 	withP = append(withP, r.daemonScript(daemonClient, "P", daemon, since)...)
 	// INFRA-4799's R8: the role's token of P writes objects of Q, as a credential that names no
 	// project does.
@@ -2024,7 +2107,7 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 	scoped.ok, scoped.outcome = intoP.OK, intoP.outcome()
 
 	report := r.report("K4: a role writes every kind with its own token")
-	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the four records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
+	report.say("Every write on %s, the issue of %s the role %s's session addresses, on %s, the daemon's issue of %s, and the role's three writes on %s, an issue of %s. The role is a registered session of an ExchangeRolesAccount pod of %s; the daemon's identity is the rig's DaemonExchangeAccount; the control's is OtherProjectAccount, whose entry fixes the session %s of %s, which writes the objects of %s as a credential that names no project does, but for the six records only a Legion daemon's session writes. A row whose names column says no issue is one this control cannot tell apart.", r.pIssue, rigP, role.session, r.pDaemon, rigP, r.qIssue, rigQ, rigP, other.session, rigQ, rigP)
 	report.writes("With the tokens of "+rigP, withP, time.Time{})
 	report.writes("The control: the same script with tokens of "+rigQ, withQ, time.Time{})
 	report.writes("The control's conversation file in another session's conversation", []rigWrite{scoped}, time.Time{})
@@ -2044,9 +2127,9 @@ func TestARoleWritesEveryKindWithItsOwnToken(t *testing.T) {
 			t.Errorf("with the token of %s, the role's %s = %s, and the proxy recorded no write (%+v); want it sent to Dispatch and accepted", rigP, write.write, write.outcome, write.records)
 		}
 	}
-	// The control's five records rows, and the code each is refused with: only a Legion daemon's
+	// The control's six record rows, and the code each is refused with: only a Legion daemon's
 	// session writes them, and other-project-worker is none.
-	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN"}
+	refusedRecords := map[string]string{"PutStep": steprecord.CodeWriter, "PutStepRating": steprecord.CodeWriter, "PutStepExperiment": steprecord.CodeWriter, "PutPlan": steprecord.CodeWriter, "PutRoleHolders": "ROLE_HOLDER_FORBIDDEN", "PutForceStartState": "ROLE_HOLDER_FORBIDDEN"}
 	for _, write := range withQ {
 		if write.read {
 			continue

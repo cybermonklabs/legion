@@ -107,6 +107,7 @@ type outbox struct {
 	handlers   []intake.Handler
 	// Only a broker-enabled outbox may claim or send controller publications.
 	putProjectController func(context.Context, string, *string, int64) (dispatch.ProjectControllerRecord, error)
+	putForceStartState   func(context.Context, dispatch.ForceStartResult) error
 	// controllerP0 is `controller_p0` (config.Config.ControllerP0): a controller publication sends
 	// the registered session only while it is on, and null otherwise, which clears the binding
 	// Dispatch grants the controller its P0 writes by (publishProjectController).
@@ -503,7 +504,8 @@ func (r *outbox) RunOnce(ctx context.Context) error {
 		return fmt.Errorf("list due outbox rows: %w", err)
 	}
 	for _, row := range rows {
-		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil {
+		if row.Kind == record.OutboxKindProjectControllerPublish && r.putProjectController == nil ||
+			row.Kind == record.OutboxKindForceStartPublish && r.putForceStartState == nil {
 			continue
 		}
 		// A claim that fails is logged by runRow and its row left for the next drain, as a lane leaves
@@ -1106,6 +1108,10 @@ func permanentRefusal(row record.OutboxRow, err error) bool {
 		var denied notify.ErrPublishDenied
 		var refused notify.ErrMessageRefused
 		return errors.As(err, &denied) || errors.As(err, &refused)
+	case record.OutboxKindForceStartPublish:
+		// Keep the immutable decision correlated while credentials or Dispatch
+		// are repaired. Never replace it or finish it merely on an HTTP refusal.
+		return false
 	case record.OutboxKindStepRecord, record.OutboxKindPlanRecord:
 		return recordRefused(err)
 	case record.OutboxKindHookPrompt:
@@ -1240,6 +1246,8 @@ func (r *outbox) run(ctx context.Context, row record.OutboxRow) error {
 		return r.publishStepExperiment(ctx, row, value)
 	case record.PlanRecord:
 		return r.publishPlanRecord(ctx, row, value)
+	case record.ForceStartPublish:
+		return r.publishForceStart(ctx, row, value)
 	case record.IssueBranch:
 		return r.issueBranch(ctx, row, value)
 	case record.TaskBranch:

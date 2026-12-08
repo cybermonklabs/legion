@@ -111,7 +111,8 @@ const (
 	OutboxKindMergeForward    OutboxKind = "merge_forward"
 	// OutboxKindPlanRecord writes the plan one run of the issue carries out onto Dispatch
 	// (PlanRecord).
-	OutboxKindPlanRecord OutboxKind = "plan_record"
+	OutboxKindPlanRecord        OutboxKind = "plan_record"
+	OutboxKindForceStartPublish OutboxKind = "force_start_publish"
 	// OutboxKindCloseRead reads Dispatch's states of an issue's checks, and its children, for the
 	// judge of its close (CloseRead), and OutboxKindCloseWaitPublish writes the issue's stored wait
 	// onto its document close-wait.md (CloseWaitPublish).
@@ -215,7 +216,7 @@ var laneKinds = map[OutboxLane][]OutboxKind{
 	LaneRoleMessage: {OutboxKindPhaseEnded, OutboxKindHookPrompt, OutboxKindCapPrompt, OutboxKindUpdateAsk, OutboxKindMergeQueueRead, OutboxKindMergeQueueRemoval, OutboxKindConflictConfirm, OutboxKindMergeForward},
 	LaneClaim:       {OutboxKindClaimRelease},
 	LaneDocuments:   {OutboxKindDesignChanges, OutboxKindCloseRead, OutboxKindMergeRead},
-	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord},
+	LaneRecord:      {OutboxKindStepRecord, OutboxKindPlanRecord, OutboxKindForceStartPublish},
 	LaneState:       {OutboxKindStateChange, OutboxKindStateAdmission, OutboxKindStateBoot},
 }
 
@@ -3788,6 +3789,12 @@ func decodeOutboxJSON(row OutboxRow) (OutboxPayload, error) {
 			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
 		}
 		payload = value
+	case OutboxKindForceStartPublish:
+		value := ForceStartPublish{}
+		if err := decoder.Decode(&value); err != nil {
+			return nil, fmt.Errorf("decode outbox row %d: %w", row.ID, err)
+		}
+		payload = value
 	case OutboxKindClaimRelease:
 		value := ClaimRelease{}
 		if err := decoder.Decode(&value); err != nil {
@@ -4420,6 +4427,10 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 	case PlanRecord:
 		if _, err := uuid.Parse(value.ID); err != nil {
 			return fmt.Errorf("a plan record names no uuid as its id; it names %q", value.ID)
+		}
+	case ForceStartPublish:
+		if _, err := uuid.Parse(value.RequestID); err != nil {
+			return fmt.Errorf("a force start publication requires a request uuid: %w", err)
 		}
 	default:
 		return fmt.Errorf("unknown outbox payload %T", payload)

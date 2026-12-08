@@ -3478,6 +3478,21 @@ const ISSUE_RECORD_READS = [
   "slot.admittedAt",
 ] as const;
 
+/** The daemon accepts only an existing Dispatch authorization. Local grants and
+ * caller-asserted force, actor and scope fields cannot authorize a start. */
+export const LegionForceStartRequest = z.strictObject({ request_id: z.string().uuid() });
+
+/** The immutable daemon decision. A transport failure is a Failure, never pending
+ * or a terminal decision. Dispatch owns the pending request recovery surface. */
+export const LegionForceStartResponse = z.object({
+  request_id: z.string().uuid(),
+  issue: issueKey,
+  state: z.enum(["started", "refused"]),
+  generation: z.number().int().nonnegative().optional(),
+  code: nonEmptyString.optional(),
+  message: nonEmptyString.optional(),
+});
+
 /**
  * The declared read set: every field of an answer schema that a read in plugin code names, by the
  * answer schema's exported name and the path of the field within it. A read names a field below
@@ -3654,6 +3669,7 @@ export const LEGION_ANSWER_READS: Readonly<Record<string, readonly string[]>> = 
     "watchedWorkflows[].events",
   ],
   LegionGrantResponse: ["grantId"],
+  LegionForceStartResponse: [],
   // `daemon-client.ts` reads both fields of a refusal: the code is the refusal's stable name, which
   // its message carries and the record read decides by, and the sentence is what the role is
   // shown. A body in this shape is the daemon's answer, which the restart retry never waits out.

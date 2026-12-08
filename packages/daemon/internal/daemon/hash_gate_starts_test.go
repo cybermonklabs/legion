@@ -52,6 +52,14 @@ func startsNotStanding() dispatch.Approval {
 // gate is the record's alone. It is no gate seed's answer: it names no version.
 type standingDispatch struct{ dispatch.Client }
 
+func (standingDispatch) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in standingDispatch")
+}
+
+func (standingDispatch) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in standingDispatch")
+}
+
 func (standingDispatch) Approval(context.Context, string) (dispatch.Approval, error) {
 	return dispatch.Approval{State: "approved", DigestOwed: new(false)}, nil
 }
@@ -63,6 +71,14 @@ type startsDispatch struct {
 	mu     sync.Mutex
 	read   int
 	answer func(ctx context.Context, artifactID string) (dispatch.Approval, error)
+}
+
+func (*startsDispatch) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in startsDispatch")
+}
+
+func (*startsDispatch) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in startsDispatch")
 }
 
 func (d *startsDispatch) Approval(ctx context.Context, artifactID string) (dispatch.Approval, error) {

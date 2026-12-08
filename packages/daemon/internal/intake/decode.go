@@ -572,6 +572,17 @@ func decodeDispatchEvent(event dispatchEvent, unread *[]string) (Fact, error) {
 			ResolvedRepoMissing: missing, Blockers: issue.BlockedBy, ClaimedBy: claimedBy, ClaimKnown: claimKnown}, nil
 	}
 	switch event.Type {
+	case "issue.force_start_requested":
+		var request struct {
+			RequestID string `json:"request_id"`
+		}
+		if err := json.Unmarshal(event.Payload, &request); err != nil {
+			return nil, fmt.Errorf("decode Force start request identity: %w", err)
+		}
+		if request.RequestID == "" {
+			return nil, fmt.Errorf("Force start event names no persisted request")
+		}
+		return ForceStart{Issue: event.IssueKey, RequestID: request.RequestID, RequestSeq: event.Seq}, nil
 	case "artifact.approved", "artifact.changes_requested":
 		var artifact struct {
 			ArtifactID string `json:"artifact_id"`

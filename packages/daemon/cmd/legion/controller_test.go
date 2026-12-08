@@ -102,6 +102,14 @@ type statusWrites struct {
 	lastSeq   map[string]int64
 }
 
+func (*statusWrites) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in statusWrites")
+}
+
+func (*statusWrites) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in statusWrites")
+}
+
 // standsAt has Dispatch hold issue at lastSeq from here on.
 func (s *statusWrites) standsAt(issue string, lastSeq int64) {
 	s.mu.Lock()

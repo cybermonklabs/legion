@@ -98,6 +98,37 @@ func (e *Engine) OpenFact(ctx context.Context) context.Context {
 	return record.WithIssueWrites(ctx)
 }
 
+// StartTargetFact isolates a tentative new start from its surrounding fact's
+// bookkeeping. The caller runs it under a store savepoint. Refusal discards this
+// context, so outer settlement cannot act on rolled-back writes. Success settles
+// only the target's runs. It neither releases other parents nor hands agents on.
+// Starts still pass startStep/settleStart and emit their ordinary required notices.
+func (e *Engine) StartTargetFact(ctx context.Context, tx pgx.Tx, key string, start func(context.Context, pgx.Tx) error) error {
+	runs := &factRuns{ends: map[runAt]StepEnd{}, closed: map[string]bool{}}
+	ctx = record.WithFreshIssueWrites(context.WithValue(ctx, factRunsKey{}, runs))
+	if err := start(ctx, tx); err != nil {
+		return err
+	}
+	for _, written := range record.IssuesWritten(ctx) {
+		if written != key {
+			return fmt.Errorf("target start of %s wrote another issue %s", key, written)
+		}
+	}
+	if len(runs.closed) != 0 || len(runs.unrested) != 0 || runs.owesSlot {
+		return fmt.Errorf("target start of %s attempted a tree continuation", key)
+	}
+	issue, err := e.store.Issue(ctx, tx, key)
+	if err != nil {
+		return err
+	}
+	if issue == nil || issue.Lingers() {
+		return fmt.Errorf("target start of %s left no live issue", key)
+	}
+	// Neither a lingering root nor a closed linger can reach this call, so this
+	// settlement cannot expand its read to a tree's other members.
+	return e.settleRuns(ctx, tx, runs, []string{key}, nil)
+}
+
 // SettleFact settles the record the fact left, once its last handler has applied it, in its
 // transaction (intake.Settler): first each parent held before its retro whose tree the fact wrote
 // an issue of, or whose tree holds an ancestor a root stopped resting on in the fact (restEnded),

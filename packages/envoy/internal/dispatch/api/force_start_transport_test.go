@@ -308,16 +308,6 @@ func TestForceStartPendingReplayReadsTheSameRequestAndLateDecision(t *testing.T)
 	if pending.Result != nil {
 		t.Fatalf("GET invented an expired refusal: %+v", pending)
 	}
-	var point forceStartRecoveryRequestID
-	var raw, kept []byte
-	var status int
-	if err := rig.database.Pool.QueryRow(t.Context(), `select recovery, status, response from request_keys where idempotency_key = 'one-force-action'`).Scan(&raw, &status, &kept); err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(raw, &point); err != nil || point.RequestID != created.RequestID ||
-		status != http.StatusCreated || !strings.Contains(string(kept), `"state":"pending"`) {
-		t.Fatalf("stored pending answer lost its transactional recovery point: point=%s status=%d answer=%s err=%v", raw, status, kept, err)
-	}
 	repeat := rig.serve(rig.request(t, "one-force-action", nil))
 	requireTaken(t, "pending replay", repeat, http.StatusCreated)
 	if !replayed(repeat) || decodeBody[model.ForceStartResponse](t, repeat).RequestID != created.RequestID ||

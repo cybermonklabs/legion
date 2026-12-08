@@ -205,6 +205,14 @@ type statusRecorder struct {
 	eventsErr error
 }
 
+func (*statusRecorder) ForceStartRequest(context.Context, string, string) (dispatch.ForceStartRequestState, error) {
+	panic("unexpected dispatch.Client.ForceStartRequest in statusRecorder")
+}
+
+func (*statusRecorder) PutForceStartState(context.Context, dispatch.ForceStartResult) error {
+	panic("unexpected dispatch.Client.PutForceStartState in statusRecorder")
+}
+
 // planVersion keys statusRecorder.plans: one version of one document.
 func planVersion(artifactID string, version int) string {
 	return fmt.Sprintf("%s@%d", artifactID, version)
