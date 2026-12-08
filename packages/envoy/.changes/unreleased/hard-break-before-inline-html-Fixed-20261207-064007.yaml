@@ -9,9 +9,9 @@ body: |-
   ends in a backslash, where a hard break ends its line, the browser editor now writes two spaces
   in place of the break's backslash, before plain text too, so Go's reader reads the break back.
   In a heading and in a table cell, both writers write a break before inline HTML as they wrote
-  it before. The structural document exchange writes every inline body, a heading's included, by
-  the paragraph rule, after a hard break or a line feed in text, so such HTML reads back from an
-  exchange instead of being refused.
+  it before. In the structural document exchange, inline HTML after a hard break or a line feed in
+  text is written by the paragraph rule in every inline body, a heading's included, so it reads
+  back.
 time: 2026-12-07T06:40:07Z
 custom:
   Issue: hard-break-before-inline-html
