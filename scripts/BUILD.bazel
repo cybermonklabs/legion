@@ -103,14 +103,14 @@ bun_test(
         "//:reads_scripts_guides",
         "//packages/envoy:reads_scripts_guides",
         "//packages/envoy/cmd/dispatch:reads_scripts_guides",
-    ],
+    ] + glob(["e2e/docs/**/*.md"]),
     directory = "",
     script = None,
 )
 
 # Job tooling-checks (unit tooling-checks/tooling-checks): the typecheck of the guides' layout
 # checker and its tests (`bunx tsc --noEmit -p scripts/tsconfig.guide-layout.json` from the root).
-# Its data are the files that project includes, whose two kubernetes patterns may match none.
+# Its data are the files that project includes.
 bun_script_test(
     name = "typecheck_guide_layout",
     command = [
@@ -121,13 +121,7 @@ bun_script_test(
         "-p",
         "scripts/tsconfig.guide-layout.json",
     ],
-    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]) + glob(
-        [
-            "kubernetes-guide-*.ts",
-            "kubernetes-rollback-layout*.ts",
-        ],
-        allow_empty = True,
-    ),
+    data = ["tsconfig.guide-layout.json"] + glob(["semantic-line-breaks*.ts"]),
     directory = "",
 )
 
