@@ -151,8 +151,19 @@ export interface UserTurnState {
   receiptConfirmed(key: string): boolean
   /** Positive native evidence, retained independently of the bounded row history. */
   nativeWritten(key: string): boolean
-  /** Persists a native write before confirming it, sharing an in-flight or successful receipt. */
-  settleNativeWrite(key: string, receipt: () => Promise<void>): Promise<void>
+  /** Records positive native evidence of the attempt `key` names at once, in memory and then on
+   *  disk, without posting its receipt. An attempt that holds no reservation, or whose outcome
+   *  Dispatch holds, is left as it is. A write that fails leaves the evidence in memory, and
+   *  `settleNativeWrite` writes it again before it posts the receipt. */
+  recordNativeWrite(key: string): Promise<void>
+  /** Persists a native write before confirming it, sharing an in-flight or successful receipt.
+   *  An observer that already started `recordNativeWrite` supplies that same promise as
+   *  `recorded`, so confirmation waits for the record without writing the evidence twice. */
+  settleNativeWrite(
+    key: string,
+    receipt: () => Promise<void>,
+    recorded?: Promise<void>,
+  ): Promise<void>
   unansweredCommands(): readonly (readonly [string, CommandReceipt])[]
   /** The Dispatch message a delivered row is, or undefined for a row of the session's own. */
   messageOf(row: string): string | undefined
@@ -341,14 +352,19 @@ export function userTurnState(
     confirmRefusal: confirm,
     receiptConfirmed: (key) => receipts.get(key) === "confirmed",
     nativeWritten: (key) => receipts.get(key) === "written",
-    settleNativeWrite(key, receipt) {
+    recordNativeWrite(key) {
+      if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
+      receipts.set(key, "written")
+      return write()
+    },
+    settleNativeWrite(key, receipt, recorded) {
       const pending = confirmingNative.get(key)
       if (pending !== undefined) return pending
       if (!receipts.has(key) || receipts.get(key) === "confirmed") return settled
       const confirmation = (async () => {
         receipts.set(key, "written")
         // Write again after a failed persistence attempt, even when the evidence is in memory.
-        await write()
+        await (recorded ?? write())
         await receipt()
         await confirmReceipt(key)
       })().finally(() => confirmingNative.delete(key))

@@ -320,6 +320,71 @@ test("native confirmation shares pending work, retries a failure and leaves lega
   expect(restored.receiptAttempts()).toEqual([])
 })
 
+test("a native observer records evidence before its owned receipt without confirming the reservation", async () => {
+  const file = userTurnStateFile(commandState(), "native-observer")
+  const state = userTurnState(file, await readUserTurnState(file))
+  const key = "observed#1"
+  await state.handle(key)
+  const recorded = state.recordNativeWrite(key)
+  expect(state.nativeWritten(key)).toBe(true)
+  expect(state.receiptConfirmed(key)).toBe(false)
+  await recorded
+  const restored = userTurnState(file, await readUserTurnState(file))
+  expect(restored.nativeWritten(key)).toBe(true)
+  expect(restored.receiptAttempts()).toEqual([key])
+  let posts = 0
+  await state.settleNativeWrite(
+    key,
+    async () => {
+      expect((await readUserTurnState(file)).receipt_states).toContainEqual([key, "written"])
+      posts++
+    },
+    recorded,
+  )
+  expect(posts).toBe(1)
+  expect((await readUserTurnState(file)).receipt_states).toContainEqual([key, "confirmed"])
+  await state.recordNativeWrite(key)
+  await state.recordNativeWrite("legacy#1")
+  expect(state.receiptConfirmed(key)).toBe(true)
+  expect(state.nativeWritten("legacy#1")).toBe(false)
+})
+
+test("an observer record that cannot persist posts no receipt and a later owned settlement retries it", async () => {
+  const directory = commandState()
+  const file = userTurnStateFile(directory, "native-observer-retry")
+  const blocker = join(directory, "turns")
+  const key = "observed#1"
+  const state = userTurnState(file, {
+    handled: [key],
+    commands: [],
+    rows: [],
+    receipt_states: [[key, "reserved"]],
+  })
+  await writeFile(blocker, "")
+  const recorded = state.recordNativeWrite(key)
+  expect(state.nativeWritten(key)).toBe(true)
+  await expect(recorded).rejects.toThrow()
+  let posts = 0
+  await expect(
+    state.settleNativeWrite(
+      key,
+      async () => {
+        posts++
+      },
+      recorded,
+    ),
+  ).rejects.toThrow()
+  expect(posts).toBe(0)
+  expect(state.receiptAttempts()).toEqual([key])
+  await rm(blocker)
+  await state.settleNativeWrite(key, async () => {
+    expect((await readUserTurnState(file)).receipt_states).toContainEqual([key, "written"])
+    posts++
+  })
+  expect(posts).toBe(1)
+  expect(userTurnState(file, await readUserTurnState(file)).receiptConfirmed(key)).toBe(true)
+})
+
 test("unresolved command replies survive the settled-history bound", async () => {
   const file = userTurnStateFile(commandState(), "command-retention")
   const pending = Array.from({ length: HANDLED_ATTEMPTS_MAX + 1 }, (_, i) => `pending-${i}#1`)

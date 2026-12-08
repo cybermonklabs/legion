@@ -9,7 +9,17 @@ import { afterEach, describe, test } from "bun:test"
 import { messageFor } from "@legion/envoy-client/errors"
 import { resetUserTurnAcceptsForTests } from "@legion/pi-shared/accept-user-turn"
 import {
+  advanceOrderState,
+  type AttemptOrder,
+  formatOrderStep,
+  initialOrderState,
+  nextOrderSteps,
+  type OrderStep,
+  type OrderVariant,
+} from "@legion/pi-shared/attempt-table"
+import {
   cellCover,
+  formatOrder,
   formatSelectedOrder,
   ordersFor,
   runOrder,
@@ -22,6 +32,22 @@ import { CLAUDE_ORDER_VARIANTS, ClaudeOrderDriver } from "./attempt-orders-claud
 afterEach(resetUserTurnAcceptsForTests)
 
 const stateDirectories = temporaryDirectories("claude-attempt-orders-")
+
+/** An order from its steps as `formatOrderStep` prints them; each must be a step the model offers. */
+function labelled(variant: OrderVariant, labels: readonly string[]): AttemptOrder {
+  let state = initialOrderState()
+  const order: OrderStep[] = []
+  for (const label of labels) {
+    const step = nextOrderSteps(state, variant).steps.find(
+      (next) => formatOrderStep(next) === label,
+    )
+    if (step === undefined)
+      throw new Error(`${label} is no allowed step after [${formatOrder(order)}]`)
+    order.push(step)
+    state = advanceOrderState(state, step, variant)
+  }
+  return order
+}
 
 describe("Claude Code attempt-order cell cover", () => {
   for (const variant of CLAUDE_ORDER_VARIANTS) {
@@ -40,4 +66,24 @@ describe("Claude Code attempt-order cell cover", () => {
       })
     }
   }
+})
+
+// The shortest order in which Claude Code writes a prompt's row while a frame's /recover holds
+// the attempt: the mod took the first frame's prompt, and a redelivered frame recovers the attempt.
+// The receipt of that native write is an action on the attempt, so none reaches Dispatch while the
+// recovery holds it; the recovering frame confirms the write itself once its answer shows it
+// pending, and the observer's own turn then finds it confirmed.
+test("a native write Claude Code makes while a redelivered frame's recovery holds the attempt posts its receipt only through the attempt's owner", async () => {
+  const variant = { kind: "plain", mode: "mod-prompt" } as const
+  const order = labelled({ host: "claude", ...variant }, [
+    "frame@0.1",
+    "accept(0/accept/1)",
+    "answer(0/accept/1)",
+    "handoff-complete@0.1",
+    "redeliver@0.1",
+    "write@0.1",
+  ])
+  const result = await runOrder(order, await ClaudeOrderDriver.start(variant, stateDirectories()))
+  if (result.key !== "claude/plain/mod-prompt/none/0")
+    throw new Error(`${formatOrder(order)} settled as ${result.key}`)
 })

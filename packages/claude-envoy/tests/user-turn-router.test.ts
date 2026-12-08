@@ -2638,7 +2638,14 @@ for (const writtenFirst of [true, false] as const) {
       )
       if (writtenFirst) {
         writePrompt()
-        await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
+        expect(session.state.nativeWritten(key)).toBe(true)
+        await session.state.idle()
+        expect((await readUserTurnState(session.stateFile)).receipt_states).toContainEqual([
+          key,
+          "written",
+        ])
+        expect(requests).toEqual(["accept", "recover"])
+        expect(session.state.receiptConfirmed(key)).toBe(false)
       }
     } finally {
       recovered.resolve()
@@ -2653,6 +2660,11 @@ for (const writtenFirst of [true, false] as const) {
       await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
     }
     expect(requests).toEqual(["accept", "recover", "written"])
+    expect(session.state.receiptConfirmed(key)).toBe(true)
+    expect((await readUserTurnState(session.stateFile)).receipt_states).toContainEqual([
+      key,
+      "confirmed",
+    ])
   })
 }
 
@@ -2726,7 +2738,14 @@ for (const saved of ["held", "confirmed"] as const) {
       )
       if (saved === "confirmed") {
         writePrompt()
-        await until("the Send's write receipt", () => session.state.receiptConfirmed(key))
+        expect(session.state.nativeWritten(key)).toBe(true)
+        await session.state.idle()
+        expect((await readUserTurnState(session.stateFile)).receipt_states).toContainEqual([
+          key,
+          "written",
+        ])
+        expect(requests).toEqual(["accept", "picture", "recover"])
+        expect(session.state.receiptConfirmed(key)).toBe(false)
       }
     } finally {
       recovered.resolve()
@@ -2738,6 +2757,11 @@ for (const saved of ["held", "confirmed"] as const) {
     }
     expect(mod.madeOf("session.message")).toHaveLength(1)
     expect(requests).toEqual(["accept", "picture", "recover", "written"])
+    expect(session.state.receiptConfirmed(key)).toBe(true)
+    expect((await readUserTurnState(session.stateFile)).receipt_states).toContainEqual([
+      key,
+      "confirmed",
+    ])
   })
 }
 

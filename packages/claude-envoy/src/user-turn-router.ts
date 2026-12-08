@@ -523,6 +523,19 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
       warn(withdrawalNotRecorded(messageId, error))
     })
 
+  /** The receipt of the native write of the attempt `key` names, which `confirm` posts. The write
+   *  is recorded at once, in memory and on disk, where a frame's recovery, a pass and a restart
+   *  read it, and its receipt is posted as one action on the attempt (`actOnAttempt`) once the
+   *  owner is free: a recovery that holds the attempt meanwhile posts the receipt itself where
+   *  its answer shows it pending, and this action then finds it confirmed. The caller does not
+   *  hold the owner. A failed record leaves the native evidence in memory for a later frame or
+   *  recovery to persist again; this action reports the failure without posting a receipt. */
+  const nativeWrite = (key: string, confirm: () => Promise<void>): Promise<void> => {
+    const recorded = state.recordNativeWrite(key)
+    void recorded.catch(() => undefined)
+    return actOnAttempt(key, () => state.settleNativeWrite(key, confirm, recorded))
+  }
+
   const accepted = (
     rendered: RenderInboundResult,
     actorId: string,
@@ -983,13 +996,10 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         },
       }
     }
-    const written =
-      accept.receipt === "unwritten"
-        ? () => state.settleNativeWrite(key, accept.confirmWrite)
-        : undefined
+    const confirmWrite = accept.receipt === "unwritten" ? accept.confirmWrite : undefined
     const savedWrite = await actOnAttempt(key, async () => {
       if (state.withdrawal(key) !== undefined || !state.nativeWritten(key)) return false
-      await written?.()
+      if (confirmWrite !== undefined) await state.settleNativeWrite(key, confirmWrite)
       return true
     })
     if (savedWrite) return { handoff: startHandoff }
@@ -1000,7 +1010,7 @@ export function createUserTurnRouter(options: UserTurnRouterOptions): UserTurnRo
         rendered.envelope?.event_id,
         startHandoff,
         guardWrite,
-        written,
+        confirmWrite === undefined ? undefined : () => nativeWrite(key, confirmWrite),
       )
       if (typeof outcome === "object") {
         // A bridge's withdrawal is recorded before this handoff answers, so before the relay

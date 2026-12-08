@@ -24,6 +24,7 @@ body: |-
   Malformed targeted frames and queue-full admissions take the attempt owner and read saved outcomes and host holds before refusing. Neither can fail a Send that this session already accepted or handed to the host, including one whose bounded handled marker was pruned.
   Codex preserves a Send it still holds when its admission hook becomes unavailable. Recovery and another frame of the attempt queue no second input and post no admission error. A restarted router also preserves a Send whose native admission claim is still live. Codex confirms the Send's eventual native write once. A stored queue record alone does not prove that Codex still holds the input after a restart.
   Codex posts every native write receipt under the attempt owner. A write that arrives while a recovery pass or another step holds the attempt is confirmed after that step ends. A frame's queue call runs under the frame's claim on the attempt rather than the owner, so a write during that call is confirmed at once.
+  Claude Code records an observed native write immediately, without waiting for an open recovery or blocking the observer. Its receipt is posted under the attempt owner after that record reaches disk. If the recovery confirms the write first, the queued observer action posts nothing again.
 time: 2026-12-05T07:43:03Z
 custom:
     Issue: pr7226
