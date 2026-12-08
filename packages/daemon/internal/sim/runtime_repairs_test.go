@@ -145,6 +145,80 @@ func TestAReversedDispatchParkDoesNotStopAnUnworkedRootsTree(t *testing.T) {
 	})
 }
 
+// The only admitted segment starts after the generation parked. Its architect's late
+// housekeeping must not reopen a children wait or restore its member's admission demand.
+func TestLateAdmittedHousekeepingDoesNotReviveAStoppedTree(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name    string
+		active  bool
+		leave   bool
+		reopen  bool
+		stopped bool
+	}{
+		{name: "todo is not a new entry", stopped: true},
+		{name: "active status reverses a Dispatch-only park", active: true},
+		{name: "an authoritative leave still wins", active: true, leave: true, stopped: true},
+		{name: "a real unworked entry returns the tree", reopen: true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			root := fixtureIssue(t, "ACME-1", "06:00",
+				window.WorkSegment{Phase: string(phase.Admitted), Start: at(t, "08:00"), EndedBy: "open"})
+			root.Timeline.Entries = entered(t, root.Key, "06:00")
+			status := "todo"
+			if row.active {
+				status = "in_progress"
+			}
+			root.Status = append(root.Status,
+				window.StatusAt{At: at(t, "07:00"), Status: "backlog"},
+				window.StatusAt{At: at(t, "07:00:04"), Status: status})
+			if row.leave {
+				root.Timeline.Leaves = []window.Leave{{At: at(t, "07:30"), Status: "backlog"}}
+			}
+			root.Gates = openedGate(t, "06:00")
+			if row.reopen {
+				root.Timeline.Entries = append(root.Timeline.Entries,
+					window.Entry{At: at(t, "09:00"), Tree: root.Key, Generation: 2, Reopen: true})
+				root.Gates = append(root.Gates,
+					window.GateEvent{At: at(t, "09:00"), Kind: "registered", Artifact: "art-1", Step: "spec", Version: 1, Open: true})
+			}
+			root.Gates = append(root.Gates,
+				window.GateEvent{At: at(t, "11:00"), Kind: "closed", Artifact: "art-1", Version: 1})
+			member := fixtureIssue(t, "ACME-2", "06:00", work(t, phase.Implementing, "06:30", "14:00"))
+			member.Parents = []window.ParentLink{{Parent: root.Key, From: at(t, "06:00")}}
+			member.Timeline.Entries = entered(t, root.Key, "06:30")
+			w := recordedBy(fixtureWindow(t, 2, root, member), "legion-v20.42.5")
+			w.From, w.To, w.Before = at(t, "10:00"), at(t, "12:00"), window.Duration(4*time.Hour)
+			got := runFixture(t, w, Options{Admission: "legion-v20.42.5", Merge: "recorded", Priority: "rank", Seed: 1})
+			var waits map[string]WaitHours
+			if !row.stopped {
+				waits = map[string]WaitHours{EndedByGateClosed: {Count: 1, Hours: 1}}
+			}
+			requireWaitHours(t, got.Scorecard, waits)
+			for _, reading := range []struct {
+				name string
+				card Scorecard
+			}{
+				{name: "record", card: Score(w)},
+				{name: "run", card: got.Scorecard},
+			} {
+				if row.stopped {
+					if reading.card.WaitOnlyForSlot != (Occupancy{}) {
+						t.Errorf("%s: stopped tree supplies admission demand: %+v", reading.name, reading.card.WaitOnlyForSlot)
+					}
+					if reading.card.InFlight.Hours != 2 || reading.card.StartedWithoutSlot.Hours != 2 {
+						t.Errorf("%s: member flight and slotless work = %g and %g; want 2 each",
+							reading.name, reading.card.InFlight.Hours, reading.card.StartedWithoutSlot.Hours)
+					}
+				} else if reading.card.WaitOnlyForSlot.Hours <= 0 {
+					t.Errorf("%s: live tree supplies no admission demand", reading.name)
+				}
+			}
+		})
+	}
+}
+
 func TestReopenedAdmittedWorkDoesNotInheritAPastReviewPhase(t *testing.T) {
 	t.Parallel()
 	for _, prior := range []phase.Phase{phase.Accepting, phase.Retro, phase.Merging} {

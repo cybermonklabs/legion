@@ -170,7 +170,7 @@ type stage struct {
 	// that parks (lastObligation). marks says only where the run places facts, and holds none
 	// of the stays standing at the start or ended before it.
 	stays []*queueEntry
-	// terminal is the first workflow exit after this stage's start, exit its recorded
+	// terminal is the first workflow exit of this stage's generation, exit its recorded
 	// moment, and worked the recorded end of its last observed work segment. With no exit the
 	// stage stays unfinished even after every observed piece has run.
 	terminal disposition
@@ -388,7 +388,8 @@ func labelled(in *window.Issue, at time.Time) bool {
 
 // stagesOf is the stretches of in's recorded work: the work from arrival, then the work after
 // each reopen the record shows. A stage with no work of its own is none: nothing would run in
-// it. Each piece takes the stretches of turns that fall inside its segment, at their offsets
+// it. Work first recorded after the generation's exit brings no stage: only an entry readmits.
+// Each piece takes the stretches of turns that fall inside its segment, at their offsets
 // from its start.
 func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window.Span) []*stage {
 	segments := slices.Clone(in.Timeline.Segments)
@@ -454,7 +455,10 @@ func stagesOf(in *window.Issue, arrival time.Time, end time.Time, turns []window
 		if at+1 < len(stages) {
 			until = stages[at+1].arrive
 		}
-		if terminal, exit := stageExit(in, each.recBase, until); terminal != unfinished {
+		if terminal, exit := stageExit(in, each, until); terminal != unfinished {
+			if exit.Before(each.recBase) {
+				continue
+			}
 			each.terminal, each.exit = terminal, exit
 		}
 		for _, ran := range each.pieces {
@@ -511,17 +515,22 @@ func (s *stage) entering() bool {
 	return slices.ContainsFunc(s.stays, func(stay *queueEntry) bool { return !stay.offered })
 }
 
-// stageExit reads the first workflow exit of a stage, before the next arrival. A daemon
-// leave, done move or linger is authoritative; Dispatch supplies the exit where the daemon
-// shows none. A status returned to active work in this generation is no permanent exit.
+// stageExit reads the first workflow exit of a stage's generation, before the next arrival.
+// A daemon leave, done move or linger is authoritative; Dispatch supplies the exit where the
+// daemon shows none. A status returned to active work in this generation is no permanent exit.
 // Returning to todo alone does not continue work: it waits for the next daemon entry.
-// An exit at the stage's own start counts.
-func stageExit(in *window.Issue, from, until time.Time) (disposition, time.Time) {
-	return exitBetween(in, from, until, true)
+// The entry fences the generation as leftByRecord reads it, not the first work segment.
+// With no recorded entry, the stage's arrival supplies the start, including an exit there.
+func stageExit(in *window.Issue, each *stage, until time.Time) (disposition, time.Time) {
+	from, atFrom := each.arrive, true
+	if each.entry != nil {
+		from, atFrom = each.entry.At, false
+	}
+	return exitBetween(in, from, until, atFrom)
 }
 
-// exitBetween is stageExit's reading over [from, until), or over (from, until) where atFrom
-// is false: a generation is not left at the instant of its own entry (leftByRecord), so a
+// exitBetween reads exits over [from, until), or over (from, until) where atFrom is false:
+// a generation is not left at the instant of its own entry (stageExit, leftByRecord), so a
 // Dispatch status written at that instant opens no exit and reverses none.
 func exitBetween(in *window.Issue, from, until time.Time, atFrom bool) (disposition, time.Time) {
 	kind, exit := unfinished, time.Time{}

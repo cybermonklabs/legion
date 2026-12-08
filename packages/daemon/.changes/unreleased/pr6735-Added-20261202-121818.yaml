@@ -27,6 +27,9 @@ body: |-
     a Dispatch-only park reversed by active work in the same generation does not split its wait.
     Runs carry pre-window link waits through accepting, keep historical arrivals when an issue is
     reparented, and ignore a Dispatch-only park reversed by active work in the same generation.
+    Stages read exits from their generation's entry, not their first recorded work segment.
+    Late admitted housekeeping after an unreversed exit starts no stage and cannot readmit
+    the tree; a genuine new entry can return it, including a generation with no recorded work.
     Recorded occupancy resets its phase at reopened work. A conflict send-back's read decides its
     own move even without a worker segment in the phase it leaves, at the move's recorded offset.
     Removing a conflict loop moves a later no-worker send-back's read with its move and never
