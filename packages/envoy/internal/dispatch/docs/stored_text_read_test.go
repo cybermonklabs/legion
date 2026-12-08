@@ -242,12 +242,7 @@ func TestStoredTextReadReadsTheRoomForAVersionOfAnotherRendererVersion(t *testin
 	}
 }
 
-// A paragraph line whose colon follows a no-break space reads as a directive to the browser
-// editor's reading, which trims that space, and renderer version 4 wrote the colon as it is: a
-// version that renderer stored holds `\u00a0:0{x}`, which Parse refuses. That version is not this
-// build's to serve, so the read renders the document again and answers this build's escaped
-// colon, which Parse reads back.
-func TestStoredTextReadRendersAVersionWhoseRendererWroteADirectiveLikeLineAsItIs(t *testing.T) {
+func TestStoredTextReadReadsTheRoomForAVersionWhoseRendererWroteADirectiveLikeLineAsItIs(t *testing.T) {
 	// Not parallel: it records every document render the process makes in the package variable
 	// documentRenders (countRenders), which refuses a second recorder and would count the renders of
 	// the tests beside it.

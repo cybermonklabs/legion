@@ -9,11 +9,12 @@ body: |-
   line, so the server stored a description it then drew read-only as one it cannot read. Go's
   writer, which stores a document, wrote it unescaped after a no-break space. Each writer now
   escapes that colon, and every line that both readers read back before keeps its bytes. The
-  renderer version is now 5, so a document rendering stored by an earlier build is rendered
-  again on its next read rather than served with the unescaped line. The browser editor's reader
-  also judges the line under a task item's checkbox that ends its line as the server does, in a
-  quote or a list as well. The strict browser reader splits a paragraph's lines at LF, CRLF and a
-  lone carriage return, like the server's write path. Refusal errors identify the text's source line.
+  renderer version is now 5, so a read no longer serves the unescaped line that an earlier build
+  stored: it answers the current rendering this build holds for the document, and renders the
+  document only where it holds none. The browser editor's reader also judges the line under a
+  task item's checkbox that ends its line as the server does, in a quote or a list as well. The
+  strict browser reader splits a paragraph's lines at LF, CRLF and a lone carriage return, like
+  the server's write path. Refusal errors identify the text's source line.
 time: 2026-12-08T08:49:20Z
 custom:
     Issue: LINUX-3148
