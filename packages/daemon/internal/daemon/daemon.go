@@ -318,10 +318,9 @@ type overrides struct {
 	// own check.
 	checkLaunch func(context.Context, supervise.Claim) error
 	// holdOutbox answers whether the workflow's outbox leaves row unrun for now (outbox.hold):
-	// the row is put back, due again a moment later, and runs on the first claim the hook lets
-	// through. A test holds the rows of one kind — a gate seed, a pending-basis seed — until it
-	// has done what it needs done before them, and releases them by answering false. nil, in
-	// production, holds nothing.
+	// the listed row is deferred before claim without acquiring a lease, and is checked again
+	// when due. A test holds selected rows until it has done what it needs done before them,
+	// and releases them by answering false. nil, in production, holds nothing.
 	holdOutbox func(record.OutboxRow) bool
 	// beforeStartTask runs on a start row's lane once the start has asked the claim's machine to
 	// bring the claim back and before it hands the claim the task the row carries (the outbox's

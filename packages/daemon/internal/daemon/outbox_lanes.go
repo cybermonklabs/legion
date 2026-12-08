@@ -42,8 +42,10 @@ type outboxLane struct {
 	wake chan struct{}
 }
 
-// outboxHoldRecheck is how soon a row the test's hold put back (outbox.hold) is due again, and
-// errOutboxRowHeld the last error such a row records. Neither is reached in production, where
+// outboxHoldRecheck is how soon a row the test's hold defers (outbox.hold) is due again, and
+// errOutboxRowHeld the last error such a row records, where no GitHub rate limit stands on the
+// row's kind: a limit that stands (deferral) takes precedence, and the row is due at its end with
+// the deferral behind that limit as its last error. Neither is reached in production, where
 // nothing holds a row.
 const outboxHoldRecheck = 100 * time.Millisecond
 
@@ -321,13 +323,33 @@ func (r *outbox) nextDue(ctx context.Context, issue string, kinds []record.Outbo
 // outside every transaction with the lease renewed under it, and the finish or retry fences on the
 // lease token. A row queued again during the run (record's queuedAgainMark) is freed by that
 // finish rather than deleted, and the lane's drain lists it again at once. It reports a claim that
-// failed. A claim that returns nothing — another runner's lease, a row finished since the list, or
-// one an older row of its issue since queued ahead of — is no one's failure and is passed over
-// silently. A claimed row whose kind spends a GitHub budget a limit still stands on (deferral) runs
-// nothing and is retried at that limit's end, so it never meets the limit again. The settle runs
-// even once ctx has ended: the effect ran, so what it came to is recorded on a bounded context of
-// its own (outboxSettleTimeout) rather than left to run again at the next boot.
+// failed, and a test hold's deferral it could not record (below). A claim that returns nothing —
+// another runner's lease, a row finished since the list, or one an older row of its issue since
+// queued ahead of — is no one's failure and is passed over silently. A claimed row whose kind
+// spends a GitHub budget a limit still stands on (deferral) runs nothing and is retried at that
+// limit's end, so it never meets the limit again. The settle runs even once ctx has ended: the
+// effect ran, so what it came to is recorded on a bounded context of its own
+// (outboxSettleTimeout) rather than left to run again at the next boot.
+//
+// The test hold (outbox.hold) runs on the listed row before any claim, outside every transaction,
+// and takes no lease, so a held row that no other runner has leased since the list still waits: a
+// read ask made while it is held finds it (record.Store.OutboxWaiting) and reuses it rather than
+// queue a second read (workflow's askCloseRead). The hold's retry fences on the listed token,
+// empty or a lapsed lease's, so a lease another runner took since the list is not cleared.
 func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
+	if r.hold != nil && r.hold(listed) {
+		now := r.now().UTC()
+		nextAt, cause := now.Add(outboxHoldRecheck), errOutboxRowHeld
+		if limit, ok := r.deferral(listed.Kind, now); ok {
+			nextAt = limit.until
+			cause = fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
+		}
+		if err := r.retryAt(ctx, listed, nextAt, cause); err != nil {
+			r.log.Error("outbox row hold not recorded; it waits for a wake or the sweep", "row", listed.ID, "error", err)
+			return err
+		}
+		return nil
+	}
 	now := r.now().UTC()
 	var row record.OutboxRow
 	var claimed bool
@@ -348,12 +370,6 @@ func (r *outbox) runRow(ctx context.Context, listed record.OutboxRow) error {
 		cause := fmt.Errorf("deferred until %s behind row %d's GitHub rate limit: %w", limit.until.Format(time.RFC3339), limit.row, limit.err)
 		if err := r.retryAt(ctx, row, limit.until, cause); err != nil {
 			r.log.Error("outbox row deferral not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
-		}
-		return nil
-	}
-	if r.hold != nil && r.hold(row) {
-		if err := r.retryAt(ctx, row, r.now().UTC().Add(outboxHoldRecheck), errOutboxRowHeld); err != nil {
-			r.log.Error("outbox row hold not recorded; it runs again when its lease expires", "row", row.ID, "error", err)
 		}
 		return nil
 	}

@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  Work restarted by a revised plan takes the eligible defect reports of its generation, whether the stopped task keeps its ID or a new task replaces it. The same applies when a person's todo on a root held for a stopped task restarts it at its first step. The first step names those reports, even while it waits for open children. Its merge resolves only the reports it carries.
+  A running next change of a live tree's child keeps its generation, task, gates and reports through a newer todo and boot recovery. Withdrawal ends a change with no new pull request only after a fresh check read.
+time: 2026-12-08T03:14:39Z
+custom:
+  Issue: pr6106

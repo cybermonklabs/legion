@@ -652,6 +652,106 @@ func TestARowDueLaterRunsWhenItsLanesTimerFires(t *testing.T) {
 	}
 }
 
+// A close read the test hold defers stays unleased, so a read ask made while it is held reuses it
+// and queues no second row. The hold reads the row's stored lease and applies the ask inside its
+// own call, so no timing decides what either sees. The held row keeps its queued generation and
+// one attempt, due again outboxHoldRecheck later, and once released it runs on its lane's recheck
+// timer as the same row, its reply naming the issue's generation when the read began rather than
+// the queued one.
+func TestAHeldCloseReadStaysUnleasedAndAReadAskKeepsItsRow(t *testing.T) {
+	t.Parallel()
+	pool := isolatedOutboxPool(t)
+	clock := microClock()
+	records := record.NewStore()
+	issue := waitingIssue(t, clock.Now(), record.StoredWait{Entered: clock.Now()})
+	putOutboxIssue(t, pool, records, issue)
+	queuedGeneration := issue.Generation - 1
+	enqueueOutbox(t, pool, records, mustOutboxRow(t, issue.Key, record.CloseRead{Generation: queuedGeneration}, clock.Now()))
+	ids := outboxIDs(t, pool)
+	if len(ids) != 1 {
+		t.Fatalf("queued reads = %v, want one original row", ids)
+	}
+	id := ids[0]
+	held := &outboxHold{}
+	held.hold(issue.Key, record.OutboxKindCloseRead)
+	handler := &outboxFactHandler{}
+	board := &closeReadBoard{outboxDispatch: &outboxDispatch{}, results: dispatch.IssueResults{Issue: issue.Key}}
+	runner := &outbox{pool: pool, dispatchProject: "LEGION", records: records, dispatch: board,
+		handlers: []intake.Handler{handler}, log: quietLogger()}
+	engine := workflow.New(wakingRecords(runner), workflow.Config{Project: "LEGION", Clock: clock.Now}, quietLogger())
+	type observation struct {
+		row    record.OutboxRow
+		state  rowState
+		result intake.Result
+		err    error
+	}
+	observed := make(chan observation, 1)
+	var once sync.Once
+	runner.hold = func(row record.OutboxRow) bool {
+		if !held.holds(row) {
+			return false
+		}
+		once.Do(func() {
+			read := observation{row: row}
+			read.err = pool.QueryRow(context.Background(), `select lease_token, lease_until, attempts, next_at from outbox where id = $1`, row.ID).
+				Scan(&read.state.leaseToken, &read.state.leaseUntil, &read.state.attempts, &read.state.nextAt)
+			if read.err == nil {
+				read.result, read.err = intake.ApplyFact(context.Background(), pool, "lanes-test", "ask-held-read",
+					intake.DispatchResultChanged{Key: issue.Key, Seq: 1}, engine)
+			}
+			observed <- read
+		})
+		return true
+	}
+	runLanes(t, runner, clock)
+	read := testwait.Receive(t, "the hold observed the row and applied the read ask", observed)
+	if read.err != nil || read.result.Duplicate || read.result.Unspent || read.result.Refusal != nil {
+		t.Fatalf("the read ask during the hold = %+v, %v, want an applied fact", read.result, read.err)
+	}
+	if read.row.ID != id || read.row.Issue != issue.Key || read.row.Kind != record.OutboxKindCloseRead ||
+		read.row.LeaseToken != "" || read.row.LeaseUntil != nil || read.state.leaseToken != "" || read.state.leaseUntil != nil {
+		t.Fatalf("at the observation and read ask: listed row %+v, stored lease %+v; want original row %d unleased", read.row, read.state, id)
+	}
+	testwait.Eventually(t, "the held read armed its lane's recheck", func() bool {
+		live, total := clock.armed(outboxHoldRecheck)
+		return live == 1 && total == 1
+	})
+	if ids := outboxIDs(t, pool); len(ids) != 1 || ids[0] != id {
+		t.Fatalf("rows after the read ask = %v, want original row %d alone", ids, id)
+	}
+	var generation uint64
+	if err := pool.QueryRow(context.Background(), `select (payload->>'generation')::bigint from outbox where id = $1`, id).Scan(&generation); err != nil {
+		t.Fatalf("read the held row's queued generation: %v", err)
+	}
+	state := rowStateOf(t, pool, id)
+	if generation != queuedGeneration || state.leaseToken != "" || state.leaseUntil != nil ||
+		state.attempts != 1 || !state.nextAt.Equal(clock.Now().Add(outboxHoldRecheck)) {
+		t.Fatalf("held row %d: generation %d, state %+v; want queued generation %d, one unleased deferral to the recheck", id, generation, state, queuedGeneration)
+	}
+	if facts := handler.facts(); len(facts) != 0 {
+		t.Fatalf("held read applied %v, want no reply before release", facts)
+	}
+
+	held.releaseRow(id)
+	clock.advance(outboxHoldRecheck)
+	if fired := clock.fire(outboxHoldRecheck); fired != 1 {
+		t.Fatalf("recheck timers fired = %d, want the original row's lane", fired)
+	}
+	testwait.Eventually(t, "the released original read applied its reply and finished", func() bool {
+		return len(handler.facts()) == 1 && outboxRows(t, pool) == 0
+	})
+	facts := handler.facts()
+	reply, ok := facts[0].(intake.CloseChecksRead)
+	if !ok || reply.Generation != issue.Generation || !reply.ReadAt.Equal(clock.Now()) || reply.Answer == nil || reply.Failure != "" {
+		t.Fatalf("the released read's reply = %#v, want a successful read at generation %d and time %s", facts, issue.Generation, clock.Now())
+	}
+	var applied bool
+	eventID := fmt.Sprintf("close-read:%s:%d:2", issue.Key, id)
+	if err := pool.QueryRow(context.Background(), `select exists(select 1 from processed_events where source = 'outbox' and event_id = $1)`, eventID).Scan(&applied); err != nil || !applied {
+		t.Fatalf("the original row's reply %s was applied = %t, %v", eventID, applied, err)
+	}
+}
+
 // A notice waiting for a later attempt is released by its architect's ready (releaseWaiting): the
 // expedite that makes it due wakes its lane as it commits, and the notice is published with no
 // timer fired — neither the lane's wait for the hour it was due at nor the sweep.

@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -81,6 +82,10 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// heldOutbox holds selected outbox rows across every boot; its zero value holds none.
+	heldOutbox outboxHold
+	// apply uses the running daemon's configured handlers and is replaced at each boot.
+	apply func(context.Context, string, string, intake.Fact) (intake.Result, error)
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -316,6 +321,10 @@ func (r *stepRecordsRig) boot() {
 		return nil
 	}
 	o := fakeRuntime(r.rt, r.built)
+	o.holdOutbox = r.heldOutbox.holds
+	o.supervising = func(_ *supervisor, apply func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
+		r.apply = apply
+	}
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {

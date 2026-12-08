@@ -129,3 +129,19 @@ Each bullet says what the helper does not do, so a site that must keep its own b
   `Conformance` runs the built binary, of any framework, and checks help on every command; a typo, an unknown flag at the root and on each command, an unknown shell for `completion` and an unknown topic for `help` that each exit 2, print the word they refuse, are no Go runtime crash and make no contact with its `Recorder`; a flag read after a positional; the completion script of each shell; and `__complete`.
   The package documentation is the whole list and the rule each check holds.
   It does not check what a command does with its arguments, its other exit codes or the shape of its tree, which each conversion's own tests hold, and it builds no binary: the caller hands it one.
+
+- A whole-daemon test that delivers an outbox reply uses the running daemon's configured handlers through `overrides.supervising`.
+  `stepRecordsRig.apply` captures that function at each boot.
+  Check the returned `intake.Result` as well as the error, then assert the stored read and its consequences.
+  A seeded merged issue needs `record.Store.PutMergeSnapshot` beside `PutIssue`, which does not write the merge snapshot.
+  `stepRecordsRig.heldOutbox` defers several outbox kinds per issue without retaining a lease, across boots.
+  Use `releaseKind` to release status writes while close reads remain held.
+  Use `releaseRow` to run one queued read while later reads remain held.
+  For a task replacement that launches another session, use `stepClaimant.receiveWithin` with `stepClaimant.relaunched` before taking the task.
+  A stopped task's restart keeps the issue generation.
+  If that generation's retro already completed, the fixture must not wait for another retro prompt.
+
+- A scratch Dispatch server can use the archived checkout's prebuilt server through `scratchDispatchOptions.binary`.
+  `LEGION_E2E_DISPATCH_BIN` supplies the same input where no explicit binary option is set.
+  Otherwise the fixture builds the server as before.
+  A build Job must compile the server from the same source snapshot as the test binary and retain both hashes before the proof uses it.

@@ -42,8 +42,8 @@ func failingAt(id, merge, result string) dispatch.CheckBlock {
 	return block
 }
 
-// readAt is the outbox's read of issue's checks queued at generation coming back, begun a minute
-// after the clock stood.
+// readAt is the outbox's read of issue's checks coming back, made at generation, the generation
+// when the read began, and begun a minute after the clock stood.
 func (r *waitRig) readAt(issue string, generation uint64, answer record.CheckReadAnswer) {
 	r.t.Helper()
 	r.now = r.now.Add(time.Minute)
@@ -1365,6 +1365,7 @@ func TestAReopenedChangeUsesItsOwnProductionAssessment(t *testing.T) {
 			}
 
 			rig.withdraw(waitRoot, defect, "same as the merged fix")
+			rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 
 			rig.stands(waitRoot, phase.Verifying, "testing")
 			fresh := rig.check(waitRoot)
@@ -1397,6 +1398,7 @@ func TestAnOldProductionReportCannotFinishTheNewAssessment(t *testing.T) {
 	rig.read(waitRoot, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	rig.started(waitRoot, changeGeneration, 1)
 	rig.withdraw(waitRoot, defect, "same as the merged fix")
+	rig.readAt(waitRoot, changeGeneration, answerOf(waitRoot, nil, passing("c-after", waitRootMerge)))
 	fresh := rig.check(waitRoot)
 	if fresh.Generation != changeGeneration || fresh.Looks != 1 || !fresh.LookOpen || fresh.OpenedAt.Equal(earlier.OpenedAt) {
 		t.Fatalf("the change's check = %+v, want generation %d's own look 1 open", fresh, changeGeneration)

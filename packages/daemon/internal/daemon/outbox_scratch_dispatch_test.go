@@ -549,11 +549,11 @@ type scratchDispatchOptions struct {
 	natsURL string
 	// root is the checkout whose packages/envoy the server runs in and whose
 	// packages/dispatch/web/dist it serves; empty is four directories above the working directory,
-	// which is this checkout when go test runs the package in its own directory. root does not
-	// choose the binary: unless binary is set, testbuild.EnvoyBinary builds the checkout
-	// testbuild.RootEnv names, else the one holding the working directory.
+	// which is this checkout when go test runs the package in its own directory. The binary
+	// option and LEGION_E2E_DISPATCH_BIN take precedence; otherwise testbuild.EnvoyBinary builds
+	// testbuild.RootEnv's checkout, or the one holding the working directory.
 	root string
-	// binary is the executable of an archived checkout, or empty to build for this process.
+	// binary is an archived executable; otherwise LEGION_E2E_DISPATCH_BIN or a local build is used.
 	binary string
 	// log, when set, receives the server's output as well.
 	log io.Writer
@@ -614,6 +614,9 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		t.Fatalf("resolve repository root: %v", err)
 	}
 	binary := options.binary
+	if binary == "" {
+		binary = os.Getenv("LEGION_E2E_DISPATCH_BIN")
+	}
 	if binary == "" {
 		binary = testbuild.EnvoyBinary(t, "./cmd/dispatch")
 	}

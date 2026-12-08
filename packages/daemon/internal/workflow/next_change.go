@@ -428,7 +428,7 @@ func (e *Engine) changeOpenedNoPullRequest(ctx context.Context, tx pgx.Tx, issue
 // The other terms of the close are not asked: the open change, the superseded check and the check
 // not yet opened hold nothing here.
 func changeResolved(issue record.Issue, view closeView) bool {
-	if view.wait.Unread {
+	if view.wait.Unread || view.facts.Read.Generation != issue.Generation {
 		return false
 	}
 	for _, defect := range view.facts.Defects {

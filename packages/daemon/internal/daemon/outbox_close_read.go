@@ -24,7 +24,10 @@ import (
 // count it. That step is not part of the read's time.
 //
 // The read's time is the moment the row begins its first Dispatch call, so a read in flight across
-// an entry into verifying is not taken as one after it. The read is:
+// an entry into verifying is not taken as one after it. Its generation is captured from the issue
+// before that call, not from the queued payload: a waiting row may predate a next change, but the
+// read it starts now is of the current generation. A generation change during the call never
+// relabels the read. The read is:
 //   - the issue's results (dispatch.Client.IssueResults);
 //   - the results at the newest merge's final head (IssueResultsAt, the record's Merge.Head), only
 //     where a before_merge check has subjects and none of them is at that head: another pull
@@ -38,7 +41,7 @@ import (
 // failed, and fails the row, so the outbox reads again on its backoff. The failure is kept as the
 // daemon stores a far side's error text (storetext.FarSideError): an upstream error page is cut to
 // its start, since the record, the close's wait and its notices all carry it.
-func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload record.CloseRead) error {
+func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, _ record.CloseRead) error {
 	if r.dispatch == nil {
 		return errors.New("close read executor has no Dispatch client")
 	}
@@ -53,9 +56,10 @@ func (r *outbox) closeRead(ctx context.Context, row record.OutboxRow, payload re
 		r.log.Warn("outbox close read found no record of its issue; the row finishes", "row", row.ID, "issue", row.Issue)
 		return nil
 	}
+	generation := issue.Generation
 	readAt := r.now().UTC()
 	answer, readErr := r.readCloseChecks(ctx, row.Issue, issue.Merge.Head)
-	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: payload.Generation, ReadAt: readAt}
+	fact := intake.CloseChecksRead{Issue: row.Issue, Generation: generation, ReadAt: readAt}
 	if readErr != nil {
 		fact.Failure = storetext.FarSideError(readErr.Error())
 	} else {

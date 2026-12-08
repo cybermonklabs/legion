@@ -245,9 +245,10 @@ type outbox struct {
 	// limitsMu guards it (deferral, noteLimit).
 	limitsMu sync.Mutex
 	limits   map[githubrest.Budget]rateLimit
-	// hold answers whether a claimed row is put back unrun for now, due again outboxHoldRecheck
-	// later (runRow): a test's seam alone (overrides.holdOutbox), nil in production and in every
-	// outbox a test builds by hand, which holds nothing.
+	// hold answers whether a listed row, one no live lease holds, is deferred unrun before its
+	// claim, due again outboxHoldRecheck later or at the end of a GitHub rate limit that stands on
+	// its kind (runRow). It is a test's seam alone (overrides.holdOutbox), and nil, in production,
+	// holds nothing.
 	hold func(record.OutboxRow) bool
 	// beforeStartTask runs before a start hands its claim the task its row carries (supervise's
 	// start op): a test's seam alone (overrides.beforeStartTask), nil in production and in every
@@ -986,12 +987,13 @@ func (r *outbox) retry(ctx context.Context, row record.OutboxRow, cause error) e
 
 // retryAt returns row to the outbox, due again at nextAt, with cause as its last error. The row
 // keeps cause's text as record.Store.RetryOutbox stores it (storetext.FarSideError). The whole
-// text is logged where the failed attempt is settled (settle), not here: a deferral behind
-// another row's GitHub rate limit, the one other caller (outbox_lanes.go), made no attempt, and
-// the error its cause wraps is the limited row's own, which that row's settle logged. A cause that
-// is a wait for the issue's pod (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store
-// now by the outbox's clock, which the row keeps as the moment its wait began; any other cause
-// hands none, and the store clears the wait (record.Store.RetryOutbox).
+// text is logged where the failed attempt is settled (settle), not here: its callers besides
+// settle's retry, runRow's deferrals of a row behind another row's GitHub rate limit and of a row
+// the test hold holds, made no attempt, and the error a rate limit's deferral wraps is the limited
+// row's own, which that row's settle logged. A cause that is a wait for the issue's pod
+// (runtime.ErrAwaitsPodUpdate, roleWaitsForItsPod) hands the store now by the outbox's clock,
+// which the row keeps as the moment its wait began; any other cause hands none, and the store
+// clears the wait (record.Store.RetryOutbox).
 func (r *outbox) retryAt(ctx context.Context, row record.OutboxRow, nextAt time.Time, cause error) error {
 	var awaitsPodAt *time.Time
 	if errors.Is(cause, runtime.ErrAwaitsPodUpdate) {

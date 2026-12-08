@@ -321,10 +321,16 @@ func (r *ownerStepsRig) launchesOfRole(role claim.Role) []string {
 // run <run>`, in key order.
 func (r *ownerStepsRig) stepStarts() []string {
 	r.t.Helper()
+	return r.stepStartsOf(r.key)
+}
+
+// stepStartsOf reads the persistent step starts of key in key order.
+func (r *ownerStepsRig) stepStartsOf(key string) []string {
+	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), `select task, kind, place, starts, run from step_starts where issue = $1
-		order by task, kind, place`, r.key)
+		order by task, kind, place`, key)
 	if err != nil {
-		r.t.Fatalf("read the step starts of %s: %v", r.key, err)
+		r.t.Fatalf("read the step starts of %s: %v", key, err)
 	}
 	defer rows.Close()
 	var all []string

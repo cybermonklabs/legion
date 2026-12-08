@@ -882,6 +882,14 @@ with the `legion` tool's `report_defect`.
 A gap found before that goes back as any gap does, and in `accepting` by the owner's return.
 The retro's check gate does not change: a `before_merge` check with no pass at the head is a failed
 check, and the work goes back for it.
+If the owner stops the task and restarts it with a revised plan, the restarted work takes the eligible reports of its generation.
+This applies when the task keeps its ID or a new task replaces it.
+The same applies when a person's `todo` on a root held for a stopped task restarts it at its first step.
+Its first step names those reports, including a start held for open children.
+The restart raises the pass of a task whose work ran, not the issue generation.
+A replacement task starts at pass zero.
+That generation's merge resolves only the reports it carries, leaving unrelated reports open for later work.
+
 The next change is a new pull request of the same issue, on the same branch `legion/<KEY>`, which
 Legion first moves to the head of the base that the last pull request merged into.
 It runs the default steps, or the steps of a plan that its owning architect gives for it before its
@@ -889,6 +897,9 @@ first step, and it asks no person to approve the design again.
 Its own pull request needs its own pass of each `before_merge` check.
 It starts only after the merge of the reviewed work, and after the merger's completion.
 A next change never starts while another one is open.
+A `todo` on a live tree's child whose next change runs does not restart it.
+The daemon keeps its generation, task, gates and carried reports, then reasserts the workflow status.
+The same rule applies to a newer `todo` recovered at boot.
 Legion stops no next change for a count: at each multiple of `review_round_cap` next changes, it
 tells the owning architect and the controller, and goes on.
 The tree's architect keeps its run through a next change of its root: its pending task and a

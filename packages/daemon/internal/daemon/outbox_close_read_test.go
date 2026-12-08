@@ -67,7 +67,7 @@ func (d *closeReadBoard) PlanDocument(_ context.Context, artifactID string, vers
 // The read of an issue's checks for its close reads Dispatch's results, the results at the newest
 // merge's final head where a before_merge check has no subject at that head, the issue's
 // children, and the Verification document's approved and current check blocks, and carries them
-// back as one CloseChecksRead fact of the issue: the generation the row was queued for, the
+// back as one CloseChecksRead fact of the issue: the generation when the read began, the
 // moment the row began its first Dispatch call, and the answer in the close's stored layout
 // (record.CheckReadAnswer). A check with a subject at the merge head is read once. A client's
 // error fails the row, so the outbox retries it, and the fact says why the read failed. An

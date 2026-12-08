@@ -351,6 +351,10 @@ func (e *Engine) taskStopped(ctx context.Context, tx pgx.Tx, fact intake.TaskSto
 // scope the caller read, its copy carrying any observation the caller keeps: the stopped task, or
 // the new task of a later version, waiting at no act.
 //
+// The restarted work takes each eligible open report of this generation (carryReturn).
+// Responsibility is recorded before a start is composed or held for children.
+// The start task names the reports it takes (withCarried).
+//
 // Where its work ran (record.TaskPlace.Started) its pass is raised, so a completion of this run
 // takes a key of its own (the completion key names the task and its pass), and no pair, round or
 // hook is counted, since no step failed; a task stopped before its first step went out, and a new
@@ -399,6 +403,10 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 		}
 	}
 	issue := s.issue
+	carried, err := e.carryReturn(ctx, tx, issue)
+	if err != nil {
+		return err
+	}
 	if s.walk.Place.Started() {
 		counts, err := e.store.ReturnCounts(ctx, tx, issue.Key, issue.Generation, s.walk.Task)
 		if err != nil {
@@ -449,7 +457,7 @@ func (e *Engine) startAtFirstStep(ctx context.Context, tx pgx.Tx, s TaskScope, r
 	}
 	s.issue.Hold, s.issue.Status = nil, status
 	moved := s.issue
-	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: reason, StepWaitFrom: phase.Held, StartMovedBack: true,
+	begun := record.WaitedStart{StartReport: startReport(moved, record.PhaseRow{}, pr), StartReason: withCarried(reason, carried), StepWaitFrom: phase.Held, StartMovedBack: true,
 		Readmission: readmissionIn(ctx, issue.Key)}
 	if len(open) > 0 {
 		at, err := e.standingPart(ctx, tx, s, nil)
