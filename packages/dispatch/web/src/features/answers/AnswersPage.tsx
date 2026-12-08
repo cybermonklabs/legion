@@ -3,7 +3,7 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 
 import { askThreadQuery, nextOffsetPage } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
 import type { MyAnswerRow } from "../../api/types";
@@ -52,7 +52,7 @@ function ChangeAnswerCard({
     staleTime: Number.POSITIVE_INFINITY,
   });
   const error = useKeptReadError(thread, queryKey);
-  if (drawsFailure(thread)) {
+  if (thread.isError || standsFailed(thread)) {
     return (
       <p className={`text-sm ${dangerText}`}>
         Could not load the ask: {error?.message ?? "network error"}
@@ -242,7 +242,7 @@ export function AnswersPage(): ReactNode {
     });
   };
 
-  if (drawsFailure(answers)) {
+  if (answers.isError || standsFailed(answers)) {
     return (
       <p className={dangerText}>
         Could not load your answers: {answersError?.message ?? "network error"}

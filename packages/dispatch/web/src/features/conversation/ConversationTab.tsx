@@ -6,7 +6,7 @@ import { Link } from "react-router-dom";
 import { api, issueStateRequest, type WriteBounds } from "../../api/client";
 import { whoAmIQuery } from "../../api/queries";
 import { replaceQueryData } from "../../api/query-client";
-import { drawsFailure } from "../../api/read-failure";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type {
   Agent,
@@ -462,7 +462,7 @@ function HandoffFields({ handoffId, id }: { handoffId: string; id: string }): Re
     () => (handoff.data === undefined ? undefined : handoffFields(handoff.data.body)),
     [handoff.data]
   );
-  if (drawsFailure(handoff)) {
+  if (handoff.isError || standsFailed(handoff)) {
     return (
       <p className={`mt-2 text-sm ${dangerText}`} id={id}>
         Could not load the handoff.

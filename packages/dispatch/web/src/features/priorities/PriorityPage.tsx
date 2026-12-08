@@ -3,7 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useMemo, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { advancesIssuesQuery, prioritiesQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { DisclosureToggle } from "../../components/DisclosureToggle";
 import { EmptyState } from "../../components/EmptyState";
@@ -121,7 +121,7 @@ function PriorityView({ id }: { id: string }): ReactNode {
     [priorities.data]
   );
 
-  if (drawsFailure(priorities))
+  if (priorities.isError || standsFailed(priorities))
     return (
       <QueryError
         error={retry.error}

@@ -5,7 +5,7 @@ import { type FormEvent, type ReactNode, useId, useState } from "react";
 import { api, apiErrorMessage } from "../../api/client";
 import { deliverySettingsQuery } from "../../api/queries";
 import { isLiveQuery } from "../../api/query-refresh";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type { DeliverySettings, DeliverySettingsInput } from "../../api/types";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
@@ -206,7 +206,7 @@ export function DeliverySettingsForm({ initial }: DeliverySettingsFormProps): Re
   const retry = useReadRetry(settings, deliverySettingsQuery().queryKey);
   let record = initial;
   if (record === undefined) {
-    if (drawsFailure(settings)) {
+    if (settings.isError || standsFailed(settings)) {
       return (
         <div className="mt-6">
           <QueryError

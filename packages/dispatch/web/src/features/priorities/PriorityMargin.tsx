@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { priorityHistoryQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import type { PriorityAct } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { textMutedOnCanvas } from "../../theme/classes";
@@ -68,7 +68,7 @@ function foldRuns(acts: readonly PriorityAct[]): PriorityAct[] {
  *  (`VISIBILITY`). */
 function PriorityHistory({ id }: { id: string }): ReactNode {
   const history = useQuery(priorityHistoryQuery(id));
-  if (drawsFailure(history))
+  if (history.isError || standsFailed(history))
     return (
       <p className={`text-sm ${dangerText}`} role="alert">
         Could not load what happened to this priority.

@@ -8,7 +8,7 @@ import {
   projectsQuery,
   userAgentStateQuery,
 } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { AuthenticatedUser } from "../../api/types";
 import { AGENT_WORKSPACE_PATH } from "../../app-route-paths";
@@ -253,7 +253,14 @@ export function Sidebar({
       </button>
     );
 
-  if ([inbox, pinned, projects].some(drawsFailure)) {
+  if (
+    inbox.isError ||
+    pinned.isError ||
+    projects.isError ||
+    standsFailed(inbox) ||
+    standsFailed(pinned) ||
+    standsFailed(projects)
+  ) {
     return (
       <>
         {hideControl}

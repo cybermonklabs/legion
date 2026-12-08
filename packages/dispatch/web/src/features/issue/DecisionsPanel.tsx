@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useId, useMemo } from "react";
 import { Link } from "react-router-dom";
 
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type { Artifact, DecisionEntry, DisplayTree } from "../../api/types";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
@@ -377,7 +377,7 @@ export function DecisionsPanel({
         shown: withStatementTexts(fromEntry(entry), statementExcerpt),
       }));
   }, [artifacts, issueKey, spec?.id, statementExcerpt, view.data?.entries]);
-  if (drawsFailure(view)) {
+  if (view.isError || standsFailed(view)) {
     return (
       <QueryError
         message="Could not load the decisions."

@@ -8,7 +8,7 @@ import {
   isCapExceeded,
   isSpecFormRefusal,
 } from "../../api/client";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type { Artifact, ArtifactApproval } from "../../api/types";
 import { heldPress } from "../../components/held-press";
@@ -190,7 +190,7 @@ function ReviewsDialog({
               Close
             </button>
           </div>
-          {drawsFailure(reviews) ? (
+          {reviews.isError || standsFailed(reviews) ? (
             <p className={`text-sm ${page === null ? dangerText : ON_PAGE.failure}`}>
               Could not load reviews.
             </p>

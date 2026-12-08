@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 
 import { issueCollaboratorsQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import type {
   IssueCollaboratorAgent,
@@ -122,7 +122,7 @@ function Worked({
 export function CollaboratorsTab({ issueKey }: { issueKey: string }): ReactNode {
   const query = useQuery(issueCollaboratorsQuery(issueKey));
   const retry = useReadRetry(query, issueCollaboratorsQuery(issueKey).queryKey);
-  if (drawsFailure(query)) {
+  if (query.isError || standsFailed(query)) {
     return (
       <QueryError
         message="Couldn't load who worked this issue."

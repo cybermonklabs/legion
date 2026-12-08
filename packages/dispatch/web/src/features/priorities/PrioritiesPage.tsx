@@ -1,7 +1,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useMemo, useRef } from "react";
 import { prioritiesQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { useReadRetry } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
 import { focusLost, landWhole } from "../../components/focus-place";
@@ -254,7 +254,7 @@ export function PrioritiesPage(): ReactNode {
     const opener = newPriorityActionIn(orderPanel.current);
     if (opener !== null) landWhole(opener);
   }, [written]);
-  if (drawsFailure(priorities))
+  if (priorities.isError || standsFailed(priorities))
     return (
       <QueryError
         error={retry.error}

@@ -4,7 +4,7 @@ import { Link } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { architectureSourcesQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useReadRetry } from "../../api/read-retry";
 import type {
@@ -194,7 +194,7 @@ export function ArchitecturePage({ project }: { project: string }): ReactNode {
     },
   });
 
-  if (drawsFailure(tree)) {
+  if (tree.isError || standsFailed(tree)) {
     return (
       <QueryError
         message="Could not load the architecture."

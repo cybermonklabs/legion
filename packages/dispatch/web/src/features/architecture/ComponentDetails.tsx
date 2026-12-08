@@ -3,7 +3,7 @@ import { type MouseEventHandler, type ReactNode, useEffect, useRef, useState } f
 import { Link } from "react-router-dom";
 
 import { issueQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import type {
   ArchitectureComponentRead,
   ArchitectureTree,
@@ -329,7 +329,7 @@ function IssueChildren({
   tree: ArchitectureTree;
 }): ReactNode {
   const detail = useQuery(issueQuery(parent));
-  if (drawsFailure(detail)) {
+  if (detail.isError || standsFailed(detail)) {
     return <p className={`px-3 pb-2 text-xs ${dangerText}`}>Could not load the children.</p>;
   }
   if (detail.isPending) {

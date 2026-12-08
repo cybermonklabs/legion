@@ -3,7 +3,7 @@ import type { ReactNode } from "react";
 import { Link, useParams } from "react-router-dom";
 
 import { nextOffsetPage } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
@@ -57,7 +57,7 @@ export function PersonPage(): ReactNode {
   });
   const error = useKeptReadError(nodes, nodesKey);
 
-  if (drawsFailure(nodes)) {
+  if (nodes.isError || standsFailed(nodes)) {
     return (
       <p className={dangerText}>Could not load this page: {error?.message ?? "network error"}</p>
     );

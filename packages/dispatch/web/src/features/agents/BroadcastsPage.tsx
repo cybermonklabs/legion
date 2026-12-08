@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
 
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import { useKeptReadError } from "../../api/read-retry";
 import { EmptyState } from "../../components/EmptyState";
@@ -35,7 +35,7 @@ export function BroadcastsPage(): ReactNode {
   });
   const error = useKeptReadError(broadcasts, queryKey);
 
-  if (drawsFailure(broadcasts)) {
+  if (broadcasts.isError || standsFailed(broadcasts)) {
     return (
       <p className={dangerText}>
         Could not load broadcasts: {error instanceof Error ? error.message : "network error"}

@@ -22,7 +22,8 @@ export function standsFailed(state: {
 
 /** Whether a page draws a read as failed: its status is `error` (`isError`), or it stands failed
  *  (`standsFailed`). A page asks `standsFailed` because TanStack sets a read that holds no answer
- *  back to pending, its error cleared, as any fetch of it starts. */
+ *  back to pending, its error cleared, as any fetch of it starts. This reports presentation state,
+ *  not a TypeScript type guard. Keep an explicit `isError` check where later code needs narrowing. */
 export function drawsFailure(read: {
   readonly data: unknown;
   readonly errorUpdateCount: number;

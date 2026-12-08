@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { api } from "../../api/client";
 import { broadcastQuery } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { standsFailed } from "../../api/read-failure";
 import { useKeptReadError } from "../../api/read-retry";
 import type {
   Agent,
@@ -193,7 +193,7 @@ export function BroadcastPage(): ReactNode {
   const broadcast = useQuery(broadcastQuery(id));
   const error = useKeptReadError(broadcast, broadcastQuery(id).queryKey);
 
-  if (drawsFailure(broadcast)) {
+  if (broadcast.isError || standsFailed(broadcast)) {
     return (
       <p className={dangerText}>
         Could not load this broadcast: {error instanceof Error ? error.message : "network error"}

@@ -21,7 +21,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 
 import { agentMessagesQuery, issueQuery, myRepliesKey } from "../../api/queries";
-import { drawsFailure } from "../../api/read-failure";
+import { drawsFailure, standsFailed } from "../../api/read-failure";
 import { readerOf } from "../../api/read-purpose";
 import type {
   Actor,
@@ -372,7 +372,7 @@ function CommentThreadBody({
       : undefined,
     thread.thread_id
   );
-  if (drawsFailure(comments)) {
+  if (comments.isError || standsFailed(comments)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   if (comments.isPending) return <LoadingSkeleton label="Opening the thread" />;
@@ -585,7 +585,7 @@ function AskThreadBody({
     read.isSuccess && read.data.ask.id === thread.thread_id ? read.data : undefined,
     thread.thread_id
   );
-  if (drawsFailure(read)) {
+  if (read.isError || standsFailed(read)) {
     return <p className={`mt-2 text-sm ${dangerText}`}>Could not load this thread.</p>;
   }
   if (read.isPending) return <LoadingSkeleton label="Opening the thread" />;
