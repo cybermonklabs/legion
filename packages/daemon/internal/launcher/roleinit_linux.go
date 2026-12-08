@@ -163,9 +163,13 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
 		run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, tools, enterRoleUserNamespace(0))
-		if err := workspace.ProvisionReviewClone(ctx, run, request); err != nil {
+		head, err := workspace.ProvisionReviewClone(ctx, run, request)
+		if err != nil {
 			return fmt.Errorf("the reviewer's own clone: %w", err)
 		}
+		// The pod's roles log is where a production check reads the commit the reviewer starts
+		// on, so the line names the full commit, read in the clone itself after the check.
+		request.Log(fmt.Sprintf("review clone %s stands on %s, the head under review, read in that clone", request.Dir, head))
 	case cfg.Role != string(claim.RoleReviewer):
 		// A workspace outside a state directory's layout has no reviews directory beside it, and
 		// no reviewer's clone the layout could name.
