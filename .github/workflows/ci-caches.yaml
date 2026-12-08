@@ -556,9 +556,9 @@ jobs:
           GOCACHE: ${{ runner.temp }}/go-build-darwin
         run: |
           flags=$(python3 ../../.github/scripts/go_build_tags.py . darwin arm64)
-          while IFS= read -r flag; do
-            echo "Vetting for darwin with $flag"
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+          while read -ra args; do
+            echo "Vetting for darwin with ${args[*]}"
+            GOOS=darwin GOARCH=arm64 go vet "${args[@]}"
           done <<< "$flags"
         working-directory: packages/envoy
 
@@ -790,8 +790,9 @@ jobs:
         run: |
           flags=$(python3 ../../../.github/scripts/go_build_tags.py . darwin arm64)
           go vet -tags pulumilive,natslive ./...
-          while IFS= read -r flag; do
-            GOOS=darwin GOARCH=arm64 go vet "$flag" ./...
+          while read -ra args; do
+            echo "Vetting for darwin with ${args[*]}"
+            GOOS=darwin GOARCH=arm64 go vet "${args[@]}"
           done <<< "$flags"
           if [ "$RUNNER_ARCH" = X64 ]; then
             go test -c -o /dev/null ./...

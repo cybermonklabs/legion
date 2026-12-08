@@ -101,7 +101,14 @@ jobs:
     # two run in envoy-go-build-production-vet below, on a runner of its own beside this job,
     # which keeps the units envoy-go-build, services and vet-darwin: the second run's steps less
     # their 337 s come to about 1,166 s, 19.4 minutes, and no run of this layout is measured yet.
-    # It leaves room for the pmdoc differential's 3-minute limit.
+    # The darwin vet of that run vetted the whole module under each of its nine tag sets. The vet
+    # vets the whole module under the first set only, and under each later set the packages that
+    # hold the files that set is the first to compile: from a Go cache warmed with main's sets, as
+    # this job restores it, a build Job timed it at 270 s against 761 s for the whole module under
+    # each set (set 1 159 s against 173 s, set 2 52 s against 129 s, sets 3-9 7.5-8.7 s against
+    # 57-74 s each), and on a cache a vet of the same tree warmed at 11 s against 61 s
+    # (.github/ci-notes/ci-job-envoy-go-build.md#which-builds-the-checks-compile). No run of this
+    # job with it is measured yet. It leaves room for the pmdoc differential's 3-minute limit.
     timeout-minutes: 25
     env:
       JOB_TIMEOUT_MINUTES: 25 # this job's timeout-minutes, for gh-read.sh's wait (check-workflow-files.sh holds the two equal)

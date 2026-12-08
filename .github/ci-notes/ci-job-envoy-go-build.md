@@ -32,8 +32,12 @@ The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writ
 ## Which builds the checks compile
 
 The test unit and `vet-darwin` select `--config=testhooks`.
-The Darwin target still vets every tag set `go_build_tags.py` generates, including sets without `testhooks` that compile the `!testhooks` twins.
+The Darwin target vets under every tag set `go_build_tags.py` generates, including sets without `testhooks` that compile the `!testhooks` twins.
 Its generated host-Go flags are the existing exception to the base-tag rule.
+Under the first set, every tag, it vets the whole module (`./...`); under each later set it vets only the package directories that hold the files that set is the first to compile, which the script prints after the set's flag, so each file is vetted under the first set that compiles it.
+A later set is added for one file the sets before it leave out, so it newly compiles little: of packages/envoy's nine sets, the first compiles 6,797 files, the second (no `testhooks`) newly compiles 31 files in 9 packages, each of the six that turn one `cipher_no_*` tag off 1 file in `internal/cipher/identity/boot` or `internal/cipher/secretstore/backends`, and the last (no `gcplive`) 2 files in `internal/cipher/secretstore/gcp`.
+A build Job timed the vet from a Go cache warmed with `main`'s sets, as the job restores it: 761 s with the whole module under each set (the first set 173 s, the second 129 s, each of the other seven 57 to 74 s), and 270 s with each later set held to its packages (159 s, 52 s, and 7.5 to 8.7 s each).
+On a cache that a vet of the same tree warmed, the two took 61 s and 11 s.
 `services` builds the production commands untagged, and `production-vet`, in envoy-go-build-production-vet, runs the untagged Linux vet of the module and its tests.
 The first `openapi --check`, in envoy-go-build, builds `//packages/envoy/cmd/dispatch:dispatch` untagged and checks the two public documents.
 The second, in envoy-go-build-production-vet, builds that same target with `--config=testhooks` and checks those documents and `dispatch-openapi-test-hooks.json`.
