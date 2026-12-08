@@ -1,6 +1,6 @@
 /** `bun run test:repeat --lane <web|web-cold|harness> [--reruns <k>] [--seed <n>]
  *  [--deadline <s>] --out <dir>`: runs one lane of the Dispatch unit suite with every test run `k`
- *  times, and reports each row that failed (INFRA-1511).
+ *  times, and reports each row that failed.
  *
  *    bun run test:repeat --lane web --out /tmp/repeat-web
  *    bun run test:repeat --lane web-cold --reruns 1 --out /tmp/repeat-web-cold
@@ -74,10 +74,9 @@
  *  ended run, then each run still to come as fast as its fastest ended one. Where that comes past
  *  the deadline, the leg cannot pass unless a later run of the file is faster than every one
  *  before it, and the tool stops it then, as a stop at the deadline stops it, rather than run on
- *  to the deadline: a leg of the harness lane once ran 7,800 s for that, with
- *  every row passing, and named only the row that happened to be running. The report names each
- *  such file first, with its runs ended, its fastest run and the projection. The projection counts
- *  from Bun's start, which comes a little after the step's `timeout` starts its count, so it errs
+ *  to the deadline. The report names each such file first, with its runs ended, its fastest run
+ *  and the projection. The projection counts from Bun's start, which comes a little after the
+ *  step's `timeout` starts its count, so it errs
  *  toward no stop. A file whose projection stays inside the deadline does not trigger a stop of
  *  the leg, and without `--deadline` the tool projects nothing.
  *
@@ -185,8 +184,9 @@ const stopBounds = {
 } as const;
 /** How often, nominally, the tool reads what the progress file added, to project whether each
  *  file's runs can end by the deadline, while Bun runs with `--deadline`. Each read decides from
- *  the runs that had ended by then. Settable with its variable, as the stop bounds are, so a row
- *  of e2e/__tests__/unit-repeat.test.ts reads within its own marks. */
+ *  the runs that had ended by then. Settable with its variable, as the stop bounds are, so the
+ *  rows of e2e/__tests__/unit-repeat.test.ts can read every 100 ms during legs lasting a few
+ *  seconds, rather than wait for the 5,000 ms default. */
 const projectionCheck = {
   variable: "DISPATCH_UNIT_REPEAT_PROJECTION_MS",
   defaultMs: 5_000,

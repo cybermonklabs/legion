@@ -360,6 +360,8 @@ reading short.
 
 ## A file whose runs cannot end by the deadline
 
+The historical readings below come from #5333, not a measurement of the current head.
+
 Bun runs every run of a test file one after another, in the one worker that loaded it, so a file
 whose one run takes long holds its worker for that run times the reruns, whatever the other
 workers do. A deadline then stops the leg with every row passing, and names only the row that was
@@ -399,7 +401,7 @@ What the projection does not do:
 - It needs one run of the file to end. A first run that never ends is the deadline's to stop.
 - Without `--deadline`, as in a run by hand, it projects nothing.
 
-`DISPATCH_UNIT_REPEAT_PROJECTION_MS` sets how often it reads, nominally (5,000 ms by default), as
-`unit-repeat.test.ts`'s rows set it so that their verdicts rest on their own marks.
+`DISPATCH_UNIT_REPEAT_PROJECTION_MS` sets how often it reads, nominally (5,000 ms by default).
+`unit-repeat.test.ts`'s projection rows set it to 100 ms to read during legs lasting a few seconds; both pass a mark named `never`, so no mark triggers their stop.
 Each read decides from the runs that had ended by then.
 A nonempty value that is not a whole number of milliseconds of at least 1 is refused with exit 2 before Bun starts, even without `--deadline`.

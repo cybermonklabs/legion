@@ -464,7 +464,9 @@ test(
     // The lie: the tool draws a seed Bun refuses, so the weekly run stops before any test.
     const options = (seed: string) =>
       parseArguments(["--lane", "web", "--out", "out", "--seed", seed], () => 7);
-    expect(options("0")).toMatchObject({ options: { seed: 0 } });
+    expect(options("0")).toEqual({
+      options: { lane: "web", out: "out", reruns: 20, seed: 0, deadlineSeconds: null },
+    });
     expect(options("4294967295")).toMatchObject({ options: { seed: 4294967295 } });
     for (const refused of ["4294967296", "-1", "1.5", "0x10", ""]) {
       expect(options(refused)).toHaveProperty("problem");
@@ -1896,15 +1898,14 @@ driverRow(
   async () => {
     // The lie: a leg runs on to its deadline for a file whose first run already showed that its
     // runs cannot end by it, every row passing, and names only the row that happened to be
-    // running, as every harness leg of five runs on 2026-11-23 did for
-    // e2e/__tests__/outside-agent-codex.test.ts. Here the package's one file, whose one row sleeps
-    // 1 s, runs 1,000 times under a deadline of 600 s: its runs take at least 1,000 s, so once one
+    // running. Here the package's one file, whose one row sleeps 1 s, runs 1,000 times under a
+    // deadline of 600 s: its runs take at least 1,000 s, so once one
     // has ended they project past the deadline whatever the machine's load. The tool must stop
     // the leg then, long before the deadline: a tool that waited for the deadline, or never
     // stopped, runs past this driver's own 90 s bound and fails the row there. No signal reaches
     // the tool: the driver's mark never comes.
     const directory = scratch();
-    const { code, report, left } = await stoppedLeg(
+    const { code, stdout, report, left } = await stoppedLeg(
       directory,
       { "slow.test.ts": sleepsEachRun(1000) },
       [join(directory, "never")],
@@ -1929,6 +1930,37 @@ driverRow(
     expect(overrun.runsEnded).toBeLessThan(1000);
     expect(overrun.fastestSeconds).toBeGreaterThanOrEqual(1);
     expect(overrun.projectedSeconds).toBeGreaterThan(600);
+    const running = report.stop?.running ?? [];
+    expect(running).toHaveLength(1);
+    const errors = stdout.split("\n").filter((line) => line.startsWith("::error"));
+    const fileErrors = errors.filter((line) => line.startsWith("::error file=packages/dispatch/"));
+    expect(fileErrors).toHaveLength(overruns.length + running.length);
+    const expectedFiles = [overrun, ...running];
+    for (const [index, file] of expectedFiles.entries()) {
+      expect(fileErrors[index]).toStartWith(`::error file=packages/dispatch/${file.file},title=`);
+      expect(fileErrors[index]).toContain(file.reproduce);
+      expect(fileErrors[index]).toMatch(/,title=.+::/);
+    }
+    const titles = fileErrors.map((line) => /,title=(.+?)::/.exec(line)?.[1]);
+    expect(titles[0]).not.toBe(titles[1]);
+    const firstFileError = errors.indexOf(fileErrors[0]);
+    expect(firstFileError).toBeGreaterThan(0);
+    expect(errors[firstFileError - 1]).toStartWith("::error title=");
+
+    const text = readFileSync(join(directory, "out", "report.md"), "utf8");
+    const projectionHeading = /^### .*projected past the deadline$/m.exec(text);
+    expect(projectionHeading).not.toBeNull();
+    const projectionStart = projectionHeading?.index ?? -1;
+    const afterHeading = projectionStart + (projectionHeading?.[0].length ?? 0);
+    const nextHeading = /^### /m.exec(text.slice(afterHeading));
+    expect(nextHeading).not.toBeNull();
+    const projectionEnd = afterHeading + (nextHeading?.index ?? 0);
+    const projectionSection = text.slice(projectionStart, projectionEnd);
+    expect(projectionSection).toContain("#### `e2e/__tests__/slow.test.ts`");
+    expect(projectionSection).toContain(overrun.reproduce);
+    const stoppedHeading = /^### .*stopped.*$/m.exec(text);
+    expect(stoppedHeading).not.toBeNull();
+    expect(projectionStart).toBeLessThan(stoppedHeading?.index ?? -1);
     expect(kinds(report)).toEqual(["stopped"]);
     expect(report.failingRows).toEqual([]);
     expect(left).toEqual([]);
