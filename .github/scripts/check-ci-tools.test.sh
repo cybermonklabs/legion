@@ -720,6 +720,88 @@ check 'corrupt cached prerequisite refuses preparation' "$(is "$status" 1)"
 check 'corrupt preparation keeps stdout empty' "$(is "$out" '')"
 check 'corrupt preparation names integrity rather than pairing' "$(holds "$(< "$root/preparation.stderr")" 'not the pinned ones')"
 check 'corrupt preparation never tries another source' "$(is "$(holds "$(< "$root/preparation.stderr")" unexpected-model-download)" false)"
+# Concurrent first use of a fresh prerequisite cache and no-overwrite publication refusals.
+cat > "$root/bin/curl" <<'BASH'
+#!/usr/bin/env bash
+if [[ -n ${CONFTEST_BARRIER:-} ]]; then
+  : > "$CONFTEST_BARRIER/$$"
+  for _ in $(seq 200); do
+    if [[ $(find "$CONFTEST_BARRIER" -mindepth 1 -maxdepth 1 | wc -l) -ge 2 ]]; then break; fi
+    sleep 0.05
+  done
+  [[ $(find "$CONFTEST_BARRIER" -mindepth 1 -maxdepth 1 | wc -l) -ge 2 ]] || exit 99
+fi
+case ${CONFTEST_RACE_PLANT:-} in
+  corrupt) printf 'corrupt concurrent entry\n' > "$CONFTEST_ARCHIVE_TARGET" ;;
+  symlink) ln -s -- "$CONFTEST_ARCHIVE" "$CONFTEST_ARCHIVE_TARGET" ;;
+  directory) mkdir -- "$CONFTEST_ARCHIVE_TARGET" ;;
+esac
+while [[ $# -gt 0 ]]; do
+  if [[ $1 == -o ]]; then cp "$CONFTEST_ARCHIVE" "$2"; exit; fi
+  shift
+done
+exit 99
+BASH
+chmod 755 "$root/bin/curl"
+conftest_name=${prepared##*/}
+race_cache="$root/concurrent cache"
+mkdir -p "$root/race-barrier"
+CONFTEST_ARCHIVE="$root/conftest.tar.gz" CONFTEST_BARRIER="$root/race-barrier" PATH="$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$race_cache" > "$root/race-a.out" 2> "$root/race-a.err" &
+race_a_pid=$!
+CONFTEST_ARCHIVE="$root/conftest.tar.gz" CONFTEST_BARRIER="$root/race-barrier" PATH="$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$race_cache" > "$root/race-b.out" 2> "$root/race-b.err" &
+race_b_pid=$!
+race_a_status=0
+race_b_status=0
+wait "$race_a_pid" || race_a_status=$?
+wait "$race_b_pid" || race_b_status=$?
+race_exec="$race_cache/$conftest_name"
+check 'concurrent first use succeeds for both callers' "$(is "$race_a_status:$race_b_status" '0:0')"
+check 'concurrent callers both print the one absolute executable path' \
+  "$(is "$(< "$root/race-a.out")|$(< "$root/race-b.out")" "$race_exec|$race_exec")"
+check 'concurrent callers both record verified bytes on stderr' \
+  "$(is "$(holds "$(< "$root/race-a.err")" 'served the bytes, sha256'):$(holds "$(< "$root/race-b.err")" 'served the bytes, sha256')" 'true:true')"
+check 'concurrent first use caches the regular verified archive' \
+  "$(is "$([[ -f "$race_exec.tar.gz" && ! -L "$race_exec.tar.gz" ]] && cmp -s -- "$root/conftest.tar.gz" "$race_exec.tar.gz" && echo yes || echo no)" yes)"
+check 'concurrent first use publishes the verified executable bytes' \
+  "$(is "$(cmp -s -- "$real_conftest" "$race_exec" && echo yes || echo no)" yes)"
+check 'concurrent first use leaves no staging directories' \
+  "$(is "$(find "$race_cache" -maxdepth 1 -name '.prepare.*')" '')"
+for kind in corrupt symlink directory; do
+  plant_cache="$root/race-$kind"
+  plant_target="$plant_cache/$conftest_name.tar.gz"
+  status=0
+  out=$(CONFTEST_ARCHIVE="$root/conftest.tar.gz" CONFTEST_RACE_PLANT="$kind" \
+    CONFTEST_ARCHIVE_TARGET="$plant_target" PATH="$root/bin:$PATH" \
+    bash "$root/$model_tools/prepare-conftest.sh" "$plant_cache" 2> "$root/race-$kind.err") || status=$?
+  check "concurrent $kind archive entry refuses preparation" "$(is "$status" 1)"
+  check "concurrent $kind refusal keeps stdout empty" "$(is "$out" '')"
+  check "concurrent $kind refusal names publication failure" \
+    "$(holds "$(< "$root/race-$kind.err")" 'could not publish the verified Conftest archive')"
+  case $kind in
+    corrupt) check 'concurrent corrupt entry is not overwritten' "$(is "$(< "$plant_target")" 'corrupt concurrent entry')" ;;
+    symlink) check 'concurrent symlink entry is not overwritten' "$(is "$([[ -L $plant_target ]] && echo yes || echo no)" yes)" ;;
+    directory) check 'concurrent directory entry is not overwritten' "$(is "$([[ -d $plant_target && ! -L $plant_target ]] && echo yes || echo no)" yes)" ;;
+  esac
+  check "concurrent $kind refusal leaves no staging directories" \
+    "$(is "$(find "$plant_cache" -maxdepth 1 -name '.prepare.*')" '')"
+done
+mkdir -p "$root/fail-ln"
+printf '#!/bin/sh\necho "ln: simulated link failure" >&2\nexit 1\n' > "$root/fail-ln/ln"
+chmod 755 "$root/fail-ln/ln"
+fail_ln_cache="$root/race-fail-ln"
+status=0
+out=$(CONFTEST_ARCHIVE="$root/conftest.tar.gz" PATH="$root/fail-ln:$root/bin:$PATH" \
+  bash "$root/$model_tools/prepare-conftest.sh" "$fail_ln_cache" 2> "$root/race-fail-ln.err") || status=$?
+check 'other archive link failure refuses preparation' "$(is "$status" 1)"
+check 'other archive link failure keeps stdout empty' "$(is "$out" '')"
+check 'other archive link failure preserves ln stderr and refusal' \
+  "$(is "$(holds "$(< "$root/race-fail-ln.err")" 'simulated link failure'):$(holds "$(< "$root/race-fail-ln.err")" 'could not publish the verified Conftest archive')" 'true:true')"
+check 'other archive link failure leaves no archive or staging directories' \
+  "$(is "$([[ -e "$fail_ln_cache/$conftest_name.tar.gz" || -L "$fail_ln_cache/$conftest_name.tar.gz" ]] && echo present || echo absent)|$(find "$fail_ln_cache" -maxdepth 1 -name '.prepare.*')" 'absent|')"
+printf '#!/bin/sh\necho unexpected-model-download >&2\nexit 99\n' > "$root/bin/curl"
+chmod 755 "$root/bin/curl"
 
 for spec in "${pairing_faults[@]}"; do
   IFS='|' read -r label filter expected <<< "$spec"

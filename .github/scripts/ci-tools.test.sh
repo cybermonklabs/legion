@@ -23,9 +23,11 @@
 # replaced, or left as it was where the fetch refuses; a directory this run cannot write into,
 # a staging copy it cannot write or that is not the bytes, and a final move it cannot make are
 # each refused and read no other source; and a fetch whose RUNNER_TEMP is on another filesystem
-# than its destination still writes that destination by a rename on its own filesystem. A token
-# answer with no token reads no blob. It also runs the repository's own .github/ci-tools.yaml
-# through the helper, so a row this file cannot parse fails here rather than in a job.
+# than its destination still writes that destination by a rename on its own filesystem, as one
+# whose RUNNER_TEMP and destination names hold a backslash and a line break still publishes the
+# pinned bytes. A token answer with no token reads no blob. It also runs the repository's own
+# .github/ci-tools.yaml through the helper, so a row this file cannot parse fails here rather than
+# in a job.
 #
 # NO CASE REACHES THE NETWORK. Each case starts an HTTP origin of its own on 127.0.0.1, at a port
 # the kernel picks, serving a directory this file builds: `github/…` for the release asset,
@@ -1754,6 +1756,25 @@ else
     "$(is "$(staging_files "$work/dest")$(find "$other_temp" -mindepth 1)" "")"
   rm -rf -- "$other_temp"
 fi
+
+echo "case: a RUNNER_TEMP and a destination whose names hold a backslash and a line break"
+# GNU sha256sum starts its line with `\` where a file name it is handed holds either, so a digest
+# read off that line is no digest of the bytes. The check of the fetched file under RUNNER_TEMP
+# and the check of the staging copy beside the destination each meet such a name here, and the
+# pinned bytes must pass both. cmp, which compares the bytes and reads no name, says what the
+# destination holds.
+origin escaped-names
+escaped="$work/dest/back\\slash"$'\n'"line"
+run_temp="$work/runner-temp-back\\slash"$'\n'"line"
+mkdir -p "$escaped" "$run_temp"
+dest="$escaped/tarred\\"$'\n'"tool"
+run ci_tools_fetch tarred "$dest"
+check "the fetch exits 0" "$(is "$status" 0)"
+check "the destination holds exactly the bytes the origin served" \
+  "$(cmp -s -- "$work/payloads/tarred" "$dest" && echo true || echo false)"
+check "and nothing is left beside it, nor in that RUNNER_TEMP" \
+  "$(is "$(staging_files "$escaped")$(find "$run_temp" -mindepth 1)" "")"
+run_temp=""
 
 echo "case: ci_tools_fetch_primary places the archive the primary served"
 origin fetch-primary

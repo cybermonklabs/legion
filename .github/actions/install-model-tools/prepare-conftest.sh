@@ -38,7 +38,14 @@ if [[ -e $archive || -L $archive ]]; then
 else
   ci_tools_fetch "$row" "$stage/archive.tar.gz" >&2
   # Publish only the verified archive, with no overwrite of an existing cache entry.
-  ln -T -- "$stage/archive.tar.gz" "$archive"
+  # If a concurrent caller published the same verified regular file first, accept it;
+  # a symlink, non-regular or differing file, or any other link failure still fails.
+  if ! ln -T -- "$stage/archive.tar.gz" "$archive" 2> "$stage/ln.stderr"; then
+    if [[ ! -f $archive || -L $archive ]] || ! cmp -s -- "$stage/archive.tar.gz" "$archive"; then
+      cat -- "$stage/ln.stderr" >&2
+      fail 'could not publish the verified Conftest archive without overwriting an existing entry'
+    fi
+  fi
 fi
 tar -xzf "$stage/archive.tar.gz" -C "$stage" conftest >&2
 [[ -f $stage/conftest && ! -L $stage/conftest && -x $stage/conftest ]] || fail 'the verified archive has no executable top-level conftest member'

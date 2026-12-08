@@ -479,9 +479,12 @@ PY
 # The fifth argument is the prose saying what the digest is of, which the refusal names. It is
 # empty where the digest is of the bytes themselves, which is every row's own `digest`, and the
 # sentence then carries no clause.
+# sha256sum reads the file on standard input, here and in ci_tools__place, because it starts its
+# line with `\` where a file name it is handed holds a backslash or a line break, and the word
+# read off that line would then not be the digest of the bytes.
 ci_tools__hold() {
   local row=$1 file=$2 source=$3 want=$4 of=$5 read_back
-  read_back=$(sha256sum -- "$file") || {
+  read_back=$(sha256sum < "$file") || {
     ci_tools__error "$row: $source left no file this run can read at $file — refusing"
     return 1
   }
@@ -717,7 +720,7 @@ ci_tools__place() {
     return 1
   fi
   rm -f -- "$file"
-  read_back=$(sha256sum -- "$stage") || read_back=''
+  read_back=$(sha256sum < "$stage") || read_back=''
   read_back=${read_back%% *}
   if [ "$read_back" != "$digest" ]; then
     rm -f -- "$stage"

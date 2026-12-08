@@ -54,6 +54,7 @@ Conftest's status must agree with its report: failures under status 0, or status
 The model installer queries that same `ci_tools.pairing` namespace before creating its target or downloading model payloads.
 The composite action and public models commands first run `prepare-conftest.sh`, which uses the architecture's existing Conftest row through the shared fetcher.
 It caches only a checksum-verified archive, rechecks it before reuse and atomically publishes an executable derived from those verified bytes.
+Cold publication links the verified archive without overwriting an existing entry, accepting a concurrently published regular file only when its bytes match and refusing any other entry or link failure.
 Only the installer receives the resulting `CI_TOOLS_CONFTEST` path; the action's environment output remains the ordered model-tool settings.
 Direct script users prepare and pass that path explicitly.
 The digest-pinned Debian model Job follows the public command's same self-contained route without mise.
@@ -69,7 +70,7 @@ Once bytes arrive, a digest mismatch or extraction refusal stops without trying 
 Where archive and member differ, both required digests are checked.
 The two declared single-source installs remain single-source and retain their checksum refusals.
 
-The helper transfers with curl, verifies with sha256sum and extracts members with tar or unzip.
+The helper transfers with curl, verifies with sha256sum on standard input so filename escaping cannot alter a digest and extracts members with tar or unzip.
 It copies verified output to an adjacent temporary file, checks it there and atomically renames it beside its destination.
 A different filesystem for RUNNER_TEMP cannot make publication non-atomic.
 Callers retain responsibility for removing previously refused executables.
