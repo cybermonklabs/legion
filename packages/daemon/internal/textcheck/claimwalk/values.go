@@ -8,6 +8,7 @@ import (
 	"go/token"
 	"go/types"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -148,12 +149,18 @@ func stringSSAData(text string) ssaData {
 // sourceConstantSSA is the data of value, a constant of the input. A string
 // that holds a mark (reservedMarks), or that is not UTF-8, so that it can
 // join another string into one, is unread: only the walk writes a mark, so
-// the source cannot write a span that a reading would replace.
-func sourceConstantSSA(value *ssa.Const) ssaData {
+// the source cannot write a span that a reading would replace. So is an
+// integer that its type cannot hold: go/ssa makes the conversion of a
+// constant a constant of the new type with the same value, 300 for
+// uint8(300), where Go wraps the value, which the walk does not model.
+func sourceConstantSSA(value *ssa.Const, sizes types.Sizes) ssaData {
 	if value.Value != nil && value.Value.Kind() == constant.String {
 		if text := constant.StringVal(value.Value); !utf8.ValidString(text) || strings.ContainsAny(text, reservedMarks) {
 			return unknownSSAData(value, "a string constant that holds U+E000, U+E001 or U+E002, which the walk reserves for its marks, or bytes that are not UTF-8")
 		}
+	}
+	if kind, integer := integerKindOf(value.Type(), sizes); integer && value.Value != nil && !kind.holds(value.Value) {
+		return unknownSSAData(value, unfitReason)
 	}
 	return ssaData{constant: value.Value, typ: value.Type(), origins: []ssa.Value{value}}
 }
@@ -294,7 +301,7 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 		if value.Value == nil {
 			return oneSSAData(ssaData{typ: value.Type()}), nil
 		}
-		return oneSSAData(sourceConstantSSA(value)), nil
+		return oneSSAData(sourceConstantSSA(value, r.program.sizes)), nil
 	case *ssa.ChangeType:
 		return r.read(value.X, frame)
 	case *ssa.Convert:
@@ -342,12 +349,17 @@ func (r *ssaValueReader) read(value ssa.Value, frame *ssaReadFrame) (out []ssaAl
 			relabelUnreadSSA(alternatives, value)
 			return alternatives, err
 		}
-		if value.Op == token.NOT || value.Op == token.SUB {
+		if value.Op == token.NOT || value.Op == token.SUB || value.Op == token.XOR {
 			alternatives, err := r.read(value.X, frame)
 			for i := range alternatives {
 				data := &alternatives[i].data
 				if data.constant != nil {
-					data.constant = constant.UnaryOp(value.Op, data.constant, 0)
+					known, reason := unaryConstant(value.Op, data.constant, value.Type(), r.program.sizes)
+					if reason != "" {
+						*data = unreadNumberSSA(value, *data, reason)
+					} else {
+						data.constant = known
+					}
 				} else {
 					*data = unknownSSAData(value, "an unread unary operand")
 				}
@@ -480,14 +492,19 @@ func (r *ssaValueReader) binary(value *ssa.BinOp, frame *ssaReadFrame) ([]ssaAlt
 	for _, a := range left {
 		for _, b := range right {
 			combined := combineSSA(a, b)
-			combined.data = binarySSAData(value, a.data, b.data)
+			combined.data = binarySSAData(value, a.data, b.data, r.program.sizes)
 			out = append(out, combined)
 		}
 	}
 	return boundedSSAAlternatives(out)
 }
 
-func binarySSAData(value *ssa.BinOp, a, b ssaData) (out ssaData) {
+// binarySSAData is the data of the binary operation value of the operands a
+// and b. A known number is kept only where it is Go's exact value:
+// integerOperation and integerShift give an integer result only where its
+// type holds it, and any operation on a floating-point or complex operand,
+// whose results Go rounds, is unread. Comparisons keep their exact value.
+func binarySSAData(value *ssa.BinOp, a, b ssaData, sizes types.Sizes) (out ssaData) {
 	defer func() {
 		out.origins = mergeSSAOrigins(a.origins, b.origins)
 	}()
@@ -507,16 +524,195 @@ func binarySSAData(value *ssa.BinOp, a, b ssaData) (out ssaData) {
 		}
 		return out
 	}
+	if inexactType(value.X.Type()) || inexactType(value.Y.Type()) || inexactType(value.Type()) {
+		return unknownSSAData(value, inexactReason)
+	}
 	switch value.Op {
 	case token.EQL, token.NEQ, token.LSS, token.LEQ, token.GTR, token.GEQ:
 		if a.spanned() || b.spanned() {
 			return unknownSSAData(value, spanOperationSSA("a comparison"))
 		}
 		return constantSSAData(constant.MakeBool(constant.Compare(a.constant, value.Op, b.constant)), value.Type())
-	case token.ADD, token.SUB, token.MUL, token.QUO, token.REM, token.LAND, token.LOR:
+	case token.ADD, token.SUB, token.MUL, token.QUO, token.REM:
+		if kind, integer := integerKindOf(value.Type(), sizes); integer {
+			result, reason := integerOperation(value.Op, a.constant, b.constant, kind)
+			if reason != "" {
+				return unknownSSAData(value, reason)
+			}
+			return constantSSAData(result, value.Type())
+		}
+		if value.Op == token.ADD && a.constant.Kind() == constant.String && b.constant.Kind() == constant.String {
+			return constantSSAData(constant.BinaryOp(a.constant, value.Op, b.constant), value.Type())
+		}
+	case token.SHL, token.SHR:
+		if kind, integer := integerKindOf(value.Type(), sizes); integer {
+			result, reason := integerShift(value.Op, a.constant, b.constant, kind)
+			if reason != "" {
+				return unknownSSAData(value, reason)
+			}
+			return constantSSAData(result, value.Type())
+		}
+	case token.LAND, token.LOR:
 		return constantSSAData(constant.BinaryOp(a.constant, value.Op, b.constant), value.Type())
 	}
 	return unknownSSAData(value, "an operator outside the closed set")
+}
+
+const (
+	inexactReason = "a floating-point or complex operation, whose rounded result the walk does not compute"
+	unfitReason   = "an integer that its type cannot hold, where Go wraps it and the walk does not model the wrap"
+)
+
+// inexactType says whether typ is a floating-point or complex type. A
+// constant of such a type can be an integer (go/ssa gives the zero of one
+// the integer 0, and keeps an integer's value across a conversion to one),
+// so the walk judges an operation by the types of its operands and result,
+// never by the kind of a constant.
+func inexactType(typ types.Type) bool {
+	basic, ok := typ.Underlying().(*types.Basic)
+	return ok && basic.Info()&(types.IsFloat|types.IsComplex) != 0
+}
+
+// integerKind is the width in bits and the sign of a predeclared integer
+// type, which holds the integers from -2^(bits-1) through 2^(bits-1)-1, or
+// from 0 through 2^bits-1 where unsigned.
+type integerKind struct {
+	bits   uint
+	signed bool
+}
+
+// integerKindOf is the integer type that typ is, or has as its underlying
+// type, sized as sizes sizes it: int, uint and uintptr are as wide as on the
+// input's architecture. It is false for any other type, an untyped integer
+// type among them.
+func integerKindOf(typ types.Type, sizes types.Sizes) (integerKind, bool) {
+	basic, ok := typ.Underlying().(*types.Basic)
+	if !ok || basic.Info()&types.IsInteger == 0 || basic.Info()&types.IsUntyped != 0 {
+		return integerKind{}, false
+	}
+	return integerKind{bits: uint(sizes.Sizeof(basic)) * 8, signed: basic.Info()&types.IsUnsigned == 0}, true
+}
+
+// holds says whether value is an integer constant that kind's type holds. It
+// compares the constant as a 64-bit integer, so it computes no big number to
+// answer: a constant that no int64 or uint64 holds, a negative one for an
+// unsigned type among them, is outside every type's bounds.
+func (kind integerKind) holds(value constant.Value) bool {
+	if value.Kind() != constant.Int {
+		return false
+	}
+	if kind.signed {
+		integer, exact := constant.Int64Val(value)
+		return exact && integer >= int64(math.MinInt64)>>(64-kind.bits) && integer <= int64(math.MaxInt64)>>(64-kind.bits)
+	}
+	integer, exact := constant.Uint64Val(value)
+	return exact && integer <= uint64(math.MaxUint64)>>(64-kind.bits)
+}
+
+// integerOperation is the constant that op, one of +, -, *, / and %, gives
+// the integer constants a and b of the type kind, as Go computes it: / and %
+// truncate toward zero. It is nil, with the reason, where Go would wrap the
+// result, which the walk does not model, or the operation panics.
+func integerOperation(op token.Token, a, b constant.Value, kind integerKind) (constant.Value, string) {
+	if a.Kind() != constant.Int || b.Kind() != constant.Int {
+		return nil, "an integer operation on operands that are no integer constants"
+	}
+	var result constant.Value
+	switch {
+	case op != token.QUO && op != token.REM:
+		result = constant.BinaryOp(a, op, b)
+	case constant.Sign(b) == 0:
+		return nil, "an integer division by zero, which panics"
+	case op == token.REM:
+		result = constant.BinaryOp(a, token.REM, b)
+	case isMinusOne(b):
+		// The quotient of the type's least value by -1 is a number the type
+		// cannot hold, whatever integer division the host does.
+		result = constant.UnaryOp(token.SUB, a, 0)
+	default:
+		result = constant.BinaryOp(a, token.QUO_ASSIGN, b)
+	}
+	if !kind.holds(result) {
+		return nil, unfitReason
+	}
+	return result, ""
+}
+
+// isMinusOne says whether value, an integer constant, is -1.
+func isMinusOne(value constant.Value) bool {
+	integer, exact := constant.Int64Val(value)
+	return exact && integer == -1
+}
+
+// integerShift is the constant that op, << or >>, gives the integer constant
+// x of the type kind shifted by the integer constant count: >> is
+// arithmetic. It is nil, with the reason, where Go would wrap the result of
+// <<, which the walk does not model, or the count is negative, which
+// panics. A left shift is decided from the bit length of x and the count
+// before any shift is computed, so an enormous count builds no number.
+func integerShift(op token.Token, x, count constant.Value, kind integerKind) (constant.Value, string) {
+	if x.Kind() != constant.Int || count.Kind() != constant.Int {
+		return nil, "a shift of operands that are no integer constants"
+	}
+	if constant.Sign(count) < 0 {
+		return nil, "a shift by a negative count, which panics"
+	}
+	shift, exact := constant.Uint64Val(count)
+	if !exact {
+		shift = math.MaxUint64
+	}
+	var result constant.Value
+	switch {
+	case op == token.SHR:
+		// A count of the type's width or more leaves 0, or -1 for a
+		// negative x, as does a count of the width.
+		result = constant.Shift(x, op, uint(min(shift, uint64(kind.bits))))
+	case constant.Sign(x) == 0:
+		return x, ""
+	case shift > uint64(kind.bits) || uint64(constant.BitLen(x))+shift > uint64(kind.bits):
+		return nil, unfitReason
+	default:
+		result = constant.Shift(x, op, uint(shift))
+	}
+	if !kind.holds(result) {
+		return nil, unfitReason
+	}
+	return result, ""
+}
+
+// unaryConstant is the constant that the unary operation op, !, - or ^,
+// gives operand, of the type typ, as Go computes it, or nil with the reason
+// where the operand's type is no typed integer type, or - or ^ would wrap
+// the result: -x of an unsigned x other than 0, or of the least integer of
+// a signed type. ^ of an unsigned x is taken within the type's width.
+func unaryConstant(op token.Token, operand constant.Value, typ types.Type, sizes types.Sizes) (constant.Value, string) {
+	if op == token.NOT {
+		return constant.UnaryOp(op, operand, 0), ""
+	}
+	if inexactType(typ) {
+		return nil, inexactReason
+	}
+	kind, integer := integerKindOf(typ, sizes)
+	if !integer || operand.Kind() != constant.Int {
+		return nil, "a unary operation outside the typed integers"
+	}
+	var precision uint
+	if op == token.XOR && !kind.signed {
+		precision = kind.bits
+	}
+	result := constant.UnaryOp(op, operand, precision)
+	if !kind.holds(result) {
+		return nil, unfitReason
+	}
+	return result, ""
+}
+
+// unreadNumberSSA is the unread value of value, the result of an operation
+// on the number data that the walk does not keep, with data's source uses.
+func unreadNumberSSA(value ssa.Value, data ssaData, reason string) ssaData {
+	out := unknownSSAData(value, reason)
+	out.origins = data.origins
+	return out
 }
 
 // boundedSSAAlternatives refuses more than maxCombinations alternatives of
@@ -916,9 +1112,6 @@ func formatSSA(format string, args []ssaData) (string, string) {
 	for i, directive := range directives {
 		argument, text := arguments[i], format[directive.start:directive.end]
 		if argument.verbs != "" && !strings.ContainsRune(argument.verbs, directive.verb) || argument.placeholder != "" && len(text) != 2 {
-			if args[i].spanned() {
-				return "", spanOperationSSA("the directive " + text)
-			}
 			return "", fmt.Sprintf("the directive %s of a value of type %s, whose formatted text the walk does not read", text, args[i].typ)
 		}
 		if argument.placeholder == "" {
@@ -1470,13 +1663,9 @@ func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame, load ss
 			out = append(out, sequence)
 			continue
 		}
-		if text, isText := sequence.data.string(); isText {
-			reason := "an index of a string, whose bytes the reader does not read"
-			if holdsSpan(text) {
-				reason = spanOperationSSA("an index")
-			}
+		if _, isText := sequence.data.string(); isText {
 			chosen := sequence
-			chosen.data = ssaData{typ: types.Typ[types.Byte], reason: reason}
+			chosen.data = ssaData{typ: types.Typ[types.Byte], reason: "an index of a string, whose bytes the reader does not read"}
 			out = append(out, chosen)
 			continue
 		}
@@ -1491,6 +1680,13 @@ func (r *ssaValueReader) index(value, at ssa.Value, frame *ssaReadFrame, load ss
 	return boundedSSAAlternatives(out)
 }
 
+// slice reads the part of a sequence or a string that value cuts. A
+// sequence's elements are taken by the bounds; a string's bytes are, a nil
+// low bound being 0 and a nil high bound the string's length, as Go cuts it.
+// A bound that is unread or outside the string gives an unread value, and so
+// does a string that holds a span (spanned), whose characters are a label's,
+// and a cut that is not UTF-8: it splits a character, and bytes of two such
+// cuts could join into U+E000, U+E001 or U+E002, which only the walk writes.
 func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlternative, error) {
 	sequences, err := r.contents(value.X, frame, value)
 	if err != nil {
@@ -1511,6 +1707,20 @@ func (r *ssaValueReader) slice(value *ssa.Slice, frame *ssaReadFrame) ([]ssaAlte
 		data := &sequences[i].data
 		if data.spanned() {
 			*data = unknownSSAData(value, spanOperationSSA("a slice"))
+			continue
+		}
+		if text, isText := data.string(); isText {
+			low, lowKnown := bound(value.Low, 0)
+			high, highKnown := bound(value.High, len(text))
+			switch {
+			case !lowKnown || !highKnown || low < 0 || high < low || high > len(text):
+				*data = unknownSSAData(value, "a slice of a string with unread bounds, or bounds outside it")
+			case !utf8.ValidString(text[low:high]):
+				*data = unknownSSAData(value, "a slice of a string that splits a character, so its bytes are not UTF-8 and could join another's into a mark")
+			default:
+				data.constant = constant.MakeString(text[low:high])
+				data.typ = value.Type()
+			}
 			continue
 		}
 		low, lowKnown := bound(value.Low, 0)

@@ -177,14 +177,14 @@ func (r *tableRelation) judgeTable(text string) tableRead {
 }
 
 // readsString judges a decoded string by its name tokens and its own string
-// constants, even if it parses as SQL, in its reading (readingOf). A
-// relation's name is such a token too. Inner strings need not be SQL: a
-// scanner refusal counts only where the text may name the table, and never
-// refuses the send. A string whose reading the parser does not read as
-// whole SQL also names the table where it holds a single quote: its tokens
-// can split a literal that the server reads whole, a piece continued across
-// a comment for one, which PostgreSQL 18 joins and the bundled parser
-// refuses.
+// constants, even if it parses as SQL. The string is a constant of a text's
+// reading (readingOf), so it is read as it stands. A relation's name is such
+// a token too. Inner strings need not be SQL: a scanner refusal counts only
+// where the text may name the table, and never refuses the send. A string
+// that the parser does not read as whole SQL also names the table where it
+// holds a single quote: its tokens can split a literal that the server reads
+// whole, a piece continued across a comment for one, which PostgreSQL 18
+// joins and the bundled parser refuses.
 func (r *tableRelation) readsString(text string) bool {
 	if reads, ok := r.inner[text]; ok {
 		return reads
@@ -192,19 +192,18 @@ func (r *tableRelation) readsString(text string) bool {
 	reads := false
 	quoted := strings.Contains(text, "'")
 	if mayName(text, r.table) || quoted {
-		reading := readingOf(text)
-		tokens, err := scan(reading)
+		tokens, err := scan(text)
 		if err != nil {
-			reads = mayName(reading, r.table)
+			reads = mayName(text, r.table)
 		} else {
-			reads = stringNames(reading, tokens, r.readsString) ||
+			reads = stringNames(text, tokens, r.readsString) ||
 				slices.ContainsFunc(tokens, func(token *pg_query.ScanToken) bool {
-					return namesTable(reading, token, r.table)
+					return namesTable(text, token, r.table)
 				})
 		}
 		if !reads && quoted {
-			_, whole := wholeSQL(reading)
-			reads = !whole
+			_, err = parse(text)
+			reads = err != nil
 		}
 	}
 	r.inner[text] = reads
@@ -259,13 +258,6 @@ func literalNames(source string, names func(string) bool) bool {
 		return names(source[opening+1 : len(source)-1])
 	}
 	return names(source)
-}
-
-// wholeSQL gives the tree of reading, a text's reading (readingOf), where
-// the parser reads it as whole SQL with no error.
-func wholeSQL(reading string) (*pg_query.ParseResult, bool) {
-	tree, err := parse(reading)
-	return tree, err == nil
 }
 
 // namesRelation judges unread constants by relation words or parsed

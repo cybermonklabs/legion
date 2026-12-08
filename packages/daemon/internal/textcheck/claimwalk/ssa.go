@@ -38,6 +38,9 @@ type sourceProgram struct {
 	// builtDirectories holds the directory of each package of root's module
 	// that this target builds a Go file of, reached by a main package or not.
 	builtDirectories map[string]bool
+	// sizes sizes each type on the architecture of the load (GOARCH), so
+	// int, uint and uintptr are as wide as the input's words.
+	sizes types.Sizes
 }
 
 func loadSourceProgram(root, target string) (*sourceProgram, error) {
@@ -116,7 +119,7 @@ func loadSourceProgram(root, target string) (*sourceProgram, error) {
 	out := &sourceProgram{
 		root: root, module: mains[0].Module.Path, packages: loaded, program: program,
 		files: map[*token.File]sourceFile{}, calls: map[token.Pos]*ast.CallExpr{},
-		instances: map[*ssa.Function][]*ssa.Function{}, unordered: map[*ssa.UnOp]string{}, builtDirectories: built,
+		instances: map[*ssa.Function][]*ssa.Function{}, unordered: map[*ssa.UnOp]string{}, builtDirectories: built, sizes: loaded[0].TypesSizes,
 	}
 	seen := map[*ssa.Function]bool{}
 	var add func(*ssa.Function)
@@ -427,8 +430,11 @@ type driverWrite struct {
 	function    *ssa.Function
 	instruction ssa.Instruction
 	field       string
-	value       ssa.Value
-	reason      string
+	// key is the entry of driverTextFields that a store writes, which
+	// driverTextField gives; it is empty for a write refused for reason.
+	key    string
+	value  ssa.Value
+	reason string
 }
 
 func (p *sourceProgram) driverWrites() []driverWrite {
@@ -539,8 +545,8 @@ func conversionPosition(preceding []ssa.Instruction, conversion ssa.Instruction,
 func (p *sourceProgram) driverFieldWrites(function *ssa.Function, address *ssa.FieldAddr) []driverWrite {
 	structure := structOf(address.X.Type())
 	field := structure.Field(address.Field)
-	text, queue := driverTextField(address.X.Type(), address.Field)
-	if !text && !queue {
+	key, queue := driverTextField(address.X.Type(), address.Field)
+	if key == "" && !queue {
 		return nil
 	}
 	name := driverStructName(address.X.Type()) + "." + field.Name()
@@ -556,8 +562,8 @@ func (p *sourceProgram) driverFieldWrites(function *ssa.Function, address *ssa.F
 			if use.Addr != address {
 				break
 			}
-			if text {
-				writes = append(writes, driverWrite{function: function, instruction: use, field: name, value: use.Val})
+			if key != "" {
+				writes = append(writes, driverWrite{function: function, instruction: use, field: name, key: key, value: use.Val})
 			} else {
 				refuse(use, "a write of "+name+", whose queries' SQL SendBatch sends")
 			}
@@ -620,26 +626,27 @@ var driverTextFields = []string{
 // Conn.SendBatch sends (driverTextFields).
 const driverQueueField = "github.com/jackc/pgx/v5.Batch.QueuedQueries"
 
-// driverTextField says whether the field at index of typ, a struct type or a
-// pointer to one, is a field of driverTextFields, or is driverQueueField.
-func driverTextField(typ types.Type, index int) (text, queue bool) {
+// driverTextField says which entry of driverTextFields the field at index of
+// typ, a struct type or a pointer to one, is, or "" where it is none, and
+// whether it is driverQueueField.
+func driverTextField(typ types.Type, index int) (key string, queue bool) {
 	structure := structOf(typ)
 	if structure == nil || index >= structure.NumFields() {
-		return false, false
+		return "", false
 	}
 	field := structure.Field(index)
 	if field.Pkg() == nil || !DriverPackage(field.Pkg().Path()) {
-		return false, false
+		return "", false
 	}
 	if listedDriverField(driverQueueField, field, structure) {
-		return false, true
+		return "", true
 	}
-	for _, key := range driverTextFields {
-		if listedDriverField(key, field, structure) {
-			return true, false
+	for _, listed := range driverTextFields {
+		if listedDriverField(listed, field, structure) {
+			return listed, false
 		}
 	}
-	return false, false
+	return "", false
 }
 
 // listedDriverField says whether key, a package path, type and field joined
@@ -664,7 +671,7 @@ func driverTextStruct(typ types.Type) string {
 		return ""
 	}
 	for i := range structure.NumFields() {
-		if text, queue := driverTextField(typ, i); text || queue {
+		if key, queue := driverTextField(typ, i); key != "" || queue {
 			return driverStructName(typ)
 		}
 	}

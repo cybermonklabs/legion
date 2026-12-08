@@ -245,14 +245,15 @@ func instructionPosition(instruction ssa.Instruction) token.Pos {
 
 // driverText refuses an unread SQL field, a text that reads the table by
 // the shared relation rule, or a text that rule refuses. Driver fields can
-// reach pgx without a send the walk lists. A write of a TxOptions field of
-// txOptionsValues refuses where it holds no standard value of that field.
+// reach pgx without a send the walk lists. A write of a TxOptions field,
+// which txOptionsValues lists under the write's key, refuses where it holds
+// no standard value of that field.
 func (r *ssaValueReader) driverText(write driverWrite, relation *tableRelation) string {
 	alternatives, err := r.read(write.value, r.root(write.function))
 	if err != nil {
 		return "a write of the driver field " + write.field + ", whose text pgx can send as SQL, of a text the walk cannot read: " + err.Error()
 	}
-	standard, closed := txOptionsStandardValues(write)
+	standard, closed := txOptionsValues[write.key]
 	for _, alternative := range alternatives {
 		text, known := alternative.data.string()
 		if !known {
@@ -288,28 +289,6 @@ var txOptionsValues = map[string][]string{
 	"github.com/jackc/pgx/v5.TxOptions.IsoLevel":       {"", "serializable", "repeatable read", "read committed", "read uncommitted"},
 	"github.com/jackc/pgx/v5.TxOptions.AccessMode":     {"", "read write", "read only"},
 	"github.com/jackc/pgx/v5.TxOptions.DeferrableMode": {"", "deferrable", "not deferrable"},
-}
-
-// txOptionsStandardValues gives the standard values of the field write
-// stores, where it is a field of txOptionsValues under whatever name the
-// input gives its struct type (listedDriverField).
-func txOptionsStandardValues(write driverWrite) ([]string, bool) {
-	store, ok := write.instruction.(*ssa.Store)
-	if !ok {
-		return nil, false
-	}
-	address, ok := store.Addr.(*ssa.FieldAddr)
-	if !ok {
-		return nil, false
-	}
-	structure := structOf(address.X.Type())
-	field := structure.Field(address.Field)
-	for key, values := range txOptionsValues {
-		if listedDriverField(key, field, structure) {
-			return values, true
-		}
-	}
-	return nil, false
 }
 
 func (p *sourceProgram) methodDeclarations() []Declaration {

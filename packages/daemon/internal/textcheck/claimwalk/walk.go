@@ -423,7 +423,9 @@
 // and the send. Any other operation on it gives an unread value: a
 // comparison, a switch on it, len, an index, a slice, a range, a conversion
 // to bytes or runes, a map lookup, strings.ReplaceAll, another verb, and its
-// use as a format. An index of any string is unread too.
+// use as a format. An index of any string is unread too. A read string with
+// no span is cut by its bytes at read bounds, and a cut that is not UTF-8 is
+// unread, since the bytes of two such cuts could join into a mark.
 //
 // The walk judges the reading by its tree. A DO statement anywhere in the
 // tree refuses the send, even where no constant names the table: its body
@@ -442,7 +444,7 @@
 //
 // The text also reads the table where a string constant of the reading,
 // decoded, reads it as an inner string. An inner string need not be SQL, so
-// the walk reads it, in its reading, by the tokens that PostgreSQL's
+// the walk reads it by the tokens that PostgreSQL's
 // scanner, which pg_query_go's Scan runs, gives of it, whether it parses or
 // not. It reads the table where such a token names the table:
 // an identifier or a key word whose name is the table's, or is a name longer
@@ -542,10 +544,21 @@
 //     above; a variable element address or a closure that writes it needs
 //     execution, and a stored or escaping address is unread. Execution
 //     allocates the zero value. Collections are read under the proof above.
-//   - BinOp: read and executed for comparisons and +, -, *, / and % of read
-//     constants, string concatenation included; any other operator, an
-//     unread operand, or a comparison of a text that holds a span, as above,
-//     gives an unread value.
+//   - BinOp: read and executed for comparisons, +, -, *, /, %, << and >> of
+//     read constants, string concatenation included, where the result is
+//     Go's exact value. An integer result is kept only where its type holds
+//     it: the type is a typed integer type, signed or unsigned up to
+//     uint64's whole range, with int, uint and uintptr as wide as on the
+//     input's architecture; / and % truncate toward zero as Go's do. A
+//     result the type cannot hold (255+1 of a uint8, an int64 overflow, a
+//     left shift past the type's width, the least integer divided by -1), a
+//     division by zero and a negative shift count are unread: the walk does
+//     not model Go's wrap, and an unread condition makes execution take
+//     each branch. An operation on a floating-point or complex operand or
+//     result, a comparison among them, is unread, since Go rounds it, and
+//     the walk judges it by the types, never by the kind of a constant. Any
+//     other operator, an unread operand, or a comparison of a text that
+//     holds a span, as above, gives an unread value.
 //   - Builtin: a callee, never a send and never a text. len and cap of a read
 //     value other than a text that holds a span, and append of read
 //     sequences, are read and executed; len or cap of a text that holds a
@@ -562,10 +575,14 @@
 //     struct type from one whose fields the input declares refuses, as above.
 //   - Const: read as its constant; a nil constant as its type's zero value.
 //     A string constant that holds a mark, or bytes that are not UTF-8, is
-//     unread, as above.
+//     unread, as above; so is an integer constant that its type cannot hold,
+//     which go/ssa makes of the conversion of a constant, 300 for uint8(300),
+//     where Go wraps the value.
 //   - Convert: read and executed between string types; execution also
-//     converts a read integer to an integer type. Any other conversion is
-//     unread.
+//     converts a read integer to an integer type, keeping it only where the
+//     target type holds it, so uint8(300) and uint32(-1) are unread. Any
+//     other conversion, one to or from a floating-point or complex type
+//     among them, is unread.
 //   - DebugRef: computes nothing: it names the source expression of an unread
 //     part and ties constants to their source uses.
 //   - Defer: a send as its call is, read at the statement. Execution records
@@ -632,8 +649,12 @@
 //   - Send: cannot carry a send's text: what it sends reaches a text only
 //     through a receive, which is unread. Execution refuses it.
 //   - Slice: read and executed as the part of a read sequence that read
-//     bounds select; unread bounds, or a text that holds a span, give an
-//     unread value.
+//     bounds select. The reader also cuts a read string by its bytes at its
+//     bounds, a nil low bound being 0 and a nil high bound its length, as Go
+//     does, so "claims"[:0] is the empty string; execution leaves a slice of
+//     a string unread. Unread bounds, bounds outside the string, a cut that
+//     splits a character (its bytes are not UTF-8, and two such cuts could
+//     join into a mark) and a text that holds a span give an unread value.
 //   - SliceToArrayPointer: unread.
 //   - Store: read as a value of the memory it writes, as Alloc says; a store
 //     of a listed driver field of string kind is read as above. Execution
@@ -643,8 +664,12 @@
 //     failing one no value (execution: an unread one); an unread dynamic type
 //     gives an unread value.
 //   - UnOp: a load (*) reads the memory of its address unless the order rule
-//     above leaves it unread; ! and - compute a read constant; a receive (<-)
-//     and ^ are unread.
+//     above leaves it unread; ! computes a read constant; - and ^ compute a
+//     read integer constant of a typed integer type, ^ of an unsigned one
+//     within the type's width, and are unread where the result does not fit
+//     the type (-x of an unsigned x other than 0, -x of a signed type's
+//     least integer) or the type is a floating-point or complex one; a
+//     receive (<-) is unread.
 package claimwalk
 
 import (

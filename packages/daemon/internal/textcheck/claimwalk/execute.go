@@ -245,7 +245,7 @@ func (r *ssaValueReader) runtimeOperand(value ssa.Value, state *ssaExecution) (s
 	}
 	switch value := value.(type) {
 	case *ssa.Const:
-		return state.fromData(sourceConstantSSA(value)), nil
+		return state.fromData(sourceConstantSSA(value, r.program.sizes)), nil
 	case *ssa.Function:
 		return ssaRuntimeValue{function: value, data: ssaData{typ: value.Type()}}, nil
 	case *ssa.Global:
@@ -625,9 +625,13 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 				return unknown("a load through an unread address")
 			}
 			return state.load(operand.address), nil
-		case token.NOT, token.SUB:
+		case token.NOT, token.SUB, token.XOR:
 			if operand.data.constant != nil {
-				operand.data.constant = constant.UnaryOp(value.Op, operand.data.constant, 0)
+				known, reason := unaryConstant(value.Op, operand.data.constant, value.Type(), r.program.sizes)
+				if reason != "" {
+					return ssaRuntimeValue{data: unreadNumberSSA(value, operand.data, reason)}, nil
+				}
+				operand.data.constant = known
 				return operand, nil
 			}
 		}
@@ -641,7 +645,7 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 		if err != nil {
 			return ssaRuntimeValue{}, err
 		}
-		return ssaRuntimeValue{data: binarySSAData(value, a.data, b.data)}, nil
+		return ssaRuntimeValue{data: binarySSAData(value, a.data, b.data, r.program.sizes)}, nil
 	case *ssa.ChangeType:
 		operand, err := read(value.X)
 		// An interface keeps the dynamic type of the value it holds.
@@ -658,13 +662,14 @@ func (r *ssaValueReader) runtimeInstruction(value ssa.Value, state *ssaExecution
 			operand.data.typ = value.Type()
 			return operand, nil
 		}
-		if integer, known := operand.data.integer(); known {
-			basic, numeric := value.Type().Underlying().(*types.Basic)
-			if numeric && basic.Info()&types.IsInteger != 0 {
-				operand.data.typ = value.Type()
-				operand.data.constant = constant.MakeInt64(integer)
-				return operand, nil
+		to, toInteger := integerKindOf(value.Type(), r.program.sizes)
+		_, fromInteger := integerKindOf(value.X.Type(), r.program.sizes)
+		if toInteger && fromInteger && operand.data.constant != nil {
+			if !to.holds(operand.data.constant) {
+				return ssaRuntimeValue{data: unreadNumberSSA(value, operand.data, unfitReason)}, nil
 			}
+			operand.data.typ = value.Type()
+			return operand, nil
 		}
 		return unknown("a conversion outside finite value execution")
 	case *ssa.MakeInterface:

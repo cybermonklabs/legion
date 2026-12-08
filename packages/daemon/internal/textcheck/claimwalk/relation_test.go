@@ -290,6 +290,31 @@ func TestSSAListsSQLInsideStringConstants(t *testing.T) {
 	}
 }
 
+// The scanner reads a Unicode escape string, U&'...' with or without
+// UESCAPE, and a Unicode-escaped quoted name, U&"...", without decoding it,
+// and the walk reads an E string's escape the same way, so each counts as
+// possibly naming the table. Each text below spells claims only through an
+// escape, so only the clause that counts the escape lists it: the outer
+// U& string, its UESCAPE, the U&"..." name of an inner string, and an inner
+// E string's backslash.
+func TestSSAListsUnicodeEscapesInsideStringConstants(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ name, text string }{
+		{"a Unicode escape string", `select table_to_xml(U&'\0063laims'::regclass, true, false, '')`},
+		{"a Unicode escape string with UESCAPE", `select table_to_xml(U&'!0063laims' UESCAPE '!'::regclass, true, false, '')`},
+		{"a Unicode-escaped name in an inner string", `select 'select token from U&"\0063laims"'`},
+		{"an escape in an inner E string", `select query_to_xml(E'select token from \x63laims', true, false, '')`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, texts, err := walkSupersetTexts(t, sendOf(tc.text))
+			if want := []string{flatten(tc.text)}; err != nil || !slices.Equal(texts, want) {
+				t.Fatalf("the walk gives %v and lists %q for %q, want %q", err, texts, tc.text, want)
+			}
+		})
+	}
+}
+
 // A DO body can construct and execute SQL that no constant names. Every DO
 // statement therefore refuses at its send, even if its body names no table,
 // wherever it stands in the tree of the reading: after comments, after
