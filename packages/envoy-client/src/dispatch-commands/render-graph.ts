@@ -234,7 +234,8 @@ export type BlockNode = Pick<
  * live block `GET /api/v1/artifacts/{id}/blocks` lists under its id (`typedBlockOf`). A
  * document's block: the block, its type, the document it is in (`ref.document`, the reference
  * before the `#b-`), every attribute it carries — a `check`'s `serves`, `surface`, `run`, `when`,
- * `negative_control` and `ci_check`, a `plan_task`'s `serves` and `needs` — the version its text
+ * `negative_control`, `ci_check`, `ci_repo`, `subject` and `program`, a `plan_task`'s `serves`,
+ * `needs`, `steps`, `parent`, `owner` and `merges` — the version its text
  * last changed in and that text, the claim a `check` makes among it. A comment's or message's block:
  * one line naming the block, its item and the comment revision its text last changed in (`Block
  * b2 of comment <id> (changed in revision 1):`), then its text; neither has a type or attributes.

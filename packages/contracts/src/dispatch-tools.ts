@@ -781,16 +781,23 @@ function componentsArgument<E extends SchemaNode<E>>(z: SchemaApi<E>): E {
 
 const SPEC_WRITING_POINTER = "Write a spec as skill://dispatch-writing-specs says.";
 
-/** The rules a check block naming the CI check run that proves it keeps, written once for the
- *  three tools that write a document. The server holds every document write to them
- *  (`docs.CICheckRuleIn`), for each check block the write adds or whose ci_check, run, when or
- *  negative_control it changes. */
+/** The rules a check block naming the CI check run that proves it keeps, and the rules of the
+ *  ci_repo beside its ci_check, written once for the three tools that write a document. The
+ *  server holds every document write to them (`docs.CICheckRuleIn` and `docs`' `ciRepoRule`), for
+ *  each check block the write adds or whose ci_check, ci_repo, run, when or negative_control it
+ *  changes. */
 const CI_CHECK_RULE =
   "A check block whose ci_check names the CI check run that proves it carries no run, keeps when " +
   "before_merge, names its negative_control, and holds no recorded result. A write that adds a " +
-  "check block, or changes a check's ci_check, run, when or negative_control, so that it breaks " +
-  "one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the rule. " +
-  "A check that already holds a result never becomes CI's: write a new check block under a new id.";
+  "check block, or changes a check's ci_check, ci_repo, run, when or negative_control, so that it " +
+  "breaks one of those rules is refused with 400 INVALID_CI_CHECK, which names the block and the " +
+  "rule. A check that already holds a result never becomes CI's: write a new check block under a " +
+  "new id. " +
+  'Beside ci_check, and only there, a check may carry ci_repo="<owner>/<repo>", which names the ' +
+  "one GitHub repository whose CI makes the check run ci_check names. Give ci_repo when the issue has " +
+  "pull requests in more than one repository: Dispatch reads a check carrying it at the heads of " +
+  "the issue's pull requests in that repository alone. A ci_repo with no ci_check, or one that is " +
+  "not one owner/repo pair, is refused with the same 400 INVALID_CI_CHECK.";
 
 /** Which check CI proves, written once for the two tools that record and read results, each
  *  ending it with its own punctuation. */
@@ -2936,8 +2943,11 @@ export const dispatchToolSpecs = [
       "no role records its result. Dispatch reads GitHub at every open head, or the final head " +
       "of the last pull request to merge when none is open, each in that pull request's own " +
       "repository, and derives one result from the run that its ci_check names at each head it " +
-      "reads. The derived result at the open pull request of the highest " +
-      "number prints as `- <id> (before_merge): <verdict> at " +
+      "reads. Dispatch reads a check carrying ci_repo only at the heads of the issue's pull " +
+      "requests in that repository: every open head there, or the final head of the last to " +
+      "merge there when none is open there. Where the issue has no open or merged pull request " +
+      "in that repository, that check reads no_head. The derived result at the open pull " +
+      "request of the highest number prints as `- <id> (before_merge): <verdict> at " +
       "<commit> by ci (CI run <name>, <conclusion>), <where that commit stands>. <the check's " +
       "words>`, then the `A pass stands:` line a recorded check prints, then the line of each " +
       "head, each followed by `    Pull request line:` and the line to write into that pull " +
@@ -3000,7 +3010,7 @@ export const dispatchToolSpecs = [
       at: z
         .string()
         .describe(
-          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
+          "One commit of 40 lowercase hex characters. It becomes the only thing every check is compared with. Dispatch reads GitHub for none of it, except for a check CI proves: where the issue has no open pull request, the read of a merged one Dispatch holds no time of merge for, which orders the merged heads, and its check runs, which it reads at each open pull request head, or with none open the final head of the newest merged one, as on every read, and at this commit too, in each repository where it heads an open or a merged pull request of the issue, so that check's result stands at this commit only where it is the head it was read at. A check carrying ci_repo is read at this commit only in that repository. At a commit that heads none, that check reads not_derived_at, and Dispatch reads no check run there. Where the issue holds no open or merged pull request head at all, that check reads no_head instead, and Dispatch reads no check run either."
         )
         .optional(),
       brief: z
@@ -3105,7 +3115,8 @@ export const dispatchToolSpecs = [
       "Every read ends with `Referenced by:` (what cites or hangs off this node, each with its dispatch:// address, " +
       "an excerpt, and when) and `Links:` (what it cites), so tracing provenance is one call. " +
       "A block read prints `Block:`, `Type:` for a block of a document, `Document:`, every attribute a typed block carries " +
-      "(a `check`'s serves, surface, run, when, negative_control and ci_check; a `plan_task`'s serves and needs), `Changed in version:` " +
+      "(a `check`'s serves, surface, run, when, negative_control, ci_check, ci_repo, subject and program; " +
+      "a `plan_task`'s serves, needs, steps, parent, owner and merges), `Changed in version:` " +
       "and `Text:`, then those two sections; a pinned one adds " +
       "the block's text at that version and whether it is unchanged, changed or removed since, and an absent block, unpinned, " +
       "reads `No block <id> in <document>.` " +

@@ -1267,7 +1267,7 @@ export const BLOCK_ATTRIBUTE_LABELS = joinWords("BLOCK_ATTRIBUTE_LABELS", {
    *  of one a role records. "CI" keeps its capitals: it is an initialism, not a word. */
   ci_check: "CI check",
   /** The GitHub repository, as `owner/repo`, whose CI run proves a check (`ci_repo`, read from
-   *  block schema version 14). */
+   *  block schema version 14 and created from version 16). */
   ci_repo: "CI repository",
   copied_from: "copied from",
   copied_from_document: "copied from document",

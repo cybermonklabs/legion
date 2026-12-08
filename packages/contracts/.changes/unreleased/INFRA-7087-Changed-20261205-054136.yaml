@@ -1,0 +1,19 @@
+kind: Changed
+body: |-
+  The help of `dispatch doc-edit`, `dispatch artifact` and `dispatch issue` names a check block's
+  `ci_repo`: it goes only beside `ci_check` and names, as `owner/repo`, the one GitHub repository
+  whose CI makes the check run `ci_check` names. A writer gives it when the issue has pull requests in
+  more than one repository, since Dispatch reads such a check at the heads of the issue's pull
+  requests in that repository alone, and a `ci_repo` with no `ci_check`, or one that is not one
+  owner/repo pair, is `400 INVALID_CI_CHECK`. The help of `dispatch results` says such a check is
+  read at the open heads there, or the final head of the last to merge there, and reads `no_head`
+  where the issue has no open or merged pull request there. The help of `dispatch read` names every
+  attribute the block schema gives a `check` and a `plan_task`. A write that adds `ci_repo` to a
+  document that holds none needs a Dispatch that runs a legion-envoy release holding block schema
+  16 (the INFRA-7087 merge). A Dispatch at block schema 14 or 15 refuses that write with `this
+  Dispatch build reads attribute "ci_repo" of typed block "check" but cannot write it yet`, and
+  takes a write into a document that already holds `ci_repo`; one below 14 refuses any write of it
+  as an attribute it does not know.
+time: 2026-12-05T05:41:36Z
+custom:
+    Issue: INFRA-7087
