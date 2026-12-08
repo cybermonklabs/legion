@@ -75,7 +75,7 @@ type podKind interface {
 	// initContainers are the pod's init containers, and initVolumes the volumes only they mount,
 	// besides the pod's own volume and config home.
 	initContainers(r *Runtime, l launch) []corev1.Container
-	initVolumes(l launch) []corev1.Volume
+	initVolumes(r *Runtime, l launch) []corev1.Volume
 	// container is the name of the pod's one container, which runs `legion launcher` for every
 	// role of roles, and launcherContainer that container: its command, the mounts of every role's
 	// own volumes and the pod's shared ones, and the kubelet-resolved environment (resolved).
@@ -427,19 +427,34 @@ func (k issuePod) initContainers(r *Runtime, l launch) []corev1.Container {
 	}}
 }
 
-// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret, with
-// the provisioning token and the repository cache's bearer token, and its in-memory TMPDIR.
-func (issuePod) initVolumes(l launch) []corev1.Volume {
+// initVolumes are the provisioning material workspace-init mounts: the provisioning Secret
+// (provisionItems) and its in-memory TMPDIR.
+func (issuePod) initVolumes(r *Runtime, l launch) []corev1.Volume {
 	return []corev1.Volume{
 		{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-			SecretName: secretName(l.name),
-			Items: []corev1.KeyToPath{
-				{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
-			},
+			SecretName:  secretName(l.name),
+			Items:       r.provisionItems(),
 			DefaultMode: new(int32(0o440)),
 		}}},
 		{Name: tempVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}},
 	}
+}
+
+// provisionItems are the items of a provisioning Secret's volume, an issue pod's (initVolumes) and
+// a repository cache's (cachePodTemplate): the provisioning token, the repository cache's bearer
+// token and, where one is configured, the git origin's CA bundle (gitOriginItems), each at its
+// key's name.
+func (r *Runtime) provisionItems() []corev1.KeyToPath {
+	return append([]corev1.KeyToPath{
+		{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
+	}, r.gitOriginItems()...)
+}
+
+// provisionData is the data of a provisioning Secret, an issue pod's (issuePod.provision) and a
+// repository cache's (writeCacheSecret): token, the repository cache's bearer token and, where one
+// is configured, the git origin's CA bundle (withGitOriginCA).
+func (r *Runtime) provisionData(token, bearer string) map[string][]byte {
+	return r.withGitOriginCA(map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)})
 }
 
 // launcherContainer is an issue pod's one container, `roles`: `legion launcher` in its roles-dir
@@ -749,7 +764,7 @@ func (issuePod) provision(ctx context.Context, r *Runtime, l *launch, s *sandbox
 	if err := r.upsertSecret(ctx, corev1.Secret{
 		ObjectMeta: r.secretMeta(s, *l, secretName(s.Name)),
 		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)},
+		Data:       r.provisionData(token, bearer),
 	}); err != nil {
 		return fmt.Errorf("write its provisioning secret: %w", err)
 	}
@@ -914,7 +929,7 @@ func (controllerPod) mainVolumes(r *Runtime, _ launch) []corev1.Volume {
 }
 
 // initVolumes are none: the controller's pod runs no init container.
-func (controllerPod) initVolumes(launch) []corev1.Volume { return nil }
+func (controllerPod) initVolumes(*Runtime, launch) []corev1.Volume { return nil }
 
 // agentEnv tells the agent LEGION_CONTROLLER=1, its pane marker, where its gh reads its
 // credentials (ghAgentEnv), and nothing a tree agent alone needs: no tree, issue or workspace, and

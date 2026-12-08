@@ -51,6 +51,30 @@ function stubFetch(
   };
 }
 
+test("write recipients survive browser writes and stay absent from older answers", async () => {
+  for (const recipients of [undefined, { known: true, items: [], event_ids: [] }]) {
+    const payload = {
+      id: "comment-recipient",
+      issue_key: "CORE-1",
+      body: "Review.",
+      ...(recipients === undefined ? {} : { write_recipients: recipients }),
+    };
+    const stub = stubFetch(({ init }) =>
+      Response.json(payload, {
+        status: 201,
+        headers: { "Idempotency-Key": new Headers(init?.headers).get("Idempotency-Key") ?? "" },
+      })
+    );
+    const answer = await createApiClient(stub.fetch).createComment(
+      "CORE-1",
+      { body: "Review." },
+      keyed("recipient-write")
+    );
+    expect(answer).toEqual(expect.objectContaining(payload));
+    expect("write_recipients" in answer).toBe(recipients !== undefined);
+  }
+});
+
 /** A fetch Dispatch answers only when the test says so (`answer`, in request order), and that
  *  rejects as a browser's does once the request's signal aborts: with the signal's reason. */
 function heldFetch(): {

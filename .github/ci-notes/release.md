@@ -66,19 +66,23 @@ also one of the paths after --.
 The Envoy Oh My Pi plugin. The seed before the first pi-envoy-v* tag is the version line this
 package continues, @sjawhar/pi-legion-envoy, which it was split from: its own name on npm holds
 only a placeholder 0.0.0 until its first publish, so reading it would restart the line at 0.x.
-scripts/pi-plugin-prepack.sh copies this plugin's eleven skills into dist/skills, which every
+scripts/pi-plugin-prepack.sh copies this plugin's skills into dist/skills, which every
 Oh My Pi session loads as the plugin's skills, so a commit there releases whatever its type. Its
-notices generator, the prepack itself and patches/ (the bundle inlines nats.js with
+notices generator, the prepack itself with the module it runs to list the packages a tarball
+bundles whole (scripts/bundled-dependencies.ts), and patches/ (the bundle inlines nats.js with
 patches/nats@2.29.3.patch applied) are shipped build inputs too, so they get the same patch
 release.
 
 ## The Legion plugin's version arguments
 
 The Legion Oh My Pi plugin, seeded as the Envoy one is. scripts/pi-plugin-prepack.sh copies
-this plugin's six skills into dist/skills, which a Legion pane's prompts load, so a commit
-there releases whatever its type. Its notices generator, the prepack itself and patches/ (the
-bundle inlines nats.js through envoy-client, with its patch applied) are shipped build inputs
-too, so they get the same patch release.
+into dist/skills each Legion skill a row of the role skill table names
+(packages/pi-shared/src/role-skills.json), which a Legion pane's prompts load, so a commit
+there releases whatever its type. The community skill packages the tarball
+bundles whole are pinned in packages/pi-legion/package.json. Its notices generator, the prepack
+itself with the module it runs to list those bundled packages (scripts/bundled-dependencies.ts),
+and patches/ (the bundle inlines nats.js through envoy-client, with its patch applied) are
+shipped build inputs too, so they get the same patch release.
 
 ## The Claude plugin's version arguments and the list they come from
 
@@ -86,17 +90,18 @@ The Claude Code plugin, @sjawhar/claude-envoy. Its build runs from
 packages/claude-envoy/scripts/build-inputs.txt, the one statement of what can change this
 plugin's bundles and its generated legion/ plugin, so the paths of `CLAUDE_ENVOY_VERSION_ARGS` are that list's, in this
 order: this package, the workspace packages its bundles inline, pi-legion's agents and all of
-skills/ (scripts/pi-plugin-prepack.sh stages pi-legion's share into legion/skills and this
-package's skills/ links into skills/), the notices generator, the prepack and patches/ (the
-bundles inline nats.js with patches/nats@2.29.3.patch applied). Everything after
-packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
+skills/ (scripts/build.ts copies each role's Legion skills into legion/roles/<role>/legion/skills,
+and this package's skills/ links into skills/), the notices generator and patches/ (the bundles
+inline nats.js with patches/nats@2.29.3.patch applied). The community
+skills each role's plugin copies come from the releases this package's manifest pins. Everything
+after packages/claude-envoy/ is content the plugin ships rather than documentation, so a docs:
 commit there still releases: each is a --patch-path. Nothing has been published under this
 name, so --first-npm seeds the line at npm's 0.0.0 and the first release bumps from the whole
 history.
 
 ## The Go legion's version arguments and the command that prints its envoy packages
 
-The Go `legion`. The binary embeds its prompts (internal/prompts/roles and go), so a docs:
+The Go `legion`. The binary embeds its prompts (internal/prompts/roles and legacy), so a docs:
 commit there still releases. The notices scripts and the target list are runtime inputs of the
 release archives and worker image, so any change to one needs a new tag rather than a CI-only
 rebuild. The envoy packages of `LEGION_VERSION_ARGS` are every package `go list -deps ./cmd/legion` reaches

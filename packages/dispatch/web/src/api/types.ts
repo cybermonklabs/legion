@@ -298,8 +298,13 @@ export type {
   UserIssueState,
   UserState,
   Version,
+  WithWriteRecipients,
   WorkUnderNoPriority,
+  WriteRecipient,
+  WriteRecipientAttempt,
+  WriteRecipients,
   WriteSuggestion,
+  WriteValue,
 } from "@legion/contracts";
 
 import type { IssueCollaboratorAgent, IssueCollaboratorLegion } from "@legion/contracts";

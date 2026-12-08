@@ -478,10 +478,8 @@ func lockEventOwner(batch *store.WriteBatch, e *model.Event) {
 // It is the half of Notify that does not depend on who acted, and it is what the outbox puts on
 // the wire (`quiet`), because the two answer different questions. Notify answers whether to wake
 // the route, the claimant and the authors, so an agent's own comment is not a wake. Quiet answers
-// whether the event is worth showing at all, so an agent's comment, document or ask is not quiet:
-// a session that subscribed to `notifications.dispatch.issue.<KEY>.>` asked for exactly that
-// activity (skills/dispatch/SKILL.md), and a reader that skipped every non-notifying frame saw
-// none of it.
+// whether the event is worth showing at all. An issue subscriber needs agents' activity even
+// when that activity does not wake the issue's route.
 func Quiet(e model.Event) bool {
 	if e.Type == "message.delivery" || e.Type == "comment.delivery" || e.Type == "message.withdrawn" {
 		return true

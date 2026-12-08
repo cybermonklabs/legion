@@ -1044,9 +1044,9 @@ func TestTheV2DocumentListsEveryCodeItCanAnswer(t *testing.T) {
 // R1 of dispatch://INFRA-4071/spec: one item has one shape. The 201 answer the /api/v2 document
 // gives POST /api/v2/projects holds exactly the members of an item of GET /api/v2/projects's page,
 // each $ref followed to the schema it names, default_assignee among them, the default the create
-// stored. A create that answers a project under another name of a member (default_repo),
-// or with a member the list's item
-// does not hold, fails here.
+// stored, and beside them write_recipients, the audience of the write (recipientAnswer), which is
+// no member of the project. A create that answers a project under another name of a member
+// (default_repo), or with a member the list's item does not hold, fails here.
 func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 	t.Parallel()
 	var document map[string]any
@@ -1070,13 +1070,17 @@ func TestTheV2CreateOfAProjectAnswersTheItemItsListPages(t *testing.T) {
 		return slices.Sorted(maps.Keys(properties))
 	}
 	created := membersOf(answer("post", "201"))
+	project := slices.DeleteFunc(slices.Clone(created), func(member string) bool { return member == "write_recipients" })
 	listed := membersOf(resolve(openAPIAt(answer("get", "200"), "properties", "items", "items")))
 	if len(listed) == 0 {
 		t.Fatalf("the /api/v2 document declares no members of an item of GET /api/v2/projects's page")
 	}
-	if !slices.Equal(created, listed) {
+	if !slices.Equal(project, listed) {
 		t.Errorf("POST /api/v2/projects answers 201 the members %v, and an item of GET /api/v2/projects's page "+
 			"holds %v: one project has one shape at /api/v2", created, listed)
+	}
+	if len(project) == len(created) {
+		t.Errorf("POST /api/v2/projects answers 201 the members %v, without write_recipients, the audience of the write", created)
 	}
 	if !slices.Contains(created, "default_assignee") {
 		t.Errorf("POST /api/v2/projects answers 201 the members %v, without default_assignee, the default the create stored", created)

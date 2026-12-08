@@ -480,8 +480,7 @@ func firstQueued(held record.RoleClaim) time.Time {
 // architect's entry and not the root's generation. So when the start the answer queues runs
 // against the claim and leaves it failed or retired (workflow.RelaunchFailing), the arm holds
 // again and wakes nobody, as R7's once per root and generation says. The state still lists it
-// (ArchitectStallArms reads no mark), which is what the controller's guidance has it read on its
-// ticks once the wait is gone (skills/legion-controller/references/wakes.md).
+// (ArchitectStallArms reads no mark).
 //
 // The reason of a claim says which case holds: the start of its run has run against it and left
 // it failed or retired, or no start of its run queued inside the bound waits to relaunch it. A

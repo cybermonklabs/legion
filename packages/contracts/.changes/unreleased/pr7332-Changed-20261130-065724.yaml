@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  `LegionEscalateRequest` is the body of `POST /legion/v1/escalations` (contract entry
+  20261130065724, architect-escalation): `grantId`, `requestId`, a UUID the call keeps across its
+  retries, and `reason`. It no longer takes `issue`: the daemon queues the escalation on the
+  architect's own issue.
+time: 2026-11-30T06:57:24Z
+custom:
+  Issue: pr7332

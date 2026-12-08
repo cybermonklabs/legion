@@ -1,6 +1,6 @@
-// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every Markdown file of scripts/e2e/docs, docs/testing, docs/rollbacks and docs/rollbacks/sections and the checker it spawns.
+// Checks the guides' layout, on demand (bun test scripts/semantic-line-breaks.guides.test.ts) and in CI: ci.yaml's tooling-checks job runs it in the step "Check the guides' semantic line breaks", behind the guide_layout filter, which names the guides below, every ARCHITECTURE.md, every Markdown file of scripts/e2e/docs, docs/testing, docs/rollbacks and docs/rollbacks/sections and the checker it spawns.
 import { expect, test } from "bun:test";
-import { copyFileSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -55,6 +55,19 @@ function guideFiles() {
 /** The rollback directory holds migration entries and a directory for section-only pages. */
 const ROLLBACKS = "docs/rollbacks";
 
+/**
+ * The root ARCHITECTURE.md and each package's, read from the tree as it stands, so a package that
+ * gains one is checked with no edit here.
+ */
+function architectureFiles() {
+  const packages = readdirSync(resolve(REPO_ROOT, "packages"), { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => `packages/${entry.name}/ARCHITECTURE.md`)
+    .filter((file) => existsSync(resolve(REPO_ROOT, file)))
+    .sort();
+  return ["ARCHITECTURE.md", ...packages];
+}
+
 /** Runs the script as a contributor does: `bun scripts/semantic-line-breaks.ts [--write] <files>`. */
 function run(args: string[]) {
   const result = Bun.spawnSync(["bun", SCRIPT, ...args], { cwd: REPO_ROOT });
@@ -87,6 +100,16 @@ test("the rollback files keep the layout", () => {
   // with no Markdown file, which would check nothing, fails rather than passing empty.
   const files = markdownFiles(ROLLBACKS);
   expect(files).not.toEqual([]);
+  const { exitCode, stdout, stderr } = run(files);
+  expect(stdout).toBe("");
+  expect(stderr).toBe("");
+  expect(exitCode).toBe(0);
+});
+
+test("the architecture files keep the layout", () => {
+  // The root file and at least one package's: a tree with no package file would check only the root.
+  const files = architectureFiles();
+  expect(files.length).toBeGreaterThan(1);
   const { exitCode, stdout, stderr } = run(files);
   expect(stdout).toBe("");
   expect(stderr).toBe("");

@@ -355,13 +355,14 @@ func seedTheWait(t *testing.T, store *Store, project string) {
 // The way back of the release that closes an issue when its checks pass, run as its header carries it:
 // block A for the one project, then block B. Block A prints the list a person keeps, the issue that
 // stood in verifying and its open defect, moves that issue to merging with status retro, and deletes
-// the rows the release before cannot decode and keeps every other. Twenty-four migrations stand
-// above this one by stamp. The test migrates the store through
-// 20261207001429_production_check_of_each_merge, so it holds all of them, and a rollback to a
-// release before this one runs their ways back first, as the guide orders them: that of
-// 20261206053940_sign_off_wake, whose release reached main last, first of all, then the three
-// whose releases reached main before it, 20261203182606_release_suspends_claims, then
-// 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent
+// the rows the release before cannot decode and keeps every other. The test migrates the store
+// through 20261207001429_production_check_of_each_merge, so it holds every migration up to that stamp.
+// A rollback to a release before this one runs their ways back first, as the guide orders them, newest release
+// first: 20261205230000_launch_profile's, which takes the key profile off the queued step records
+// and drops its two columns of claim_launches, then 20261202161332_published_controller_notices',
+// which drops its table, then 20261206053940_sign_off_wake's, then
+// 20261203182606_release_suspends_claims, then 20261203182604_pod_resume_claim, then
+// 20261203131223_step_suspension_and_delivery_agent
 // (runTheClaimTokenWaysBack), then the production check of each merge's,
 // 20261205212853_claim_launch_failure_times', which takes its keys off the queued supervise
 // starts and notices and drops its columns of claims, issues and plan_tasks,
@@ -408,8 +409,10 @@ func TestTheWayBackOfDoneByChecks(t *testing.T) {
 	seedTheWait(t, store, "ACME")
 	blockA, blockB := doneByChecksWayBack(t)
 	conn := openWayBackConn(t, store)
+	runTheLaunchProfileWayBack(t, conn)
+	runThePublishedControllerNoticesWayBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, signOffWakeVersion, "sign-off wake"), ""); err != nil {
-		t.Fatalf("run the way back of the sign-off wake, which runs first: %v", err)
+		t.Fatalf("run the way back of the sign-off wake, which runs after the published controller notices: %v", err)
 	}
 	runTheClaimTokenWaysBack(t, conn)
 	if _, err := conn.run(t, wayBackOf(t, checkOfEachMergeVersion, "production check of each merge"), ""); err != nil {
@@ -504,9 +507,11 @@ func TestTheWayBackRunsForEachProjectInAnyOrder(t *testing.T) {
 		seedTheWait(t, store, "ACME")
 		seedTheWait(t, store, "OTHER")
 		conn := openWayBackConn(t, store)
+		runTheLaunchProfileWayBack(t, conn)
+		runThePublishedControllerNoticesWayBack(t, conn)
 		runTheClaimTokenWaysBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimLaunchFailureTimesVersion, claimLaunchFailureTimesRelease), ""); err != nil {
-			t.Fatalf("run the way back of %s, after the claim-token ways back: %v", claimLaunchFailureTimesRelease, err)
+			t.Fatalf("run the way back of %s, which runs before this one: %v", claimLaunchFailureTimesRelease, err)
 		}
 		runTheReleaseHoldsWayBack(t, conn)
 		if _, err := conn.run(t, wayBackOf(t, claimStartingSinceVersion, claimStartingSinceRelease), ""); err != nil {

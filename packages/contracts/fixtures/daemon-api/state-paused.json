@@ -282,7 +282,8 @@
           "argsHash": "3f7c1a9d62b40e58",
           "startedAt": "2126-09-22T09:16:55Z",
           "endedAt": "2126-09-22T09:16:58Z"
-        }
+        },
+        "launchProfile": "legacy"
       },
       "priority": null,
       "workers": {
@@ -334,7 +335,8 @@
               "argsBytes": 128,
               "argsHash": "9b2e45c0d1f8a673",
               "startedAt": "2126-09-22T09:17:12Z"
-            }
+            },
+            "launchProfile": "rebuilt"
           },
           "pass": 3,
           "rounds": 2,

@@ -99,9 +99,10 @@ func recordedHead(t *testing.T, pool *pgxpool.Pool) string {
 // The issue then stands at the cap, where a conflict round still costs nothing: it posts no
 // second message and no second pr-blocked notice, since a notice is how a round counts - the
 // architect is woken to decide it - and the counted number the round leaves is the one the
-// message already on the issue names. The counted round after it posts nothing either, though it
-// is counted: the cap's message and its notice go once for each value review_round_cap holds
-// (recordRound, record.PhaseRow.CapTold), and this row told the value 3 when it reached it.
+// message already on the issue names. The counted round after it posts no message and prompts
+// nobody, since the cap's message and its prompts go once for each value review_round_cap holds
+// (recordRound, record.PhaseRow.CapTold) and this row told the value 3 when it reached it; it is
+// counted, and so it sends the architect a second pr-blocked notice, which names no prompt.
 func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -179,17 +180,22 @@ func TestConflictRoundsCostTheCapNothing(t *testing.T) {
 		t.Fatalf("the conflict round made at the cap posted %q and %d pr-blocked notices, want only the one message and the one notice the counted round before it wrote", messages, blocked)
 	}
 
-	// The next counted round is counted and tells the architect nothing: the cap's message and
-	// its pr-blocked notice go once for each value review_round_cap holds, and this row told the
-	// value 3 on the round that reached it. The numbers below are what reads the round as counted.
+	// The next counted round is counted: it posts no second message, since the cap's message goes
+	// once for each value review_round_cap holds and this row told the value 3 on the round that
+	// reached it, and it sends the architect a second pr-blocked notice, one for each counted round
+	// at or above the cap, whose reason names the rounds counted and no prompt.
 	mergesForward(t, pool, engine, mergedHead, remergedHead, time.Date(2026, 9, 24, 1, 0, 0, 0, time.UTC))
 	reviewerRequestsChanges(t, pool, engine, "4", remergedHead)
 	if rounds, conflicts := implementerRounds(t, pool), implementerConflictRounds(t, pool); rounds != 6 || conflicts != 2 {
 		t.Fatalf("rounds = %d of which %d conflict rounds, want 6 and the same 2: the round at the remerged head is counted", rounds, conflicts)
 	}
 	messages, blocked = capPosts(t, pool)
-	if len(messages) != 1 || messages[0] != want || blocked != 1 {
-		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and the one notice the round that reached the cap wrote: the cap is told once for each value it holds", messages, blocked, want)
+	if len(messages) != 1 || messages[0] != want || blocked != 2 {
+		t.Fatalf("the counted round after the conflict round posted %q and %d pr-blocked notices, want still the one message %q and a second notice: the cap's message goes once for each value it holds, and a notice at each counted round at or above it", messages, blocked, want)
+	}
+	second := "Issue reached review_round_cap=3: 4 rounds counted, 2 conflict rounds not counted. " + stalledWorkWords
+	if notices := noticesOf(t, pool, "LEGION-208", "pr-blocked"); len(notices) != 2 || notices[1].Reason != second {
+		t.Fatalf("the pr-blocked notices = %+v, want the second carrying %q: four rounds counted, the two conflict rounds left out, and no prompt named", notices, second)
 	}
 	if pass := implementerPass(t, pool); pass != 6 {
 		t.Fatalf("the six moves back counted %d passes, want 6: the pass rises on every one of them, counted or excused", pass)

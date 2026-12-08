@@ -572,6 +572,11 @@ type scratchDispatchOptions struct {
 	// for the run (scratchAppKey). The three settings go before env's, which may replace them.
 	// Empty runs the server with no App, so it reads no GitHub.
 	github string
+	// addressed, when set, is settings that name the server's own address, which the first start
+	// chooses: it is called once, with the base URL the server will serve at, before the server
+	// first starts, and its settings go after env's. A sign-in issuer's callback, which the issuer
+	// must know before the server reads the issuer, is one (architect_world_live_test.go).
+	addressed func(base string) []string
 }
 
 // scratchDispatch is a real Dispatch server a test runs: its binary, its own database, the
@@ -642,6 +647,13 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	}
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
 		t.Fatalf("create scratch Dispatch home: %v", err)
+	}
+	if options.addressed != nil {
+		// The port is taken here rather than at the first start (start), so the settings that name
+		// the address can be made before the server reads them.
+		d.socket, d.port = ownPort(t)
+		d.base = fmt.Sprintf("http://127.0.0.1:%d", d.port)
+		d.env = append(d.env, options.addressed(d.base)...)
 	}
 	t.Cleanup(func() { d.stop() })
 	d.start()

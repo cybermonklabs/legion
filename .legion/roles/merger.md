@@ -1,0 +1,17 @@
+## In cybermonklabs/legion
+
+| Kind of issue | Invoke |
+| --- | --- |
+| Any pull request | `skill://legion-pr-state` |
+
+- **`main` takes squash merges through GitHub's merge queue.**
+  The pull request's title becomes the commit's subject.
+
+- **A pull request labelled `priority` merges first.**
+  The `priority-conflicts` check fails another pull request that would conflict with it: wait for it to merge.
+  Then merge `main` only where `git merge-tree` of the head onto `main`'s tip shows the conflict.
+
+- **After a merge of `main` that touched `bun.lock`**, take one side whole.
+  Commit what `bun install` writes only when it holds just the lines that the change explains, `lockfileVersion` has not moved, and no entry names a registry other than npm's.
+
+- **A base merge across a structural move** uses `legion-carry` (`tools/moves/`).

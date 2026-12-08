@@ -130,6 +130,11 @@ type OperatorClaim struct {
 	// its process or failed for another reason. The controller's claim is on no claim view of the
 	// state, so these routes are where its cause is read.
 	LeakCheckCause string `json:"leakCheckCause,omitempty"`
+	// LaunchProfile is the role profile the claim's latest launch ran, `legacy` or `rebuilt`
+	// (supervise.Claim.LaunchProfile, ClaimView.LaunchProfile), absent where the claim_launches
+	// row of that launch names none or the claim has none. The controller's claim is on no claim
+	// view of the state, so these routes are where its launch's profile is read.
+	LaunchProfile string `json:"launchProfile,omitempty"`
 }
 
 // BudgetsView is the claim's retry counters (`supervise.Budgets`).
@@ -297,6 +302,7 @@ func operatorView(c supervise.Claim, step supervise.StepRecord) OperatorClaim {
 		Step:               StepViewOf(step),
 		Failure:            FailureViewOf(c),
 		LeakCheckCause:     c.LeakCheckCause,
+		LaunchProfile:      c.LaunchProfile,
 	}
 	if p := c.Pending; p != nil {
 		view.Pending = &DeliveryView{

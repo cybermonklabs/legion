@@ -1027,11 +1027,13 @@ func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
 		if posts := pwPayloads[record.MessagePost](t, pool, spParent); len(posts) != 1 || posts[0].Body != posted {
 			t.Fatalf("messages = %+v, want the cap's %q", posts, posted)
 		}
+		// The architect's notice opens with the cap's message and the line on another project's
+		// child; what the daemon adds after them is its own to word.
 		toArchitect := posted + " A child of another project is not yours to release or end: it runs as the top of a tree of its own, in its own project, " +
 			"once it has the legion label, and its own architect or a person moves it."
 		capped := gateNotices(t, pool, spParent, "pr-blocked")
-		if len(capped) != 1 || capped[0].Reason != toArchitect {
-			t.Fatalf("pr-blocked notices = %+v, want one carrying %q", capped, toArchitect)
+		if len(capped) != 1 || capped[0].Role != claim.RoleArchitect || !strings.HasPrefix(capped[0].Reason, toArchitect) {
+			t.Fatalf("pr-blocked notices = %+v, want one to the architect opening with %q", capped, toArchitect)
 		}
 		kinds := map[record.NoticeKind]int{workflow.AwaitingChildrenNoticeKind: 1, "pr-blocked": 1}
 		if got := pwNoticeKinds(t, pool, spParent); !maps.Equal(got, kinds) {

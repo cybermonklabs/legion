@@ -40,6 +40,7 @@ func TestIssueOfAnswersEachFactThatNamesOneIssue(t *testing.T) {
 		"ClaimWriteRefused":       ClaimWriteRefused{Issue: issue},
 		"MemoryGuardKill":         MemoryGuardKill{Issue: issue},
 		"VolumeNearFull":          VolumeNearFull{Issue: issue},
+		"ClaimLaunched":           ClaimLaunched{Issue: issue},
 		"ClaimReady":              ClaimReady{Issue: issue},
 		"TaskConfirmed":           TaskConfirmed{Issue: issue},
 		"GateRequestFound":        GateRequestFound{Issue: issue},

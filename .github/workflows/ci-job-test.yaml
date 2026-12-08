@@ -185,7 +185,7 @@ jobs:
         run: .github/scripts/harness-pool.sh start .github/scripts/go_cpu_record.test.sh .github/scripts/go_cpu_record.test.sh
 
       - name: Test third-party notices
-        run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts
+        run: .github/scripts/bun_test_run.py scripts-third-party-notices bun test scripts/third-party-notices.test.ts scripts/bundled-dependencies.test.ts
 
       - name: Test the semantic line-break checker
         run: .github/scripts/bun_test_run.py scripts-semantic-line-breaks bun test scripts/semantic-line-breaks.test.ts
@@ -485,9 +485,6 @@ jobs:
       - name: Test the Dispatch census script
         run: .github/scripts/bun_test_run.py scripts-dispatch bun test scripts/dispatch
 
-      - name: Test the approval-eval statistics
-        run: .github/scripts/bun_test_run.py scripts-approval-eval bun test scripts/approval-eval
-
       # scripts/search-measure's helpers: the password a DSN carries reaches psql in PGPASSWORD
       # alone, in no argument (pg_test); the harvest and the load write and load, a row at a
       # time, what reading every answer and every file at once did (stream_test); and the
@@ -762,10 +759,11 @@ jobs:
 
       # The guides' own layout, in this job because it installs Bun's dependencies, which the
       # test's Markdown parser needs (`scripts/semantic-line-breaks.guides.test.ts#mdast-util-from-markdown`). The
-      # step has a filter of its own, guide_layout, naming the repository guides, every Markdown
-      # file under scripts/e2e/docs, every docs/testing/*.md rule and every docs/rollbacks/*.md and
-      # docs/rollbacks/sections/*.md file, the README among them, that the test reads, and the
-      # checker it spawns, so a run that changed none of them skips this step.
+      # step has a filter of its own, guide_layout, naming the repository guides, every
+      # ARCHITECTURE.md, every Markdown file under scripts/e2e/docs, every docs/testing/*.md rule
+      # and every docs/rollbacks/*.md and docs/rollbacks/sections/*.md file, the README among them,
+      # that the test reads, and the checker it spawns, so a run that changed none of them skips
+      # this step.
       # No other step of this job reads one of those Markdown files; the typecheck below compiles
       # the checker and its tests.
       - name: Check the guides' semantic line breaks
@@ -802,14 +800,6 @@ jobs:
       # session-store database of its own and refuses without one.
       - name: Typecheck the session message-wait script
         run: bunx tsc --noEmit -p scripts/sessions
-
-      # why: .github/ci-notes/ci.md#why-every-biome-step-prints-every-warning-and-error
-      - name: Lint the approval-eval statistics
-        run: bunx biome check --error-on-warnings --diagnostic-level=warn --max-diagnostics=none scripts/approval-eval
-
-      # scripts/approval-eval is no workspace either; the root package pins its TypeScript and Bun types.
-      - name: Typecheck the approval-eval statistics
-        run: bunx tsc --noEmit -p scripts/approval-eval
 
       # scripts/e2e/lib is no workspace either. Its tsconfig.json takes every TypeScript file under
       # the directory (`**/*.ts`): the read tools and the step models comparator, and every other

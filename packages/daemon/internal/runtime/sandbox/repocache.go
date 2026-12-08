@@ -214,6 +214,7 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 	if r.cacheConfig.Bucket != "" {
 		container.Env = append(container.Env, corev1.EnvVar{Name: repocache.BucketEnv, Value: r.cacheConfig.Bucket})
 	}
+	container.Env = append(container.Env, r.gitOriginEnvironment()...)
 	kubeletLiteral(&container)
 	return podTemplate{
 		Metadata: podMetadata{
@@ -240,10 +241,8 @@ func (r *Runtime) cachePodTemplate(name string, repo ghrepo.Repository) podTempl
 					PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{ClaimName: cacheClaimName(name)},
 				}},
 				{Name: provisionVolume, VolumeSource: corev1.VolumeSource{Secret: &corev1.SecretVolumeSource{
-					SecretName: cacheSecretName(name),
-					Items: []corev1.KeyToPath{
-						{Key: provisionTokenKey, Path: provisionTokenKey}, {Key: cacheTokenKey, Path: cacheTokenKey},
-					},
+					SecretName:  cacheSecretName(name),
+					Items:       r.provisionItems(),
 					DefaultMode: new(int32(0o440)),
 				}}},
 				{Name: tempVolume, VolumeSource: memory},
@@ -401,6 +400,9 @@ func (r *Runtime) ensureCacheSandbox(ctx context.Context, name string, repo ghre
 // earlier Sandbox of the name left). The bearer token is kept for the runtime's own reads
 // (cacheBearer). The issue pods' boot Secrets follow the token in the cache Secret at the next
 // walk of refreshGitHubCredentials, including when a launch or the sweep makes the cache again.
+// Where a CA bundle is configured (Options.GitCA) the Secret holds it under gitOriginCAKey, its
+// bytes as configured now, and where none is it holds none, but for a bundle s's pod template
+// still projects, which it keeps until that template is replaced (keptGitOriginCA).
 //
 // The token source is handed repo itself, since a configured rename resolves one repository at a
 // time and only there (ProvisionTokens). The cache keeps repo as it was recorded in everything
@@ -428,11 +430,11 @@ func (r *Runtime) writeCacheSecret(ctx context.Context, s *sandbox, repo ghrepo.
 		}
 		bearer = hex.EncodeToString(random)
 	}
-	want := corev1.Secret{
-		ObjectMeta: r.cacheSecretMeta(s, repo),
-		Type:       corev1.SecretTypeOpaque,
-		Data:       map[string][]byte{provisionTokenKey: []byte(token), cacheTokenKey: []byte(bearer)},
+	data := r.provisionData(token, bearer)
+	if err == nil {
+		data = keptGitOriginCA(data, s, existing)
 	}
+	want := corev1.Secret{ObjectMeta: r.cacheSecretMeta(s, repo), Type: corev1.SecretTypeOpaque, Data: data}
 	if err == nil && ownedBySandbox(existing.OwnerReferences, s.UID) && len(existing.OwnerReferences) == 1 &&
 		maps.EqualFunc(existing.Data, want.Data, func(a, b []byte) bool { return string(a) == string(b) }) &&
 		maps.Equal(existing.Labels, want.Labels) && existing.Annotations[annotationCacheRepo] == repo.String() {
@@ -474,28 +476,31 @@ func (r *Runtime) cacheURL(name string) string {
 // failed earlier run left Suspended), s's pod template reserves other than the configuration's
 // runtime.kubernetes.repository_cache.resources (templateResized: the operator changed them),
 // binds the cache to another bucket or account than the configuration now does (templateRebound:
-// the bucket turned on or off, or another bucket or account configured), or places the pod other
-// than cachePodTemplate places it now (templateMoved: its RuntimeClass, node selector or
-// tolerations differ, as for a cache an earlier release made on the retired Legion pool, or after
-// the operator changed runtime.kubernetes.scheduling's node_selector or tolerations; a change of
-// its priority_class alone does not make the pod again), or the pod it owns runs an image other
-// than the runtime's (imageDrift), runs as a ServiceAccount other than the one a cache pod runs as
-// now (cachePodAccount, accountDrift: the account is fixed for the pod's life, so a cache pod
-// reaches the new one only by being made again), or has ended (terminal: evicted, say). The
-// account is the cache's own while its bucket is on, so a cache pod on the issue pods' account is
-// made again then, and the configuration's runtime.kubernetes.pod.service_account otherwise. A pod
-// it would replace while that pod still runs waits until the cache serves no stream
-// (cacheStreams), whichever of those replaces it: replacing it ends every tar it is sending, which
-// fails each fetch reading one and has the daemon make its issue pod again, so the replacement is
-// left to a later sweep while a tar is sent or queued. It suspends s if needed, waits for the
-// controller to confirm suspension and checks that the pod is gone (awaitPodGone). It then sets
-// the pod template with the current image, reservation, placement, bucket and account, and sets
-// the Sandbox Running in the same patch, as relaunch does. The Sandbox and its volume are kept
-// through every replacement: a drifted pod costs a new pod, not a new clone. A Running Sandbox
-// whose template reserves, binds and places as the configuration
-// does, and whose pod is live on the right image under the right account or not made yet — the
-// controller makes one — is left alone, so the pod a replacement makes is accepted by the next
-// ensure.
+// the bucket turned on or off, or another bucket or account configured), tells the cache another
+// git origin than the configuration now names (templateReoriginated: git_base_url or git_ca_file
+// set, changed or removed; a renewed bundle's bytes alone reach the pod through its Secret), or
+// places the pod other than cachePodTemplate places it now (templateMoved: its RuntimeClass, node
+// selector or tolerations differ, as for a cache an earlier release made on the retired Legion
+// pool, or after the operator changed runtime.kubernetes.scheduling's node_selector or
+// tolerations; a change of its priority_class alone does not make the pod again), or the pod it
+// owns runs an image other than the runtime's (imageDrift), runs as a ServiceAccount other than
+// the one a cache pod runs as now (cachePodAccount, accountDrift: the account is fixed for the
+// pod's life, so a cache pod reaches the new one only by being made again), or has ended
+// (terminal: evicted, say). The account is the cache's own while its bucket is on, so a cache pod
+// on the issue pods' account is made again then, and the configuration's
+// runtime.kubernetes.pod.service_account otherwise. A pod it would replace while that pod still
+// runs waits until the cache serves no stream (cacheStreams), whichever of those replaces it:
+// replacing it ends every tar it is sending, which fails each fetch reading one and has the daemon
+// make its issue pod again, so the replacement is left to a later sweep while a tar is sent or
+// queued. It suspends s if needed, waits for the controller to confirm suspension and checks that
+// the pod is gone (awaitPodGone). It then sets the pod template with the current image,
+// reservation, placement, bucket, account and git origin, and sets the Sandbox Running in the same
+// patch, as relaunch does. The Sandbox and its volume are kept through every replacement: a
+// drifted pod costs a new pod, not a new clone. A Running Sandbox whose template reserves, binds,
+// places and names the git origin as the configuration does, and whose pod is live on the right
+// image under the right account or not made yet — the controller makes one — is left alone, so the
+// pod a replacement makes is accepted by the next ensure. While a pod waits for its streams, its
+// Secret keeps the bundle its template projects (writeCacheSecret, keptGitOriginCA).
 func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo.Repository) error {
 	pod := r.storedPod(s.Name)
 	owned := ownedBy(pod, s.UID) && pod.DeletionTimestamp == nil
@@ -503,7 +508,8 @@ func (r *Runtime) reconcileCachePod(ctx context.Context, s *sandbox, repo ghrepo
 	_, imageDrifted := imageDrift(pod, r.image)
 	_, accountDrifted := accountDrift(pod, account)
 	drifted := imageDrifted || accountDrifted
-	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling)
+	retemplated := templateResized(s, r.cacheConfig.Resources) || templateRebound(s, r.cacheConfig.Bucket, account) || templateMoved(s, r.scheduling) ||
+		r.templateReoriginated(s)
 	if s.mode() != modeSuspended && !retemplated && (!owned || (!drifted && !terminal(pod))) {
 		return nil
 	}

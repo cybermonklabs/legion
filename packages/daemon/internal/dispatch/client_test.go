@@ -589,6 +589,33 @@ func TestWebhookAppInstalledReadsDispatchsAnswer(t *testing.T) {
 	}
 }
 
+// A project's default repository is what Dispatch's project list carries for it, read by its key:
+// a project with none carries no default_repo and reads as "", and a project the list does not
+// hold is an error naming it.
+func TestProjectDefaultRepoReadsDispatchsProjectList(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/v1/projects" {
+			t.Errorf("request = %s %s, want GET /api/v1/projects", r.Method, r.URL.Path)
+		}
+		assertBearer(t, r)
+		writeJSON(t, w, []map[string]any{
+			{"key": "ACME", "name": "Acme", "default_repo": "acme/widgets", "open_asks": 0, "gated_steps": nil, "proven_sessions": false},
+			{"key": "BARE", "name": "Bare", "open_asks": 2, "gated_steps": []string{"spec"}, "proven_sessions": true},
+		})
+	}))
+	defer server.Close()
+	client := New(server.URL, BearerTransport(dispatchToken, nil))
+
+	for project, want := range map[string]string{"ACME": "acme/widgets", "BARE": ""} {
+		if repo, err := client.ProjectDefaultRepo(context.Background(), project); err != nil || repo != want {
+			t.Fatalf("ProjectDefaultRepo(%s) = %q, %v; want %q", project, repo, err, want)
+		}
+	}
+	if _, err := client.ProjectDefaultRepo(context.Background(), "GONE"); err == nil || !strings.Contains(err.Error(), "GONE") {
+		t.Fatalf("ProjectDefaultRepo of a project Dispatch does not list = %v, want an error naming it", err)
+	}
+}
+
 // A hand-over is one PATCH carrying the status and an additive legion label under the daemon's
 // actor, so concurrent labels survive and the one event it makes carries both.
 func TestHandOverWritesTheStatusAndTheLabelsInOnePatch(t *testing.T) {
@@ -2057,7 +2084,7 @@ func TestEveryWriteNamesTheSessionItsClientWritesAs(t *testing.T) {
 // the two lists hold is a method the client has.
 func TestEveryMethodOfTheClientIsAReadOrAWriteOfTheTable(t *testing.T) {
 	reads := []string{"ListIssues", "ListChildren", "ParkedLabelled", "IssueRow", "IssueChildren", "IssueResults", "IssueResultsAt",
-		"WebhookAppInstalled", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
+		"WebhookAppInstalled", "ProjectDefaultRepo", "Artifacts", "ArtifactToken", "Ask", "Reviews", "DocumentVersion", "EventsAfter", "MessageBodiesSince",
 		"Approval", "ApprovedVersionBefore", "ArtifactChanges", "PlanDocument", "Handoff", "Whoami", "DeliveryRank"}
 	listed := map[string]string{}
 	for _, read := range reads {

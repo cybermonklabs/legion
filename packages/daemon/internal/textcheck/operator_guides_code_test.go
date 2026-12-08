@@ -14,9 +14,8 @@ import (
 //   - a review bot's red: a CI settlement moves no phase and tells the worker of the issue's
 //     phase, the owning architect and, before merging, the implementer, and nobody in
 //     awaiting_children or a lingering tree (workflow's tellChecks); the implementer resolves the
-//     bot threads the reviewer names, or with no reviewer each it fixed or declined
-//     (roles/core/implementer.md), and the reviewer answers each bot thread
-//     (roles/core/reviewer.md);
+//     bot threads the reviewer names, or with no reviewer each it fixed or declined, and the
+//     reviewer answers each bot thread;
 //   - a merged issue's wait: the merge moves it to verifying, whose Dispatch status is testing, and
 //     it closes when its checks pass and nothing beneath it is in the workflow (workflow's
 //     closeMerged, phaseStatus);

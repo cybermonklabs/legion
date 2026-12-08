@@ -269,17 +269,21 @@ function answersOf(text: string): Answer[] | null | undefined {
 /**
  * One run line of `dispatch steps` (packages/envoy-client/src/dispatch-commands/steps.ts): 16
  * words, `<task> <step> <kind> <role> <type> attempt <a> <agent> <model> <started> <ended>
- * <result> set <set model> answered <answers>`, its first group; then ` at <start>..<end>` where
- * its record holds a commit, each the commit's first 10 hex digits or `-` for one not recorded
- * yet; then ` fix of <check>` for a fix of a failed CI check, the rest of the line: a plain word,
- * with no space, quotation mark, backslash or control character, or one JSON string. The daemon's
- * drivers read a run by the same pattern, `runLine` in
+ * <result> set <set model> answered <answers>`, its first group; then ` profile <profile>` where
+ * its record names the role profile of its agent's launch, one word in the form Dispatch holds an
+ * agent's text to (printable ASCII with no space, at most 128 characters), which this check reads
+ * nothing of; then ` at <start>..<end>` where its record holds a commit, each the commit's first 10
+ * hex digits or `-` for one not recorded yet; then ` fix of <check>` for a fix of a failed CI
+ * check, the rest of the line: a plain word, with no space, quotation mark, backslash or control
+ * character, or one JSON string. A line of a run that names no profile, as a record of a daemon
+ * before the profile or a run that has not ended prints, goes on with the next it holds. The
+ * daemon's drivers read a run by the same pattern, `runLine` in
  * packages/daemon/internal/daemon/step_line_test.go, which `runFields` matches. Go's `\s` is
  * `[\t\n\f\r ]` alone, and this one's also holds the vertical tab, U+FEFF and each Unicode space
  * and line separator, so a line holding one of those reads otherwise there.
  */
 const RUN_LINE =
-  /^(\S+(?: \S+){15})(?: at (?:-|[0-9a-f]{10})\.\.(?:-|[0-9a-f]{10}))?(?: fix of (?:[^\s"\\\p{Cc}]+|"(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"))?$/u;
+  /^(\S+(?: \S+){15})(?: profile [!-~]{1,128})?(?: at (?:-|[0-9a-f]{10})\.\.(?:-|[0-9a-f]{10}))?(?: fix of (?:[^\s"\\\p{Cc}]+|"(?:[^"\\\p{Cc}]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"))?$/u;
 
 function stepLine(issue: string, line: string): StepLine {
   const text = line.trim();
@@ -289,7 +293,7 @@ function stepLine(issue: string, line: string): StepLine {
     throw new Unknown([
       count < 16
         ? `a line of ${issue} has ${count} words, not the 16 that name a step's models: ${line}`
-        : `a line of ${issue} has words after the 16 that name a step's models that are neither a run's commits nor the check of a fix: ${line}`,
+        : `a line of ${issue} has words after the 16 that name a step's models that are neither its profile, a run's commits nor the check of a fix: ${line}`,
     ]);
   }
   const words = run[1].split(" ");

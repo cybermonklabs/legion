@@ -1215,7 +1215,7 @@ func TestClipArgumentBacksUpOverOneCharacterAtMost(t *testing.T) {
 }
 
 // TestAskRefInReason: a reason that cites a Dispatch ask, which the judge reads as data for the
-// model. The reference is the one skill://dispatch writes, dispatch://KEY/ask/<uuid>, and
+// model. The reference is dispatch://KEY/ask/<uuid>, and
 // anything else names no ask: a key with no ask path after it, and an id in any shape but a
 // lower-case uuid.
 func TestAskRefInReason(t *testing.T) {

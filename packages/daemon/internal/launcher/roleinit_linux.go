@@ -148,7 +148,8 @@ func roleWorkspace(ctx context.Context, cfg RoleInitConfig) error {
 	issue := workspace.IssueWorkspace(dir)
 	switch {
 	case cfg.Role == string(claim.RoleReviewer) && issue != dir:
-		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv))
+		request, err := workspace.ReviewRequestFor(dir, os.Getenv("LEGION_ISSUE"), os.Getenv("LEGION_DEFAULT_BRANCH"), os.Getenv(workspace.ReviewHeadEnv),
+			os.Getenv(workspace.GitBaseURLVariable))
 		if err != nil {
 			return err
 		}

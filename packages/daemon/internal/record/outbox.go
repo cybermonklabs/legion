@@ -501,10 +501,7 @@ type Notice struct {
 	// deaths are measured against the launch failure limit, as launch failures are. So each
 	// count travels inside the pair that names its own limit, where no reader has to pair them
 	// up, and a notice of anything else costs one absent key rather than seven. Reason is left
-	// to its one value `escalated`, since both agents' texts branch on whether it is there
-	// (skill://legion-controller/references/wakes.md,
-	// skill://legion-architect/references/wake-routing.md); the failure's own sentence is
-	// Failure.Detail.
+	// to its one value `escalated`; the failure's own sentence is Failure.Detail.
 	Failure *NoticeFailure `json:"failure,omitempty"`
 	// Escalation is the architect's own words for the escalation it made, carried by the held
 	// notice of that escalation and by no other kind or reason (validateOutboxPayload): a
@@ -512,10 +509,7 @@ type Notice struct {
 	// architect escalated are what it acts on. It is absent for an escalation whose
 	// retry_or_escalate named no reason, which is every escalation until an architect names one.
 	//
-	// It is a field of its own rather than Reason, which keeps its one value `escalated`
-	// because both agents' texts branch on whether Reason is there at all
-	// (skill://legion-controller/references/wakes.md,
-	// skill://legion-architect/references/wake-routing.md).
+	// It is a field of its own rather than Reason, which keeps its one value `escalated`.
 	Escalation string `json:"escalation,omitempty"`
 	// StoppedBy is the claim of the architect whose stop_task stopped the task a task-stopped
 	// notice reports (workflow's taskStopped), carried by no other kind (validateOutboxPayload),
@@ -593,16 +587,13 @@ type Notice struct {
 	// (capabilities.Deployment.Open) when the daemon reports them: a deployment row with no
 	// decision, or a live row a live session's check failed (LEGION-663). Only a tick controller
 	// notice carries it (admit.Admission.ReportCapabilities), and a tick with no open row carries
-	// none. The controller reads each row's detail in `legion state`, and on a deployment row alone
-	// the legion.yaml line that records a decision; a gap is the operator's to close or decide, a
-	// live row's the session's environment to fix, and neither is the controller's.
+	// none. A gap is the operator's to close or decide, a live row's the session's environment to
+	// fix, and neither is the controller's.
 	OpenCapabilities []string `json:"openCapabilities,omitempty"`
 	// Blocked is every issue Legion waits on a Dispatch issue nobody has finished for (INFRA-225),
 	// one it has still to start or one it started that gave its admission slot back for the wait,
-	// with what each still waits on. Only a tick controller
-	// notice carries it, as OpenCapabilities does: the tick is the turn that posts the day's
-	// report, so the controller names each there and takes nothing for it. A tick with nothing
-	// blocked carries none.
+	// with what each still waits on. Only a tick controller notice carries it, as OpenCapabilities
+	// does. A tick with nothing blocked carries none.
 	Blocked []BlockedIssue `json:"blocked,omitempty"`
 	// Held is every issue of the project the daemon's own record holds in the workflow that
 	// stands in neither the active set nor the waiting line, with the one word for why
@@ -1251,15 +1242,13 @@ func (ControllerNotice) OutboxKind() OutboxKind { return OutboxKindControllerNot
 // of an issue whose tree lingers or has closed. Its issue is where the decision was made, Root the
 // tree's root, Decision what the person did, Ref where in Dispatch, Actor who; a spec decision
 // carries its Version, a changes request its Reason. The controller decides whether the tree runs
-// again (skill://legion-controller/references/parked-decisions.md).
+// again.
 //
-// The daemon tells the controller no notice its skill says to do nothing on (#4065).
-// So a root that waits on a person (workflow's enterAwaiting) and a root admission took out
-// of the workflow (admit's releaseUnslotted) are told to nobody: the controller does nothing for
-// the first, and reads the second from the state, a root at `phase: done` whose status is one
-// only a running tree has. Their two kinds, `awaiting-person` and `unslotted`, went with their
-// notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes the rows an
-// earlier release left queued.
+// The daemon tells the controller no notice on which it does nothing. So a root that waits on a
+// person (workflow's enterAwaiting) and a root admission took out of the workflow (admit's
+// releaseUnslotted) are told to nobody. Their two kinds, `awaiting-person` and `unslotted`, went
+// with their notices, and the migration 20261115121838_drop_controller_wakes_for_nothing deletes
+// the rows an earlier release left queued.
 //
 // An architect-stalled notice names a root whose own architect has stalled, in one of the three
 // readings ArchitectStallArm names below. Its Role is the architect, and its
@@ -1336,6 +1325,14 @@ const (
 	IntakeGaveUpNotice      NoticeKind = "intake-gave-up"
 	ClosedCheckFailedNotice NoticeKind = "closed-check-failed"
 	ClaimWriteRefusedNotice NoticeKind = "claim-write-refused"
+	// ArchitectEscalationNotice is an architect's escalation to the controller (the `legion`
+	// tool's `escalate`, `POST /legion/v1/escalations`): Role is the architect, and Reason the
+	// architect's words, which say what it needs of the controller.
+	ArchitectEscalationNotice NoticeKind = "architect-escalation"
+	// StallStoppedNotice is a root architect's report that its stall watch stopped short of the
+	// step that would free a stuck tool call (`POST /legion/v1/stall/stopped`): Role is the
+	// architect, and Reason the daemon's own sentence built from the report's typed fields.
+	StallStoppedNotice NoticeKind = "stall-stopped"
 )
 
 // ArchitectStallArm names which reading raised an architect-stalled notice. It is part of the
@@ -2398,6 +2395,14 @@ func (StateBoot) OutboxKind() OutboxKind { return OutboxKindStateBoot }
 // role was set to. Answers is each model that answered the step's agent, with its calls. A nil
 // Answers says the end does not know them, and a pointer to an empty list is a step with no call.
 // A pointer to a nil list is refused where it is queued (validateOutboxPayload).
+//
+// Profile is written by the end of a step alone too, as Model is: the role profile the launch of
+// the step's agent ran (`legacy` or `rebuilt`), which that launch's claim_launches row names
+// (workflow.StepAgent), so `dispatch steps` reads which roles a run's agent was started on. Nil
+// where the end reads none, a launch of the release before the profile among them: the record
+// names no profile then rather than a guess. The release before decodes a step_record row
+// strictly, so a rollback takes this key off the queued rows (store migration
+// 20261205230000_launch_profile's way back).
 type StepRecord struct {
 	ID         string        `json:"id"`
 	Task       string        `json:"task"`
@@ -2411,6 +2416,7 @@ type StepRecord struct {
 	Model      *string       `json:"model,omitempty"`
 	SetModel   *string       `json:"set_model,omitempty"`
 	Answers    *[]ModelCalls `json:"answers,omitempty"`
+	Profile    *string       `json:"profile,omitempty"`
 	StartedAt  *time.Time    `json:"started_at,omitempty"`
 	EndedAt    *time.Time    `json:"ended_at,omitempty"`
 	Result     *string       `json:"result,omitempty"`
@@ -3085,11 +3091,12 @@ func (MergeQueueRemoval) OutboxKind() OutboxKind { return OutboxKindMergeQueueRe
 // Message is what the runner publishes for issue to its merger, where repo is the repository the
 // record holds the pull request under (PullRequest.Repo): it starts with the issue key, as a merge
 // forward's message does, names the pull request as `owner/name#n` and the head, and says that
-// GitHub's event names no reason, so the merger reads the reason on GitHub as step 5 of its role
-// prompt says (internal/prompts/roles/merger.md). With Unread it also says that the daemon could
-// not read the pull request, so the merger does not take the message to mean that GitHub did not
-// merge it. The sentences are short and plain, one instruction to a sentence, because an agent
-// reads them (ASD-STE100).
+// GitHub's event names no reason, so the merger reads the reason on GitHub as its role text says:
+// step 1 of the merger (internal/prompts/roles/merger.md), through
+// skills/legion-pr-state/references/merge-queue.md.
+// With Unread it also says that the daemon could not read the pull request, so the merger does not
+// take the message to mean that GitHub did not merge it. The sentences are short and plain, one
+// instruction to a sentence, because an agent reads them (ASD-STE100).
 func (p MergeQueueRemoval) Message(issue, repo string) string {
 	unread := ""
 	if p.Unread {
@@ -3097,7 +3104,7 @@ func (p MergeQueueRemoval) Message(issue, repo string) string {
 	}
 	return fmt.Sprintf("%s: pull request %s#%d left the merge queue at head %s.%s"+
 		" The event the daemon received names no reason for the removal."+
-		" Read the pull request and its removals on GitHub, as step 5 of your role says."+
+		" Read the pull request and its removals on GitHub."+
 		" Then act on what you read.",
 		issue, repo, p.Number, p.Head, unread)
 }
@@ -3466,7 +3473,7 @@ func (p MergeForwardMessage) Message(issue, repo string) string {
 		return fmt.Sprintf("%s: %s at head %s conflicts with its base branch %s, and a second read of GitHub confirmed it."+
 			" The issue stays in %s. %s"+
 			" Merge %s forward in the issue workspace, $LEGION_WORKSPACE. Every role of the issue but the reviewer, which reads from a clone of its own, shares that one workspace."+
-			" Merge as skill://legion-worker/references/conflicts-and-rewrites.md says, and push the issue branch."+
+			" Merge as your role's text says for a forward merge, and push the issue branch."+
 			" Write no handoff and make no completion for this forward merge.%s",
 			issue, pull, p.Head, p.Base, p.Phase, mergeForwardReason(p.Why, p.Base, p.Checks), p.Base, own)
 	case MergeForwardHold:
@@ -4019,8 +4026,8 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 			return err
 		}
 	case ControllerNotice:
-		if !controllerOnlyNoticeKind(value.Kind) && !validNoticeKind(value.Kind) {
-			return fmt.Errorf("unknown controller notice kind %q", value.Kind)
+		if _, classed := ControllerNoticeClass(value.Kind); !classed {
+			return fmt.Errorf("unknown controller notice kind %q: it has no class (wake, escalation or alert) in the controller notice table", value.Kind)
 		}
 		if value.Claim != "" && value.Kind != ProviderErrorsNotice {
 			return fmt.Errorf("a %s controller notice names a claim; only a provider-errors notice speaks for one claim of its role", value.Kind)
@@ -4440,6 +4447,9 @@ func validateOutboxPayload(issue string, payload OutboxPayload) error {
 		// model of "" is left out, as Dispatch takes any text field sent as "".
 		if value.SetModel != nil && *value.SetModel != "" && !steprecord.AgentTextHolds(*value.SetModel) {
 			return fmt.Errorf("a step record's set model %q is not an agent's text Dispatch takes", *value.SetModel)
+		}
+		if value.Profile != nil && *value.Profile != "" && !steprecord.AgentTextHolds(*value.Profile) {
+			return fmt.Errorf("a step record's profile %q is not an agent's text Dispatch takes", *value.Profile)
 		}
 		if err := answersHold(value.Answers); err != nil {
 			return err
@@ -4924,17 +4934,73 @@ func validateNoticeStopper(kind NoticeKind, stoppedBy claim.Token) error {
 	return nil
 }
 
-// controllerOnlyNoticeKind says whether kind is a notice for the controller alone, never an
-// architect's.
-func controllerOnlyNoticeKind(kind NoticeKind) bool {
-	switch kind {
-	case TriageNotice, SlotFreeNotice, TodoNotice, TickNotice, ParkedDecisionNotice, UpdateStalledNotice, TreeStalledNotice,
-		ArchitectStalledNotice, PodWaitHeldNotice, MemoryGuardKillNotice, ProjectPausedNotice, ProjectResumedNotice, IntakeGaveUpNotice,
-		ClosedCheckFailedNotice:
-		return true
-	default:
-		return false
-	}
+// NoticeClass says who acts on a notice. The controller receives wakes and escalations. The
+// daemon's alert route delivers operational alerts outside the controller once it has an alert
+// topic, and the controller receives them only while the route has none.
+type NoticeClass string
+
+// The three classes of a controller notice.
+const (
+	ClassWake       NoticeClass = "wake"
+	ClassEscalation NoticeClass = "escalation"
+	ClassAlert      NoticeClass = "alert"
+)
+
+// controllerNoticeClasses is the class of each kind a controller notice can carry, one row per
+// kind, and the one list of what a controller notice may be: a ControllerNotice of a kind no row
+// classes is refused when its row is built or decoded (validateOutboxPayload).
+//
+// A wake is a kind the controller's job acts on: admission and the tick, a person's decision on
+// a parked tree, the operator's pause and resume, a stopped tree or root architect, the intake's
+// give-ups, a tree root architect whose claim failed (`worker-died`, workflow's claimFailed), a
+// disk no architect will hear of (the daemon's tellControllerOfKeptPod), an update round held
+// past its bound, whose holds the controller lifts or names to the operator
+// (supervision.tellUpdateStalled), a program of the controller's own that the memory guard ended
+// (workflow's controllerMemoryGuardKill), a run of provider errors, whose session the
+// controller compacts or starts fresh (the daemon's providerErrorRunReached), a fail recorded
+// after an issue closed by its checks, which the controller routes as it routes any defect
+// (ClosedCheckFailedNotice, workflow's tellClosedCheckFailed), an issue whose next changes
+// reached a multiple of the round cap, where the controller decides whether the work goes on
+// (`next-change-count`, workflow's tellChangeCount). An escalation is an architect's hand-off:
+// the escalated hold (`held`, workflow's retryOrEscalate) and the architect's own escalation
+// (ArchitectEscalationNotice). An alert is a fault of the deployment
+// that the controller's job does not act on: a refused claim write, a session store that does not
+// answer, a tree root architect's stall whose stop the runtime did not confirm
+// (`worker-stalled`, the daemon's enqueueStallNotice), and a root architect's stall watch that
+// stopped short of the step that would free its stuck call (StallStoppedNotice).
+var controllerNoticeClasses = map[NoticeKind]NoticeClass{
+	TriageNotice:              ClassWake,
+	SlotFreeNotice:            ClassWake,
+	TodoNotice:                ClassWake,
+	TickNotice:                ClassWake,
+	ParkedDecisionNotice:      ClassWake,
+	ProjectPausedNotice:       ClassWake,
+	ProjectResumedNotice:      ClassWake,
+	TreeStalledNotice:         ClassWake,
+	PodWaitHeldNotice:         ClassWake,
+	ArchitectStalledNotice:    ClassWake,
+	IntakeGaveUpNotice:        ClassWake,
+	"worker-died":             ClassWake,
+	WorkspaceKeptNotice:       ClassWake,
+	WorkspaceTakenNotice:      ClassWake,
+	UpdateStalledNotice:       ClassWake,
+	MemoryGuardKillNotice:     ClassWake,
+	ProviderErrorsNotice:      ClassWake,
+	ClosedCheckFailedNotice:   ClassWake,
+	"next-change-count":       ClassWake,
+	"held":                    ClassEscalation,
+	ArchitectEscalationNotice: ClassEscalation,
+	ClaimWriteRefusedNotice:   ClassAlert,
+	"session-store-fault":     ClassAlert,
+	"worker-stalled":          ClassAlert,
+	StallStoppedNotice:        ClassAlert,
+}
+
+// ControllerNoticeClass is kind's class, and false for a kind no row of controllerNoticeClasses
+// classes, which no controller notice may carry.
+func ControllerNoticeClass(kind NoticeKind) (NoticeClass, bool) {
+	class, classed := controllerNoticeClasses[kind]
+	return class, classed
 }
 
 // namedClaim refuses a claim a row of issue names that is no agent's claim token (claim.Token.Cut)

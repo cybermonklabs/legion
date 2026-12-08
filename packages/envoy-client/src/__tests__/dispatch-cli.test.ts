@@ -1209,7 +1209,7 @@ describe("the dispatch CLI", () => {
     expect(requests).toEqual([]);
   });
 
-  // `skill://dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
+  // `skill://using-dispatch` says "Exit 2 is a usage error" and exit 1 any other failure, so a call
   // Dispatch never saw because an argument is missing exits 2: a script reading the code alone
   // tells it from a write Dispatch refused (a near copy, an AskGate block), which exits 1.
   test("a command missing a required argument is a usage error, exit 2", async () => {
@@ -3576,7 +3576,7 @@ describe("the dispatch entry as its own process", () => {
   }
 
   // Exit 2, not 1: an argument this CLI refuses before it calls Dispatch is a usage error, and 1
-  // is any other failure, a write Dispatch refused among them (`skill://dispatch`, "Exit 2 is a
+  // is any other failure, a write Dispatch refused among them (`skill://using-dispatch`, "Exit 2 is a
   // usage error"). The browser row this replaced asserted 1 until cybermonklabs/legion#2781 made
   // the codes distinct.
   //
@@ -3635,7 +3635,7 @@ describe("the dispatch entry as its own process", () => {
   // A body holding an ask block is refused whatever its length (400 DECISION_BLOCK_IN_BODY,
   // INFRA-1201), and what the writer reads is the whole of the server's message, which says
   // where the question belongs. The refusal now opens with the server's code, because
-  // `skill://dispatch` has every agent branch on the code and the command printed none
+  // `skill://using-dispatch` has every agent branch on the code and the command printed none
   // (dispatch://INFRA-1523); the message that INFRA-1201's row was written for follows it
   // unchanged. It runs the entry twice over too, as the row above does.
   test("exits nonzero on the server's decision-block refusal, printing its code and its whole message", async () => {
@@ -4320,7 +4320,7 @@ describe("the dispatch CLI's subscription note", () => {
     expect(new Set(checkKeys).size).toBe(2);
   });
 
-  // `skill://dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
+  // `skill://using-dispatch` promises exit 1 for a refusal, and a create the near-copy gate stops made
   // nothing: a caller that reads the status must not be told an issue was filed.
   test("a create the near-copy gate refuses exits 1, and a create it lets through exits 0", async () => {
     const candidates = [

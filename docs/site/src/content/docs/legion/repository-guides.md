@@ -7,8 +7,9 @@ sidebar:
 
 Your repository gives its own guidance for each kind of change in files that people and agent tools
 already read. The same files serve a person, Claude Code, Codex, Oh My Pi and Legion's agents.
-Legion adds no file name, no setting and no program for it. If your repository has no guides,
-Legion works on it as before.
+Legion adds no file name, no setting and no program for these guides. If your repository has no
+guides, Legion works on it as before. A project on the rebuilt role profile can also give each of
+Legion's roles a file of its own ([below](#a-file-for-each-of-legions-roles)).
 
 ## What your repository holds
 
@@ -99,4 +100,63 @@ A change to a guide governs pull requests after it merges into their base branch
 applies the same repository rules to each pull request it reviews. You don't need a separate CI
 reviewer to apply those rules to Legion's work.
 
-Read the [reference Legion's agents follow](https://github.com/cybermonklabs/legion/blob/main/skills/legion-worker/references/repository-guides.md).
+Read the [part every Legion role gets](https://github.com/cybermonklabs/legion/blob/main/packages/daemon/internal/prompts/roles/core/common.md), whose workflow says how a role finds and reads your guides.
+
+## A file for each of Legion's roles
+
+Every project can hold one file for each of Legion's roles in its repository,
+at `.legion/roles/<role>.md`: `architect.md`, `planner.md`,
+`implementer.md`, `tester.md`, `reviewer.md`, `merger.md` and `controller.md`. The daemon reads the
+file from GitHub each time it launches the role and puts it in the role's instructions after
+Legion's own role text. For that repository's work the file applies over Legion's text, except where
+it would change the role's task, its handoff or its `legion` commands. No setting names the file.
+
+- The architect, planner, implementer, tester, reviewer and merger read the file of their issue's
+  repository, from the default branch that the issue records. They never read it from the issue's
+  branch, so a pull request cannot change the rules it is reviewed by. One `architect.md` serves a
+  tree's root architect and each child's architect.
+- The controller reads the file of its project's default repository in Dispatch, from that
+  repository's default branch. A project with no default repository gives the controller no file.
+  The controller you start with `legion controller start` gets the file from the daemon.
+- A repository without the file for a role gives that role Legion's text alone. A role your
+  deployment defines in `roles` reads no file.
+- If GitHub does not answer a read, the launch uses the copy the daemon last read, and the daemon
+  logs a warning naming the repository and the role. If the daemon has no earlier copy, the launch
+  fails and the daemon retries it.
+
+The file's YAML front matter can say how it applies, with `mode`:
+
+```markdown
+---
+mode: replace
+---
+
+| Kind of issue | Invoke |
+| --- | --- |
+| A change to the web app | `skill://ce-dogfood` |
+```
+
+- `mode: overlay`, which a file with no front matter or no `mode` also gets, puts the file after
+  Legion's role text, as above.
+- `mode: replace` puts the file in place of Legion's role text. Legion keeps only the part of its
+  text that tells the role how it works with Legion: its task, its handoff and its `legion`
+  commands, the role's `Working with Legion` section. The file follows that part, and it applies
+  except where it would change them.
+- Any other `mode`, or front matter that no line of `---` closes, counts as a read that fails: the
+  launch uses the copy the daemon last read, or fails when there is none. The model never sees the
+  front matter.
+
+Write the file short: a map from each kind of issue in your repository to the workflow skill the
+role invokes for it, and your repository's own rules for the role.
+
+A role that works your repository's checkout finds the repository's skills where its harness finds
+them, in `.omp/skills/` and `.claude/skills/`. The controller works no checkout, so the daemon
+reads those two directories of the project's default repository at the commit it reads
+`controller.md` at, and the controller is offered each skill with every file of its directory. A
+controller the daemon launches gets them at its registration; `legion controller start` writes them
+into the controller's own directory before its Oh My Pi starts.
+
+A change to a role file or a skill reaches each role launched after the change merges into the
+default branch. A role that is already running keeps the text it was launched with. A role on
+Claude Code that resumes its session keeps the prompt of the launch that began that session, so
+it takes a changed role file only at its next fresh session.

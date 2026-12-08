@@ -6,7 +6,9 @@
   "omp": {
     "extensions": [
       "extensions/legion.ts"
-    ],
+    ]
+  },
+  "legion": {
     "skills": [
       "dist/skills"
     ]
@@ -47,5 +49,13 @@
     "recheck": "4.6.2",
     "typescript": "^5.3.0",
     "zod": "4.3.6"
-  }
+  },
+  "dependencies": {
+    "compound-engineering": "github:EveryInc/compound-engineering-plugin#compound-engineering-v3.39.0",
+    "superpowers": "github:obra/superpowers#v7.0.2"
+  },
+  "bundledDependencies": [
+    "superpowers",
+    "compound-engineering"
+  ]
 }

@@ -1639,11 +1639,12 @@ type PhaseRow struct {
 	// issue already in flight reads counts that add up to less than its Pass.
 	BackwardMoves map[string]int
 	// CapTold is the review_round_cap value this row last posted the cap's message and its
-	// pr-blocked notice for, 0 for a row that has posted none. It is what makes that telling go
-	// once for each value of the cap rather than on every round after the first that reaches it:
-	// the round that tells writes the cap it read here, and a later round compares the two.
-	// A new generation clears it (Store.ClearGeneration), so a tree sent back to the start
-	// tells again from its own first crossing.
+	// prompts for, 0 for a row that has posted none. It is what makes that telling go once for
+	// each value of the cap rather than on every round after the first that reaches it: the round
+	// that tells writes the cap it read here, and a later round compares the two. The architect's
+	// pr-blocked notice reads no mark: it goes at every counted round at or above the cap
+	// (workflow's recordRound). A new generation clears it (Store.ClearGeneration), so a tree sent
+	// back to the start tells again from its own first crossing.
 	CapTold int
 	Verdict string
 	// Summary is what the role reported with its completion, which the architect is told when the
@@ -2945,10 +2946,8 @@ func (step DesignStep) Valid() bool {
 	return slices.Contains(DesignSteps, step)
 }
 
-// Document is the document of its issue the step records, as a refusal or a task names it: the
-// words the architect's own guide uses for the steps (skill://legion-architect/references/
-// design-gate.md, "Which steps are gated"). The caller supplies the possessive it needs - the
-// issue's, or the architect's own.
+// Document is the document of its issue the step records, as a refusal or a task names it. The
+// caller supplies the possessive it needs - the issue's, or the architect's own.
 func (step DesignStep) Document() string {
 	if step == DesignStepCriteria {
 		return "Verification document"
@@ -4237,6 +4236,8 @@ type Store interface {
 	// KeepStartTotals keeps what the latest start of place on issue read of its agent, on the
 	// place's row, which the run's end reads with the start. The next start of the place clears it.
 	KeepStartTotals(ctx context.Context, tx pgx.Tx, issue string, place StepPlace, start StartTotals) error
+	// KeepLaunch records an actual process start's profile once, without changing existing rows.
+	KeepLaunch(ctx context.Context, tx pgx.Tx, key LaunchKey, profile string) error
 	// AgentLaunches is the claim agent's generation now, whether its row records a process, and
 	// each of its launch rows from the generation since on (Postgres.AgentLaunches).
 	AgentLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, since uint64) (AgentLaunches, error)
@@ -4245,11 +4246,12 @@ type Store interface {
 	// (Postgres.AgentLaunchNow).
 	AgentLaunchNow(ctx context.Context, tx pgx.Tx, agent claim.Token) (AgentLaunches, error)
 	// KeepRead keeps read as the newest read of the launch key where its Read is above the one the
-	// store holds. A launch with no row gets its row.
+	// store holds. A launch with no row, one of a release before, gets its row with no profile.
 	KeepRead(ctx context.Context, tx pgx.Tx, key LaunchKey, read LaunchRead) error
 	// KeepFinal keeps final as the final totals of the launch key where the store holds none. A
-	// launch with no row gets its row.
-	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead) error
+	// launch with no row gets its row, with profile, the role profile the daemon started it on
+	// ("" for none known), which a later claim write of the launch leaves as it stands.
+	KeepFinal(ctx context.Context, tx pgx.Tx, key LaunchKey, final LaunchRead, profile string) error
 	// StepAgentClaims is each claim not retired whose agent a fact of issue can start or end a
 	// step of: the issue's own claims and the architect of its tree.
 	StepAgentClaims(ctx context.Context, tx pgx.Tx, issue string) ([]claim.Token, error)

@@ -63,6 +63,13 @@ jobs:
     # (each job that concluded success and started from 2026-11-27T20:47Z to 2026-12-02T09:03Z)
     # took 1 085 s (run 46835106710, job 143301957264), its bun install 529 s, and that note
     # sizes that command's guard inside 40 minutes less that run and the 20 s that command adds.
+    # Not in that sum, and not yet timed in this job: the Postgres service, which the set-up starts
+    # beside the NATS one and waits healthy for, and its read-back and connection check, the two
+    # steps after the cache restore; and the four open-records cases of
+    # extensions/controller-start-omp.test.ts that the service lets run, each on a real Dispatch
+    # server built from this tree (LEGION_E2E_DISPATCH_STACK on the test step). The four are in one
+    # file, so they run in one of the four workers below and lengthen the step only where that
+    # worker becomes the slowest.
     # The test step's first command, the package's `test:main` script, runs the package's files but
     # score.test.ts in four workers (`bun test --parallel=4 --timings=test-timings.json`; README.md,
     # "Development", says why the count is fixed and why the slowest files start first), one per
@@ -103,6 +110,25 @@ jobs:
         # ghcr.io/cybermonklabs/legion/ci, the copy of nats:2.15.1 (.github/ci-images.yaml)
         image: ghcr.io/cybermonklabs/legion/ci@sha256:023a08c46caa5aff878fb86841187bebfdad9a6e3c552ba5c1a1e18938bbf88a
         ports: ["4222:4222"]
+      # ghcr.io/cybermonklabs/legion/ci, the copy of pgvector/pgvector (.github/ci-images.yaml): the
+      # PostgreSQL the Dispatch server of controller-start-omp.test.ts's open-records cases makes its
+      # database on (DISPATCH_TEST_DATABASE_URL on the test step).
+      # why: .github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build
+      postgres:
+        image: ghcr.io/cybermonklabs/legion/ci@sha256:32a3bcd5aa2eb8c25d0fbe2cf9d65a5a1ed43f38da0e50c09a476d5ba2422037
+        env:
+          POSTGRES_PASSWORD: ci
+        ports: ["5432:5432"]
+        # Its settings, its /dev/shm and its health check: .github/scripts/postgres-service-settings.sh's header.
+        command: postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1030 -c max_prepared_transactions=10
+        options: >-
+          --shm-size=1g
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres"
+          --health-start-period 60s
+          --health-start-interval 1s
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -135,6 +161,16 @@ jobs:
             ~/.cache/go-build
           key: go-daemon-${{ runner.os }}-${{ runner.arch }}-go${{ steps.setup-go.outputs.go-version }}
           restore-keys: ${{ format('go-daemon-{0}-{1}-', runner.os, runner.arch) }}
+      # The settings the service's command: line asks for, read back from the server; why each one
+      # is .github/scripts/postgres-service-settings.sh's header.
+      - name: Read the service's settings back
+        timeout-minutes: 2
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: .github/scripts/postgres-service-settings.sh "${{ job.services.postgres.id }}" postgres
+      - name: Check the service allows this lane's Dispatch processes
+        run: .github/scripts/pg-connection-ceiling.sh "${{ job.services.postgres.id }}"
       - run: bun install --frozen-lockfile
       - name: Build contracts for pi-legion
         run: bun run build
@@ -156,6 +192,11 @@ jobs:
         working-directory: packages/pi-legion
         env:
           LEGION_TEST_NATS_URL: nats://127.0.0.1:4222
+          # The open-records cases of extensions/controller-start-omp.test.ts start a real Dispatch
+          # server built from this tree on the Postgres service, and fail rather than skip with
+          # LEGION_E2E_DISPATCH_STACK set (packages/envoy-client/test/dispatch-stack.ts).
+          LEGION_E2E_DISPATCH_STACK: "1"
+          DISPATCH_TEST_DATABASE_URL: postgres://postgres:ci@localhost:5432/postgres?sslmode=disable
       - name: Keep the bun test reports
         if: always()
         uses: ./.github/actions/bun-test-reports-upload
@@ -197,9 +238,9 @@ jobs:
       - name: Typecheck pi-legion
         run: bun run typecheck
         working-directory: packages/pi-legion
-      # The skills' guard: every skill within its budget, every link resolving, and the Legion
-      # guides' sentences on what counts a review round. It is a text check of under a second,
-      # so a pull request runs it here rather than leave it to pi-legion's suite in the merge queue
+      # The skills' guard: every skill within its budget and every link resolving. It is a text
+      # check of under a second, so a pull request runs it here rather than leave it to pi-legion's
+      # suite in the merge queue
       # (.github/ci-notes/ci.md#the-pi-legion-plugins-suite-and-its-build). It runs before the pack,
       # which rewrites package.json.
       - name: Check the skills against their guard
@@ -208,7 +249,7 @@ jobs:
       # The release's pack (release.yaml's pi_legion_build job), which is also this job's build: the
       # manifest pointed at the one bundle, then scripts/pi-plugin-prepack.sh, which bundles
       # legion.ts, writes dist/THIRD_PARTY_NOTICES (failing the pack on a bundled package whose
-      # license cannot be determined) and stages this plugin's six skills. The listing shows the
+      # license cannot be determined) and stages the role catalog's five Legion skills. The listing shows the
       # tarball ships those, its agents/, and nothing of the Envoy plugin's: no envoy.js, none of
       # its skills. The manifest declares this tree's daemon API contract as
       # `legion.daemonApiVersion` (scripts/daemon-contract.sh), as every pack writes it: the
@@ -224,10 +265,10 @@ jobs:
             || { echo "::error::the pi-legion tarball's package.json does not declare legion.daemonApiVersion $contract"; exit 1; }
           listing=$RUNNER_TEMP/pi-legion-listing
           tar tzf ../../out/pr-artifacts/*.tgz > "$listing"
-          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-worker/SKILL.md package/agents/deep-worker.md; do
+          for shipped in package/dist/legion.js package/dist/THIRD_PARTY_NOTICES package/dist/skills/legion-pr-state/SKILL.md package/dist/skills/legion-stalled-work/SKILL.md package/dist/skills/legion-retro/SKILL.md package/agents/deep-worker.md; do
             grep -qxF "$shipped" "$listing" || { echo "::error::the pi-legion tarball does not ship $shipped"; exit 1; }
           done
-          for envoy in package/dist/envoy.js package/dist/skills/dispatch/; do
+          for envoy in package/dist/envoy.js package/dist/skills/dispatch-first/ package/dist/skills/using-dispatch/ package/dist/skills/asking-well/; do
             if grep -qF "$envoy" "$listing"; then
               echo "::error::the pi-legion tarball ships $envoy, which is the Envoy plugin's"
               exit 1

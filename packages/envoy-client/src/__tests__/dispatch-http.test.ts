@@ -3548,3 +3548,42 @@ describe("a path value that is empty", () => {
     expect(asked).toEqual([]);
   });
 });
+
+describe("write recipients negotiation", () => {
+  test("array writes accept both the negotiated wrapper and an older server's array", async () => {
+    for (const negotiated of [false, true]) {
+      const payload = negotiated
+        ? { value: [], write_recipients: { known: true, items: [], event_ids: [] } }
+        : [];
+      const { fetchImpl, requests } = fakeFetch([jsonResponse(payload)]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
+      expect(await client.syncArchitectureSources("CORE")).toEqual(payload);
+      expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
+        'return=representation; include="dispatch-recipients"'
+      );
+    }
+  });
+
+  test("bodiless writes accept a new representation and an older server's 204", async () => {
+    for (const negotiated of [false, true]) {
+      const payload = { value: null, write_recipients: { known: true, items: [], event_ids: [] } };
+      const { fetchImpl, requests } = fakeFetch([
+        negotiated ? jsonResponse(payload) : new Response(null, { status: 204 }),
+      ]);
+      const client = new DispatchClient(
+        "http://dispatch.test",
+        bearerCredential("secret"),
+        fetchImpl
+      );
+      const answer = await client.followAsk("ask-1", "session-1", actor);
+      expect(answer).toEqual(negotiated ? payload : undefined);
+      expect(new Headers(requests[0]?.init.headers).get("Prefer")).toBe(
+        'return=representation; include="dispatch-recipients"'
+      );
+    }
+  });
+});

@@ -1,0 +1,1 @@
+{"kind":"architect-escalation","role":"architect","reason":"stop the implementer of LEGION-4: it rewrites the schema the spec keeps","origin":"daemon","class":"escalation","key":"legion-outbox:1"}

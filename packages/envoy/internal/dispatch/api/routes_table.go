@@ -472,7 +472,7 @@ type routeIndexEntry struct {
 }
 
 // routeIndexDocs names the agent-facing guide for the routes below.
-const routeIndexDocs = "skills/dispatch/SKILL.md"
+const routeIndexDocs = "skills/using-dispatch/SKILL.md"
 
 func searchRefusalDescription() string {
 	return fmt.Sprintf("Each keyword and meaning statement has a %s time limit. A second search for the rarest words has its own limit. ", searchStatementBound) +
@@ -570,7 +570,14 @@ func (s *server) routes() []apiRoute {
 			routes = append(routes, testHookRoutes(s, declaration)...)
 		}
 	}
+	// computations are the rows of kind kindComputation, by method and version-free pattern, as a
+	// route file's successor names its /api/v2 route: each stores nothing, and neither does a
+	// /api/v1 route file that one of them answers for.
+	computations := map[string]bool{}
 	for _, row := range s.routeRows() {
+		if row.Kind == kindComputation {
+			computations[row.Method+" "+row.Pattern] = true
+		}
 		routes = append(routes, mountRow(row)...)
 	}
 	// What each route's read class says of as_of (asOfDescription), on every route whose query the
@@ -579,8 +586,15 @@ func (s *server) routes() []apiRoute {
 	// declares no as_of and answers one 400 QUERY_KEY_UNKNOWN (asOfGate), so its description says
 	// nothing of as_of. It is written here, once each route carries its class, so the route
 	// index, the OpenAPI document and each client generated from it carry it, and the
-	// declarations keep their own text: each route is this table's copy.
+	// declarations keep their own text: each route is this table's copy. So is what a write's
+	// answer says of its recipients, once each route is marked as a computation or not
+	// (apiRoute.storesNothing).
 	for index, route := range routes {
+		routes[index].storesNothing = route.Kind == kindComputation ||
+			(!route.columns && computations[route.Successor.Method+" "+route.Successor.Pattern])
+		if reportsWriteRecipients(routes[index]) {
+			routes[index].Description += writeRecipientAnswerDescription
+		}
 		if !route.decoded() {
 			routes[index].Description += asOfDescription(route.Method+" "+route.Pattern, route.Read)
 		}

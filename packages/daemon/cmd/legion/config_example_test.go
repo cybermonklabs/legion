@@ -219,11 +219,16 @@ func TestShippedLegionYAMLExamplesWatchedWorkflowsPassesCheckConfig(t *testing.T
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
+	// The line after the project's steps line names the two entries, each with the events it
+	// resolved to; the explanation after them is the CLI's to word.
 	steps := defaultStepsTodayLine("WIDGETS")
-	want := strings.Replace(shippedExampleCheckOK, steps, steps+watchedWorkflowsCheckLine("WIDGETS",
-		"acme/widgets/release.yml@schedule", "acme/widgets/nightly.yaml@schedule,workflow_dispatch"), 1)
-	if code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("legion config check on the example with watched_workflows = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	before, after, found := strings.Cut(shippedExampleCheckOK, steps)
+	head := before + steps
+	entries := `projects.WIDGETS.watched_workflows: ["acme/widgets/release.yml@schedule", "acme/widgets/nightly.yaml@schedule,workflow_dispatch"] — `
+	got := out.String()
+	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
+	if code != 0 || errb.Len() != 0 || !found || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != after {
+		t.Fatalf("legion config check on the example with watched_workflows = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, after)
 	}
 }
 

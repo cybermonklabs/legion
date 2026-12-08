@@ -99,26 +99,63 @@ export type LegionRoleClaimBridge = {
    */
   slackRoleOwned: boolean;
   /**
-   * Whether this process is a Legion controller, of either launch form, whose watched workflows'
-   * default-branch topics (`isGithubDefaultBranchWorkflowSubject` of `@legion/contracts`) belong
-   * to the controller role: the Legion entry's factory sets it from its environment, in that
-   * process alone, so it is the same in every instance; false in any other process. While it is
-   * true, the Envoy entry restores a resumed session's registered interests after unsubscribing
-   * every such topic among them from the listener and dropping it, in the same removal as the
-   * Slack topics `slackRoleOwned` drops: an edge listener judges the GitHub topics of the
-   * session's stored row at each registration, so a restored one would refuse the role claim and
-   * every other topic while the edge cannot read the project's repositories, and the controller
-   * hears its watched workflows only through the subscriptions its role owns, which it never
-   * registers.
+   * Whether this process is a Legion controller, of either launch form: the Legion entry's factory
+   * sets it from its environment, in that process alone, so it is the same in every instance;
+   * false in any other process. A
+   * `task` subagent registers no Envoy session, so every delivery of such a process is the
+   * controller session's. While it is true, the Envoy entry:
+   *
+   * - delivers daemon wakes, escalations and input from a person, and nothing else: no notice
+   *   the daemon answers on read-back as an alert, and no GitHub event, a watched workflow's run
+   *   included.
+   * - checks a person's targeted Dispatch message or comment against the copy that Dispatch
+   *   stored, before delivery, including side turns.
+   * - restores a resumed session's registered interests after unregistering every GitHub topic
+   *   among them, in the same removal as the Slack topics `slackRoleOwned` drops: an edge listener
+   *   judges the GitHub topics of the session's stored row at each registration, so a restored one
+   *   would refuse the role claim and every other topic while the edge cannot read the project's
+   *   repositories, and the controller hears no GitHub event.
    */
-  watchedWorkflowsRoleOwned: boolean;
+  controllerProcess: boolean;
+  /**
+   * Read back a daemon notice. A daemon notice
+   * that reaches a controller over Envoy is a hint naming the outbox key it was published under,
+   * and the Envoy entry shows the session only the notice this read answers, which pi-legion's
+   * controller session asks the daemon for with its controller grant
+   * (`POST /legion/v1/controller/notice`). One slot, as `regained` is: only the instance that
+   * holds the controller's registration sets it, once each registration is in and before it
+   * claims the controller role, so the slot holds the identity-bearing instance's read, in either
+   * launch form; undefined in every other process and until that registration, and then every
+   * hint goes back to the listener unread, to be delivered again.
+   */
+  readControllerNotice: ControllerNoticeRead | undefined;
 };
+
+/** What the daemon answered for one controller notice's key (`readControllerNotice`). */
+export type ControllerNoticeReading =
+  /** The notice the daemon published under the key, as it published it, and the issue it is of. */
+  | { readonly kind: "notice"; readonly notice: Record<string, unknown>; readonly issue: string }
+  /** The daemon serves the read-back and published no notice of this project's controller under
+   *  the key, or no longer keeps it, past its retention. */
+  | { readonly kind: "none" }
+  /** The daemon serves no read-back: it states a daemon API contract below this build's, or has
+   *  no route for it. Such a daemon marks none of its notices, so the Envoy entry shows its
+   *  unmarked notices as they came, as before the read-back, and never a marked hint. */
+  | { readonly kind: "unsupported" }
+  /** The read did not answer: the daemon was unreachable or refused, with why. */
+  | { readonly kind: "failed"; readonly why: string };
+
+/**
+ * Reads back the notice the daemon published under `key`. `undefined` asks only whether the
+ * daemon serves the read-back, for a message in the shape of a notice of a daemon that marks none
+ * (pi-envoy's `unmarked`): `unsupported` where it does not, and `none` where it does, since such
+ * a daemon marks every notice it publishes.
+ */
+export type ControllerNoticeRead = (key: string | undefined) => Promise<ControllerNoticeReading>;
 
 /**
  * Why a notice subscription (`LegionNoticeSubscription`) is refused when the session does not hold
- * the role its `whileHolding` names: the Envoy entry throws it, and the Legion controller reads it
- * (`refusedForRoleNotHeld`) to stop subscribing its role's topics with one log line rather than
- * giving each of them up.
+ * the role its `whileHolding` names: the Envoy entry throws it before opening the subscription.
  */
 export class RoleNotHeldError extends Error {
   override readonly name = "RoleNotHeldError";
@@ -126,16 +163,6 @@ export class RoleNotHeldError extends Error {
   constructor(sessionID: string, role: string) {
     super(`Envoy session ${sessionID} does not hold role ${role} for a notice subscription`);
   }
-}
-
-/**
- * Whether `error` is a subscription refused because the session does not hold the role it names
- * (`RoleNotHeldError`). It is read by its name, not by class, because it crosses plugin bundles:
- * the Envoy entry throws it from its own copy of this module, and the Legion entry reads it from
- * another (`listenerAskedToClaimAgain` in `./legion-claim-core`).
- */
-export function refusedForRoleNotHeld(error: unknown): boolean {
-  return error instanceof Error && error.name === "RoleNotHeldError";
 }
 
 /** The bridge, read from the interface at each call: a consumer never keeps the object, so the

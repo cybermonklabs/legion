@@ -97,16 +97,22 @@ const WRITE_REFUSAL_RETRY =
   "its own Idempotency-Key, and a new call sends a new key, so read what it would have written " +
   "before sending the call again.";
 
+const WRITE_RECIPIENTS_RULE =
+  "The result lists receiving people, sessions and addressed roles from the write-time routing snapshot. " +
+  "It says nobody only for a known empty audience. Unknown never means nobody. " +
+  "An older server sends no recipient field, so the command prints no recipient line. " +
+  "Claims and routes can change before publication. The published delivery record remains authoritative.";
+
 const ASK_QUESTION_CONTRACT =
   "The question names the concrete case first: which machines, files, sessions or people, and the " +
   "numbers. It asks the choice in those terms, saying what happens to whom under each option " +
   '("Ship Friday and risk signing out 1,240 users, or hold to Monday?"), never "How should we ' +
   'proceed?" or "Which option?", because a reader cannot work back from a general question to ' +
   "the case. It carries every fact the reader needs to decide and nothing " +
-  "that does not change the decision. Generalize only after the specifics, if at all. A question " +
-  "between two or more real choices gives one recommendation and its reason. A request for one " +
-  "act only the person can do (an approval, a credential, a grant, a setting of their own " +
-  "account) says what the act is, what it changes and how to do it, and gives no recommendation.";
+  "that does not change the decision. Generalize only after the specifics, if at all. Neither a " +
+  "recommendation nor a fixed number of options is required; give a recommendation only when you " +
+  "have a clear reason. A request for one act only the person can do (an approval, a credential, " +
+  "a grant, a setting of their own account) says what the act is, what it changes and how to do it, and gives no recommendation.";
 
 const ASK_OPTIONS_CONTRACT =
   "Options carry only the real choices: each is within your rules, and a person could choose " +
@@ -115,7 +121,7 @@ const ASK_OPTIONS_CONTRACT =
   "person can do has the two options Done and Can't.";
 
 /** Who an ask is for, written once so every text an agent reads says it the same way: the two
- *  tool descriptions that open or edit one, and `skills/dispatch/SKILL.md`. An agent cannot
+ *  tool descriptions that open or edit one, and `skills/using-dispatch/SKILL.md`. An agent cannot
  *  address an ask or hand one on, so neither this file nor a skill may tell it to. */
 export const ASK_IS_FOR_A_PERSON =
   "An ask is a question for a person, never a request to another agent. Ask an agent by envoy_send or a comment on the issue.";
@@ -1367,7 +1373,7 @@ export const dispatchToolSpecs = [
     example: { project: "DSP", title: "Native workspace" },
     description:
       "Create a native Dispatch issue for newly tracked work. Search first with dispatch search; if potentially duplicate issues exist, this returns 409 POSSIBLE_DUPLICATE unless --force is set after reading them, or, when the refusal cannot be recorded, creates the issue and names the near copy to read in the result. " +
-      "Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect can use `plan-gap-analyst` and `plan-reviewer`. " +
+      "Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect uses the readers that its role text names. " +
       "A spec holding an ask block whose body breaks its content rule (one or more question paragraphs, then at most one bullet list of options, last) is refused with 400 INVALID_ASK_BLOCK. " +
       `${CI_CHECK_RULE} ` +
       "Create a project only when a person asks for one; work that spans projects goes in the project that owns most of it. " +
@@ -1783,7 +1789,9 @@ export const dispatchToolSpecs = [
           "Optional dispatch:// reference (issue, document, block, message, or ask); appended to the question and rendered as a link."
         )
         .optional(),
-      question: z.string().describe(`${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE}`),
+      question: z
+        .string()
+        .describe(`${ASK_QUESTION_CONTRACT} ${ASK_BOUND_RULE} ${WRITE_RECIPIENTS_RULE}`),
       options: z
         .array(
           z.object({
@@ -2057,7 +2065,7 @@ export const dispatchToolSpecs = [
             "ask's clarification thread included). A block reference to one block of the comment " +
             "(dispatch://KEY/comment/<id>#b-<block id>) replies to that comment and names the " +
             "passage the reply answers. To reply to an ask, use reply_to_ask with the ask id, or " +
-            "with a reference to one of its parts, instead."
+            `with a reference to one of its parts, instead. Replies can reach thread participants and the issue's current route. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
       reply_to_ask: z
@@ -2066,7 +2074,7 @@ export const dispatchToolSpecs = [
           "Optional ask id to reply to, threading this comment under that question. A block " +
             "reference to one part of the ask (dispatch://KEY/ask/<id>#b-<part id>, the id an " +
             "option or the answer carries) threads under that ask and names the part the reply " +
-            "answers. Mutually exclusive with reply_to."
+            `answers. Mutually exclusive with reply_to. Ask followers receive replies from agents too. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
       turn: z
@@ -2089,7 +2097,7 @@ export const dispatchToolSpecs = [
             "delivered to as well and count toward the same limit of 10, each party once however " +
             "often it is named; a person the body names is told nothing and counts for nothing. " +
             "Dispatch delivers the comment to each target, retries a send that does not go " +
-            "through, and records every attempt on the comment."
+            `through, and records every attempt on the comment. The result reports each attempt's recorded state, holder and kept copy. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
       images: imagesArgument(z, "the issue (or the project document's project)"),
@@ -2216,7 +2224,7 @@ export const dispatchToolSpecs = [
           `${ISSUE_REFERENCE} Omit it only when in_reply_to answers a human's direct message to this session.`
         )
         .optional(),
-      body: z.string().describe(`Update text. ${BODY_BLOCK_RULE}`),
+      body: z.string().describe(`Update text. ${BODY_BLOCK_RULE} ${WRITE_RECIPIENTS_RULE}`),
       in_reply_to: z
         .string()
         .describe(
@@ -2226,7 +2234,7 @@ export const dispatchToolSpecs = [
             "replies to that message and names the passage the reply answers. " +
             "A bare id with no issue answers a human's direct message to this session; a " +
             "dispatch://KEY/message/<id> names the issue its message lives on, so that form is a " +
-            "reply on that issue."
+            `reply on that issue. ${WRITE_RECIPIENTS_RULE}`
         )
         .optional(),
       images: imagesArgument(
@@ -2439,7 +2447,7 @@ export const dispatchToolSpecs = [
           )
         )
         .describe(
-          "Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires."
+          `Flat tagged edits; an operation takes only the keys below, a misspelled one is refused rather than ignored, and the server validates the fields its op requires. ${WRITE_RECIPIENTS_RULE}`
         ),
       precondition: preconditionArgument(z),
       summary: z.string().describe("Optional named-version summary.").optional(),
@@ -2534,7 +2542,7 @@ export const dispatchToolSpecs = [
     name: "dispatch_request_approval",
     example: { issue: "DSP-1", summary: "A live sync replaces the nightly export." },
     description:
-      "Ask a human to approve a document at its current version. Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect can use `plan-gap-analyst` and `plan-reviewer`. Opens an approval ask (Approve / " +
+      "Ask a human to approve a document at its current version. Where the spec is large, or changed in a way you cannot check alone, a fresh read-only reader can find its gaps and check its factual claims; a Legion architect uses the readers that its role text names. Opens an approval ask (Approve / " +
       "Request changes) in the human's Inbox whose question names the document and version, " +
       "followed by the summary; the answer pins a review to that version and arrives as " +
       "artifact.approved or artifact.changes_requested. " +
@@ -2733,8 +2741,9 @@ export const dispatchToolSpecs = [
       "check appears under that check. A closed issue takes a result only for a check whose " +
       "when is after_merge or default_branch, the production check after the merge. It refuses " +
       "every other record with 409 ISSUE_CLOSED. " +
-      "A pass of a before_merge check states its negative_control: the deliberately broken " +
-      "input and the refusal seen. A pass of one with no negative_control, or one of " +
+      "A pass of a before_merge check states a negative_control that breaks the behaviour proved: " +
+      "remove its rule or property, or give an input that rule must refuse. Merely wrong, empty or missing input is insufficient. " +
+      "A pass with no negative_control, or one of " +
       "whitespace alone, is 400 NEGATIVE_CONTROL_REQUIRED, which names the field and the " +
       "check. A pass of an after_merge or default_branch check and any fail may leave it out. " +
       "A check a document version rewords while the result is being written is 409 " +
@@ -2814,7 +2823,7 @@ export const dispatchToolSpecs = [
       negative_control: z
         .string()
         .describe(
-          "The deliberately broken input and the refusal seen. A pass of a before_merge check requires it."
+          "How you broke the behaviour proved: remove its rule or property, or give an input the rule must refuse. Merely wrong, empty or missing input is insufficient. Required for a before_merge pass."
         )
         .optional(),
       failed: z
@@ -3050,8 +3059,11 @@ export const dispatchToolSpecs = [
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
       project: z.string().describe("Project key for an unlinked document.").optional(),
-      name: z.string().describe("Artifact filename shown in Dispatch."),
-      path: z.string().describe("Local path to the file to upload.").optional(),
+      name: z.string().describe(`Artifact filename shown in Dispatch. ${WRITE_RECIPIENTS_RULE}`),
+      path: z
+        .string()
+        .describe(`Local path to the file to upload. ${WRITE_RECIPIENTS_RULE}`)
+        .optional(),
       content: z
         .string()
         .describe(
@@ -3179,7 +3191,7 @@ export const dispatchToolSpecs = [
     description:
       "Search every issue, document, comment, ask, and message for a keyword or phrase and get deep links. " +
       "Use it before creating an issue or a design document, and to find where a word was written. " +
-      'Websearch syntax: "quoted phrase", -excluded, OR. ' +
+      'Websearch syntax: "quoted phrase", -excluded, OR. Use two or three words: the subject and what is wrong. Each word must match. With no hits, remove a word before adding one. Try two or three wordings. OR searches alternatives, for example "reviewer threads OR review comments". ' +
       "Each kind of content is ranked on its own and the lists are merged, so the top holds the best " +
       "issue, document, ask, comment and message; an issue key searched alone lists that issue first. " +
       "An ask hit says whether it is answered: an answered one shows the latest answer, who gave it, " +
@@ -3198,7 +3210,9 @@ export const dispatchToolSpecs = [
           max: SEARCH_QUERY_MAX,
           maxHint: SEARCH_QUERY_HINT,
         })
-        .describe(`Keyword, phrase, or websearch expression; 2 to ${SEARCH_QUERY_MAX} characters.`),
+        .describe(
+          `Keyword, phrase, or websearch expression; 2 to ${SEARCH_QUERY_MAX} characters. Use two or three words. Each word must match. With no hits, remove a word before adding one. OR searches alternatives.`
+        ),
       project: z.string().describe("Optional project key to search within.").optional(),
       kind: z
         .array(z.enum(SEARCH_KINDS), { min: 1, max: SEARCH_KINDS.length })

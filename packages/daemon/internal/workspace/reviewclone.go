@@ -31,11 +31,13 @@ const ReviewHeadEnv = "LEGION_REVIEW_HEAD"
 // (internal/launcher): dir, its LEGION_WORKSPACE, must be the ReviewLocation of issue's workspace in
 // a state directory's layout, and that workspace's shared clone is what it is cloned from; head is
 // the head the daemon gives the reviewer (ReviewHeadEnv), "" from a daemon that gives none. A head
-// the shared clone lacks is fetched into the review clone from GitHub, at the repository the
-// layout names (the issue's recorded repository, which the runtime built the layout from), with
-// the reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers.
-// Any other dir is refused, naming it.
-func ReviewRequestFor(dir, issue, defaultBranch, head string) (ReviewRequest, error) {
+// the shared clone lacks is fetched into the review clone from the repository the layout names
+// (the issue's recorded repository, which the runtime built the layout from) at base, the git base
+// URL the daemon gives the reviewer (GitBaseURLVariable), or at GitHub where base is "", with the
+// reviewer's own GitHub credential helper (OriginWithHelper), the one its gh bundle answers, and
+// with the copy of the origin's CA bundle the shared clone keeps (keptOriginCA), where it keeps
+// one. Any other dir is refused, naming it, and so is a base ParseGitBaseURL refuses.
+func ReviewRequestFor(dir, issue, defaultBranch, head, base string) (ReviewRequest, error) {
 	shared := IssueWorkspace(dir)
 	located, err := locationOf(shared)
 	if err != nil || shared == dir {
@@ -44,16 +46,23 @@ func ReviewRequestFor(dir, issue, defaultBranch, head string) (ReviewRequest, er
 	if want, err := ReviewLocation(stateDirOf(shared), located.Repo, issue); err != nil || want != dir {
 		return ReviewRequest{}, fmt.Errorf("%s is not the reviewer's clone of %s", dir, issue)
 	}
+	var origin GitOrigin
+	if base != "" {
+		if origin.Base, err = ParseGitBaseURL(base); err != nil {
+			return ReviewRequest{}, fmt.Errorf("%s %w", GitBaseURLVariable, err)
+		}
+		origin.CAFile, _ = keptOriginCA(located.Clone)
+	}
 	return ReviewRequest{Clone: located.Clone, Dir: dir, Repo: located.Repo, Issue: issue, DefaultBranch: defaultBranch, Head: head,
-		Origin: OriginWithHelper(GitHubURL(located.Repo))}, nil
+		Origin: OriginWithHelper(origin.URL(located.Repo)).Trusting(origin)}, nil
 }
 
 // ReviewOrigin is where and how a review provision fetches the head under review straight into a
 // review clone it has just made, where the shared clone does not hold that head (reviewHead): URL,
-// the issue's recorded repository on GitHub (GitHubURL) and never a URL the shared clone's
+// the issue's recorded repository at its origin (GitOrigin.URL), and never a URL the shared clone's
 // configuration names, and the credential that fetch reads it with, made when the fetch runs and
-// removed after it. The zero ReviewOrigin names none, and its provision fetches nothing from
-// origin.
+// removed after it, which carries the origin's CA pair where Trusting gave it one. The zero
+// ReviewOrigin names none, and its provision fetches nothing from origin.
 type ReviewOrigin struct {
 	URL        string
 	credential func() (remote, error)
@@ -61,6 +70,24 @@ type ReviewOrigin struct {
 
 // IsZero is whether o names no way to origin.
 func (o ReviewOrigin) IsZero() bool { return o.credential == nil }
+
+// Trusting is o with origin's CA pair (GitOrigin.CAPair) added to the environment of each
+// credential o makes, so its fetch trusts the bundle for origin's base alone: o itself where origin
+// names no bundle, and the zero ReviewOrigin, which fetches nothing, stays zero.
+func (o ReviewOrigin) Trusting(origin GitOrigin) ReviewOrigin {
+	if _, ok := origin.CAPair(); !ok || o.IsZero() {
+		return o
+	}
+	credential := o.credential
+	return ReviewOrigin{URL: o.URL, credential: func() (remote, error) {
+		made, err := credential()
+		if err != nil {
+			return remote{}, err
+		}
+		made.env = origin.trust(made.env)
+		return made, nil
+	}}
+}
 
 // OriginWithToken is the tmux daemon's way to url: token, the repository owner's read lease,
 // asked when the fetch runs, under the shared clone's store lock as FromGitHub asks it, and handed
@@ -683,7 +710,7 @@ func restoreSharedOrigin(ctx context.Context, run Runner, dir, clone, defaultBra
 	if defaultBranch != "" {
 		branch := "refs/remotes/origin/" + defaultBranch
 		pairs = append(pairs, [2]string{"remote.origin.fetch", "+" + branch + ":" + branch})
-	} else if err := unsetFetchRefspecs(ctx, run, dir, "origin"); err != nil {
+	} else if err := unsetCloneConfig(ctx, run, dir, "remote.origin.fetch", reviewProvisionEnv); err != nil {
 		return err
 	}
 	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
@@ -821,26 +848,11 @@ func restoreGitHubRemote(ctx context.Context, run Runner, dir string, repository
 	pairs := [][2]string{{remote + ".url", GitHubURL(repository)}}
 	if defaultBranch != "" {
 		pairs = append(pairs, [2]string{remote + ".fetch", "+refs/heads/" + defaultBranch + ":refs/remotes/" + ReviewGitHubRemote + "/" + defaultBranch})
-	} else if err := unsetFetchRefspecs(ctx, run, dir, ReviewGitHubRemote); err != nil {
+	} else if err := unsetCloneConfig(ctx, run, dir, remote+".fetch", reviewProvisionEnv); err != nil {
 		return err
 	}
 	pairs = append(pairs, [2]string{remote + ".gh-resolved", "base"})
 	return replaceCloneConfig(ctx, run, dir, pairs, reviewProvisionEnv)
-}
-
-// unsetFetchRefspecs removes every fetch refspec of the review clone's remote named remote from the
-// clone's own configuration at dir, whether or not it holds one.
-func unsetFetchRefspecs(ctx context.Context, run Runner, dir, remote string) error {
-	argv := []string{"git", "--git-dir=" + filepath.Join(dir, ".git"), "config", "--unset-all", "remote." + remote + ".fetch"}
-	result, err := runCommand(ctx, run, argv, reviewProvisionEnv, dir)
-	if err := answered(argv, result, err); err != nil {
-		return err
-	}
-	// git config exits 5 where the key it is to unset is not there.
-	if result.ExitCode != 0 && result.ExitCode != 5 {
-		return commandFailure(argv, result)
-	}
-	return nil
 }
 
 // reviewTreeCommitLimit is how many of the commits from the merge base to the head, nearest the

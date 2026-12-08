@@ -695,14 +695,25 @@ var goldenWatchedWorkflows = []WatchedWorkflow{
 }
 
 // What `legion controller start` fetches with the operator's bearer: the capability, the
-// design-gate steps the deployment gates, in the order it gates them, and the project's watched
-// workflows.
+// design-gate steps the deployment gates, in the order it gates them, the project's watched
+// workflows, and the controller's repository role file and its repository's skills, which only a
+// project on the rebuilt role profile whose default repository holds them is answered.
 func TestControllerSecretResponseGolden(t *testing.T) {
 	golden(t, "controller-secret.json", ControllerSecretResponse{
 		Secret:           "Q2FwYWJpbGl0eUZvclRoZUNvbnRyb2xsZXI",
 		DesignGateSteps:  []record.DesignStep{record.DesignStepCriteria, record.DesignStepSpec},
 		WatchedWorkflows: goldenWatchedWorkflows,
+		RoleProfile:      "rebuilt",
+		RepositoryRole:   "# Controller\n\nAnswer each request in its thread.\n",
+		RepositorySkills: goldenRepositorySkills,
 	})
+}
+
+// goldenRepositorySkills are the skill files of the default repository the controller goldens
+// carry: one skill of its `.omp/skills/`, its SKILL.md and a script git holds executable.
+var goldenRepositorySkills = []RepositorySkillFile{
+	{Path: ".omp/skills/filing/SKILL.md", Content: []byte("# Filing\n\nRun scripts/file.sh.\n")},
+	{Path: ".omp/skills/filing/scripts/file.sh", Content: []byte("#!/bin/sh\n"), Executable: true},
 }
 
 // What `legion controller start` fetches for the review App's read-only tokens, one per owner,
@@ -772,6 +783,8 @@ func operatorClaim() OperatorClaim {
 		// before that pass reaches the claim, which is why the fixture pins it.
 		UpdateRound: "plugin:43",
 		UpdateHead:  "4c1b8e2a6f9d3047b5e1c8a2f6d940b3e7c5a128",
+		// The role profile its launch ran, as that launch's claim_launches row names it.
+		LaunchProfile: "rebuilt",
 		// What the daemon last saw this agent do: an `eval` call whose start it received and
 		// whose end it has not, which is the shape a turn that stopped moving leaves behind. The
 		// arguments are measured and fingerprinted, never kept (supervise.StepRecord).

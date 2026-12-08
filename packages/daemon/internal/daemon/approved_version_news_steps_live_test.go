@@ -73,8 +73,8 @@ func (r *sessionsRun) a4() (sessionsOutcome, string) {
 	root.tasks[claim.RoleArchitect] = parentStart(root.key, child.key)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(child, claim.RoleArchitect, sessionsArchitectMark)
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(child, claim.RoleArchitect)
+	r.checkArm(root, claim.RoleArchitect)
 	for _, held := range []struct {
 		member *sessionsMember
 		role   claim.Role
@@ -173,14 +173,14 @@ func parentStart(root, child string) string {
 // reviewAsParent is the a4 step's parent's review of version 2 of child's Verification document,
 // which the proof makes in the place of root's architect once the child's architect has told that
 // parent of the version. The proof posts a `dispatch comment` on the child as the parent's own
-// session. Its first line follows skill://legion-architect/references/decomposition.md
-// ("Reviewing a child's spec"): it names the child and the root in words with a link to each
-// (sessionsParentReviewLine). Its second line is `Verification document v2`, followed by the
-// reason. The proof then sends an Envoy message from the parent's session to the role topic of the
-// child's architect in the parent's verdict form, `<root> review of <child>: <verdict>, spec v1
-// and Verification document v2`, naming the comment. If the comment does not read back as an
-// approval (sessionsApprovedReview) or the listener refuses the message, the run reports a
-// harness failure. It returns the comment's body.
+// session, as the parent's prompt tells it to (packages/daemon/internal/prompts/roles/architect.md,
+// "Review each version of a child's spec"). Its first line names the child and the root in words
+// with a link to each (sessionsParentReviewLine). Its second line is `Verification document v2`,
+// followed by the reason. The proof then sends an Envoy message from
+// the parent's session to the role topic of the child's architect in the parent's verdict form,
+// `<root> review of <child>: <verdict>, spec v1 and Verification document v2`, naming the comment.
+// If the comment does not read back as an approval (sessionsApprovedReview) or the listener
+// refuses the message, the run reports a harness failure. It returns the comment's body.
 func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 	t := r.t
 	t.Helper()
@@ -225,9 +225,10 @@ func (r *sessionsRun) reviewAsParent(child, root *sessionsMember) string {
 }
 
 // publishedBy reads the transcript of the architect named who for its envoy_publish of the change
-// to the role topic of role on member, which the architect's prompt asks for
-// (prompts/go/architect-common.md). It prints the call it found as evidence and answers "", or
-// answers why the step failed.
+// to the role topic of role on member, which an architect's own prompt asks it for
+// (packages/daemon/internal/prompts/roles/architect-child.md, "Tell your workers of each approved
+// version"). It prints the call it found as evidence and answers "", or answers why the step
+// failed.
 func (r *sessionsRun) publishedBy(architect sessionsTranscript, who string, member *sessionsMember, role claim.Role, change []string) string {
 	r.t.Helper()
 	topic := notify.RoleTopicPrefix + string(r.token(member, role))
@@ -255,7 +256,7 @@ func (r *sessionsRun) off() (sessionsOutcome, string) {
 	root.tasks[claim.RoleImplementer] = holderStart(root.key, phase.Retro)
 	child.tasks[claim.RoleReviewer] = holderStart(child.key, phase.Reviewing)
 	r.boot()
-	r.checkArm(root, claim.RoleArchitect, sessionsArchitectMark)
+	r.checkArm(root, claim.RoleArchitect)
 	if !r.settled(root, claim.RoleImplementer) || !r.settled(child, claim.RoleReviewer) {
 		return sessionsSetup, "a holder did not end its start turn within the run's bound"
 	}
@@ -349,8 +350,8 @@ func (r *sessionsRun) answers() (sessionsOutcome, string) {
 	}
 	r.boot()
 	for _, member := range []*sessionsMember{stale, current} {
-		r.checkArm(member, claim.RoleArchitect, sessionsArchitectMark)
-		r.checkArm(member, claim.RoleReviewer, sessionsWorkerMark)
+		r.checkArm(member, claim.RoleArchitect)
+		r.checkArm(member, claim.RoleReviewer)
 		for _, role := range member.roles {
 			if !r.settled(member, role) {
 				return sessionsSetup, fmt.Sprintf("the %s of %s did not end its start turn within the run's bound", role, member.key)

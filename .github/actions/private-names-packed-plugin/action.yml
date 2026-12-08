@@ -9,10 +9,17 @@ description: >-
   (PRIVATE_NAME_SCAN_ROOT). The check reports and matches each path from its scan root, and the
   vendored NATS client's exception is a path, packages/claude-envoy/dist/envoy-channel.js, so the
   two sit at that path below it; and the checkout is never written, so in the job that packed the
-  tarball the check reads the tarball, not the build tree the pack read. It runs with the
-  deployment's term list where its caller holds it and public-only where it does not. It runs
-  that shell script, tar and mkdir and nothing else, so it brings no dependency code into the job
-  that calls it (.github/scripts/check-release-credentials.sh reads these steps).
+  tarball the check reads the tarball, not the build tree the pack read. It leaves out of that
+  tree, and so out of the scan, the skills/ directory of each role's superpowers and
+  compound-engineering plugin (legion/roles/<role>/<package>/skills): scripts/build.ts copies
+  those skills from the community packages' pinned releases in node_modules, unchanged but for one
+  frontmatter line of a skill Legion's prompts load, so they are third-party text Legion does not
+  write, where an ordinary English word can match a rule. Every file Legion writes is still laid
+  out and checked: dist/, legion/'s own skills, agents and hooks, each role's legion plugin, and
+  every generated .claude-plugin/plugin.json manifest. It runs with the deployment's term list
+  where its caller holds it and public-only where it does not. It runs that shell script, tar and
+  mkdir and nothing else, so it brings no dependency code into the job that calls it
+  (.github/scripts/check-release-credentials.sh reads these steps).
   ci-job-claude-envoy.yaml's claude-envoy job calls it with directory, over the tarball it has
   just packed, public-only, since a pull request's own workflow files run it; release.yaml's
   claude_envoy_names calls it with artifact and the list, from the release Environment. Each
@@ -60,7 +67,9 @@ runs:
         path: ${{ runner.temp }}/private-names-packed-plugin/artifact
 
     # The tarball's two directories go below this action's own tree, never into the checkout,
-    # where the job that packed the tarball holds the build tree the pack read.
+    # where the job that packed the tarball holds the build tree the pack read. Each role's
+    # superpowers/skills and compound-engineering/skills, the community packages' own skills that
+    # scripts/build.ts copies from node_modules, stay in the tarball (the description says why).
     - name: Lay the packed plugin's dist/ and legion/ out at their repository path
       shell: bash
       env:
@@ -78,7 +87,7 @@ runs:
         if [ ${#tarballs[@]} -ne 1 ] || [ ! -f "${tarballs[0]}" ]; then
           echo "::error::$source_name holds no single sjawhar-claude-envoy tarball"; exit 1
         fi
-        mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 package/dist package/legion
+        mkdir -p "$TREE" && tar -xzf "${tarballs[0]}" -C "$TREE" --strip-components=1 --wildcards --exclude='package/legion/roles/*/superpowers/skills' --exclude='package/legion/roles/*/compound-engineering/skills' package/dist package/legion
 
     # From the tree's root, the scan root, so each path the check reports and matches is the
     # repository path the vendored client's exception names; with path arguments the check reads

@@ -23,6 +23,8 @@ GATE = gate("test", "test", runs=[
      "`scripts/third-party-notices.test.ts#lists the typeface the Dispatch web app ships, with the SIL Open Font License's text` "
      "resolves the font file's path, lists that directory and reads the package.json and LICENSE.txt in it"),
     ("scripts/third-party-notices.ts", "`scripts/third-party-notices.test.ts#thirdPartyNotices` and `scripts/third-party-notices.test.ts#the command lists every package any of its metafiles names, one bundle's alone included` imports it and runs it"),
+    ("scripts/bundled-dependencies.test.ts", at("test", "Test third-party notices")),
+    ("scripts/bundled-dependencies.ts", "`scripts/bundled-dependencies.test.ts#bundledDependencyRoots` imports it"),
     ("scripts/semantic-line-breaks.test.ts", at("test", "Test the semantic line-break checker")),
     ("scripts/semantic-line-breaks.ts", "`scripts/semantic-line-breaks.test.ts#Bun.spawnSync` spawns it as `scripts/semantic-line-breaks.test.ts#SCRIPT`"),
     ("scripts/e2e/**", f"{at('test', E2E_LIB_TESTS)}; "
@@ -43,16 +45,10 @@ GATE = gate("test", "test", runs=[
                                                          "`scripts/e2e/lib/dispatch-keyed-comment.test.ts#routeAnswer` import "
                                                          "packages/envoy-client/test/route-answers.ts, whose `packages/envoy-client/test/route-answers.ts#document` reads it"),
     ("scripts/dispatch/**", at("test", "Test the Dispatch census script")),
-    ("scripts/approval-eval/**", at("test", "Test the approval-eval statistics")),
     ("scripts/search-measure/**", f"{at('test', 'Test the search-measure helpers')}: pg_test.py imports pg.py; stream_test.py imports harvest.py, load_fixture.py, corpus.py, dispatch_read.py and pg.py; measure_test.py runs run_search.py and analyze.py against a stand-in Dispatch; quality_set_test.py checks score_set.py and the frozen-set reader; quality_run_test.py checks saved runs against a stand-in Dispatch; quality_score_test.py checks measures, comparisons and item exclusions; quality_judge_test.py checks judge prompts, gateway calls and judgments versions; quality_outcome_test.py checks the production command, baseline comparisons and date exclusions; quality_gate_test.py checks both modes, verdict thresholds, rank losses and record history; quality_candidates_test.py runs quality_candidates.py against a stand-in Dispatch and a stand-in dispatch command; dispatch_read_test.py runs dispatch_read.py's reads through a stand-in dispatch proxy socket with no bearer and against a stand-in Dispatch with a bearer"),
     (f"{ENVOY}/scripts/fixtures/pg-url.json", f"{at('test', 'Test the search-measure helpers')}: `scripts/search-measure/pg_test.py#CORPUS` reads it"),
-    ("skills/approval-review/references/never-decide.md",
-     f"{at('test', 'Test the approval-eval statistics')}: `scripts/approval-eval/never-decide.ts#neverDecideDefinition` reads "
-     "it, through `scripts/approval-eval/refusals.ts#refusalRun`, which `scripts/approval-eval/__tests__/refusals.test.ts#the refusal run` runs"),
     (f"{DAEMON}/docker/worker.Dockerfile",
      f"{at('test', E2E_LIB_TESTS)}: `scripts/e2e/lib/tar-pin-verdict.test.ts#workerDockerfile` parses its three ARG TAR_ lines"),
-    (f"{DAEMON}/internal/daemon/approved_version_news_sessions_live_test.go",
-     "`scripts/e2e/lib/approved-version-news-runs.test.ts#newsMarks` reads its news marks, and `scripts/e2e/lib/approved-version-news-runs.test.ts#sessionsFile` names it among the files the test copies into the scratch checkout"),
     (f"{DAEMON}/internal/daemon/approved_version_news_live_test.go",
      "`scripts/e2e/lib/approved-version-news-runs.test.ts#partOneDriverFiles` names it among the files the test copies into the scratch checkout"),
     (f"{DAEMON}/internal/daemon/approved_version_news_part_one_steps_live_test.go",

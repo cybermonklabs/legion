@@ -38,7 +38,8 @@ It drops nothing and deletes no version row, so the daemons of this release that
 The earlier release names none of the columns or the table, and its `Migrate` applies only the migrations that it embeds, so it passes over this migration's version row.
 
 The way back tells nobody, because it runs in SQL with the daemon stopped.
-So after it, read each gated tree's steps (`legion state`), and tell the merger of a tree whose step the way back closed that its merge waits until that step stands open again.
+So after it, read each gated tree's steps (`legion state`), and tell the root architect and the phase workers of a tree whose step the way back closed that the step's newest version is with its reviewer.
+A merger already at work goes on, and the daemon holds the start of a merger that has not started until that step stands open again.
 
 **A boot of this release after an earlier release's boot returns the project's rows to version mode.**
 Before it applies any fact, the reconcile and the catch-up of the events since the last boot included, each boot of this release with the workflow writes its `daemon_boot` row and its row in `design_gate_verdict_boots` in one transaction.

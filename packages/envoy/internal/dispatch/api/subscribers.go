@@ -70,11 +70,15 @@ const subscriberSubjectSuffix = ".marker"
 // the listener filters a session's consumer on both forms of each topic, so a
 // session following an issue in the form naming its project receives that
 // issue's events and is its subscriber, as one following the old form is.
+func topicMatchesSubject(topic, subject string) bool {
+	return slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, subject) })
+}
+
 func matchingTopics(topics []string, base string) []string {
 	candidate := base + subscriberSubjectSuffix
 	matched := make([]string, 0, len(topics))
 	for _, topic := range topics {
-		if slices.ContainsFunc(contracts.TopicForms(topic), func(form string) bool { return routing.Match(form, candidate) }) {
+		if topicMatchesSubject(topic, candidate) {
 			matched = append(matched, topic)
 		}
 	}

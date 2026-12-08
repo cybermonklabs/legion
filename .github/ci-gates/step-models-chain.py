@@ -25,7 +25,8 @@ GATE = gate("step_models_chain", STEP_MODELS_CHAIN_JOB, runs=[
     # of internal/daemon the e2e tag builds. A -run leaves a test out of the run, never out of the
     # build.
     pinned_step(STEP_MODELS_CHAIN_JOB, STEP_MODELS_CHAIN_STEP, DAEMON, STEP_MODELS_CHAIN_SCRIPT, [
-        (DAEMON, [f"./{STEP_MODELS_CHAIN_PACKAGE}/"], "go test -tags e2e -run over the package the two tests are in",
+        (DAEMON, [f"./{STEP_MODELS_CHAIN_PACKAGE}/"],
+         "go test -tags e2e -run over the package the chain's two tests and the stand-ins' unit tests are in",
          {"tags": "e2e"}),
     ]),
 ], reads=reads(

@@ -33,6 +33,14 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                "started by rig.sh's start_dispatch for each run's own Dispatch, each run of "
                f"`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#a kept notice` in {at('pi-legion', 'Test pi-legion')}",
                ENVOY, ["./cmd/dispatch"], mode="build"),
+    # The open-records cases of controller-start-omp.test.ts each start a real Dispatch server of
+    # this tree on the job's Postgres service (LEGION_E2E_DISPATCH_STACK on the test step).
+    script_run("packages/envoy-client/test/dispatch-stack.ts",
+               'packages: ["./cmd/dispatch"],',
+               "the packages that rig hands buildGoBinaries, run by the open-records cases of "
+               f"`packages/pi-legion/extensions/controller-start-omp.test.ts#dispatchStackEnabled` in {at('pi-legion', 'Test pi-legion')}",
+               ENVOY, ["./cmd/dispatch"], mode="build"),
+    ceiling_run("pi-legion"),
 ], reads=reads(
     ("packages/pi-legion/**", f"{at('pi-legion', 'Test pi-legion')} in packages/pi-legion"),
     ("packages/pi-envoy/**", "`packages/pi-legion/extensions/legion.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion.test.ts#envoyEntry` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntryDefault` and `packages/pi-legion/extensions/legion-role-claim.test.ts#envoyEntry` import ../../pi-envoy/extensions/envoy; `packages/pi-shared/test/omp-harness.ts#runLegionPane` loads it"),
@@ -42,6 +50,13 @@ GATE = gate("pi_legion", "pi-legion", runs=[
                                                        "imports @legion/envoy-client/test/subscribe-answer, and "
                                                        "`packages/pi-shared/test/omp-harness.ts#consumerDelivery`, which this "
                                                        "package's omp tests drive, imports it too"),
+    ("packages/envoy-client/test/dispatch-stack.ts", "`packages/pi-legion/extensions/controller-start-omp.test.ts#startDispatchStack` "
+                                                     "imports it from @legion/envoy-client/test/dispatch-stack"),
+    ("packages/envoy-client/test/envoy-stack.ts", "`packages/envoy-client/test/dispatch-stack.ts#buildGoBinaries` imports it from ./envoy-stack"),
+    ("packages/envoy-client/test/dispatch-cli-live.ts", "`packages/pi-legion/extensions/controller-start-omp.test.ts#useDispatchCliDirectories` "
+                                                        "imports it from @legion/envoy-client/test/dispatch-cli-live"),
+    ("packages/envoy-client/bin/dispatch.ts", "`packages/envoy-client/test/dispatch-cli-live.ts#COMMAND` runs it as the dispatch CLI "
+                                              "the open-records cases of controller-start-omp.test.ts file and close the controller's records with"),
     ("packages/envoy-client/test/keyed-layer.ts", "`packages/pi-shared/test/omp-harness.ts#keyedLayer`, which this package's "
                                                   "omp tests drive and its typecheck compiles, serves its stand-in "
                                                   "behind keyedLayer"),
@@ -69,9 +84,8 @@ GATE = gate("pi_legion", "pi-legion", runs=[
     ("scripts/pi-plugin-prepack.sh", "`packages/pi-shared/test/skills-guard.ts#PREPACK_SCRIPT` and `packages/pi-shared/test/skills-guard.ts#stageSkills`; `packages/pi-legion/package.json#prepack`, which the pack of `packages/pi-legion/scripts/prepack.test.ts#packs from a copy` runs"),
     ("scripts/daemon-contract.sh", "`scripts/e2e/lib/pack-plugin.sh#$root/scripts/daemon-contract.sh` writes its number into the packed manifest, which `packages/pi-legion/scripts/prepack.test.ts#packs from a copy` holds to `daemonContract`"),
     ("scripts/third-party-notices.ts", "`scripts/pi-plugin-prepack.sh#$root/scripts/third-party-notices.ts`"),
+    ("scripts/bundled-dependencies.ts", "`scripts/pi-plugin-prepack.sh#$root/scripts/bundled-dependencies.ts` lists the packages the tarball bundles whole, for the notices and the modes, in the pack of `packages/pi-legion/scripts/prepack.test.ts#packs from a copy`"),
     (f"{DAEMON}/internal/prompts/**/*.md", "`packages/pi-legion/src/skills-guard.test.ts#promptsRoot` is a root of the skill:// links `packages/pi-legion/src/skills-guard.test.ts#skillLinks` reads"),
-    ("docs/site/src/content/docs/legion/concepts.md", "`packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
-    ("docs/site/src/content/docs/legion/troubleshooting.md", "`packages/pi-legion/src/skills-guard.test.ts#the guides say only a review that requests changes counts a round` reads it"),
     ("scripts/e2e/lib/**", "`packages/pi-legion/scripts/skill-scenarios/rig.test.ts#scriptFunctions`, imported from scripts/e2e/lib/script-functions, and `packages/pi-legion/scripts/skill-scenarios/rig.test.ts#loopbackDsn`, which the services_up row sources; `packages/pi-legion/scripts/skill-scenarios/rig.sh#$root/scripts/e2e/lib/rig.sh` sources scripts/e2e/lib/rig.sh; `packages/pi-legion/scripts/prepack.test.ts#scripts/e2e/lib/pack-plugin.sh` packs with it"),
     ("scripts/sessions/archive.ts", "`packages/pi-legion/scripts/skill-scenarios/rebuild.ts#archivedTranscript` imports it, which `packages/pi-legion/scripts/skill-scenarios/rebuild-session-archive.test.ts#sessionStoreRead` runs"),
     ("scripts/sessions/__tests__/archive-stand-in.ts", "`packages/pi-legion/scripts/skill-scenarios/rebuild-session-archive.test.ts#StandInArchive` and `packages/pi-legion/scripts/skill-scenarios/rebuild-session-archive.test.ts#serveBucket` import it"),
@@ -86,6 +100,7 @@ GATE = gate("pi_legion", "pi-legion", runs=[
 ) + envoy_client_dep("packages/pi-legion/tsconfig.json paths @legion/envoy-client/*; scripts/skill-scenarios/*.ts "
                      "import @legion/envoy-client/*")
   + install_jj("pi-legion") + install_omp("pi-legion") + setup_go("pi-legion", f"{DAEMON}/go.mod")
+  + ceiling_reads("pi-legion") + service_settings_reads("pi-legion")
   + bun_job("pi-legion") + bun_test_run("pi-legion", "Test pi-legion"))
 GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/pmdoc/**', "filter pi_legion held packages/envoy/internal/dispatch/pmdoc/** by hand before the filters were computed: it selected 277 file(s) no other read of this gate declares", but=('**/*_test.go',)),

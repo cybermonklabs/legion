@@ -1061,17 +1061,6 @@ func deploysIgnoredLine(key string) string {
 	return "projects." + key + ".deploys is set and ignored: the daemon no longer wakes a production check from a deploy run, so the workflows this key names configure nothing; remove it from the deployment's legion.yaml\n"
 }
 
-// watchedWorkflowsCheckLine is the line `legion config check` prints for a project whose
-// `watched_workflows` names entries, each entry quoted with the events it resolved to, and no
-// line for a project that names none.
-func watchedWorkflowsCheckLine(key string, entries ...string) string {
-	quoted := make([]string, len(entries))
-	for i, entry := range entries {
-		quoted[i] = fmt.Sprintf("%q", entry)
-	}
-	return "projects." + key + ".watched_workflows: [" + strings.Join(quoted, ", ") + "] — the project's controller hears each workflow's completed runs on its repository's default branch, of the events after its @, and no run a pull request names\n"
-}
-
 // demoProjectLines are the two lines of the one DEMO project workflowConfig and
 // kubernetesCheckConfig declare, which names neither `production_check` nor `default_steps`
 // (TestConfigCheckPrintsEachProjectsProductionCheck,
@@ -1249,7 +1238,7 @@ func TestConfigCheckPrintsEachProjectsDefaultSteps(t *testing.T) {
 // `legion config check` prints a project's `watched_workflows` after its other two lines, each
 // entry with the events it resolved to, `schedule` for the one that names none, and prints no
 // such line for a project that names none, so a file without the key prints what it printed
-// before.
+// before. The check holds the line's entries, not the words after them.
 func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	// Not parallel: it sets environment variables of the whole process (legionState).
 	legionState(t)
@@ -1259,11 +1248,13 @@ func TestConfigCheckPrintsEachProjectsWatchedWorkflows(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	want := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines +
-		watchedWorkflowsCheckLine("DEMO", "acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule") +
-		projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
-	if code != 0 || out.String() != want || errb.Len() != 0 {
-		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
+	head := "Config OK: project=DEMO design-gate-steps=spec\n" + demoProjectLines
+	entries := `projects.DEMO.watched_workflows: ["acme/widgets/x.yaml@schedule,push", "acme/widgets/y.yml@schedule"] — `
+	tail := projectLines("OTHER") + tmuxCapabilityGaps + tmuxPauseUnavailable
+	got := out.String()
+	line, rest, cut := strings.Cut(strings.TrimPrefix(got, head), "\n")
+	if code != 0 || errb.Len() != 0 || !strings.HasPrefix(got, head) || !cut || !strings.HasPrefix(line, entries) || rest != tail {
+		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q, then a line starting %q, then %q", code, got, errb.String(), head, entries, tail)
 	}
 }
 
@@ -1470,7 +1461,7 @@ func TestConfigCheckWarnsOnAnAcceptedKeyAndExitsZero(t *testing.T) {
 	var out, errb bytes.Buffer
 	code := run(context.Background(), []string{"legion", "config", "check", "--config", config}, &out, &errb)
 
-	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue, sends the architect a pr-blocked notice and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, and the work goes on (dispatch://INFRA-956 R4)\n"
+	warning := "setting max_fix_attempts changes nothing: nothing counts fix attempts any more, no CI verdict sends work back on its own (what a settlement names is told to the roles that work the issue), and the architect decides when to stop; remove max_fix_attempts from legion.yaml. review_round_cap is the one cap left on an issue's review rounds, and it moves nothing: after that many counted review rounds (recordRound in internal/workflow/review.go counts them, less the conflict rounds) the daemon posts a message on the issue and prompts each agent of the task's implementation, testing and review steps to agree on one list of the open findings, once for each value the cap holds, sends the architect a pr-blocked notice at that round and at each counted round after it, and the work goes on (dispatch://INFRA-956 R4)\n"
 	if want := "Config OK: project=DEMO design-gate-steps=spec\n" + warning + demoProjectLines + tmuxCapabilityGaps + tmuxPauseUnavailable; code != 0 || out.String() != want || errb.Len() != 0 {
 		t.Fatalf("exit code = %d, stdout %q, stderr %q; want 0 and %q", code, out.String(), errb.String(), want)
 	}

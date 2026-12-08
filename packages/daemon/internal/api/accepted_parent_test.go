@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 )
@@ -127,20 +129,147 @@ func TestRerunChildIsRefusedUnderAnAcceptedAncestor(t *testing.T) {
 // The refusal under an accepted ancestor names the ancestor's head as the head the last step of
 // its task passed, which is true of every plan: an issue stands in retro or merging
 // (record.Accepted) only once its task's last step has passed, whatever that step is, while a
-// plan with no reviewer step (`implementer tester`) has no reviewed head at all.
+// plan with no reviewer step (`implementer tester`) has no reviewed head at all. The sentence is
+// the daemon's to word, so this holds the refusal to its status and code and to what it changed:
+// nothing, no Dispatch write and the child still out of the workflow.
 func TestTheRefusalUnderAnAcceptedAncestorNamesTheHeadItsLastStepPassed(t *testing.T) {
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	ownersBacklog(t, h, handlers, statuses, architect, statusChild)
 	acceptPhase(t, h, statusRoot, phase.Retro)
+	writes := len(statuses.writes)
 
-	message := refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil),
+	refused(t, h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil),
 		http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
-	want := statusChild + " is beneath " + statusRoot + ", whose head the last step of its task passed and the daemon has already accepted, and work entering the workflow beneath " +
-		statusRoot + " now would let it merge a head that does not carry that work; run it again once " + statusRoot + " has closed, where " + statusRoot + " is not the tree's root"
-	if message != want {
-		t.Fatalf("the refusal = %q, want %q", message, want)
+	if len(statuses.writes) != writes {
+		t.Fatalf("Dispatch writes of the refused rerun = %#v, want none", statuses.writes[writes:])
 	}
+	if got := recordedChild(t, h, statusChild); got == nil || got.Phase != phase.Done {
+		t.Fatalf("%s after the refused rerun = %#v, want it still out of the workflow at phase done", statusChild, got)
+	}
+}
+
+// The refusal under an accepted root names a remedy the root's own record allows, and that remedy
+// is taken. Waiting for the root to close is none: a root that closes lingers, and a lingering
+// tree runs no child again (TREE_LINGERING). The architect's own move back of its root is refused
+// outside accepting, so the refusal names the role that works the root's retro or merge and the
+// operation that role makes; that role's move back is taken, and the rerun after it is taken too.
+// The root walks a real plan task that stands at its retro or merge place, so the role the
+// workflow takes the move from is the one the task's running step names. A root held from retro
+// stands in a phase no role runs: the implementer's move back of it is refused until the root's
+// architect retries the hold, and taken after.
+func TestTheRoleWorkingAnAcceptedRootMovesItBackAndTheRerunIsTaken(t *testing.T) {
+	steps := []struct {
+		role, key string
+		typ       plan.Type
+		agent     claim.Agent
+	}{
+		{role: "implementer", typ: plan.TypeImplementation, agent: "implementer"},
+		{role: "reviewer", typ: plan.TypeReview, agent: "reviewer"},
+	}
+	implementing := record.TaskPlace{Kind: record.PlaceStep, Position: 1}
+	// seed is the live tree with its child out of the workflow by its architect's backlog, and its
+	// root's one task a at place, its retro or its merge; held holds the task there, as a failed
+	// claim does.
+	seed := func(t *testing.T, place string, held bool) (*harness, liveClaim) {
+		t.Helper()
+		h, handlers, statuses := statusHarness(t)
+		architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
+		ownersBacklog(t, h, handlers, statuses, architect, statusChild)
+		seedOwnerActPlan(t, h, statusRoot, ownerActTaskSeed{id: "a", steps: steps, state: record.TaskRunning, place: 1})
+		if err := store.Transact(context.Background(), h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+			records := record.NewStore()
+			if err := records.MoveTask(ctx, tx, statusRoot, 1, "a", record.TaskPlace{Kind: place}, record.TaskRunning); err != nil || !held {
+				return err
+			}
+			return records.HoldTask(ctx, tx, statusRoot, 1, "a", "")
+		}); err != nil {
+			t.Fatalf("move task a of %s to its %s: %v", statusRoot, place, err)
+		}
+		return h, architect
+	}
+	rerun := func(t *testing.T, h *harness, architect liveClaim) *httptest.ResponseRecorder {
+		t.Helper()
+		return h.request(http.MethodPost, "/legion/v1/children/rerun", map[string]any{"grantId": architect.grant(t), "issue": statusChild}, nil)
+	}
+	// moveBack is grant's request_backward_move of the root to implementing: an architect's names
+	// the root as issue, and a phase worker's names none, since it moves its own issue.
+	moveBack := func(t *testing.T, h *harness, grant, issue string) *httptest.ResponseRecorder {
+		t.Helper()
+		body := map[string]any{"grantId": grant, "to": "implementing", "reason": statusChild + " runs again beneath it"}
+		if issue != "" {
+			body["issue"] = issue
+		}
+		return h.request(http.MethodPost, "/legion/v1/phase/backward", body, nil)
+	}
+	// movedBackAndRerun fails unless role's move back of the root through grant is taken, puts task a
+	// at its implementing step, and lets the rerun of the child be taken.
+	movedBackAndRerun := func(t *testing.T, h *harness, architect liveClaim, role claim.Role, grant string) {
+		t.Helper()
+		if recorder := moveBack(t, h, grant, ""); recorder.Code != http.StatusOK {
+			t.Fatalf("the %s's move of %s back = %d %s, want 200", role, statusRoot, recorder.Code, recorder.Body)
+		}
+		if got := planTasksOf(t, h, statusRoot)["a"]; got.Place != implementing {
+			t.Fatalf("task a of %s after the %s's move back = %+v, want it at its implementing step", statusRoot, role, got)
+		}
+		if recorder := rerun(t, h, architect); recorder.Code != http.StatusOK {
+			t.Fatalf("rerun once %s moved back = %d %s, want 200", statusRoot, recorder.Code, recorder.Body)
+		}
+		if got := recordedChild(t, h, statusChild); got == nil || got.Phase == phase.Done {
+			t.Fatalf("%s after the rerun = %#v, want it back in the workflow", statusChild, got)
+		}
+	}
+
+	for _, tc := range []struct {
+		at    phase.Phase
+		place string
+		role  claim.Role
+	}{
+		{at: phase.Retro, place: record.PlaceRetro, role: claim.RoleImplementer},
+		{at: phase.Merging, place: record.PlaceMerge, role: claim.RoleMerger},
+	} {
+		t.Run(string(tc.at), func(t *testing.T) {
+			h, architect := seed(t, tc.place, false)
+			acceptPhase(t, h, statusRoot, tc.at)
+
+			message := refused(t, rerun(t, h, architect), http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
+			for _, next := range []string{string(tc.role), "request_backward_move"} {
+				if !strings.Contains(message, next) {
+					t.Fatalf("the refusal under a root in %s says %q, want it to name %s, which the next call needs", tc.at, message, next)
+				}
+			}
+
+			// The architect's own move back is refused outside accepting, and moves nothing.
+			refused(t, moveBack(t, h, architect.grant(t), statusRoot), http.StatusConflict, "BACKWARD_REFUSED")
+			if got := readIssue(t, h, statusRoot); got.Phase != tc.at {
+				t.Fatalf("%s after the architect's refused move back stands in %s, want %s", statusRoot, got.Phase, tc.at)
+			}
+
+			movedBackAndRerun(t, h, architect, tc.role, newLiveClaim(t, h, statusRoot, tc.role).grant(t))
+		})
+	}
+
+	t.Run("held from retro", func(t *testing.T) {
+		h, architect := seed(t, record.PlaceRetro, true)
+		holdFrom(t, h, statusRoot, phase.Retro)
+
+		message := refused(t, rerun(t, h, architect), http.StatusConflict, "CHILD_UNDER_ACCEPTED_PARENT")
+		if !strings.Contains(message, "retry_or_escalate") {
+			t.Fatalf("the refusal under a root held from retro says %q, want it to name retry_or_escalate, which the next call needs", message)
+		}
+		implementer := newLiveClaim(t, h, statusRoot, claim.RoleImplementer)
+		refused(t, moveBack(t, h, implementer.grant(t), ""), http.StatusConflict, "BACKWARD_REFUSED")
+
+		retry := map[string]any{"grantId": architect.grant(t), "issue": statusRoot, "decision": "retry",
+			"reason": "Move " + statusRoot + " back to implementing with request_backward_move, so " + statusChild + " can run again."}
+		if recorder := h.request(http.MethodPost, "/legion/v1/phase/retry", retry, nil); recorder.Code != http.StatusOK {
+			t.Fatalf("the architect's retry of %s's hold = %d %s, want 200", statusRoot, recorder.Code, recorder.Body)
+		}
+		if got := readIssue(t, h, statusRoot); got.Phase != phase.Retro {
+			t.Fatalf("%s after the retry stands in %s, want retro", statusRoot, got.Phase)
+		}
+		movedBackAndRerun(t, h, architect, claim.RoleImplementer, implementer.grant(t))
+	})
 }
 
 // A6. release_children is refused the same way, for a child Dispatch holds in backlog that the

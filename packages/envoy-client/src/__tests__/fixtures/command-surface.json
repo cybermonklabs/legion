@@ -1228,6 +1228,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {
@@ -1418,7 +1419,7 @@
       "text": [
         "Created DSP-216: Native workspace → http://dispatch.test/issues/DSP-216; assigned to person@example.com",
         "No related-item check was made: the server sent no check result. Search before you rely on this being new: dispatch search --project DSP --query 'Native workspace'",
-        "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `dispatch` skill, \"Architecture components\", to attach it to the parts it changes or mark it as non-architectural with a reason."
+        "Project DSP has an architecture model, but this issue is not linked to any of its current components. Review the `using-dispatch` skill to attach it to the parts it changes or mark it as non-architectural with a reason."
       ]
     },
     {
@@ -3049,6 +3050,7 @@
             "Accept": "application/json",
             "Authorization": "Bearer secret",
             "Content-Type": "application/json",
+            "Prefer": "return=representation; include=\"dispatch-recipients\"",
             "User-Agent": "dispatch-client/0.1.0"
           },
           "body": {

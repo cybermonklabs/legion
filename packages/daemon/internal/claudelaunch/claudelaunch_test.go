@@ -6,6 +6,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/legion/daemon/internal/claim"
 )
 
 var testPaths = Paths{Legion: "/opt/legion/bin/legion", Claude: "/usr/local/bin/claude", PluginDir: "/opt/legion/claude-envoy"}
@@ -14,11 +16,13 @@ var testPaths = Paths{Legion: "/opt/legion/bin/legion", Claude: "/usr/local/bin/
 // the bridge around `claude -p` in stream-json both ways (--verbose, which stream-json output
 // requires) re-emitting each user message it takes (--replay-user-messages), its thinking
 // summarized so the pane and the Agents page are shown it (--thinking-display summarized), every
-// permission granted, only the configured MCP server, both plugin directories, the session, and
-// the system prompt as the path of the file the runtime wrote it to, never its text.
+// permission granted, only the configured MCP server, the claude-envoy plugin and the role's own
+// generated plugins — Legion's and each community package's under its own plugin name, each
+// carrying the skills of the role's row — the session, and the system prompt as the path of the
+// file the runtime wrote it to, never its text.
 func TestArgv(t *testing.T) {
 	session := "11111111-2222-4333-8444-555555555555"
-	got := Argv(testPaths, Args{MCPConfig: "/state/claude-mcp.json", Session: session, PromptFile: "/state/system-prompt.md"})
+	got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: session, PromptFile: "/state/system-prompt.md"})
 	want := []string{
 		"/opt/legion/bin/legion", "claude-bridge", "--", "/usr/local/bin/claude",
 		"-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose",
@@ -27,14 +31,16 @@ func TestArgv(t *testing.T) {
 		"--permission-mode", "bypassPermissions",
 		"--strict-mcp-config", "--mcp-config", "/state/claude-mcp.json",
 		"--plugin-dir", "/opt/legion/claude-envoy",
-		"--plugin-dir", "/opt/legion/claude-envoy/legion",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/legion",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/superpowers",
+		"--plugin-dir", "/opt/legion/claude-envoy/legion/roles/tester/compound-engineering",
 		"--session-id", session,
 		"--append-system-prompt-file", "/state/system-prompt.md",
 	}
 	if strings.Join(got, " ") != strings.Join(want, " ") {
 		t.Errorf("fresh:\n%q\nwant\n%q", got, want)
 	}
-	resumed := Argv(testPaths, Args{MCPConfig: "/state/claude-mcp.json", Session: session, Resume: true, PromptFile: "/state/system-prompt.md"})
+	resumed := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: session, Resume: true, PromptFile: "/state/system-prompt.md"})
 	if at := slices.Index(resumed, "--resume"); at < 0 || at+1 == len(resumed) || resumed[at+1] != session || slices.Contains(resumed, "--session-id") {
 		t.Errorf("resumed = %q, want --resume %s and no --session-id", resumed, session)
 	}
@@ -42,7 +48,7 @@ func TestArgv(t *testing.T) {
 
 // A role whose spec names a model runs it on Claude Code: the command names `--model <model>`.
 func TestClaudeCodeRunsADeploymentRoleWithItsModel(t *testing.T) {
-	got := Argv(testPaths, Args{MCPConfig: "/state/claude-mcp.json", Session: "11111111-2222-4333-8444-555555555555",
+	got := Argv(testPaths, Args{Role: claim.RoleTester, MCPConfig: "/state/claude-mcp.json", Session: "11111111-2222-4333-8444-555555555555",
 		PromptFile: "/state/system-prompt.md", Model: "checker-model"})
 	if at := slices.Index(got, "--model"); at < 0 || at+1 == len(got) || got[at+1] != "checker-model" {
 		t.Errorf("Argv with the model checker-model = %q, want it to hold --model checker-model", got)

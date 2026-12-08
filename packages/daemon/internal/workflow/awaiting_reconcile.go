@@ -694,9 +694,10 @@ func (e *Engine) ResumeAwaitedRoot(ctx context.Context, tx pgx.Tx, root record.I
 // ResumeAwaitedRootTask is the resume task of root key's architect for the wait waiting it
 // answers, as tx reads the record now: the root's gates, from which the step in question is taken
 // (stepInQuestion) under steps, the design-gate steps the deployment gates (none is the gate off),
-// and the root's ask mirror rows. The daemon's rootTask renders it at each send of the task
-// ResumeAwaitedRoot queued, and ResumeAwaitedRoot renders it once for the entry it raises; the
-// reads are here so that every caller reads the rows the same way.
+// and the root's ask mirror rows (resumeTaskFor). The daemon's rootTask renders it at each send
+// of the task ResumeAwaitedRoot
+// queued, and ResumeAwaitedRoot renders it once for the entry it raises; the reads are here so that
+// every caller reads the rows the same way.
 func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, key string, waiting record.Awaiting, steps []record.DesignStep) (string, error) {
 	gates, err := store.GatesOf(ctx, tx, key)
 	if err != nil {
@@ -706,7 +707,20 @@ func ResumeAwaitedRootTask(ctx context.Context, tx pgx.Tx, store record.Store, k
 	if err != nil {
 		return "", err
 	}
-	return resumeTask(key, waiting, stepInQuestion(steps, gates), gates, asks[key], len(steps) > 0), nil
+	return resumeTaskFor(key, waiting, steps, gates, asks[key]), nil
+}
+
+// resumeTaskFor is the root architect's resume task, from the gates and asks the caller read.
+// A design-approved wake ends with the message that the architect now owns the work,
+// as does the design-approved notice it replaces.
+func resumeTaskFor(key string, waiting record.Awaiting, steps []record.DesignStep, gates map[record.DesignStep]record.DesignGate,
+	asks []record.RootAsk) string {
+	step := stepInQuestion(steps, gates)
+	task := resumeTask(key, waiting, step, gates, asks, len(steps) > 0)
+	if designApprovedAt(gateOf(gates, step)) {
+		task += " " + ownsTheWork
+	}
+	return task
 }
 
 // stepInQuestion is the step a resume speaks of (resumeTask): the step the person was asked about
@@ -731,6 +745,14 @@ func stepInQuestion(steps []record.DesignStep, gates map[record.DesignStep]recor
 // (applyArtifact, gateRegistered), so this resume is that root's design-approved wake: the
 // architect skill, its references and the root architect's prompt name this phrase.
 const DesignApprovedWake = "this resume is your design-approved wake"
+
+// designApprovedAt says whether a resume of the step whose gate is gate (nil for no row) is the
+// root's design-approved wake (DesignApprovedWake): the gate stands open as the tree was last told
+// it (record.ToldStanding), which is the one reading every text that says how the gate stands
+// reads (resumeTask, resumeTaskFor).
+func designApprovedAt(gate *record.DesignGate) bool {
+	return gate != nil && record.ToldStanding(*gate)
+}
 
 // resumeTask is the task an answered root's architect resumes with: what answered its wait
 // (Awaiting.AnsweredBy) and that act's own detail (Awaiting.AnsweredDetail, recorded when the wait
@@ -782,7 +804,7 @@ func resumeTask(key string, waiting record.Awaiting, step record.DesignStep, gat
 	asks []record.RootAsk, armed bool) string {
 	gate := gateOf(gates, step)
 	document := step.Document()
-	gateOpen := gate != nil && record.ToldStanding(*gate)
+	gateOpen := designApprovedAt(gate)
 	gateClosed := gate != nil && !gateOpen
 	onBasis := gateOpen && gate.OnBasis()
 	pending := gate != nil && gate.PendingOnBasis()

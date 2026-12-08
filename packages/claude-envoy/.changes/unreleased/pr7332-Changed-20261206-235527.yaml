@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Carry #7027 through the shared thermonuclear skills this plugin ships.
+  Correctness review follows defects caused by the change and the consumers it breaks.
+  Quality review treats unrelated improvements as notes while blocking unnecessary work and structural regressions.
+time: 2026-12-06T23:55:27Z
+custom:
+  Issue: pr7332

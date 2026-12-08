@@ -728,9 +728,9 @@ type windowRulesRead struct {
 }
 
 // readRules reads the default branch's rules, at most windowRulePages pages, and answers the
-// names they require: each required_status_checks context and each code_scanning rule's tools,
-// as skills/legion-worker/references/merge-gate.md reads them. A rate limit comes back as the
-// client's *githubapp.RateLimitError, which ends the repository's read (Pass).
+// names they require: each required_status_checks context and each code_scanning rule's tools.
+// A rate limit comes back as the client's *githubapp.RateLimitError, which ends the repository's
+// read (Pass).
 func (r *WindowReconcile) readRules(ctx context.Context, repo windowRepo, branch string) ([]string, error) {
 	token, err := r.github.RepositoryToken(ctx, repo.owner, repo.name)
 	if err != nil {

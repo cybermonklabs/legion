@@ -1560,6 +1560,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		if err != nil {
 			return err
 		}
+		if reportsWriteRecipients(route) && status >= 200 && status < 300 {
+			schema, err = e.recipientAnswer(route, schema)
+			if err != nil {
+				return err
+			}
+		}
 		return at.hold(schema)
 	}
 
@@ -1571,6 +1577,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		}
 		if shape.Nullable {
 			schema = openAPINullable(schema)
+		}
+		if reportsWriteRecipients(route) {
+			schema, err = e.recipientAnswer(route, schema)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := success.hold(schema); err != nil {
 			return nil, err
@@ -1594,6 +1606,12 @@ func (e *openAPIEmitter) responses(route apiRoute, shape routeShape) (*openapi31
 		schema, err := e.advisedAnswer(also.Body, also.Advice, also.OtherAdvice)
 		if err != nil {
 			return nil, err
+		}
+		if reportsWriteRecipients(route) && also.Status >= 200 && also.Status < 300 {
+			schema, err = e.recipientAnswer(route, schema)
+			if err != nil {
+				return nil, err
+			}
 		}
 		if err := answer(also.Status).hold(schema); err != nil {
 			return nil, err

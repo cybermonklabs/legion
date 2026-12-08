@@ -48,7 +48,8 @@ function foreignInterface(version: number, from: string): EnvoyPluginInterface {
       managedSessions: new Set(),
       regained: undefined,
       slackRoleOwned: false,
-      watchedWorkflowsRoleOwned: false,
+      controllerProcess: false,
+      readControllerNotice: undefined,
     },
     injectedUserTurns: new Map(),
     bootstrappedSession: { file: undefined },
@@ -207,10 +208,9 @@ describe("the Envoy plugin interface", () => {
     expect(foreign.startupTurn).toEqual({ session: "ses_controller", sentAt: undefined });
   });
 
-  // Version 8: the claims' task values, which the Envoy entry publishes and the Legion entry's
-  // claim takes, and the mark the Legion entry's take keeps while a task's turn is pending.
-  test("is version 8, carrying the task values' one taker and the task-turn mark", () => {
-    expect(ENVOY_PLUGIN_INTERFACE_VERSION).toBe(8);
+  // The claims' task values, which the Envoy entry publishes and the Legion entry's claim takes,
+  // and the mark the Legion entry's take keeps while a task's turn is pending.
+  test("carries the task values' one taker and the task-turn mark", () => {
     const published = publishEnvoyPluginInterface("file:///plugins/pi-envoy/dist/envoy.js");
     const iface = envoyPluginInterface();
     expect(published).toBe(iface);

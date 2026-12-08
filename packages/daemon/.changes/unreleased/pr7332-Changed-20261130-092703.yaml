@@ -1,0 +1,31 @@
+kind: Changed
+body: |-
+  The runs of `projects.<KEY>.watched_workflows` go to the daemon's alert route, and the
+  project's controller is told no list. The daemon's GitHub intake
+  hears each entry's completed runs on its repository's default branch and sends each failed run,
+  one that ended `failure`, `timed_out`, `startup_failure` or `cancelled`, to the alert route,
+  keyed `run/<owner>/<repo>/<run id>/<attempt>`. A cancelled run is quiet when a newer run of the
+  same workflow on the same branch, of an event the entry names, started before it ended, which
+  the daemon reads from GitHub as the implement App (Actions read); a cancelled run whose read
+  fails alerts anyway, naming the read it did not make. A run whose alert the topic did not take
+  is delivered again, and given up with an `intake-gave-up` wake once the intake's bound is
+  reached. That controller's prompt has no `Watched workflows:` line,
+  `POST /legion/v1/claims/register` names no list, and `POST /legion/v1/controller/secret`
+  answers `watchedWorkflows` as `[]`.
+
+  A controller notice of an alert kind, `claim-write-refused`, `session-store-fault`,
+  `worker-stalled` or `stall-stopped`, reaches no controller: the daemon delivers it to the
+  alert route, keyed `outbox/<row id>`, and where the route has a topic its outbox row stays
+  for its backoff until the publish succeeds.
+
+  A project whose daemon runs with `LEGION_ALERT_TOPIC` unset sends its alerts to no
+  person: each one, a watched workflow's failed run included, is written as the `legion alert`
+  log line and followed by an ERROR line, `legion alert has no recipient: no alert topic is set`,
+  naming the alert and the variable. Its outbox row ends with an ERROR line rather than retry, and
+  its watched run is acknowledged rather than given up, so no `intake-gave-up` wake carries it to
+  the controller. Set the variable before upgrading. `legion config check` prints a project's
+  entries and explains alert delivery with and without a topic. Upgrade the daemon before the
+  plugin, and roll the plugin back before the daemon.
+time: 2026-11-30T09:27:03Z
+custom:
+  Issue: pr7332

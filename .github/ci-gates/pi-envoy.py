@@ -15,9 +15,10 @@ GATE = gate("pi_envoy", "pi-envoy", reads=reads(
     (f"{FIX}/dispatch-targeted-delivery.json", "`packages/pi-envoy/extensions/envoy.test.ts#targetedDispatchPayload`"),
     (f"{FIX}/envelope-without-role.json", "`packages/pi-envoy/extensions/envoy.test.ts#envelopeWithoutRole`"),
     (f"{FIX}/session-grant.json", "packages/pi-envoy/extensions/envoy.test.ts's reply-grant row runs sessionGrantConfig, which `packages/envoy-client/test/nats-server.ts#sessionGrantFixture` imports it for"),
-    ("skills/**", "`packages/pi-envoy/src/skills-guard.test.ts#stageSkills` and `packages/pi-envoy/src/skills-guard.test.ts#repoSkillsRoot` stage them and hold their links to them; `scripts/pi-plugin-prepack.sh#stage_skills` stages skills; extensions/envoy.ts's resolveSkillsDirectory"),
+    ("skills/**", "`packages/pi-envoy/src/skills-guard.test.ts#stageSkills` stages them and `packages/pi-envoy/src/skills-guard.test.ts#brokenSkillLinks` holds their links to the staged partition; `scripts/pi-plugin-prepack.sh#stage_skills` stages skills; extensions/envoy.ts's resolveSkillsDirectory"),
     ("scripts/pi-plugin-prepack.sh", f"`packages/pi-envoy/package.json#prepack` ({at('pi-envoy', 'Pack pi-envoy')}); `packages/pi-envoy/scripts/prepack.test.ts#the prepack gives each bundle its own metafile and reads both for the notices`"),
     ("scripts/third-party-notices.ts", "`scripts/pi-plugin-prepack.sh#$root/scripts/third-party-notices.ts` writes dist/THIRD_PARTY_NOTICES with it, for each plugin"),
+    ("scripts/bundled-dependencies.ts", f"`scripts/pi-plugin-prepack.sh#$root/scripts/bundled-dependencies.ts` lists the packages each plugin's tarball bundles whole ({at('pi-envoy', 'Pack pi-envoy')})"),
     ("scripts/e2e/lib/pack-plugin.sh", "`packages/pi-envoy/scripts/prepack.test.ts#the packed tarball` packs with it"),
 ) + envoy_client_dep("packages/pi-envoy/tsconfig.json paths @legion/envoy-client/*; `packages/pi-envoy/extensions/envoy.ts#@legion/envoy-client/` imports")
   + dispatch_api_types(at("pi-envoy", "Typecheck pi-envoy"))

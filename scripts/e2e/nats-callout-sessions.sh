@@ -659,8 +659,14 @@ else
     --arg data "$claude_home/config/envoy-plugin-data" \
     '{mcpServers: {legion: {command: $bun, args: [$entry], env: {CLAUDE_PLUGIN_DATA: $data}}}}' \
     >"$claude_home/config/mcp.json"
+  # The implementer's generated plugins (claudelaunch.RolePluginDirs), as LEGION_ROLE below says,
+  # where the build holds them.
   plugin_dirs=(--plugin-dir "$claude_plugin")
-  [ ! -d "$claude_plugin/legion" ] || plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
+  if [ -d "$claude_plugin/legion/roles/implementer" ]; then
+    for plugin in legion superpowers compound-engineering; do
+      plugin_dirs+=(--plugin-dir "$claude_plugin/legion/roles/implementer/$plugin")
+    done
+  fi
   mkfifo "$claude_home/stdin"
   exec {claude_fd}<>"$claude_home/stdin"
   scenario_fds+=("$claude_fd")

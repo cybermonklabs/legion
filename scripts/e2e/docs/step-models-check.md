@@ -107,7 +107,9 @@ Each item below names a comparison, then what it takes and judges.
 | 1 | one `FAIL: …` line for each fault, then `c-real: FAIL` | a taken step's set model or counts do not hold, or a record names a model its transcript does not hold |
 | 2 | `UNKNOWN: <reason>` or `c-real: UNKNOWN: took no step of harness <harness>`, then `c-real: UNKNOWN` | a harness took no step, or it could read nothing to judge |
 
-It could read nothing to judge where a command failed, a line has fewer than 16 words or words after them that are neither the run's commits (` at <start>..<end>`) nor the check a fix fixes (` fix of <check>`), or the log holds no read line.
+It could read nothing to judge where a command failed, a line has fewer than 16 words or a malformed tail, or the log holds no read line.
+The valid tail is an optional ` profile <profile>` before the run's commits (` at <start>..<end>`) and the check a fix fixes (` fix of <check>`).
+Older lines without a profile remain valid.
 The same holds where a log line holds the read line's message and is no JSON, or where a record that names a set, answering or last model has an agent that the agents file lacks.
 Each `PASS:` or `FAIL:` line of a taken step names its harness, so a pass shows each harness that it covered.
 Its last two lines are `c-real: <verdict>` and `live-at-both-reads: <verdict>`, on every exit.

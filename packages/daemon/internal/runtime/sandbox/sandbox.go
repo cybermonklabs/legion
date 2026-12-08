@@ -218,6 +218,11 @@ type Runtime struct {
 	cacheConfig       RepositoryCache
 	cacheRepositories func() []ghrepo.Repository
 	cacheDial         func(ctx context.Context, network, address string) (net.Conn, error)
+	// gitBaseURL and gitCA are Options.GitBaseURL and Options.GitCA, which an issue pod's
+	// workspace-init and a repository cache's pod are given (gitOriginEnvironment,
+	// withGitOriginCA); "" and nil add nothing to either pod.
+	gitBaseURL string
+	gitCA      []byte
 
 	// lifetime is the informers' context; a read no single caller waits for
 	// (readLauncherCredential) ends with it.
@@ -572,7 +577,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},
 		slotFences:  map[slotKey]*slotFence{},
-		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories,
+		cacheConfig: opts.RepositoryCache, cacheRepositories: opts.CacheRepositories, gitBaseURL: opts.GitBaseURL, gitCA: slices.Clone(opts.GitCA),
 		cacheDial: (&net.Dialer{}).DialContext, occupiedCaches: map[string]bool{}, cacheBearers: map[string]string{},
 	}
 	if len(r.agent) == 0 {

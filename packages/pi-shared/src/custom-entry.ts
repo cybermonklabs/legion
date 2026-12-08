@@ -1,9 +1,27 @@
 /**
- * The newest custom transcript entry of one type that this build can read. A plugin state a
- * worker keeps across a `--resume` relaunch rides a `pi.appendEntry` custom entry of its own type
+ * The custom transcript entries a plugin reads back. A plugin state a worker keeps across a
+ * `--resume` relaunch rides a `pi.appendEntry` custom entry of its own type
  * (`./phase-stall`'s `legion-phase-stall`), and is restored this way: newest first, and a record
  * this build cannot read is passed over rather than read in part.
  */
+
+/** The data of every `customType` entry among a session's entries (`sessionManager.getBranch` or
+ *  `getEntries`: a `pi.appendEntry` write is a `custom` entry holding its `data`), in the order
+ *  written. An entry with no `data` is passed over. Each reader checks the data's shape itself:
+ *  pi-envoy's replay ledger records (`missed-messages.ts`) and the answers messages a request sent
+ *  (`session-answers-context.ts`), and the re-read messages of pi-legion's controller
+ *  (`src/controller-open-records.ts`). */
+export function customEntries(entries: readonly unknown[], customType: string): unknown[] {
+  const found: unknown[] = [];
+  for (const entry of entries) {
+    if (typeof entry !== "object" || entry === null) continue;
+    if (!("type" in entry) || entry.type !== "custom") continue;
+    if (!("customType" in entry) || entry.customType !== customType) continue;
+    if (!("data" in entry)) continue;
+    found.push(entry.data);
+  }
+  return found;
+}
 
 /**
  * The newest `customType` entry of the branch whose data `read` answers for, or undefined when

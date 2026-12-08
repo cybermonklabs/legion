@@ -23,6 +23,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 
+	"github.com/sjawhar/legion/daemon/internal/alertline"
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -1229,10 +1230,8 @@ func TestSandboxOptionsCarryTheProjectsSlackChannels(t *testing.T) {
 	}
 }
 
-// The controller's runtime is handed the project's watched workflows, entries and events as the
-// file names them, which it records with the controller's addresses (sandbox's address record),
-// so a daemon restarted with another list relaunches the controller; no entry is no list.
-func TestSandboxOptionsCarryTheProjectsWatchedWorkflows(t *testing.T) {
+// Watched workflows belong to intake's alert route, never to the controller launch.
+func TestSandboxOptionsGiveNoWatchedWorkflowsToTheController(t *testing.T) {
 	t.Parallel()
 	cfg := kubernetesConfig(t, "https://127.0.0.1:1")
 	project := cfg.Projects[cfg.Project]
@@ -1245,12 +1244,13 @@ func TestSandboxOptionsCarryTheProjectsWatchedWorkflows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := []sandbox.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "y.yml", Events: []string{"schedule"}},
+	if len(opts.ControllerWatchedWorkflows) != 0 {
+		t.Fatalf("ControllerWatchedWorkflows = %v with no alert topic, want none", opts.ControllerWatchedWorkflows)
 	}
-	if !reflect.DeepEqual(opts.ControllerWatchedWorkflows, want) {
-		t.Fatalf("ControllerWatchedWorkflows = %v, want %v", opts.ControllerWatchedWorkflows, want)
+	topic := lookup(map[string]string{alertline.TopicVariable: "projects/scratch-project/topics/alerts-to-slack"})
+	if opts, err = sandboxOptions(cfg, *cfg.Runtime.Kubernetes, "test", sandbox.DispatchCredential{}, topic, quietLogger()); err != nil ||
+		len(opts.ControllerWatchedWorkflows) != 0 {
+		t.Fatalf("ControllerWatchedWorkflows = %v, %v with an alert topic, want none: the daemon alerts on the runs", opts.ControllerWatchedWorkflows, err)
 	}
 	project.WatchedWorkflows = nil
 	cfg.Projects[cfg.Project] = project

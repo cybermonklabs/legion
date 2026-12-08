@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
 	"github.com/sjawhar/legion/daemon/internal/capabilities"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/promptrefs"
@@ -403,11 +402,11 @@ func (g pluginGate) lane() (pluginLane, error) {
 // load probe holds what Oh My Pi loaded to this manifest (verifyLoadedFrom); `legion controller
 // start` reads no manifest this names, and holds the one Oh My Pi loaded instead (ProbeController).
 func pluginManifestPath(env map[string]string, workDir string) (string, string, error) {
-	root, profile, err := ompdirs.ProfileRoot(env, workDir)
+	root, profile, err := omplaunch.InstalledPluginRoot(env, workDir)
 	if err != nil {
 		return "", "", err
 	}
-	return filepath.Join(root, "plugins", "node_modules", "@sjawhar", "pi-legion", "package.json"), profile, nil
+	return filepath.Join(root, "package.json"), profile, nil
 }
 
 // profileWords names a profile the way a refusal tells the operator where to install.
@@ -419,7 +418,10 @@ func profileWords(profile string) string {
 }
 
 // pluginManifest is what the gate reads from a pi-legion manifest: its package version and
-// the skills directories it ships (`omp.skills`, relative to the plugin root).
+// the skills directories it ships (`legion.skills`, relative to the plugin root). The field is the
+// daemon's, not Oh My Pi's: the plugin declares no `omp.skills`, since Oh My Pi would then give
+// every session every skill it ships, and its extension gives each role the skills of its row
+// instead (packages/pi-legion/src/role-skills.ts).
 type pluginManifest struct {
 	version string
 	skills  []string
@@ -476,15 +478,13 @@ func readPluginManifest(manifest, installInto string, contract int) (pluginManif
 		version = "unknown"
 	}
 	plugin := pluginManifest{version: version}
-	// `omp` and `omp.skills` may be absent or null; any other shape is a manifest the gate
-	// cannot read the shipped skills from, and every agent they dispatch would go unchecked.
-	omp, isObject := record["omp"].(map[string]any)
-	if value := record["omp"]; value != nil && !isObject {
-		return pluginManifest{}, fmt.Errorf("pi-legion manifest at %s has an `omp` that is not an object (%v). %s", manifest, value, install)
-	}
-	listed, isList := omp["skills"].([]any)
-	if value := omp["skills"]; value != nil && !isList {
-		return pluginManifest{}, fmt.Errorf("pi-legion manifest at %s has an `omp.skills` that is not a list of directories (%v). %s", manifest, value, install)
+	// readDeclaredContract read `legion` as an object already, so only its `skills` is judged
+	// here: absent or null ships none, and any other shape is a manifest the gate cannot read the
+	// shipped skills from, whose every dispatched agent would go unchecked.
+	legion, _ := record["legion"].(map[string]any)
+	listed, isList := legion["skills"].([]any)
+	if value := legion["skills"]; value != nil && !isList {
+		return pluginManifest{}, fmt.Errorf("pi-legion manifest at %s has a `legion.skills` that is not a list of directories (%v). %s", manifest, value, install)
 	}
 	for _, entry := range listed {
 		dir, ok := entry.(string)

@@ -118,6 +118,6 @@ What it does not cover:
 no daemon runs, so that the task line it writes is the line a daemon sends is the daemon's own tests' to prove, not this drive's;
 the session holds no `legion` tool, no jj workspace and no GitHub, so it completes no phase, opens no pull request and records nothing on the issue;
 Envoy is an address nothing listens on, so no role topic, message or notice reaches the session;
-and `skill://legion-worker` resolves to the `skills/legion-worker/SKILL.md` installed on the box, never this checkout's, so a change to that file is read by this drive rather than driven by it.
+and a session's `skill://` reads resolve to the skills installed on the box, never this checkout's, so a change to a skill file here is read by this drive rather than driven by it.
 With `--tasks 2`, a run whose two files name the same design does not say whether the session read the plan again, only that the second file carries no newer design.
 Two arms over a few runs are a reproduction and a control, not a rate.

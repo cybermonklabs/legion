@@ -13,8 +13,12 @@ GATE = gate("pi_shared", "pi-shared", reads=reads(
     ("packages/claude-envoy/src/**", "`packages/pi-shared/src/daemon-client.test.ts#CONSUMER_SOURCES` and `packages/pi-shared/src/daemon-client.test.ts#consumerFiles` walks every .ts of it that is no test, as above"),
     ("skills/**", "`packages/pi-shared/test/skills-partition.test.ts#skillDirectories`, `packages/pi-shared/test/skills-partition.test.ts#stageSkills` and `packages/pi-shared/test/skills-partition.test.ts#a staged skill is a copy of the repository's` reads every skills/ directory and stages both partitions"),
     ("scripts/pi-plugin-prepack.sh", "`packages/pi-shared/test/skills-guard.ts#PREPACK_SCRIPT` and `packages/pi-shared/test/skills-guard.ts#stageSkills` runs scripts/pi-plugin-prepack.sh --stage-skills"),
-    (f"{DAEMON}/internal/prompts/**/*.md", "`packages/pi-shared/test/skills-partition.test.ts#every skill:// name a shipped skill or a daemon prompt uses is a shipped skill` reads every .md under packages/daemon/internal/prompts"),
+    (f"{DAEMON}/internal/prompts/**/*.md", "`packages/pi-shared/test/skills-partition.test.ts#every skill:// name a shipped skill or a daemon prompt uses is a skill some role can load` reads every .md under packages/daemon/internal/prompts"),
     (".github/workflows/release.yaml", "`packages/pi-shared/test/skills-partition.test.ts#workflow` parses it for the rows that hold its skill lists to the partitions"),
+    ("packages/pi-legion/package.json", "`packages/pi-shared/test/community-packages.test.ts#manifest` reads pi-legion's pins and bundledDependencies; its install puts the packages "
+                                        "`packages/pi-shared/test/community-packages.test.ts#every skill a row names is in the package each plugin installs` reads"),
+    ("packages/claude-envoy/package.json", "`packages/pi-shared/test/community-packages.test.ts#manifest` reads claude-envoy's devDependencies pins, and its install puts the packages that row reads"),
+    ("packages/*/agents/**", "`packages/pi-shared/test/community-packages.test.ts#PACKAGED_TEXT` lists the packaged trees and holds each to no copy of a community package's text"),
     (f"{DAEMON}/internal/workspace/stale-git-lock-note.txt",
      "`packages/pi-shared/src/git-lock.test.ts#daemonNote` reads it and holds git-lock.ts's copy to it"),
 ) + envoy_client_dep("packages/pi-shared/tsconfig.json paths @legion/envoy-client/errors; src imports "

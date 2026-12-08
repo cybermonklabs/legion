@@ -110,8 +110,9 @@ func TestNoCountGatesTheWork(t *testing.T) {
 	}
 
 	// What the two counts did while the work went on: both were told, and neither stopped
-	// anything. The cap's message went once, at the review round that reached 3, and the hook
-	// fired on every third move back of the thirty.
+	// anything. The cap's message went once, at the review round that reached 3, its notice to the
+	// architect at that round and at each counted round after it, and the hook fired on every third
+	// move back of the thirty.
 	if pass := implementerPass(t, pool); pass != noGateMoves {
 		t.Fatalf("the implementer's row counts %d passes, want the %d moves back this proof drove: every move back raises the pass, whatever kind it is", pass, noGateMoves)
 	}
@@ -122,7 +123,7 @@ func TestNoCountGatesTheWork(t *testing.T) {
 		t.Fatalf("the hook fired %d times over %d moves back, want %d: it fires every 3, and the firings are no gate either", len(posted), noGateMoves, noGateMoves/3)
 	}
 	messages, blocked := capPosts(t, pool)
-	if len(messages) != 1 || blocked != 1 {
-		t.Fatalf("review_round_cap posted %q and %d pr-blocked notices over %d moves back, want one of each: the cap tells the architect and gates nothing", messages, blocked, noGateMoves)
+	if want := noGateReviews - 2; len(messages) != 1 || blocked != want {
+		t.Fatalf("review_round_cap posted %q and %d pr-blocked notices over %d moves back, want one message and %d notices, one at each counted round from the third: the cap tells the architect and gates nothing", messages, blocked, noGateMoves, want)
 	}
 }

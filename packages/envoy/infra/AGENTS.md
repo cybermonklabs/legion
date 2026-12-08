@@ -1,24 +1,19 @@
 # envoy-infra
 
-The Go module `github.com/sjawhar/envoy/infra`:
-the Pulumi plugin `pulumi-resource-envoy-infra`, whose components deploy Envoy, and the `envoy-infra` command (`seed` writes a NATS user's nkey seed into a secret store, `render` prints what the AWS components register).
+The Go module `github.com/sjawhar/envoy/infra`, whose Pulumi components deploy Envoy.
+`packages/envoy/ARCHITECTURE.md`, "The infrastructure module", holds what the module holds and the packages it may import.
 Operators read `README.md`, which also has the commands and the tests; `docs/nats-hub.md` says how the NATS hubs run.
 
 ## Rules
 
-- The module is outside the root `go.work`: work on it from `packages/envoy/infra`, whose own `go.work` binds it and `packages/envoy`.
+- Work on the module from `packages/envoy/infra`, whose own `go.work` binds it and `packages/envoy`.
 
-- Change dependencies in this module's `go.mod` and `go.sum`.
-  Do not add the module to the root `go.work`: it would move the versions the Legion daemon builds with to whatever Pulumi needs.
-
-- Each Envoy package `core` imports makes every edit to that package cut a plugin release, so `core` copies small listener rules rather than import them.
+- Change dependencies in this module's `go.mod` and `go.sum`, never through the root `go.work`.
 
 - `downloadURL` in `provider/provider.go` and the archive names `release-envoy-infra.yaml` publishes must agree: changing either breaks every install.
 
 - Change the watchdog's create and delete texts, the hub's cloud-config text and the permission sets in `core/permissions.go` only with their goldens in `testdata/`:
   a change reruns create on every host, or replaces every VM hub and rewrites every clustered hub's `auth.conf`.
-
-- A NATS subject Envoy sends gets an exported name in `packages/envoy/internal/bus`, and the permission sets are built from those names, so a client and its grant share one spelling.
 
 ## Writing a component
 

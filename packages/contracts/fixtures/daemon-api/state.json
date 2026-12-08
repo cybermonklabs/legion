@@ -286,7 +286,8 @@
         "wake": {
           "kind": "catch-up",
           "dueAt": "2126-09-22T09:18:03Z"
-        }
+        },
+        "launchProfile": "legacy"
       },
       "priority": null,
       "workers": {
@@ -338,7 +339,8 @@
               "argsBytes": 128,
               "argsHash": "9b2e45c0d1f8a673",
               "startedAt": "2126-09-22T09:17:12Z"
-            }
+            },
+            "launchProfile": "rebuilt"
           },
           "pass": 3,
           "rounds": 2,

@@ -389,8 +389,8 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	if spec.Prompt.DeploymentInstructionsPath != s.instructions {
 		t.Errorf("instructions = %q, want %q", spec.Prompt.DeploymentInstructionsPath, s.instructions)
 	}
-	if !spec.Repository.IsZero() || spec.DefaultBranch != "" || len(spec.Env) != 0 {
-		t.Errorf("repository %q, default branch %q, env %v; want none of them", spec.Repository, spec.DefaultBranch, spec.Env)
+	if !spec.Repository.IsZero() || spec.DefaultBranch != "" || !maps.Equal(spec.Env, map[string]string{runtime.RoleProfileVariable: "rebuilt"}) {
+		t.Errorf("repository %q, default branch %q, env %v; want no repository or branch and only the rebuilt profile", spec.Repository, spec.DefaultBranch, spec.Env)
 	}
 	if spec.Backend != runtime.BackendOmp {
 		t.Errorf("backend = %q, want omp, named", spec.Backend)
@@ -400,10 +400,7 @@ func TestTheControllersLaunchIsItsHeadlessPromptAndNoCheckout(t *testing.T) {
 	}
 }
 
-// The daemon's controller is told the project's Slack channels after its repositories, as the
-// list its skill answers mentions from; a project with no channel gets no prompt line. Its
-// environment's LEGION_SLACK_CHANNELS is the runtime's to set (sandbox.Options.ControllerSlackChannels),
-// never the spec's, which the runtime would refuse.
+// The controller receives the configured Slack channels in the prompt, not as a pane variable.
 func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	t.Parallel()
 	composer, err := prompts.New(t.TempDir())
@@ -426,74 +423,13 @@ func TestTheControllersLaunchNamesTheProjectsSlackChannels(t *testing.T) {
 	if _, set := spec.Env["LEGION_SLACK_CHANNELS"]; set {
 		t.Errorf("the spec sets LEGION_SLACK_CHANNELS (%v), the runtime's variable", spec.Env)
 	}
-	want := "Design gate steps: `spec`. A root that registers its Verification document as `criteria` is held on that step too. " +
-		"Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository. Slack channels: `C00000000`, `G00000001`: " +
-		"your session hears each one's app mentions while it holds the controller role; answer each in its thread, " +
-		"and nothing from any other channel (skill://legion-controller/references/slack-mentions.md)."
-	if spec.Prompt.Addressing != want {
-		t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, want)
-	}
-	if none := launch(nil); none.Prompt.Addressing != "Design gate steps: `spec`. A root that registers its Verification document as `criteria` "+
-		"is held on that step too. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository." {
-		t.Errorf("with no channel: addressing %q, want no Slack line", none.Prompt.Addressing)
-	}
-}
-
-// The daemon's controller is told the project's watched workflows after its Slack channels: each
-// entry as `<owner>/<repo>/<file>` with its events, the runs its session hears while it holds the
-// controller role, and the skill reference that says what a run asks of it. The system prompt is
-// what a turn an Envoy card starts still reads after a compaction, so the line is there rather
-// than in a message. A project that watches none gets no line. No variable of the spec carries
-// the list: the plugin reads it from its registration's answer.
-func TestTheControllersLaunchNamesTheProjectsWatchedWorkflows(t *testing.T) {
-	t.Parallel()
-	composer, err := prompts.New(t.TempDir())
-	if err != nil {
-		t.Fatalf("compose the shipped prompts: %v", err)
-	}
-	launch := func(channels []string, watched []config.WatchedWorkflow) runtime.SpawnSpec {
-		t.Helper()
-		s := specs{
-			stateDir: t.TempDir(), project: "s1", prompts: composer, designSteps: config.DesignGateOff.Steps(),
-			slackChannels: channels, watchedWorkflows: watched, appOwners: noAppOwners,
+	for _, channel := range []string{"C00000000", "G00000001"} {
+		if !strings.Contains(spec.Prompt.Addressing, channel) {
+			t.Errorf("addressing does not name configured channel %s", channel)
 		}
-		spec, err := s.SpawnSpec(context.Background(), supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: claim.RoleController})
-		if err != nil {
-			t.Fatalf("SpawnSpec: %v", err)
-		}
-		return spec
 	}
-	const reach = "Design gate steps: none. Your role's GitHub App is installed on no owner, so you have no GitHub owner and its token reaches no repository."
-	const line = "Watched workflows: `acme/widgets/x.yaml` (`schedule`, `push`), `Acme/Gadgets/nightly.yml` (`schedule`): " +
-		"your session hears each one's completed runs on its repository's default branch, of the events named, " +
-		"while it holds the controller role. Read skill://legion-controller/references/watched-workflows.md at every start and on each delivered run."
-	watched := []config.WatchedWorkflow{
-		{Repository: ghrepo.MustParse("acme/widgets"), File: "x.yaml", Events: []string{"schedule", "push"}},
-		{Repository: ghrepo.MustParse("Acme/Gadgets"), File: "nightly.yml", Events: []string{"schedule"}},
-	}
-	for _, tc := range []struct {
-		name     string
-		channels []string
-		watched  []config.WatchedWorkflow
-		want     string
-	}{
-		{"two workflows, after the Slack channels", []string{"C00000000"}, watched,
-			reach + " Slack channels: `C00000000`: your session hears each one's app mentions while it holds the controller role; " +
-				"answer each in its thread, and nothing from any other channel (skill://legion-controller/references/slack-mentions.md). " + line},
-		{"two workflows and no channel", nil, watched, reach + " " + line},
-		{"no workflow", nil, nil, reach},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			spec := launch(tc.channels, tc.watched)
-			if spec.Prompt.Addressing != tc.want {
-				t.Errorf("addressing = %q, want %q", spec.Prompt.Addressing, tc.want)
-			}
-			for name, value := range spec.Env {
-				if strings.Contains(value, "x.yaml") || strings.Contains(value, "nightly.yml") {
-					t.Errorf("the spec's %s carries the watched workflows (%q); only the registration's answer does", name, value)
-				}
-			}
-		})
+	if none := launch(nil); strings.Contains(none.Prompt.Addressing, "C00000000") || strings.Contains(none.Prompt.Addressing, "G00000001") {
+		t.Errorf("addressing with no channels retained a channel: %q", none.Prompt.Addressing)
 	}
 }
 
@@ -596,6 +532,180 @@ func TestAWorkerLaunchIsOnItsIssuesRecordedRepository(t *testing.T) {
 	if len(asked) != 3 {
 		t.Fatalf("asked for the repositories of %v, want each launch's issue once", asked)
 	}
+}
+
+// A launch of one of Legion's roles composes its repository's role
+// file after its role text and before its addressing: a worker's from its issue's repository at the
+// default branch the issue's record names, never the issue's branch `legion/<KEY>`, read by the
+// role's own name (`architect` for a tree's root architect and a child's alike), and the
+// controller's through the controller's own read. A file whose mode is replace keeps, of Legion's
+// role text, only its Working with Legion section, a configured job text's place taken too. A
+// repository holding no file adds nothing. A read that fails, which the reader answers only when
+// it holds no earlier copy, fails the launch naming the claim. A deployment-defined role and
+// the sub-owner read nothing.
+func TestARebuiltLaunchComposesItsRepositorysRoleFile(t *testing.T) {
+	t.Parallel()
+	composer, err := prompts.New(t.TempDir())
+	if err != nil {
+		t.Fatalf("compose the rebuilt prompts: %v", err)
+	}
+	type repositoryRoleRead struct {
+		repo, branch string
+		role         claim.Role
+	}
+	var reads []repositoryRoleRead
+	controllerReads := 0
+	files := map[claim.Role]prompts.RepositoryRole{
+		claim.RoleTester:    {Text: "the tester's file\n"},
+		claim.RoleArchitect: {Text: "the architect's file\n"},
+		claim.RoleReviewer:  {Mode: prompts.Replace, Text: "the reviewer's file\n"},
+	}
+	controllerFile := prompts.RepositoryRole{Text: "the controller's file\n"}
+	specsOf := func(t *testing.T) specs {
+		return specs{stateDir: t.TempDir(), project: "s1", prompts: composer, appOwners: noAppOwners,
+			repository: func(context.Context, string) (launchRepository, error) {
+				return launchRepository{Repo: ghrepo.MustParse("acme/widgets"), DefaultBranch: "release/v7.1"}, nil
+			},
+			roleOf: func(name claim.Role) (config.Role, bool) { return config.Role{}, name == "designer" },
+			roleFile: func(_ context.Context, repo ghrepo.Repository, branch string, role claim.Role) (prompts.RepositoryRole, error) {
+				reads = append(reads, repositoryRoleRead{repo.String(), branch, role})
+				if role == claim.RoleMerger {
+					return prompts.RepositoryRole{}, errors.New("read the merger's role file of acme/widgets: GitHub answered 502")
+				}
+				return files[role], nil
+			},
+			controllerRoleFile: func(context.Context) (prompts.RepositoryRole, error) {
+				controllerReads++
+				return controllerFile, nil
+			},
+		}
+	}
+	launch := func(t *testing.T, s specs, issue string, role claim.Role) (supervise.Claim, runtime.SpawnSpec, error) {
+		t.Helper()
+		c := supervise.Claim{Token: claim.ControllerToken("s1"), Project: "s1", Role: role}
+		if role != claim.RoleController {
+			token, err := claim.NewToken("s1", issue, role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c = supervise.Claim{Token: token, Issue: issue, Tree: "S1-1", Role: role}
+		}
+		spec, err := s.SpawnSpec(context.Background(), c)
+		return c, spec, err
+	}
+	// composed is the prompt spec's agent starts with, and whether it carries text after its role
+	// text and before its addressing.
+	composed := func(t *testing.T, spec runtime.SpawnSpec, text string) {
+		t.Helper()
+		prompt, err := runtime.ComposePrompt(spec.Prompt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		role, err := runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: spec.Prompt.RolePromptPaths})
+		if err != nil {
+			t.Fatal(err)
+		}
+		at, addressing := strings.Index(prompt, text), strings.Index(prompt, spec.Prompt.Addressing)
+		if !strings.HasPrefix(prompt, role) || at <= len(role) || addressing <= at {
+			t.Fatalf("the file's text is at %d of the prompt and its addressing at %d, want the text after the role text (%d bytes) and before the addressing",
+				at, addressing, len(role))
+		}
+	}
+
+	t.Run("a worker whose repository holds the file", func(t *testing.T) {
+		reads = nil
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RoleTester)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		if spec.Prompt.RepositoryRole != files[claim.RoleTester].Text {
+			t.Fatalf("repository role = %q, want the tester's file", spec.Prompt.RepositoryRole)
+		}
+		composed(t, spec, strings.TrimSpace(files[claim.RoleTester].Text))
+		if want := []repositoryRoleRead{{"acme/widgets", "release/v7.1", claim.RoleTester}}; !slices.Equal(reads, want) {
+			t.Fatalf("read %+v, want the issue's repository at its recorded default branch, never legion/S1-2", reads)
+		}
+	})
+	t.Run("a tree's root architect and a child's architect read architect.md", func(t *testing.T) {
+		reads = nil
+		for _, issue := range []string{"S1-1", "S1-2"} {
+			_, spec, err := launch(t, specsOf(t), issue, claim.RoleArchitect)
+			if err != nil || spec.Prompt.RepositoryRole != files[claim.RoleArchitect].Text {
+				t.Fatalf("the architect of %s: repository role %q, %v; want the architect's file", issue, spec.Prompt.RepositoryRole, err)
+			}
+		}
+		if len(reads) != 2 || reads[0].role != claim.RoleArchitect || reads[1].role != claim.RoleArchitect {
+			t.Fatalf("read %+v, want the architect's file for each", reads)
+		}
+	})
+	t.Run("a repository that holds no file adds nothing", func(t *testing.T) {
+		_, spec, err := launch(t, specsOf(t), "S1-2", claim.RolePlanner)
+		if err != nil || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("repository role = %q, %v; want none", spec.Prompt.RepositoryRole, err)
+		}
+		if prompt, err := runtime.ComposePrompt(spec.Prompt); err != nil || strings.Contains(prompt, runtime.RepositoryRolePreamble) {
+			t.Fatalf("the prompt carries the repository part (%v), want none", err)
+		}
+	})
+	t.Run("a read that fails with no copy kept fails the launch", func(t *testing.T) {
+		c, _, err := launch(t, specsOf(t), "S1-2", claim.RoleMerger)
+		if err == nil || !strings.Contains(err.Error(), string(c.Token)) || !strings.Contains(err.Error(), "502") {
+			t.Fatalf("SpawnSpec = %v, want the read's failure naming the claim", err)
+		}
+	})
+	t.Run("the controller reads its project's default repository", func(t *testing.T) {
+		reads, controllerReads = nil, 0
+		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
+		if err != nil || spec.Prompt.RepositoryRole != "the controller's file\n" || controllerReads != 1 || len(reads) != 0 {
+			t.Fatalf("repository role %q, %v, %d controller reads, worker reads %+v; want the controller's file from one controller read",
+				spec.Prompt.RepositoryRole, err, controllerReads, reads)
+		}
+		composed(t, spec, "the controller's file")
+	})
+	t.Run("a worker's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
+		s := specsOf(t)
+		s.rolePromptFiles = map[claim.Role]config.RolePromptFile{claim.RoleReviewer: {}}
+		_, spec, err := launch(t, s, "S1-2", claim.RoleReviewer)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		want, err := composer.WorkingWithLegion(claim.RoleReviewer, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(spec.Prompt.RolePromptPaths, want.RolePromptPaths) || spec.Prompt.RepositoryRole != files[claim.RoleReviewer].Text {
+			t.Fatalf("role text %q and repository role %q; want %q, the reviewer's Working with Legion section in place of its whole and configured text, and the reviewer's file",
+				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want.RolePromptPaths)
+		}
+		composed(t, spec, strings.TrimSpace(files[claim.RoleReviewer].Text))
+	})
+	t.Run("the controller's file whose mode is replace keeps only Legion's Working with Legion section", func(t *testing.T) {
+		controllerFile.Mode = prompts.Replace
+		defer func() { controllerFile.Mode = prompts.Overlay }()
+		_, spec, err := launch(t, specsOf(t), "", claim.RoleController)
+		if err != nil {
+			t.Fatalf("SpawnSpec: %v", err)
+		}
+		want, err := composer.ControllerWorkingWithLegion(true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.Equal(spec.Prompt.RolePromptPaths, want) || spec.Prompt.RepositoryRole != controllerFile.Text {
+			t.Fatalf("role text %q and repository role %q; want %q, the controller's Working with Legion section, and the controller's file",
+				spec.Prompt.RolePromptPaths, spec.Prompt.RepositoryRole, want)
+		}
+		composed(t, spec, "the controller's file")
+	})
+	t.Run("a role the deployment defines reads nothing", func(t *testing.T) {
+		reads = nil
+		_, spec, err := launch(t, specsOf(t), "S1-2", "designer")
+		if err != nil || spec.Prompt.RepositoryRole != "" {
+			t.Fatalf("the designer: repository role %q, %v; want none", spec.Prompt.RepositoryRole, err)
+		}
+		if len(reads) != 0 {
+			t.Fatalf("read %+v, want no read", reads)
+		}
+	})
 }
 
 // A launch stamps `Dispatch: <KEY>` into its commits exactly where the project names its
@@ -812,6 +922,7 @@ func TestSpawnSpecCarriesThePassthroughVariablesTheDaemonHolds(t *testing.T) {
 	for name, value := range held {
 		t.Setenv(name, value)
 	}
+	held[runtime.RoleProfileVariable] = runtime.RebuiltRoleProfile
 	// A name the list does not hold reaches no launch, whatever the daemon's own environment says.
 	t.Setenv("LEGION_STALL_NOT_A_LIMIT_MS", "7")
 	t.Setenv("LEGION_REFUSAL_COOLDOWN_MS", "5000")

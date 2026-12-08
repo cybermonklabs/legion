@@ -277,7 +277,7 @@ A move M and each `priority` pull request P it would break merge in this order: 
    ```
 
    P is broken when that merge conflicts, or when its tree fails `go build ./...` of the module and `go vet` of the packages P changes (for TypeScript, the package's typecheck).
-   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`skill://legion-worker/references/tools.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
+   In a Legion issue pod, run that whole-module `go build ./...` where your deployment's instructions send heavy work (`packages/daemon/internal/prompts/roles/pod.md`), never in the pod; `go vet` of the packages P changes and one package's TypeScript typecheck stay in the pod.
    `.github/scripts/priority-conflicts.sh` sees only text conflicts, so it passes a P whose only overlap is a new caller of the moved package; this check catches it.
 
 2. **P merges** at whatever head its own review approves.
@@ -309,7 +309,7 @@ For the jj commands below, set `target=$(jq -n --arg ref "$ref" '$ref')@origin` 
 
 When a case below needs the tool, [build it from the fetched target](#build-legion-carry) and use that binary as `"$bin"`.
 
-- If neither tip adds a map, use the [plain merge](../../skills/legion-worker/references/conflicts-and-rewrites-steps.md#the-forward-merge).
+- If neither tip adds a map, make a plain merge: one new commit of the issue bookmark and `"$target"` (`jj new "legion/<KEY>" "$target" -m "<message>"`), left as `@`.
 
 - If the branch adds one map the target lacks, run `"$bin" apply <id> "$target"` in jj.
   Use the map's directory name as `<id>`.

@@ -115,6 +115,28 @@ check "refuses one that moves to a number above L, after the words that say whic
   "$(contains "$err" "^::error file=$changes/numberless.yaml::$changes/numberless.yaml:4: declares daemon API contract 3, above L = 2")"
 restore
 
+echo "case: a fragment names a contract entry by its id"
+for words in \
+  'daemon API contract entry is 20261126000000' \
+  'daemon API contract entry stays 20261126000000' \
+  'daemon API contract entry moves to 20261126000000' \
+  'daemon API contract 20261126000000' \
+  'contracts 2 and 20261126000000'; do
+  put "$clone" "$changes/new-entry.yaml" "kind: Added
+body: The $words."
+  run_check
+  check "$words: exits 0" "$(is "$status" 0)"
+  check "$words: does not list the entry id as a contract number" \
+    "$(is "$(contains "$out" 'contract 20261126000000:')" false)"
+done
+put "$clone" "$changes/new-entry.yaml" \
+  $'kind: Added\nbody: The daemon API contract entry is 3; entry 20261126000000 adds a key.'
+run_check
+check "a prohibited contract number beside an entry id: exits 1" "$(is "$status" 1)"
+check "refuses the contract number" \
+  "$(contains "$err" "^::error file=$changes/new-entry.yaml::.*declares daemon API contract 3, above L = 2")"
+restore
+
 echo "case: fragments main does not hold yet"
 put "$clone" "$changes/new-below.yaml" $'kind: Fixed\nbody: A fix beside daemon API contract 2.'
 run_check
@@ -125,7 +147,7 @@ put "$clone" "$changes/new-above.yaml" $'kind: Added\nbody: Declares daemon API 
 run_check
 check "one that declares a number above L: exits 1" "$(is "$status" 1)"
 check "one that declares a number above L: is refused by name" \
-  "$(contains "$err" "^::error file=$changes/new-above.yaml::.*declares daemon API contract 3, above L = 2.*names the entry.s id")"
+  "$(contains "$err" "^::error file=$changes/new-above.yaml::.*declares daemon API contract 3, above L = 2")"
 restore
 
 echo "case: --main names the ref to read"

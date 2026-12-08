@@ -315,13 +315,15 @@ func TestCapturedApprovedReviewFlowsThroughConsumeToAccepting(t *testing.T) {
 }
 
 // The round that reaches review_round_cap is posted on the Dispatch issue once and told to the
-// architect once, as a pr-blocked notice. The message names both halves of what the cap read:
+// architect as a pr-blocked notice. The message names both halves of what the cap read:
 // how many of the implementer's rounds were counted against it, and how many conflict rounds
 // were not, so an architect woken by it can tell a loop of rejected work from a base branch that
 // kept moving (dispatch://INFRA-1442). Here no round was a conflict round, so the second number
 // is none, and the third rejection reaches the cap on its own. The same round prompts the
 // implementer, the tester and the reviewer, one cap prompt each, and the message names them
-// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts).
+// (TestTheReviewRoundCapPromptsTheAgentsOfTheTask reads the prompts). A fourth counted round posts
+// no second message and prompts nobody, and tells the architect again with a second notice, whose
+// reason names no prompt (TestArchitectNoticesFollowCountedRounds holds the whole cadence).
 func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -349,8 +351,23 @@ func TestReviewRoundCapPostsOneMessageAndNoticeForTheThirdRound(t *testing.T) {
 	if err := pool.QueryRow(ctx, "select payload->>'reason' from outbox where kind = 'notice' and payload->>'kind' = 'pr-blocked'").Scan(&reason); err != nil {
 		t.Fatalf("read the architect's pr-blocked notice: %v", err)
 	}
-	if reason != want {
-		t.Fatalf("the pr-blocked notice reads %q, want %q: the architect reads the same two numbers", reason, want)
+	if reason != want+" "+stalledWorkWords {
+		t.Fatalf("the pr-blocked notice reads %q, want %q", reason, want+" "+stalledWorkWords)
+	}
+
+	reviewerRequestsChanges(t, pool, engine, "4", headOne)
+	fourth := "Issue reached review_round_cap=3: 4 rounds counted, 0 conflict rounds not counted. " + stalledWorkWords
+	messages, blocked = capPosts(t, pool)
+	notices := noticesOf(t, pool, "LEGION-208", "pr-blocked")
+	if len(messages) != 1 || messages[0] != want || blocked != 2 || len(notices) != 2 || notices[1].Reason != fourth {
+		t.Fatalf("after a fourth counted round the cap posted %q and the notices %+v, want still the one message %q and a second notice carrying %q", messages, notices, want, fourth)
+	}
+	var prompts int
+	if err := pool.QueryRow(ctx, "select count(*) from outbox where kind = $1", string(record.OutboxKindCapPrompt)).Scan(&prompts); err != nil {
+		t.Fatalf("count the cap prompts: %v", err)
+	}
+	if prompts != 3 {
+		t.Fatalf("the outbox holds %d cap prompts after the fourth counted round, want the third round's three: the fourth prompts nobody", prompts)
 	}
 }
 

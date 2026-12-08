@@ -645,9 +645,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	}
 	// Whether the start carries a Dispatch token is the launch's own decision (prepare's bearer,
 	// dispatchCredential's transition token), recorded with the generation's addresses so a
-	// restarted daemon counts it too (Runtime.DispatchTokens).
+	// restarted daemon counts it too (Runtime.DispatchTokens), and so is the role profile the
+	// launch carries, the controller's record's LEGION_ROLE_PROFILE entry (launchRecord).
 	carried := l.secrets[dispatchTokenKey] != ""
-	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried); err != nil {
+	if err := r.recordAddresses(starting, s, launcherOf(l.slot()), spec.Generation, l.enrolls(r), carried, spec.RoleProfile()); err != nil {
 		return fail("record the addresses its generation is handed", err)
 	}
 	// The check's digest is decided against the exact launcher's served tarball. For a kept pod

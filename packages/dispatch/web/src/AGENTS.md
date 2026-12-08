@@ -1,3 +1,5 @@
+`packages/dispatch/ARCHITECTURE.md`, "Modules", holds the modules that the code under this directory goes through; the layout rules of its pages follow here.
+
 ## Layout
 
 1. A component that shows several elements in a row names its groups, in a fixed order, in its doc comment. Each element is in one group.

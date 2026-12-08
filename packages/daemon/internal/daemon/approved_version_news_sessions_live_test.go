@@ -68,13 +68,15 @@
 // and the failure names the claim or the row, the field and both values.
 //
 // Two arms. The head arm launches each pane on the prompts the daemon snapshots below its state
-// directory at boot (prompts.New). The base arm writes the base commit's prompt files,
-// APPROVED_VERSION_NEWS_BASE_PROMPTS, over that snapshot before the first pane starts: a pane
-// reads its role prompt from those files at launch (specs.rolePromptPaths,
-// runtime.ComposePrompt), so the arm needs no second daemon. The addressing the daemon appends
-// after the files is this checkout's in both arms. Each run reads the prompt back from the file
-// its pane's own command line names and ends the proof when the arm it ran is not the one it
-// meant.
+// directory at boot (prompts.New). The base arm launches each pane on the base commit's role
+// prompt parts, APPROVED_VERSION_NEWS_BASE_PROMPTS, in the order the base commit composed them
+// (sessionsPromptPaths): its launches name those files in place of the snapshot's
+// (sessionsRuntime.useBasePrompt), so the arm needs no second daemon. The addressing the daemon
+// appends after the files is this checkout's in both arms. Each run reads the prompt back from the
+// file its pane's own command line names and holds it to the bytes of the arm it meant to run
+// (checkArm): the prompt opens with the files of that arm's own checkout for the role's
+// composition, joined as a launch joins them, the two arms' texts differ so that neither opens the
+// other, and a pane launched with any other text ends the proof.
 //
 // Three steps, each run three times in each arm it runs in, each run on trees of its own; a4 and
 // answers run in the head arm alone, and off in both:
@@ -173,7 +175,9 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
@@ -228,15 +232,6 @@ const (
 	sessionsCheckAgain  = "The read answers 200 with the page it read."
 )
 
-// The sentence of each arm's prompt the run reads back from the file a pane's command line names:
-// the head's carries it and the base commit's does not. The architect's is its answer to a version
-// the daemon sends no news of (prompts/go/architect-common.md); a phase worker's is its answer to a
-// news task (prompts/go/worker-common.md).
-const (
-	sessionsArchitectMark = "Send that news yourself: for a version of a child's documents"
-	sessionsWorkerMark    = "A news task tells you of an approved new version of your tree's design."
-)
-
 // sessionsLive is what every run of part two shares: the broker, the listener and Dispatch, the
 // `legion` and the Oh My Pi profile every pane runs, the model's way in, and the base prompts.
 // Another proof of real sessions shares it too (merger_queued_conflict_live_test.go): what names
@@ -261,6 +256,10 @@ type sessionsLive struct {
 	// base is the directory the base commit's prompt files were extracted into, and baseCommit
 	// the commit, as a note names it.
 	base, baseCommit string
+	// checkout labels the head arm's source. Its actual text comes from this driver's embedded
+	// prompts, which checkArm compares with the real Oh My Pi process's prompt.
+	checkout    string
+	headPrompts *prompts.Composer
 	// evidence is the directory each run's transcripts are copied into.
 	evidence string
 }
@@ -373,6 +372,7 @@ func newSessionsLive(t *testing.T, proof sessionsProof) *sessionsLive {
 	s.natsURL = startSessionsNATS(t, logs)
 	s.listener = startSessionsListener(t, logs, s.natsURL)
 	root := proofCheckoutRoot(t)
+	s.checkout = root
 	dispatchLog, err := os.OpenFile(filepath.Join(logs, "dispatch.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		t.Fatalf("open Dispatch's log: %v", err)
@@ -677,27 +677,99 @@ func (r *sessionsRun) token(member *sessionsMember, role claim.Role) claim.Token
 	return token
 }
 
-// checkArm reads the prompt the pane of role on member was launched with from the file its own
-// command line names and fails the run's harness when it is not the arm's: the head arm's carries
-// mark and the base arm's does not. A file that holds no prompt at all, empty or whitespace alone,
-// is neither arm's, so it fails the harness in either arm rather than pass as the base commit's
-// prompt, which would make the control bite for a reason the prompts under test do not give.
-func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role, mark string) {
-	r.t.Helper()
+// checkArm fails the run's harness unless the pane of role on member was launched with the role
+// text of the arm the run is in: the prompt the file its own command line names holds
+// (launchedPrompt) opens with the bytes that arm's own checkout holds for the role's composition
+// (roleText), which the addressing and the deployment instructions follow. It fails it too where
+// one arm's role text opens the other's, equal texts among them: a pane launched with the other
+// arm's bytes could then pass, and the base arm could run the head's prompt, so its runs would be
+// no control and one that failed by chance would read as the control biting. A file that holds no
+// prompt at all, empty or whitespace alone, is neither arm's, so it fails the harness in either arm
+// rather than pass as the base commit's prompt, which would make the control bite for a reason the
+// prompts under test do not give.
+func (r *sessionsRun) checkArm(member *sessionsMember, role claim.Role) {
+	t := r.t
+	t.Helper()
 	token := r.token(member, role)
 	prompt := r.launchedPrompt(token)
 	if strings.TrimSpace(prompt) == "" {
-		r.t.Fatalf("the %s arm's %s was launched with a prompt file of %d bytes that holds no prompt", r.arm, token, len(prompt))
+		t.Fatalf("the %s arm's %s was launched with a prompt file of %d bytes that holds no prompt", r.arm, token, len(prompt))
 	}
-	carries := strings.Contains(prompt, mark)
-	if carries != (r.arm == sessionsHead) {
-		r.t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that carries the head's sentence %q: %t", r.arm, token, len(prompt), mark, carries)
+	// An architect's composition is the one a root's issue changes; every other role has one
+	// composition (composedRole).
+	root := member.parent == "" && role == claim.RoleArchitect
+	want, from := r.roleText(r.arm, role, root)
+	otherArm := sessionsBase
+	if r.arm == sessionsBase {
+		otherArm = sessionsHead
 	}
-	said := "lacks"
-	if carries {
-		said = "carries"
+	if other, otherFrom := r.roleText(otherArm, role, root); strings.HasPrefix(want, other) || strings.HasPrefix(other, want) {
+		t.Fatalf("the %s role prompt parts of %s (%d bytes) and of %s (%d bytes) cannot be told apart, since one opens with the other, so the base arm is no control",
+			role, from, len(want), otherFrom, len(other))
 	}
-	r.note("%s runs the %s arm's prompt: the file its own command line names %s the head's sentence %q", token, r.arm, said, mark)
+	if !strings.HasPrefix(prompt, want) {
+		t.Fatalf("the %s arm's %s was launched with a prompt of %d bytes that does not open with the %d bytes of the %s role prompt parts of %s",
+			r.arm, token, len(prompt), len(want), role, from)
+	}
+	r.note("%s runs the %s arm's prompt: the file its own command line names opens with the %d bytes of the %s role prompt parts of %s",
+		token, r.arm, len(want), role, from)
+}
+
+// sessionsPromptPaths reads the base arm's default legacy catalog in its historical order,
+// before or after it moved under legacy/. The head arm uses the current daemon's composer.
+func sessionsPromptPaths(checkout string, key composedRole) ([]string, error) {
+	dir := filepath.Join(checkout, "packages", "daemon", "internal", "prompts")
+	if _, err := os.Stat(filepath.Join(dir, "legacy", "go")); err == nil {
+		dir = filepath.Join(dir, "legacy")
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+	if _, err := os.Stat(filepath.Join(dir, "go")); err != nil {
+		return nil, fmt.Errorf("read the default legacy prompt layout in %s: %w", checkout, err)
+	}
+	var parts []string
+	switch key.role {
+	case claim.RoleArchitect:
+		name := "architect.md"
+		if key.root {
+			name = "architect-root.md"
+		}
+		parts = []string{"roles/" + name, "go/" + name, "go/architect-common.md"}
+	case claim.RolePlanner, claim.RoleImplementer, claim.RoleTester, claim.RoleReviewer:
+		name := string(key.role) + ".md"
+		parts = []string{"roles/core/common.md", "roles/core/" + name, "roles/mechanics/headless.md",
+			"roles/" + name, "go/" + name, "go/worker-common.md"}
+	case claim.RoleMerger:
+		parts = []string{"roles/mechanics/headless.md", "roles/merger.md", "go/merger.md", "go/worker-common.md"}
+	default:
+		return nil, fmt.Errorf("no %s prompt composition in %s", key.role, checkout)
+	}
+	paths := make([]string, len(parts))
+	for i, part := range parts {
+		paths[i] = filepath.Join(dir, filepath.FromSlash(part))
+	}
+	return paths, nil
+}
+
+// roleText identifies the artifact that should reach this arm's real Oh My Pi process.
+func (r *sessionsRun) roleText(arm string, role claim.Role, root bool) (text, from string) {
+	r.t.Helper()
+	if arm != sessionsBase {
+		if r.s.headPrompts == nil {
+			r.s.headPrompts = roleProofComposer(r.s.t)
+		}
+		return roleProofText(r.t, r.s.headPrompts, role, root), r.s.checkout
+	}
+	from = r.s.base
+	paths, err := sessionsPromptPaths(from, composedRole{role, root})
+	if err != nil {
+		r.t.Fatal(err)
+	}
+	text, err = runtime.ComposePrompt(runtime.PromptParts{RolePromptPaths: paths})
+	if err != nil || strings.TrimSpace(text) == "" {
+		r.t.Fatalf("read the %s role prompt for the %s arm: %v", role, arm, err)
+	}
+	return text, from
 }
 
 // launchedPrompt is the prompt token's Oh My Pi was started with: the contents of the file its one

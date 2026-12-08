@@ -39,8 +39,12 @@
 #                   it calls live_rig_proof (live-rig-smoke.sh's `--leave-out grants`) writes no
 #                   grants.json and still names its path to the driver, which then refuses it.
 #                   Any grants.json an earlier run left in the evidence is removed before the
-#                   build, so the driver reads this run's own or none.
-#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver).
+#                   build, so the driver reads this run's own or none. Where LIVE_RIG_PREBUILT
+#                   names a directory a build Job filled at the same pins with the same commands
+#                   (envoy-listener, grants.json and driver), the run fetches and builds nothing
+#                   and takes the listener and the grants from it, held to the same pins.
+#   driver          the daemon package's `-tags e2e` test binary, from root (build_daemon_driver),
+#                   or LIVE_RIG_PREBUILT's driver where that is set.
 #   proof           the driver with PATTERN as -test.run and LIVE_RIG_TEST_TIMEOUT (90m when unset)
 #                   as -test.timeout, its environment holding none of the caller's own Envoy,
 #                   Dispatch, NATS or Oh My Pi session variables, since this may run inside an
@@ -298,34 +302,49 @@ live_rig_proof() {
   if ! removed=$(rm -f -- "$evidence/grants.json" 2>&1); then
     fail "the grants.json an earlier run left in $evidence is still there, and the driver would read it: $removed"
   fi
-  repo=$work/pinned
-  git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
-  listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
-    fail "could not fetch $revision from $(live_rig_fetch_source "$root" "$revision"); see $evidence/listener-build.log"
-  grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") ||
-    fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
-  note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
-  # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
-  # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
-  # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
-  (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
-    >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
-  (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
-    fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"
-  changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
-    fail "could not read the status of the tree of $revision"
-  [ -z "$changed" ] ||
-    fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
   ldflags="-X github.com/sjawhar/envoy/internal/buildversion.commit=$revision"
-  (cd "$work/listener-src/packages/envoy" &&
-    env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
-    >>"$evidence/listener-build.log" 2>&1 ||
-    fail "the listener at $revision did not build; see $evidence/listener-build.log"
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    # A box whose rules keep it from building these (an issue pod, whose memory rules send every Go
+    # build of the daemon's size to a build Job) takes the listener, the grants and the driver that
+    # a build Job made at the same pins with the same commands (LIVE_RIG_PREBUILT, a directory of
+    # envoy-listener, grants.json and driver). The checks below hold the listener to the pinned
+    # commit and an unmodified tree by its own build information, and the grants to the pinned
+    # grants commit by their `revision`, as for a listener and grants built here.
+    for name in envoy-listener grants.json driver; do
+      [ -s "$LIVE_RIG_PREBUILT/$name" ] || refuse "LIVE_RIG_PREBUILT names $LIVE_RIG_PREBUILT, which holds no $name"
+    done
+    cp "$LIVE_RIG_PREBUILT/envoy-listener" "$work/envoy-listener" && chmod 0755 "$work/envoy-listener" ||
+      fail "could not take the prebuilt listener from $LIVE_RIG_PREBUILT"
+    listener_from="prebuilt in $LIVE_RIG_PREBUILT" grants_from="prebuilt in $LIVE_RIG_PREBUILT"
+  else
+    repo=$work/pinned
+    git init -q "$repo" >>"$evidence/listener-build.log" 2>&1 || fail "could not make the run's own git repository $repo"
+    listener_from=$(live_rig_fetch "$repo" "$root" "$revision" "$work/listener-src" 2>>"$evidence/listener-build.log") ||
+      fail "could not fetch $revision from $(live_rig_fetch_source "$root" "$revision"); see $evidence/listener-build.log"
+    grants_from=$(live_rig_fetch "$repo" "$root" "$grants_revision" "$work/grants-src" 2>>"$evidence/listener-build.log") ||
+      fail "could not fetch $grants_revision from $(live_rig_fetch_source "$root" "$grants_revision"); see $evidence/listener-build.log"
+    note "fetched $revision (from: $listener_from) and $grants_revision (from: $grants_from) into the run's own repository $repo, each checked out detached in a directory of its own"
+    # The image's order (packages/envoy/docker/Dockerfile at PinnedRevision): the root's and the
+    # contracts' packages, then the Go contracts written again from their schemas. A caller's GOWORK
+    # names another tree's workspace, so each go command of a pinned tree finds that tree's own.
+    (cd "$work/listener-src" && bun install --frozen-lockfile --ignore-scripts --filter './' --filter './packages/contracts') \
+      >>"$evidence/listener-build.log" 2>&1 || fail "bun install at $revision failed; see $evidence/listener-build.log"
+    (cd "$work/listener-src/packages/contracts" && env -u GOWORK bun run gen:go) >>"$evidence/listener-build.log" 2>&1 ||
+      fail "regenerating the Go contracts at $revision failed; see $evidence/listener-build.log"
+    changed=$(git -C "$work/listener-src" status --porcelain --untracked-files=no) ||
+      fail "could not read the status of the tree of $revision"
+    [ -z "$changed" ] ||
+      fail "regenerating the Go contracts at $revision changed its tracked files, so a listener built there is not that commit's: ${changed//$'\n'/; }"
+    (cd "$work/listener-src/packages/envoy" &&
+      env -u GOWORK CGO_ENABLED=0 go build -ldflags "$ldflags" -o "$work/envoy-listener" ./cmd/listener) \
+      >>"$evidence/listener-build.log" 2>&1 ||
+      fail "the listener at $revision did not build; see $evidence/listener-build.log"
+  fi
   build_info=$(go version -m "$work/envoy-listener" |
     awk '$1 == "path" {printf "path=%s ", $2} $1 == "build" && $2 ~ /^vcs\.(revision|modified)=/ {printf "%s ", $2}') ||
     fail "could not read the build information of $work/envoy-listener"
   build_info=${build_info% }
-  note "built $work/envoy-listener in packages/envoy of $revision, as testenvoy.PinnedBuild says, after bun run gen:go left its tracked files as they were: $build_info"
+  note "the listener $work/envoy-listener of packages/envoy at $revision ($listener_from), as testenvoy.PinnedBuild says: $build_info"
   {
     printf 'listener: %s %s\n' "$release" "$revision"
     printf 'image: %s\n' "$image"
@@ -343,6 +362,15 @@ live_rig_proof() {
     fail "the listener built at $revision names $build_info, and testenvoy.CheckPinned takes only vcs.revision=$revision vcs.modified=false: Go reads vcs.modified from the tree's status, its untracked files among them"
   if [ "$live_rig_render_grants" = no ]; then
     note "the grants are left out: any $evidence/grants.json an earlier run left was removed before the build, none is written, and the driver is told that path all the same"
+  elif [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    python3 - "$LIVE_RIG_PREBUILT/grants.json" "$grants_revision" >"$evidence/grants.json" <<'EOF' || fail "the prebuilt grants are not the grants of $grants_revision"
+import json, sys
+grants = json.load(open(sys.argv[1]))
+if grants.get("revision") != sys.argv[2]:
+    sys.exit("the prebuilt grants name revision %r" % grants.get("revision"))
+json.dump(grants, sys.stdout, indent=2)
+EOF
+    note "the grants of $grants_release in $evidence/grants.json, prebuilt, their revision $grants_revision"
   else
     cp "$root/scripts/e2e/lib/live-rig-grants.go" "$work/grants-src/packages/envoy/infra/live-rig-grants.go" ||
       fail "could not lay live-rig-grants.go into the tree of $grants_revision"
@@ -361,8 +389,13 @@ EOF
   pass
 
   begin driver
-  build_daemon_driver "$driver" || fail "the driver did not build"
-  note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  if [ -n "${LIVE_RIG_PREBUILT:-}" ]; then
+    cp "$LIVE_RIG_PREBUILT/driver" "$driver" && chmod 0755 "$driver" || fail "could not take the prebuilt driver"
+    note "took the driver a build Job built with -tags e2e from $LIVE_RIG_PREBUILT"
+  else
+    build_daemon_driver "$driver" || fail "the driver did not build"
+    note "built $(basename "$driver") from $root/packages/daemon with -tags e2e"
+  fi
   pass
 
   begin proof

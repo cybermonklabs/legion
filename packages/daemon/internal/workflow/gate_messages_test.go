@@ -3,6 +3,7 @@ package workflow
 import (
 	"fmt"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -11,6 +12,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
@@ -62,6 +64,40 @@ func TestEveryPhaseHolderAndTheRootArchitectAreToldTheGateClosedAndOpened(t *tes
 	assertRoleMessages(t, pool, "LEGION-210", nil)
 	assertOpeningsOwed(t, pool, "LEGION-208", "LEGION-208/architect", "LEGION-208/holder", "LEGION-209/holder")
 	assertOutboxCount(t, pool, "design_changes", 1)
+}
+
+// The design-approved notice always tells the root architect it owns the work, both when
+// approval opens the registered gate and when registration carries that approval.
+func TestTheDesignApprovedNoticeTellsARebuiltArchitectItOwnsTheWork(t *testing.T) {
+	t.Parallel()
+	alice := dispatch.Actor{Kind: "user", ID: "alice"}
+	for _, opening := range []struct {
+		name  string
+		facts []intake.Fact
+	}{
+		{name: "an approval of the registered version", facts: []intake.Fact{
+			intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4},
+			stepApproval(gatedRoot, gateDoc, 4, record.EventMark{Seq: 7}),
+		}},
+		{name: "a registration that carries the approval", facts: []intake.Fact{
+			intake.GateRegistered{Issue: gatedRoot, ArtifactID: gateDoc, Version: 4, ApprovedVersion: 4, ReviewedBy: alice},
+		}},
+	} {
+		t.Run(opening.name, func(t *testing.T) {
+			pool := migratedPool(t)
+			engine := testEngine(config.DesignGateRootIssues, nil)
+			apply := applyFacts(t, pool, engine)
+			seedGatedTree(t, pool)
+			for i, fact := range opening.facts {
+				apply(fmt.Sprintf("fact-%d", i), fact)
+			}
+
+			approved := noticesOfKind(t, pool, gatedRoot, "design-approved")
+			if len(approved) != 1 || approved[0].Version != 4 || approved[0].Actor != "user:alice" || approved[0].Reason != ownsTheWork {
+				t.Fatalf("design-approved notices = %#v, want one of version 4 by user:alice whose reason is %q", approved, ownsTheWork)
+			}
+		})
+	}
 }
 
 // The opening is decided for each holder in one place (openingDelivery): a holder owed news of the
@@ -252,14 +288,16 @@ func TestAGateEventThatMovesNothingTellsNobody(t *testing.T) {
 }
 
 // Under more than one gated step, the message is of the standing of every step the deployment
-// gates, not of the one row the event names. The merger merges on it, and the merger's own start
-// is held while any required step is closed (the outbox's designGateClosed over
-// classify.StandingGate), so an "opened" message sent while another document is still under
-// review would merge a head whose design nobody has approved (dispatch://INFRA-714/spec R5,
+// gates, not of the one row the event names. The start of a merger that has not started is held
+// while any required step is closed (the outbox's designGateClosed over classify.StandingGate), so
+// an "opened" message sent while another document is still under review would say that a merge
+// the closed gate held is released while the gate still holds it (dispatch://INFRA-714/spec R5,
 // under the steps INFRA-1272 gates). The opening is told at the spec's own approval and at no
 // earlier event: the merger and the architect each took the versions before the two new ones, so
 // each is owed their news, and each is told the opening by the task that carries it, its told row
-// recording the opening as owed once the spec's approval opens the gate, and not before.
+// recording the opening as owed once the spec's approval opens the gate, and not before. At the
+// close the merger at work is told that its phase goes on, and the architect that a merger that
+// has not started waits.
 func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -282,16 +320,13 @@ func TestTheGateMessageIsOfEveryGatedStepAndNotTheOneTheEventNames(t *testing.T)
 	applyMirrored(t, pool, engine, "criteria-2", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: criteriaDoc, Kind: intake.DispatchArtifactVersion, Version: 2})
 	applyMirrored(t, pool, engine, "criteria-approved-2", stepApproval(gatedRoot, criteriaDoc, 2, record.EventMark{Seq: 11}))
-	closed := []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)},
-	}
-	assertRoleMessages(t, pool, gatedRoot, closed)
+	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot)
 
 	// The spec's own approval is the one that opens every gated step, so it is the one told.
 	applyMirrored(t, pool, engine, "spec-approved-4", stepApproval(gatedRoot, "artifact-208", 4, record.EventMark{Seq: 12}))
-	assertRoleMessages(t, pool, gatedRoot, closed)
+	assertCloseLetsTheMergerGoOn(t, pool, closed)
 	assertOpeningsOwed(t, pool, gatedRoot, gatedRoot+"/architect", gatedRoot+"/holder")
 }
 
@@ -314,17 +349,14 @@ func TestAnUnregisteredGatedStepLeavesTheMessageAndTheHoldAgreed(t *testing.T) {
 	applyMirrored(t, pool, engine, "spec-4", intake.DispatchArtifact{
 		Key: gatedRoot, ArtifactID: "artifact-208", Kind: intake.DispatchArtifactVersion, Version: 4})
 
-	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
-	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
-	})
+	assertCloseLetsTheMergerGoOn(t, pool, gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false))
 }
 
 // A registration writes a gate row as much as an artifact event does, and under more than one
 // gated step it can close the standing gate by itself: the architect registers its spec anew at a
-// version nobody has approved. The merger merges on the message, so a registration that told
-// nobody left it merging under a document that is with its reviewer.
+// version nobody has approved. Every phase holder is told of the close, the merger among them: a
+// merger at work goes on, and a registration that told nobody would leave it merging under a
+// document that is with its reviewer without its knowing.
 func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
 	t.Parallel()
 	pool := migratedPool(t)
@@ -339,17 +371,13 @@ func TestARegistrationThatClosesTheStandingGateTellsTheMerger(t *testing.T) {
 	applyMirrored(t, pool, engine, "register-spec-4", intake.GateRegistered{Issue: gatedRoot, Step: record.DesignStepSpec,
 		ArtifactID: "artifact-208", Version: 4, DispatchVersion: 4, Since: record.EventMark{Seq: 11}})
 
-	closed := gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false)
-	assertRoleMessages(t, pool, gatedRoot, []record.RoleMessage{
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleMerger), Body: closed},
-		{Role: treeRoleToken(t, gatedRoot, claim.RoleArchitect), Body: closed},
-	})
+	assertCloseLetsTheMergerGoOn(t, pool, gateMovedBody(record.DesignStepSpec, "artifact-208", 4, false))
 }
 
 // The other half of the same hole: a registration whose read of Dispatch carries the person's
-// approval opens the standing gate, and a merger told the gate closed waits for the message that
-// says it opened again. Without it that merger waits for a message no event will send, since the
-// approval the registration carries moves no gate afterwards. The merger and the architect took the
+// approval opens the standing gate, and a merger told the gate closed is told that it opened
+// again. Without it that merger would hear of no opening, since the approval the registration
+// carries moves no gate afterwards. The merger and the architect took the
 // version the registration finds approved (a changes request had closed the gate on it), so each
 // is owed no news, and each is sent the opened message with the words that nothing changed since.
 func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
@@ -379,17 +407,17 @@ func TestARegistrationThatOpensTheStandingGateTellsTheMerger(t *testing.T) {
 	assertOpeningsOwed(t, pool, gatedRoot)
 }
 
-// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase the
-// design gate holds: the one phase a gate that moves under a running worker can let merge a head
-// whose design nobody approved.
+// seedMergingRoot records the gated tree's root in merging, where its merger holds the phase: a
+// merger at work, which merges a head while a new version of the design is with its reviewer,
+// since the design gate holds only a merger that has not started.
 func seedMergingRoot(t *testing.T, pool *pgxpool.Pool) {
 	t.Helper()
 	seedIssue(t, pool, record.Issue{Key: gatedRoot, Repo: "sjawhar/legion", DefaultBranch: "main", GitHubRepo: "sjawhar/legion",
 		Tree: gatedRoot, Project: "LEGION", Title: "root", Phase: phase.Merging, Generation: 4, Status: "retro", Rank: "U"})
 }
 
-// gateMovedBody is the whole message a role is sent for one move of LEGION-208's design gate
-// (workflow's tellGateMoved).
+// gateMovedBody is the whole message a role but a merger at work is sent for one move of
+// LEGION-208's design gate (workflow's tellGateMoved).
 func gateMovedBody(step record.DesignStep, document string, version int, open bool) string {
 	if open {
 		return fmt.Sprintf("The design gate of LEGION-208 opened: a person approved version %d of its %s document (%s), "+
@@ -397,8 +425,29 @@ func gateMovedBody(step record.DesignStep, document string, version int, open bo
 			"A merge the closed gate held is released.", version, step, document)
 	}
 	return fmt.Sprintf("The design gate of LEGION-208 closed: version %d of its %s document (%s) is with its reviewer, "+
-		"so the design you are working to may change. Your phase goes on; the merge waits until every gated step "+
-		"stands open again.", version, step, document)
+		"so the design you are working to may change. Your phase goes on; a merger that has not started waits until "+
+		"every gated step stands open again.", version, step, document)
+}
+
+// assertCloseLetsTheMergerGoOn holds the close's role messages of gatedRoot: one to its merger,
+// then one to its architect, which is closed, the close every holder but a merger at work is
+// told. The merger's opens with the same sentence of the closed gate and tells it to wait for
+// nothing: the merger the close reaches is at work, and the gate holds only a merger that has not
+// started.
+func assertCloseLetsTheMergerGoOn(t *testing.T, pool *pgxpool.Pool, closed string) {
+	t.Helper()
+	got := roleMessagesOf(t, pool, gatedRoot)
+	merger, architect := treeRoleToken(t, gatedRoot, claim.RoleMerger), treeRoleToken(t, gatedRoot, claim.RoleArchitect)
+	if len(got) != 2 || got[0].Role != merger || got[1].Role != architect {
+		t.Fatalf("role messages %+v, want one to the merger, then one to the architect", got)
+	}
+	if got[1].Body != closed {
+		t.Fatalf("the architect's close = %q, want %q", got[1].Body, closed)
+	}
+	gate, _, _ := strings.Cut(closed, ". ")
+	if body := got[0].Body; !strings.HasPrefix(body, gate+".") || strings.Contains(body, "wait") {
+		t.Fatalf("the merger's close = %q, want it to open with %q and tell it to wait for nothing: a merger at work goes on", body, gate+".")
+	}
 }
 
 // treeRoleToken is the Envoy role token of one issue's role, the address a role message carries.

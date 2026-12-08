@@ -84,6 +84,8 @@ declare module "@oh-my-pi/pi-coding-agent" {
 declare module "@oh-my-pi/pi-coding-agent/config/settings" {
   /** The host's live settings object; the `cfg*` accessors read it. */
   export class Settings {
+    /** Native session-only settings override. Unlike a global write it persists no file. */
+    writeValue(setting: unknown, value: unknown, layer: "override"): void;
     /** The configured selector of a model role (`modelRoles.<role>`), or undefined when it is unset. */
     getModelRole(role: string): string | undefined;
     /**

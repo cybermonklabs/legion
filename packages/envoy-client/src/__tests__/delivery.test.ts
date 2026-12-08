@@ -2298,7 +2298,7 @@ describe("renderInbound dispatch events", () => {
   });
 
   // The one thing `envoy_subscribe notifications.dispatch.issue.<KEY>.>` is for
-  // (skills/dispatch/SKILL.md): a session following an issue hears what the agents on it do.
+  // (skills/using-dispatch/SKILL.md): a session following an issue hears what the agents on it do.
   // Every such event carries notify false, because notify asks whether to wake the issue's route
   // and claimant, so a reader that skipped on notify saw none of them.
   test("shows an agent's comment on the issue topic it subscribed to", () => {

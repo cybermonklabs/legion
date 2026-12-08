@@ -98,10 +98,12 @@ const (
 // an issue that a draw put in an experiment also holds AttributeExperiment and AttributeVariant:
 // the experiment and the variant drawn. A run's end states AttributeSetModel, the model its role
 // set its agent to. It also states AttributeAnswers, each model that answered the agent during the
-// run with its count of calls. The answers' value tuple holds them as JSON text, as a plan's tasks
-// are held. A run may hold AttributeStartCommit and AttributeEndCommit, the commits its task's head
-// was at when it started and when it ended, and a fix, a run of kind step that fixes a CI check
-// failed at that head, holds AttributeFixCheck, the block id of that check in the issue's
+// run with its count of calls, and AttributeProfile, the role profile the launch of its agent ran
+// (Legion's `legacy` or `rebuilt`): a run a Legion daemon before the profile ended holds none, and
+// reads as none, never as a guess. The answers' value tuple holds them as JSON text, as a plan's
+// tasks are held. A run may hold AttributeStartCommit and AttributeEndCommit, the commits its
+// task's head was at when it started and when it ended, and a fix, a run of kind step that fixes a
+// CI check failed at that head, holds AttributeFixCheck, the block id of that check in the issue's
 // Verification document.
 const (
 	AttributeIssue        = "issue"
@@ -116,6 +118,7 @@ const (
 	AttributeSession      = "session"
 	AttributeModel        = "model"
 	AttributeSetModel     = "set_model"
+	AttributeProfile      = "profile"
 	AttributeAnswers      = "answers"
 	AttributeStartedAt    = "started_at"
 	AttributeEndedAt      = "ended_at"
@@ -177,15 +180,15 @@ var (
 // StartCommit and EndCommit are the commits the task's head was at when the run started and when it
 // ended, and FixCheck is the block id of the CI check a fix run fixes.
 type Step struct {
-	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Result, Report string
-	StartCommit, EndCommit, FixCheck                                                            string
-	Generation                                                                                  int64
-	Place                                                                                       int
-	ReturnedTo                                                                                  *int
-	Rating                                                                                      *StepRating
-	Experiment                                                                                  *StepExperiment
-	Answers                                                                                     *[]StepAnswer
-	StartedAt, EndedAt                                                                          *time.Time
+	ID, Issue, Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report string
+	StartCommit, EndCommit, FixCheck                                                                     string
+	Generation                                                                                           int64
+	Place                                                                                                int
+	ReturnedTo                                                                                           *int
+	Rating                                                                                               *StepRating
+	Experiment                                                                                           *StepExperiment
+	Answers                                                                                              *[]StepAnswer
+	StartedAt, EndedAt                                                                                   *time.Time
 }
 
 // StepAnswer is one model that answered a run's agent, with its count of calls, 1 or more. Its
@@ -223,15 +226,15 @@ type StepExperiment struct {
 // is 40 lowercase hexadecimal digits, and only a run of kind step takes a FixCheck, which has the
 // form of a block id.
 type StepWrite struct {
-	ID, Issue                                                                        string
-	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Result, Report *string
-	StartCommit, EndCommit, FixCheck                                                 *string
-	Generation                                                                       *int64
-	Place, ReturnedTo                                                                *int
-	Rating                                                                           *StepRating
-	Experiment                                                                       *StepExperiment
-	Answers                                                                          *[]StepAnswer
-	StartedAt, EndedAt                                                               *time.Time
+	ID, Issue                                                                                 string
+	Project, Task, Kind, Role, Type, Agent, Session, Model, SetModel, Profile, Result, Report *string
+	StartCommit, EndCommit, FixCheck                                                          *string
+	Generation                                                                                *int64
+	Place, ReturnedTo                                                                         *int
+	Rating                                                                                    *StepRating
+	Experiment                                                                                *StepExperiment
+	Answers                                                                                   *[]StepAnswer
+	StartedAt, EndedAt                                                                        *time.Time
 }
 
 // StepRead is a run as the read of its issue answers it: its node, and its attempt, the place of

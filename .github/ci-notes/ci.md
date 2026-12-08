@@ -350,8 +350,8 @@ it, are the plugin-pack job's.
 The plugin-pack job: internal/daemon's three tests of PLUGIN_PACK_TESTS
 (.github/scripts/ci_job_reads.py) — the one that packs packages/pi-envoy and
 packages/pi-legion with `bun pm pack` and loads the two tarballs, and the two prompt
-probes of agentmodels_omp_test.go, one of which lays out the prompts this checkout
-ships as the release lays them out. The step runs those tests by name and compiles
+probes of agentmodels_omp_test.go. Its shipped-prompts case reads both packed plugins,
+including their bundled skills. The step runs those tests by name and compiles
 the package they are in to do it, so this list is that package's test closure -
 packages/daemon, the Dispatch server internal/testbuild builds for
 outbox_scratch_dispatch_test.go, and the envoy packages internal/daemon imports -
@@ -445,15 +445,16 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The repository guides, every Markdown file under scripts/e2e/docs, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
+## guide_layout_files: The repository guides, every ARCHITECTURE.md, every Markdown file under scripts/e2e/docs, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
-The repository guides, every Markdown file under `scripts/e2e/docs`, every docs/testing/*.md rule
-and every docs/rollbacks/*.md file, the README among them, and every docs/rollbacks/sections/*.md
-page, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
-itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's filter
-names them too, since a job's `if:` tests one changes output and that step runs in no job the
-tooling_checks filter did not select. No other step of the job reads a guide, a script document,
-a testing page or a rollback file, so the step's own gate is what keeps it off every other change.
+The repository guides, every ARCHITECTURE.md, every Markdown file under `scripts/e2e/docs`, every
+docs/testing/*.md rule and every docs/rollbacks/*.md file, the README among them, and every
+docs/rollbacks/sections/*.md page, that scripts/semantic-line-breaks.guides.test.ts reads, the
+checker it spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and
+the tooling-checks job's filter names them too, since a job's `if:` tests one changes output and
+that step runs in no job the tooling_checks filter did not select. No other step of the job reads
+a guide, an architecture file, a script document, a testing page or a rollback file, so the step's
+own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -517,7 +518,7 @@ makes one of those gates true. The engine adds each step gate's reads to its job
 The tooling-checks job: the Claude Code plugin build, check and pack, the plugin's build-input
 list check, the changelog fragments' render check, the guides' layout step, the typecheck of the
 guide checker and its tests (scripts/tsconfig.guide-layout.json), and the lints and typechecks of
-scripts/dispatch, scripts/github-apps, scripts/sessions, scripts/approval-eval and
+scripts/dispatch, scripts/github-apps and scripts/sessions, plus
 scripts/e2e/lib, with the TypeScript drivers in scripts/e2e beside it. This filter names what
 these steps read and none of the test job's harness groups, which stay on the `test` filter.
 
@@ -583,9 +584,8 @@ filter names scripts/sessions for.
 
 pi-legion-build runs src/skills-guard.test.ts too, so its gate (.github/ci-gates/pi-legion-build.py)
 declares what pi_legion's declares for it beside the skills: the daemon's prompts, whose skill://
-links the guard resolves, and the Legion guides under docs/site's docs, which it reads. A change to
-any of them selects the job, so a skill or prompt change that breaks the guard fails on the pull
-request, not first in the merge queue.
+links the guard resolves. A change to any of them selects the job, so a skill or prompt change
+that breaks the guard fails on the pull request, not first in the merge queue.
 
 ## pi_legion: The Dispatch e2e client that scripts/skill-scenarios/seed.ts imports
 
@@ -2116,8 +2116,11 @@ suite (dispatch://INFRA-1413, A4).
 ## Why the step-models chain is a job of its own
 
 The chain drives both real harnesses behind the real shim and the real daemon, in a job of its
-own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two tests need Oh My
-Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs together.
+own. It is the one job of ci.yaml that runs the daemon's `e2e` build tag. Its two chain tests need
+Oh My Pi, Claude Code, a Postgres service and a NATS image, which no other daemon lane needs
+together. Beside them it runs the `e2e`-tagged unit tests of the live proofs' stand-ins
+(`.github/scripts/ci_job_reads.py#STANDIN_UNIT_TESTS`), which need none of these and which
+no other step runs.
 It is a slow suite (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request): the
 merge queue runs it on the tree the change lands as. Its steps are in
 .github/workflows/ci-job-plugin-pack.yaml, which it shares with plugin-pack. ci.yaml may call no
@@ -2125,7 +2128,7 @@ more reusable workflows, and that file is the nearest one. Both jobs run named t
 internal/daemon on the real Oh My Pi, off the go-daemon cache family
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file).
 
-Its step joins `-tags e2e` with `-run`, so it runs those two tests and none of internal/daemon's
+Its step joins `-tags e2e` with `-run`, so it runs those named tests and none of internal/daemon's
 untagged tests. Its untagged companion is `daemon-go-race-legs`. The one run of the package untagged
 is that matrix's step "Test the concurrent packages under the race detector", whose legs ci-ok
 reads through ci.yaml's daemon-go ([below](#a-job-split-into-legs-is-judged-through-its-caller)).
@@ -2650,7 +2653,7 @@ workflow's ci-ok, pending, under `pull_request_review`. Whether GitHub refuses
 workflow there. The first such approval answers it, and until it does, whoever enqueues a pull
 request labelled `large-pr` waits for its review-event ci-ok to conclude first, and enqueues
 only on success. Legion's merger enqueues with `enqueuePullRequest` and waits for a required
-check still running (packages/daemon/internal/prompts/roles/merger.md, steps 4 and 6), but
+check still running (packages/daemon/internal/prompts/roles/merger.md, steps 1 and 6), but
 Legion's own readers do not read checks as GitHub does: cistore keeps one check run per name and
 GitHubLink.tsx the newest per name, workflow and event, where GitHub's rollup reads every one of
 them, so either can show a head green that GitHub holds (dispatch://INFRA-5728). The seconds
@@ -3335,7 +3338,7 @@ check of every changelog fragment with the changie it installs, the guides' layo
 its own guide_layout filter, read out of the same list of matched filters
 (#one-list-for-the-test-jobs-step-gates), the typecheck of the guide checker and its tests
 (scripts/tsconfig.guide-layout.json), and the lints and typechecks of scripts/dispatch,
-scripts/github-apps, scripts/sessions and scripts/approval-eval, with the typecheck of
+scripts/github-apps and scripts/sessions, with the typecheck of
 scripts/e2e/lib's scripts, fixtures and tests and of the TypeScript drivers in scripts/e2e
 beside it. They are builds, lints and typechecks, which a pull request runs
 whatever their time, and they come to 1.0 minutes at the 90th percentile
@@ -3530,14 +3533,20 @@ service on a job whose other steps would start it for nothing.
 Two jobs over packages/pi-legion, both calling ci-job-pi-legion.yaml
 (.github/ci-notes/ci.md#two-jobs-that-call-one-file). pi-legion runs
 the plugin's test suite with what only it needs - jj, the pinned Oh My Pi, Go and the go-daemon
-restore for daemon-pane's `go run`, and the NATS service controller-start-omp.test.ts's role
-claim needs - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone. It is a slow
-suite (14.8 minutes at the 90th percentile as the one job it was), held back behind its
-`pi_legion` output (.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
+restore for daemon-pane's `go run`, the NATS service controller-start-omp.test.ts's role claim
+needs, and a Postgres service - on ubuntu-24.04, since the Oh My Pi release ships linux-x64 alone.
+The Postgres service is for controller-start-omp.test.ts's open-records cases: the controller's
+re-read of its open Dispatch records over a compaction, a restart and a refused read, and a
+person's message over a hand-over and a Dispatch outage, on a real Dispatch server built from this
+tree (packages/envoy-client/test/dispatch-stack.ts). They need the pinned Oh My Pi, a NATS, Go
+and a Postgres at once. step-models-chain has all four too, but it runs the daemon's Go tests, not
+this suite. With LEGION_E2E_DISPATCH_STACK=1, which the test step sets, they fail rather than skip
+when one is missing. It is a slow suite (14.8 minutes at the 90th percentile as the one job it
+was), held back behind its `pi_legion` output
+(.github/ci-notes/ci.md#how-a-slow-suite-is-held-back-on-a-pull-request).
 pi-legion-build builds contracts, typechecks the plugin, runs the skills' guard
-(src/skills-guard.test.ts: every skill within its budget, every link resolving, and the Legion
-guides' sentences on what counts a review round) and packs the plugin as the release does,
-uploading the tarball as
+(src/skills-guard.test.ts: every skill within its budget and every link resolving) and packs the
+plugin as the release does, uploading the tarball as
 `pi-legion-pr`: a build, a typecheck and a text check, which a pull request runs (0.8 minutes),
 on ubuntu-24.04-arm, since it installs no Oh My Pi. The guard also runs in pi-legion's suite in
 the merge queue, where it costs under a second.
@@ -3600,6 +3609,12 @@ finds no run on a pull request without the label: the dispatch-browser job's own
 dispatch-browser.yaml starts under it. The merge job reads only the jobs named under its own
 caller, every artifact name starts with the id so callers that share a run share none, and
 the merge job's ci-ok report names it.
+
+A `ci_check` names one browser lane per issue, as
+[The browser suite's two outputs, one per lane](#the-browser-suites-two-outputs-one-per-lane) says.
+While `lane:dispatch_browser` selects the full lane, `dispatch-browser-pr / <job>` is absent at
+the head, but its name is correct. The next ordinary push after the label comes off runs the
+subset again.
 
 The matrix is in the called workflow and cannot be here. Every leg of a matrix shares one
 job id, and .github/actions/ci-ok-report posts the failing ci-ok of a merge-group run from

@@ -492,6 +492,14 @@ type Options struct {
 	// which is one no live record and no launch since the last read names, once that cache's
 	// retention passes. Required for supervision.
 	CacheRepositories func() []ghrepo.Repository
+	// GitBaseURL is the deployment's git base URL (`git_base_url`, workspace.GitOrigin's Base), ""
+	// for GitHub, and GitCA the CA bundle git trusts for that base alone (`git_ca_file`, as boot
+	// read it), nil for none. An issue pod's workspace-init and a repository cache's pod are told
+	// the base as workspace.GitBaseURLVariable and read the bundle from their provision Secret,
+	// behind workspace.GitOriginCAFileVariable; with neither, their pods hold exactly what they held
+	// before the setting existed. A role is told both by its launch (internal/daemon's specs).
+	GitBaseURL string
+	GitCA      []byte
 	// KeptPodStart is a role's start in a pod whose Sandbox owns the issue's kept volume
 	// (runtime.KeptPodStart): it records the pod with its volume for the issue's update round. At
 	// each role start in a pod of such a Sandbox the runtime asks it before the start is sent

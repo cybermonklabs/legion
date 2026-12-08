@@ -1,0 +1,40 @@
+-- 20261205230000_launch_profile.up.sql — the role profile each launch ran, and the moment the
+-- daemon accepted the ready of a launch of the project controller under tmux.
+--
+-- claim_launches.role_profile is the project's role_profile (`legacy` or `rebuilt`) the launch was
+-- started on (runtime.SpawnSpec.RoleProfile, supervise.Claim.LaunchProfile). The claim write that
+-- adds a launch's row writes it in the same statement (store's upsertClaim), and nothing writes it
+-- after, so a row names the profile of its own launch whatever the setting is when it is read. A
+-- row the release before added holds null: that release ran today's roles, so the controller
+-- keeper reads null as legacy, and a step's record and the daemon's answer about a claim name no
+-- profile for it.
+--
+-- claim_launches.confirmed_at is when the daemon accepted the ready of that launch of the project
+-- controller under the tmux runtime, which keeps no address record (store.Store.ConfirmLaunch): an
+-- update keyed on the claim and the generation sets it, only while it is null, so a late ready of
+-- an earlier generation writes that generation's own row alone. It is null on every other row.
+--
+-- The end of a step queues a step_record row whose payload names its agent's launch profile under
+-- the key `profile` (record.StepRecord.Profile). The release before decodes a step_record row
+-- strictly, so the way back takes that key off each queued row.
+--
+-- The way back below is one transaction, so a run that fails changes nothing, and each of its
+-- statements runs again with no error. Run it with every daemon of the database stopped, in a
+-- rollback to a release that does not hold this migration, first, before the way back of
+-- 20261202161332_published_controller_notices, which the same release adds, and before the ways
+-- back of every earlier release, 20261206053940_sign_off_wake, then
+-- 20261203182606_release_suspends_claims, 20261203182604_pod_resume_claim and
+-- 20261203131223_step_suspension_and_delivery_agent first,
+-- since this release is newer than them all and a rollback runs the newest release's ways
+-- back first, whatever their stamps. The update takes the key the release before refuses off
+-- each queued step_record row. The drop takes the two columns. The delete makes the roll forward
+-- apply this migration again, which adds both columns empty: a launch's profile and a
+-- confirmation are lost with them, and a launch the roll forward re-adopts reads as one of the
+-- release before.
+--
+-- begin;
+-- update outbox set payload = payload - 'profile' where kind = 'step_record';
+-- alter table claim_launches drop column if exists confirmed_at, drop column if exists role_profile;
+-- delete from schema_version where version = 20261205230000;
+-- commit;
+alter table claim_launches add column role_profile text, add column confirmed_at timestamptz;

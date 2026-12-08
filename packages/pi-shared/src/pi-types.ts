@@ -490,6 +490,8 @@ export interface ToolCallEventResult {
   readonly block?: boolean;
   readonly reason?: string;
   readonly input?: Record<string, unknown>;
+  /** Bound on the tool's execution. The host pauses this clock during a human approval. */
+  readonly deadlineMs?: number;
   /** Text the host hands the agent as context once the call runs (AskGate's warn mode). */
   readonly additionalContext?: string;
 }

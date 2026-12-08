@@ -142,7 +142,7 @@ export function renderAdvice(
         ? "1 typed-block opening in this document is text, not a block"
         : `${unparsed.count} typed-block openings in this document are text, not blocks`;
     lines.push(
-      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the \`dispatch-writing-specs\` skill, "Questions".`
+      `${subject}: ${quoted}. An opening like \`:::ask{…}\` makes a block only as a line of its own, so as text it asks nobody. Mentioning the syntax on purpose? Put it in code. See the \`asking-well\` skill.`
     );
   }
   if (
@@ -168,7 +168,7 @@ export function renderAdvice(
   ) {
     triageAdviceShown.add(key);
     lines.push(
-      `${key} is still in triage — nobody can see its development status. See the \`dispatch\` skill, "Issue status is yours to move".`
+      `${key} is still in triage — nobody can see its development status. See the \`using-dispatch\` skill.`
     );
   }
 
@@ -186,7 +186,7 @@ export function renderAdvice(
       const ask = openAsks[index];
       if (ask === undefined) break;
       lines.push(
-        `You still have an open ask on ${key}: "${ask.question.slice(0, 80)}" (${ask.id}). Still needed? See the \`dispatch\` skill, "Close what you opened".`
+        `You still have an open ask on ${key}: "${ask.question.slice(0, 80)}" (${ask.id}). Still needed? See the \`using-dispatch\` skill.`
       );
     }
   }
@@ -296,7 +296,7 @@ export function renderAdvice(
         ? "Stop posting here until a human replies. Their reply ends this: post then what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
     lines.push(
-      `Posted. You've sent ${cadence} messages on ${key} with no human response. ${middle} See the \`dispatch\` skill, "Structure over stream".`
+      `Posted. You've sent ${cadence} messages on ${key} with no human response. ${middle} See the \`using-dispatch\` skill.`
     );
   }
 

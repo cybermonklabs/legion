@@ -99,9 +99,11 @@ func (s *server) callerPrincipal(r *http.Request) string {
 // holds the role, or none does, or that names actor among no successors, or names it for another
 // principal than the one actor's credential acts for (actsFor, callerPrincipal), are no reply it
 // allows. A
-// lookup the listener did not answer (dispatchenvoy.ErrUnavailable) is the error, which the route
-// answers 503 ENVOY_UNAVAILABLE: whether this session may answer is the listener's to say, and a
-// refusal would end a reply its host could make again.
+// lookup the listener did not answer (dispatchenvoy.ErrUnavailable), and a successor read the
+// listener answered as still pending because its known-session store cannot answer yet
+// (ReadPending, as commentDeliveryPredecessor reads it), are the error, which the route answers
+// 503 ENVOY_UNAVAILABLE: whether this session may answer is the listener's to say, and a refusal
+// would end a reply, or a read of a direct conversation, that its host could make again.
 func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemptSession *string, actor model.Actor, actsFor string) (roleHolderReply, error) {
 	verdict := roleHolderReply{route: route}
 	parsed, err := model.ParseRoute(route)
@@ -124,6 +126,10 @@ func (s *server) lookUpRoleHolderReply(ctx context.Context, route string, attemp
 		if errors.Is(err, dispatchenvoy.ErrUnavailable) {
 			return verdict, errorf(apicode.EnvoyUnavailable,
 				"the Envoy listener did not say which sessions replaced %s, so Dispatch cannot tell whether %s may answer this delivery: %s", *attemptSession, actor.ID, err.Error())
+		}
+		if err == nil && successors.ReadPending {
+			return verdict, errorf(apicode.EnvoyUnavailable,
+				"the Envoy listener cannot yet read which sessions replaced %s, so Dispatch cannot tell whether %s may answer this delivery", *attemptSession, actor.ID)
 		}
 		verdict.named = err == nil && slices.Contains(successors.Successors, actor.ID) && actsForSuccessorPrincipal(actor, actsFor, successors.Principal)
 	}

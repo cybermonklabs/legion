@@ -18,6 +18,7 @@ package supervise
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -191,6 +192,14 @@ const (
 	SessionLossNotResumedByID SessionLoss = "not-resumed-by-id"
 	// SessionLossClaudeNoFile: a Claude Code claim records a session with no transcript file.
 	SessionLossClaudeNoFile SessionLoss = "claude-no-file"
+	// SessionLossProfileChanged: a Claude Code claim records a transcript whose own profile
+	// (SessionRun.Profile) differs from this launch's (runtime.SpawnSpec.RoleProfile).
+	// A resumed Claude Code session keeps the system prompt of its earlier launch whatever
+	// `--append-system-prompt-file` names — measured on Claude Code 2.1.310 by the tmux
+	// role-profile proof (scripts/e2e/role-profile-tmux.sh), whose implementer resumed after a
+	// switch from rebuilt to legacy sent the rebuilt composition with the legacy file named — so a
+	// resume would run the other profile's roles. Nothing of the session was deleted.
+	SessionLossProfileChanged SessionLoss = "profile-changed"
 )
 
 // Claim is one role claim as the supervisor holds and persists it.
@@ -239,10 +248,10 @@ type Claim struct {
 	// before this one is gone whatever happens next. A claim that has abandoned none records a
 	// session of "".
 	Abandoned AbandonedSession
-	// SessionRun is what the record says of the recorded session since it last finished a turn:
-	// how many of its launches ended in one of the three ways counted (SessionRun's doc), how the
-	// last of them ended, and whether the session has finished a turn at all (dispatch://INFRA-2045
-	// R1).
+	// SessionRun keeps the recorded transcript's own role profile and what the record says of
+	// its launches since it last finished a turn: how many ended in one of the three ways counted
+	// (SessionRun's doc), how the last ended, and whether the session has finished a turn at all
+	// (dispatch://INFRA-2045 R1).
 	// It is persisted, so a daemon restart reads the count the daemon before it kept, and it goes
 	// with the session it is of (forgetStored).
 	SessionRun SessionRun
@@ -728,6 +737,21 @@ type Claim struct {
 	// claims.review_launch_head and claims.review_launch_generation.
 	ReviewLaunchHead       string
 	ReviewLaunchGeneration uint64
+	// LaunchProfile is the role profile (runtime.SpawnSpec.RoleProfile: `legacy` or `rebuilt`) of
+	// the claim's last launch that started a process, which Generation need not name: a try that
+	// starts nothing — refused, failed, or held for the store or a pod — leaves it as it was, and
+	// the machine keeps the profile it built that try on to itself (Machine.launchProfiles). The
+	// try that starts a process takes its spec's profile here (launchTries). That launch's
+	// claim_launches row is added once, with this profile, by whichever lands first: its
+	// actual-start fact (Deps.LaunchStarted), its final frame, or the write that records the
+	// process (store's upsertClaim); nothing changes it after. A claim read from the store carries
+	// the row of its latest launch, the highest generation that holds one — a try that started no
+	// process has none — and "" where that row names none (a row an earlier release added) or the
+	// claim has no row. So it names the profile a process of the claim actually ran, whatever the
+	// setting is when it is read: what the daemon answers of the claim (internal/api's ClaimView
+	// and OperatorClaim). A Claude Code relaunch compares its transcript's own SessionRun.Profile,
+	// not this value, which an early launch row can change without recording a new session.
+	LaunchProfile string
 	// UpdateRound is the update round this claim is in, and "" when none is open: the round's
 	// identity and its kind in one string. PodRoundPrefix and the pod's uid is the drift round of
 	// the pod the claim runs on, which every claim of that pod shares, and PluginRoundPrefix and
@@ -1632,6 +1656,12 @@ type Deps struct {
 	// none: every start a task owes is made, as before the mark.
 	BranchStarted     func(ctx context.Context, c Claim, d Delivery) (bool, error)
 	MarkBranchStarted func(ctx context.Context, c Claim, d Delivery) error
+	// LaunchStarted reports the actual process start, before the write that records its locator.
+	// It receives that process's generation and profile, never a candidate that started nothing.
+	// The daemon records the immutable launch fact and splits step runs in its own transaction.
+	// It runs synchronously before registration or ready, and answers whether the launch row is
+	// durable. Once either it or the locator write succeeds, old private profiles can be dropped.
+	LaunchStarted func(c Claim) bool
 	// SessionLost is told of each claim whose recorded session the launch forgot, once, by the
 	// launch's next claim write, whatever the fresh agent's spawn answered (startFresh,
 	// afterRecord.lost), so a spawn that fails leaves the issue and its architect told all the
@@ -2091,6 +2121,13 @@ type Machine struct {
 	// it, and the reason the claim stores with the abandoned session (Claim.Abandoned) still tells
 	// the fresh agent at its first task.
 	lostCause SessionLoss
+	// launchProfiles keeps the private specs' generation/profile pairs for this machine's life.
+	// The independent final-totals pump may read an older generation after several relaunches.
+	// Each snapshot is immutable after its atomic publication, so that reader never takes mu,
+	// which the runtime call holds. A frame proves that its generation actually ran; only then
+	// may its keeper use this private candidate. Public answers use Claim.LaunchProfile instead.
+	// Rebuilding after a refused write keeps these facts; a new daemon knows none of them.
+	launchProfiles atomic.Pointer[launchProfileAt]
 	// reviewRaising is whether a relaunch this machine raised for a reviewer's head
 	// (raiseReviewRelaunch, ReviewHeadMoved) is still to be decided, so a send that finds the
 	// heads apart again meanwhile raises none of its own; the decision of the relaunch's event
@@ -2244,6 +2281,14 @@ type Machine struct {
 	// a claim still stale (refreshStalePlugins in internal/daemon), so a restart that forgets this
 	// mark finds the same claim again, and letGo drops it with the process it was made for.
 	staleRelaunch *string
+	// turnRepoint is a stale address held for the agent's turn to end: the runtime's
+	// StaleAddress over a process whose moved address leaves it working, its role profile alone
+	// (runtime.Observation.AfterTurn), which reached the claim in a turn (judge). Its end runs the
+	// repoint it holds (afterTurn), so the relaunch never cuts that turn off; nil for none. It is
+	// memory only, as staleRelaunch is: the runtime reports the same process stale at its next
+	// observation, so a restart that forgets it finds the claim again, and letGo drops it with the
+	// process it was made for.
+	turnRepoint *runtime.Observation
 	// busyTurn is the claim recorded working after the agent says it is in a prompt, preparing
 	// or running a turn, without an agent_start (recordAgentTurn). The report can come from a
 	// busy response or the pre-adoption streaming check. It arms the sweep's question
@@ -2712,7 +2757,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.lostCause, m.refusedEarlierRelease, m.awaitingRecord = "", 0, afterRecord{}
 	m.outstanding, m.answeredBusy, m.resulted, m.ranTask, m.carryPending = nil, "", "", "", false
 	m.askFirst, m.unansweredAsks = false, 0
-	m.held, m.heldLaunch, m.staleRelaunch, m.busyTurn = nil, false, nil, false
+	m.held, m.heldLaunch, m.staleRelaunch, m.turnRepoint, m.busyTurn = nil, false, nil, nil, false
 	m.turnsDelivery, m.cutTurnOf, m.carried = "", "", sentences{}
 	m.compacting, m.lostCompaction, m.heldStopBack = nil, nil, ""
 	m.processGone, m.goneDeath = false, runtime.Observation{}
@@ -4689,12 +4734,24 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			// launch of the claim is that start's (Claim.Start).
 			m.claim.Locator, m.claim.Start = &loc, StartWork{}
 			m.claim.WorkingRepository = m.workingRepository(starting, loc, specRepository)
+			// The profile this try was built on is the claim's from here, the profile of its last
+			// launch that started a process, and this write carries it into the launch's row.
+			m.claim.LaunchProfile = m.startedProfile()
 			m.leftPodRoundAt(loc)
 			m.armBoot()
 			m.log.Info("supervise: launched", "generation", m.claim.Generation, "incarnation", loc.Incarnation,
 				"resumed", way != wayNone, "resumedBy", string(way))
 			m.podStarted(hold, loc)
-			return m.persist(starting)
+			profile := m.launchProfiles.Load()
+			recorded := false
+			if m.deps.LaunchStarted != nil {
+				recorded = m.deps.LaunchStarted(m.current())
+			}
+			err := m.persist(starting)
+			if recorded || err == nil {
+				profile.recorded.Store(true)
+			}
+			return err
 		}
 		m.podStartFailed(hold)
 		if starting.Err() != nil {
@@ -4708,6 +4765,9 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			m.stopUnconfirmed = true
 			m.log.Info("supervise: launch cut short; its context ended", "generation", m.claim.Generation, "error", err)
 			return err
+		}
+		if errors.Is(err, errForgetUnwritten) {
+			return m.tryUnwritten(starting, l, err)
 		}
 		if errors.Is(err, errHoldUnanswered) {
 			// The store did not answer the session's hold, which says nothing about the claim or
@@ -4796,16 +4856,9 @@ func (m *Machine) stopLetGo(ctx context.Context, waitsFor string) {
 // writeTry is a fresh try of the launch (launchTries): the claim at the next generation with a
 // new boot token, written launching with no failure, then the backoff of a charged try. It
 // answers the boot token, or the error the launch ends with at this try, which launchTries
-// returns: a write the store did not take, which is tried again at the probe interval unless the
-// try's own context ended (relaunchAtProbe), or a backoff cut short. A write the store took is
-// the moment a HandleStart caller answers at, so it tells that caller, once (launchWritten).
-//
-// A write that failed owed stops the process the launch let go (stopPrevious), since no start is
-// coming to wait it out, and the window after a refused claim write holds that stop on the owed
-// mark with the write itself (holdAfterRecord), the process possibly running meanwhile
-// (stopUnconfirmed). A write the store refused stops nothing and leaves no retry: the claim is
-// built again over its row (settleRefusal), which still records that process where the launch
-// replaced one, and relaunches a row that names a launch no process carries (rebuild).
+// returns: a write the store did not take, which tryUnwritten ends, or a backoff cut short. A
+// write the store took is the moment a HandleStart caller answers at, so it tells that caller,
+// once (launchWritten).
 func (m *Machine) writeTry(starting context.Context, l launchTry) (token string, err error) {
 	m.claim.Generation++
 	token = rand.Text()
@@ -4815,24 +4868,11 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 	// The pod end goes with the failure: a claim being launched again carries nothing of the end
 	// that stopped the process before it (Claim.PodEnd).
 	m.claim.Failure, m.claim.FailureCause, m.claim.FailedAt, m.claim.PodEnd = "", "", time.Time{}, ""
+	if m.claim.SessionRun.Profile == "" && (m.claim.Session != "" || m.claim.SessionFile != "") {
+		m.claim.SessionRun.Profile = cmp.Or(m.claim.LaunchProfile, runtime.LegacyRoleProfile)
+	}
 	if err = m.persist(starting); err != nil {
-		switch {
-		case SortClaimWriteFailure(err) == WriteRefused:
-			return "", err
-		case errors.Is(err, errWritesWait):
-			if m.previous != nil {
-				m.stopUnconfirmed = true
-				m.holdAfterRecord(afterRecord{stopPrevious: true})
-			}
-		default:
-			err = errors.Join(err, m.stopPrevious(starting))
-		}
-		if starting.Err() == nil {
-			m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
-				"generation", m.claim.Generation, "error", err)
-			m.relaunchAtProbe(l)
-		}
-		return "", err
+		return "", m.tryUnwritten(starting, l, err)
 	}
 	if m.launchWritten != nil {
 		close(m.launchWritten)
@@ -4844,6 +4884,35 @@ func (m *Machine) writeTry(starting context.Context, l launchTry) (token string,
 		}
 	}
 	return token, nil
+}
+
+// tryUnwritten ends a try whose claim write did not land before any process started: writeTry's
+// write of the try, and startFresh's write of a forget for a changed profile (errForgetUnwritten).
+// A write that failed owed stops the process the launch let go (stopPrevious), since no start is
+// coming to wait it out, and the window after a refused claim write holds that stop on the owed
+// mark with the write itself (holdAfterRecord), the process possibly running meanwhile
+// (stopUnconfirmed). Either is tried again at the probe interval unless the try's own context
+// ended (relaunchAtProbe). A write the store refused stops nothing and leaves no retry: the claim
+// is built again over its row (settleRefusal), which still records that process where the launch
+// replaced one, and relaunches a row that names a launch no process carries (rebuild).
+func (m *Machine) tryUnwritten(starting context.Context, l launchTry, err error) error {
+	switch {
+	case SortClaimWriteFailure(err) == WriteRefused:
+		return err
+	case errors.Is(err, errWritesWait):
+		if m.previous != nil {
+			m.stopUnconfirmed = true
+			m.holdAfterRecord(afterRecord{stopPrevious: true})
+		}
+	default:
+		err = errors.Join(err, m.stopPrevious(starting))
+	}
+	if starting.Err() == nil {
+		m.log.Warn("supervise: the launch could not be written; trying it again at the probe interval",
+			"generation", m.claim.Generation, "error", err)
+		m.relaunchAtProbe(l)
+	}
+	return err
 }
 
 // relaunchAtProbe leaves the launch launchTries was making to be tried again at the probe
@@ -5197,7 +5266,22 @@ const (
 // the repository of the spec it started that process with, which the launch records as the one
 // the process works where the place it runs in names none (workingRepository):
 //
-//   - A claim that records a session file resumes that file.
+//   - A claim that records a session file resumes that file, but for a Claude Code claim whose
+//     transcript ran another role profile than this launch: a resumed Claude Code session keeps
+//     the system prompt of its earlier launch whatever this launch names (SessionLossProfileChanged),
+//     so it would run the other profile's roles. Such a claim holds its session's names as a
+//     resume does (holdRecorded, below), then forgets the session, writes that forget before the
+//     spawn, and spawns a fresh agent in the same try, charged nothing (startFresh); the forget's
+//     line names the launch's generation and both profiles. The transcript's profile is
+//     SessionRun.Profile, recorded with its session and file: a newer actual launch row can
+//     change LaunchProfile before the locator write, or a final from before a restart can make
+//     that value unknown, without changing which transcript the claim records. writeTry pins the
+//     profile of an older recorded session before anything starts; a record that names none
+//     reads as legacy, the roles every launch before the profile ran (runtime.LegacyRoleProfile).
+//     A changed-profile Claude Code launch writes its forget before it spawns (startFresh), so a
+//     crash or a refused locator write cannot restore the old transcript beside a new profile.
+//     An Oh My Pi claim resumes on another profile as on its own: Oh My Pi reads the prompt file
+//     each launch names.
 //   - A claim that records a session and no file resumes the session by its id alone
 //     (resumeByID), and spawns no fresh agent while it records the session: the fence would
 //     refuse that agent's registration as another session (claim.SameAgentRefusal), and the
@@ -5233,21 +5317,27 @@ const (
 // id the file it finds is named for (holdByID). One another claim holds is refused here, as a
 // launch failure the caller charges, and nothing starts under it.
 func (m *Machine) start(ctx context.Context, token string) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+	launched := cmp.Or(m.claim.SessionRun.Profile, m.claim.LaunchProfile, runtime.LegacyRoleProfile)
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
 		return runtime.Locator{}, wayNone, ghrepo.Repository{}, err
 	}
+	claude := runtime.Of(spec.Backend) == runtime.BackendClaude
 	switch {
 	case m.claim.SessionFile == "" && m.claim.Session == "":
 		loc, err := m.spawn(ctx, spec)
 		return loc, wayNone, spec.Repository, err
-	case m.claim.SessionFile == "" && runtime.Of(spec.Backend) == runtime.BackendClaude:
+	case m.claim.SessionFile == "" && claude:
 		return m.startFresh(ctx, token, SessionLossClaudeNoFile, nil)
 	case m.claim.SessionFile == "":
 		return m.resumeByID(ctx, token, spec)
 	}
 	if err := m.holdRecorded(ctx, m.claim.Session, m.claim.SessionFile); err != nil {
 		return runtime.Locator{}, wayFile, ghrepo.Repository{}, err
+	}
+	if profile := spec.RoleProfile(); claude && profile != launched {
+		return m.startFresh(ctx, token, SessionLossProfileChanged, nil,
+			"generation", m.claim.Generation, "sessionProfile", launched, "launchProfile", profile)
 	}
 	spec.ResumeSessionFile, spec.ResumeSessionID = m.claim.SessionFile, m.claim.Session
 	loc, err := m.deps.Runtime.Resume(ctx, m.previous, spec)
@@ -5340,6 +5430,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	spec.Generation, spec.BootToken = m.claim.Generation, token
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
+	// The profile this try runs if it starts a process, kept off the claim until it does
+	// (startedProfile): a try that starts nothing leaves the claim naming the last launch that did.
+	m.tryOn(spec.RoleProfile())
 	// The head this launch's process will work at, which a build at a later generation replaces.
 	// It reaches the store with the write that records the process the launch started (launchNow);
 	// a try that never starts leaves the head of a generation no process runs at, which no send
@@ -5357,6 +5450,53 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 	return spec, nil
 }
 
+// launchProfileAt keeps immutable generation/profile data for concurrent final-frame readers.
+// recorded is atomic too: once the row is durable, the next try can drop this private entry.
+// A late frame then finds the existing write-once row and cannot relabel it.
+type launchProfileAt struct {
+	generation uint64
+	profile    string
+	previous   *launchProfileAt
+	recorded   atomic.Bool
+}
+
+func (m *Machine) tryOn(profile string) {
+	previous := m.launchProfiles.Load()
+	for previous != nil && previous.recorded.Load() {
+		previous = previous.previous
+	}
+	if previous != nil && previous.generation == m.claim.Generation {
+		if previous.profile == profile {
+			return
+		}
+		previous = previous.previous
+	}
+	m.launchProfiles.Store(&launchProfileAt{generation: m.claim.Generation, profile: profile, previous: previous})
+}
+
+// startedProfile reads the spec that the successful start just used. Every successful start
+// builds a spec first, including fresh-session and agent-lookup paths.
+func (m *Machine) startedProfile() string {
+	return m.launchProfiles.Load().profile
+}
+
+// LaunchProfileAt reads a private generation's spec without waiting on the runtime call.
+// Only the keeper of an authenticated final frame uses it: that frame proves a process ran.
+// Pruned generations already have immutable rows. Older unknown launches are never inferred
+// from current settings.
+func (m *Machine) LaunchProfileAt(generation uint64) string {
+	for held := m.launchProfiles.Load(); held != nil; held = held.previous {
+		if held.generation == generation {
+			return held.profile
+		}
+	}
+	return ""
+}
+
+// errForgetUnwritten is a forget for a changed profile whose claim write did not land, so the try
+// starts nothing (startFresh, tryUnwritten).
+var errForgetUnwritten = errors.New("the forget of a session another role profile ran was not written")
+
 // startFresh forgets the session the claim records, for cause, and spawns a fresh agent in its
 // place in the same try, charged nothing (start, resumeByID). cause chooses the words of the
 // forget's warning line and of its two texts (forgetWords): the reason the claim keeps with the
@@ -5365,7 +5505,9 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 // answer is the runtime's answer that led to the forget, nil for a Claude Code claim's, which
 // asked the runtime nothing. It is a far side's error text, so the line carries it as the claim
 // keeps one (logFarSideError). Only the texts of a session no store holds (SessionLossGone) carry
-// that kept text; the texts of the other two causes carry no answer (forgetWords).
+// that kept text; the texts of the other causes carry no answer (forgetWords). fields are what the
+// line names beside the session and its file: the generation and the two profiles of a forget for
+// a changed role profile (start).
 //
 // The workflow is told once, by the launch's next claim write, whatever its spawn answered: the
 // report joins the acts that wait for the claim's record (awaitRecord, afterRecord.lost), and the
@@ -5379,18 +5521,32 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool) (ru
 // launches that follow the forget, which Machine.lostCause names and says until when, so each of
 // them is built for a claim that knows its session was forgotten, and the agent that comes up is
 // told in its own prompt rather than left to infer it from an empty transcript.
-func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
+//
+// A forget for a changed profile (SessionLossProfileChanged) is written before the spawn, and that
+// write tells the workflow. Once the new process exists, its actual-start fact (Deps.LaunchStarted)
+// or its final frame can add its launch row before the write that records its locator, and a
+// claim read names the newest row's profile as the last launch's. The stored session must already
+// be gone then: a restart, or a rebuild after a refused locator write, would otherwise resume the
+// old profile's Claude Code transcript as a session of the new profile. A forget whose write did
+// not land starts nothing (errForgetUnwritten); its try ends as a try whose own write failed.
+func (m *Machine) startFresh(ctx context.Context, token string, cause SessionLoss, answer error, fields ...any) (runtime.Locator, resumeWay, ghrepo.Repository, error) {
 	line, kept := forgetLine(cause), ""
+	fields = append([]any{"session", m.claim.Session, "sessionFile", m.claim.SessionFile}, fields...)
 	if answer != nil {
-		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		kept = m.logFarSideError(ctx, slog.LevelWarn, line, answer, fields...)
 	} else {
-		m.log.Warn(line, "session", m.claim.Session, "sessionFile", m.claim.SessionFile)
+		m.log.Warn(line, fields...)
 	}
 	why, detail := forgetWords(cause, m.claim.Session, kept)
 	m.forgetSession(why)
 	m.lostCause = cause
 	if m.deps.SessionLost != nil {
 		m.awaitRecord(afterRecord{lost: &lostSession{claim: m.current(), cause: cause, detail: detail}})
+	}
+	if cause == SessionLossProfileChanged {
+		if err := m.persist(ctx); err != nil {
+			return runtime.Locator{}, wayNone, ghrepo.Repository{}, fmt.Errorf("%w: %w", errForgetUnwritten, err)
+		}
 	}
 	spec, err := m.spawnSpec(ctx, token, false)
 	if err != nil {
@@ -5432,14 +5588,16 @@ func (m *Machine) workingRepository(ctx context.Context, loc runtime.Locator, la
 // it keeps the words it had before there was a cause, with the prefix a production check reads
 // ("supervise: the recorded session is found nowhere"). startFresh writes the runtime's answer
 // beside it, which for a session the pod's launcher could not look up names the pod, and writes
-// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile): the runtime was
-// asked nothing.
+// none for a Claude Code claim's session with no file (SessionLossClaudeNoFile) or whose last
+// launch ran another role profile (SessionLossProfileChanged): the runtime was asked nothing.
 func forgetLine(cause SessionLoss) string {
 	switch cause {
 	case SessionLossNotResumedByID:
 		return "supervise: the pod's launcher cannot look the recorded session up by its id, and Oh My Pi did not resume it by that id, so the claim forgets it and starts a fresh agent, charged nothing"
 	case SessionLossClaudeNoFile:
 		return "supervise: a Claude Code claim records a session and no transcript file, so the claim forgets it and starts a fresh agent, charged nothing"
+	case SessionLossProfileChanged:
+		return "supervise: this Claude Code claim's recorded session ran another role profile than this launch, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the claim forgets the session and starts a fresh agent, charged nothing"
 	}
 	return "supervise: the recorded session is found nowhere the runtime can resume it, so the claim starts a fresh agent, charged nothing"
 }
@@ -5452,7 +5610,9 @@ func forgetLine(cause SessionLoss) string {
 // look up, neither says that the session was lost or that no store holds it, and neither carries
 // the answer, which could: nothing of the session was deleted, and a store may still hold it. For
 // a Claude Code claim's session with no file (SessionLossClaudeNoFile), both say that the claim
-// recorded the session with no transcript file.
+// recorded the session with no transcript file. For a Claude Code session whose last launch ran
+// another role profile (SessionLossProfileChanged), both say that the project's role profile
+// changed and that a resumed Claude Code session keeps the system prompt of its earlier launch.
 func forgetWords(cause SessionLoss, session, answer string) (why, detail string) {
 	switch cause {
 	case SessionLossNotResumedByID:
@@ -5461,6 +5621,9 @@ func forgetWords(cause SessionLoss, session, answer string) (why, detail string)
 	case SessionLossClaudeNoFile:
 		return fmt.Sprintf("a Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it", session),
 			fmt.Sprintf("this Claude Code claim recorded the session %s with no transcript file, so the launch cannot resume it, and it runs a fresh agent that has read none of its own earlier work", session)
+	case SessionLossProfileChanged:
+		return "the project's role profile changed since this recorded session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch starts a new session on the role's current instructions",
+			fmt.Sprintf("the project's role profile changed since this Claude Code session ran, and a resumed Claude Code session keeps the system prompt of its earlier launch, so the launch left the session %s behind, and it runs a fresh agent that has read none of its own earlier work", session)
 	}
 	return "no session store the runtime could resume it from holds it any more: " + answer,
 		fmt.Sprintf("the session %s this claim recorded is in no session store the runtime could resume it from, so it runs a fresh agent that has read none of its own earlier work: %s", session, answer)
@@ -6058,8 +6221,8 @@ func (m *Machine) forgetMemory(abandoned AbandonedSession) {
 // the project's controller can be told again if the new one goes the same way — which is what makes
 // a fresh session a recovery the controller can repeat (api's freshSession). Without it a claim
 // that was told once would never be told again until a turn of it ended with no error at all. The
-// session's run of ended launches goes with it too (Claim.SessionRun): the new session has ended no
-// launch and finished no turn.
+// session's own profile and its run of ended launches go with it too (Claim.SessionRun): the new
+// session has no transcript profile, ended no launch and finished no turn.
 func forgetStored(c *Claim, abandoned AbandonedSession) {
 	if abandoned.Session != "" {
 		c.Abandoned = abandoned
@@ -6360,7 +6523,7 @@ func (m *Machine) letGo(ctx context.Context, cause string) afterRecord {
 		m.unsaved = true
 	}
 	m.held, m.heldLaunch = nil, false
-	m.staleRelaunch = nil
+	m.staleRelaunch, m.turnRepoint = nil, nil
 	m.busyTurn = false
 	m.turnsDelivery, m.cutTurnOf, m.carried, m.claim.EndedWork.SentAgain = "", "", sentences{}, ""
 	m.compacting, m.lostCompaction = nil, nil
@@ -6536,6 +6699,10 @@ func (m *Machine) judge(ctx context.Context, observation runtime.Observation, al
 		}
 		return m.died(ctx, observation)
 	case runtime.StaleAddress:
+		if observation.AfterTurn && m.claim.State == StateWorking {
+			m.holdRepoint(observation)
+			return nil
+		}
 		return m.repoint(ctx, observation)
 	case runtime.Uncertain:
 		m.claim.UncertainStreak++

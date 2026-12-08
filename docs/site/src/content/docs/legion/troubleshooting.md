@@ -774,17 +774,18 @@ keeps none of the refused decision: it reads the claim again from the store,
 so its memory holds what the store holds, and it asks the agent for its state before it sends the
 agent anything (`supervise: a claim write the store refused` and `supervise: the claim was read
 again from the store after a refused write`, in [A pod does not come up](#a-pod-does-not-come-up)).
-A refusal of a phase worker's claim is told to the architect that owns the issue and to the
-project's controller, a refusal of the tree root's architect's own claim to the controller alone,
-and a refusal of a child's own architect's claim to the architect above that child and the
-controller. A refusal of the controller's own claim is told to nobody, and its log lines are the
-whole record. A second refusal of the same claim at the same generation, with the same SQLSTATE and
-constraint, tells nobody, after a restart too. The notice's reason says what each reader does. The
-architect acts only when the role stays stuck for more than one probe interval
-(`probe_interval_seconds`), and then sends the claim and the notice to the controller in a comment
-that mentions the controller's role. The controller treats the refusal as a defect of the daemon:
-it finds the two log lines of the claim and files the defect with the claim, the SQLSTATE and the
-constraint, as it files a clear defect.
+A refusal of a phase worker's claim is told to the architect that owns the issue, and a refusal
+of a child's own architect's claim to the architect above that child. Each refusal of an issue's
+claim, including the tree root architect's claim, also produces an alert keyed by its outbox row.
+The daemon [sends it to the alert topic](/legion/legion/running-legion/#alerts).
+The controller never hears it.
+A refusal of the controller's own claim is told to nobody. Its log lines are the whole record.
+A second refusal of the same claim at the same generation with the same SQLSTATE and constraint
+tells nobody, even after a restart. The architect acts only when the role stays stuck for more
+than one probe interval (`probe_interval_seconds`).
+The architect sends the claim and notice to the controller with the `legion` tool's `escalate`, as the notice says.
+The operator files the daemon defect, including the claim, its two log lines, SQLSTATE and constraint.
+The notice tells the operator where to find those lines.
 
 **When the memory guard of the controller's own pod ends one of the controller's programs**, the
 controller is told of that kill, as `memory-guard-kill on <PROJECT>`, under the project key as a
@@ -916,12 +917,13 @@ task) or `children` (a parent waits, after its last step passed, for the issues 
 rest on its approval or its open Dispatch children, and the refusal names which) is no failure,
 and a retry of it is refused with `TASK_STOPPED` or `HELD_FOR_CHILDREN`. A root's
 architect that failed (`architect.state` is `failed` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, it
-restarts the tree when it finds no cause or the cause is gone, and asks a person whether to park
-it when the cause stays. A child's own architect that failed holds nothing and wakes no controller:
-the architect above it is told with a `worker-died` and takes the child's notices, and the child's
-next phase start starts it again. What brings a root's architect back depends on where its tree
-stands:
+notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
+controller relaunches the architect with `retry`, which keeps its session.
+When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
+A child's own architect
+that failed holds nothing and wakes no controller: the architect above it is told with a
+`worker-died` and takes the child's notices, and the child's next phase start starts it again.
+What brings a root's architect back depends on where its tree stands:
 
 - **Its tree runs and does not linger:** `legion state`'s `claims nothing will wake` line
   names the architect under `failed, retry`. Retry it, as [A tree does not move after a
@@ -929,10 +931,10 @@ stands:
   it kept, or on a new one once supervise's `forgetSession` has dropped that, with fresh budgets,
   and the tree carries on at the generation and phase it stands at.
 - **Its root is parked or lingers, or the controller restarted the tree** (`backlog`, then `todo`
-  once the root's claims have stopped, in that turn or at a later walk of the parked roots, as
-  `skills/legion-controller/references/session.md`, "Restarting a root", says): leave the claim as
-  it is. The tree's re-admission retries it at a new generation; a retry by hand would run it
-  outside the admission cap, and it would be sent no catch-up. To restart the tree by hand, write
+  once the root's claims have stopped, in that turn or at a later walk of the parked roots):
+  leave the claim as it is. The tree's re-admission retries
+  it at a new generation; a retry by hand would run it outside the admission cap, and it would be
+  sent no catch-up. To restart the tree by hand, write
   the same pair, each at the `last_seq` of a reading made right before it: the `backlog` write
   moves the root's `last_seq`, and so do the tree's roles as they stop, so read it again before the
   `todo`, once `legion state` shows the root's claims stopped.
@@ -1805,9 +1807,9 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   repair also carries `droppedReports=` and `droppedStops=`, the reports
   and the project pause's stops that the owed write held, and the line is the only record that they
   were lost. The decision's event is dropped, with the `supervise: an event failed` error beside
-  this line. The issue's architect and the project's controller are told once, in a
-  `claim-write-refused` notice ([An issue is held](#an-issue-is-held)). The line is a defect of the
-  daemon or of its schema to file, not an outage.
+  this line. The refusal is told once, as an alert and in a `claim-write-refused` notice to the
+  architect that [An issue is held](#an-issue-is-held) names. The line is a defect of the daemon or
+  of its schema to file, not an outage.
 - **`supervise: the claim was read again from the store after a refused write`** at Info, with
   `store=` (the refused call), `state=`, `generation=`, `delivery=` (the row's pending task, empty
   for none) and `writesWaitUntil=`, means the daemon built its memory of the claim again over the
@@ -1974,8 +1976,9 @@ These arrive as messages on the Dispatch issue:
   step close it with one final patch. The prompt is kept for its agent as a hook's words are: it
   wakes a role whose pod an idle release took and waits for the woken session, and it is dropped
   once an hour has passed since the round or that role's last ready, whichever is later, with no
-  session holding its topic. The daemon does all this once for each value the cap holds, so the rounds after it say nothing
-  again until you change `review_round_cap` or the issue runs again as a new generation. The work goes
+  session holding its topic. The daemon posts the message and sends the prompts once for each value the cap holds, so the rounds after it post
+  and prompt nothing again until you change `review_round_cap` or the issue runs again as a new generation; the architect's `pr-blocked`
+  notice comes again at each counted round after it. The work goes
   on, and the architect decides in the same turn whether to narrow the next rounds, split work off (a sibling child, or, on a root, an ask whether the rest needs an issue), or
   let rounds that are converging run, and posts that decision on the issue; it asks you only for a
   decision that needs your authority. For an issue with a plan, the rounds are one task's: the
@@ -2501,7 +2504,7 @@ stream sequence (`--consumer` with `--through-seq`, or `consumer` with `throughS
 3. **Have the cause removed.** A cause outside the daemon, such as the database out of reach, a
    Dispatch or GitHub outage, or GitHub's rate limit, needs no change to Legion: go on once it has
    cleared. A defect in the daemon needs a fix that runs in the daemon:
-   hand the defect over as an issue for Legion. The controller
+   hand the defect over as an issue for Legion. Under `legacy`, the controller
    hands over a clear defect as its skill says.
 4. **Replay once the fix runs in the daemon.** A replay applies the stored message through the
    handling a live delivery takes, and publishes nothing to the stream. It judges the fact against

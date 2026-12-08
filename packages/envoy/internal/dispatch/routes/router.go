@@ -189,11 +189,12 @@ type AppContextOptions struct {
 	// TestModels are the models a test request may name in its Dispatch-Test-Model header
 	// (cmd/dispatch: DISPATCH_TEST_MODELS, under the test hooks); nil names none. See
 	// api.Deps.TestModels.
-	TestModels    map[string]reviewer.Model
-	Events        *events.Broker
-	App           *auth.AppConfig
-	GitHubAPIBase string
-	OIDC          api.ServiceTokenVerifier
+	TestModels               map[string]reviewer.Model
+	Events                   *events.Broker
+	ResolveWriteDestinations api.WriteDestinationResolver
+	App                      *auth.AppConfig
+	GitHubAPIBase            string
+	OIDC                     api.ServiceTokenVerifier
 	// GitHubRate is the process's one count of its calls to GitHub (cmd/dispatch makes it once,
 	// for the rate reading); see api.DepsInput.
 	GitHubRate *githubrate.Counter
@@ -325,55 +326,56 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		dashboardAssets = apiAssets{store: opts.AssetStore}
 	}
 	apiDeps, err := api.NewDeps(api.DepsInput{
-		Store:                  opts.Store,
-		Identity:               opts.Identity,
-		AgentTokens:            opts.AgentTokens,
-		NewIssueLabel:          opts.NewIssueLabel,
-		NewIssueSession:        opts.NewIssueSession,
-		SpecForm:               opts.SpecForm,
-		ServerURL:              opts.ServerURL,
-		ServedOrigins:          opts.ServedOrigins,
-		FormerOrigins:          opts.FormerOrigins,
-		WhoamiOrigins:          hosts.origins,
-		EnvoyURL:               opts.EnvoyURL,
-		EnvoyToken:             opts.EnvoyToken,
-		EnvoyAccountTokenFile:  opts.EnvoyAccountTokenFile,
-		EnvoyGoogleAudience:    opts.EnvoyGoogleAudience,
-		Docs:                   opts.Docs,
-		Embedder:               opts.Embedder,
-		Answerer:               opts.Answerer,
-		RewriteDefine:          opts.RewriteDefine,
-		TestModels:             opts.TestModels,
-		Events:                 opts.Events,
-		Renames:                opts.Renames,
-		MergeWindowRepos:       opts.MergeWindowRepos,
-		MergeWindowQueueCaps:   opts.MergeWindowQueueCaps,
-		App:                    opts.App,
-		GitHubAPIBase:          opts.GitHubAPIBase,
-		GitHubRate:             opts.GitHubRate,
-		OIDC:                   opts.OIDC,
-		BrokerTokens:           opts.BrokerTokens,
-		AgentStream:            opts.AgentStream,
-		AgentPublisher:         opts.AgentPublisher,
-		AgentSecretsURL:        opts.AgentSecretsURL,
-		AgentSecretsTokenFile:  opts.AgentSecretsTokenFile,
-		LegionStatusScope:      opts.LegionStatusScope,
-		SearchHedgeAfter:       opts.SearchHedgeAfter,
-		Files:                  opts.Files,
-		TestHooksEnabled:       opts.TestHooksEnabled,
-		RouteRosterTTL:         opts.RouteRosterTTL,
-		ListenerTakeoverWindow: opts.ListenerTakeoverWindow,
-		HorizonStallAfter:      opts.HorizonStallAfter,
-		HorizonWarnEvery:       opts.HorizonWarnEvery,
-		ListenerRosterUncached: opts.ListenerRosterUncached,
-		OutboxPublishes:        opts.OutboxPublishes,
-		Metrics:                opts.Metrics,
-		AnswersLatency:         opts.AnswersLatency,
-		DashboardEntry:         opts.DashboardEntry,
-		BuildCommit:            opts.BuildCommit,
-		QuestionMapETagKeys:    opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
-		DashboardAssets:        dashboardAssets,
-		ParentStatusRule:       opts.ParentStatusRule,
+		Store:                    opts.Store,
+		Identity:                 opts.Identity,
+		AgentTokens:              opts.AgentTokens,
+		NewIssueLabel:            opts.NewIssueLabel,
+		NewIssueSession:          opts.NewIssueSession,
+		SpecForm:                 opts.SpecForm,
+		ServerURL:                opts.ServerURL,
+		ServedOrigins:            opts.ServedOrigins,
+		FormerOrigins:            opts.FormerOrigins,
+		WhoamiOrigins:            hosts.origins,
+		EnvoyURL:                 opts.EnvoyURL,
+		EnvoyToken:               opts.EnvoyToken,
+		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
+		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
+		Docs:                     opts.Docs,
+		Embedder:                 opts.Embedder,
+		Answerer:                 opts.Answerer,
+		RewriteDefine:            opts.RewriteDefine,
+		TestModels:               opts.TestModels,
+		Events:                   opts.Events,
+		ResolveWriteDestinations: opts.ResolveWriteDestinations,
+		Renames:                  opts.Renames,
+		MergeWindowRepos:         opts.MergeWindowRepos,
+		MergeWindowQueueCaps:     opts.MergeWindowQueueCaps,
+		App:                      opts.App,
+		GitHubAPIBase:            opts.GitHubAPIBase,
+		GitHubRate:               opts.GitHubRate,
+		OIDC:                     opts.OIDC,
+		BrokerTokens:             opts.BrokerTokens,
+		AgentStream:              opts.AgentStream,
+		AgentPublisher:           opts.AgentPublisher,
+		AgentSecretsURL:          opts.AgentSecretsURL,
+		AgentSecretsTokenFile:    opts.AgentSecretsTokenFile,
+		LegionStatusScope:        opts.LegionStatusScope,
+		SearchHedgeAfter:         opts.SearchHedgeAfter,
+		Files:                    opts.Files,
+		TestHooksEnabled:         opts.TestHooksEnabled,
+		RouteRosterTTL:           opts.RouteRosterTTL,
+		ListenerTakeoverWindow:   opts.ListenerTakeoverWindow,
+		HorizonStallAfter:        opts.HorizonStallAfter,
+		HorizonWarnEvery:         opts.HorizonWarnEvery,
+		ListenerRosterUncached:   opts.ListenerRosterUncached,
+		OutboxPublishes:          opts.OutboxPublishes,
+		Metrics:                  opts.Metrics,
+		AnswersLatency:           opts.AnswersLatency,
+		DashboardEntry:           opts.DashboardEntry,
+		BuildCommit:              opts.BuildCommit,
+		QuestionMapETagKeys:      opts.SigningKey.Derive(api.QuestionMapETagKeyInfo),
+		DashboardAssets:          dashboardAssets,
+		ParentStatusRule:         opts.ParentStatusRule,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("BuildAppContext: %w", err)

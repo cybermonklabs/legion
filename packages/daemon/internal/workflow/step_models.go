@@ -63,6 +63,11 @@ var _ intake.Reader = (*Engine)(nil)
 // read-only transaction on pool. That transaction ends before the totals are read, so a read that
 // waits holds no connection. Without Config.ReadTotals nothing is read.
 func (e *Engine) ReadFact(ctx context.Context, pool store.TxPool, fact intake.Fact) context.Context {
+	// An actual start has no agent connection to read yet. Its boundary uses the old launch's
+	// final totals and starts the new generation from zero; reading sibling agents adds nothing.
+	if _, started := fact.(intake.ClaimLaunched); started {
+		return withAppliedFact(ctx, fact, nil)
+	}
 	var reads FactReads
 	if e.cfg.ReadTotals != nil {
 		agents, err := store.ReadOnly(ctx, pool, "read the agents of the steps a fact can start or end", func(ctx context.Context, tx pgx.Tx) ([]claim.Token, error) {
@@ -206,25 +211,13 @@ type spanRead struct {
 // the agent's launches from began's generation on. starting says the generation now is a launch
 // still starting (startingLaunch), and reads are the fact's reads. The launches are the start's
 // live launch, each launch from began.FromZero to the generation now, and the launch still
-// starting. A launch counts from zero where it started after the start. Its end is the read
-// usedRead gives where it is live now. Where it ended, or is live with no such read, its end is the
-// final totals its shim sent, if any. A launch is live a moment after its shim sent them and closed,
-// until its claim's locator is cleared, and its final totals cannot change. A launch still starting
-// has no end. used is each read the end used.
+// starting (spanGenerations). A launch counts from zero where it started after the start. Its end
+// is the read usedRead gives where it is live now. Where it ended, or is live with no such read,
+// its end is the final totals its shim sent, if any. A launch is live a moment after its shim sent
+// them and closed, until its claim's locator is cleared, and its final totals cannot change. A
+// launch still starting has no end. used is each read the end used.
 func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaunches, starting bool, reads FactReads) (spans []launchSpan, used []spanRead) {
-	var generations []uint64
-	if began.Live {
-		generations = append(generations, began.Generation)
-	}
-	for _, launch := range now.Launches {
-		if launch.Generation >= began.FromZero && launch.Generation <= now.Generation && !slices.Contains(generations, launch.Generation) {
-			generations = append(generations, launch.Generation)
-		}
-	}
-	if (now.Live || starting) && now.Generation >= began.FromZero && !slices.Contains(generations, now.Generation) {
-		generations = append(generations, now.Generation)
-	}
-	for _, generation := range generations {
+	for _, generation := range spanGenerations(began, now, starting) {
 		key := record.LaunchKey{Claim: agent, Generation: generation}
 		launch := now.At(generation)
 		var span launchSpan
@@ -263,6 +256,114 @@ func stepSpans(agent claim.Token, began record.StartTotals, now record.AgentLaun
 		spans = append(spans, span)
 	}
 	return spans, used
+}
+
+// spanGenerations is the generation of each launch of a step's run, in order (stepSpans): the
+// start's live launch, each launch row from began.FromZero to the generation now, and the launch
+// still starting.
+func spanGenerations(began record.StartTotals, now record.AgentLaunches, starting bool) []uint64 {
+	var generations []uint64
+	if began.Live {
+		generations = append(generations, began.Generation)
+	}
+	for _, launch := range now.Launches {
+		if launch.Generation >= began.FromZero && launch.Generation <= now.Generation && !slices.Contains(generations, launch.Generation) {
+			generations = append(generations, launch.Generation)
+		}
+	}
+	if (now.Live || starting) && now.Generation >= began.FromZero && !slices.Contains(generations, now.Generation) {
+		generations = append(generations, now.Generation)
+	}
+	return generations
+}
+
+// runProfile is the role profile of a step's run (stepSpans' arguments): the profile of its first
+// launch that holds a row (firstLaunch), as that row names it, and "" for a run no launch row
+// stands for or a row that names none, a launch of a release before the profile. A run's launches
+// end before its first launch on other roles (switchedAt, runLaunches), so every launch it counts
+// ran the roles its first launch ran.
+func runProfile(began record.StartTotals, now record.AgentLaunches) string {
+	if first := firstLaunch(began, now); first != nil {
+		return first.Profile
+	}
+	return ""
+}
+
+// firstLaunch is the earliest launch of a step's run that holds a row (stepSpans' arguments), nil
+// for a run no launch row stands for.
+func firstLaunch(began record.StartTotals, now record.AgentLaunches) *record.Launch {
+	for i := range now.Launches {
+		launch := &now.Launches[i]
+		if launch.Generation <= now.Generation &&
+			((began.Live && launch.Generation == began.Generation) || launch.Generation >= began.FromZero) {
+			return launch
+		}
+	}
+	return nil
+}
+
+// switchedAt is the generation of the first launch of a step's run (stepSpans' arguments, with no
+// launch starting) whose row names other roles than the run's first launch (profileRoles), and 0
+// where every launch row of the run ran the first one's roles. A launch row is written with the
+// process that launch started (store's upsertClaim), or by its final totals where they came first
+// (record.Store.KeepFinal), so it is a launch that ran, whatever became of it after: one whose
+// process died or never registered before its ready is a launch on the other roles all the same.
+func switchedAt(began record.StartTotals, now record.AgentLaunches) uint64 {
+	first := firstLaunch(began, now)
+	if first == nil {
+		return 0
+	}
+	roles := profileRoles(first.Profile)
+	for _, launch := range now.Launches {
+		if launch.Generation > first.Generation && launch.Generation <= now.Generation && profileRoles(launch.Profile) != roles {
+			return launch.Generation
+		}
+	}
+	return 0
+}
+
+// runLaunches is what the end of a step's run reads of its agent's launches, given began, what its
+// start kept: each launch row from began's generation on (record.Store.AgentLaunches), and whether
+// the generation now is a launch still starting (startingLaunch). The run's launches end before
+// the first that ran other roles than its first (switchedAt), and before before, where it is not
+// 0, the generation splitAtProfile stopped the run at (StepEnd.before), whichever comes first:
+// those are read as the claim stood before that launch, with no process and no launch starting,
+// so the run counts none of that launch's calls, nor of any after it, and names none of their
+// profiles. A launch on other roles that died before its ready, which no ready split the run at,
+// is so left out of its end all the same.
+func (e *Engine) runLaunches(ctx context.Context, tx pgx.Tx, agent claim.Token, began record.StartTotals, before uint64) (record.AgentLaunches, bool, error) {
+	now, err := e.store.AgentLaunches(ctx, tx, agent, began.Generation)
+	if err != nil {
+		return record.AgentLaunches{}, false, err
+	}
+	if switched := switchedAt(began, now); switched != 0 && (before == 0 || switched < before) {
+		before = switched
+	}
+	if before != 0 {
+		now.Generation, now.Live = before-1, false
+		now.Launches = slices.DeleteFunc(now.Launches, func(launch record.Launch) bool { return launch.Generation >= before })
+		return now, false, nil
+	}
+	starting, err := e.startingLaunch(ctx, tx, agent, began, now)
+	return now, starting, err
+}
+
+// latestProfile is the role profile of agent's latest launch row below before (any row for 0), ""
+// where that row names none or no row is held: the profile the end of a run whose start read
+// nothing of its agent names (writeLaunches) — a run no start of this release counted, or one of an
+// engine that reads no totals — whose own launches are not known.
+func (e *Engine) latestProfile(ctx context.Context, tx pgx.Tx, agent claim.Token, before uint64) (string, error) {
+	launches, err := e.store.AgentLaunches(ctx, tx, agent, 0)
+	if err != nil {
+		return "", err
+	}
+	profile := ""
+	for _, launch := range launches.Launches {
+		if before == 0 || launch.Generation < before {
+			profile = launch.Profile
+		}
+	}
+	return profile, nil
 }
 
 // countStep is a step's set model and its answers, from its launches. The set model is the one
@@ -327,21 +428,33 @@ func countStep(spans []launchSpan) (string, *[]record.ModelCalls) {
 	return setModel, &answers
 }
 
-// writeCounts gives write, the end of a step's run whose start is start, its set model and its
-// answers. It keeps and logs each read the end used. It writes neither where the run's start kept
-// no totals, its agent is none, or the engine reads no totals.
-func (e *Engine) writeCounts(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, write *record.StepRecord) error {
+// writeLaunches gives write, the end of a step's run whose start is start, what the run's
+// launches say: the role profile of the run (runProfile), its set model and its answers. before is
+// the generation of the relaunch on another role profile that ended the run, 0 for none
+// (runLaunches). It keeps and logs each read the end used. A run with no agent names nothing; a
+// run whose start kept no totals names its agent's latest launch's profile (latestProfile) and no
+// counts, and so does an engine that reads no totals.
+func (e *Engine) writeLaunches(ctx context.Context, tx pgx.Tx, issue string, place record.StepPlace, start record.StepStart, before uint64, write *record.StepRecord) error {
 	agent := claim.Token(start.Agent)
-	if agent == "" || e.cfg.ReadTotals == nil || start.StartTotals == nil {
+	if agent == "" {
 		return nil
 	}
-	now, err := e.store.AgentLaunches(ctx, tx, agent, start.StartTotals.Generation)
+	if start.StartTotals == nil {
+		profile, err := e.latestProfile(ctx, tx, agent, before)
+		if profile != "" {
+			write.Profile = &profile
+		}
+		return err
+	}
+	now, starting, err := e.runLaunches(ctx, tx, agent, *start.StartTotals, before)
 	if err != nil {
 		return err
 	}
-	starting, err := e.startingLaunch(ctx, tx, agent, *start.StartTotals, now)
-	if err != nil {
-		return err
+	if profile := runProfile(*start.StartTotals, now); profile != "" {
+		write.Profile = &profile
+	}
+	if e.cfg.ReadTotals == nil {
+		return nil
 	}
 	spans, used := stepSpans(agent, *start.StartTotals, now, starting, factReads(ctx))
 	setModel, answers := countStep(spans)

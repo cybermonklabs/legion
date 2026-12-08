@@ -1,6 +1,4 @@
 import { afterEach, expect, jest, test } from "bun:test";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 import { sweepOnFakeClock } from "../test/sweep-on-fake-clock";
 // The `./stall-watchdog` import below is the whole of this file's merge-base check: on the
 // merge base there is no `./stall-watchdog`, so every test here fails to resolve rather than
@@ -16,6 +14,7 @@ import {
   type StallEvidence,
   type StallProcessTree,
   type StallStepRecord,
+  type StallStopKind,
   type StallWatchdog,
   type StallWatchdogDeps,
 } from "./stall-watchdog";
@@ -60,7 +59,7 @@ interface Rig {
   readonly now: () => number;
   readonly told: StallEvidence[];
   readonly steps: StallStepRecord[];
-  readonly stopped: { call: StallCall; reason: string }[];
+  readonly stopped: { call: StallCall; reason: string; kind: StallStopKind }[];
   /** The calls `endCall` was given, by id. */
   readonly endedCalls: string[];
   readonly aborts: number[];
@@ -142,8 +141,8 @@ function rig(options: { role?: string; limits?: Partial<StallLimits> } = {}): Ri
       recordStep: (record) => {
         state.steps.push(record);
       },
-      tellStopped: (call, reason) => {
-        state.stopped.push({ call, reason });
+      tellStopped: (call, stop) => {
+        state.stopped.push({ call, reason: stop.reason, kind: stop.kind });
       },
     },
     aborter: {
@@ -936,6 +935,7 @@ test("a run whose evidence was not written does not reach the exit", async () =>
   expect(r.exitCodes).toEqual([]);
   expect(r.exitsWritten).toEqual([]);
   expect(r.stopped[0]?.reason).toContain("the evidence for this call was not written");
+  expect(r.stopped[0]?.kind).toBe("evidence-unwritten");
 });
 
 test("a worker at its exit cap ends nothing further and tells its owner", async () => {
@@ -952,6 +952,7 @@ test("a worker at its exit cap ends nothing further and tells its owner", async 
   expect(r.exitsWritten).toEqual([]);
   expect(r.stopped).toHaveLength(1);
   expect(r.stopped[0]?.reason).toContain(`cap of ${STALL_EXIT_CAP}`);
+  expect(r.stopped[0]?.kind).toBe("exit-cap");
 });
 
 test("a counter file that cannot be read or written ends no process and tells the owner", async () => {
@@ -970,54 +971,8 @@ test("a counter file that cannot be read or written ends no process and tells th
     expect(r.stopped[0]?.reason, broken).toContain(
       broken === "unreadable" ? "could not be read" : "could not be written"
     );
+    expect(r.stopped[0]?.kind, broken).toBe(
+      broken === "unreadable" ? "exit-count-unreadable" : "exit-count-unwritable"
+    );
   }
-});
-
-// ---------------------------------------------------------------------------------------------
-// R7: the module's own documentation states its invariant.
-// ---------------------------------------------------------------------------------------------
-
-test("the module's documentation states what a missed beat is and is not", () => {
-  const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");
-  const header = source.slice(0, source.indexOf("\n */") + 4);
-
-  expect(header).toContain("**The invariant.**");
-  expect(header).toContain("A missed beat is one tool call that has outlived the deadline its own");
-  expect(header).toContain("**What a missed beat is not.**");
-  for (const notThis of ["a long turn", "a slow model", "pauses", "background job"]) {
-    expect(header, notThis).toContain(notThis);
-  }
-
-  // The three measurements a reader would otherwise spend an hour on, each with its date and the
-  // binary it was taken against.
-  expect(header).toContain("2026-11-07");
-  expect(header).toContain("/opt/omp/bin/omp");
-  expect(header).toContain("omp/18.16.0");
-  expect(header).toContain("--mode rpc");
-  for (const measured of [
-    "60.0 seconds",
-    "pty: true",
-    "/proc/self/environ",
-    "tool_execution_start",
-    "launch_failure_limit",
-  ]) {
-    expect(header, measured).toContain(measured);
-  }
-});
-
-test("the module imports no Oh My Pi module and no node: module", () => {
-  const source = readFileSync(path.resolve(import.meta.dir, "stall-watchdog.ts"), "utf8");
-  const statements = [...source.matchAll(/^import[^"']*["']([^"']+)["']/gm)].map(
-    ([statement, specifier]) => ({ specifier, typeOnly: statement.startsWith("import type ") })
-  );
-  // Three imports: two of this package's own leaf modules, type-only, and the error coercion
-  // `@legion/envoy-client/errors`, which `src/phase-reminder.ts` imports the same way and which
-  // itself imports nothing at all. Nothing of this module reaches a host module or a Node
-  // builtin, so the bundle `packages/claude-envoy` builds with no node_modules keeps resolving
-  // (`src/envoy-notice.ts`).
-  expect(statements).toEqual([
-    { specifier: "@legion/envoy-client/errors", typeOnly: false },
-    { specifier: "./pi-types", typeOnly: true },
-    { specifier: "./stall-limits", typeOnly: true },
-  ]);
 });

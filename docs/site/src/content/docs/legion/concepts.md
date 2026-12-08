@@ -170,13 +170,19 @@ as the first step of its plan after the implementer's (`testing` on the default 
 pull request merged during the wait, with a task that names the children that merged during
 the wait. A merge into another issue's branch is no merge of the parent or of a child here. The
 return asks for no merge of the base into its branch, which takes its base under the
-rules of any other pull request. Every test round of a parent runs on its head merged with the tip
-of the pull request's base branch, once that tip carries each needed child's merge, in the
-tester's own checkout and pushed nowhere, and each result names that base commit. A parent is
-accepted on its head once each check a role runs has a pass there that names a base commit
-carrying the merge of every child the check needs, and the architect sends one whose pass names an
-older commit, or none, back to `testing` (`implementing` where no tester step comes before
-acceptance, with a reason that tells the implementer to run those checks as the tester would).
+rules of any other pull request.
+Parent checking uses the pushed parent head merged with the needed base tip in the tester's or reviewer's private checkout.
+That scratch merge is pushed nowhere.
+Each parent result records the original parent head and identifies the tested base commit.
+The architect verifies that the base contains every child merge that check needs.
+A child's own pass is not parent evidence.
+The architect's parent-evidence procedure sends insufficient evidence to a preceding tester, else a preceding reviewer.
+With neither preceding role, implementation only integrates the required base, and the architect independently decides the checks afterward.
+The scratch evidence merge creates no general trigger to merge the base onto the issue branch.
+If the parent already merged, no backward move is needed merely for its last round.
+Independent evidence must still satisfy each check's current placement rules.
+A default-tip run names that actual commit, not a different final PR head required by a `before_merge` check.
+Other-repository proof also needs the architect's assessment of freshness since the needed children closed and of any required deployment.
 The daemon also refuses a parent's acceptance while an issue beneath it is still in the workflow
 and not in `verifying`. An issue's close waits for every issue beneath it in the workflow, one in
 `verifying` included ([the close](#the-close)). A child's own architect starts with the child's
@@ -295,9 +301,11 @@ The loader and `legion config check` judge these keys and the state's settings s
 `worker_backends`, `role_config_files` and `worker_stall_backstop_hours` take such a role, but nothing runs a role of
 the deployment yet.
 
-A step a plan leaves out hands its duty on. With no tester step, the implementer's own results
-against the issue's checks are the evidence, and a reviewer step refuses to approve while any of
-them has no pass at the head. With no reviewer step, nothing approves the head, so on a base that
+A step a plan leaves out hands its duty on.
+With no preceding tester step, the reviewer runs the applicable non-CI checks itself with their controls at the reviewed head.
+At every acceptance with neither preceding tester nor reviewer, the architect independently decides those checks.
+An implementation author's pass is not independent evidence.
+With no reviewer step, nothing approves the head, so on a base that
 requires an approving review the merger waits and tells the architect which review is missing.
 The implementer then writes the pull request body's `Look at first` and `Not proven / risk` lines
 at each round, and before each completion, its retro's included, answers and resolves each bot
@@ -522,13 +530,14 @@ With a Dispatch that sends a digest verdict, the gate follows Dispatch's own ver
 An edit that keeps the approved requirements and checks, such as a prose edit, keeps the gate open, and a change to them closes it until you approve again.
 So the gate can stand open while your approval is of an earlier version: `legion state` then shows the step `approved`, with an `approvedVersion` below its `currentVersion`.
 A new version can reach Legion before Dispatch's digest of it.
-While that version owes its digest, the gate holds each member's first phase and the merger until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
+While that version owes its digest, the gate holds each member's first phase and each merger that has not started until the digest comes, as a closed gate holds them, and Legion tells nobody of a change; when the digest comes, the gate opens or closes on it, and the tree is told only where that differs from what it was last told.
 Just before each of those starts, the daemon reads the approval of each gated document from Dispatch again, and a start whose approval Dispatch does not show standing waits for its next try.
 
 With a Dispatch that sends no digest verdict, the latest version must hold the approval: approval is pinned to a version, and a later edit to the spec closes the gate again until someone approves the new version.
 Dispatch carries the approval over a few changes, which [Documents](/legion/dispatch/documents/#approvals) lists: when every change since the approved version is one of them, such as your answer to an ask block, Dispatch records the approval at the new version and the gate reopens, so the architect asks you for nothing; when the answer means the spec's text changes too, the architect rewrites it and asks you to approve again, naming what changed since your approval.
 
-Work already in flight carries on while the gate is closed, and of that work only the merge waits until the gate opens again.
+Work already in flight carries on while the gate is closed, including a merger already at work.
+The first phase of an issue that has not started and a merger that has not started wait until the gate opens again.
 When you approve a new version, each worker that holds an affected issue gets a task that names the sections and checks that changed, and decides whether its work still matches.
 A worker whose work is stale moves its issue back, and a planner revises its plan instead and runs the plan review again.
 The daemon moves no issue and stops no turn itself, and an issue whose pull request has merged never moves back.
@@ -699,9 +708,11 @@ Legion uses GitHub's own review mechanisms rather than labels:
   is kept for that agent's next session, wakes a released one and waits for it, and is dropped once
   an hour has passed since the round or that agent's last ready, whichever is later; it stops no
   worker.
-  It says so once for each value the cap holds, not on every round past it: a cap raised in
-  `legion.yaml` tells again at its new number, a lowered one tells once on the next counted round,
-  and a new generation tells again from its own first crossing.
+  The message and the prompts go once for each value the cap holds, not on every round past it: a
+  cap raised in `legion.yaml` tells again at its new number, a lowered one tells once on the next
+  counted round, and a new generation tells again from its own first crossing. The architect's
+  `pr-blocked` notice comes at that round and again at each counted round after it, never at a
+  conflict round; it names the `legion-stalled-work` skill.
   At the round cap the architect decides, in the turn the notice wakes, whether to narrow the next
   rounds, split work
   off (into a sibling child, or, on a root, an ask whether the rest needs an issue of its own), or
@@ -793,35 +804,77 @@ A conflict with the base, and a check the base's newer code breaks, are the merg
 and the issue stays in `merging`: the work passed every step of its task, and what is left is its
 merge. The merger merges the base forward in the issue workspace, resolves the conflict so both
 sides keep their intent, adapts the change in that merge commit where the base changed code it
-uses, runs again what the merge can reach, and pushes. The daemon asks it when two reads find the
-head conflicting, and asks no new review of the head the merge leaves: the merger merges that head
-once the checks the repository requires pass. It may ask the implementer, the tester or the
-reviewer what they know over Envoy. For the merge itself, it sends the issue back with
-`request_backward_move` only for a conflict it cannot resolve, or for a check the repository
-requires that the change itself fails, where the fix is a change to the change's own logic that
-no merge of the base resolves, saying why. A design change that makes the head stale still sends
-it back under the design gate's rule. A merge queue that takes the pull request out because its
-checks failed comes to the merger the same way, as a check that failed.
+uses, posts the merge's comment and pushes. It records each `before_merge` result at the new head
+itself: it runs again what the merge can reach, carries each other pass with its reason, and asks
+no other role for a result. The daemon asks it when two reads find the head conflicting, and asks
+no new review of the head the merge leaves: the merger merges that head
+once the checks the repository requires pass. For a pull request in the merge queue, neither that
+ask nor a `DIRTY` merge state alone is a conflict, since both rest on GitHub's mergeability, which
+can lag behind the base: the merger first tests the head on the tip of the base with
+`git merge-tree`, and only a conflict there leads to the forward merge, whose push takes the entry
+out of the queue. On that ask or that state, a clean merge keeps the entry in the queue, and the
+merger pushes nothing. It may ask the implementer, the tester or the reviewer what they know over
+Envoy. For the merge itself, it sends the issue back with `request_backward_move` only for a
+conflict it cannot resolve, or for a check the repository requires that the change itself fails,
+where the fix is a change to the change's own logic that no merge of the base resolves, saying why.
+A design change that makes the head stale still sends it back under the design gate's rule.
+
+The merger takes an entry out of the merge queue, or enters the same head again, only where its
+prompt says so, and never to change the entry's place in the queue: an entry taken out and entered
+again goes to the back, and a push to a queued head starts its checks again. A merge group's
+checks are never re-run: GitHub builds a new merge group for an entry and never runs an old one
+again. A merge queue that takes the pull request out because its checks failed comes to the merger
+as a check that failed. The merger reads each required check that failed on the removal's merge
+group commit, its `beforeCommit`. Before it reads any log, it leaves out a check that the removal
+itself ended, ending `cancelled` at or after the removal's time, and a check that its own run's
+cancel ended: neither is a sign of an outside fault. The log of the job that decided each
+remaining check decides the cause. A failure of the change itself sends the issue back. A failure
+the base's newer code causes takes a merge of the base that adapts the change, since a merge whose
+tree is git's own merge of the head and the base's tip gives the tree that already failed. A check
+that fails on the base too is a wait, with nothing pushed and nothing taken out, and once the
+base's fix lands the same head enters the queue again. A cause that is not the entry's fault has
+one of four signs: `runner shutdown`, `lost communication`, `cancelled from outside` (a cancel
+before the job's time limit, with no failed step) or `flaky test`. For it, the merger makes no
+re-run and enters the head the daemon's message names again, once for that removal. It records
+that entry in a comment on the issue whose first line starts
+`Merge queue entry entered again at <head> for removal <id>:` and that names the deciding job and
+the sign, so a second message of the same removal makes no second entry, and a later removal of
+the same head, with an id of its own, gets its own. The same failure, the same deciding job with
+the same sign, gets at most two entries again: at its third removal the merger enters nothing,
+posts a comment on the issue whose first line starts
+`Merge queue entry not entered again at <head> for removal <id>:` and that names the three
+removals' ids, the job and the sign, and tells the architect once. A sign that is not the entry's
+fault can come from the change itself, such as a hosted runner starved of CPU or memory by the
+change, so an entry again at every removal could spend a merge-group run at each one. Outside the
+queue, a job that failed outside the repository keeps its one more run.
 
 A merge queue that takes the pull request out for a conflict says which conflict it was in the
 pull request's merge state, which GitHub computes once the entry is no longer queued. A head
 GitHub still merges conflicted with an entry queued ahead of it rather than with the base, so the
 merger enqueues that head once more, says so on the issue, and the issue stays in `merging`. A
-head GitHub reports dirty conflicts with the base itself, which the merger merges forward; a merge
-state GitHub answers unknown is asked again on the merger's own backoff for up to five minutes and
-then read the same way.
+head whose conflict with the base itself `git merge-tree` confirms is one the merger merges
+forward; a merge state GitHub answers unknown is asked again on the merger's own backoff for up
+to five minutes and then read the same way.
 
 GitHub can also keep an entry in the queue as `UNMERGEABLE` and not take it out: with no merge
 group, or with a merge group on which a required check failed. Then no removal comes, the merge
 state can stay unknown for many minutes, and the daemon's two conflict reads find nothing. So at
 each read of its watch that gives `UNMERGEABLE`, the merger decides the cause itself, in its own
 turn, in this order. A head that conflicts with the tip of the base, which the merger fetches alone
-with an explicit refspec and tests with `git merge-tree`: the merger takes the entry out, merges
-the base forward as above, and queues the new head once the required checks pass. A required check
+with an explicit refspec and tests with `git merge-tree`: the merger makes no dequeue, merges the
+base forward as above and pushes, which takes the entry out, and queues the new head once the
+required reviews and checks pass. A required check
 other than `merge-window` that failed on the entry's own merge group, as a check run or as a commit
-status of that commit: the merger takes the entry out and decides it as a check that failed. A
-failed `merge-window` there is the merge window's verdict, not a check that failed: it takes
-nothing out. A head with no merge group that conflicts only with the merge group of an entry
+status of that commit: the merger takes nothing out, reads the log of the job that decided each
+such check and acts by the cause, as above. A failure of the change itself sends the issue back,
+and one the base's newer code causes gets a merge of the base that adapts the change, the push of
+a new head taking the entry out in either case. A check that fails on the base too is a wait. For
+any other cause the merger takes nothing out, tells the architect once and watches on: where the
+queue merges every entry ahead of a group that passes (`HEADGREEN` grouping), a later passing group
+can still merge the entry, and a dequeue would lose that merge and make GitHub build every group
+behind it again. A removal that GitHub makes later is handled as above. A failed `merge-window`
+there is the merge window's verdict, not a check that failed: it takes nothing out. A head with no
+merge group that conflicts only with the merge group of an entry
 ahead: the merger makes no forward merge and keeps its entry in the queue while that entry is
 queued; once no entry ahead conflicts and its entry is still `UNMERGEABLE` with no merge group, it
 takes the entry out and queues the same head once more, the head's one further enqueue. Where the
@@ -1050,12 +1103,11 @@ closes keeps its turn and counts as the run's retro. The close keeps the agent a
 the retro runs. An issue that waited in `backlog`, `icebox` or `triage` has no pod at its close, so
 its retro resumes the kept session in a new pod.
 
-The retro's task says that the issue is closed. The retro moves the closed issue nowhere. The steps
-of the retro skill that move work back do not apply to it, and the daemon refuses a backward move
-of a closed issue. A requirement that the retro finds unmet goes to the architect of the tree's
-root, which puts it to you as one decision. A requirement that another open child of the same
-parent carries is pending and goes to no one. The retro of an open issue whose pull request merged
-sends its findings in the same way.
+The retro's task says that the issue is closed. The retro moves the closed issue nowhere, and the
+daemon refuses a backward move of a closed issue. A requirement that the retro finds unmet goes to
+the architect of the tree's root, which puts it to you as one decision. A requirement that another
+open child of the same parent carries is pending and goes to no one. The retro of an open issue
+whose pull request merged sends its findings in the same way.
 
 The retro ends with its report, which rates the plan as every retro does, or 24 hours after it
 starts, with no rating. A `todo` that runs the issue again also ends it. The issue's status stays

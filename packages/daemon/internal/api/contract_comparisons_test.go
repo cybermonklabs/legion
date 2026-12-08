@@ -88,6 +88,12 @@ var contractComparisonRows = []contractComparisonRow{
 	{row: "The controller registration's watched workflows", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(watchedWorkflowsContract)"),
 	}},
+	// The repository-role entry's row of shapeAnswer (contract_20261205222410_repository-role.go),
+	// which takes `repositorySkills` off the controller's registration; the Design's table predates
+	// the entry.
+	{row: "The controller registration's repository skills", compares: []comparisonSite{
+		comparedIn("internal/api/shaping.go", "shapeAnswer", "strip < entryNumber(repositoryRoleContract)"),
+	}},
 	{row: "A caller's recorded contract", compares: []comparisonSite{
 		comparedIn("internal/api/shaping.go", "recordedContractAtOrBelow", "n >= DaemonAPIVersion()"),
 		comparedIn("internal/api/shaping.go", "restoreContract", "n < ServingFloor"),

@@ -11,11 +11,14 @@
 #   - walk-to-the-second-review-with-dispatch-up: planning, implementing and testing complete, a
 #     person's review requests changes, and implementing and testing complete again; each of those
 #     completions reads its handoff record from Dispatch, so Dispatch is up for them;
-#   - a-phase-moves-while-dispatch-is-down: The second review approves, the architect signs off
-#     and the retro completes with Dispatch stopped. `dispatch steps` then exits non-zero naming
-#     the unreachable server, and the daemon's outbox holds unfinished step records. The three
-#     ended records must appear within the outbox's longest backoff and one lease after Dispatch
-#     restarts on the same database. Then the merge runs, with the merger's start reading the
+#   - a-phase-moves-while-dispatch-is-down: The second review approves with Dispatch stopped.
+#     `dispatch steps` exits non-zero naming the unreachable server, and the daemon's outbox holds
+#     unfinished step records. The review's ended record must appear within the outbox's longest
+#     backoff and one lease after Dispatch restarts on the same database. The architect signs off
+#     with Dispatch up, reading and writing Dispatch before recording acceptance and starting the
+#     retro beside the merge. Dispatch stops again for the retro, and both outage controls run
+#     again. The acceptance's and retro's ended records must appear within the same bound after
+#     the second restart. Then the merge runs with Dispatch up; the merger's start reads the
 #     design approval from Dispatch. The merge closes nothing by itself: the issue waits in
 #     verifying for the read of its checks, which closes it, done, since the project runs no
 #     production check and the issue has no check to wait for. The ended merge record must appear
@@ -31,9 +34,14 @@
 #     and the actor ses_step_agent is refused 403 STEP_WRITER and leaves no record; control: the
 #     same body with the daemon's own credential and the actor legion-daemon:<PROJECT> is taken.
 # Each read of the runs also wants each step and the retro to print
-# `set stand-in/model answered stand-in/model=1(100%)`: each agent answers once a run. The merge
-# prints `set - answered unknown`, since its agent never registers and no read of its calls is
-# answered.
+# `set stand-in/model answered stand-in/model=1(100%) profile legacy`.
+# The merge prints `set - answered unknown`, since its agent never registers.
+#
+# The final a-launch-profile step uses another issue on the same native rig. It changes the
+# setting, refuses a relaunch try and holds its retry: both answers must still name legacy.
+# The actual same-session relaunch opens a distinct rebuilt run; an unchanged relaunch stays
+# in that run. Both immutable launch rows and CLI runs are read, with swapped-profile controls.
+# The actual CLI answer is kept as actual-launch-profile-steps.txt in the evidence directory.
 #
 # Run it from a checkout on a Linux host with go, git, jj 0.38 or later (the daemon's boot refuses
 # to start without them), bun (after `bun install` at the checkout's root), awk and python3, as
@@ -49,9 +57,9 @@
 # installed with `go install`. STEP_RECORDS_EVIDENCE_DIR (default a fresh directory under TMPDIR,
 # or /tmp when it is unset, kept and printed) keeps the transcript, the nats-server's log, the
 # daemon's, Dispatch's (dispatch.log) and the driver's output. Nothing reaches github.com or a
-# deployed Dispatch. A run takes two to five minutes, most of it building Dispatch and the driver,
-# and up to a minute and a half waiting for the outbox's backoff after the outage. The run around
-# the driver is lib/live-daemon-proof.sh's.
+# deployed Dispatch. The run builds Dispatch and the driver, then may wait up to the outbox's
+# longest backoff and one lease after each of the two outages. The run around the driver is
+# lib/live-daemon-proof.sh's.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/../.." && pwd)

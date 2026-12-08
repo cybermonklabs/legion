@@ -14,6 +14,7 @@ import (
 	"github.com/reearth/ygo/persistence"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -1136,6 +1137,7 @@ func (l *Ledger) CommitReading(ctx context.Context, read func(context.Context, p
 	}
 	l.publish()
 	l.publishEvents()
+	events.ObserveCommitted(ctx, l.events...)
 	l.storeVersionTrees(ctx)
 	for _, copy := range l.copies {
 		l.service.scheduleSettle(copy)

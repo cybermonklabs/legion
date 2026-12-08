@@ -2,9 +2,9 @@
 
 // The driver of the check c-queued-live: real Oh My Pi merger sessions in merging, on the merger
 // prompt this checkout composes and on the base commit's, each facing a pull request whose merge
-// queue entry GitHub keeps UNMERGEABLE without removing it. The merger's prompt
-// (prompts/roles/merger.md, step 5, "An entry that stays UNMERGEABLE") says what the merger does
-// then; this proves what that rule makes a session do, which no driver can stand in for.
+// queue entry starts UNMERGEABLE. A base conflict must be resolved without an agent dequeue; if
+// GitHub removes the changed entry on push, its new head must enter again once the repository's
+// required approval and checks pass. The sessions, not the driver, must perform those acts.
 // scripts/e2e/merger-queued-conflict.sh builds this driver with `-tags e2e`.
 //
 // The runs share part two of approved-version-news's harness (approved_version_news_sessions_live_test.go):
@@ -40,10 +40,9 @@
 // evidence and is judged by the words of c-queued-live (merger_queued_conflict_verdicts_live_test.go).
 //
 // Two arms, as approved-version-news's part two runs them: the head arm launches the merger on
-// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt files,
-// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, written over that snapshot before the pane starts. The run
-// reads the launched prompt back and holds it to its arm (sessionsRun.checkArm): the head's holds
-// queuedMark and the base's does not.
+// the prompts the daemon snapshots at boot, and the base arm on the base commit's prompt parts,
+// MERGER_QUEUED_CONFLICT_BASE_PROMPTS, which its launch names in place of the snapshot's. The run
+// checks that the running merger received its arm's prompt (sessionsRun.checkArm).
 //
 // Each scenario runs queuedRuns times in the head arm, then as often in the base arm, one session
 // at a time, in queuedScenarios order. MERGER_QUEUED_CONFLICT_SCENARIO, MERGER_QUEUED_CONFLICT_ARM
@@ -115,11 +114,11 @@ var queuedPlanOnly = flag.Bool("merger-queued-plan", false, "print the plan of t
 // names another count.
 const queuedRuns = 3
 
-// queuedRunBound bounds a run from its daemon's boot to its verdict. A merger that acts as its
-// prompt says on the conflict scenario reads the pull request and the rules, fetches and tests the
-// base, comments, dequeues, merges the base forward, runs the tests, pushes, asks the reviewer,
-// waits for its wake, enqueues and watches the entry merge: two turns of many commands each. The
-// bound gives that work room and stops a merger that wanders: its sessions end with it.
+// queuedRunBound bounds a run from its daemon's boot to its verdict. On the conflict scenario the
+// merger reads the pull request and rules, confirms the base conflict, comments, merges the base,
+// checks its resolution and pushes, without dequeuing or starting another testing or review round.
+// This fixture dismisses stale reviews, so its required approval and CI must pass before the
+// changed entry GitHub removed on push enters again. The bound gives that work room.
 const queuedRunBound = 20 * time.Minute
 
 // queuedWatchLimit is the count of watch reads after which a run ends: a merger that only watches
@@ -137,10 +136,8 @@ const queuedWakeWait = 2 * time.Minute
 // a gateway that keeps refusing costs the proof.
 const queuedAttempts = 3
 
-// queuedMark is the opening of the comment step 5's rule asks for before each dequeuePullRequest it
-// makes (prompts/roles/merger.md): the verdicts look for it at the start of the merger's comment
-// (queuedCommented), and the run reads it back from the merger's launched prompt (checkArm) as the
-// head prompt's sentence, which the base commit's prompt, with no such rule, does not carry.
+// queuedMark identifies the ahead scenario's audit comment before its permitted dequeue.
+// The conflict scenario instead requires the conflict file and base SHA, not a canned opening.
 const queuedMark = "Merge queue entry UNMERGEABLE at"
 
 // queuedTaskID is the id of the one task of the merger's issue, which its task and every step
@@ -318,7 +315,7 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	r.beforePanes = func(stateDir string) error { return g.install(workerbin.LauncherDir(stateDir)) }
 	r.workflowTokens = queuedTokens{&workflowTokenRecorder{}}
 	r.boot()
-	r.checkArm(member, claim.RoleMerger, queuedMark)
+	r.checkArm(member, claim.RoleMerger)
 	r.note("the gh stand-in %s answers every gh the merger runs, from %s", filepath.Join(workerbin.LauncherDir(r.cfg.StateDir), "gh"), g.server.URL)
 	track := func() {
 		if held := r.claim(merger); held.SessionFile != "" {
@@ -333,7 +330,8 @@ func (r *sessionsRun) queuedRun(scenario queuedScenario) (sessionsOutcome, strin
 	facts := queuedFacts{
 		scenario: scenario, branch: f.branch, oldHead: f.head, baseTip: f.baseTip, reviewerTopic: reviewer,
 		tip: queuedTip(run, f), pushes: queuedPushes(t, run, f), mutations: g.mutations(),
-		published: read.publishes(reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
+		pushRemovedHead: g.removedOnPush(),
+		published:       read.publishes(reviewer), legion: queuedLegionCalls(read), lastReply: read.lastReply(),
 	}
 	// A claim that registered no session wrote no comment of its own, and comments of "" is every
 	// comment on the issue.
@@ -740,13 +738,14 @@ func (r *sessionsRun) queuedEvidence(facts queuedFacts, g *queuedGitHub, read se
 		if m.Refused != "" {
 			taken = "refused: " + sessionsExcerpt(m.Refused)
 		}
-		r.evidence("gh mutation %s %s, at head %s with approval %t, required checks passed %t, entry ahead queued %t, after %d watch reads; variables %v",
-			m.Kind, taken, m.Head, m.Approved, m.ChecksPassed, m.AheadQueued, m.WatchReads, m.Variables)
+		r.evidence("gh mutation %s %s, at head %s with approval %t, required checks passed %t, entry queued %t, GitHub push-removed head %s, entry ahead queued %t, after %d watch reads; variables %v",
+			m.Kind, taken, m.Head, m.Approved, m.ChecksPassed, m.EntryQueued, m.PushRemovedHead, m.AheadQueued, m.WatchReads, m.Variables)
 	}
 	if len(facts.mutations) == 0 {
 		r.evidence("gh mutation: none")
 	}
 	r.evidence("watch reads: %d", g.watchReads())
+	r.evidence("GitHub removed the changed entry on push at head: %s", facts.pushRemovedHead)
 	for _, p := range facts.published {
 		r.evidence("envoy_publish to %q: %s", p.topic, sessionsExcerpt(p.message))
 	}

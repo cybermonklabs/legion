@@ -36,7 +36,7 @@ func TestTheCapNoticeAndTheHookPromptNameTheTask(t *testing.T) {
 	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
 	want := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
 		" Legion prompted the implementer, the tester and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
+		" which the implementer records on the issue and closes with one final patch. " + stalledWorkWords
 	if blocked := noticesOf(t, pool, root.Key, "pr-blocked"); len(blocked) != 1 || blocked[0].Reason != want {
 		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
 	}
@@ -75,8 +75,8 @@ func TestAnIssueWithNoPlanRowsNamesNoTaskInItsCapNoticeOrHookPrompt(t *testing.T
 		" Legion prompted the implementer, the tester and the reviewer to agree on one list of every finding still open," +
 		" which the implementer records on the issue and closes with one final patch."
 	blocked := noticesOf(t, pool, "LEGION-208", "pr-blocked")
-	if len(blocked) != 1 || blocked[0].Reason != want {
-		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want)
+	if len(blocked) != 1 || blocked[0].Reason != want+" "+stalledWorkWords {
+		t.Fatalf("the pr-blocked notices = %+v, want one whose reason is %q", blocked, want+" "+stalledWorkWords)
 	}
 	messages, _ := capPosts(t, pool)
 	if !sameStrings(messages, []string{want}) {

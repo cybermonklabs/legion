@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  Carry #7027's review scope into the shared thermonuclear rubrics.
+  Correctness findings concern defects the pull request causes, including broken consumers.
+  Unrelated improvements are minor notes.
+  The quality review blocks unnecessary work and structural regressions, not every improvement.
+time: 2026-12-06T23:55:27Z
+custom:
+  Issue: pr7332

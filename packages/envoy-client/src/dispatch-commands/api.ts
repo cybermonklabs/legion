@@ -41,6 +41,7 @@ import {
   stringArg,
   type ToolArguments,
 } from "./context";
+import { withWriteRecipients } from "./results";
 
 /** Why the gate refuses a write here, as the refusal and its ledger line's AskGate mark say it:
  *  AskGate reviews the `dispatch` commands, and no `dispatch api` call. */
@@ -327,7 +328,10 @@ export async function sendApiCall(
       ...warned,
     };
   }
-  return { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
+  const result = { text: JSON.stringify(answer.payload, null, 2), details, ...warned };
+  return method === undefined
+    ? result
+    : withWriteRecipients(result, answer.payload, { json: true });
 }
 
 /**

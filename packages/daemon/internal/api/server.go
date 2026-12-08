@@ -120,6 +120,19 @@ type Options struct {
 	// and the controller secret route answers `legion controller start`
 	// (watchedWorkflowsContract). None watches nothing.
 	WatchedWorkflows []config.WatchedWorkflow
+	// ControllerRepository is what the daemon reads for the controller of the project's default
+	// repository at its default branch: the text of `.legion/roles/controller.md`, front matter
+	// included, "" where that repository holds none or the project names no default repository,
+	// and the files of the repository's skill directories at the same commit (the daemon's
+	// repositoryRoles.controllerRepository, which answers a failed read from the copy it last
+	// read). The controller secret route reads it before it mints, and answers it as
+	// repositoryRole and repositorySkills. Nil reads none.
+	ControllerRepository func(ctx context.Context) (ControllerRepository, error)
+	// ControllerSkills are the skill files of ControllerRepository's last read, the read a launch
+	// of the daemon's own controller made for its prompt (the daemon's
+	// repositoryRoles.controllerSkills), which that controller's registration answers with no
+	// read of its own. Nil answers none.
+	ControllerSkills func() []RepositorySkillFile
 	// ControllerLaunched is the daemon launching the project's controller itself (`controller:
 	// daemon`): one controller runs per project, so the controller secret route refuses the operator
 	// and a registration registers the controller only from a launch of the controller's claim.
@@ -413,6 +426,9 @@ type server struct {
 	// watchedWorkflows is Options.WatchedWorkflows as the controller's answers carry it
 	// (WatchedWorkflowsOf), nil never.
 	watchedWorkflows []WatchedWorkflow
+	// controllerRepository is Options.ControllerRepository, controllerSkills Options.ControllerSkills.
+	controllerRepository func(ctx context.Context) (ControllerRepository, error)
+	controllerSkills     func() []RepositorySkillFile
 	// controllerLaunched is Options.ControllerLaunched.
 	controllerLaunched bool
 	// pluginRelaunchable is Options.PluginRelaunchable, noPluginInstall Options.NoPluginInstall.
@@ -522,65 +538,67 @@ func NewServer(bind string, port int, opts Options) *http.Server {
 		served = func(ghrepo.Repository) bool { return false }
 	}
 	s := &server{
-		state:               opts.State,
-		stateTransactions:   opts.StateTransactions,
-		stateBound:          opts.StateReadBound,
-		consumerLag:         opts.ConsumerLag,
-		giveUps:             opts.Intake,
-		callerPod:           opts.CallerPod,
-		supervisor:          opts.Supervisor,
-		awaitStream:         opts.AwaitStream,
-		podUpdateRounds:     opts.PodUpdateRounds,
-		requestPodUpdate:    opts.RequestPodUpdate,
-		bootTokens:          opts.BootTokens,
-		project:             opts.Project,
-		dispatchProject:     opts.DispatchProject,
-		controller:          opts.Controller,
-		steps:               opts.Steps,
-		deployment:          opts.Deployment,
-		watchedWorkflows:    WatchedWorkflowsOf(opts.WatchedWorkflows),
-		controllerLaunched:  opts.ControllerLaunched,
-		pluginRelaunchable:  opts.PluginRelaunchable,
-		noPluginInstall:     opts.NoPluginInstall,
-		backend:             opts.Backend,
-		tokens:              opts.Tokens,
-		served:              served,
-		renames:             opts.RepositoryRenames,
-		serving:             serving,
-		githubAPI:           opts.GitHubAPI,
-		releaser:            opts.Releaser,
-		trees:               opts.Trees,
-		experiments:         opts.Experiments,
-		source:              opts.ExperimentSource,
-		now:                 opts.Now,
-		grants:              opts.Grants,
-		pool:                opts.Pool,
-		handlers:            opts.Handlers,
-		prepare:             opts.PrepareRepository,
-		unread:              opts.RepositoryUnread,
-		await:               opts.AwaitRecovery,
-		records:             opts.Record,
-		dispatch:            opts.Dispatch,
-		claimReady:          opts.ClaimReady,
-		handoffCompleted:    opts.HandoffCompleted,
-		promptAgents:        opts.PromptAgents,
-		capabilityReported:  opts.CapabilityReported,
-		roleHoldersChanged:  opts.RoleHoldersChanged,
-		releaseRecordStore:  opts.ReleaseRecords,
-		claimActivity:       opts.ClaimActivity,
-		gateRead:            opts.GateRegistrationRead,
-		signOffWritten:      opts.AfterSignOffStatusWrite,
-		statusWriteRead:     opts.StatusWriteRead,
-		acceptanceRetryWait: cmp.Or(opts.AcceptanceRetryWait, time.Second),
-		acceptance:          opts.Acceptance,
-		issueLocks:          cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
-		pause:               opts.Pause,
-		p0BoundConfigured:   opts.P0BoundConfigured,
-		readiness:           opts.Ready,
-		log:                 opts.Log,
-		stopping:            opts.Stopping,
-		drained:             opts.Drained,
-		decisions:           opts.Decisions,
+		state:                opts.State,
+		stateTransactions:    opts.StateTransactions,
+		stateBound:           opts.StateReadBound,
+		consumerLag:          opts.ConsumerLag,
+		giveUps:              opts.Intake,
+		callerPod:            opts.CallerPod,
+		supervisor:           opts.Supervisor,
+		awaitStream:          opts.AwaitStream,
+		podUpdateRounds:      opts.PodUpdateRounds,
+		requestPodUpdate:     opts.RequestPodUpdate,
+		bootTokens:           opts.BootTokens,
+		project:              opts.Project,
+		dispatchProject:      opts.DispatchProject,
+		controller:           opts.Controller,
+		steps:                opts.Steps,
+		deployment:           opts.Deployment,
+		watchedWorkflows:     WatchedWorkflowsOf(opts.WatchedWorkflows),
+		controllerRepository: opts.ControllerRepository,
+		controllerSkills:     opts.ControllerSkills,
+		controllerLaunched:   opts.ControllerLaunched,
+		pluginRelaunchable:   opts.PluginRelaunchable,
+		noPluginInstall:      opts.NoPluginInstall,
+		backend:              opts.Backend,
+		tokens:               opts.Tokens,
+		served:               served,
+		renames:              opts.RepositoryRenames,
+		serving:              serving,
+		githubAPI:            opts.GitHubAPI,
+		releaser:             opts.Releaser,
+		trees:                opts.Trees,
+		experiments:          opts.Experiments,
+		source:               opts.ExperimentSource,
+		now:                  opts.Now,
+		grants:               opts.Grants,
+		pool:                 opts.Pool,
+		handlers:             opts.Handlers,
+		prepare:              opts.PrepareRepository,
+		unread:               opts.RepositoryUnread,
+		await:                opts.AwaitRecovery,
+		records:              opts.Record,
+		dispatch:             opts.Dispatch,
+		claimReady:           opts.ClaimReady,
+		handoffCompleted:     opts.HandoffCompleted,
+		promptAgents:         opts.PromptAgents,
+		capabilityReported:   opts.CapabilityReported,
+		roleHoldersChanged:   opts.RoleHoldersChanged,
+		releaseRecordStore:   opts.ReleaseRecords,
+		claimActivity:        opts.ClaimActivity,
+		gateRead:             opts.GateRegistrationRead,
+		signOffWritten:       opts.AfterSignOffStatusWrite,
+		statusWriteRead:      opts.StatusWriteRead,
+		acceptanceRetryWait:  cmp.Or(opts.AcceptanceRetryWait, time.Second),
+		acceptance:           opts.Acceptance,
+		issueLocks:           cmp.Or(opts.IssueLocks, &issuelock.Locks{}),
+		pause:                opts.Pause,
+		p0BoundConfigured:    opts.P0BoundConfigured,
+		readiness:            opts.Ready,
+		log:                  opts.Log,
+		stopping:             opts.Stopping,
+		drained:              opts.Drained,
+		decisions:            opts.Decisions,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -673,6 +691,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/grants", s.grant},
 		{"POST /legion/v1/controller/secret", s.controllerSecret},
 		{"POST /legion/v1/controller/github-credential", s.controllerGitHubCredential},
+		{"POST /legion/v1/controller/notice", s.controllerNoticeRead},
 		{"POST /legion/v1/handoff/complete", s.handoffComplete},
 		{"POST /legion/v1/issues/status", s.issueStatus},
 		{"POST /legion/v1/issues/pod-update", s.issuePodUpdate},
@@ -688,6 +707,8 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/waves/release", s.waveRelease},
 		{"POST /legion/v1/phase/backward", s.phaseBackward},
 		{"POST /legion/v1/phase/retry", s.phaseRetry},
+		{"POST /legion/v1/escalations", s.escalate},
+		{"POST /legion/v1/stall/stopped", s.stallStopped},
 		{"POST /legion/v1/signoff", s.signOff},
 		{"POST /legion/v1/roots/close", s.closeRoot},
 		{"POST /legion/v1/defects/report", s.reportDefect},

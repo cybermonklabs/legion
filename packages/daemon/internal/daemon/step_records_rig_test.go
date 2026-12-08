@@ -12,6 +12,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -81,6 +82,9 @@ type stepRecordsRig struct {
 	// spawnHold is the hold holdSpawns arms, which each boot's fake runtime runs at the start of
 	// every Spawn (fake.Runtime.OnSpawn). It is nil while none is armed.
 	spawnHold atomic.Pointer[func(ctx context.Context) error]
+	// resumeHold is the hold holdResumes arms, which each boot's fake runtime runs at the start of
+	// every Resume (fake.Runtime.OnResume). It is nil while none is armed.
+	resumeHold atomic.Pointer[func(ctx context.Context) error]
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
@@ -88,6 +92,9 @@ type stepRecordsRig struct {
 	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
 	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
 	clock supervise.Clock
+	// environ is the environment each boot's daemon reads (overrides.environ), nil for the test
+	// process's own.
+	environ []string
 	// tune, when set, changes the overrides each boot hands the daemon, after the rig's own: the
 	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
 	// boots the daemon with the rig's overrides alone.
@@ -162,13 +169,23 @@ func newStepRecordsRig(t *testing.T, issues int) *stepRecordsRig {
 // default repository and issues issues, seeds the daemon's store of proof with each issue at
 // admitted, its gate approved, on an open pull request of its own GitHub reports clean, boots the
 // daemon at Dispatch and registers each tree's architect. The admission pass then starts planning,
-// the first step of each walk. The walk's steps act on the first issue until on moves them.
+// the first step of each walk. The walk's steps act on the first issue until on moves them. The
+// project names no setting of its own, and the daemon reads the test process's environment
+// (newStepRecordsRigOn).
 func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int) *stepRecordsRig {
+	t.Helper()
+	return newStepRecordsRigOn(t, proof, dispatch, issues, config.Project{}, nil)
+}
+
+// newStepRecordsRigOn is newStepRecordsRigWith over a project of the settings project gives, such
+// as the role profile every launch of its first boot runs, with environ the environment every boot's
+// daemon reads (nil for the test process's own).
+func newStepRecordsRigOn(t *testing.T, proof liveProof, dispatch *scratchDispatch, issues int, project config.Project, environ []string) *stepRecordsRig {
 	t.Helper()
 	// A Dispatch project key is at most ten characters, and the daemon's project is its Dispatch
 	// project, so the run's project is a short one of its own.
 	proof.cfg.Project = "SR" + randomSuffix(t)[:6]
-	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: {}}
+	proof.cfg.Projects = map[string]config.Project{proof.cfg.Project: project}
 	proof.cfg.AdmissionCap = 4
 	var err error
 	if proof.project, err = claim.ProjectToken(proof.cfg.Project); err != nil {
@@ -179,7 +196,7 @@ func newStepRecordsRigWith(t *testing.T, proof liveProof, dispatch *scratchDispa
 		t.Fatal(err)
 	}
 	r := &stepRecordsRig{liveProof: proof, dispatch: dispatch, github: newStepRecordsGitHub(t), claims: map[claim.Token]*stepClaimant{},
-		waits: make(chan claim.Token, 16)}
+		waits: make(chan claim.Token, 16), environ: environ}
 	if err := os.WriteFile(r.cfg.DispatchTokenFile, []byte(r.dispatch.token+"\n"), 0o600); err != nil {
 		t.Fatalf("write the Dispatch token file: %v", err)
 	}
@@ -319,7 +336,14 @@ func (r *stepRecordsRig) boot() {
 		}
 		return nil
 	}
+	r.rt.OnResume = func(ctx context.Context) error {
+		if hold := r.resumeHold.Load(); hold != nil {
+			return (*hold)(ctx)
+		}
+		return nil
+	}
 	o := fakeRuntime(r.rt, r.built)
+	o.environ = r.environ
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
 	o.streamWaitBegan = func(token claim.Token) {
@@ -386,6 +410,32 @@ func (r *stepRecordsRig) holdSpawns() (release func()) {
 	return release
 }
 
+// holdResumes is holdSpawns for each Resume of the fake runtime, the relaunch of a claim that
+// records its session, but for the first refused of them, which the runtime refuses at once with
+// an error of its own: a launch failure the claim is charged, whose next try is held.
+func (r *stepRecordsRig) holdResumes(refused int) (release func()) {
+	let := make(chan struct{})
+	release = sync.OnceFunc(func() {
+		r.resumeHold.Store(nil)
+		close(let)
+	})
+	var calls atomic.Int32
+	hold := func(ctx context.Context) error {
+		if int(calls.Add(1)) <= refused {
+			return errors.New("the runtime refused the start of the relaunch")
+		}
+		select {
+		case <-let:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r.resumeHold.Store(&hold)
+	r.t.Cleanup(release)
+	return release
+}
+
 // switchClock is a supervise.Clock that answers as the clock it holds now, which use swaps. A
 // timer armed before a swap stays on the clock it was armed on.
 type switchClock struct {
@@ -437,13 +487,17 @@ func (r *stepRecordsRig) restartWith(between func()) {
 // reboot boots the stopped daemon again on the same store, the same Dispatch and the same ports.
 // Each pane outlives the daemon, as a tmux pane does: the new daemon re-observes each live claim
 // rather than launching it again, and each pane's shim connects to it with the boot token it has
-// held since its launch, its turn and its session as they were.
+// held since its launch, its turn and its session as they were. A pane whose process exited
+// (exit) and that no later launch brought up (attach) has no shim, so it connects nothing: the
+// new daemon launches its claim again, and relaunched comes up in that launch.
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
 	rebindHeldPorts(r.t, &r.cfg)
 	r.boot()
 	for _, c := range r.claims {
-		c.reconnect()
+		if !c.exited.Load() {
+			c.reconnect()
+		}
 	}
 }
 
@@ -1056,6 +1110,8 @@ type stepRecordRead struct {
 	// Answers is each model that answered the record, with its calls. It is nil where the record
 	// does not know them, and empty for a step with no call.
 	Answers *[]stepAnswerRead `json:"answers"`
+	// Profile is the role profile the record names of its agent's launches, "" for none.
+	Profile string `json:"profile"`
 	// Rating and RatingReason are the rating a retro's record gives the plan and its reason, nil
 	// where the record holds none.
 	Rating       *int    `json:"rating"`
@@ -1202,6 +1258,9 @@ type stepClaimant struct {
 	// cut is the last connection the test closed itself (closeConn). A write that fails on it
 	// fails no test.
 	cut atomic.Pointer[shim]
+	// exited is whether the pane's process has exited (exit) with no launch's pane come up since
+	// (attach), which a restart reconnects nothing of (reboot).
+	exited atomic.Bool
 }
 
 // worker is role's claimant on the walk's issue (workerOf).
@@ -1276,6 +1335,7 @@ func (c *stepClaimant) attach(launch runtime.SpawnSpec) {
 	c.sh, c.bootToken, c.secret, c.open, c.inTurn = sh, launch.BootToken, secret, nil, false
 	c.counts, c.outsideForm, c.overflowed, c.read = nil, 0, false, 0
 	c.mu.Unlock()
+	c.exited.Store(false)
 	d := c.r.d
 	sh.serve(func() { c.serve(sh, d) })
 	c.ready(launch.Generation)
@@ -1778,7 +1838,8 @@ func (c *stepClaimant) totalsLocked() shimwire.Totals {
 // totals unasked, the read number raised by 1. The fake then answers the next probe of this claim
 // gone (fake.Runtime.ScriptProbeOf), and the connection closes, so the claim's machine probes and
 // relaunches the claim. It returns once the daemon has launched the claim at a higher generation,
-// which relaunched connects.
+// which relaunched connects. Until then the pane is exited, which a restart reconnects nothing
+// of (reboot).
 func (c *stepClaimant) exit(final bool) {
 	t := c.r.t
 	t.Helper()
@@ -1793,6 +1854,7 @@ func (c *stepClaimant) exit(final bool) {
 	rt := c.r.rt
 	rt.ScriptProbeOf(c.token, fake.ProbeResult{Kind: runtime.Gone})
 	c.closeConn()
+	c.exited.Store(true)
 	testwait.WithinPolling(t, stepRecordsWait, 50*time.Millisecond, fmt.Sprintf("the launch of %s past generation %d", c.token, before), func() bool {
 		return slices.ContainsFunc(rt.Calls(), func(call fake.Call) bool {
 			return (call.Method == "Spawn" || call.Method == "Resume") && call.Spec.Claim == c.token && call.Spec.Generation > before

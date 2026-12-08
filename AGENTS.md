@@ -5,43 +5,17 @@ The Go daemon (`packages/daemon`) admits issues and runs an architect for each i
 Issues live in Dispatch, never in GitHub issues; Dispatch's server and Envoy, the event bus over NATS JetStream, are in `packages/envoy`.
 `README.md` describes each part and has the commands that build and test the repository.
 
-## Design principles
+## Architecture
 
-Each line is a default and its reason.
-Where two collide, decide the case and say why.
-A measurement outranks any line here.
-
-- Everything in Dispatch is a node in the graph, and a feature is a query over it; a feature that is hard to build over the model shows a defect in the model.
-
-- One source of truth for each fact: a copy never overrules the system that writes the fact.
-
-- The daemon is a state machine, not a gateway.
-
-- Agents are engineers: they get the privileges their work needs.
-
-- A new or changed requirement, or a weaker check, waits for a person's approval; no other fix needs one.
-
-- Start with the standard answer, then make it agent-native.
-
-- Fix a known mistake now; the status quo is no reason to keep it.
-
-- Prefer events to polling, and instrument and log everything.
-
-- Keep each bound you state: at the bound, refuse with the reason, and drop nothing in silence.
-
-- Fix waste before you buy capacity, and do not design around a cap you have not hit.
-
-- Testing means you boot the thing and run it; unit tests are scaffolding.
-
-- Make invalid input impossible to represent.
-
-- Change a contract so that the clients already deployed can still read it: no rollout updates both sides at once.
+`ARCHITECTURE.md` holds the design principles of the repository and the layout of its components, and links the `ARCHITECTURE.md` of each package, which holds that package's layers, modules, interfaces and dependency rules.
+Read it, and the `ARCHITECTURE.md` of each package a change touches, before you design the change.
 
 ## Layout
 
 Each directory below that is marked "guide" has an `AGENTS.md` of its own.
+Each package under `packages/` has an `ARCHITECTURE.md`, which the root `ARCHITECTURE.md` lists.
 
-- `packages/daemon/`: the daemon, the `legion` CLI, the role prompts it embeds (`internal/prompts/roles/`) and the worker image (`docker/`);
+- `packages/daemon/`: the daemon, the `legion` CLI, its embedded role prompts (`internal/prompts/roles/`) and the worker image (`docker/`);
   `docs/deployment.md` and `docs/kubernetes.md` say how it runs.
 
 - `packages/envoy/` (guide): the Envoy listener, Dispatch's server and the secrets broker, in Go;
@@ -82,13 +56,13 @@ Each directory below that is marked "guide" has an `AGENTS.md` of its own.
 - A comment, a document or a commit message says what the code does and why.
   It quotes no Dispatch issue and keeps no history of incidents.
 
-- A skill, a role prompt and an `AGENTS.md` name no person: write "a person", "the operator" or "the human".
+- A skill, a role prompt, an `AGENTS.md` and an `ARCHITECTURE.md` name no person: write "a person", "the operator" or "the human".
   A login or a path that holds a name is fine.
 
 - Point to another guide by plain path (`packages/x/AGENTS.md`), never as `@packages/x/AGENTS.md`:
   Oh My Pi and Claude Code paste an `@path` into every session started here.
 
-- Guides keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a guide and fixes it.
+- Guides and `ARCHITECTURE.md` files keep semantic line breaks: one sentence per line, and a blank line between list items; `scripts/semantic-line-breaks.ts` checks a file and fixes it.
   Add an item next to the one it belongs with, so two pull requests that edit one guide do not conflict.
 
 - Version control is jj (Jujutsu).

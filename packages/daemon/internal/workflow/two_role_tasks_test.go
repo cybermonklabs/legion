@@ -732,7 +732,7 @@ func TestTwoTasksOfTwoRolesKeepTheirOwnCounts(t *testing.T) {
 	// The cap prompts the agents of task a and says so before the end of its notice (capPrompted).
 	capped := "task a: Issue reached review_round_cap=3: 3 rounds counted, 0 conflict rounds not counted." +
 		" Legion prompted the implementer and the reviewer of task a to agree on one list of every finding still open," +
-		" which the implementer records on the issue and closes with one final patch."
+		" which the implementer records on the issue and closes with one final patch. " + stalledWorkWords
 	if notices := noticesOf(t, pool, root.Key, "pr-blocked"); len(notices) != 1 || notices[0].Reason != capped {
 		t.Fatalf("the pr-blocked notices of %s = %+v, want the one of review_round_cap naming task a: %q", root.Key, notices, capped)
 	}

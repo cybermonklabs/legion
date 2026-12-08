@@ -327,6 +327,20 @@ func (s *server) writeRefreshed(w http.ResponseWriter, r *http.Request, status i
 			}
 		}
 	}
+	if r != nil && s.deps.Store != nil {
+		var previous struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}
+		var recipients *model.WriteRecipients
+		if json.Unmarshal(stored, &previous) == nil && previous.Recipients != nil {
+			recipients = s.writeRecipients(r.Context(), previous.Recipients.EventIDs)
+		} else {
+			recipients = s.recoveredPostRecipients(r.Context(), fresh, current)
+		}
+		if recipients != nil {
+			current["write_recipients"], _ = json.Marshal(recipients)
+		}
+	}
 	WriteJSON(w, status, current)
 }
 
@@ -527,7 +541,7 @@ func (s *server) keyedWrites(mounted apiRoute, handler http.HandlerFunc) http.Ha
 		detached, stop := s.clock().WithTimeout(context.WithoutCancel(r.Context()), s.keyedRunLimit())
 		defer stop()
 		stopRenewing := s.renewRequestKeyLease(detached, claim)
-		answer := &keyedAnswer{w: w}
+		answer := &keyedAnswer{w: w, request: r}
 		// running bounds the commit step to the handler: a delivery the handler detached (a
 		// broadcast's recipients) commits after the answer, and is not the request's write.
 		var running atomic.Bool
@@ -1227,7 +1241,8 @@ func (s *server) readHeldRequestKey(ctx context.Context, login, key string) (hel
 // whole. An answer a delete ended (answerEndedByDelete) is not passed to the replay, as when
 // the first request never answered. The status change's replay, on the one route that resumes,
 // answers what its steps stored instead, each issue as its step's write answered it
-// (replayStatusChange), and is handed no stored answer.
+// (replayStatusChange), and takes from the stored answer only the event ids its recipients were
+// named from (replayRecovered), so it names the first answer's audience.
 func (s *server) answerHeldKey(
 	w http.ResponseWriter, r *http.Request, key string, held heldRequestKey, state keyState, route keyedRoute,
 ) bool {
@@ -1238,13 +1253,11 @@ func (s *server) answerHeldKey(
 			"%s %q was already used for %s %s with different content; this request was not run: a changed request needs a new key",
 			contracts.IdempotencyKeyHeader, key, held.method, held.path), nil)
 	case keyRecovered:
-		// A route that resumes answers from its point alone (replayStatusChange), so it is handed
-		// no stored answer and no delete is read for one.
-		var stored []byte
-		if !route.resumes {
-			stored = held.storedSuccess()
-		}
-		if stored != nil {
+		// A route that resumes answers from its point (replayStatusChange), whose answer holds no
+		// post, so no delete is read for its stored answer: the replay takes from that answer
+		// only the event ids its recipients were named from (replayRecovered).
+		stored := held.storedSuccess()
+		if stored != nil && !route.resumes {
 			ended, err := s.answerEndedByDelete(r.Context(), held)
 			if err != nil {
 				s.refuseKeyed(w, r, route, err, nil)
@@ -1460,7 +1473,8 @@ func (s *server) replayAnswer(w http.ResponseWriter, r *http.Request, route keye
 }
 
 // replayStoredAnswer answers a repeat with the first request's stored answer: its status, every
-// header its handler set, and its body; on /api/v1, with the Link the first answer carried, from
+// header its handler set, and its body, whose write_recipients alone is read again
+// (refreshWriteRecipients); on /api/v1, with the Link the first answer carried, from
 // the values its handler recorded for it (recordStoredSuccessorValues). The read of the row keeps
 // those values apart from the headers (readHeldRequestKey), so the two steps can run in either
 // order and no stored value reaches the client. held has a stored status (keyAnswered, or a kept
@@ -1477,9 +1491,8 @@ func (s *server) replayStoredAnswer(w http.ResponseWriter, r *http.Request, rout
 	w.Header().Set(contracts.IdempotencyReplayedHeader, "?1")
 	if held.kept && !ended {
 		recordStoredSuccessorValues(r, held.linkValues)
-		maps.Copy(w.Header(), held.headers)
-		w.WriteHeader(*held.status)
-		if _, err := w.Write(held.response); err == nil && held.filePickerUpload.artifactID != "" {
+		body := s.refreshWriteRecipients(r.Context(), held.response)
+		if err := deliverWriteAnswer(w, r, *held.status, held.headers, body); err == nil && held.filePickerUpload.artifactID != "" {
 			accesslog.NoteFilePickerUpload(r.Context(), held.filePickerUpload.artifactID, held.filePickerUpload.version)
 		}
 		return
@@ -1876,7 +1889,9 @@ func queueRequestKeyRecovery[T recoveryPoint](ctx context.Context, b *store.Writ
 }
 
 // replayRecovered is the keyedReplay of a route whose write binds a T: it reads the key's recovery
-// point back as that T and hands it to replay.
+// point back as that T and hands it to replay, under the recipients of stored, the first answer's
+// (nameWriteRecipients), whose event ids name the replay's audience again. A replay handed no
+// stored answer names the post it reads again (writeRefreshed), or calls its audience unknown.
 func replayRecovered[T recoveryPoint](
 	s *server, replay func(w http.ResponseWriter, r *http.Request, point T, stored []byte),
 ) keyedReplay {
@@ -1886,7 +1901,13 @@ func replayRecovered[T recoveryPoint](
 			s.writeHandlerError(w, r, fmt.Errorf("read a recovery point: %w", err))
 			return
 		}
-		replay(w, r, point, stored)
+		var previous struct {
+			Recipients *model.WriteRecipients `json:"write_recipients"`
+		}
+		_ = json.Unmarshal(stored, &previous)
+		s.nameWriteRecipients(func(w http.ResponseWriter, r *http.Request) {
+			replay(w, r, point, stored)
+		}, previous.Recipients)(w, r)
 	}
 }
 
@@ -1918,11 +1939,12 @@ func replayKeptOrRecovered[T recoveryPoint](
 // would hand its client an answer the key had not kept, so http.ResponseController refuses it
 // (ErrNotSupported) and every byte waits for the key.
 type keyedAnswer struct {
-	w      http.ResponseWriter
-	header http.Header
-	status int
-	body   bytes.Buffer
-	passed bool
+	w       http.ResponseWriter
+	request *http.Request
+	header  http.Header
+	status  int
+	body    bytes.Buffer
+	passed  bool
 }
 
 func (a *keyedAnswer) Header() http.Header {
@@ -1949,6 +1971,12 @@ func (a *keyedAnswer) Write(p []byte) (int, error) {
 		return a.body.Write(p)
 	}
 	a.passed = true
+	if a.Header().Get(canonicalWriteValueHeader) != "" {
+		body := append(a.body.Bytes(), p...)
+		err := deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), body)
+		a.body = bytes.Buffer{}
+		return len(p), err
+	}
 	a.writeHeader()
 	if _, err := a.w.Write(a.body.Bytes()); err != nil {
 		return 0, err
@@ -1976,8 +2004,7 @@ func (a *keyedAnswer) deliver() {
 	if a.passed {
 		return
 	}
-	a.writeHeader()
-	_, _ = a.w.Write(a.body.Bytes())
+	_ = deliverWriteAnswer(a.w, a.request, a.finalStatus(), a.Header(), a.body.Bytes())
 }
 
 // sweepRequestKeys deletes every key older than IdempotencyKeyTTL, the window a key is kept for,

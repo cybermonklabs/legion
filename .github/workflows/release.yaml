@@ -32,8 +32,10 @@ on:
       - "packages/pi-legion/**"
       - "packages/pi-shared/**"
       - "skills/**"
-      # The two plugins' shared prepack, which stages each one's skills and writes its notices.
+      # The two plugins' shared prepack, which stages each one's skills and writes its notices, and
+      # the module it runs to list the packages a plugin's tarball bundles whole.
       - "scripts/pi-plugin-prepack.sh"
+      - "scripts/bundled-dependencies.ts"
       # The notices each artifact ships: the bundles', the Go binaries' and the worker image's, and
       # the Go archives' target list.
       - "scripts/third-party-notices.ts"
@@ -63,51 +65,55 @@ env:
   # why: .github/ci-notes/release.md#what-the-version-argument-lists-are-and-the-envoy-plugins-own
   PI_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/agent-secrets/ --patch-path skills/approval-review/
-    --patch-path skills/asd-ste100/ --patch-path skills/dispatch/
+    --patch-path skills/agent-secrets/
+    --patch-path skills/asd-ste100/ --patch-path skills/asking-well/
     --patch-path skills/dispatch-first/
     --patch-path skills/dispatch-writing-specs/ --patch-path skills/envoy/
-    --patch-path skills/outside-message/ --patch-path skills/plain-words/
+    --patch-path skills/plain-words/
     --patch-path skills/thermonuclear-code-quality/ --patch-path skills/thermonuclear-deep-review/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path skills/using-dispatch/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/agent-secrets/ skills/approval-review/ skills/asd-ste100/ skills/dispatch/
+    skills/agent-secrets/ skills/asd-ste100/ skills/asking-well/
     skills/dispatch-first/ skills/dispatch-writing-specs/ skills/envoy/
-    skills/outside-message/ skills/plain-words/
+    skills/plain-words/
     skills/thermonuclear-code-quality/ skills/thermonuclear-deep-review/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    skills/using-dispatch/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
   # why: .github/ci-notes/release.md#the-legion-plugins-version-arguments
   PI_LEGION_VERSION_ARGS: >-
     --first-npm @sjawhar/pi-legion-envoy
-    --patch-path skills/legion-architect/ --patch-path skills/legion-controller/
-    --patch-path skills/legion-oracle/ --patch-path skills/legion-retro/
-    --patch-path skills/legion-worker/ --patch-path skills/simplify-settled-diff/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path skills/legion-fast-feedback/ --patch-path skills/legion-plan-review/
+    --patch-path skills/legion-pr-state/ --patch-path skills/legion-stalled-work/
+    --patch-path skills/legion-retro/
+    --patch-path scripts/third-party-notices.ts --patch-path scripts/bundled-dependencies.ts
+    --patch-path scripts/pi-plugin-prepack.sh --patch-path patches/
     -- packages/pi-legion/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/
-    skills/legion-architect/ skills/legion-controller/ skills/legion-oracle/ skills/legion-retro/
-    skills/legion-worker/ skills/simplify-settled-diff/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    skills/legion-fast-feedback/ skills/legion-plan-review/ skills/legion-pr-state/
+    skills/legion-stalled-work/
+    skills/legion-retro/
+    scripts/third-party-notices.ts scripts/bundled-dependencies.ts scripts/pi-plugin-prepack.sh
+    patches/
   # why: .github/ci-notes/release.md#the-claude-plugins-version-arguments-and-the-list-they-come-from
   CLAUDE_ENVOY_VERSION_ARGS: >-
     --first-npm @sjawhar/claude-envoy
     --patch-path packages/pi-shared/ --patch-path packages/envoy-client/
     --patch-path packages/contracts/ --patch-path packages/cipher-client/
     --patch-path packages/pi-legion/agents/ --patch-path skills/
-    --patch-path scripts/third-party-notices.ts --patch-path scripts/pi-plugin-prepack.sh
-    --patch-path patches/
+    --patch-path scripts/third-party-notices.ts --patch-path patches/
     -- packages/claude-envoy/ packages/pi-shared/ packages/envoy-client/ packages/contracts/
     packages/cipher-client/ packages/pi-legion/agents/ skills/
-    scripts/third-party-notices.ts scripts/pi-plugin-prepack.sh patches/
+    scripts/third-party-notices.ts patches/
   # why: .github/ci-notes/release.md#the-go-legions-version-arguments-and-the-command-that-prints-its-envoy-packages
   LEGION_VERSION_ARGS: >-
-    --patch-path packages/daemon/internal/prompts/roles/ --patch-path packages/daemon/internal/prompts/go/
+    --patch-path packages/daemon/internal/prompts/roles/
     --patch-path scripts/go-third-party-notices.sh --patch-path scripts/assemble-third-party-notices.sh
     --patch-path .github/go-release-targets.json
-    -- packages/daemon/ packages/daemon/internal/prompts/roles/ packages/daemon/internal/prompts/go/
+    -- packages/daemon/ packages/daemon/internal/prompts/roles/
     packages/envoy/awsbody/ packages/envoy/cipheraddr/ packages/envoy/cipherclient/ packages/envoy/dispatchblocks/
     packages/envoy/dispatchbody/ packages/envoy/fileerr/ packages/envoy/githubrate/ packages/envoy/httpoutage/
     packages/envoy/internal/cipher/oauthwire/ packages/envoy/internal/cipherclient/
@@ -353,15 +359,7 @@ jobs:
 
       - name: Point extensions at the packed bundle
         if: steps.version.outputs.skip != 'true'
-        run: |
-          # The committed manifest keeps the source path (extensions/envoy.ts) so repo checkouts
-          # (dev sessions) load the source without a build. The published tarball ships only the
-          # self-contained dist bundle, and scripts/pi-plugin-prepack.sh refuses to pack any other
-          # omp.extensions. Nothing restores the manifest: this job's tree is discarded, and no job
-          # commits a version, so the committed manifest keeps whatever it last held.
-          jq '.omp.extensions = ["dist/envoy.js"]' \
-            packages/pi-envoy/package.json > tmp.json \
-            && mv tmp.json packages/pi-envoy/package.json
+        run: .github/scripts/release-pi-envoy-extensions.sh
 
       - name: Point the manifest at the publishing repository
         if: steps.version.outputs.skip != 'true'

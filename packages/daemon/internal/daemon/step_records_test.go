@@ -258,9 +258,9 @@ var stepRecordsSeven = []stepWant{
 // run is open and the outbox holds the issue's step records and its other writes unsent, beside a
 // count of starts of each step that ran. With the daemon stopped, the operator's ways back run,
 // newest release first, as the guide gives them (docs/kubernetes.md), whatever their stamps: the
-// three that mark a release's claims by their tokens, key a pod resume by its claim and mark a
-// claim's step suspension first of all (rollBackClaimTokens), since their releases reached main
-// after every other this rollback undoes; then the production check of each merge's, the claim
+// launch profile's first (rollBackLaunchProfile); then the three that mark a release's claims by
+// their tokens, key a pod resume by its claim and mark a claim's step suspension
+// (rollBackClaimTokens); then the production check of each merge's, the claim
 // launch failure times' (rollBackClaimLaunchFailureTimes), the release holds'
 // (rollBackReleaseCyberPolicyHolds), the starting time's (rollBackClaimStartingSince), the stacked
 // merge snapshots' and the tree run's (rollBackStackedSnapshotsAndTreeRun), the delivery branch's
@@ -268,8 +268,8 @@ var stepRecordsSeven = []stepWant{
 // task's (rollBackHeldTask), the claim session agent's (rollBackClaimSessionAgent), then the key of
 // a phases row by its step's (rollBackStepKey), then the roll forward's as its header carries it
 // (internal/textcheck holds it to docs/kubernetes.md). Every outbox row and every count stands
-// after the last two as it stood before them. The test runs no way back of the cap prompt, which
-// comes after the starting time's.
+// after the last two as it stood before them. The test runs neither the published-notices way back,
+// after the launch profile's, nor the cap prompt's, after the starting time's.
 // The earlier release came before the owner's plan and outbox kinds too, so the rollback also
 // takes, once this release's reads of the walk's rows are done, newest first
 // (rollBackOwnersPlans), the outbox kinds' way back, which writes the outbox's kind check again in
@@ -319,8 +319,10 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 		t.Fatalf("at the rollback %s holds %d plan tasks (%v), want its one task default: a way back that drops nothing proves nothing", r.key, tasks, err)
 	}
 	// The ways back run newest release first, as the guide gives them (docs/kubernetes.md): first
-	// the three that mark a release's claims by their tokens, key a pod resume by its claim and mark
-	// a claim's step suspension (rollBackClaimTokens); then the production check of each merge's,
+	// the launch profile's, which takes the key profile off each queued step record and drops two
+	// columns of claim_launches (rollBackLaunchProfile); then the three that mark a release's claims
+	// by their tokens, key a pod resume by its claim and mark a claim's step suspension
+	// (rollBackClaimTokens); then the production check of each merge's,
 	// which restores one check per issue and strips openedAt from the bound rows it keeps; then the
 	// claim launch failure times', which strips readmission and pacing keys and drops its claims,
 	// issues and plan_tasks columns; then the release holds', which deletes its version row alone;
@@ -333,13 +335,15 @@ func TestARollbackAndItsRollForwardKeepEveryRecordOfTheWalk(t *testing.T) {
 	// task's, which takes planTask off each queued start, then the claim session agent's, which takes
 	// the key agent off each queued supervise row and drops claims.session_agent and
 	// claim_agent_from_steps, which nothing below reads before the roll forward adds them again. None
-	// touches a phases row, a count of starts or a step record. The outbox that the two ways back
-	// after them must leave as they find it is read after them all. The cap prompt's way back, after
-	// the starting time's, is not run here.
+	// touches a phases row or a count of starts, and of a step record only the launch profile's
+	// touches the one key it takes off. The outbox that the two ways back after them must leave as
+	// they find it is read after them all. The published controller notices' way back, after the
+	// launch profile's, and the cap prompt's, after the starting time's, are not run here.
 	// The witness the step records' way back keeps reads one phases row of each role
 	// (step_run_witness), so the step key's way back, which keeps one, runs next, before the step
 	// records': this issue has one row of each role, but the database is the whole run's, whose other
 	// issues can hold a role at two steps.
+	r.rollBackLaunchProfile()
 	r.rollBackClaimTokens()
 	r.exec(r.wayBackEnding("_production_check_of_each_merge.up.sql"))
 	r.rollBackClaimLaunchFailureTimes()
@@ -498,20 +502,33 @@ func (r *stepRecordsRig) rollBackStepRecords() {
 	r.exec(block)
 }
 
+// rollBackLaunchProfile runs the way back of the launch profile, in the header of the migration
+// whose name ends _launch_profile.up.sql, as an operator runs it with the daemon stopped, first of
+// the rollback, before rollBackClaimTokens, since its release reached main after theirs, whatever
+// the stamps (docs/kubernetes.md, docs/rollbacks/20261205230000_launch_profile.md). It takes the
+// key profile off each queued step record, which the release before decodes strictly, drops
+// claim_launches.role_profile and claim_launches.confirmed_at and deletes its version row, so the
+// roll forward adds the columns again. It touches no phases row and no count of starts, and no way
+// back after it reads the key it takes off.
+func (r *stepRecordsRig) rollBackLaunchProfile() {
+	r.t.Helper()
+	r.exec(r.wayBackEnding("_launch_profile.up.sql"))
+}
+
 // rollBackClaimTokens runs the ways back of the three migrations that mark a release's claims by
 // their tokens, key a pod resume by its claim and mark a claim's step suspension, as an operator
-// runs them with the daemon stopped, in that order and before every other way back of the
-// rollback, since their releases reached main after every other release it undoes, whatever their
-// stamps (docs/kubernetes.md, and each one's rollback file under docs/rollbacks/): the release
-// suspends claims', in the header of the migration whose name ends
-// _release_suspends_claims.up.sql, which writes each mark in flight back as the role each of its
-// tokens names and drops pod_releases.claims; the pod resume claim's, in the header of the one
-// whose name ends _pod_resume_claim.up.sql, which keys an open resume by its role again and drops
-// pod_resumes.claim; and the step suspension's, in the header of the one whose name ends
-// _step_suspension_and_delivery_agent.up.sql, which takes releaseResume off each queued supervise
-// row and drops claims.step_suspended and pending_task_deliveries.agent. Each deletes its version
-// row, so the roll forward runs it again. None touches a phases row, a count of starts or a step
-// record, which the ways back after them read.
+// runs them with the daemon stopped, in that order, after rollBackLaunchProfile and before every
+// other way back of the rollback, since their releases reached main after every other release it
+// undoes but the launch profile's, whatever their stamps (docs/kubernetes.md, and each one's
+// rollback file under docs/rollbacks/): the release suspends claims', in the header of the
+// migration whose name ends _release_suspends_claims.up.sql, which writes each mark in flight back
+// as the role each of its tokens names and drops pod_releases.claims; the pod resume claim's, in
+// the header of the one whose name ends _pod_resume_claim.up.sql, which keys an open resume by its
+// role again and drops pod_resumes.claim; and the step suspension's, in the header of the one whose
+// name ends _step_suspension_and_delivery_agent.up.sql, which takes releaseResume off each queued
+// supervise row and drops claims.step_suspended and pending_task_deliveries.agent. Each deletes its
+// version row, so the roll forward runs it again. None touches a phases row, a count of starts or a
+// step record, which the ways back after them read.
 func (r *stepRecordsRig) rollBackClaimTokens() {
 	r.t.Helper()
 	for _, suffix := range []string{"_release_suspends_claims.up.sql", "_pod_resume_claim.up.sql", "_step_suspension_and_delivery_agent.up.sql"} {

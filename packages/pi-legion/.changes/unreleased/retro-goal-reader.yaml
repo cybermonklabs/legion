@@ -1,0 +1,8 @@
+kind: Changed
+body: |-
+  Use goal-red-team for the retro's independent check of the approved goal and every
+  requirement, instead of oracle. Report unmet requirements as defects without holding the
+  merge. Keep the existing legacy skill catalog available during the role rollout.
+time: 2026-12-06T12:13:10Z
+custom:
+  Issue: retro-goal-reader

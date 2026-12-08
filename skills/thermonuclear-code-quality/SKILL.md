@@ -14,8 +14,8 @@ This is a maintainability review of one diff: the current branch's changes, or t
 
 The first line is the verdict, with the short sha of the head you reviewed (`git rev-parse --short=8 HEAD`, or the sha your brief names when you have no shell). Put nothing before it: a PR gate reads only the first line.
 
-- `Verdict: APPROVE at <sha>` when no finding stands.
-- `Verdict: CHANGES at <sha>` when one does.
+- `Verdict: APPROVE at <sha>` when no blocking finding stands.
+- `Verdict: CHANGES at <sha>` when a blocking finding stands.
 
 Then one entry per finding: `path:line`, the smell, the cost it adds, and the remedy. Report few findings, each one you are sure of. Order them costliest first: step 2's structural regressions and missed code-judo moves, then rows 2-3, 7-8, 1, 9-10, then the rest. Write each as a plain request: `this adds another special-case branch to an already busy flow. Move it into its own function.`
 
@@ -48,8 +48,8 @@ Then one entry per finding: `path:line`, the smell, the cost it adds, and the re
 
 ## Approval bar
 
-- A structural regression, a hacky or magic abstraction, a boundary leak, or a missed obvious decomposition blocks whatever the PR says.
-- Every other finding blocks, and the verdict is CHANGES, unless the PR gives evidence that the simpler form fails: a caller it breaks, a measured cost, or a constraint outside the diff that the PR names with `path:line` or a link. "It works" and "tests pass" are no such evidence: this review judges structure, not behavior.
+- Block changes that add unnecessary work, a structural regression, a hacky abstraction or a boundary leak.
+- Report other improvements as notes, not approval conditions.
 - State a blocking finding as blocking, directly and without rudeness. A "maybe" or "consider" finding reads as optional.
 
 ## Findings

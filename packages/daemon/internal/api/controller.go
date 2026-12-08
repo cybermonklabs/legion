@@ -57,6 +57,44 @@ type ControllerSecretResponse struct {
 	// WatchedWorkflows is the project's list, never nil, as DesignGateSteps is: a project that
 	// watches none answers `[]`.
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows"`
+	// RoleProfile records the rebuilt catalog for clients of the existing controller-secret API.
+	RoleProfile string `json:"roleProfile,omitempty"`
+	// RepositoryRole is the controller's repository role file (Options.ControllerRepository),
+	// front matter included. The CLI reads it as the daemon does (prompts.ParseRepositoryRole)
+	// to compose the controller's role text (runtime.PromptParts.RepositoryRole).
+	// It is absent when no default repository or role file exists, or an older daemon omits it.
+	RepositoryRole string `json:"repositoryRole,omitempty"`
+	// RepositorySkills are the files of the skill directories of the same repository at the same
+	// commit (Options.ControllerRepository), which `legion controller start` writes where the
+	// controller's Oh My Pi finds a repository's skills, so that the controller, which works no
+	// checkout, is offered them. Absent where RepositoryRole would be, and where the repository
+	// holds no skill.
+	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
+}
+
+// RepositorySkillFile is one file of a skill the controller's project's default repository holds
+// for an agent's harness, `.omp/skills/<skill>/...` or `.claude/skills/<skill>/...`, read at the
+// commit the controller's repository role file was read at: its path in the repository, its bytes,
+// base64 in JSON, and whether git holds it executable. A skill's `SKILL.md` comes with every other
+// file of its directory, so a reference it names is there to read.
+type RepositorySkillFile struct {
+	Path       string `json:"path"`
+	Content    []byte `json:"content"`
+	Executable bool   `json:"executable,omitempty"`
+}
+
+// RepositorySkillDirs are the directories of a repository, each relative to its root with `/`
+// between its elements, under which an agent's harness on a checkout finds the repository's
+// skills: Oh My Pi's own and Claude Code's. Each RepositorySkillFile's path is under one of them.
+var RepositorySkillDirs = [...]string{".omp/skills", ".claude/skills"}
+
+// ControllerRepository is what the daemon read for the controller of its project's default
+// repository, at the commit that repository's default branch stood at: the controller's repository
+// role file, front matter included, "" for none, and the files of the repository's skill
+// directories (RepositorySkillFile), none for none.
+type ControllerRepository struct {
+	Role   string
+	Skills []RepositorySkillFile
 }
 
 // WatchedWorkflow is one entry of the project's `watched_workflows` (config.WatchedWorkflow) as
@@ -141,8 +179,9 @@ type ControllerRename struct {
 // ControllerRegisterResponse is `POST /legion/v1/claims/register`'s answer to a session that
 // registered as the project's controller: the project's controller role token
 // (claim.ControllerToken), the role claim.RoleController, a generation, the secret its
-// controller grants authenticate with, the session it replaces, if any, and the project's watched
-// workflows. It has no tree and no issue; a claim's registration is claim.RegisterResponse.
+// controller grants authenticate with, the session it replaces, if any, the project's watched
+// workflows, and the daemon's own controller's repository skills. It has no tree and no issue; a
+// claim's registration is claim.RegisterResponse.
 type ControllerRegisterResponse struct {
 	ClaimToken claim.Token `json:"claimToken"`
 	Role       claim.Role  `json:"role"`
@@ -156,11 +195,17 @@ type ControllerRegisterResponse struct {
 	// its Envoy role claim. Only the daemon's own controller has a claim that abandons a session
 	// (replacedSession); the operator's controller registers on no claim and is answered none.
 	Replaces string `json:"replaces,omitempty"`
-	// WatchedWorkflows is the project's watched workflows (watchedWorkflowsContract), absent for a
-	// project that watches none: the topics the controller's plugin subscribes once its claim is
-	// done. Both launch forms are answered the same list, whatever the runtime, since the list is
-	// the project's configuration and not the launch's.
+	// WatchedWorkflows is the list supplied through Options.WatchedWorkflows
+	// (watchedWorkflowsContract), absent when empty. The daemon leaves it empty because its
+	// intake routes failed workflow runs to its alert route, not to the controller.
 	WatchedWorkflows []WatchedWorkflow `json:"watchedWorkflows,omitempty"`
+	// RepositorySkills are the files of the skill directories of the project's default
+	// repository that the daemon read with the launch's repository role file, at the same commit
+	// (Options.ControllerSkills, repositoryRoleContract), which the controller's plugin writes
+	// where it offers the session its skills. Only the daemon's own controller is answered them:
+	// the operator's registers once its Oh My Pi has found its skills, and `legion controller
+	// start` wrote those from the controller secret's answer. Absent where there are none.
+	RepositorySkills []RepositorySkillFile `json:"repositorySkills,omitempty"`
 }
 
 // controllerSecret is `legion controller start`'s one daemon call: the operator's bearer, compared
@@ -171,7 +216,11 @@ type ControllerRegisterResponse struct {
 // at registration, so minting for it would only cut the running controller off (a `legion` binary
 // replaced before its daemon restarted, or the other way round). A daemon that launches its own
 // controller (`controller: daemon`) refuses every request, since a mint would cut that controller
-// off for a second one. Every refusal is one log line and mints nothing.
+// off for a second one. The controller's repository role file and its repository's skills are
+// read before the mint (controllerRepository), and a read that fails,
+// which happens only when the daemon holds no earlier copy of them, refuses the request, naming
+// the repository and the role, since the controller would start without the rules its repository
+// gives it. Every refusal is one log line and mints nothing.
 func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 	if !s.operatorAuthorized(r) {
 		s.log.Warn("api: refused a controller secret: no operator bearer, or the wrong one")
@@ -200,6 +249,16 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 			named, DaemonAPIVersion()))
 		return
 	}
+	var repository ControllerRepository
+	if s.controllerRepository != nil {
+		read, err := s.controllerRepository(r.Context())
+		if err != nil {
+			s.log.Warn("api: refused a controller secret: the controller's repository role file or its skills could not be read", "error", err)
+			s.refuse(w, r, http.StatusServiceUnavailable, "controller secret failed: "+err.Error())
+			return
+		}
+		repository = read
+	}
 	secret := rand.Text()
 	s.controllerMu.Lock()
 	defer s.controllerMu.Unlock()
@@ -211,7 +270,8 @@ func (s *server) controllerSecret(w http.ResponseWriter, r *http.Request) {
 		s.refuse(w, r, http.StatusInternalServerError, "controller secret failed: the daemon could not record it")
 		return
 	}
-	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows})
+	s.writeUnparsedAnswer(w, r, http.StatusOK, ControllerSecretResponse{Secret: secret, DesignGateSteps: s.steps, WatchedWorkflows: s.watchedWorkflows,
+		RoleProfile: runtime.RebuiltRoleProfile, RepositoryRole: repository.Role, RepositorySkills: repository.Skills})
 }
 
 // revokeReplacedControllers is a controller mint's commit hook: it ends every controller grant of
@@ -416,8 +476,9 @@ func (s *server) registerController(w http.ResponseWriter, r *http.Request, req 
 // and keeps the boot token out of the record, whose invariant that function's doc states. The
 // answer is the operator's controller's registration, its generation the launch's, which the
 // agent's ready names, with the session the controller's claim abandoned as `replaces`
-// (replacedSession), read from the claim the machine's acceptance left, and the project's watched
-// workflows, the same list the operator's controller is answered.
+// (replacedSession), read from the claim the machine's acceptance left, and the skills of the
+// project's default repository that the daemon read with this launch's repository role file
+// (controllerSkills), which no read of GitHub repeats here.
 func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Request, req claim.RegisterRequest, launch BootToken, m *supervise.Machine) {
 	ctx, decided := s.decision(r, launch.Claim)
 	defer decided()
@@ -446,6 +507,10 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 	}
 	s.log.Info("api: launched controller registered", "claim", launch.Claim, "generation", launch.Generation,
 		"session", req.SessionID, "agent", req.AgentID, "pluginContract", req.PluginContract)
+	var skills []RepositorySkillFile
+	if s.controllerSkills != nil {
+		skills = s.controllerSkills()
+	}
 	s.writeAnswer(w, r, AnswerRegisterController, http.StatusOK, ControllerRegisterResponse{
 		ClaimToken:       launch.Claim,
 		Role:             claim.RoleController,
@@ -453,6 +518,7 @@ func (s *server) registerLaunchedController(w http.ResponseWriter, r *http.Reque
 		Secret:           secret,
 		Replaces:         replaced,
 		WatchedWorkflows: s.watchedWorkflows,
+		RepositorySkills: skills,
 	})
 }
 

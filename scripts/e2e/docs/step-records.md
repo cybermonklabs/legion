@@ -43,8 +43,23 @@ The reader is the real `dispatch` CLI (`bun packages/envoy-client/bin/dispatch.t
 | `walk-to-done-with-one-failed-review` | `dispatch steps --issue <KEY>` as the person | the header `<KEY>: 10 steps in 1 tasks`, the line of the plan's one task (`task default needs []: 1 planner passed, …`), which the parse passes over as no run, and exactly ten lines of runs: step 1; steps 2 and 3 attempts 1 and 2; step 4 attempt 1 `failed` and attempt 2 `passed`; step 5; the retro; the merge; each of task `default` with its role and type, an agent, a start, an end and its result, and each of kind `step` with the model `stand-in/model`; control: the failed review's record deleted from Dispatch's database (its `workflow_nodes` row and every `workflow_tuples` row naming it), the same parse of the same command reports `4 step reviewer review attempt 1 … failed` missing |
 | `a-write-that-names-another-session-is-refused` | a step write to a new id with the agent's bearer and the actor `ses_step_agent`; then the same body with the daemon's own credential (the token its `dispatch_token_file` holds) and the actor `legion-daemon:<PROJECT>` | `403 STEP_WRITER` and no record of that id; control: `200` and the record read back; what the check holds, and no more: a write that names another session is refused, while a credential that proves no session can still name the daemon's session, as it can for the daemon's status writes |
 
-Each read of the runs also wants each step and the retro to print `set stand-in/model answered stand-in/model=1(100%)`: each agent answers once a run.
+Each read of the runs also wants each step and the retro to print `set stand-in/model answered stand-in/model=1(100%) profile legacy`: each agent answers once a run.
 The merge prints `set - answered unknown`, since its agent never registers and no read of its calls is answered.
+
+The final `a-launch-profile` step uses a second issue through the same native rig.
+It switches the project from the omitted setting to `rebuilt`, restarts the daemon while the pane keeps its session, refuses one relaunch try and holds the next.
+The operator and state answers must still name `legacy`, as must the root architect that has not relaunched.
+The actual same-session launch opens a distinct planning run: the old run ends `stopped` with `profile legacy`, and the new one ends `passed` with `profile rebuilt`.
+One more relaunch without a profile change stays in that new run and adds its calls there.
+The proof reads every immutable launch row and both CLI records, and rejects controls that relabel either run with the other profile.
+`actual-launch-profile-steps.txt` in `STEP_RECORDS_EVIDENCE_DIR` is the raw, actually captured `dispatch steps` answer, suitable for a downstream reader fixture.
+After the proof, record the tested source head beside it with `git rev-parse HEAD | tee "$STEP_RECORDS_EVIDENCE_DIR/actual-launch-profile-head.txt"`.
+The unit state table `TestLaunchProfileTracksActualRuns` also covers a process that dies before registration or ready, a final frame that inserts its launch row first, and an unknown older launch whose row `KeepRead` inserts first.
+It also holds a fresh Claude Code start while an authenticated final frame inserts its new-profile row, stops the daemon before the locator write, and requires the recovered launch to start another fresh session rather than resume the old profile's transcript.
+The supervisor regressions `TestAClaudeCodeProfileSwitchKeepsItsForgetAcrossAnEarlyLaunchRow` and `TestAClaudeCodeProfileSwitchWaitsForItsForgetWrite` cover a refused locator write and both refused and unanswered writes of the profile-change forget.
+A second crash case keeps a late final with an unknown profile after the earlier daemon's private launch facts are gone, switches to legacy, and requires a fresh Claude Code session instead of resuming the rebuilt transcript.
+It checks the retained unknown launch row, all final counts, the public profiles and both run records.
+`SessionRun.Profile` stays private in the existing session JSON; registration records it with the transcript, a finished turn keeps it, and forgetting the transcript clears it.
 
 What the proof stands in for lies outside the records:
 the broker is a native `nats-server`; GitHub's REST API is the driver's stand-in for the one pull request;

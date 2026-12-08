@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"reflect"
@@ -39,7 +40,7 @@ const controllerSession = ompSessionsDir + "/--legion--/2026-10-06T12-00-00-000Z
 func controllerSpec(t *testing.T) runtime.SpawnSpec {
 	t.Helper()
 	spec := testSpec(t, controllerToken, claim.RoleController, "")
-	spec.Tree, spec.Env, spec.Repository, spec.DefaultBranch = "", map[string]string{}, ghrepo.Repository{}, ""
+	spec.Tree, spec.Env, spec.Repository, spec.DefaultBranch = "", map[string]string{runtime.RoleProfileVariable: runtime.RebuiltRoleProfile}, ghrepo.Repository{}, ""
 	return spec
 }
 
@@ -518,6 +519,232 @@ func TestAChangedWatchedWorkflowsListMakesOnlyTheControllerStale(t *testing.T) {
 			}
 		})
 	}
+}
+
+// recordOf is loc's address record as its Sandbox holds it in the cluster now, decoded, and the
+// raw annotation beside it.
+func recordOf(t *testing.T, g *rig, loc runtime.Locator) (addressRecord, string) {
+	t.Helper()
+	slot, _ := loc.Claim.Slot()
+	s := g.sandbox(loc.Sandbox.Name)
+	if s == nil {
+		t.Fatalf("sandbox %s is absent", loc.Sandbox.Name)
+	}
+	raw := s.Annotations[addressesAnnotation(launcherOf(slot))]
+	var record addressRecord
+	if err := json.Unmarshal([]byte(raw), &record); err != nil {
+		t.Fatalf("read %s's address record %q: %v", loc.Claim, raw, err)
+	}
+	return record, raw
+}
+
+// profileEntry is the LEGION_ROLE_PROFILE entry of record, false where it holds none.
+func profileEntry(record addressRecord) (recordedAddress, bool) {
+	i := slices.IndexFunc(record.Addresses, func(a recordedAddress) bool { return a.Variable == runtime.RoleProfileVariable })
+	if i < 0 {
+		return recordedAddress{}, false
+	}
+	return record.Addresses[i], true
+}
+
+// withProfile overrides a test launch's recorded catalog to exercise historical rows.
+func withProfile(spec runtime.SpawnSpec, profile string) runtime.SpawnSpec {
+	if profile != "" {
+		spec.Env = map[string]string{runtime.RoleProfileVariable: profile}
+	}
+	return spec
+}
+
+// The controller's address record holds the role profile its own launch carried, as the entry
+// `{"variable": "LEGION_ROLE_PROFILE", "name": <profile>, "sha256": <sha256 of the word>}`, and no
+// confirmation. New launches record rebuilt; fixtures can still describe historical legacy
+// launches. An issue pod's role records no profile.
+func TestTheControllersAddressRecordNamesTheProfileOfItsOwnLaunch(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		row, launched, want string
+	}{
+		{row: "a rebuilt launch", launched: "rebuilt", want: "rebuilt"},
+		{row: "a legacy launch", launched: "legacy", want: "legacy"},
+		{row: "a launch with the default profile", launched: "", want: "rebuilt"},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(withProfile(controllerSpec(t), tc.launched))
+			issue := g.spawn(workerSpec(t))
+			record, _ := recordOf(t, g, loc)
+			entry, ok := profileEntry(record)
+			if !ok || entry.Name != tc.want || entry.SHA256 != addressDigest(tc.want) {
+				t.Fatalf("the controller's record %+v names the profile %+v (held %v), want %q with its sha256", record, entry, ok, tc.want)
+			}
+			if record.Confirmed != nil {
+				t.Errorf("the record written at the start holds a confirmation %+v, want none", *record.Confirmed)
+			}
+			worker, _ := recordOf(t, g, issue)
+			if _, held := profileEntry(worker); held {
+				t.Errorf("the issue pod's role records a profile: %+v", worker)
+			}
+		})
+	}
+}
+
+// A controller whose address record names legacy is re-adopted as stale until it runs rebuilt.
+// The relaunch waits for its turn unless another moved address requires an immediate restart.
+// Re-adoption never rewrites the old generation's record.
+func TestAChangedRoleProfileMakesOnlyTheControllerStaleAfterItsTurn(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		row string
+		// launched is the profile the controller was launched on, and beforeTheProfile whether
+		// its record is then written as a daemon before the profile wrote it, with no entry.
+		launched         string
+		beforeTheProfile bool
+		daemonMoved      bool
+		stale            string
+		afterTurn        bool
+	}{
+		{row: "a record from before the profile", launched: "legacy", beforeTheProfile: true,
+			stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
+		{row: "legacy, and rebuilt now", launched: "legacy", stale: "LEGION_ROLE_PROFILE legacy, now rebuilt", afterTurn: true},
+		{row: "rebuilt, and rebuilt now", launched: "rebuilt"},
+		{row: "legacy, and rebuilt now beside a moved daemon URL", launched: "legacy", daemonMoved: true,
+			stale: "LEGION_ROLE_PROFILE legacy, now rebuilt"},
+	} {
+		t.Run(tc.row, func(t *testing.T) {
+			t.Parallel()
+			g := newRig(t, nil)
+			loc := g.spawn(withProfile(controllerSpec(t), tc.launched))
+			issue := g.spawn(workerSpec(t))
+			if tc.beforeTheProfile {
+				rewriteRecord(t, g, loc, func(record map[string]any) {
+					addresses, _ := record["addresses"].([]any)
+					kept := slices.DeleteFunc(slices.Clone(addresses), func(address any) bool {
+						held, _ := address.(map[string]any)
+						return held["variable"] == runtime.RoleProfileVariable
+					})
+					if len(kept) == len(addresses) {
+						t.Fatalf("the controller's record %v holds no %s, so this row proves nothing", record, runtime.RoleProfileVariable)
+					}
+					record["addresses"] = kept
+				})
+			}
+			_, written := recordOf(t, g, loc)
+			r2 := secondRuntime(t, g, func(o *Options) {
+				if tc.daemonMoved {
+					o.DaemonURL = movedDaemonURL
+				}
+			})()
+			g.connectRunning(controllerToken, loc.Sandbox.Generation)
+			g.connectRunning(workerToken, issue.Sandbox.Generation)
+			g.eventually("both launchers to report their children to the restarted daemon", func() bool {
+				controller, connected := r2.launchers.state(controllerToken, loc.Sandbox.PodUID)
+				worker, workerConnected := r2.launchers.state(workerToken, issue.Sandbox.PodUID)
+				return connected && controller.Child != nil && workerConnected && worker.Child != nil
+			})
+			observed := map[runtime.Locator]runtime.Observation{}
+			for _, obs := range readopt(t, g.ctx, r2, loc, issue) {
+				observed[obs.Locator] = obs
+			}
+			switch obs := observed[loc]; {
+			case tc.stale == "" && obs.Kind != runtime.Alive:
+				t.Errorf("the controller is re-adopted as %s (%s), want Alive", obs.Kind, obs.Detail)
+			case tc.stale != "" && (obs.Kind != runtime.StaleAddress || !strings.Contains(obs.Detail, tc.stale)):
+				t.Errorf("the controller is re-adopted as %s (%s), want StaleAddress naming %q", obs.Kind, obs.Detail, tc.stale)
+			case obs.AfterTurn != tc.afterTurn:
+				t.Errorf("the controller's %s (%s) waits for its turn: %v, want %v", obs.Kind, obs.Detail, obs.AfterTurn, tc.afterTurn)
+			}
+			if worker := observed[issue]; worker.Kind != runtime.Alive && !tc.daemonMoved {
+				t.Errorf("the issue pod's role, whose addresses did not move, is re-adopted as %s (%s), want Alive", worker.Kind, worker.Detail)
+			}
+			if _, kept := recordOf(t, g, loc); kept != written {
+				t.Errorf("the re-adoption rewrote the controller's record\n%s\nwant the one its launch wrote\n%s", kept, written)
+			}
+		})
+	}
+}
+
+// After the daemon accepts a generation's ready, ConfirmLaunch adds `"confirmed": {"generation":
+// <g>}` to that generation's record and keeps every other field of it, and a confirmation of the
+// same generation again changes nothing. A confirmation of an earlier generation, a late ready,
+// writes nothing and answers ErrLaunchRecordMovedOn. The write is conditional: where a later
+// generation's launch writes its record between the read and the update, the update the API
+// server refuses (409) reads again, finds the later generation and confirms nothing, so the newer
+// record stays unconfirmed. A confirmation over a Sandbox that is gone writes nothing either.
+func TestConfirmLaunchConfirmsOnlyTheGenerationTheRecordStillNames(t *testing.T) {
+	t.Parallel()
+	laterOf := func(loc runtime.Locator) runtime.Locator {
+		in := *loc.Sandbox
+		in.Generation++
+		loc.Sandbox = &in
+		return loc
+	}
+	t.Run("its own generation", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil)
+		earlier := g.spawn(withProfile(controllerSpec(t), "rebuilt"))
+		// The next generation's launch wrote its record over the earlier one's.
+		loc := laterOf(earlier)
+		rewriteRecord(t, g, earlier, func(record map[string]any) { record["generation"] = loc.Sandbox.Generation })
+		before, _ := recordOf(t, g, loc)
+
+		if err := g.r.ConfirmLaunch(g.ctx, earlier); !errors.Is(err, runtime.ErrLaunchRecordMovedOn) {
+			t.Fatalf("the late ready of generation %d confirms: %v, want ErrLaunchRecordMovedOn", earlier.Sandbox.Generation, err)
+		}
+		if held, raw := recordOf(t, g, loc); held.Confirmed != nil {
+			t.Fatalf("the late ready confirmed %s", raw)
+		}
+		for range 2 {
+			if err := g.r.ConfirmLaunch(g.ctx, loc); err != nil {
+				t.Fatalf("confirm generation %d: %v", loc.Sandbox.Generation, err)
+			}
+		}
+		after, raw := recordOf(t, g, loc)
+		if after.Confirmed == nil || after.Confirmed.Generation != loc.Sandbox.Generation {
+			t.Fatalf("the record after its own generation's ready is %s, want it confirmed at generation %d", raw, loc.Sandbox.Generation)
+		}
+		after.Confirmed = nil
+		if !reflect.DeepEqual(after, before) {
+			t.Errorf("the confirmation changed the record's other fields: %+v, want %+v", after, before)
+		}
+		if entry, _ := profileEntry(after); entry.Name != "rebuilt" {
+			t.Errorf("the confirmed record names the profile %+v, want rebuilt", entry)
+		}
+	})
+	t.Run("a later launch's record written between the read and the update", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil)
+		loc := g.spawn(withProfile(controllerSpec(t), "legacy"))
+		var refused atomic.Int32
+		g.dyn.PrependReactor("update", "sandboxes", func(a k8stesting.Action) (bool, k8sruntime.Object, error) {
+			if refused.Add(1) > 1 {
+				return false, nil, nil
+			}
+			rewriteRecord(t, g, loc, func(record map[string]any) { record["generation"] = loc.Sandbox.Generation + 1 })
+			return true, nil, apierrors.NewConflict(sandboxGVR.GroupResource(), loc.Sandbox.Name, errors.New("the object has been modified"))
+		})
+
+		if err := g.r.ConfirmLaunch(g.ctx, loc); !errors.Is(err, runtime.ErrLaunchRecordMovedOn) {
+			t.Fatalf("the confirmation over a record a later launch wrote meanwhile = %v, want ErrLaunchRecordMovedOn", err)
+		}
+		if refused.Load() != 1 {
+			t.Errorf("the API server was asked %d updates, want the one it refused", refused.Load())
+		}
+		if held, raw := recordOf(t, g, loc); held.Confirmed != nil || held.Generation != loc.Sandbox.Generation+1 {
+			t.Fatalf("the record is %s, want the later generation's, unconfirmed", raw)
+		}
+	})
+	t.Run("a Sandbox that is gone", func(t *testing.T) {
+		t.Parallel()
+		g := newRig(t, nil)
+		loc := g.spawn(withProfile(controllerSpec(t), "legacy"))
+		if err := g.dyn.Tracker().Delete(sandboxGVR, testNamespace, loc.Sandbox.Name); err != nil {
+			t.Fatal(err)
+		}
+		if err := g.r.ConfirmLaunch(g.ctx, loc); !errors.Is(err, runtime.ErrLaunchRecordMovedOn) {
+			t.Fatalf("the confirmation over a Sandbox that is gone = %v, want ErrLaunchRecordMovedOn", err)
+		}
+	})
 }
 
 // The controller's Sandbox is its claim's alone, so its Release deletes it, with its Secrets and

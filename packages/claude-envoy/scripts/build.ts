@@ -2,8 +2,8 @@
 // plugin cache can run: the cache holds the published package's tree with no
 // node_modules, so every dependency (workspace packages included) is inlined
 // here, with `THIRD_PARTY_NOTICES` beside the bundles holding the license of
-// every third-party package they inline. The same build generates `legion/`, the
-// Legion plugin a Claude Code pane loads beside this one (`buildLegionPlugin`).
+// every third-party package they inline. The same build generates `legion/`, the plugins each
+// role's Claude Code pane loads beside this one (`buildLegionPlugins`).
 //
 // `dist/` and `legion/` are generated, never committed: release.yaml's
 // claude_envoy_build builds them with scripts/verify-build.sh and packs them
@@ -17,12 +17,33 @@
 // scripts/build-inputs.txt must name every file this build reads, since
 // release.yaml's $CLAUDE_ENVOY_VERSION_ARGS covers that list and a build input missing from it is
 // one no release bumps a version for. tests/build-inputs.test.ts checks it against what
-// buildBundles and buildLegionPlugin report reading; a file this script reads by path or
+// buildBundles and buildLegionPlugins report reading; a file this script reads by path or
 // imports from outside the listed packages (.bun-version, scripts/third-party-notices.ts, the
 // scripts it runs) is listed by hand.
-import { chmod, cp, lstat, mkdir, readdir, readFile, realpath, writeFile } from "node:fs/promises"
+import { existsSync } from "node:fs"
+import {
+  chmod,
+  cp,
+  lstat,
+  mkdir,
+  readdir,
+  readFile,
+  realpath,
+  stat,
+  writeFile,
+} from "node:fs/promises"
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path"
 import { daemonContract, type PluginManifest } from "@legion/contracts/daemon-contract"
+import {
+  allowModelInvocation,
+  COMMUNITY_PACKAGES,
+  type CommunityPackage,
+  modelInvoked,
+  ROLE_SKILL_ROWS,
+  type RoleSkillRow,
+  roleSkills,
+  type SkillSource,
+} from "@legion/pi-shared/role-skills"
 import { thirdPartyNotices } from "../../../scripts/third-party-notices"
 import { PHASE_HOOK_TOOL_NAME } from "../src/legion-phase-hook"
 
@@ -142,10 +163,10 @@ export function claudeAgent(file: string, source: string, legionSkills?: Set<str
  *  `legion_phase_hook` that server offers (packages/claude-envoy/src/legion-phase-hook.ts).
  *  Claude Code substitutes each `${…}` as a string, which the endpoint parses.
  *
- *  They belong to the Legion plugin alone, never to `hooks/hooks.json`: `@sjawhar/claude-envoy`
- *  is also installed as a plain Claude Code plugin, where `--mcp-config` registers no `legion`
- *  server and every one of these would be a hook error on every turn. A Legion pane loads both
- *  plugin directories, so its worker still gets them. */
+ *  They belong to each row's Legion plugin alone, never to `hooks/hooks.json`:
+ *  `@sjawhar/claude-envoy` is also installed as a plain Claude Code plugin, where `--mcp-config`
+ *  registers no `legion` server and every one of these would be a hook error on every turn. A
+ *  Legion pane loads its row's `legion` plugin beside this one, so its worker still gets them. */
 // biome-ignore-start lint/suspicious/noTemplateCurlyInString: Claude Code substitutes each `${…}`
 // into the hook's input before it calls the tool; they are its syntax, not this file's.
 const LEGION_HOOKS: readonly {
@@ -193,73 +214,174 @@ const LEGION_HOOKS: readonly {
 ]
 // biome-ignore-end lint/suspicious/noTemplateCurlyInString: the hook inputs end here.
 
-/** `legion/`, the Legion plugin a Claude Code pane loads with `--plugin-dir` beside this one
- *  (packages/daemon/internal/runtime/tmux/claude.go): its manifest, named `legion`, so Claude Code
- *  names its skills and agents `legion:<name>`; the skills pi-legion ships, staged by the one script
- *  that partitions them (scripts/pi-plugin-prepack.sh --stage-skills); pi-legion's task agents
- *  in Claude Code's format (`claudeAgent`); and the phase reminder's hooks (`LEGION_HOOKS`).
- *  Generated, never edited by hand.
- *
- *  Returns, as `buildBundles` does, the absolute path of every repository file it read: each agent
- *  file, and the source each staged skill file was copied from. tests/build-inputs.test.ts checks
- *  the input list against it, so a source added here is one the list must name rather than one the
- *  test can miss. Callers that only want the output ignore the result. */
-export async function buildLegionPlugin(outdir: string): Promise<string[]> {
-  await mkdir(join(outdir, ".claude-plugin"), { recursive: true })
-  await writeFile(
-    join(outdir, ".claude-plugin", "plugin.json"),
-    `${JSON.stringify(
-      {
-        name: "legion",
-        description:
-          "Legion's skills and task agents for a phase worker running on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.",
-      },
-      null,
-      2,
-    )}\n`,
-  )
-  const stagedSkills = join(outdir, "skills")
-  const staged = Bun.spawnSync([
-    "bash",
-    join(repoRoot, "scripts", "pi-plugin-prepack.sh"),
-    "--stage-skills",
-    "@sjawhar/pi-legion",
-    stagedSkills,
-  ])
-  if (staged.exitCode !== 0) {
-    throw new Error(`staging pi-legion's skills failed: ${staged.stderr.toString().trim()}`)
-  }
-  // Each staged file is a copy of skills/<the same path>, since stage_skills copies whole skill
-  // directories (`cp -R "$root/skills/$skill" "$dest/$skill"`), so the file read is that source and
-  // not the copy written here. A source that is not there means this mapping, not a skill, is wrong.
-  const reads: string[] = []
-  for (const entry of await readdir(stagedSkills, { recursive: true, withFileTypes: true })) {
-    if (entry.isDirectory()) continue
-    const relativePath = relative(stagedSkills, join(entry.parentPath, entry.name))
-    const source = join(repoRoot, "skills", relativePath)
-    if (!(await Bun.file(source).exists())) {
-      throw new Error(`staged skill file ${relativePath} does not come from ${source}`)
+/** The directory of each skill `names` holds of `source`: a Legion skill's under the
+ *  repository's `skills/`, a community package's under this package's own installed copy of the
+ *  release it pins, which is the release `@sjawhar/pi-legion` bundles. A skill that is not there is
+ *  refused, naming it and the path: a role would otherwise launch without a skill its prompt names. */
+function roleSkillDirectories(
+  source: SkillSource,
+  names: readonly string[],
+): { name: string; dir: string }[] {
+  return names.map((name) => {
+    const dir =
+      source === "legion"
+        ? join(repoRoot, "skills", name)
+        : join(packageRoot, "node_modules", source, "skills", name)
+    if (!existsSync(join(dir, "SKILL.md"))) {
+      throw new Error(
+        `${source} skill "${name}", which the role skill table names, is not at ${join(dir, "SKILL.md")}`,
+      )
     }
-    reads.push(source)
+    return { name, dir }
+  })
+}
+
+/** One skill's entry of `SKILL_EXECUTABLES`: the scripts it runs by their path, and the sibling
+ *  skills whose scripts it runs. */
+interface SkillScripts {
+  readonly scripts: readonly string[]
+  readonly siblings: readonly string[]
+}
+
+/** The scripts of a community skill that the skills of the rows run by their path rather than
+ *  through an interpreter, by package and skill, each relative to its skill's directory, with the
+ *  sibling skills whose scripts that skill runs in turn. At superpowers 7.0.2, executing-plans
+ *  tells its reader to run its own scripts/task-start and scripts/task-done, and
+ *  subagent-driven-development's scripts/sdd-workspace and scripts/review-package, each by its
+ *  absolute path; task-start runs subagent-driven-development's scripts/task-brief by its path,
+ *  and task-done that skill's scripts/sdd-workspace. Every other script of the rows' skills is run
+ *  through `bash` or a Python interpreter by the text or the script that names it.
+ *
+ *  In a role's plugin these keep their execute bits and every other copied file is 0644, so a
+ *  script a skill runs by its path runs, and nothing else of a package is executable. A pinned
+ *  release that moves one of them or ships it without its execute bit fails the build, and so does
+ *  a row that gives one of these skills without the siblings it names. `.github/scripts/
+ *  release-push.sh` check-built accepts an executable file of a build at these paths alone (its
+ *  `skill_scripts` and `skill_siblings`), so a change here is a change there. */
+const SKILL_EXECUTABLES: Partial<Record<CommunityPackage, Record<string, SkillScripts>>> = {
+  superpowers: {
+    "executing-plans": {
+      scripts: ["scripts/task-done", "scripts/task-start"],
+      siblings: ["subagent-driven-development"],
+    },
+    "subagent-driven-development": {
+      scripts: ["scripts/review-package", "scripts/sdd-workspace", "scripts/task-brief"],
+      siblings: [],
+    },
+  },
+}
+
+/** Copies `names`, the skills of `source` in `row`, into `into`, made when there is one; returns
+ *  the repository files it read for a Legion skill, as `buildLegionPlugins` reports them (a
+ *  community skill's files come from node_modules, which the caller reports in their place). Each
+ *  skill is copied whole, not linked: Claude Code resolves a component path inside the plugin root
+ *  with every symlink followed, and a link to a sibling package directory escapes it. Each copied
+ *  directory is 0755, each script `SKILL_EXECUTABLES` names 0755 and every other file 0644, and a
+ *  skill the shared policy names (`modelInvoked` of `@legion/pi-shared/role-skills`) loses its
+ *  `disable-model-invocation` line (`allowModelInvocation`). */
+async function copyRowSkills(
+  row: RoleSkillRow,
+  source: SkillSource,
+  names: readonly string[],
+  into: string,
+): Promise<string[]> {
+  const reads: string[] = []
+  if (names.length > 0) await mkdir(into)
+  for (const { name, dir } of roleSkillDirectories(source, names)) {
+    const runs = source === "legion" ? undefined : SKILL_EXECUTABLES[source]?.[name]
+    for (const sibling of runs?.siblings ?? []) {
+      if (!names.includes(sibling)) {
+        throw new Error(
+          `the ${row}'s row gives the ${source} skill "${name}" without "${sibling}", whose scripts it runs by their path`,
+        )
+      }
+    }
+    const executables = new Set(runs?.scripts)
+    for (const script of executables) {
+      const info = await stat(join(dir, script)).catch(() => undefined)
+      if (info === undefined || !info.isFile() || (info.mode & 0o100) === 0) {
+        throw new Error(
+          `${join(dir, script)} is no executable file of the pinned ${source} release, and its skill "${name}" is run by its path (SKILL_EXECUTABLES)`,
+        )
+      }
+    }
+    const target = join(into, name)
+    await cp(dir, target, { recursive: true, dereference: true })
+    for (const entry of await readdir(target, { recursive: true, withFileTypes: true })) {
+      const path = join(entry.parentPath, entry.name)
+      const executable = entry.isDirectory() || executables.has(relative(target, path))
+      await chmod(path, executable ? 0o755 : 0o644)
+    }
+    if (modelInvoked(source, name)) {
+      const file = join(target, "SKILL.md")
+      await writeFile(file, allowModelInvocation(file, await readFile(file, "utf8")))
+    }
+    if (source !== "legion") continue
+    for (const entry of await readdir(dir, { recursive: true, withFileTypes: true })) {
+      if (!entry.isDirectory()) reads.push(join(entry.parentPath, entry.name))
+    }
   }
-  // The skills this generated plugin stages, so an agent's `autoloadSkills` entry that is not one
-  // of them is namespaced to the package that does ship it (this one), which a phase worker
-  // installs beside this plugin.
-  const legionSkills = new Set(
-    (await readdir(stagedSkills, { withFileTypes: true }))
-      .filter((entry) => entry.isDirectory())
-      .map((entry) => entry.name),
-  )
-  const agents = join(repoRoot, "packages", "pi-legion", "agents")
-  await mkdir(join(outdir, "agents"))
-  for (const name of (await readdir(agents)).filter((file) => file.endsWith(".md")).sort()) {
-    const source = await readFile(join(agents, name), "utf8")
-    await writeFile(join(outdir, "agents", name), claudeAgent(name, source, legionSkills))
-    reads.push(join(agents, name))
+  return reads
+}
+
+/** The version of the pinned release of `source`, read off its own Claude Code plugin manifest,
+ *  whose name is the one its skills call one another by (`superpowers:writing-plans`). That name
+ *  must be `source`, the name the role skill table, the daemon's launch
+ *  (claudelaunch.RolePluginDirs) and the role prompt's Claude Code part give it, so a release that
+ *  renames its plugin is refused. */
+async function communityPluginVersion(source: CommunityPackage): Promise<string> {
+  const path = join(packageRoot, "node_modules", source, ".claude-plugin", "plugin.json")
+  const manifest = JSON.parse(await readFile(path, "utf8")) as { name?: unknown; version?: unknown }
+  if (manifest.name !== source || typeof manifest.version !== "string") {
+    throw new Error(
+      `${path} names the plugin ${JSON.stringify(manifest.name)} at version ${JSON.stringify(manifest.version)}; Legion loads it as "${source}", the name its skills call one another by`,
+    )
   }
-  await mkdir(join(outdir, "hooks"))
+  return manifest.version
+}
+
+/** `manifest` as the plugin manifest `root` holds. */
+async function writePluginManifest(root: string, manifest: Record<string, string>): Promise<void> {
+  await mkdir(join(root, ".claude-plugin"), { recursive: true })
   await writeFile(
-    join(outdir, "hooks", "hooks.json"),
+    join(root, ".claude-plugin", "plugin.json"),
+    `${JSON.stringify(manifest, null, 2)}\n`,
+  )
+}
+
+/** The task agents by file name, each with the path it is read from and its text. */
+type ProfileAgents = ReadonlyMap<string, { readonly path: string; readonly text: string }>
+
+/** Read the canonical task agents that pi-legion also ships. */
+async function shippedAgents(): Promise<ProfileAgents> {
+  const directory = join(repoRoot, "packages", "pi-legion", "agents")
+  const agents = new Map<string, { readonly path: string; readonly text: string }>()
+  for (const name of (await readdir(directory)).filter((file) => file.endsWith(".md")).sort()) {
+    const path = join(directory, name)
+    agents.set(name, { path, text: await readFile(path, "utf8") })
+  }
+  return agents
+}
+
+/** Writes `agents` into `into`, made here, in Claude Code's format (`claudeAgent`); returns the
+ *  path each was read from. */
+async function writeAgents(
+  agents: ProfileAgents,
+  into: string,
+  skills: Set<string>,
+): Promise<string[]> {
+  await mkdir(into)
+  for (const [name, { text }] of agents) {
+    await writeFile(join(into, name), claudeAgent(name, text, skills))
+  }
+  return [...agents.values()].map(({ path }) => path)
+}
+
+/** The phase reminder's hooks (`LEGION_HOOKS`) as `root/hooks/hooks.json`. */
+async function writeLegionHooks(root: string): Promise<void> {
+  await mkdir(join(root, "hooks"))
+  await writeFile(
+    join(root, "hooks", "hooks.json"),
     `${JSON.stringify(
       {
         description:
@@ -287,7 +409,73 @@ export async function buildLegionPlugin(outdir: string): Promise<string[]> {
       2,
     )}\n`,
   )
-  return reads
+}
+
+/** `legion/`, the generated plugins a Claude Code pane loads with `--plugin-dir` beside this one
+ *  (packages/daemon/internal/claudelaunch). Every pane loads its row's plugins (RolePluginDirs):
+ *  for each row of the role skill table
+ *  (`@legion/pi-shared/role-skills`), one plugin for each skill source, at `roles/<row>/<source>`,
+ *  each named for its source, so Claude Code names a skill `<source>:<skill>`, the name a community
+ *  skill calls its siblings by (`superpowers:writing-plans`). Each holds the skills of that row and
+ *  source alone, copied whole (`copyRowSkills`), since Claude Code loads every skill of a plugin it
+ *  is given and a permission rule can deny a skill but not hide it, and a component path must stay
+ *  inside the plugin root. Every plugin is written for every row, one with no skill holding no
+ *  `skills/`.
+ *
+ *  A row's `legion` also holds pi-legion's task agents of the rebuilt profile in Claude Code's
+ *  format (`claudeAgent`) and the phase reminder's hooks (`LEGION_HOOKS`) at
+ *  `roles/<row>/legion/hooks/hooks.json`. A community package's plugin holds its manifest under
+ *  the package's own plugin name and version, the skills, and the package's LICENSE, which every
+ *  copy of its skills carries. No other file of a community package is copied — no extension, hook,
+ *  command or agent — so neither its start text nor its code reaches a role. Generated, never
+ *  edited by hand.
+ *
+ *  Returns, as `buildBundles` does, the absolute path of every repository file it read: each agent
+ *  file, and the source each copied Legion skill file came from. A community package's files come
+ *  from node_modules, which `bun install` fills from the lockfile and this package's manifest, so
+ *  those two are reported in their place, as the bundles' node_modules inputs are.
+ *  tests/build-inputs.test.ts checks the input list against it, so a source added here is one the
+ *  list must name rather than one the test can miss. Callers that only want the output ignore the
+ *  result. */
+export async function buildLegionPlugins(outdir: string): Promise<string[]> {
+  const reads: string[] = []
+  let rebuiltAgents: ProfileAgents | undefined
+  const versions = new Map<CommunityPackage, string>()
+  for (const source of COMMUNITY_PACKAGES) {
+    versions.set(source, await communityPluginVersion(source))
+  }
+  for (const row of ROLE_SKILL_ROWS) {
+    const skills = roleSkills(row)
+    for (const source of COMMUNITY_PACKAGES) {
+      const root = join(outdir, "roles", row, source)
+      const version = versions.get(source) as string
+      await writePluginManifest(root, {
+        name: source,
+        version,
+        description: `The ${source} skills of the ${row}'s row of Legion's role skill table, copied from ${source} ${version} by packages/claude-envoy/scripts/build.ts, unchanged but for the disable-model-invocation line of a skill Legion's prompts load, with no hook, command or agent of that package.`,
+      })
+      reads.push(...(await copyRowSkills(row, source, skills[source], join(root, "skills"))))
+      await cp(join(packageRoot, "node_modules", source, "LICENSE"), join(root, "LICENSE"), {
+        dereference: true,
+      })
+      await chmod(join(root, "LICENSE"), 0o644)
+      reads.push(join(repoRoot, "bun.lock"), join(packageRoot, "package.json"))
+    }
+    const root = join(outdir, "roles", row, "legion")
+    await writePluginManifest(root, {
+      name: "legion",
+      description: `Legion's skills, task agents and phase reminder for the ${row} on Claude Code, generated from the repository's skills/ and packages/pi-legion/agents by packages/claude-envoy/scripts/build.ts.`,
+    })
+    reads.push(...(await copyRowSkills(row, "legion", skills.legion, join(root, "skills"))))
+    // The Legion skills this row stages, so an agent's `autoloadSkills` entry that is not one of
+    // them is namespaced to the package that does ship it (this one), which a phase worker
+    // installs beside this plugin.
+    const staged = new Set(skills.legion)
+    rebuiltAgents ??= await shippedAgents()
+    reads.push(...(await writeAgents(rebuiltAgents, join(root, "agents"), staged)))
+    await writeLegionHooks(root)
+  }
+  return [...new Set(reads)]
 }
 
 /**
@@ -440,7 +628,7 @@ async function buildOut(out: string): Promise<void> {
   }
   await writeFile(join(out, "package.json"), `${JSON.stringify(await pluginManifest(), null, 2)}\n`)
   await buildBundles(join(out, "dist"))
-  await buildLegionPlugin(join(out, "legion"))
+  await buildLegionPlugins(join(out, "legion"))
 }
 
 /** What the Codex plugin, `@sjawhar/codex-envoy`, takes from `codex/`: its npm

@@ -1781,7 +1781,7 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 		t.Fatalf("the shared clone holds %s, so this test would fetch nothing from GitHub", head)
 	}
 
-	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", "main", head)
+	request, err := ReviewRequestFor(f.request.Dir, "ACME-4", "main", head, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1811,7 +1811,9 @@ func TestAPodReviewerStartsOnTheHeadOfAMergedPullRequestWhoseBranchIsGone(t *tes
 
 // The request a pod reviewer's role-init makes fetches a head the shared clone lacks from GitHub
 // at the repository the layout names, the issue's recorded repository, with the reviewer's own
-// credential helper, and never from a URL the shared clone's configuration names.
+// credential helper, and never from a URL the shared clone's configuration names. With the git
+// origin's base set, it fetches from that repository under the base, and a base that is no https
+// URL refuses the request, naming the variable.
 func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 	t.Parallel()
 	repo := ghrepo.MustParse("acme/widgets")
@@ -1819,12 +1821,21 @@ func TestAPodReviewersRequestFetchesFromTheRecordedRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20))
+	request, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if request.Origin.IsZero() || request.Origin.URL != GitHubURL(repo) {
 		t.Fatalf("the pod reviewer's request fetches from %q (zero: %v), want %s", request.Origin.URL, request.Origin.IsZero(), GitHubURL(repo))
+	}
+	base := "https://git.example.test/mirror"
+	request, err = ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), base)
+	if want := base + "/" + repo.String(); err != nil || request.Origin.URL != want {
+		t.Fatalf("the pod reviewer's request under %s fetches from %q (%v), want %s", base, request.Origin.URL, err, want)
+	}
+	if _, err := ReviewRequestFor(review, "ACME-3", "main", strings.Repeat("ab", 20), "http://git.example.test"); err == nil ||
+		!strings.HasPrefix(err.Error(), GitBaseURLVariable+" ") || !strings.Contains(err.Error(), "must be an https:// URL") {
+		t.Fatalf("the pod reviewer's request under an http base = %v, want a refusal naming %s", err, GitBaseURLVariable)
 	}
 }
 

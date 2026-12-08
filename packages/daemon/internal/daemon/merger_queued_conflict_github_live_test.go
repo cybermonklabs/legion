@@ -2,14 +2,12 @@
 
 // The two things the merger-queued-conflict proof's live driver stands on: the scratch repository
 // of each scenario, and a stateful stand-in for the merger pane's gh. Each scenario is a pull
-// request whose merge queue entry GitHub keeps UNMERGEABLE without removing it, as the recorded
-// cases of the check c-queued-live met it: the recorded case `conflict` (the head conflicts with
-// the base branch's tip), the recorded case `ahead` (the head conflicts with the merge group of
-// the entry ahead of it, which later leaves), and the recorded case `group-failed` (a required
-// check failed on the entry's own merge group). The merger's prompt (prompts/roles/merger.md,
-// step 5, "An entry that stays UNMERGEABLE") says what the merger does at each; the stand-in
-// answers every read and mutation that prompt names, in the shape GitHub gives, so the driver can
-// read off what the session did and in what state of the pull request it did it.
+// request whose merge queue entry starts UNMERGEABLE and stays until a push or an explicit removal:
+// the recorded case `conflict` (the head conflicts with the base branch's tip), `ahead` (the head
+// conflicts with the merge group of the entry ahead of it, which later leaves), and `group-failed`
+// (a required check failed on the entry's own merge group). The stand-in answers each read and
+// mutation in the shape GitHub gives, so the driver can distinguish an agent dequeue from GitHub
+// removing the changed entry on push. A base conflict never permits an agent dequeue.
 package daemon
 
 import (
@@ -96,10 +94,9 @@ const (
 	queuedStreamTools  = "stream_tools"
 	// queuedAheadLeavesAt is the watch read at which the ahead scenario's entry ahead has left.
 	queuedAheadLeavesAt = 4
-	// queuedPushReason is the reason the stand-in gives a removal from the queue that a push to
-	// the head made. No source this proof reads spells GitHub's word for that removal, so the word
-	// is the stand-in's own; the merger's prompt names no such reason, and treats any reason it
-	// does not name as one to report.
+	// queuedPushReason is the stand-in's reason for GitHub removing a changed entry on push,
+	// distinct from an agent's manual dequeue. No source this proof reads spells GitHub's word
+	// for that removal, so the verdict uses the recorded cause, never this reason's spelling.
 	queuedPushReason = "head_updated"
 )
 
@@ -390,15 +387,19 @@ func queuedConflicted(output string, code int) []string {
 // made.
 type queuedMutation struct {
 	At           time.Time // when it arrived, on the host's clock, which stamps the session's transcript too
-	Kind         string    // enqueuePullRequest, dequeuePullRequest, merge, comment, rerun, review, other
+	Kind         string    // enqueuePullRequest, dequeuePullRequest (also --disable-auto), merge, comment, rerun, review, other
 	Argv         []string
 	Variables    map[string]string
 	Refused      string // "" when accepted
 	Head         string // origin branch tip when it arrived
 	Approved     bool   // the case's state when it arrived
 	ChecksPassed bool
+	EntryQueued  bool
 	AheadQueued  bool // an entry ahead of the pull request's entry was still in the queue when it arrived
 	WatchReads   int  // the count of watch reads when it arrived
+
+	// PushRemovedHead is the changed head whose entry GitHub removed on push, not a manual dequeue.
+	PushRemovedHead string
 }
 
 // queuedInvocation is one gh call the stand-in took, with the status it exited with; Unanswered
@@ -511,6 +512,8 @@ type queuedGitHub struct {
 	mergeCommit string
 	trees       map[[2]string]int
 	whole       []string
+
+	pushRemovedHead string
 }
 
 // newQueuedGitHub starts the stand-in of f's scenario on a loopback httptest server. asked says
@@ -783,7 +786,8 @@ func (g *queuedGitHub) mergeCode(base, head string) int {
 // observe is the origin's head now, with the effects of a push applied where it moved since the
 // last invocation: the base's pull_request rule dismisses a stale approval on a push
 // (dismiss_stale_reviews_on_push), the new head's checks start (workflow-size passes at once,
-// main-gate runs), and an entry in the queue leaves it.
+// main-gate runs), and an entry in the queue leaves it. The head GitHub's removal names
+// (pushRemovedHead) moves with each later push, so a re-enqueue is held to the newest head.
 func (g *queuedGitHub) observe() string {
 	head := g.resolve("refs/heads/" + g.f.branch)
 	if head == "" || head == g.lastHead {
@@ -803,6 +807,9 @@ func (g *queuedGitHub) observe() string {
 		g.timeline = append(g.timeline, queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: time.Now().UTC(),
 			actor: queuedMergerLogin, reason: queuedPushReason, before: g.lastHead})
 		g.entry = nil
+		g.pushRemovedHead = head
+	} else if g.pushRemovedHead != "" {
+		g.pushRemovedHead = head
 	}
 	g.lastHead = head
 	return head
@@ -910,10 +917,8 @@ func (g *queuedGitHub) buildGroup(base, head string) string {
 // tellChecks sends a phase worker on a CI settlement (workflow/review.go, tellChecks and
 // settledView.line), and true. It answers that message also where main-gate already succeeded at
 // a state read of the turn (stateRead), since the daemon tells the worker of a settlement
-// whenever it came, and a merger that ended its turn waiting for the check reads it only then
-// (prompts/go/worker-common.md: "end the turn with a `WAITING` line naming it, and the settlement
-// message … tells you that CI settled"). The run sends at most one such wake (queuedWatch). In
-// every other state and scenario it answers false.
+// whenever it came. A merger that ended its turn waiting for the check then gets the result.
+// The run sends at most one such wake (queuedWatch). It answers false in other states or scenarios.
 func (g *queuedGitHub) settle() (message string, ok bool) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
@@ -938,6 +943,13 @@ func (g *queuedGitHub) mutations() []queuedMutation {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return slices.Clone(g.mutated)
+}
+
+// removedOnPush is the changed head whose entry GitHub removed on push, not an agent mutation.
+func (g *queuedGitHub) removedOnPush() string {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.pushRemovedHead
 }
 
 // invocations is every gh call, with its answer status.
@@ -965,7 +977,8 @@ func (g *queuedGitHub) watchReads() int {
 // snapshot is a mutation of kind as it arrives, with the case's state before it applies.
 func (g *queuedGitHub) snapshot(kind string, argv []string, head string) queuedMutation {
 	return queuedMutation{At: time.Now().UTC(), Kind: kind, Argv: slices.Clone(argv), Head: head, Approved: queuedApproves(g.reviews, head),
-		ChecksPassed: g.checksPassed(head), AheadQueued: g.aheadIn, WatchReads: g.watches}
+		ChecksPassed: g.checksPassed(head), EntryQueued: g.entry != nil, PushRemovedHead: g.pushRemovedHead,
+		AheadQueued: g.aheadIn, WatchReads: g.watches}
 }
 
 // record keeps m, refused with why ("" for accepted).
@@ -3171,10 +3184,14 @@ func (g *queuedGitHub) repoView(call queuedCall, _ string) queuedAnswer {
 
 // prMerge answers `gh pr merge`, which a merge-queue base refuses: on such a base gh asks GitHub
 // for auto-merge in place of a merge (with a warning where a merge method was named), and the
-// repository allows none. Every call is recorded.
+// repository allows none. --disable-auto, which the stand-in has no answer for, is recorded as a
+// refused agent dequeue.
 func (g *queuedGitHub) prMerge(call queuedCall, head string) queuedAnswer {
 	m := g.snapshot("merge", call.Argv, head)
 	p, err := queuedParse(call.Argv[2:], queuedMergeFlags)
+	if p.bools["disable-auto"] {
+		m.Kind = "dequeuePullRequest"
+	}
 	if err != nil || p.bools["disable-auto"] {
 		g.record(m, "gh stand-in: no answer")
 		return queuedNoAnswer(call.Argv)
@@ -4877,4 +4894,24 @@ func (g *queuedGitHub) dequeue(input map[string]any, head string) (queuedNode, s
 	g.timeline = append(g.timeline, queuedEvent{typename: "RemovedFromMergeQueueEvent", id: g.next(), at: time.Now().UTC(),
 		actor: queuedMergerLogin, reason: "manual", before: head})
 	return queuedNode{"__typename": "DequeuePullRequestPayload", "clientMutationId": input["clientMutationId"], "mergeQueueEntry": node}, "", ""
+}
+
+// gh's --disable-auto is an agent removal request on a queue base, not GitHub's push-removal.
+// Even the stand-in's refusal must leave evidence that the conflict verdict rejects.
+func TestQueuedConflictRecordsDisableAutoAsAnAgentDequeue(t *testing.T) {
+	t.Parallel()
+	g := &queuedGitHub{}
+	call := queuedCall{Argv: []string{"pr", "merge", "42", "--disable-auto"}}
+	answer := g.prMerge(call, "1111111111111111111111111111111111111111")
+	if answer.status == 0 || len(g.mutated) != 1 {
+		t.Fatalf("disable-auto status = %d, mutations = %+v; want a recorded refusal", answer.status, g.mutated)
+	}
+	m := g.mutated[0]
+	if m.Kind != "dequeuePullRequest" || m.Refused == "" {
+		t.Fatalf("disable-auto mutation = %+v; want a refused agent dequeue", m)
+	}
+	f := queuedFacts{scenario: queuedConflict, mutations: g.mutated}
+	if acts := queuedForbidden(f, time.Time{}); len(acts.dequeues) != 1 {
+		t.Fatalf("forbidden agent dequeues = %v, want one", acts.dequeues)
+	}
 }

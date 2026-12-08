@@ -108,6 +108,7 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "release_children",
     "request_backward_move",
     "retry_or_escalate",
+    "escalate",
     "sign_off",
     "report_defect",
     "withdraw_defect",
@@ -153,6 +154,7 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   stop_task: ["issue", "task"],
   release_children: ["issues"],
   retry_or_escalate: ["issue", "decision", "reason", "task"],
+  escalate: ["reason"],
   sign_off: ["issue", "task"],
   withdraw_defect: ["issue", "defect", "reason"],
   close_root: ["issue", "reason"],
@@ -644,7 +646,7 @@ function toolSchema(pi: PiApi): unknown {
     reason: z
       .string()
       .describe(
-        "close_root's and request_backward_move's why, retry_or_escalate's optional why, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
+        "close_root's and request_backward_move's why, retry_or_escalate's optional why, escalate's evidence, withdraw_defect's why, the controller's pause's why, set_p0_bound's and clear_p0_bound's why, register_gate's reason for its basis, and discard_give_up's why, which it requires. No other operation takes it, replay_give_up included. rerun_child takes only issue: say why in a dispatch comment on the child"
       )
       .optional(),
     decision: z.enum(["retry", "escalate"]).optional(),
@@ -998,6 +1000,11 @@ export function createLegionTool(deps: {
         "back in the phase it was held from and starts that phase's worker again, escalate leaves it held for the controller, " +
         "and an optional reason says why you decided as you did: a retry writes it into the restarted worker's task and the " +
         "daemon's own log line for the release, and an escalation sends it to the controller with the hold. " +
+        "escalate (reason) asks the controller of your project for what only the controller does: an action on an agent, " +
+        "or a move of a tree to the backlog. reason names the agent or the tree, the action and the evidence. The daemon " +
+        "queues it for the controller as an architect-escalation notice on your own issue, which the controller is sent " +
+        "as the daemon's other notices are, and changes nothing itself. A call the tool sends again after a daemon " +
+        "restart queues one notice. " +
         "register_plan (issue, artifactId, version) gives Legion the plan of an issue you own: a document on that issue, by its id, slug " +
         "or filename as a dispatch command's --artifact takes it, at a version Dispatch has. Its one `plan_task` block names in `steps` the " +
         "steps its task runs, in the order they run: some of `planner implementer tester reviewer acceptance:owner`, with `implementer` " +
@@ -1057,12 +1064,11 @@ export function createLegionTool(deps: {
         "as the first step after the implementer's that its task runs, testing on the default steps, unless its pull request merged " +
         "during the wait); it also refuses it while an issue beneath it is still in the workflow and not in verifying " +
         "(SIGNOFF_CHILD_IN_WORKFLOW, naming each one), since a parent is accepted only once no issue beneath it is still in the " +
-        "workflow and not in verifying, on a head that need not carry " +
-        "its children's merges, once each check a role runs has a pass at that head whose observed line names a base commit carrying " +
-        "every needed child's merge; send one whose pass names an older base commit, or none, back to testing (implementing " +
-        "where no tester step comes before acceptance, with a reason that tells the implementer to run those checks on the head " +
-        "merged with the base tip, in a checkout of its own, push that merge nowhere and record each result at the head with that " +
-        "base commit) with request_backward_move. " +
+        "workflow and not in verifying. Parent acceptance requires its own qualifying evidence, with a tested base commit " +
+        "proven to contain every needed child's merge. Follow the architect prompt's acceptance procedure for insufficient " +
+        "parent evidence: it defines the tester, reviewer and integration-only implementation routes, and who independently " +
+        "decides the checks. It also covers a parent that already merged and each check's current placement rules. " +
+        "For issues beneath it still in the workflow, follow these steps. " +
         "Run each one to done; unless its pull request has merged, the next admission pass moves the parent to awaiting_children " +
         "and it comes back by itself to the first step after the implementer's that its task runs, and otherwise you sign off again. " +
         "The daemon takes the owning architect's done, backlog, icebox or triage on a child as it takes a person's move. " +
@@ -1129,9 +1135,12 @@ export function createLegionTool(deps: {
         "again, and call with the new last_seq. After three ISSUE_CHANGED answers " +
         "for one issue in one turn, leave the issue to the next wake and say so in your reply. The daemon refuses an issue of " +
         "another Dispatch project before any write (ISSUE_OF_ANOTHER_PROJECT). " +
-        "With set_status, the controller moves an issue to backlog or icebox only when a person asked for that move, or when the work is done, folded into another issue or no longer needed, and cites that reason in a comment on the issue. " +
-        "Two writes are not that move: the controller's report issue's icebox, because that issue holds no work, and a root's " +
-        "restart, which follows skill://legion-controller/references/session.md#restarting-a-root. " +
+        "Follow the controller's role and deployment instructions for moves to backlog or icebox. Cite the reason on the issue. " +
+        "To restart a root, set it to backlog. Use read_state on the root to check its architect and worker claims. " +
+        "Set it to todo only when all those claims are suspended, failed or retired. Read last_seq again before that write. " +
+        "If a claim has not stopped, or three ISSUE_CHANGED refusals prevent the todo write, comment within 10 minutes of the backlog write. " +
+        "Start the comment with 'Moved to backlog by Legion while it waits on:' and name the reason the restart cannot finish. " +
+        "End the turn and check again on the next wake. " +
         "The controller's replace_pod (issue) asks the daemon to replace the pod that runs the roles of an issue of its " +
         "own project. The daemon opens its update round over that pod, also where an earlier round kept the pod. It " +
         "asks each role in the pod to push its work and answer ready_for_update. The round ends once each role has " +
@@ -1303,8 +1312,8 @@ export function createLegionTool(deps: {
     parameters: toolSchema(pi),
     execute: async (_id, parameters, signal, onUpdate, context) => {
       // The writes the daemon applies at most once however often they arrive (handoff_complete,
-      // sign_off, register_gate, register_plan, stop_task) wait out its restart until the
-      // agent's abort.
+      // sign_off, register_gate, register_plan, stop_task, escalate) wait out its restart until
+      // the agent's abort.
       // The retry notice goes out once as a partial result, which Oh My Pi shows in its TUI and
       // RPC event stream; the model sees only the final result.
       const restart: DaemonRestartRetry = {
@@ -1588,6 +1597,23 @@ export function createLegionTool(deps: {
               ...reason,
               ...task,
             });
+            return jsonSuccess({});
+          }
+          case "escalate": {
+            const reason = requiredString(parameters, operation, "reason");
+            // One id for every attempt of this call: the daemon queues one notice per architect
+            // and id, so a retry across its restart sends the controller no second escalation.
+            const requestId = crypto.randomUUID();
+            await retryWhileDaemonRestarts(
+              "escalate",
+              async () =>
+                client.escalate({
+                  grantId: await mintClaimGrant(client, active),
+                  requestId,
+                  reason,
+                }),
+              restart
+            );
             return jsonSuccess({});
           }
           case "sign_off": {

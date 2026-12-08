@@ -3093,10 +3093,8 @@ const outOfMemoryTask = outOfMemoryStatement + outOfMemoryGuidance
 const (
 	outOfMemoryStatement = "Your pod ran out of memory. Kubernetes ended the container that runs " +
 		"every role of this issue, with the reason OOMKilled, and that end is what stopped your turn. "
-	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. An issue pod runs no heavy " +
-		"build and no whole test suite, so read skill://legion-worker/references/tools.md before you " +
-		"run such work again, and send it to CI on the pull request or where your deployment's " +
-		"instructions say.\n\n"
+	outOfMemoryGuidance = "The work that filled the pod can be another role's, not yours. Run a heavy build or a whole test " +
+		"suite in CI or where your deployment's instructions say.\n\n"
 )
 
 // outOfMemoryNote is the out-of-memory note in front of a task taken back from a turn its pod's

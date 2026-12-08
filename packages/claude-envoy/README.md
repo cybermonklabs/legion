@@ -4,6 +4,10 @@ Claude Code plugin for Legion's Envoy subsystem. One MCP stdio server consumes E
 and puts them into the current Claude Code session's own conversation, and takes a person's
 message from Dispatch's Agents page as that person's own turn.
 
+Legion loads each built-in role's plugins under `legion/roles/<role>/`.
+A role the deployment defines loads only the implementer's Legion plugin, `legion/roles/implementer/legion/`.
+Every role and ordinary install with Dispatch gets the dispatch-first startup text.
+
 ## Architecture
 
 - `bin/dispatch` is the `dispatch` command, which Claude Code puts on the Bash tool's `PATH` while
@@ -614,42 +618,34 @@ CODEX_SMOKE_CONFIG="$HOME/.config/codex/smoke.toml" \
 
 ## Skills
 
-The plugin ships eleven skills, `claude-envoy:envoy`, `claude-envoy:dispatch`,
-`claude-envoy:dispatch-first`, `claude-envoy:dispatch-writing-specs`, `claude-envoy:asd-ste100`,
-`claude-envoy:outside-message`, `claude-envoy:plain-words`, `claude-envoy:agent-secrets`,
-`claude-envoy:approval-review` and the reviewer's pair,
-`claude-envoy:thermonuclear-code-quality` and `claude-envoy:thermonuclear-deep-review`.
-The first four teach the Envoy tools, the `dispatch` command and how to write a spec; `asd-ste100` gives the
-ASD-STE100 rules for text a person reads; `outside-message` holds the steps and the approval before text
-reaches a person outside the company; `plain-words` the empty verb phrases to delete from any text a
-person reads, and `agent-secrets` the secrets broker's client, which gives a credential to one command
-in that command's environment, so no value reaches your shell or your transcript.
-`approval-review` is read by no other session than one judging an approval request: what such a
-request asks, what an agent never decides and hands back, and how to retrieve the nearest past
-decisions.
+The plugin ships the skills this section names.
+`claude-envoy:using-dispatch` explains the work record, `claude-envoy:asking-well` covers questions
+for a person, and `claude-envoy:dispatch-writing-specs` covers specs and plans.
+`claude-envoy:dispatch-first` is the injected routing text.
+`claude-envoy:envoy`, `claude-envoy:agent-secrets`, `claude-envoy:asd-ste100` and
+`claude-envoy:plain-words` cover messaging, credentials and writing.
+The reviewer's pair, `claude-envoy:thermonuclear-code-quality` and
+`claude-envoy:thermonuclear-deep-review`, ships here so both harnesses use the same rubrics.
 `skills/` holds one relative symlink per skill into the repository-root `skills/`, which
 stays their only source; the pack resolves each link into the skill's own files, since a published
-package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`). With
-Dispatch configured, the `dispatch-first` hook also puts `dispatch-first` into the model's context
-on every `SessionStart` (startup, resume, clear, compact, fork) and `SubagentStart`, as the
-`hooks/hooks.json` bullet above describes; it sends a spec, or an ask, comment or message a person
-reads, to `dispatch-writing-specs`, which the session loads by name.
+package carries no link of this kind (`package.json`'s `prepack`, `scripts/pack-skills.sh`).
+The Codex plugin packs the same skills directory.
+With Dispatch configured, the `dispatch-first` hook puts its routing text into each session and subagent's context.
+The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
-`envoy`, `dispatch`, `dispatch-first`, `dispatch-writing-specs`, `asd-ste100`, `outside-message`, `plain-words` and `agent-secrets` are the eight a standalone Claude Code session uses, `approval-review` the ninth, which only a session judging an approval request reads, and the
-reviewer's pair, `thermonuclear-code-quality` and `thermonuclear-deep-review`, ships here too, so
-one copy of each rubric reaches both harnesses. The other root skills
-stay out of this plugin: they belong to Legion's roles (the architect, controller, oracle and retro
-skills, and the phase workers' `legion-worker` and `simplify-settled-diff`; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root). A phase worker on Claude Code gets them from the
-generated `legion/` plugin (below). Link another root skill here only when a standalone Claude
-Code session needs it.
+The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's; the partition is in `scripts/pi-plugin-prepack.sh` at the repository root).
+A phase worker on Claude Code gets them from its role's generated plugins under `legion/` (below).
+Link another root skill here only when a standalone Claude Code session needs it.
 
 ## Legion phase workers
 
 A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
 Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}` (tmux runtime only; see
 `docs/deployment.md`, "Phase workers on Claude Code"). The daemon launches
-`legion claude-bridge -- claude -p …` with two plugin directories, this package and its generated
-`legion/`, and a per-claim `CLAUDE_CONFIG_DIR`. In that pane the MCP server:
+`legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
+role's three generated plugins under `legion/roles/<role>/` (for a role the deployment defines,
+the implementer's Legion plugin alone), and a per-claim
+`CLAUDE_CONFIG_DIR`. In that pane the MCP server:
 
 - registers the session with the daemon once its transcript exists, claims the issue's Envoy role
   and reports ready (`src/legion-claim.ts`, over the claim boot `@sjawhar/pi-legion` shares);
@@ -665,11 +661,27 @@ Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}` (tmux ru
   error once Claude Code ended a step without taking it or exited; a relayed frame is `done` on
   that answer.
 
-`legion/` is generated by `scripts/build.ts`: it copies the skills `@sjawhar/pi-legion` ships
-(staged by `scripts/pi-plugin-prepack.sh --stage-skills @sjawhar/pi-legion`) and turns that
-package's task agents (`packages/pi-legion/agents/`) into Claude Code's agent format. The
-release builds it with the bundle and packs it into the published package (below), and nobody
-edits it by hand. A standalone Claude Code session doesn't load it.
+`legion/` is generated by `scripts/build.ts`. Every role loads three plugins at
+`legion/roles/<role>/<plugin>`, which together hold the skills of that role's row of the role
+skill table (`packages/pi-shared/src/role-skills.json`) and nothing of another row. `legion` holds
+Legion's own skills from the repository's `skills/`, `@sjawhar/pi-legion`'s task agents
+(`packages/pi-legion/agents/`) in Claude Code's
+agent format and the phase reminder's hooks (`legion/roles/<role>/legion/hooks/hooks.json`).
+`superpowers` and `compound-engineering` each hold the row's skills of that community package,
+copied whole from the release this package pins in its `devDependencies`, with its LICENSE, under
+the plugin name the package gives itself: a community skill calls its siblings by that name
+(`superpowers:writing-plans`), and Claude Code names a plugin's skill `<plugin>:<skill>`. No other
+file of a community package is copied, so neither its start hook nor its commands reach a role.
+Every copied file is 0644 but the scripts a skill runs by their path rather than through an
+interpreter (`SKILL_EXECUTABLES` in `scripts/build.ts`), which stay executable. A skill the role
+prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
+`@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
+`ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
+otherwise take to refuse it to the role.
+Built-in roles load their own row, and a role the deployment defines
+loads only the implementer's Legion plugin beside Claude Envoy, without a community skill row.
+The release builds `legion/` with the bundle and packs it into the published package.
+A standalone Claude Code session does not load it.
 
 ## The bundle
 
@@ -713,12 +725,13 @@ every third-party package they inline, written from Bun's metafile by
   nothing jj records; nothing a person runs locally writes `dist/` or `legion/`. The jobs that
   run it are named in its header, and the jobs that extract the checked tar into their own CI
   checkout in `release-push.sh`'s `extract-built` paragraph. Pull-request CI runs it, so a skill
-  file that is executable, a symlink or named with a space, or a bundle `BUNDLE_ENTRYPOINTS` no
-  longer names, fails there instead of failing every release on main. Pull-request CI runs the
-  private-name check of the build public-only in `ci-job-claude-envoy.yaml`'s `claude-envoy` job,
-  over the tarball that job packs; the release runs it with the deployment's term list in
-  `release.yaml`'s `claude_envoy_names`, a job of its own after the pack, since no job that runs
-  dependency code holds that list (`verify-build.sh`'s header names both).
+  file that is executable but no script a skill runs by its path, a symlink or a file named with a
+  space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
+  release on main. Pull-request CI runs the private-name check of the build public-only in
+  `ci-job-claude-envoy.yaml`'s `claude-envoy` job, over the tarball that job packs; the release runs
+  it with the deployment's term list in `release.yaml`'s `claude_envoy_names`, a job of its own
+  after the pack, since no job that runs dependency code holds that list
+  (`verify-build.sh`'s header names both).
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two

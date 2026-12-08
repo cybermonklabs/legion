@@ -160,8 +160,11 @@ func TestKeepReadKeepsTheHigherReadNumber(t *testing.T) {
 
 // The shim sends its final totals once, when its harness exits, and the daemon may hand the same
 // frame to the store twice. The store keeps the first final it gets and leaves the newest read
-// alone. A final of a launch with no row, one that started under the release before, records that
-// launch with its final, and a read of it after that leaves the final alone too.
+// alone. A final of a launch with no row — a harness that exited before the claim write that
+// records its process committed — records that launch with its final and the profile the daemon
+// started it on, and a read of it after that leaves the final alone too. A final of a launch whose
+// row stands writes no profile into it, whatever profile it is given. A final the daemon knows no
+// profile of still adds a row with its totals and no profile.
 func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 	st := migratedStore(t)
 	store := NewStore()
@@ -171,23 +174,32 @@ func TestKeepFinalKeepsTheFirstFinal(t *testing.T) {
 	final := launchRead(4, at.Add(time.Minute), opus(6))
 	later := launchRead(5, at.Add(2*time.Minute), opus(7))
 	inTx(t, st, func(tx pgx.Tx) {
-		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, generation: 4})
+		putAgentClaim(t, tx, agentClaim{token: agent, issue: "LEGION-209", tree: "LEGION-208", role: claim.RoleTester, generation: 5})
 		putLaunch(t, tx, agent, 3)
 		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: 3}, newest))
-		keepFinal := func(generation uint64, read LaunchRead) {
+		keepFinal := func(generation uint64, read LaunchRead, profile string) {
 			t.Helper()
-			must(t, store.KeepFinal(t.Context(), tx, LaunchKey{Claim: agent, Generation: generation}, read))
+			must(t, store.KeepFinal(t.Context(), tx, LaunchKey{Claim: agent, Generation: generation}, read, profile))
 		}
-		keepFinal(3, final)
+		keepFinal(3, final, "")
 		assertLaunches(t, "after the final", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &newest, Final: &final})
-		keepFinal(3, later)
+		keepFinal(3, later, "rebuilt")
 		assertLaunches(t, "after a second final", launchesOf(t, tx, agent), Launch{Generation: 3, Newest: &newest, Final: &final})
-		keepFinal(4, final)
+		keepFinal(4, final, "rebuilt")
 		assertLaunches(t, "after a final of a launch with no row", launchesOf(t, tx, agent),
 			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Final: &final})
+		keepFinal(5, final, "")
+		assertLaunches(t, "after a final of a launch with no row and no known profile", launchesOf(t, tx, agent),
+			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Final: &final}, Launch{Generation: 5, Final: &final})
 		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: 4}, later))
-		assertLaunches(t, "after a read of that launch", launchesOf(t, tx, agent),
-			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Newest: &later, Final: &final})
+		launches := launchesOf(t, tx, agent)
+		assertLaunches(t, "after a read of that launch", launches,
+			Launch{Generation: 3, Newest: &newest, Final: &final}, Launch{Generation: 4, Newest: &later, Final: &final},
+			Launch{Generation: 5, Final: &final})
+		if launches[0].Profile != "" || launches[1].Profile != "rebuilt" || launches[2].Profile != "" {
+			t.Fatalf("the launches name the profiles %q, %q and %q; want none for the old row, rebuilt for the known final's insert, and none for the unknown final's insert",
+				launches[0].Profile, launches[1].Profile, launches[2].Profile)
+		}
 	})
 }
 
@@ -215,7 +227,7 @@ func TestAgentLaunchesReadsEachLaunchSinceAGeneration(t *testing.T) {
 		putLaunch(t, tx, other, 3)
 		putLaunch(t, tx, unlaunched, 2)
 		putLaunch(t, tx, unlaunched, 3)
-		must(t, store.KeepFinal(t.Context(), tx, LaunchKey{Claim: agent, Generation: 3}, ended))
+		must(t, store.KeepFinal(t.Context(), tx, LaunchKey{Claim: agent, Generation: 3}, ended, ""))
 		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: agent, Generation: 5}, newest))
 		must(t, store.KeepRead(t.Context(), tx, LaunchKey{Claim: other, Generation: 3}, newest))
 		for _, tc := range []struct {

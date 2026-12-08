@@ -114,7 +114,8 @@ const (
 		"--boot-token-file /state/secrets/legion-t1-legion-2-implementer -- /opt/legion/legion claude-bridge -- /opt/claude/bin/claude -p " +
 		"--input-format stream-json --output-format stream-json --verbose --replay-user-messages " +
 		"--thinking-display summarized --permission-mode bypassPermissions --strict-mcp-config " +
-		"--mcp-config /state/claude/legion-t1-legion-2-implementer/mcp.json --plugin-dir /opt/claude-envoy --plugin-dir /opt/claude-envoy/legion " +
+		"--mcp-config /state/claude/legion-t1-legion-2-implementer/mcp.json --plugin-dir /opt/claude-envoy --plugin-dir /opt/claude-envoy/legion/roles/implementer/legion " +
+		"--plugin-dir /opt/claude-envoy/legion/roles/implementer/superpowers --plugin-dir /opt/claude-envoy/legion/roles/implementer/compound-engineering " +
 		"--session-id a1917bc9-2989-441e-9eef-c65e0d51bfbf " +
 		"--append-system-prompt-file /state/secrets/legion-t1-legion-2-implementer-system-prompt.md\x00"
 )

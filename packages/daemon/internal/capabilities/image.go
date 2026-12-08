@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/bootprobe"
+	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/lookpath"
 	"github.com/sjawhar/legion/daemon/internal/ompdirs"
 	"github.com/sjawhar/legion/daemon/internal/omplaunch"
@@ -239,11 +240,12 @@ func evalPython(ctx context.Context, img Image) (string, bool) {
 	return "omp setup python --check reports available=true", true
 }
 
-// browser runs the Chromium Oh My Pi's browser tools would launch, resolved as Oh My Pi resolves
-// it — the executable PUPPETEER_EXECUTABLE_PATH names, else `chromium` on PATH — with --version.
-// Running it, not merely finding it, is the point: a shared library the image lacks fails the
-// loader, which no stat shows, and a wrong PUPPETEER_EXECUTABLE_PATH in the operator's pod env
-// fails here rather than in every worker's first browser call.
+// browser runs the executable Oh My Pi's browser tools would launch, resolved as Oh My Pi
+// resolves it — PUPPETEER_EXECUTABLE_PATH, else `chromium` on PATH — with --version.
+// The worker image's chromium is a first-use downloader: --version reads only its pin and
+// downloads nothing. This row proves that launcher runs, not that Chrome or its shared libraries
+// load; the first real browser launch checks those. An operator-supplied executable still runs
+// its own --version here, so a wrong PUPPETEER_EXECUTABLE_PATH fails before workers start.
 func browser(ctx context.Context, img Image) (string, bool) {
 	path, how := envValue(img.Env, "PUPPETEER_EXECUTABLE_PATH"), "PUPPETEER_EXECUTABLE_PATH"
 	switch {
@@ -297,7 +299,7 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	} else if err := CheckClaudePlugin(img.ClaudeRoot); err != nil {
 		why = append(why, err.Error())
 	} else {
-		evidence = append(evidence, img.ClaudeRoot+" holds "+strings.Join(claudePluginFiles, " and "))
+		evidence = append(evidence, img.ClaudeRoot+" holds "+claudePluginEvidence)
 	}
 	if img.ClaudeCodePin == "" {
 		why = append(why, "no Claude Code pin was given to check")
@@ -317,17 +319,22 @@ func claudeCode(_ context.Context, img Image) (string, bool) {
 	return strings.Join(evidence, "; "), true
 }
 
-// claudePluginFiles are the two files under the claude-envoy root a worker on the `claude` backend
-// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server, the
-// worker's one MCP server, and the generated Legion plugin's manifest, which makes `legion/` the
-// second plugin directory Claude Code loads.
-var claudePluginFiles = []string{"dist/envoy-channel.js", "legion/.claude-plugin/plugin.json"}
+// claudePluginEvidence is what the Claude Code capability reports of a root that holds every file
+// ClaudePluginFiles names.
+const claudePluginEvidence = "dist/envoy-channel.js and legion/roles/<role>/<plugin>/.claude-plugin/plugin.json for every rebuilt role plugin"
+
+// ClaudePluginFiles are the files under the claude-envoy root a worker on the `claude` backend
+// loads (packages/daemon/internal/claudelaunch), slash-separated: the built channel server and
+// every rebuilt role plugin's manifest.
+func ClaudePluginFiles() []string {
+	return claudelaunch.PluginFiles()
+}
 
 // CheckClaudePlugin holds the claude-envoy root to the files a worker on the `claude` backend
-// loads from it (claudePluginFiles), each a regular file: a directory at either path is no file a
-// worker could load. The error names the first that is not, and why.
+// loads from it (ClaudePluginFiles), each a regular file: a directory at any of those paths is no
+// file a worker could load. The error names the first that is not, and why.
 func CheckClaudePlugin(root string) error {
-	for _, name := range claudePluginFiles {
+	for _, name := range ClaudePluginFiles() {
 		file := filepath.Join(root, filepath.FromSlash(name))
 		info, err := os.Stat(file)
 		if err == nil && !info.Mode().IsRegular() {
@@ -335,7 +342,7 @@ func CheckClaudePlugin(root string) error {
 		}
 		if err != nil {
 			return fmt.Errorf("the claude-envoy root %s holds no %s (%v): a worker on the `claude` backend loads it as Claude Code's plugin directory",
-				root, filepath.Base(file), err)
+				root, name, err)
 		}
 	}
 	return nil

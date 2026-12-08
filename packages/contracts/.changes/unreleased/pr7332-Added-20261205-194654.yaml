@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The controller secret answer may include roleProfile, the daemon's authoritative legacy or
+  rebuilt selection for an operator-started controller. An older answer without it means legacy.
+  It is additive, the daemon API contract entry 20261205194654 (role-profile).
+time: 2026-12-05T19:46:54Z
+custom:
+  Issue: pr7332

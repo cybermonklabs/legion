@@ -11,25 +11,20 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/controller"
 	"github.com/sjawhar/legion/daemon/internal/notify"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
-// ControllerStartMessage is the controller's first prompt at every start, so every start and
-// restart runs the skill's start procedure with nothing typed, where the plugin alone would leave
-// the session idle until a wake. `legion controller start` carries it to the operator's Oh My Pi
-// as LEGION_CONTROLLER_START_MESSAGE, and pi-legion's ControllerStartCommand claims the controller
-// and sends it as the session's first turn, ahead of any Envoy card or Legion notice (LEGION-392:
-// that command, which runs after Oh My Pi's startup, sends it once the controller is registered,
-// right before the controller role's Envoy claim and the live Envoy subscription a wake could
-// arrive on). The daemon delivers it to its own controller (`controller: daemon`) as an RPC prompt
-// each time that controller reports ready, after its claims.
-const ControllerStartMessage = "Legion controller start: follow skill://legion-controller's start procedure now (\"What happened before you started\"), then end the turn."
+// ControllerStartMessage starts the rebuilt controller prompt's Workflow.
+// `legion controller start` carries it as LEGION_CONTROLLER_START_MESSAGE; the daemon sends it
+// as an RPC prompt each time its controller reports ready, after its claims.
+const ControllerStartMessage = "Legion controller start: read your open records and the live state, as step 1 of your role's Workflow says. Then end the turn."
 
 // ControllerStartCommand is the positional word `legion controller start` passes to the operator's
 // Oh My Pi, which runs command-line words as prompts once its startup is over and its TUI listens.
 // pi-legion's extension command of that name claims the controller and sends
-// ControllerStartMessage as the session's first turn. A claim from pi-legion's session_start
+// ControllerStartMessage as the first turn. A claim from pi-legion's session_start
 // handler instead would run inside Oh My Pi's startup, which drains every send made there at its
 // end: the start turn would run inside the startup wait, with no TUI and no input, and a card on
 // the controller role's lane could start its own turn first.
@@ -52,11 +47,15 @@ const (
 // What the machine leaves to its caller is the keeper's: the claim is created when the store holds
 // none, launched while queued, resumed when suspended, and, when its budget ran out (failed) or its
 // agent ended it (retired), retried with fresh budgets after a wait that doubles while it keeps
-// failing, whatever failed it. At each ready it hands the controller the start message. At each
-// look of a working controller it
-// ends a turn open longer than turnBound (TurnPastBound, R2). It stops no live controller for any
-// other reason. The liveness sweep (watchController) says when the controller is not registered,
-// from a loop of its own.
+// failing, whatever failed it. At each ready it sends ControllerStartMessage and confirms the
+// record of the generation whose ready it was (confirm).
+// At each look of a working controller it ends a turn open longer than turnBound (TurnPastBound,
+// R2). At each look of a live controller whose runtime keeps no record of its launch (tmux), it
+// compares that generation's recorded catalog with rebuilt (launchProfile), and a legacy
+// controller is relaunched in its session once
+// its turn is over, as the Sandbox runtime's address record has it relaunched there. It stops no
+// live controller for any other reason. The liveness sweep (watchController) says when the
+// controller is not registered, from a loop of its own.
 type controllerKeeper struct {
 	supervisor *supervisor
 	// project is the project token the claim is filed under.
@@ -81,6 +80,20 @@ type controllerKeeper struct {
 	// turnBound is `controller_turn_bound_minutes`, 0 for the rule off
 	// (config.Config.ControllerTurnBound).
 	turnBound time.Duration
+	// confirm records that the daemon accepted the ready of the controller's generation c records
+	// (ready): on the Sandbox runtime's address record of that generation (runtime.LaunchConfirmer),
+	// or, under a runtime that keeps none (tmux), on that generation's claim_launches row
+	// (store.Store.ConfirmLaunch). Either writes only while its record still names that generation,
+	// so a ready of an earlier generation never confirms a newer one. nil confirms nothing.
+	confirm func(ctx context.Context, c supervise.Claim) error
+	// launchProfile is the role profile a generation of the controller was launched on, as its
+	// claim_launches row names it ("" for none, which reads as legacy), where the runtime keeps no
+	// record of its own (tmux): the record the keeper compares with rebuilt (compareProfile).
+	// nil where the runtime compares the profile itself (the Sandbox runtime's address record).
+	launchProfile func(ctx context.Context, token claim.Token, generation uint64) (string, error)
+	// sameProfile is the generation whose row named rebuilt at a look (compareProfile), so a
+	// generation's row is read until it matches and never again after; 0 for none.
+	sameProfile uint64
 }
 
 // newControllerKeeper is the keeper of project's controller, with the wait before its first retry
@@ -89,6 +102,31 @@ type controllerKeeper struct {
 func newControllerKeeper(ctx context.Context, sup *supervisor, project string, retryFirst, turnBound time.Duration, log *slog.Logger) *controllerKeeper {
 	return &controllerKeeper{supervisor: sup, project: project, ctx: ctx, log: log, now: time.Now, retryFirst: retryFirst,
 		turnBound: turnBound}
+}
+
+// recordLaunchesIn chooses the record of each of the controller's launches that the keeper
+// confirms at its ready and compares with the project's setting: the Sandbox runtime's address
+// record on the controller's Sandbox, which the runtime compares itself (rt is a
+// runtime.LaunchConfirmer), or, under a runtime that keeps no record of its own (tmux), the
+// generation's claim_launches row in st, which the keeper compares (compareProfile).
+func (k *controllerKeeper) recordLaunchesIn(rt runtime.Runtime, st *store.Store) {
+	if confirmer, ok := rt.(runtime.LaunchConfirmer); ok {
+		k.confirm = func(ctx context.Context, c supervise.Claim) error {
+			if c.Locator == nil {
+				return nil
+			}
+			return confirmer.ConfirmLaunch(ctx, *c.Locator)
+		}
+		return
+	}
+	if st == nil {
+		return
+	}
+	k.confirm = func(ctx context.Context, c supervise.Claim) error {
+		_, err := st.ConfirmLaunch(ctx, c.Token, c.Generation)
+		return err
+	}
+	k.launchProfile = st.LaunchProfile
 }
 
 func (k *controllerKeeper) token() claim.Token { return claim.ControllerToken(k.project) }
@@ -237,17 +275,22 @@ func (k *controllerKeeper) held(level slog.Level, msg string, token claim.Token,
 func (k *controllerKeeper) leaveHeld() { k.heldLogged, k.heldReason = "", "" }
 
 // ready hands the controller the start message once its agent says it is ready, at every launch, so
-// each one runs the skill's start procedure before any wake. A start message still pending from an
+// each one runs its controller start step before any wake (ControllerStartMessage).
+// A start message still pending from an
 // earlier launch — its turn interrupted by the death this launch replaced — is sent on this ready
 // instead, so none is queued behind it. The message is the daemon's own and resumes nothing
 // (RequestDeliver.ResumesNothing): a claim an operator suspended at or after this ready — between
 // the ready and the message, or while it was launching, the suspension held until this ready and
 // ended there — refuses it and stays suspended, and the next launch's ready sends it again.
+//
+// First it confirms the record of the generation whose ready the machine took (confirmLaunch),
+// which a deployment reads as the profile its controller came up on.
 func (k *controllerKeeper) ready(c supervise.Claim) {
 	m, ok := k.supervisor.Machine(c.Token)
 	if !ok {
 		return
 	}
+	k.confirmLaunch(c)
 	// The ready route calls this on its own goroutine, beside the keeper's loop, so the decision
 	// takes a fresh hold mark at the call.
 	err := m.Handle(store.ForConcurrentWorker(k.ctx), supervise.RequestDeliver{Claim: c.Token, Task: ControllerStartMessage, ResumesNothing: true})
@@ -260,6 +303,33 @@ func (k *controllerKeeper) ready(c supervise.Claim) {
 		k.log.Info(startMessageRefusedLine, "claim", c.Token, "reason", err)
 	default:
 		k.log.Error("controller: hand the daemon's controller its start message", "claim", c.Token, "error", err)
+	}
+}
+
+// confirmLaunch confirms the record of c's generation (confirm), c being the claim as the ready
+// route read it once its machine took the ready. The route reads the claim after the machine let
+// it go, so a relaunch can have moved it on in between: only a claim that reads ready, working or
+// idle is the one whose ready was taken at its generation, and a claim launching at a later
+// generation confirms nothing, since that generation's own ready is still to come. The record
+// itself is written only while it names that generation (runtime.ErrLaunchRecordMovedOn, a
+// claim_launches row keyed on the generation), so a ready the machine took of an earlier
+// generation never confirms a newer record. A failed write is logged and costs the controller
+// nothing: the next launch's ready confirms that launch.
+func (k *controllerKeeper) confirmLaunch(c supervise.Claim) {
+	if k.confirm == nil {
+		return
+	}
+	switch c.State {
+	case supervise.StateReady, supervise.StateWorking, supervise.StateIdle:
+	default:
+		return
+	}
+	switch err := k.confirm(store.ForConcurrentWorker(k.ctx), c); {
+	case err == nil:
+	case errors.Is(err, runtime.ErrLaunchRecordMovedOn):
+		k.log.Info("controller: the launch record names a later generation; the ready confirms nothing", "claim", c.Token, "generation", c.Generation, "reason", err)
+	default:
+		k.log.Error("controller: confirm the launch of the daemon's controller", "claim", c.Token, "generation", c.Generation, "error", err)
 	}
 }
 

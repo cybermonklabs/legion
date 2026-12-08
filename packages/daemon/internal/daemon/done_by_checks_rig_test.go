@@ -1497,6 +1497,7 @@ func newDoneByChecksGitHub(t *testing.T) *doneByChecksGitHub {
 	routes.HandleFunc("GET "+repo+"/compare/{basehead}", g.compare)
 	routes.HandleFunc("GET "+repo+"/git/ref/heads/{branch...}", g.ref)
 	routes.HandleFunc("GET "+repo+"/git/refs/heads/{branch...}", g.ref)
+	routes.HandleFunc("GET "+repo+"/git/trees/{sha}", g.tree)
 	routes.HandleFunc("PATCH "+repo+"/git/refs/heads/{branch...}", g.updateRef)
 	routes.HandleFunc("POST "+repo+"/git/refs", g.createRef)
 	routes.HandleFunc("GET "+repo+"/collaborators/{user}/permission", g.permission)
@@ -1828,6 +1829,20 @@ func (g *doneByChecksGitHub) compare(w http.ResponseWriter, r *http.Request) {
 // doneByChecksRef is refs/heads/branch at sha, as GitHub answers a ref.
 func doneByChecksRef(branch, sha string) map[string]any {
 	return map[string]any{"ref": "refs/heads/" + branch, "object": map[string]string{"sha": sha, "type": "commit"}}
+}
+
+// tree is GET /repos/{repo}/git/trees/{sha}: an empty tree for a commit the stand-in holds, so a
+// read of the controller's repository skills there finds none, or GitHub's 404 for any other sha.
+func (g *doneByChecksGitHub) tree(w http.ResponseWriter, r *http.Request) {
+	sha := r.PathValue("sha")
+	g.mu.Lock()
+	_, held := g.parents[sha]
+	g.mu.Unlock()
+	if !held {
+		g.write(w, http.StatusNotFound, map[string]string{"message": "Not Found"})
+		return
+	}
+	g.write(w, http.StatusOK, map[string]any{"sha": sha, "tree": []any{}, "truncated": false})
 }
 
 // ref is GET /repos/{repo}/git/ref/heads/{branch}: the branch's head, or GitHub's 404 for a branch

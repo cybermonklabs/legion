@@ -167,14 +167,16 @@ func wantConflict(holders []ruleHolder, changed ...wantChange) map[string]any {
 }
 
 // projectedStatusChange is response's whole body as JSON decodes it, with each issue in it, the
-// answer's and each entry's, held to its key, status, parent and last_seq: every other member of
-// the body is compared as it stands.
+// answer's and each entry's, held to its key, status, parent and last_seq, and without
+// write_recipients, the audience the recipients layer adds to every write's answer
+// (write_recipients.go): every other member of the body is compared as it stands.
 func projectedStatusChange(t *testing.T, response *httptest.ResponseRecorder) any {
 	t.Helper()
 	var body map[string]any
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode the answer %s: %v", response.Body.String(), err)
 	}
+	delete(body, "write_recipients")
 	project := func(value any) any {
 		issue, ok := value.(map[string]any)
 		if !ok {
@@ -1157,9 +1159,11 @@ func (rig ruleRig) keyedStatusChange(t *testing.T, write ruleWrite, key string) 
 // entries name the issues, statuses and parents of the real call's. The issue the call names is in
 // both when the call writes it the status it has, since its own step writes it then too. Its 200
 // goes out through the route's layers as the handler wrote it (addChangedToRefusals holds it and
-// writes it unchanged): Content-Type application/json, and the bytes WriteJSON writes for the
-// answer, with no changed added or moved. With the rule off, a dry run of a call the rule would
-// refuse answers 409 PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
+// writes it unchanged), with the write's recipients after it (write_recipients.go): Content-Type
+// application/json, and the bytes WriteJSON writes for the answer and the recipients, with no
+// changed added or moved, and the recipients a known empty audience, since the dry run reaches
+// nobody. With the rule off, a dry run of a call the rule would refuse answers 409
+// PARENT_STATUS_CONFLICT as with it on, and the real call is taken.
 func TestADryRunWritesNothing(t *testing.T) {
 	t.Parallel()
 	rig := newStatusChangeRig(t, true)
@@ -1176,11 +1180,17 @@ func TestADryRunWritesNothing(t *testing.T) {
 			if contentType := response.Header().Get("Content-Type"); contentType != "application/json" {
 				t.Errorf("%s answered Content-Type %q, want application/json", dry, contentType)
 			}
-			answer := decodeBody[statusChangeAnswer](t, response)
+			answer := decodeBody[struct {
+				statusChangeAnswer
+				writeRecipientFields
+			}](t, response)
 			direct := httptest.NewRecorder()
 			WriteJSON(direct, http.StatusOK, answer)
 			if !bytes.Equal(response.Body.Bytes(), direct.Body.Bytes()) {
 				t.Errorf("%s answered %s, want the handler's answer as WriteJSON writes it, %s", dry, response.Body.String(), direct.Body.String())
+			}
+			if recipients := answer.Recipients; recipients == nil || !recipients.Known || len(recipients.Items) != 0 || len(recipients.EventIDs) != 0 {
+				t.Errorf("%s answered the recipients %+v, want a known empty audience", dry, recipients)
 			}
 			for _, entry := range answer.Changed {
 				if entry.Issue != nil {
@@ -2074,6 +2084,12 @@ func newRepeatRig(t *testing.T) repeatRig {
 	rig.served.requestKeyRenewal = pastTheRun
 	sweeps := &sweptAsks{API: rig.served.deps.Docs, swept: map[string][][]string{}}
 	rig.served.deps.Docs = sweeps
+	// Every event the rig's calls append resolves, and to no destination, so an answer whose
+	// request observed every event of its call names a known audience, and one that did not
+	// names an unknown one (partialWriteRecipients).
+	rig.served.deps.ResolveWriteDestinations = func(context.Context, []int64) ([]model.WriteEventDestinations, error) {
+		return nil, nil
+	}
 	return repeatRig{statusChangeRig: rig, sweeps: sweeps, clock: fake}
 }
 
@@ -2418,6 +2434,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		if replayed(repeat) {
 			t.Error("the repeat that took the key over is marked replayed")
 		}
+		// The first attempt's unlinks appended events this attempt never observed, so its answer
+		// names an unknown audience, though every event the rig's calls append resolves.
+		if recipients := decodeBody[struct{ writeRecipientFields }](t, repeat).Recipients; recipients == nil || recipients.Known {
+			t.Errorf("%s repeated past the lease answered the recipients %+v, want an unknown audience", write, recipients)
+		}
 		if held := rig.keyRow(t, key); held.attempt != 2 || !held.point.Finished || !slices.Equal(held.pointKeys(), []string{first, second, named}) {
 			t.Errorf("the key holds attempt %d and the point %+v, want attempt 2 with every entry, marked", held.attempt, held.point)
 		}
@@ -2543,6 +2564,11 @@ func TestARepeatOfAStatusChangeFinishesWhatItsFirstRunLeft(t *testing.T) {
 		again := rig.keyedStatusChange(t, write, key)
 		// The close's sweep ran after the first answer; the replay answers what the first did.
 		requireStatusChange(t, write.String()+" repeated", again, http.StatusOK, projectedStatusChange(t, first).(map[string]any))
+		// It names the audience the first answer named, read from the events that answer named
+		// (answerHeldKey, replayRecovered), byte for byte.
+		if got, want := decodeBody[map[string]json.RawMessage](t, again)["write_recipients"], decodeBody[map[string]json.RawMessage](t, first)["write_recipients"]; want == nil || !bytes.Equal(got, want) {
+			t.Errorf("%s repeated answered the recipients %s, want the first answer's %s", write, got, want)
+		}
 		if !replayed(again) {
 			t.Error("the repeat of the finished call is not marked replayed")
 		}

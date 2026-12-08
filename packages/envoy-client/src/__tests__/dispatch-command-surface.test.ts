@@ -124,6 +124,17 @@ function writeRetry(): DispatchWriteRetry {
   };
 }
 
+const PROJECT_DOCUMENT_ID = "bbbbbbbb-0000-4000-8000-000000000002";
+function projectDocumentBody(project = "DSP", name = "guide.md") {
+  return {
+    ...artifactBody(name),
+    id: PROJECT_DOCUMENT_ID,
+    issue_key: null,
+    project,
+    slug: name.replace(/\.[^.]+$/, ""),
+  };
+}
+
 /** The fake Dispatch: one fixed answer per route every command here reaches. `body` is what the
  *  request carried, which the one route that answers with the caller's own text reads. */
 function answerFor(method: string, pathname: string, body?: unknown): Response {
@@ -147,6 +158,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
       return response([{ key: "DSP", name: "Dispatch", created_at: AT }]);
     case "POST /api/v1/projects":
       return response({ key: "CORE", name: "Core", created_at: AT }, 201);
+    case "POST /api/v1/priorities":
+      return response({ id: "priority", title: "A priority" }, 201);
     case "GET /api/v1/priorities":
       return response(prioritiesBody());
     case "GET /api/v1/search":
@@ -193,6 +206,9 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         asks: [],
       });
   }
+  if (segments[2] === "results" && rest === "retract") {
+    return response({ result_id: UUID, reason: "Superseded.", created_at: AT, actor }, 201);
+  }
   if (segments[2] === "agents" && segments.length >= 4) {
     if (rest === "open-asks") {
       return response({
@@ -219,6 +235,13 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
   if (segments[2] === "issues" && segments.length >= 4) {
     if (rest === "" && (method === "GET" || method === "PATCH")) {
       return response(issueBody(segments[3]));
+    }
+    if (rest === "status-change" && method === "POST") {
+      const sent = JSON.parse(String(body)) as { status: string };
+      return response({
+        changed: [{ key: segments[3], status: sent.status, parent: null }],
+        issue: { ...issueBody(segments[3]), status: sent.status },
+      });
     }
     if (rest === "claim") {
       return response({
@@ -265,7 +288,10 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest === "steps") return response(stepsBody());
   }
   if (segments[2] === "artifacts" && segments.length >= 4) {
-    if (rest === "" && method === "GET") return response(artifactBody("spec.md"));
+    if (rest === "" && method === "GET")
+      return response(
+        segments[3] === PROJECT_DOCUMENT_ID ? projectDocumentBody() : artifactBody("spec.md")
+      );
     if (rest === "text") return response({ markdown: "# Spec\n", version: 1 });
     if (rest === "blocks") return response([]);
     if (rest === "edits") return response({ applied: 1, version: versionBody(), changed: true });
@@ -296,6 +322,10 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         refuses_approval: false,
       });
     }
+    if (rest === "comments" && method === "POST")
+      return response({ ...commentBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
+    if (rest === "asks" && method === "POST")
+      return response({ ...askBody(), issue_key: null, artifact_id: PROJECT_DOCUMENT_ID }, 201);
     if (rest === "plan-reviews") return response(planReviewBody(), 201);
     if (rest === "versions/2/reviews" && method === "POST") return response(reviewBody(), 201);
     if (rest === "suggestions") {
@@ -338,13 +368,35 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
     if (rest.startsWith("followers")) return new Response(null, { status: 204 });
   }
   if (segments[2] === "messages" && segments.length >= 4) {
+    if (rest === "reply" && method === "POST") {
+      const sent = JSON.parse(String(body)) as { body: string };
+      return response(
+        { ...messageBody(), issue_key: null, in_reply_to: UUID, body: sent.body },
+        201
+      );
+    }
     if (rest === "") return response(messageBody());
   }
   if (segments[2] === "projects" && segments.length >= 4) {
+    if (rest === "artifacts/guide") return response(projectDocumentBody(segments[3]));
+    if (rest === "artifacts" && method === "POST")
+      return response(
+        { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
+        201
+      );
+    if (rest === "results" && method === "POST")
+      return response(
+        { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
+        201
+      );
     if (rest === "related") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
     if (rest === "architecture-sources") return response([architectureSource()]);
+    if (rest === "architecture-sources/sync" && method === "POST")
+      return response([architectureSource()]);
+    if (rest.startsWith("architecture-sources/") && method === "DELETE")
+      return new Response(null, { status: 204 });
     if (rest.startsWith("architecture-sources/")) return response(architectureSource());
     // `dispatch spec-source --action add`: the repository named a spec source on the branch the
     // call sent.
@@ -358,6 +410,8 @@ function answerFor(method: string, pathname: string, body?: unknown): Response {
         )
       );
     }
+    if (rest.startsWith("spec-sources/") && method === "DELETE")
+      return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
     if (rest === "plans") return response(plansBody());
     if (rest === "proven-sessions") return response(projectBody(method === "PUT"));
@@ -428,6 +482,176 @@ function recordRequest(url: string, init: RequestInit | undefined): RecordedRequ
     body,
   };
 }
+
+const writeCommands = [
+  "dispatch_issue",
+  "dispatch_issue_update",
+  "dispatch_claim",
+  "dispatch_project",
+  "dispatch_project_update",
+  "dispatch_architecture_sync",
+  "dispatch_architecture_source",
+  "dispatch_spec_source",
+  "dispatch_ask",
+  "dispatch_edit_ask",
+  "dispatch_resolve_ask",
+  "dispatch_answer",
+  "dispatch_follow",
+  "dispatch_unfollow",
+  "dispatch_comment",
+  "dispatch_suggest",
+  "dispatch_resolve_comment",
+  "dispatch_edit_comment",
+  "dispatch_delete_comment",
+  "dispatch_edit_message",
+  "dispatch_delete_message",
+  "dispatch_message",
+  "dispatch_send_to_agent",
+  "dispatch_doc_edit",
+  "dispatch_request_approval",
+  "dispatch_plan_approve",
+  "dispatch_review",
+  "dispatch_result",
+  "dispatch_deploy",
+  "dispatch_artifact",
+  "dispatch_handoff_write",
+  "dispatch_lens",
+  "dispatch_finding",
+  "dispatch_risk",
+  "dispatch_constraint",
+  "dispatch_pointer",
+  "dispatch_state",
+  "dispatch_settle",
+  "dispatch_premortem_convert",
+  "dispatch_api",
+] as const;
+
+const writeVariants = [
+  { tool: "dispatch_claim", args: { issue: ISSUE, release: true } },
+  { tool: "dispatch_project_update", args: { project: "CORE", proven_sessions: "off" } },
+  { tool: "dispatch_architecture_sync", args: { project: "CORE" } },
+  {
+    tool: "dispatch_architecture_source",
+    args: { project: "CORE", action: "remove", repo: "acme/infra" },
+  },
+  { tool: "dispatch_spec_source", args: { project: "CORE", action: "remove", repo: "acme/app" } },
+  { tool: "dispatch_follow", args: { comment: UUID } },
+  { tool: "dispatch_unfollow", args: { ask: UUID } },
+  { tool: "dispatch_message", args: { in_reply_to: UUID, body: "A direct reply." } },
+  { tool: "dispatch_comment", args: { issue: ISSUE, reply_to: UUID, body: "A thread reply." } },
+  { tool: "dispatch_comment", args: { issue: ISSUE, reply_to_ask: UUID, body: "An ask reply." } },
+  {
+    tool: "dispatch_comment",
+    args: { project: "DSP", artifact: "guide", body: "Document feedback.", quote: "Spec" },
+  },
+  {
+    tool: "dispatch_ask",
+    args: {
+      project: "DSP",
+      artifact: "guide",
+      question: "Which guide section should change?",
+      anchor: { artifact: "guide", quote: "Spec" },
+    },
+  },
+  {
+    tool: "dispatch_artifact",
+    args: { project: "DSP", name: "new-guide.md", content: "# Guide\n" },
+  },
+  {
+    tool: "dispatch_doc_edit",
+    args: {
+      project: "DSP",
+      artifact: "guide",
+      ops: [{ op: "replace", find: "Spec", with: "Guide" }],
+    },
+  },
+  { tool: "dispatch_result", args: { retract: UUID, reason: "Superseded." } },
+  {
+    tool: "dispatch_result",
+    args: { project: "DSP", check: "ci/one", verdict: "pass", commit: "a".repeat(40) },
+  },
+  {
+    tool: "dispatch_issue_update",
+    args: { issue: ISSUE, status: "in_progress", include_parent: true },
+  },
+  {
+    tool: "dispatch_api",
+    args: {
+      path: "/api/v1/priorities",
+      method: "POST",
+      body: JSON.stringify({ kind: "company", title: "A priority" }),
+    },
+  },
+];
+
+test("every write reports recipients", async () => {
+  const recorded = new Set<string>();
+  const calls = [
+    ...dispatchToolSpecs.map((spec) => ({ tool: spec.name, args: { ...spec.example } })),
+    ...writeVariants,
+  ];
+  for (const call of calls) {
+    for (const known of [true, false, undefined]) {
+      let storesWork = false;
+      const fetchImpl = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const method = init?.method ?? "GET";
+        const pathname = new URL(String(url)).pathname;
+        const answer = answerFor(method, pathname, init?.body);
+        const records =
+          method !== "GET" &&
+          !pathname.includes("/markdown/") &&
+          !pathname.endsWith("/related") &&
+          !pathname.endsWith("/dry-run");
+        if (!records) return answer;
+        storesWork = true;
+        recorded.add(call.tool);
+        if (known === undefined) return answer;
+        const recipients = { known, items: [], event_ids: [] };
+        if (answer.status === 204) return response({ value: null, write_recipients: recipients });
+        const body = await answer.json();
+        return response(
+          Array.isArray(body)
+            ? { value: body, write_recipients: recipients }
+            : { ...body, write_recipients: recipients },
+          answer.status
+        );
+      });
+      const result = await executeDispatchTool({
+        tool: call.tool,
+        args: call.args,
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: SESSION,
+        config,
+        env: {},
+        exec,
+        fetchImpl: fetchImpl as typeof fetch,
+        writeRetry: writeRetry(),
+      });
+      if (!storesWork) continue;
+      expect(result.refused, call.tool).not.toBe(true);
+      if (known === undefined) {
+        expect(result.text, call.tool).not.toContain("Recipients:");
+        expect(result.details, call.tool).not.toHaveProperty("write_recipients");
+      } else {
+        expect(result.details, call.tool).toHaveProperty("write_recipients.known", known);
+        if (
+          call.tool === "dispatch_api" ||
+          (call.tool === "dispatch_result" && "project" in call.args)
+        ) {
+          expect(JSON.parse(result.text), call.tool).toHaveProperty(
+            "write_recipients.known",
+            known
+          );
+        } else
+          expect(result.text, call.tool).toContain(
+            known ? "Recipients: nobody." : "Recipients: unknown"
+          );
+      }
+    }
+  }
+  expect([...recorded].sort()).toEqual([...writeCommands].sort());
+});
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {
   const requests: RecordedRequest[] = [];

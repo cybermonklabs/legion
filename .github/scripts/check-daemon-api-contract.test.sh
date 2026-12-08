@@ -276,6 +276,28 @@ put "$root" packages/daemon/.changes/unreleased/new.yaml \
 commit "$root"
 passes "$root" "a fragment that names contract 2 and an entry id"
 
+root=$(repository fragment-entry-id)
+for words in \
+  'daemon API contract entry is 20261126000000' \
+  'daemon API contract entry stays 20261126000000' \
+  'daemon API contract entry moves to 20261126000000' \
+  'daemon API contract 20261126000000' \
+  'contracts 2 and 20261126000000'; do
+  put "$root" packages/daemon/.changes/unreleased/new.yaml "kind: Added
+body: The $words."
+  commit "$root"
+  passes "$root" "a fragment that names $words"
+done
+
+root=$(repository fragment-entry-number)
+put "$root" packages/daemon/.changes/unreleased/new.yaml \
+  $'kind: Added\nbody: The daemon API contract entry is 3; entry 20261126000000 adds a key.'
+commit "$root"
+run_check "$root"
+refused "a fragment that calls contract 3 an entry"
+check "refuses the contract number beside the entry id" \
+  "$(contains "$out" '^::error file=packages/daemon/.changes/unreleased/new.yaml::.*names daemon API contract 3, above L = 2')"
+
 root=$(repository fragment-above)
 put "$root" packages/daemon/.changes/unreleased/new.yaml $'kind: Added\nbody: |-\n  Declares daemon API\n  CONTRACT 3.'
 commit "$root"
@@ -283,7 +305,6 @@ run_check "$root"
 refused "a fragment that names contract 3, wrapped and in capitals"
 check "names the file, the line, the number and L" \
   "$(contains "$out" '^::error file=packages/daemon/.changes/unreleased/new.yaml::packages/daemon/.changes/unreleased/new.yaml:4: names daemon API contract 3, above L = 2')"
-check "says to name the entry id" "$(contains "$out" 'name the entry by its id')"
 
 root=$(repository fragment-list)
 put "$root" packages/pi-legion/.changes/unreleased/new.yaml $'kind: Fixed\nbody: Callers at contracts 1 and 3 read it.'

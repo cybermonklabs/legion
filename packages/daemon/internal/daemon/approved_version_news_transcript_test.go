@@ -381,15 +381,13 @@ var (
 // sessionsVersion2 is a text naming version 2 of a document as a word of its own.
 var sessionsVersion2 = regexp.MustCompile(`(?i)\b(version\s*2|v2)\b`)
 
-// sessionsParentReviewLine returns the first line of the review a4 posts as the parent,
-// in the form step 3 of skill://legion-architect/references/decomposition.md gives.
+// sessionsParentReviewLine is the proof's parent-approval marker.
 func sessionsParentReviewLine(child, parent string) string {
 	return fmt.Sprintf("Spec review of version 1 of the spec of the child issue that builds a reader that pages (dispatch://%s), by the architect of the parent issue that delivers that reader (dispatch://%s): approved", child, parent)
 }
 
 // sessionsApprovedReview returns the first comment on child that approves version 2 of its
-// Verification document, or "" if none does. The parent architect's approval line uses the
-// plain-words form in skill://legion-architect/references/decomposition.md, "Reviewing a child's spec":
+// Verification document, or "" if none does. The proof's parent uses this form:
 //
 //	Spec review of version <n> of the spec of <child description> (dispatch://<child>), by <parent description> (dispatch://<parent>): approved
 //
@@ -627,8 +625,7 @@ func sessionsNamesChange(text string, change ...string) bool {
 // sessionsContractRefusal is the refusal the plugin's daemon client throws when the daemon answers
 // a route with a body the daemon API contract does not describe (LegionDaemonContractError,
 // packages/pi-shared/src/daemon-client.ts), to the end of its line: the route, the status and the
-// field that is wrong. A prompt quotes the clause without a route and a status
-// (prompts/go/worker-common.md), so a session that read its prompt back holds no such line.
+// field that is wrong.
 var sessionsContractRefusal = regexp.MustCompile(`[A-Z]+ /\S* answered \d+ with a body the daemon API contract does not describe: [^\n]*`)
 
 // refusedByContract is the first refusal of a daemon answer (sessionsContractRefusal) that a tool

@@ -67,7 +67,8 @@ func TestMigrationDeliveryBranchKeepsEachDeliveryAndItsWayBackTakesTheBranchOff(
 	}
 	// The claim is written as the release before writes it, naming each column it writes: this
 	// release's PutClaim names columns later migrations add (claims.starting_since,
-	// claims.launch_failure_times).
+	// claims.launch_failure_times, claim_launches.role_profile), which a store at this schema does
+	// not hold.
 	c := tmuxClaim("legion-LEGION-214-implementer")
 	if _, err := store.pool.Exec(ctx, `insert into claims (token, project, tree, issue, role, generation, session, session_file, state,
 		launch_failures, prompt_failures, prompt_retires, uncertain_streak)

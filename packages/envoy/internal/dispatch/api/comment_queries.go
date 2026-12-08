@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -272,6 +274,15 @@ func commentHasOwner(comment model.Comment, owner owner) bool {
 type commentRead struct {
 	Comment shapedComment   `json:"comment"`
 	Replies []shapedComment `json:"replies"`
+	// ReplacedSession names the first recipient only for the requested role attempt.
+	ReplacedSession string `json:"replaced_session,omitempty"`
+}
+
+type commentReadQuery struct {
+	AsOf            string `query:"as_of"`
+	DeliverySession string `query:"delivery_session"`
+	DeliveryTarget  string `query:"delivery_target"`
+	DeliveryAttempt int    `query:"delivery_attempt"`
 }
 
 func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
@@ -287,7 +298,75 @@ func (s *server) getComment(w http.ResponseWriter, r *http.Request) {
 		s.writeHandlerError(w, r, err)
 		return
 	}
+	read.ReplacedSession, err = s.commentDeliveryPredecessor(r, read.Comment)
+	if err != nil {
+		s.writeHandlerError(w, r, err)
+		return
+	}
 	WriteJSON(w, http.StatusOK, read)
+}
+
+// commentDeliveryPredecessor reads the authority for one accepted attempt at the current time.
+// The attempt keeps its original recipient. Holding its role now is not proof of a handover.
+func (s *server) commentDeliveryPredecessor(r *http.Request, comment shapedComment) (string, error) {
+	if r.URL.RawQuery == "" {
+		return "", nil
+	}
+	if _, historical := asof.CutFrom(r.Context()); historical {
+		return "", nil
+	}
+	query := r.URL.Query()
+	session, target := query.Get("delivery_session"), query.Get("delivery_target")
+	attempt, err := strconv.Atoi(query.Get("delivery_attempt"))
+	if session == "" || target == "" || err != nil || attempt < 1 {
+		return "", nil
+	}
+	route, err := model.ParseRoute(target)
+	if err != nil || route.Kind != "role" {
+		return "", nil
+	}
+	actor, _, err := s.optionalActor(r)
+	if err != nil || !actor.Proven || actor.Kind != "session" || actor.ID != session {
+		return "", err
+	}
+	principal := s.callerPrincipal(r)
+	if principal == "" {
+		return "", nil
+	}
+	for _, delivery := range comment.Deliveries {
+		old := delivery.SessionID
+		if delivery.Target != target || delivery.Attempt != attempt {
+			continue
+		}
+		if delivery.State == model.DeliveryStatePending {
+			return "", errorf(apicode.EnvoyUnavailable, "Dispatch is still recording delivery attempt %d", attempt)
+		}
+		if old == nil || *old == session || !model.DeliveryTaken(delivery.State) {
+			return "", nil
+		}
+		holder, err := s.lookUpRoleHolderReply(r.Context(), target, old, actor, principal)
+		if err != nil {
+			return "", err
+		}
+		if !holder.allows(target) {
+			// The role may have moved after the relay chose this session. Retry so the
+			// relay can send the kept frame to the new holder.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener does not name this session as the current role holder")
+		}
+		successors, err := s.deps.Envoy.Successors(r.Context(), *old)
+		if errors.Is(err, dispatchenvoy.ErrUnavailable) || successors.ReadPending {
+			return "", errorf(apicode.EnvoyUnavailable, "the listener could not yet confirm the role delivery handover")
+		}
+		if err != nil || (successors.Principal != "" && successors.Principal != principal) {
+			return "", nil
+		}
+		if !slices.Contains(successors.Successors, session) || successors.Principal == "" {
+			// A role's kept frames may arrive before the same-principal handover record.
+			return "", errorf(apicode.EnvoyUnavailable, "the listener has not confirmed the role delivery handover")
+		}
+		return *old, nil
+	}
+	return "", nil
 }
 
 // readCommentThread is the comment id names with its mentions, its delivery attempts and its

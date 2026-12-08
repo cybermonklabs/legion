@@ -336,27 +336,6 @@ func TestEveryLaunchCarriesTheNatsSeedTheDaemonResolved(t *testing.T) {
 	}
 }
 
-// A default operator claim has no arbitrary prompt file. It must receive the shared role prompt
-// followed by the Go daemon parts, the role's own and the one every architect shares, so tmux can
-// concatenate them before addressing and deployment instructions into its single OMP flag.
-func TestRunLaunchesTheComposedGoRolePromptWhenSpawnHasNoPromptFile(t *testing.T) {
-	t.Parallel()
-	cfg := testConfig(t)
-	rt := fake.NewRuntime()
-	d := startDaemon(t, cfg, fakeRuntime(rt, &built{}))
-
-	token := d.spawn(api.SpawnRequest{Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleArchitect})
-	spec := lastLaunch(t, rt, token)
-	want := []string{
-		filepath.Join(cfg.StateDir, "prompts", "shared", "architect-root.md"),
-		filepath.Join(cfg.StateDir, "prompts", "go", "architect-root.md"),
-		filepath.Join(cfg.StateDir, "prompts", "go", "architect-common.md"),
-	}
-	if !reflect.DeepEqual(spec.Prompt.RolePromptPaths, want) {
-		t.Fatalf("RolePromptPaths = %q, want %q", spec.Prompt.RolePromptPaths, want)
-	}
-}
-
 // One claim from its spawn to a relaunch, through every source that feeds its machine: the
 // operator's routes, the agent's routes, the worker stream's events (the hello, the turn, the
 // late refusal), and the runtime's sweep.

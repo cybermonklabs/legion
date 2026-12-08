@@ -2239,6 +2239,18 @@ type VolumeNearFull struct {
 
 func (f VolumeNearFull) namedIssue() (string, bool) { return f.Issue, true }
 
+// ClaimLaunched is a process that actually started, before its registration or ready.
+// Profile belongs to this generation's launch spec; it is never read from current settings.
+// The launch row and any step-run boundary are recorded together when this fact applies.
+type ClaimLaunched struct {
+	Issue      string
+	Claim      claim.Token
+	Generation uint64
+	Profile    string
+}
+
+func (f ClaimLaunched) namedIssue() (string, bool) { return f.Issue, true }
+
 // ClaimReady is a claim ready to be prompted, from either of two sources: the supervision
 // observation of a launch's ready, its agent having taken its Envoy role and said it can be
 // prompted (workflowRuntime.applyTerminal), and a start the outbox runs that finds an architect
@@ -2939,8 +2951,7 @@ func ChildNotAdoptable(key, tree, reason string) *Refusal {
 }
 
 // NotCurrentPhase is the 409 HANDOFF_NOT_CURRENT_PHASE refusal of a completion from role, which
-// does not work p, the phase issue stands in: the code every phase worker's prompt names for a
-// completion of a phase it no longer works (prompts/go/worker-common.md). The workflow's handoff
+// does not work p, the phase issue stands in. The workflow's handoff
 // answers it for such a completion it does not record (its leftItsPhase), and the entry fence
 // (EntryFence) for one whose entry differs from the role's phases row, which the completion route
 // judges before the fact (api's answerCompletion) and the workflow's handoff again under the

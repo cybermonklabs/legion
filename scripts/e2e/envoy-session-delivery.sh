@@ -19,7 +19,7 @@
 #        the checkout (`packages/claude-envoy/scripts/build.ts --out` into the run's directory: a
 #        pull request's tree carries no fresh dist/) as
 #        packages/daemon/internal/runtime/tmux/claude.go configures it (an MCP config naming
-#        dist/envoy-channel.js, both plugin directories, LEGION_CLAUDE_INBOX).
+#        dist/envoy-channel.js, the plugin directories use_plugins names, LEGION_CLAUDE_INBOX).
 #
 # Listener `dispatch` names Dispatch's principal (ENVOY_DISPATCH_PRINCIPAL,
 # system:serviceaccount:e2e:dispatch) and verifies tokens from packages/envoy/cmd/dev-oidc-issuer.
@@ -809,12 +809,21 @@ elif [[ -n "$serve" ]]; then
   note "Dispatch's web app built into $web_dist"
 fi
 # use_plugins PI_JS CLAUDE_DIR: what the next start_pi and start_cc load. The Claude Code plugin
-# directories and the MCP config name the directory, so both follow it.
+# directories and the MCP config name the directory, so both follow it. A build from this layout on
+# holds each role's generated plugins under legion/roles/<role>/<plugin>, of which a session loads
+# the implementer's (claudelaunch.RolePluginDirs); an earlier build's legion/ is one plugin.
 use_plugins() {
+  local plugin
   pi_plugin=$1
   claude_plugin=$2
   plugin_dirs=(--plugin-dir "$claude_plugin")
-  [ -d "$claude_plugin/legion" ] && plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
+  if [ -d "$claude_plugin/legion/roles" ]; then
+    for plugin in legion superpowers compound-engineering; do
+      plugin_dirs+=(--plugin-dir "$claude_plugin/legion/roles/implementer/$plugin")
+    done
+  elif [ -d "$claude_plugin/legion" ]; then
+    plugin_dirs+=(--plugin-dir "$claude_plugin/legion")
+  fi
   return 0
 }
 # --resume-plugins-from: the sessions start on <rev>'s plugins and are resumed on this run's, so

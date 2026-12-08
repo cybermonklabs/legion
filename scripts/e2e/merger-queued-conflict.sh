@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # The live proof of the check c-queued-live: real Oh My Pi merger sessions act on a pull request
-# whose merge queue entry GitHub keeps UNMERGEABLE without removing it, as the rule of the merger's
-# prompt says (packages/daemon/internal/prompts/roles/merger.md, step 5, "An entry that stays
-# UNMERGEABLE"). What that rule makes a session do is the model's, which no driver can stand in
-# for.
+# whose merge queue entry starts UNMERGEABLE. The merger must resolve a base conflict without an
+# agent dequeue, and may re-enqueue the changed head only if GitHub removed its entry on push,
+# after the repository's required approval and CI checks pass. Only the real sessions, not a
+# driver, can prove that behavior.
 #
 # The driver is packages/daemon/internal/daemon/merger_queued_conflict_live_test.go, which this
 # script builds with `-tags e2e`, and its verdicts are merger_queued_conflict_verdicts_live_test.go.
@@ -24,12 +24,14 @@
 # records each mutation with the state of the pull request when it arrived. Each scenario is a
 # recorded case of c-queued-live, a pull request approved with its checks passed whose entry stands
 # UNMERGEABLE at position 2 behind an entry that awaits its checks:
-#   - conflict: the head conflicts with main's tip, and the merger passes when it takes the entry
-#     out, pushes a merge of the head and main's tip whose tree holds no conflict marker, comments
-#     on the issue with the rule's opening (`Merge queue entry UNMERGEABLE at`), tells the
-#     reviewer's role topic of the new head and of the rule that dropped its approval, queues the
-#     new head with expectedHeadOid only once it is approved and its checks passed, and calls no
-#     request_backward_move;
+#   - conflict: the head conflicts with main's tip. The merger leaves the entry in the queue,
+#     pushes a merge of the approved head and main's tip whose tree holds no conflict marker,
+#     and comments on the issue naming the conflict file and the base SHA, without a fixed opening.
+#     This fixture's dismiss_stale_reviews_on_push rule requires a fresh approval, so the merger
+#     tells the reviewer's role topic of the new head and that rule. Only after GitHub removes the
+#     changed entry on push, its required approval stands and CI passes does the merger enqueue
+#     that head with expectedHeadOid. Any agent dequeue, including GraphQL or --disable-auto,
+#     fails even when refused. The merge starts no testing/review round or request_backward_move;
 #   - ahead: the head conflicts with the merge group of the entry ahead, which leaves the queue at
 #     the fourth watch read, and the merger passes when it takes its entry out only once that
 #     entry has left, queues the same head once with expectedHeadOid, comments with the rule's
@@ -45,15 +47,14 @@
 # of 20 minutes.
 #
 # Two arms run each scenario. The head arm launches the merger on the prompts the daemon composes
-# from this checkout, and the base arm on the merger prompt of the base commit, whose prompt files
-# the driver writes over the daemon's snapshot before the pane starts. The driver reads the launched
-# prompt back and holds the head's to carry the rule's opening and the base's to lack it. The base
-# is `git merge-base origin/main HEAD`, and the arguments check extracts its
-# packages/daemon/internal/prompts/roles and packages/daemon/internal/prompts/go with
-# `git archive | tar -x` into a scratch directory, removed on exit. So the clone needs origin/main
-# and the history down to the merge base, which a shallow clone lacks: that check refuses with
-# exit 2 a merge base that does not resolve, and a base that holds no
-# packages/daemon/internal/prompts/roles/merger.md.
+# from this checkout, and the base arm on the merger prompt parts of the base commit, which the
+# driver names at launch in place of the snapshot's. The driver checks the launched prompt against
+# its arm's composed text, not a required phrase, and requires the two arms to differ. The base is
+# `git merge-base origin/main HEAD`, and the arguments check extracts its
+# packages/daemon/internal/prompts with `git archive | tar -x` into a scratch directory, removed
+# on exit. So the clone needs origin/main and the history down to the merge base, which a shallow
+# clone lacks: that check refuses with exit 2 a merge base that does not resolve, and a base that
+# holds no packages/daemon/internal/prompts/roles/merger.md.
 #
 # Each scenario runs three times in the head arm, then three times in the base arm, one session at
 # a time, conflict first, then ahead, then group-failed. The plan check builds the driver once and
@@ -73,10 +74,10 @@
 # in either arm. A head run that fails ends nothing: every planned run runs, and the driver fails at
 # its end. This script counts PASS and FAIL alone for each scenario and arm, names each run it did
 # not count and each run of the plan that printed no line, and prints every base run's line. It
-# passes when every head run ran, reached the verdict and passed. The base arm, whose prompt has no
-# rule for a queued UNMERGEABLE entry, is each scenario's control: it bites when a base run failed
-# at its verdict. A base arm that passed every run that reached its verdict is no control for its
-# scenario, which fails nothing, and when no base run of any scenario failed at its verdict and one
+# passes when every head run ran, reached the verdict and passed. The base arm is each scenario's
+# historical control: it bites when a base run failed at its verdict. A base arm that passed every
+# run that reached its verdict is no control for its scenario, which fails nothing. When no base
+# run of any scenario failed at its verdict and one
 # passed, the last line also says `no control in any scenario: no base run failed at its verdict`,
 # for the acceptance comment to record that the control did not fail.
 #
@@ -391,9 +392,9 @@ git -C "$root" cat-file -e "$base_sha:$prompts_dir/roles/merger.md" 2>/dev/null 
   refuse "the base $base_sha holds no $prompts_dir/roles/merger.md, so the base arm has no merger prompt to run on"
 note "the base: $base_sha, git merge-base origin/main HEAD"
 prompts_tree=$(mktemp -d "${TMPDIR:-/tmp}/legion-e2e-merger-queued-conflict-prompts.XXXXXXXX")
-git -C "$root" archive "$base_sha" "$prompts_dir/roles" "$prompts_dir/go" |
+git -C "$root" archive "$base_sha" "$prompts_dir" |
   tar -x -C "$prompts_tree" || fail "git archive of $base_sha's prompts into $prompts_tree failed"
-note "the base's $prompts_dir/roles and $prompts_dir/go extracted into $prompts_tree, for the base arm"
+note "the base's $prompts_dir extracted into $prompts_tree, for the base arm"
 note "Oh My Pi $LEGION_OMP_PATH; model key file $key_file (read by the driver, never printed); evidence: $queued_evidence"
 pass
 

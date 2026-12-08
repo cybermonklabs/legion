@@ -124,7 +124,7 @@ CORRECTION = re.compile(r"^//\s+Correction:")
 # range), whatever the case. The one number is also named with the verbs the repository's
 # fragments use, `contract is <n>`, `contract stays <n>` and `contract moves to <n>`, and with up to
 # three words before the verb that say which number it is (`contract fixture is <n>`, `contract
-# this plugin declares is <n>`): a fragment that says its number so names it as surely.
+# this plugin declares is <n>`). Fourteen-digit values are entry ids, not contract numbers.
 # check-fragment-contracts.sh reads fragments with the same pattern.
 NAMED = re.compile(
     r"\bcontract(?:(?:\s+[a-z]+){0,3}?\s+(?:is|stays|moves\s+to))?\s+(\d+)"
@@ -494,6 +494,8 @@ def named(text: str) -> list[tuple[int, int, int]]:
     for match in NAMED.finditer(text):
         group = 1 if match.group(1) is not None else 2
         for number in re.finditer(r"\d+", match.group(group)):
+            if len(number.group()) == 14:
+                continue
             at = match.start(group) + number.start()
             found.append((int(number.group()), at, text.count("\n", 0, at) + 1))
     return found

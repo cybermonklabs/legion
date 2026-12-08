@@ -173,9 +173,9 @@ import type {
  * start is not coming: the start claim refused before the send (`/legion-controller-start`'s or
  * `/legion-claim-controller`'s), the start's send failing, and the session changing before the
  * send. A sent mark goes on those facts too, and holds nothing once `STARTUP_TURN_CAP_MS` has
- * passed since its send (that cap's own doc says why it stays). A daemon-launched controller has
- * no unsent mark: its Legion entry marks nothing at `session_start` and marks the start sent only
- * right before it reports ready, so a claim of its that never answers leaves no mark at all. An
+ * passed since its send (that cap's own doc says why it stays). A rebuilt daemon-launched
+ * controller marks its start due before claiming the role, then marks it sent before ready.
+ * A legacy controller marks only the send. If the claim fails, the daemon relaunches it. An
  * operator's controller whose claim never answers, or whose start command never runs, holds its
  * startup cards until the operator's own first turn: the person at that terminal is the one who
  * can act on either. An idle check while the mark holds keeps the phase and the seen startup

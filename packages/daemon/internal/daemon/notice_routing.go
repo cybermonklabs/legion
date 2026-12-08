@@ -32,6 +32,26 @@ func parseNoticeSummary(summary string) (record.NoticeKind, string, bool) {
 
 const noticeSummarySeparator = " on "
 
+// noticeOrigin is the origin every controller notice the outbox publishes carries (markedNotice).
+const noticeOrigin = "daemon"
+
+// markedNotice is a controller notice as the outbox publishes it:
+// the notice, with `"origin": "daemon"`, its class (record.NoticeClass), and `key`, the outbox key
+// it was published under (record.OutboxKey), at the payload's top level. The class is `wake` or
+// `escalation`, or `alert` from a daemon whose alert route has no topic; once the route has one,
+// an alert reaches no controller (controllerNotice). The delivery is a hint and no proof: the
+// controller's plugin reads the notice under `key` back from the daemon with its controller grant
+// and shows the notice the daemon answers, never the hint's own body, so a session that copies
+// this shape delivers nothing. The mark is added at the publish, so a row an earlier release
+// queued is marked too and the stored row's shape does not move.
+// packages/contracts/fixtures/daemon-notice holds the published texts, which pi-envoy's tests read.
+type markedNotice struct {
+	record.Notice
+	Origin string             `json:"origin"`
+	Class  record.NoticeClass `json:"class"`
+	Key    string             `json:"key"`
+}
+
 // errNoticeWaits is a notice held for its architect: the architect holds no role while its claim
 // can hold it again, or an earlier notice held for the same architect has not gone yet, and a later
 // one must not overtake it. The row is tried again on the outbox's backoff, logged once, or,

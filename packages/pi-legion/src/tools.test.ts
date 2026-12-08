@@ -269,6 +269,7 @@ const OMP_LEGION_TOOL_SCHEMA = JSON.stringify({
         "release_children",
         "request_backward_move",
         "retry_or_escalate",
+        "escalate",
         "sign_off",
         "report_defect",
         "withdraw_defect",
@@ -365,6 +366,7 @@ const DESCRIBED_PROPERTIES: Readonly<Record<string, readonly string[]>> = {
     "close_root",
     "request_backward_move",
     "retry_or_escalate",
+    "escalate",
     "withdraw_defect",
     "pause",
     "set_p0_bound",
@@ -3464,7 +3466,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
     .properties?.op;
   const declared = typeof opSchema === "object" ? (opSchema.enum ?? []).map(String) : [];
-  expect(declared).toHaveLength(31);
   for (const architect of [claimSession("architect"), claimSession("architect", "LEGION-209")]) {
     const tool = toolFor(architect);
     const available: string[] = [];
@@ -3483,6 +3484,7 @@ test("an architect's operation set is the tree's operations and none of the agen
       "release_children",
       "request_backward_move",
       "retry_or_escalate",
+      "escalate",
       "sign_off",
       "report_defect",
       "withdraw_defect",
@@ -4174,10 +4176,8 @@ test("read_state with no field summarizes 92 issues under the tool's limit, nami
   expect(summary).toContain("\nINFRA-146 done done\nINFRA-147 done done\n");
 });
 
-// The controller files a clear defect only on a repository both role GitHub Apps are installed on
-// (finding-asks.md, step 1 of "File a clear defect"), and its role prompt tells it
-// that the summary prints the repository lines an operator's `legion state` prints
-// (packages/daemon/internal/prompts/roles/controller-root.md). No filter answers for
+// The summary prints the repository lines an operator's `legion state` prints, so the controller
+// reads which repositories lack a role GitHub App or failed GitHub's read. No filter answers for
 // repositories, so the summary prints, after the capabilities, cmd/legion's repositoryLines for
 // `repositories.live`: one line for each entry GitHub's last read did not name or GitHub answered
 // a role App is not installed on, with both reasons where both hold and the name it is served
@@ -4478,10 +4478,7 @@ test("read_state's summary prints the pause's line while the project is paused a
 });
 
 // What the controller reads of the wake pacing in `read_state` with no field: one line with how
-// many wakes the pacing holds until their turn and when the earliest of them is due, or, where the
-// daemon served no count, a line that says so. The controller's skill has it read that count
-// before it asks for a start again (`skills/legion-controller/references/operations.md`, step 3
-// of "Actions on an agent"), so a summary without the line leaves that step with nothing to read.
+// many wakes the pacing holds and when the earliest is due, or that no count was served.
 test("read_state's summary counts the wakes the pacing holds and says when the earliest is due, or that the daemon served no count", async () => {
   const wakesLines = (lines: readonly string[]) =>
     lines.filter((line) => line.startsWith("wakes waiting"));

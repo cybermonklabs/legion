@@ -530,9 +530,8 @@ func (v settledView) line() string {
 // that fails again leaves such a settlement: `gh run rerun --failed` runs the failed job again
 // with the jobs that depend on it, which skip again under new run ids; a full re-run gives each
 // skipped job a new run; and a review or an edit can land while the re-run runs. The worker that
-// re-ran the red check is woken by that settlement (wakeOnSettlement), as
-// skills/legion-worker/references/results.md says it is, even where its line, which keeps the
-// failed check's word, is told's already, so that tellChecks tells it to no role.
+// re-ran the red check is woken by that settlement (wakeOnSettlement), even where its line, which
+// keeps the failed check's word, is told's already, so that tellChecks tells it to no role.
 //
 // A settlement in which no run changed - a newer generation of the same runs, or one whose commit
 // statuses the decoder could not read - is never this, and neither is one whose only change is
@@ -1285,9 +1284,7 @@ func (e *Engine) reviewHead(review intake.PullRequestReview) string {
 	return review.CommitID
 }
 
-// The fact that wrote a review-stuck notice, its summary. The architect prompt
-// (prompts/go/architect-common.md) reads a notice the reviewer's completion or answer wrote after
-// the architect asked as the reviewer answering, and every other as news about the round.
+// The fact that wrote a review-stuck notice, its summary.
 const (
 	byCompletion       = "the reviewer's completion"
 	byAnswer           = "the reviewer's review"
@@ -1999,9 +1996,10 @@ func taskSentence(w Walk) string {
 }
 
 // recordRound counts the task of w, the walk the move reads, one more review round, which only a
-// review that requested changes ends, and tells the architect and prompts the agents of the task
-// once for each value review_round_cap holds, its notice naming the task before its reason
-// (taskLabel). The counts are the task's, where recordPass keeps them. The move's own pair and the
+// review that requested changes ends. From review_round_cap on it tells the architect at each
+// counted round with a pr-blocked notice, which names the task before its reason (taskLabel), and
+// posts the cap's message on the issue and prompts the agents of the task once for each value the
+// cap holds. The counts are the task's, where recordPass keeps them. The move's own pair and the
 // deployment's hooks are counted where every backward move passes (recordPass), so a round and a
 // move are counted apart: this one is the cap's, and everything it writes it writes in the move's
 // own transaction. The cap's message on the issue keeps its fixed start, which a reader of a fleet
@@ -2015,23 +2013,32 @@ func taskSentence(w Walk) string {
 // counted rounds stand at: it leaves that number as the round before it left it, and a notice is
 // itself a way of counting, waking the architect to decide a round nobody spent.
 //
-// The cap's message and its pr-blocked notice go once for each value the cap holds, and not on
-// every counted round at or above it: the round that tells writes the cap it read into
+// The pr-blocked notice goes at every counted round at or above the cap, one for each, for every
+// project: each such round is work that has not converged, which the architect diagnoses again
+// (dispatch://INFRA-6331, the stalled work of the architect's part).
+// Its reason ends by naming the diagnosis skill (stalledWorkWords).
+//
+// The cap's message and its prompts go once for each value the cap holds, and not on every
+// counted round at or above it: the round that tells writes the cap it read into
 // record.ReturnCounts.CapTold, and a later round compares the two. The comparison is != and never
 // <, because a cap lowered under a row that already told a higher value must tell once at the new
 // value, which < would never do. A raised cap tells again at its new number, and a new
 // generation tells again from its own first crossing, because clearGeneration clears the mark.
+// The mark keeps the shape and the meaning it has always had, so a row an earlier release wrote,
+// and an earlier release reading a row this one wrote, both read it as the value last told.
 //
-// The round that tells also prompts the agents of the task (capAgents, capPrompt,
-// record.CapPrompt), under the same mark and in the same transaction as the notice, so a conflict
-// round prompts nobody, and neither does a later round at the same cap.
+// The round that tells prompts the agents of the task (capAgents, capPrompt, record.CapPrompt),
+// under the same mark and in the same transaction as its notice, so a conflict round prompts
+// nobody, and neither does a later round at the same cap. The notice of a round that tells carries
+// the message, which names the agents it prompted (capPrompted); the notice of a round that does
+// not names no prompt, since it sent none.
 //
 // Nothing here holds the move back: the transition starts the next role whatever the counts read. A write that fails is still an error of the move's transaction, as
 // every other write of that transaction is, and is returned rather than swallowed.
 //
 // waitingOn is the issue's open Dispatch children where they hold the start this request for
 // changes would make, so the issue goes to awaiting_children instead (dispatch://INFRA-3320 R10),
-// and empty otherwise. The round counts as any other, and the cap's message names the issue as
+// and empty otherwise. The round counts as any other, and the cap's words name the issue as
 // waiting on those children rather than as started. Only the pr-blocked notice, which the
 // architect reads, then adds that a child of another project is not the architect's to release or
 // end (otherProjectChild); the post on the issue leaves that out. The round that tells prompts the
@@ -2052,42 +2059,56 @@ func (e *Engine) recordRound(ctx context.Context, tx pgx.Tx, issue record.Issue,
 		return e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts)
 	}
 	counted := counts.Rounds - counts.ConflictRounds
-	tell := counted >= e.cfg.ReviewRoundCap && counts.CapTold != e.cfg.ReviewRoundCap
+	capped := counted >= e.cfg.ReviewRoundCap
+	tell := capped && counts.CapTold != e.cfg.ReviewRoundCap
 	if tell {
 		counts.CapTold = e.cfg.ReviewRoundCap
 	}
 	if err := e.store.PutReturnCounts(ctx, tx, issue.Key, issue.Generation, task, counts); err != nil {
 		return err
 	}
+	if !capped {
+		return nil
+	}
+	message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
+		e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
+	architectOnly := ""
+	if len(waitingOn) > 0 {
+		message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
+			issue.Key, openChildNames(waitingOn))
+		architectOnly = " " + otherProjectChild
+	}
+	architectOnly += " " + stalledWorkWords
+	var agents []capAgent
 	if tell {
-		message := fmt.Sprintf("Issue reached review_round_cap=%d: %d rounds counted, %d conflict rounds not counted.",
-			e.cfg.ReviewRoundCap, counted, counts.ConflictRounds)
-		agents, err := e.capAgents(ctx, tx, issue, w)
-		if err != nil {
+		if agents, err = e.capAgents(ctx, tx, issue, w); err != nil {
 			return err
-		}
-		architectOnly := ""
-		if len(waitingOn) > 0 {
-			message += fmt.Sprintf(" %s waits on its open Dispatch children in awaiting_children, so no implementing round started: %s.",
-				issue.Key, openChildNames(waitingOn))
-			architectOnly = " " + otherProjectChild
 		}
 		message += capPrompted(w, agents)
 		if err := e.enqueue(ctx, tx, issue.Key, record.MessagePost{Body: message + taskSentence(w)}); err != nil {
 			return err
 		}
-		if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message + architectOnly}); err != nil {
+	}
+	if err := e.notice(ctx, tx, issue.Key, record.Notice{Kind: "pr-blocked", Role: claim.RoleArchitect, Reason: taskLabel(w) + message + architectOnly}); err != nil {
+		return err
+	}
+	if !tell {
+		return nil
+	}
+	prompt := capPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
+	for _, to := range agents {
+		if err := e.enqueue(ctx, tx, to.issue, record.CapPrompt{Role: to.role, Claim: to.token, Body: prompt}); err != nil {
 			return err
-		}
-		prompt := capPrompt(issue.Key, task, e.cfg.ReviewRoundCap, counted, agents)
-		for _, to := range agents {
-			if err := e.enqueue(ctx, tx, to.issue, record.CapPrompt{Role: to.role, Claim: to.token, Body: prompt}); err != nil {
-				return err
-			}
 		}
 	}
 	return nil
 }
+
+// stalledWorkWords is what a pr-blocked notice adds after its reason: the skill the architect
+// follows when work stops converging, which has it
+// diagnose before it acts (dispatch://INFRA-6331). The cap's message on the issue, which a person
+// reads, does not carry it.
+const stalledWorkWords = "The work is not converging: load skill://legion-stalled-work and diagnose why before you act."
 
 // capAgent is one agent the review round cap prompts: its step's worker claim and the type of that
 // step, which says whether it writes the task's patch.
