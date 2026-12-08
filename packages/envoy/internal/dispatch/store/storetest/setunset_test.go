@@ -64,6 +64,14 @@ var setUnsetFilled = Filled{
 // TestDiagnoseHoldersReturnsWhenTheCleanupCannotFinish,
 // TestAConcurrentBuildOutwaitsASnapshotHeldPastLockTimeout and
 // TestObserveNamesOnlyAHolderTheLatestReadingsSupport.
+//
+// In both copies every pool the harness opens pings each connection on every acquire
+// (store.PingEveryAcquireForTest, which runPackage makes shared.pools in a copy before TestMain
+// resolves Open's template): the admin pool, the store of the build's migrate, each clone's store
+// and the Fill's pools. Under pgxpool's own policy, which every other run of the binary keeps, a
+// pool pings a connection only where it sat idle more than a second, so whether an acquire pinged
+// would turn on each copy's timing (store.PingEveryAcquireForTest says why). Every ping is still
+// sent and compared.
 func TestTheHelpersDoTheSameDatabaseWorkWithTheRecorderSetAndUnset(t *testing.T) {
 	t.Parallel()
 	setunset.Run(t, setunset.Scenario{

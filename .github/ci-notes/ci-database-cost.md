@@ -91,7 +91,7 @@ They name the service through `BROKER_TEST_DATABASE_URL`, and the server that pr
 That variable is the one place the server's address is written, and the step's priorities tests take it from there too.
 So the job's figure has one line per server, and the two are never added together.
 
-Each line holds the server's WAL insertion position, `wal_insert_lsn`, the logical end of the log, which `pg-counters` reads with `pg_current_wal_insert_lsn()` (PostgreSQL's "Backup Control Functions": https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADMIN-BACKUP).
+Each line holds the server's WAL insertion position, `wal_insert_lsn`, the logical end of the log, which `pg-counters` reads with `pg_current_wal_insert_lsn()` ([PostgreSQL's "Backup Control Functions"](https://www.postgresql.org/docs/18/functions-admin.html#FUNCTIONS-ADMIN-BACKUP)).
 The difference of the two positions of one run of the server is the bytes of log the whole server wrote over the job's tests: the job's own service log, which `database_cost.py` lists for each job with a Postgres service.
 It overlaps every binary window of the job, so the reader adds it to none of them, and adds no two windows together.
 A reading with no position (a run from before the readers took it), a null position (a server in recovery), two readings of different runs of the server and a position that went back are each `not read`, never 0.
