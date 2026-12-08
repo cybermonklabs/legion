@@ -3944,20 +3944,18 @@ test("the keys that would change a block inside the node's decision leave it as 
   );
 });
 
-// The editor answers Backspace, Delete and Enter itself, on its own selection, which it reads from
-// the page only once the browser reports a move of the caret, a task later. Measured in a Job like
-// CI's, Backspace pressed right after ArrowRight at a heading's start acted at the start, where
-// Milkdown lowers the heading a level: the editor refused that (`holdEditsToBlock`), and the
-// letter before the caret stayed. Milkdown lowers a heading a level for Delete at its start too
-// (DowngradeHeading), so a Delete the editor answered on its own caret would be that lowering, and
-// the letter after the caret would stay. The row has the editor read the caret first
-// (`confineKey`), so each key there is the browser's delete of its letter, and the heading keeps
-// its level. happy-dom moves no caret for an arrow and deletes nothing for either key, so each
-// case makes each move and each delete the browser would, and drops happy-dom's report of a move
-// made inside the call that makes it. It moves the caret and presses the key in one task: a timer
-// the editor set as the caret went in, which a reader's first keys come long after, could
-// otherwise run between them, and read the move, or write the editor's own selection back over it
-// (its focus handler's, 20 ms on).
+// The editor answers Backspace, Delete and Enter itself, on its own selection. Milkdown lowers a
+// heading a level for Backspace and for Delete at its start (DowngradeHeading), which the editor
+// refuses (`holdEditsToBlock`): either key answered on the editor's own caret, still at the
+// heading's start right after ArrowRight, would leave the letter beside the caret as it was. The
+// editor reads the caret from the page as it handles each key (`prosemirror-view`'s keydown flush,
+// `patches/prosemirror-view@1.42.3.patch`), so each key there is the browser's delete of its
+// letter, and the heading keeps its level. happy-dom moves no caret for an arrow and deletes
+// nothing for either key, so each case makes each move and each delete the browser would, and
+// drops happy-dom's report of a move made inside the call that makes it. It moves the caret and
+// presses the key in one task: a timer the editor set as the caret went in, which a reader's first
+// keys come long after, could otherwise run between them, and read the move, or write the editor's
+// own selection back over it (its focus handler's, 20 ms on).
 for (const [key, side, at, remaining] of [
   ["Backspace", "before", 0, "A heading"],
   ["Delete", "after", 1, "Y heading"],
@@ -3997,10 +3995,11 @@ for (const [key, side, at, remaining] of [
 // Milkdown bolds the selection for Ctrl+B (Meta+B on a Mac, `Mod-b`), the editor's own: right
 // after Shift+ArrowRight selected two letters, before the browser reported the last move, the bold
 // went on the editor's own selection, still short of them - an empty one's bold is a mark for the
-// next letter typed - and the letters selected stayed as they were. The row has the editor read
-// the selection first (`confineKey`), so the bold goes on the letters selected. happy-dom moves no
-// selection for an arrow, so the case makes each move the browser would, in one task with the
-// keys, and drops happy-dom's report of it, as the Backspace case above does.
+// next letter typed - and the letters selected stayed as they were. The editor reads the selection
+// from the page as it handles the key (its keydown flush, as in the Backspace case above), so the
+// bold goes on the letters selected. happy-dom moves no selection for an arrow, so the case makes
+// each move the browser would, in one task with the keys, and drops happy-dom's report of it, as
+// the Backspace case above does.
 test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the letters selected", async () => {
   setViewport(1440);
   const user = userEvent.setup();
@@ -4046,22 +4045,21 @@ test("Ctrl+B right after Shift+ArrowRight in the node's paragraph bolds the lett
 });
 
 // While the reader composes with an input method, the input method holds the caret, and
-// ProseMirror reads the page itself as the composition starts and as it ends: the row has the
-// editor read no caret for an input method's key (`inputMethodKey`) - any key with `isComposing`,
-// or one sent unmarked with keyCode 229, as Safari sends the key that ends a composition (WebKit
-// bug 165004) - and reads it first for a plain key pressed after, as for Backspace. The case makes
-// the move and the delete the browser would, as the Backspace case above does.
+// ProseMirror reads the page itself as the composition starts and as it ends. Its keydown handler
+// (`prosemirror-view`'s `editHandlers.keydown`, with the flush of
+// `patches/prosemirror-view@1.42.3.patch`) reads no caret for an input method's key: it returns
+// before any read while a composition is in progress (`view.composing`, `inOrNearComposition`),
+// and it skips the flush for keyCode 229, which Chromium and Firefox send for each key in a
+// composition, marked `isComposing`, and Safari unmarked for the key that ends one (WebKit bug
+// 165004). It reads the caret as it handles a plain key pressed after, as for Backspace. The case
+// sends no `compositionstart`, so each of its input method's keys is skipped for its keyCode 229,
+// and it makes the move and the delete the browser would, as the Backspace case above does.
 test("an input method's key has the row's editor read no caret, and a plain Backspace after it does", async () => {
   setViewport(1440);
   const user = userEvent.setup();
   const { editable, view } = await editLive(user, liveBlocks(heading("r1", 2, "YA heading")));
   const before = blocksOf(view);
   const restore = dropSelectionReports();
-  let reports = 0;
-  const count = () => {
-    reports += 1;
-  };
-  document.addEventListener("selectionchange", count);
   try {
     const words = wordsOf(editable, "r1");
     const ownOffset = () => view.state.selection.$head.parentOffset;
@@ -4074,19 +4072,15 @@ test("an input method's key has the row's editor read no caret, and a plain Back
     expect(ownOffset(), "the editor read the move before the browser reported it").toBe(0);
     for (const [key, modifiers] of [
       ["Process", KEY_CODE_229],
-      ["a", COMPOSING],
-      ["Backspace", COMPOSING],
+      ["a", { ...COMPOSING, keyCode: 229 }],
+      ["Backspace", { ...COMPOSING, keyCode: 229 }],
       ["Backspace", KEY_CODE_229],
     ] as const) {
-      reports = 0;
       pressIn(editable, key, modifiers);
-      expect(reports, `${key} pressed in a composition had the editor read the caret`).toBe(0);
+      expect(ownOffset(), `${key} pressed in a composition had the editor read the caret`).toBe(0);
     }
     expect(ownOffset(), "the editor read the caret during the composition").toBe(0);
-    reports = 0;
-    const left = pressIn(editable, "Backspace");
-    expect(reports, "Backspace after the composition had the editor read no caret").toBe(1);
-    if (left) {
+    if (pressIn(editable, "Backspace")) {
       await changePage(() => {
         words.deleteData(0, 1);
         window.getSelection()?.collapse(words, 0);
@@ -4097,19 +4091,17 @@ test("an input method's key has the row's editor read no caret, and a plain Back
       "Backspace after the composition did not delete the letter before the caret"
     ).toEqual(withWords(before, "r1", "A heading"));
   } finally {
-    document.removeEventListener("selectionchange", count);
     restore();
   }
 });
 
-// The row has its editor read the caret before a key the editor answers (`confineKey`), and that
-// read is the document's `selectionchange`, which every listener on the page hears. The editor's
-// action bar reads each one on a touch selection as the reader's new selection, which it hides and
-// shows again 400 ms later (`@legion/proof-editor`'s `dispatch-action-bar.ts`): read before every
-// key, the bar blinked at each Ctrl+C on a touch device with a keyboard. The read is made only
-// where the page's selection is not the editor's own, so Ctrl+C on a selection the editor holds
-// leaves the bar showing. The bar reads a selection as a touch one from the reader's last touch on
-// the editable, which the case makes as the browser reports it, before the selection.
+// The editor's action bar reads each `selectionchange` of the document on a touch selection as the
+// reader's new selection, which it hides and shows again 400 ms later (`@legion/proof-editor`'s
+// `dispatch-action-bar.ts`). The editor reads the caret itself as it handles a key
+// (`prosemirror-view`'s keydown flush, `patches/prosemirror-view@1.42.3.patch`) and sends no
+// `selectionchange`, so nothing the bar hears happens on Ctrl+C, and the bar stays showing. The
+// bar reads a selection as a touch one from the reader's last touch on the editable, which the
+// case makes as the browser reports it, before the selection.
 test("Ctrl+C on a touch selection the row's editor holds leaves its action bar showing", async () => {
   setViewport(1440);
   const user = userEvent.setup();
