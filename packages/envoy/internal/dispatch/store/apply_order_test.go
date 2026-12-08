@@ -677,7 +677,6 @@ var applyOrderSeedValues = map[string]applyOrderSeedEntry{
 		meets: "projects_key_check, a key of capitals, unique as the key",
 		rows:  []map[string]string{{"key": "'SEEDA'"}, {"key": "'SEEDB'"}},
 	},
-	"projects.rank_order": {meets: "projects_rank_order_check", literal: "'priority_first'"},
 	"pull_request_closes": {
 		meets: "pull_request_closes_check, a done entry with no idle_since and an idle one with no entry_event; " +
 			"pull_request_closes_check2, the first row closed and not dropped; pull_request_closes_rule_check",
