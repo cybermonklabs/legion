@@ -198,10 +198,12 @@ func (s *server) listCredentialPending(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.deps.AgentSecrets == nil {
+		accesslog.NotePendingTraversal(r.Context(), 0, 0, false)
 		WriteJSON(w, http.StatusOK, nil)
 		return
 	}
-	body, err := s.deps.AgentSecrets.Pending(r.Context(), login)
+	body, traversal, err := s.deps.AgentSecrets.Pending(r.Context(), login)
+	accesslog.NotePendingTraversal(r.Context(), traversal.Rows, traversal.Pages, traversal.ContinuationLeft)
 	relayBrokerResponse(w, r, body, err)
 }
 

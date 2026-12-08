@@ -65,9 +65,12 @@ var pendingReaderContracts = []callerRow{
 		why: "reader: explicit traversal; old complete answers replace accumulated prefixes; empty terminal cursors stop and later failures fail the whole read",
 	},
 	{
-		files: pendingFiles("packages/envoy/", `internal/dispatch/api/credential_requests.go internal/dispatch/api/route_api_v1_credential-requests+get.go internal/dispatch/api/route_api_v2_credential-requests+get.go internal/dispatch/api/v2_credentials.go cmd/dispatch/settings_test.go cmd/dispatch/settings_auth_test.go`),
-		tests: []namedTest{goTest("packages/envoy/cmd/dispatch", "TestPendingCredentialRelayKeepsTheCompleteList")},
-		why:   "reader/contract tests: v1 relays Client.Pending's complete answer, v2 retains its own paging over that answer, settings tests pin the actual broker query and brokerless null",
+		files: pendingFiles("packages/envoy/", `internal/dispatch/api/credential_requests.go internal/dispatch/api/route_api_v1_credential-requests+get.go internal/dispatch/api/route_api_v2_credential-requests+get.go internal/dispatch/api/v2_credentials.go internal/dispatch/api/pending_relay_test.go cmd/dispatch/settings_test.go cmd/dispatch/settings_auth_test.go`),
+		tests: []namedTest{
+			goTest("packages/envoy/cmd/dispatch", "TestPendingCredentialRelayKeepsTheCompleteList"),
+			goTest("packages/envoy/internal/dispatch/api", "TestPendingRelaysRecordActualTraversal"),
+		},
+		why: "reader/contract tests: v1 relays the complete answer and v2 pages over it; both record actual broker traversal on success and failure, and brokerless v1 records zero work beside null",
 	},
 	{
 		files: pendingFiles("packages/envoy-client/src/", `dispatch-http.ts dispatch-commands/session.ts __tests__/dispatch-inbox.test.ts`),
@@ -158,16 +161,16 @@ var pendingReaderContracts = []callerRow{
 		why:   "not readers: SQL migration comments explain which pending-list query an index, dismissal, hold or responsibility column serves",
 	},
 	{
-		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml`),
-		why:   "release-note artifacts: describe previous pending state/responsibility/refusal behavior, contain no executable list reader",
+		files: pendingFiles("packages/envoy/.changes/unreleased/", `INFRA-5943-Added-20261126-085740.yaml INFRA-6421-Fixed-20261128-174755.yaml INFRA-8218-Added-20261208-122417.yaml pr4148-shared-request-responsible.yaml pr4195-pending-and-drain.yaml pr4374-expired-credential-requests.yaml pr4838-Fixed-20261121-131608.yaml`),
+		why:   "release-note artifacts: describe pending state/responsibility/refusal behavior and the relays' request-line fields, contain no executable list reader",
 	},
 	{
 		files: pendingFiles("packages/contracts/.changes/unreleased/", `INFRA-5943-Added-20261126-113742.yaml pr6663-pending-request-ended.yaml`),
 		why:   "release-note artifacts: describe published pending row fields and route errors, not a reader or a query example",
 	},
 	{
-		files: []string{"docs/site/src/content/docs/broker/operate.md", "docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md"},
-		why:   "not executable readers: operational deadline/logging prose and a historical stack explanation name the pending routes without a list-reading procedure",
+		files: []string{"docs/site/src/content/docs/broker/operate.md", "docs/solutions/testing/the-real-dispatch-stack-runs-inside-a-legion-pod-with-no-postgres-no-docker-and-no-root-INFRA-42.md", "packages/envoy/cmd/dispatch/README.md"},
+		why:   "not executable readers: operational deadline/logging prose, a historical stack explanation and the access-log field reference name the pending routes without a list-reading procedure",
 	},
 	{
 		files: pendingFiles("packages/dispatch/e2e/", `fake-broker-helpers.ts broker-approval.e2e.ts`),

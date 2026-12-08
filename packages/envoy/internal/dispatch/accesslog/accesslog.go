@@ -14,6 +14,14 @@
 // query's as_of, or cut=token for the cut of the caller's read-only token. A request served at
 // no cut carries no cut field. The line never carries the time of the cut.
 //
+// A relay of the secrets broker's pending list records what it read of the broker
+// (NotePendingTraversal): pending_rows, the rows of the list it holds after its last page;
+// pending_pages, the broker pages it read and decoded; and pending_continuation_left, true where
+// the last of those pages named a continuation the relay did not follow, because the page after
+// it failed or the request ended. They are two counts and a flag, and carry no id, no login and
+// no part of a body. A request that noted them carries all three, zeros included, after the four
+// timings; one that noted nothing carries none.
+//
 // The line never carries a token, a cookie, a query string, a request body or a response body.
 // A search's line carries the keyed hash of the search in place of its query string (NoteSearch):
 // the key is one the server makes when it starts and never writes out, so the hash tells repeats
@@ -144,8 +152,18 @@ type recorder struct {
 	closedByClient bool
 	// cut is where the request's cut came from (NoteCut).
 	cut CutSource
+	// pending is what a relay of the broker's pending list read (NotePendingTraversal).
+	pending pendingTraversal
 	// timing is what the request spent waiting on others (TimingOf), added from any goroutine.
 	timing Timing
+}
+
+// pendingTraversal is what a relay of the broker's pending list read: noted says the request
+// noted it, so a line writes a noted zero and a line that noted nothing carries none of it.
+type pendingTraversal struct {
+	noted            bool
+	rows, pages      int
+	continuationLeft bool
 }
 
 // Timing is what a request's line counts of the time the request spent waiting on others, so an
@@ -550,6 +568,22 @@ func NoteCut(ctx context.Context, source CutSource) {
 	rec.mu.Unlock()
 }
 
+// NotePendingTraversal records on its request's line what a relay of the broker's pending list
+// read: rows, the rows of the list it holds after its last page, as pending_rows; pages, the
+// broker pages it read and decoded, as pending_pages; and continuationLeft, whether the last of
+// them named a continuation it did not follow, as pending_continuation_left. The line writes all
+// three once noted, zeros and false included; a later call replaces the earlier. A context with
+// no recorder, or one Detached masks, does nothing.
+func NotePendingTraversal(ctx context.Context, rows, pages int, continuationLeft bool) {
+	rec, _ := ctx.Value(callerKey{}).(*recorder)
+	if rec == nil {
+		return
+	}
+	rec.mu.Lock()
+	rec.pending = pendingTraversal{noted: true, rows: rows, pages: pages, continuationLeft: continuationLeft}
+	rec.mu.Unlock()
+}
+
 // MarkClosedByClient reports whether the client of the request that w answers closed it before
 // its answer, and when it did, gives the request's line StatusClientClosed in place of the status
 // the request is answered with, whether that status was written before the close or after it.
@@ -616,7 +650,7 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	envelopeID, storedAt, elapsedMs := rec.envoyEnvelopeID, rec.envoyStoredAt, rec.pluginReceiptAcceptMS
 	uploadArtifactID, uploadArtifactVersion := rec.uploadArtifactID, rec.uploadArtifactVersion
 	directMessageID, liveViewMessage := rec.directMessageID, rec.liveViewMessage
-	cut := rec.cut
+	cut, pending := rec.cut, rec.pending
 	rec.mu.Unlock()
 	status := rec.status
 	switch {
@@ -676,6 +710,9 @@ func (rec *recorder) write(route string, r *http.Request, address string, elapse
 	}
 	if word := cut.word(); word != "" {
 		attrs = append(attrs, "cut", word)
+	}
+	if pending.noted {
+		attrs = append(attrs, "pending_rows", pending.rows, "pending_pages", pending.pages, "pending_continuation_left", pending.continuationLeft)
 	}
 	if build := pageBuild(route, r); build != "" {
 		attrs = append(attrs, "web_build", Clip(build))

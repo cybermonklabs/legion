@@ -499,7 +499,7 @@ func stalledPendingList(t *testing.T) stalledCall {
 		what: "GET /v1/pending", ts: ts, clk: clk, bound: wire.RelayedDeadline, callerTimeout: dispatchcipher.CallTimeout, transport: tr,
 		line: "broker: list pending requests failed", status: http.StatusInternalServerError,
 		send: func(ctx context.Context) (int, error) {
-			_, err := dispatch.Pending(ctx, testApprover)
+			_, _, err := dispatch.Pending(ctx, testApprover)
 			return dispatchStatus(err)
 		},
 		reached: probe.reached,

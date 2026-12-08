@@ -491,8 +491,15 @@ func TestDispatchClientPendingFollowsEveryContinuation(t *testing.T) {
 			}
 			ts.handler.ServeHTTP(w, r)
 		}))
-		body, err := dispatchcipher.New(front.URL, file).Pending(context.Background(), testApprover)
+		body, traversal, err := dispatchcipher.New(front.URL, file).Pending(context.Background(), testApprover)
 		front.Close()
+		expected := dispatchcipher.PendingTraversal{Rows: len(want), Pages: 3}
+		if failLater {
+			expected = dispatchcipher.PendingTraversal{Rows: 100, Pages: 1, ContinuationLeft: true}
+		}
+		if traversal != expected {
+			t.Errorf("real client traversal = %+v, want %+v", traversal, expected)
+		}
 		if failLater {
 			if err == nil || body != nil || calls != 2 {
 				t.Fatalf("later failure = %s %v, calls %d", body, err, calls)

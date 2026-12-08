@@ -36,6 +36,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/record"
 	"github.com/sjawhar/envoy/internal/cipher/wire"
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/cipher"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -473,7 +474,8 @@ func (s *server) listCredentialRequestsV2(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
-	body, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
+	body, traversal, err := client.Pending(r.Context(), model.CanonicalLogin(actor.ID))
+	accesslog.NotePendingTraversal(r.Context(), traversal.Rows, traversal.Pages, traversal.ContinuationLeft)
 	writeBrokerPage(s, w, r, body, err, brokerPendingCall, func(answer wire.PendingResponse) []wire.PendingEntry { return answer.Pending })
 }
 

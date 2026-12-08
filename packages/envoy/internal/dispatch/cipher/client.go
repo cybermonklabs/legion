@@ -5,9 +5,9 @@
 // decides it; it relays a machine login's decision with the code the person typed; it relays a
 // person's dismissal of an expired request; it relays a person's revoke of a grant, a machine
 // login or one of their own sign-ins; and it reads the broker's public RFC 8414
-// metadata. Pending follows broker continuations and returns a complete list;
-// entries remain raw JSON so added broker row fields survive without a Dispatch
-// decoder change.
+// metadata. Pending follows broker continuations and returns a complete list,
+// with the pages and rows it read (PendingTraversal); entries remain raw JSON so
+// added broker row fields survive without a Dispatch decoder change.
 // Every decision (a machine login's approve or deny, a dismissal, a revoke) instead carries a
 // body Dispatch builds itself: the person it names is the login Dispatch's own session resolved,
 // so nothing the browser sends can name who decided.
@@ -51,8 +51,8 @@ const CallTimeout = 5 * time.Second
 
 // Client relays Dispatch's UI calls to the broker, authenticating each one with the projected
 // ServiceAccount token Account reads. A nil *Client (the broker URL is unconfigured) means the
-// feature is off; the api's pending list answers null then, and every other api handler 404
-// FEATURE_OFF.
+// feature is off: v1's pending list answers null then, and v2's pending list and the other
+// handlers that need the broker answer 404 FEATURE_OFF.
 type Client struct {
 	URL string
 	// Account reads Dispatch's own projected Kubernetes ServiceAccount token
@@ -178,52 +178,83 @@ func (c *Client) send(ctx context.Context, method, path string, body json.RawMes
 	return json.RawMessage(responseBody), nil
 }
 
+// PendingTraversal is what one Pending call read of the broker's pending list, which a relay
+// writes on its request's line. Every count is what the broker answered.
+type PendingTraversal struct {
+	// Rows is how many rows the list Dispatch holds after its last successful page: the sum of the
+	// explicit pages' rows, or the rows of an old broker's complete answer, which replaces any
+	// prefix read before it.
+	Rows int
+	// Pages is how many broker pages Dispatch read and decoded in this call. An empty list is one
+	// page; a first page that fails is none.
+	Pages int
+	// ContinuationLeft is true when the last page Dispatch read named a nonempty next_after that
+	// it did not follow, because the page after it failed or the context ended. It is false on
+	// every successful read.
+	ContinuationLeft bool
+}
+
 // Pending returns the complete list of pending and undismissed expired requests,
-// following every explicit broker page with the same approver and states. An
-// old broker's unmarked complete answer replaces any prefix already read.
-// Empty continuations terminate even a full final page. Any later-page error
-// fails the whole read, with the caller's cancellation and per-call timeout.
-func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, error) {
+// following every explicit broker page with the same approver and states, and
+// what it read to build it. An old broker's unmarked complete answer replaces any
+// prefix already read. Empty continuations terminate even a full final page. Any
+// later-page error fails the whole read, with the caller's cancellation and
+// per-call timeout: the body is then nil, and the traversal still counts the
+// pages read before the failure.
+func (c *Client) Pending(ctx context.Context, approver string) (json.RawMessage, PendingTraversal, error) {
 	query := url.Values{"approver": {approver}, "state": {"pending", "expired"}, "limit": {"100"}}
 	var entries []json.RawMessage
+	var traversal PendingTraversal
 	for {
 		body, err := c.do(ctx, http.MethodGet, "/v1/pending?"+query.Encode(), nil)
 		if err != nil {
-			return nil, err
+			return nil, traversal, err
 		}
 		var answer map[string]json.RawMessage
 		if err := json.Unmarshal(body, &answer); err != nil {
-			return nil, fmt.Errorf("agent-secrets: decode pending page: %w", err)
+			return nil, traversal, fmt.Errorf("agent-secrets: decode pending page: %w", err)
 		}
 		cursor, explicit := answer["next_after"]
 		if !explicit {
 			// An older replica answers the complete list, not the continuation.
-			// Replace the accumulated prefix, including during a rollback.
-			return body, nil
+			// Replace the accumulated prefix, including during a rollback: the
+			// list Dispatch holds is that answer's rows, none where it lists none.
+			var complete []json.RawMessage
+			if listed, ok := answer["pending"]; ok {
+				if err := json.Unmarshal(listed, &complete); err != nil {
+					return nil, traversal, fmt.Errorf("agent-secrets: decode pending rows: %w", err)
+				}
+			}
+			return body, PendingTraversal{Rows: len(complete), Pages: traversal.Pages + 1}, nil
 		}
 		var after string
 		if len(cursor) == 0 || cursor[0] != '"' {
-			return nil, fmt.Errorf("agent-secrets: pending next_after is not a string")
+			return nil, traversal, fmt.Errorf("agent-secrets: pending next_after is not a string")
 		}
 		if err := json.Unmarshal(cursor, &after); err != nil {
-			return nil, fmt.Errorf("agent-secrets: decode pending cursor: %w", err)
+			return nil, traversal, fmt.Errorf("agent-secrets: decode pending cursor: %w", err)
 		}
 		var page []json.RawMessage
 		if err := json.Unmarshal(answer["pending"], &page); err != nil {
-			return nil, fmt.Errorf("agent-secrets: decode pending rows: %w", err)
+			return nil, traversal, fmt.Errorf("agent-secrets: decode pending rows: %w", err)
 		}
 		entries = append(entries, page...)
+		traversal = PendingTraversal{Rows: len(entries), Pages: traversal.Pages + 1, ContinuationLeft: after != ""}
 		if after == "" {
 			if entries == nil {
 				entries = []json.RawMessage{}
 			}
 			complete, err := json.Marshal(entries)
 			if err != nil {
-				return nil, err
+				return nil, traversal, err
 			}
 			answer["pending"] = complete
 			delete(answer, "next_after")
-			return json.Marshal(answer)
+			assembled, err := json.Marshal(answer)
+			if err != nil {
+				return nil, traversal, err
+			}
+			return assembled, traversal, nil
 		}
 		query.Set("after", after)
 	}

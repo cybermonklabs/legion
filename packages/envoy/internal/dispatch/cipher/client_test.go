@@ -81,9 +81,12 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	server, captured := serveCapturing(t, http.StatusOK, `{"requests":[]}`)
 	defer server.Close()
 
-	body, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+	body, traversal, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	if err != nil {
 		t.Fatalf("Pending: %v", err)
+	}
+	if want := (PendingTraversal{Pages: 1}); traversal != want {
+		t.Errorf("traversal = %+v, want %+v", traversal, want)
 	}
 	if want := "/v1/pending?approver=sjawhar&limit=100&state=pending&state=expired"; captured.Method != http.MethodGet || captured.Path != want {
 		t.Fatalf("request = %s %s, want GET %s", captured.Method, captured.Path, want)
@@ -99,6 +102,11 @@ func TestPendingSendsBearerApproverAndBothStates(t *testing.T) {
 	}
 }
 
+// Pending follows every explicit page, lets an old broker's complete answer replace what it read
+// before, and fails the whole read on a page that fails, the caller's cancel among them. The
+// traversal it returns beside the body counts what the broker answered: the pages it read and
+// decoded, the rows of the list it holds after the last of them, and whether that page named a
+// continuation it did not follow.
 func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T) {
 	t.Parallel()
 	entries := make([]map[string]any, 251)
@@ -107,7 +115,17 @@ func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T
 		ids[i] = fmt.Sprintf("record-%03d", i)
 		entries[i] = map[string]any{"record_id": ids[i], "approve_url": "https://broker.example/approve/" + ids[i], "future_field": i}
 	}
-	for _, name := range []string{"new_new_new", "old_complete", "new_then_old_complete", "full_terminal_100", "later_failure", "caller_cancellation"} {
+	traversals := map[string]PendingTraversal{
+		"new_new_new":           {Rows: 251, Pages: 3},
+		"old_complete":          {Rows: 251, Pages: 1},
+		"new_then_old_complete": {Rows: 251, Pages: 2},
+		"full_terminal_100":     {Rows: 100, Pages: 1},
+		"empty":                 {Rows: 0, Pages: 1},
+		"first_failure":         {},
+		"later_failure":         {Rows: 100, Pages: 1, ContinuationLeft: true},
+		"caller_cancellation":   {Rows: 100, Pages: 1, ContinuationLeft: true},
+	}
+	for _, name := range []string{"new_new_new", "old_complete", "new_then_old_complete", "full_terminal_100", "empty", "first_failure", "later_failure", "caller_cancellation"} {
 		t.Run(name, func(t *testing.T) {
 			calls := 0
 			ctx, cancel := context.WithCancel(context.Background())
@@ -125,9 +143,9 @@ func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T
 					r.Header.Get("Authorization") != "Bearer account-token" {
 					t.Errorf("page %d scope/auth = %s %q", page, r.URL, r.Header)
 				}
-				if name == "later_failure" && page == 1 {
+				if name == "first_failure" || name == "later_failure" && page == 1 {
 					w.WriteHeader(http.StatusServiceUnavailable)
-					_, _ = w.Write([]byte(`{"code":"INTERNAL","error":"later page failed"}`))
+					_, _ = w.Write([]byte(`{"code":"INTERNAL","error":"page failed"}`))
 					return
 				}
 				if name == "caller_cancellation" && page == 1 {
@@ -143,6 +161,10 @@ func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T
 					_ = json.NewEncoder(w).Encode(map[string]any{"pending": entries[:100], "next_after": ""})
 					return
 				}
+				if name == "empty" {
+					_ = json.NewEncoder(w).Encode(map[string]any{"pending": []any{}, "next_after": ""})
+					return
+				}
 				start, end := page*100, min((page+1)*100, len(entries))
 				if start >= len(entries) {
 					t.Errorf("unexpected page after terminal: %d", page)
@@ -156,10 +178,18 @@ func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T
 				_ = json.NewEncoder(w).Encode(map[string]any{"pending": entries[start:end], "next_after": next})
 			}))
 			defer server.Close()
-			body, err := New(server.URL, tokenFile(t, "account-token")).Pending(ctx, "person@example.com")
-			if name == "later_failure" || name == "caller_cancellation" {
-				if err == nil || body != nil || calls != 2 {
-					t.Fatalf("Pending = %s, %v, calls=%d; want whole-read failure on page two", body, err, calls)
+			body, traversal, err := New(server.URL, tokenFile(t, "account-token")).Pending(ctx, "person@example.com")
+			if traversal != traversals[name] {
+				t.Errorf("traversal = %+v, want %+v", traversal, traversals[name])
+			}
+			switch name {
+			case "first_failure", "later_failure", "caller_cancellation":
+				wantCalls := 2
+				if name == "first_failure" {
+					wantCalls = 1
+				}
+				if err == nil || body != nil || calls != wantCalls {
+					t.Fatalf("Pending = %s, %v, calls=%d; want whole-read failure on call %d", body, err, calls, wantCalls)
 				}
 				if name == "caller_cancellation" && !errors.Is(err, context.Canceled) {
 					t.Fatalf("cancellation = %v", err)
@@ -184,6 +214,11 @@ func TestPendingTraversesEveryPageAndFailsTheWholeReadOnPageFailure(t *testing.T
 				wantCalls = 2
 			case "full_terminal_100":
 				want, wantCalls = ids[:100], 1
+			case "empty":
+				want, wantCalls = ids[:0], 1
+				if answer.Pending == nil {
+					t.Errorf("empty list body = %s, want an empty pending array", body)
+				}
 			}
 			got := make([]string, len(answer.Pending))
 			for i, entry := range answer.Pending {
@@ -326,7 +361,7 @@ func TestNonTwoXXResponseReturnsTypedErrorWithStatusCodeAndBody(t *testing.T) {
 	server, _ := serveCapturing(t, http.StatusForbidden, responseBody)
 	defer server.Close()
 
-	_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+	_, _, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	var brokerErr *Error
 	if !errors.As(err, &brokerErr) {
 		t.Fatalf("err = %v (%T), want *Error", err, err)
@@ -349,7 +384,7 @@ func TestNonTwoXXResponseWithUnparsableBodyPreservesBodyWithEmptyCode(t *testing
 	server, _ := serveCapturing(t, http.StatusInternalServerError, "not json at all")
 	defer server.Close()
 
-	_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+	_, _, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	var brokerErr *Error
 	if !errors.As(err, &brokerErr) {
 		t.Fatalf("err = %v (%T), want *Error", err, err)
@@ -383,7 +418,7 @@ func TestABrokerAnswerKeepsItsRetryAfter(t *testing.T) {
 			server, _ := serveCapturingAnswer(t, outage.Write)
 			defer server.Close()
 
-			_, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+			_, _, err := New(server.URL, tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 			var brokerErr *Error
 			if !errors.As(err, &brokerErr) {
 				t.Fatalf("err = %v (%T), want *Error", err, err)
@@ -435,7 +470,7 @@ func TestARefusalKeepsTheBrokersRetryAfter(t *testing.T) {
 // and a transport failure wrongly typed as *Error would forward a fabricated status/code to the
 // browser.
 func TestTransportFailureIsNotATypedError(t *testing.T) {
-	_, err := New("http://"+testport.Refused(t), tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
+	_, _, err := New("http://"+testport.Refused(t), tokenFile(t, "account-token")).Pending(context.Background(), "sjawhar")
 	if err == nil {
 		t.Fatal("Pending against a port nothing listens on: got nil error")
 	}
@@ -454,7 +489,7 @@ func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	path := tokenFile(t, "first-token")
 	client := New(server.URL, path)
 
-	if _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
+	if _, _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
 		t.Fatalf("the first call: %v", err)
 	}
 	if captured.Auth != "Bearer first-token" {
@@ -463,7 +498,7 @@ func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	if err := os.WriteFile(path, []byte("second-token\n"), 0o600); err != nil {
 		t.Fatalf("rewrite the token file: %v", err)
 	}
-	if _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
+	if _, _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
 		t.Fatalf("the call inside the cache window: %v", err)
 	}
 	if captured.Auth != "Bearer first-token" {
@@ -471,7 +506,7 @@ func TestARewrittenTokenFileReachesTheBrokerOnceTheCacheLapses(t *testing.T) {
 	}
 
 	client.Account.TTL = 0
-	if _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
+	if _, _, err := client.Pending(context.Background(), "sjawhar"); err != nil {
 		t.Fatalf("the call after the cache lapsed: %v", err)
 	}
 	if captured.Auth != "Bearer second-token" {
@@ -503,7 +538,7 @@ func TestAMissingOrEmptyTokenFileFailsNamingItsSettingAndSendsNothing(t *testing
 			defer server.Close()
 			path := tc.path(t)
 
-			_, err := New(server.URL, path).Pending(context.Background(), "sjawhar")
+			_, _, err := New(server.URL, path).Pending(context.Background(), "sjawhar")
 			if want := TokenFileSetting + " names: " + tc.want; err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), pasted[:10]) {
 				t.Fatalf("Pending with a %s token file: err = %v, want a refusal naming %q and not the path", tc.name, err, want)
 			}
