@@ -14,7 +14,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { hostTool, skipWithout } from "@legion/test-fixtures/host-tools";
 import { memoryRoot, temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
-import { type BoundName, rowLimit, runBounded } from "./bounded-subprocess";
+import { bounds, rowLimit, runBounded, type StderrBound } from "./bounded-subprocess";
 import {
   copyLeg,
   type LegRun,
@@ -145,11 +145,12 @@ switch (command) {
 }
 `;
 
-/** One run of a copy of the public leg against the stand-ins, as `scenario` says; with
- *  `shimFirst`, `asked` is each name the leg asked the version manager for, one a line. */
+/** One run of a copy of the public leg against the stand-ins, as `scenario` says, under
+ *  `publicRun`; the diagnostic row adds `after`. With `shimFirst`, `asked` is each name the leg
+ *  asked the version manager for, one a line. */
 async function publicStandInRun(
   scenario: PublicScenario,
-  bound: BoundName = "publicRun"
+  after?: StderrBound
 ): Promise<LegRun & { readonly asked?: string }> {
   const leg = copyLeg(scratch, publicLeg);
   const legDir = leg.slice(0, leg.lastIndexOf("/"));
@@ -226,7 +227,8 @@ exit 0
   const origin = `http://127.0.0.1:${await closedPort()}`;
   const { code, stdout, stderr } = await runBounded({
     argv: ["bash", leg],
-    bound,
+    bound: "publicRun",
+    ...(after === undefined ? {} : { after }),
     cwd: scratch("cwd"),
     env: {
       PATH: path,
@@ -403,13 +405,17 @@ describe.skipIf(skipWithout("bash", "bun"))(
       rowLimit("publicRun")
     );
 
-    // With no close time the real stand-in's hold sleeps for the T5 window (20 minutes). The
-    // 30-second publicT5Diagnostic bound covers the measured public-leg start to this hold under
-    // the row's parallel shape, so the forced hold names the T5 window and live processes.
+    // Every trade answers, so the stand-in leaves the relay open for the T5 window (20 minutes).
+    // The publicT5Diagnostic bound starts at the leg's T5 window line, and publicRun bounds the
+    // leg's start before it, so the forced hold names the T5 window and live processes however
+    // long the start took.
     test(
       "a T5 relay hold that never closes leaves a named timeout diagnostic",
       async () => {
-        const failure = await publicStandInRun({ trades: [true] }, "publicT5Diagnostic").then(
+        const failure = await publicStandInRun(
+          { trades: [true] },
+          { line: "outside-agent-public: T5: window open for up to", bound: "publicT5Diagnostic" }
+        ).then(
           () => "the public leg ended before its deliberate held relay bound",
           (error: unknown) => (error instanceof Error ? error.message : String(error))
         );
@@ -419,8 +425,12 @@ describe.skipIf(skipWithout("bash", "bun"))(
         expect(failure, "the held relay named no live process").toMatch(
           /still running when its bound passed:\n {2}pid=\d+ ppid=\d+ name=/
         );
+        expect(failure, "the bound counted from the T5 window line did not end the leg").toContain(
+          `did not end inside the publicT5Diagnostic bound of ${bounds.publicT5Diagnostic} ms ` +
+            'counted from stderr text "outside-agent-public: T5: window open for up to"'
+        );
       },
-      rowLimit("publicT5Diagnostic")
+      rowLimit("publicRun", "publicT5Diagnostic")
     );
   }
 );

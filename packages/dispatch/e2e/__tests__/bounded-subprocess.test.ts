@@ -15,6 +15,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { Subprocess } from "bun";
 import {
+  type BoundName,
   bounds,
   eventually,
   execPause,
@@ -28,6 +29,7 @@ import {
   procTreeAt,
   rowLimit,
   runBounded,
+  type StderrBound,
   stopTree,
   stopTreeYielding,
   whether,
@@ -248,6 +250,122 @@ test(
     );
   },
   rowLimit("stuckOnPurpose")
+);
+
+/** How the first line of a stuck child's failure names the bound that stopped it (`runBounded`):
+ *  the bound's name and length, then, for the bound of `after`, the stderr text it was counted
+ *  from, then the colon that ends the naming. So the start bound's naming holds no counted-from
+ *  text, and either bound's naming holds no other bound's name. */
+function boundNamed(bound: BoundName, countedFrom?: string): string {
+  const from =
+    countedFrom === undefined ? "" : ` counted from stderr text ${JSON.stringify(countedFrom)}`;
+  return ` ${bound} bound of ${bounds[bound]} ms${from}: `;
+}
+
+/** The first line of the failure of a child that `runBounded` stopped under `bound` and `after`,
+ *  which names the bound that stopped it (`boundNamed`), and each process of that child's still
+ *  listed once the short bound has let the killed ones leave the table (`whether`), each then
+ *  killed. The child, a bash, writes each of `writes` to its stderr in a write of its own, a moment
+ *  apart, so each can reach this process in a read of its own, and then waits on a `sleep` it
+ *  started for `rowMs`, its row's limit, plus a fraction no other process sleeps for: only a bound
+ *  ends the child, the row finds the child and its sleep by their command lines (`holding`), and a
+ *  process the kill missed is still listed at every read the row makes. */
+async function stoppedChild(
+  rowMs: number,
+  bound: BoundName,
+  after: StderrBound,
+  writes: readonly string[]
+): Promise<{ readonly first: string; readonly survivors: readonly string[] }> {
+  const seconds = `${rowMs / 1000}.${randomInt(10_000_000, 100_000_000)}`;
+  try {
+    const failure = await runBounded({
+      argv: [
+        "bash",
+        "-c",
+        'for text in "$@"; do printf %s "$text" >&2; sleep 0.2; done; echo >&2; ' +
+          `sleep ${seconds} & wait`,
+        "stuck",
+        ...writes,
+      ],
+      bound,
+      after,
+      from: import.meta.url,
+    }).then(
+      ({ code }) => `the child ended by itself, with exit ${code}`,
+      (error: unknown) => (error instanceof Error ? error.message : String(error))
+    );
+    // A killed process can take a moment to leave the process table; a survivor stays, since its
+    // sleep outlasts every wait of the row.
+    await whether(() => holding(seconds).length === 0);
+    return {
+      first: failure.split("\n", 1)[0] ?? "",
+      survivors: holding(seconds).map(([pid, line]) => `${pid} ${line}`),
+    };
+  } finally {
+    for (const [pid] of holding(seconds)) kill(pid, "SIGKILL");
+  }
+}
+
+// The `after` bound: a second bound, counted from the first time its line appears in the child's
+// stderr, where the earlier of the two deadlines stops the child. Each row below reads which bound
+// stopped a child that only a bound ends, by its name and by whether it was counted from the line,
+// and that the kill took the child and the sleep it started. Here the line comes in two halves, a
+// moment apart, and its bound is the shorter one.
+test(
+  "a stuck child that writes the after line is stopped at the after bound, counted from that line",
+  async () => {
+    const line = `after-line-${randomUUID()}`;
+    const { first, survivors } = await stoppedChild(
+      rowLimit("short", "short"),
+      "short",
+      { line, bound: "stuckOnPurpose" },
+      [line.slice(0, 12), line.slice(12)]
+    );
+    expect(first, "the bound that stopped the child").toContain(boundNamed("stuckOnPurpose", line));
+    expect(survivors, "the child's processes, still listed after the short bound").toEqual([]);
+  },
+  // The child, whose start bound is short, then the wait for its processes to leave the table,
+  // which the short bound ends.
+  rowLimit("short", "short")
+);
+
+// The line never comes, so its bound, the longer one here, never starts.
+test(
+  "a stuck child that never writes the after line is stopped at its start bound",
+  async () => {
+    const { first, survivors } = await stoppedChild(
+      rowLimit("stuckOnPurpose", "short"),
+      "stuckOnPurpose",
+      { line: `after-line-${randomUUID()}`, bound: "short" },
+      []
+    );
+    expect(first, "the bound that stopped the child").toContain(boundNamed("stuckOnPurpose"));
+    expect(survivors, "the child's processes, still listed after the short bound").toEqual([]);
+  },
+  // The child, stopped at its start bound, then the wait for its processes to leave the table,
+  // which the short bound ends.
+  rowLimit("stuckOnPurpose", "short")
+);
+
+// The line comes at once and starts the longer bound, whose deadline falls after the start
+// bound's: the start bound still stops the child.
+test(
+  "an after line whose bound ends later does not extend the earlier start bound",
+  async () => {
+    const line = `after-line-${randomUUID()}`;
+    const { first, survivors } = await stoppedChild(
+      rowLimit("stuckOnPurpose", "short", "short"),
+      "stuckOnPurpose",
+      { line, bound: "short" },
+      [line]
+    );
+    expect(first, "the bound that stopped the child").toContain(boundNamed("stuckOnPurpose"));
+    expect(survivors, "the child's processes, still listed after the short bound").toEqual([]);
+  },
+  // The child, stopped at its start bound, or at the short bound of its line where that later
+  // deadline replaced the start bound's; then the wait for its processes to leave the table, which
+  // the short bound ends.
+  rowLimit("stuckOnPurpose", "short", "short")
 );
 
 /** The pid, start and token of the child of every scripted kill below. A table lists its pid

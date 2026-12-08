@@ -403,6 +403,10 @@ The fixture runs no leg and imports no `bounded-subprocess.ts`.
 So both tests run their children through the base's own `bounded-subprocess.ts`, unchanged.
 It exits 0 when both tests pass with their forced timeout fired, 1 when both fail with it fired, and 2 otherwise.
 
+The held-relay diagnostic in `e2e/__tests__/outside-agent-public.test.ts` keeps `publicRun`'s 240 s guard over startup and the whole child run.
+Its 5 s `publicT5Diagnostic` guard starts when stderr first contains `outside-agent-public: T5: window open for up to`; the earlier deadline stops the child.
+If that text never arrives, `publicRun` still stops the child and reports the timeout.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects. `chromium` runs every spec except the two plain-HTTP specs,
