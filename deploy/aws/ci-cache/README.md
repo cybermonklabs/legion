@@ -10,7 +10,7 @@
 - the IAM OIDC provider for `https://token.actions.githubusercontent.com`, audience `sts.amazonaws.com`;
 - the writer role: `.github/workflows/cache-upload.yaml` at `refs/heads/main` alone may assume it;
 - the reader role: the jobs of `ci.yaml` and of the `ci-job-*.yaml` workflows it calls, on this repository's pull requests, merge groups, `main`, `scratch/` branches and the merge bot's `automation/merge-bot/` branches, may assume it, to read and list;
-- the check role: Legion's check pods assume it with a Google ID token, to read the buckets, their settings, the access logs, the three roles and the bill, and to delete cache objects until 2027-01-31;
+- the check role: Legion's check pods assume it with a Google ID token, to read the buckets, their settings, the access logs, the three roles, the GitHub Actions OIDC provider and the bill, and to delete cache objects until 2027-01-31;
 - the Actions secrets `LEGION_CACHE_BUCKET`, `LEGION_CACHE_REGION`, `LEGION_CACHE_READER_ROLE` and `LEGION_CACHE_WRITER_ROLE`.
 
 The reader role holds a credential for at most 4560 seconds.
