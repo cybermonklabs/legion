@@ -74,6 +74,7 @@ describe("the register fields of the checkers, the case tables and the copy scan
   test("loads each field typed", () => {
     const root = registerTree({
       [`${REGISTER_DIR}/fixture-fields.yaml`]: `id: fixture-fields
+root_name: ThingDocument
 checks: {answers: [Thing], requests: [NewThing]}
 report_off: {closed-objects: "the fixture's closed answer"}
 cases:
@@ -98,6 +99,7 @@ kept_matches:
 `,
     });
     const [entry] = loadRegister(root);
+    expect(entry?.root_name).toBe("ThingDocument");
     expect(entry?.checks).toEqual({ answers: ["Thing"], requests: ["NewThing"] });
     expect(entry?.report_off).toEqual({ "closed-objects": "the fixture's closed answer" });
     expect(entry?.cases).toEqual([
@@ -262,6 +264,7 @@ steps:
       `steps:\n  - {id: emit, kind: emitter, generator: {kind: npm, package: ajv, with: ajv-formats, pin: package.json}, run: x, inputs: {}, outputs: [{path: doc.json}]}\n`,
       ["steps[0].generator.with"],
     ],
+    ["an empty root_name", 'root_name: " "\n', ["root_name", "an empty value"]],
   ];
   for (const [name, fields, named] of refused) {
     test(`refuses ${name}, naming the entry and the row`, () => {

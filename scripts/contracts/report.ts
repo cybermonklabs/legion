@@ -19,6 +19,7 @@ import {
   isFile,
   isGlob,
   REPORT_PARTS,
+  type SchemaEntry,
 } from "../../packages/contracts/scripts/contracts-register";
 import type { Problem } from "./problems";
 
@@ -39,7 +40,7 @@ function isObject(value: unknown): value is JsonObject {
 }
 
 /** `key` as one token of a JSON pointer. */
-function token(key: string): string {
+export function token(key: string): string {
   return key.replaceAll("~", "~0").replaceAll("/", "~1");
 }
 
@@ -60,6 +61,8 @@ const ONE = [
 ];
 const LIST = ["allOf", "anyOf", "items", "oneOf", "prefixItems"];
 const NAMED = ["$defs", "definitions", "dependentSchemas", "patternProperties", "properties"];
+
+export const SCHEMA_KEYWORDS = { one: ONE, list: LIST, named: NAMED };
 
 /** Calls `visit` on `schema` and on each schema inside it, with its pointer; never on a value
  * that only annotates a schema (`example`, `default`, `const`, an `x-` key), and, with `defs`
@@ -130,14 +133,20 @@ const METHODS: Record<string, true> = {
 const COMPONENT = /^#\/components\/schemas\/([^/]+)$/;
 
 /** The schema at the local `pointer` of `document`, or undefined. */
-function resolve(document: JsonObject, pointer: string): JsonObject | undefined {
+export function resolve(document: JsonObject, pointer: string): JsonObject | undefined {
+  const value = pointerValue(document, pointer);
+  return isObject(value) ? value : undefined;
+}
+
+/** A local JSON pointer's value, including a boolean schema. */
+export function pointerValue(document: JsonObject, pointer: string): unknown {
   let value: unknown = document;
   for (const raw of pointer.replace(/^#\/?/, "").split("/")) {
     if (raw === "") continue;
     const key = raw.replaceAll("~1", "/").replaceAll("~0", "~");
-    value = isObject(value) ? value[key] : undefined;
+    value = isObject(value) || Array.isArray(value) ? Reflect.get(value, key) : undefined;
   }
-  return isObject(value) ? value : undefined;
+  return value;
 }
 
 /** Each answer schema of an OpenAPI document: each schema an operation answers with, by its
@@ -185,7 +194,7 @@ function answerSchemas(document: JsonObject): [string, JsonObject][] {
 }
 
 /** Whether `document` is an OpenAPI document or a JSON Schema, the two kinds the report reads. */
-function documentKind(document: unknown): "openapi" | "json-schema" | undefined {
+export function documentKind(document: unknown): "openapi" | "json-schema" | undefined {
   if (!isObject(document)) return undefined;
   if (typeof document.openapi === "string") return "openapi";
   if (typeof document.$schema === "string") return "json-schema";
@@ -212,10 +221,10 @@ export function reportOf(document: unknown): Finding[] {
   return schemas.flatMap(([pointer, schema]) => findings(schema, pointer, pointer !== "#"));
 }
 
-/** The documents of `entry` the report reads, by path: each JSON output of its steps but a values
- * output, as the run wrote it under `out`, and each JSON file a source path names by itself, as
- * the tree at `root` holds it, that is an OpenAPI document or a JSON Schema. */
-export function entryDocuments(root: string, out: string, entry: Entry): Map<string, unknown> {
+/** Where each document of `entry` is, by its repository path: each JSON output of its steps but a
+ * values output, as the run wrote it under `out`, and each JSON file a source path names by
+ * itself, as the tree at `root` holds it. The report and the copy scan read their schemas. */
+export function documentPlaces(root: string, out: string, entry: SchemaEntry): Map<string, string> {
   const places = new Map<string, string>();
   for (const step of entry.steps) {
     for (const output of step.outputs) {
@@ -227,8 +236,14 @@ export function entryDocuments(root: string, out: string, entry: Entry): Map<str
     if (!places.has(path) && path.endsWith(".json") && !isGlob(path) && isFile(root, path))
       places.set(path, join(root, path));
   }
+  return places;
+}
+
+/** The documents of `entry` the report reads, by path: each of its document places that holds an
+ * OpenAPI document or a JSON Schema. */
+export function entryDocuments(root: string, out: string, entry: Entry): Map<string, unknown> {
   const documents = new Map<string, unknown>();
-  for (const [path, file] of places) {
+  for (const [path, file] of documentPlaces(root, out, entry)) {
     let document: unknown;
     try {
       document = JSON.parse(readFileSync(file, "utf8"));

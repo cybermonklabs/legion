@@ -13,11 +13,19 @@ export function command(text: string, out: string, overlay = ""): string[] {
     .filter(Boolean);
 }
 
-export function spawn(cmd: string[], cwd: string, env: Record<string, string> = {}) {
+/** Runs `cmd` in `cwd` to its end, with `env` over this process's environment and `input`, where
+ * given, as its standard input. */
+export function spawn(
+  cmd: string[],
+  cwd: string,
+  env: Record<string, string> = {},
+  input?: string
+) {
   const done = Bun.spawnSync({
     cmd,
     cwd,
     env: { ...process.env, ...env },
+    ...(input === undefined ? {} : { stdin: Buffer.from(input) }),
     stdout: "pipe",
     stderr: "pipe",
   });

@@ -28,7 +28,66 @@ No other file writes that number a second time, in either language.
 ## Copies across languages
 
 A shape both languages hold is generated, or both read one shared table of cases.
-Held by review until `bun run contracts:check` scans for hand copies.
+`bun run contracts:check` scans the tree for hand copies of each entry's schemas (`scripts/contracts/scan.ts#copyScan`).
+It reads every file `git ls-files -z -co --exclude-standard` lists, tests and research code included: each TypeScript file with the TypeScript compiler (`packages/contracts/scripts/contracts-scan.ts`), and each Go file with `go/parser` (`tools/contractscan`, which it runs as `GOWORK=off go -C tools run ./contractscan <root>`).
+An entry's own source paths and outputs are outside its scan, and inside every other entry's.
+A `sameoutput` directory and a Go file whose name starts with `sameoutput_` are read as every other file.
+
+An entry's schema names are the `components.schemas` keys of its OpenAPI documents, and the `$defs` and `definitions` keys of its JSON Schema documents with each document's root, which its `title` names, else the entry's `root_name`, else the fragment of `source.symbol` where that symbol's file is the document.
+The name rule matches a declaration whose name is a schema name, exactly and case-sensitively.
+It reads Go type, `const` and `var` declarations at file level and in functions, Go functions, and Go methods by their bare name, each located as `Type.Method`.
+It reads TypeScript type aliases, interfaces, enums and named classes at any depth, variables whose initializer is a zod schema, functions, and `const`, `let` and `var` at any depth, loop heads and catch clauses included.
+A chain that reads a parse result (`parse`, `safeParse`, their async forms, `decode`, `data`, `error`, `success`, `issues`) is no zod schema.
+It reads no Go short declaration, parameter, result or receiver, no TypeScript parameter, destructuring binding or class member, and no field, interface member, object key, import or re-export.
+
+The structural rule matches, for a schema of three or more members, a zod object or a Go struct that declares every required member, or every declared member where the schema requires none; a member the copy adds stops no match.
+A Go struct's members are the names `encoding/json` gives it: a field's tag name, else its own name where it is exported, none for `json:"-"`, and the fields of each embedded struct, promoted as `encoding/json` promotes them, so the shallowest wins, then a tagged one, and two that still compete vanish.
+An embedded type of another package is read from that package's source, which `go list` finds in the module of the file that embeds it.
+A zod object's members follow `.extend`, `.merge`, `.pick`, `.omit` and spreads of a shape, through the zod objects of its file and of the repository's own modules, each name read by the binding its scope gives it.
+A zod object or a struct no declaration names is located by the declaration that holds it, a slash, and the keys or fields between them (`build/object`, `Config/Server`), with its place among those of that name.
+
+The check prints each match with its rule, entry, schema, file, symbol, first line and category.
+It fails, naming the declaration, on a zod object or a struct whose members the scan cannot read, as one whose shape a call returns, and it fails on a file the scan cannot parse and on an entry document it cannot read.
+The register's `copies` rows name declarations with their deleting child.
+`kept_names` covers only exact name matches of another concept, and `kept_matches` only structural matches of another contract.
+A row whose declaration is absent or ambiguous fails; a kept name must still match a schema name, and a kept match must still structurally match its schema.
+A frozen reader prints its release and immutable commit or captured-bytes sha256 provenance.
+One row covers one declaration under one schema, and a duplicate row cannot invent another occurrence.
+One declaration may have associations to several schemas; the report counts those associations separately from physical declarations.
+Each declaration is located by its `path`, its `symbol` and its `at`, the trimmed text of its first line with `#<n>` where several declarations of that symbol in the file share it.
+Its canonical text is the declaration as the TypeScript printer or `go/printer` prints it, with no comment and no source layout.
+
+The copy associations of each established schema only shrink against `origin/main` (`scripts/contracts/copy-history.ts`).
+The same entry id and schema name retain history through shape edits.
+A renamed or relocated schema is matched by normalized shape, first within the same entry and then across all base entries.
+The shape inlines local references, represents cycles by position, sorts object keys and drops `title`, `description`, `examples`, `default` and `x-` annotations.
+An ambiguous match for a schema with copy rows fails and names every candidate; its rows are never compared with a union.
+When no base register file has a `copies` key, the head lists seed the first inventory.
+An empty base `copies: []` key establishes history too.
+A genuinely new schema may also seed, but each seed declaration must exist unchanged at its base path, with multiplicity preserved per schema.
+Changes to a locator do not add a physical declaration.
+When shape matching needs the base documents, the check runs the base's own frozen install and contracts command in a detached temporary worktree and removes that worktree afterward.
+The base commands unset the caller's `GOWORK`, so they select the base's workspace; an explicit `GOWORK=off` inside the base command still applies.
+A failed base read or build fails the check, never supplies an empty base.
+
+An old copy under `sameoutput` is exempt only when its directory's `rows.json`, or a sibling `sameoutput_rows.json`, names that one declaration.
+The metadata gives its row id, merge-base path and symbol, a partial-function line range where needed, and the current name and file for a renamed copy.
+The check reads that immutable merge-base source with the same parsers as the current tree.
+An entire old declaration must still have the same parsed contents, apart from its recorded name change.
+Only unchanged nested declarations from the named original, within its recorded partial-function range, share the exemption.
+A new nested copy does not become old by being added inside the named function.
+The report prints each exempt match with its row id.
+A comparison file is not exempt, and no register list may name a file there.
+
+Unlisted-match failures are temporarily enabled only when a head or base register file writes a `copies`, `kept_names` or `kept_matches` key.
+This condition includes empty lists and is removed when the first inventory is seeded; until then, the report prints unlisted matches without failing them.
+The rows of `scripts/contracts/copies.test.ts`, `copy-history.test.ts`, `copy-history-controls.test.ts`, `copy-base-workspace.test.ts`, `sameoutput.test.ts` and `sameoutput-boundaries.test.ts` hold the list and history rules.
+The rows of `scripts/contracts/scan.test.ts`, `packages/contracts/scripts/contracts-scan.test.ts` and the `TestContractScan*` rows of `tools/contractscan` hold the scanners.
+
+| Scanner | Version | Pin | Reads |
+| --- | --- | --- | --- |
+| the TypeScript compiler, `typescript`, through `packages/contracts/scripts/contracts-scan.ts` | 5.9.3 | an exact version in the `devDependencies` of `packages/contracts/package.json`: `bun run contracts:check` fails on another pin, and on a compiler of another version loaded | every TypeScript file the scan reads |
+| `go/parser` and `go/printer`, through `tools/contractscan` | Go 1.27.3 or newer | the `go` line of `tools/go.mod`, a minimum | every Go file the scan reads |
 
 ## Case tables
 
@@ -47,7 +106,7 @@ It fails the test that reads the table, naming the table, where the table is mis
 
 Cases are only added.
 `bun run contracts:check` reads the base, `origin/main`, and each case of a table the base registers must still be held, equal in `name`, `input` and `want`, by a table the tree registers for the same rule, wherever that table now lies (`scripts/contracts/base.ts`).
-It reads a base register file for its `id` and its case tables' paths alone, so a key this tree's reader no longer knows is no fault of the base, and it refuses only a base register file that is not YAML (`packages/contracts/scripts/contracts-register.ts#parseBaseRegisterFile`).
+The base reader reads the case paths and the copy history fields alone, so unknown keys still belong to the base's reader (`packages/contracts/scripts/contracts-register.ts#parseBaseRegisterFile`).
 A case changed or deleted fails, naming its rule and its name; a rule that no table of the base registers appears for the first time.
 An `origin/main` that `git rev-parse --verify` cannot read fails the check, naming the ref, and is never read as an empty base.
 CI's `contracts / check` job points `origin/main` at the commit the run's tree lands onto before the check runs, since its checkout holds none.
@@ -56,8 +115,10 @@ The rows of `scripts/contracts/cases.test.ts` hold each of these, running the co
 ## One direction
 
 A shape goes from Go, to the document Go emits (OpenAPI or JSON Schema), to the TypeScript generated from that document.
-A zod schema is the source only where TypeScript alone reads and writes the shape; review holds that.
+A zod schema is the source only where TypeScript alone reads and writes the shape.
+`bun run contracts:check` fails, naming the entry, on an entry whose `source.symbol` the copy scan reads as a zod schema and that names a Go reader or writer: a `.go` file, or a directory that holds one (`scripts/contracts/scan.ts#zodSourceProblems`).
 `bun run contracts:check` fails on a step that writes Go from TypeScript, except a `packages/contracts/scripts/gen-go.ts` step whose output names the child that ends it: `envelope`, `closed-sets`, `events` or `cli-actions-go` (`scripts/contracts/register-check.ts#checkRegister`).
+Such a step is also the one transition a zod source with a Go reader or writer may keep until that child ends it.
 A TypeScript file a step's command names is its `ts_closure`, so its imports are read as its inputs, or one of the step's declared inputs or outputs (`scripts/contracts/steps.ts#stepProblems`).
 Those imports are its relative imports, which `bun build --packages=external` follows, and, transitively, each workspace package it imports by name as Bun resolves it, which that build leaves out, with that package's `package.json`; an installed package is not one of them, since `bun.lock` and the pins in `package.json` stand for it (`scripts/contracts/inputs.ts#tsClosure`).
 
@@ -90,7 +151,7 @@ An output names, where they apply, its `tracked` mark (the commit rule, below), 
 An output of `kind: values` is JSON data a step emits, and names the `schema` of the entry's document the data is; the entry's reader module exports it (below).
 A writer or reader in another repository names that repository, and is neither looked for nor held to this repository's release prefixes.
 A register file holds no other key: a misspelled one fails its load.
-An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
+An entry may also name `checks`, the schemas of its document its TypeScript readers check, as `{answers, requests}`; `report_off`, each report part (`closed-objects`, `closed-sets` or `unbounded-integers`) it turns off, with the reason it is off; `cases`, its case tables (above); `root_name`, the schema name of its JSON Schema documents' root where the root has no `title` (above, "Copies across languages"); and `copies`, `kept_names` and `kept_matches`, the rows of the copy scan.
 A row of those three names a declaration by its `path`, its `symbol` and, where its file declares that symbol more than once, `at`, the trimmed text of its first line: a `copies` row names the `schema` it copies and the `child` that deletes it, a `kept_names` row the `reason` it holds another concept, and a `kept_matches` row the `schema` it matches and the `reason` it holds another contract.
 A kept match that freezes a former released reader carries `frozen_reader: {release, provenance}`, the provenance `{commit: <40 hex digits>}` or `{sha256: <64 hex digits>}` of the bytes it holds.
 The register's reader refuses a row it cannot type, naming the file and the row: among them a `copies` row without `path`, `symbol` or `child`, a `frozen_reader` without a well-formed `provenance`, a `report_off` part of no such name or with no reason, and a `values` output without its `schema` (`packages/contracts/scripts/contracts-register.ts`).

@@ -1,0 +1,589 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"io"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strconv"
+	"strings"
+	"unicode"
+)
+
+// importSpec is one import of a file: the name it gives the package, "" where it names none, and
+// its path.
+type importSpec struct {
+	name string
+	path string
+}
+
+// fileCtx is what a type expression of a file resolves in: the file's package, its imports and
+// the directory of the Go module that builds it, where `go list` finds those imports.
+type fileCtx struct {
+	pkg     *goPackage
+	module  string
+	imports []importSpec
+}
+
+// goPackage is the file-level type declarations of one package, by name.
+type goPackage struct {
+	key   string
+	types map[string][]*typeDecl
+}
+
+type typeDecl struct {
+	spec *ast.TypeSpec
+	ctx  *fileCtx
+}
+
+func (p *goPackage) add(file *ast.File, ctx *fileCtx) {
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.TYPE {
+			continue
+		}
+		for _, spec := range gen.Specs {
+			if ts, ok := spec.(*ast.TypeSpec); ok {
+				p.types[ts.Name.Name] = append(p.types[ts.Name.Name], &typeDecl{ts, ctx})
+			}
+		}
+	}
+}
+
+// lexicalScope is an immutable link in the lexical environment active at a point in a file.
+// Each local type declaration or type parameter adds a link pointing to the enclosing scope, so
+// a declaration or struct captures its declaration-site bindings in one pointer.
+type lexicalScope struct {
+	parent    *lexicalScope
+	name      string
+	spec      *ast.TypeSpec // non-nil for a local type declaration; nil for a type parameter
+	declScope *lexicalScope // scope in which spec.Type itself is evaluated
+}
+
+func pushTypeParams(parent *lexicalScope, list *ast.FieldList) *lexicalScope {
+	if list == nil {
+		return parent
+	}
+	scope := parent
+	for _, field := range list.List {
+		for _, name := range field.Names {
+			if name.Name != "_" {
+				scope = &lexicalScope{parent: scope, name: name.Name}
+			}
+		}
+	}
+	return scope
+}
+
+func pushTypeParamNames(parent *lexicalScope, names []string) *lexicalScope {
+	scope := parent
+	for _, name := range names {
+		if name != "_" {
+			scope = &lexicalScope{parent: scope, name: name}
+		}
+	}
+	return scope
+}
+
+type kind int
+
+const (
+	kindStruct kind = iota
+	kindOther
+	kindUnknown
+)
+
+// resolved is what a type expression names: a struct, with the context its fields resolve in and
+// the identity encoding/json tells it apart by; another kind of type; or a type the scan cannot
+// read, with the reason.
+type resolved struct {
+	kind  kind
+	strct *ast.StructType
+	ctx   *fileCtx
+	scope *lexicalScope
+	key   string
+	why   string
+}
+
+func specKey(spec *ast.TypeSpec) string { return fmt.Sprintf("%p", spec) }
+
+var predeclared = map[string]bool{}
+
+func init() {
+	for _, name := range types.Universe.Names() {
+		if _, ok := types.Universe.Lookup(name).(*types.TypeName); ok {
+			predeclared[name] = true
+		}
+	}
+}
+
+// resolveType is what e, a type of a field of a struct in ctx and scope, names.
+func (s *scanner) resolveType(e ast.Expr, ctx *fileCtx, scope *lexicalScope, depth int) resolved {
+	if depth > 32 {
+		return resolved{kind: kindUnknown, why: "its type is defined through more than 32 others"}
+	}
+	args := ""
+	for {
+		switch t := e.(type) {
+		case *ast.ParenExpr:
+			e = t.X
+			continue
+		case *ast.StarExpr:
+			e = t.X
+			continue
+		case *ast.IndexExpr:
+			args, e = "["+types.ExprString(t.Index)+"]", t.X
+			continue
+		case *ast.IndexListExpr:
+			var list []string
+			for _, index := range t.Indices {
+				list = append(list, types.ExprString(index))
+			}
+			args, e = "["+strings.Join(list, ", ")+"]", t.X
+			continue
+		}
+		break
+	}
+	switch t := e.(type) {
+	case *ast.Ident:
+		for cur := scope; cur != nil; cur = cur.parent {
+			if cur.name != t.Name {
+				continue
+			}
+			if cur.spec == nil {
+				return resolved{kind: kindUnknown, why: "it is the type parameter " + t.Name}
+			}
+			return s.fromSpec(&typeDecl{cur.spec, ctx}, cur.declScope, args, depth)
+		}
+		if decls := ctx.pkg.types[t.Name]; len(decls) > 0 {
+			return s.fromDecls(decls, args, depth)
+		}
+		if predeclared[t.Name] {
+			return resolved{kind: kindOther}
+		}
+		return resolved{kind: kindUnknown, why: "its package declares no type " + t.Name}
+	case *ast.SelectorExpr:
+		qualifier, ok := t.X.(*ast.Ident)
+		if !ok {
+			return resolved{kind: kindUnknown, why: "it is no type name"}
+		}
+		pkg, err := s.loader.lookup(ctx, qualifier.Name)
+		if err != nil {
+			return resolved{kind: kindUnknown, why: err.Error()}
+		}
+		decls := pkg.types[t.Sel.Name]
+		if len(decls) == 0 {
+			return resolved{kind: kindUnknown, why: fmt.Sprintf("its package declares no type %s", t.Sel.Name)}
+		}
+		return s.fromDecls(decls, args, depth)
+	case *ast.StructType:
+		return resolved{kind: kindStruct, strct: t, ctx: ctx, scope: scope, key: fmt.Sprintf("%p", t)}
+	}
+	return resolved{kind: kindOther}
+}
+
+// fromDecls is the type a package declares under one name. Files that build under different
+// constraints can each declare it; the scan reads it where every declaration says the same.
+func (s *scanner) fromDecls(decls []*typeDecl, args string, depth int) resolved {
+	first := s.fromSpec(decls[0], pushTypeParams(nil, decls[0].spec.TypeParams), args, depth)
+	for _, other := range decls[1:] {
+		if canonicalType(other.spec) != canonicalType(decls[0].spec) {
+			return resolved{kind: kindUnknown, why: fmt.Sprintf("its package declares %s %d times, differently, under build constraints", decls[0].spec.Name.Name, len(decls))}
+		}
+	}
+	return first
+}
+
+func canonicalType(spec *ast.TypeSpec) string { return types.ExprString(spec.Type) }
+
+// fromSpec is what a type declaration names: the struct it declares, or what the type it is
+// defined as or stands for names. A defined type is a type of its own, which encoding/json tells
+// apart from the one it is defined as; an alias is the same type.
+func (s *scanner) fromSpec(decl *typeDecl, scope *lexicalScope, args string, depth int) resolved {
+	if st, ok := decl.spec.Type.(*ast.StructType); ok {
+		return resolved{kind: kindStruct, strct: st, ctx: decl.ctx, scope: scope, key: specKey(decl.spec) + args}
+	}
+	r := s.resolveType(decl.spec.Type, decl.ctx, scope, depth+1)
+	if r.kind == kindStruct && !decl.spec.Assign.IsValid() {
+		r.key = specKey(decl.spec) + args
+	}
+	return r
+}
+
+// embeddedName is the field name an embedded type gives its field: the type's name, without a
+// package, a pointer or type arguments.
+func embeddedName(e ast.Expr) string {
+	for {
+		switch t := e.(type) {
+		case *ast.StarExpr:
+			e = t.X
+		case *ast.IndexExpr:
+			e = t.X
+		case *ast.IndexListExpr:
+			e = t.X
+		case *ast.ParenExpr:
+			e = t.X
+		case *ast.Ident:
+			return t.Name
+		case *ast.SelectorExpr:
+			return t.Sel.Name
+		default:
+			return ""
+		}
+	}
+}
+
+// jsonTag is the json key of a field's tag, as reflect.StructTag reads it.
+func jsonTag(tag *ast.BasicLit) string {
+	if tag == nil {
+		return ""
+	}
+	text, err := strconv.Unquote(tag.Value)
+	if err != nil {
+		return ""
+	}
+	return reflect.StructTag(text).Get("json")
+}
+
+// isValidTag is encoding/json's test of a tag name: letters, digits and the punctuation it allows;
+// a quote, a backslash and a comma are reserved.
+func isValidTag(name string) bool {
+	if name == "" {
+		return false
+	}
+	for _, c := range name {
+		switch {
+		case strings.ContainsRune("!#$%&()*+-./:;<=>?@[]^_{|}~ ", c):
+		case !unicode.IsLetter(c) && !unicode.IsDigit(c):
+			return false
+		}
+	}
+	return true
+}
+
+type jsonField struct {
+	name   string
+	tagged bool
+	index  []int
+}
+
+// members is the names encoding/json gives the fields of the struct root, in the order it writes
+// them, as its typeFields computes them: each exported field by its tag name or its own name,
+// none for `json:"-"`, and the fields of each embedded struct promoted, a level at a time; of
+// fields that share a name, the shallowest wins, then a tagged one, and two that still compete
+// both vanish. A field whose type it must read and cannot makes the struct unknown, with why.
+func (s *scanner) members(root resolved) ([]string, string) {
+	type level struct {
+		r     resolved
+		index []int
+	}
+	var fields []jsonField
+	next := []level{{root, nil}}
+	count, nextCount := map[string]int{}, map[string]int{}
+	visited := map[string]bool{}
+	for len(next) > 0 {
+		current := next
+		next = nil
+		count, nextCount = nextCount, map[string]int{}
+		for _, f := range current {
+			if visited[f.r.key] {
+				continue
+			}
+			visited[f.r.key] = true
+			i := -1
+			record := func(name string, tagged bool, index []int) {
+				fields = append(fields, jsonField{name, tagged, index})
+				if count[f.r.key] > 1 {
+					// The struct is reached twice at this depth, so each field it gives competes
+					// with itself and vanishes, as encoding/json makes it.
+					fields = append(fields, jsonField{name, tagged, index})
+				}
+			}
+			for _, field := range f.r.strct.Fields.List {
+				tag := jsonTag(field.Tag)
+				name, _, _ := strings.Cut(tag, ",")
+				if !isValidTag(name) {
+					name = ""
+				}
+				if len(field.Names) > 0 {
+					for _, id := range field.Names {
+						i++
+						if !ast.IsExported(id.Name) || tag == "-" {
+							continue
+						}
+						if name != "" {
+							record(name, true, append(slices.Clone(f.index), i))
+						} else {
+							record(id.Name, false, append(slices.Clone(f.index), i))
+						}
+					}
+					continue
+				}
+				i++
+				index := append(slices.Clone(f.index), i)
+				typeName := embeddedName(field.Type)
+				exported := ast.IsExported(typeName)
+				if tag == "-" || exported && name != "" {
+					if tag != "-" {
+						record(name, true, index)
+					}
+					continue
+				}
+				t := s.resolveType(field.Type, f.r.ctx, f.r.scope, 0)
+				if t.kind == kindUnknown {
+					return nil, fmt.Sprintf("it embeds %s, which the scan cannot read: %s", types.ExprString(field.Type), t.why)
+				}
+				if !exported && t.kind != kindStruct {
+					continue
+				}
+				if name != "" {
+					record(name, true, index)
+					continue
+				}
+				if t.kind != kindStruct {
+					record(typeName, false, index)
+					continue
+				}
+				nextCount[t.key]++
+				if nextCount[t.key] == 1 {
+					next = append(next, level{t, index})
+				}
+			}
+		}
+	}
+	slices.SortStableFunc(fields, func(a, b jsonField) int {
+		if c := strings.Compare(a.name, b.name); c != 0 {
+			return c
+		}
+		if c := len(a.index) - len(b.index); c != 0 {
+			return c
+		}
+		if a.tagged != b.tagged {
+			if a.tagged {
+				return -1
+			}
+			return 1
+		}
+		return slices.Compare(a.index, b.index)
+	})
+	var kept []jsonField
+	for i := 0; i < len(fields); {
+		j := i + 1
+		for j < len(fields) && fields[j].name == fields[i].name {
+			j++
+		}
+		group := fields[i:j]
+		if len(group) == 1 || len(group[0].index) != len(group[1].index) || group[0].tagged != group[1].tagged {
+			kept = append(kept, group[0])
+		}
+		i = j
+	}
+	slices.SortFunc(kept, func(a, b jsonField) int { return slices.Compare(a.index, b.index) })
+	names := make([]string, 0, len(kept))
+	for _, f := range kept {
+		names = append(names, f.name)
+	}
+	return names, ""
+}
+
+// listedPackage is what `go list` says of one import path in one module's build.
+type listedPackage struct {
+	ImportPath string
+	Name       string
+	Dir        string
+	GoFiles    []string
+	CgoFiles   []string
+	Error      *struct{ Err string }
+}
+
+// loader reads the packages a struct embeds a type of: each import path through `go list` in the
+// module of the file that imports it, so it is the package that module builds, and each package's
+// type declarations parsed once.
+type loader struct {
+	root    string
+	modules map[string]string
+	listed  map[string]map[string]*listedPackage
+	parsed  map[string]*goPackage
+	fset    *token.FileSet
+}
+
+func newLoader(root string) *loader {
+	return &loader{
+		root:    root,
+		modules: map[string]string{},
+		listed:  map[string]map[string]*listedPackage{},
+		parsed:  map[string]*goPackage{},
+		fset:    token.NewFileSet(),
+	}
+}
+
+// module is the absolute directory of the go.mod nearest above dir, relative to the root, or ""
+// where none is up to the root.
+func (l *loader) module(dir string) string {
+	if found, ok := l.modules[dir]; ok {
+		return found
+	}
+	found := ""
+	if _, err := os.Stat(filepath.Join(l.root, filepath.FromSlash(dir), "go.mod")); err == nil {
+		found, _ = filepath.Abs(filepath.Join(l.root, filepath.FromSlash(dir)))
+	} else if dir != "." && dir != "" {
+		found = l.module(path.Dir(dir))
+	}
+	l.modules[dir] = found
+	return found
+}
+
+// prefetch lists, in one `go list` a module, every import of each file of files that embeds a
+// type of another package, so the lookups of the directory's structs start no go command each.
+func (l *loader) prefetch(files []*goFile) {
+	wanted := map[string][]string{}
+	for _, f := range files {
+		if f.module == "" || !embedsSelector(f.ast) {
+			continue
+		}
+		for _, imp := range f.imports {
+			if _, done := l.listed[f.module][imp.path]; !done {
+				wanted[f.module] = append(wanted[f.module], imp.path)
+			}
+		}
+	}
+	for module, paths := range wanted {
+		slices.Sort(paths)
+		l.list(module, slices.Compact(paths))
+	}
+}
+
+func embedsSelector(file *ast.File) bool {
+	found := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		if field, ok := n.(*ast.Field); ok && len(field.Names) == 0 {
+			t := field.Type
+			if star, ok := t.(*ast.StarExpr); ok {
+				t = star.X
+			}
+			switch g := t.(type) {
+			case *ast.IndexExpr:
+				t = g.X
+			case *ast.IndexListExpr:
+				t = g.X
+			}
+			_, found = t.(*ast.SelectorExpr)
+		}
+		return !found
+	})
+	return found
+}
+
+// list runs `go list -e -deps` over paths in module, the workspace that governs it deciding the
+// versions, and keeps what it says of each package it lists, the dependencies of paths included.
+// A path go cannot list is kept with the error it gives.
+func (l *loader) list(module string, paths []string) {
+	if l.listed[module] == nil {
+		l.listed[module] = map[string]*listedPackage{}
+	}
+	args := append([]string{"list", "-e", "-deps", "-json=ImportPath,Name,Dir,GoFiles,CgoFiles,Error"}, paths...)
+	cmd := exec.Command("go", args...)
+	cmd.Dir = module
+	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "GOWORK=") })
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	decoder := json.NewDecoder(bytes.NewReader(out))
+	for {
+		var p listedPackage
+		if derr := decoder.Decode(&p); derr != nil {
+			if !errors.Is(derr, io.EOF) {
+				err = errors.Join(err, derr)
+			}
+			break
+		}
+		l.listed[module][p.ImportPath] = &p
+	}
+	for _, p := range paths {
+		if _, ok := l.listed[module][p]; !ok {
+			why := fmt.Sprintf("go list in %s listed no package %s", module, p)
+			if err != nil {
+				why = fmt.Sprintf("go list in %s: %v: %s", module, err, strings.TrimSpace(stderr.String()))
+			}
+			l.listed[module][p] = &listedPackage{ImportPath: p, Error: &struct{ Err string }{why}}
+		}
+	}
+}
+
+// lookup is the package a file's qualifier names: the import it names, or the one import that
+// names no package and whose package is called so.
+func (l *loader) lookup(ctx *fileCtx, qualifier string) (*goPackage, error) {
+	if ctx.module == "" {
+		return nil, fmt.Errorf("its file is in no Go module, so go list cannot find %s", qualifier)
+	}
+	var unnamed []string
+	for _, imp := range ctx.imports {
+		if imp.name == qualifier {
+			return l.load(ctx.module, imp.path)
+		}
+		if imp.name == "" {
+			unnamed = append(unnamed, imp.path)
+		}
+	}
+	var missing []string
+	for _, p := range unnamed {
+		if _, ok := l.listed[ctx.module][p]; !ok {
+			missing = append(missing, p)
+		}
+	}
+	if len(missing) > 0 {
+		l.list(ctx.module, missing)
+	}
+	var errs []string
+	for _, p := range unnamed {
+		listed := l.listed[ctx.module][p]
+		if listed.Error != nil {
+			errs = append(errs, listed.Error.Err)
+			continue
+		}
+		if listed.Name == qualifier {
+			return l.load(ctx.module, p)
+		}
+	}
+	if len(errs) > 0 {
+		return nil, fmt.Errorf("no import of its file is package %s that go list reads: %s", qualifier, strings.Join(errs, "; "))
+	}
+	return nil, fmt.Errorf("no import of its file is package %s", qualifier)
+}
+
+// load is the type declarations of the package path that module builds, parsed from the files
+// `go list` names for it.
+func (l *loader) load(module, importPath string) (*goPackage, error) {
+	listed, ok := l.listed[module][importPath]
+	if !ok {
+		l.list(module, []string{importPath})
+		listed = l.listed[module][importPath]
+	}
+	if listed.Error != nil {
+		return nil, fmt.Errorf("go list cannot read %s: %s", importPath, listed.Error.Err)
+	}
+	if pkg := l.parsed[listed.Dir]; pkg != nil {
+		return pkg, nil
+	}
+	pkg := &goPackage{key: listed.Dir, types: map[string][]*typeDecl{}}
+	for _, name := range append(slices.Clone(listed.GoFiles), listed.CgoFiles...) {
+		file, err := parser.ParseFile(l.fset, filepath.Join(listed.Dir, name), nil, parser.SkipObjectResolution)
+		if err != nil {
+			return nil, fmt.Errorf("the Go parser refuses %s of %s: %v", name, importPath, err)
+		}
+		pkg.add(file, &fileCtx{pkg: pkg, module: module, imports: importsOf(file)})
+	}
+	l.parsed[listed.Dir] = pkg
+	return pkg, nil
+}

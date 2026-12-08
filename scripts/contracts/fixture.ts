@@ -354,6 +354,18 @@ export function fixtureSuite(prefix: string, extra: Record<string, string> = {})
       PATH: [dirname(go), dirname(bun), dirname(git), process.env.PATH ?? ""].join(delimiter),
       TMPDIR: tmpdir(),
       ...goCaches,
+      ...Object.fromEntries(
+        [
+          "GOMAXPROCS",
+          "GOGC",
+          "GOMEMLIMIT",
+          "GOFLAGS",
+          "BUN_INSTALL_CACHE_DIR",
+          "XDG_CACHE_HOME",
+        ].flatMap((name) =>
+          process.env[name] === undefined ? [] : [[name, process.env[name] as string]]
+        )
+      ),
       ...versionControlEnvironment(home),
       ...bunCacheOff,
     });

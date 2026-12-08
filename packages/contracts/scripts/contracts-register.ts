@@ -158,6 +158,9 @@ const EntrySchema = z.strictObject({
   source: z
     .strictObject({ symbol: z.string().optional(), paths: z.array(z.string()).optional() })
     .optional(),
+  /** The name of the root of the entry's JSON Schema documents where the root carries no
+   * `title`: the copy scan reads it as one of the entry's schema names. */
+  root_name: text.optional(),
   steps: z.array(StepSchema).default([]),
   writers: z.array(PlaceSchema).optional(),
   readers: z.array(PlaceSchema).optional(),
@@ -226,6 +229,11 @@ export type Step = z.infer<typeof StepSchema>;
 export type Place = z.infer<typeof PlaceSchema>;
 /** One register file, with `file` its repository-relative path. */
 export type Entry = z.infer<typeof EntrySchema> & { file: string };
+
+/** The fields that locate an entry's schema documents, also read from an older register. */
+export type SchemaEntry = Pick<Entry, "file" | "id" | "source" | "root_name"> & {
+  steps: { outputs: { path: string; kind?: string | undefined }[] }[];
+};
 
 /** The lists whose rows a refusal names by what each row names. */
 const ROW_LISTS: Record<string, true> = {
@@ -328,37 +336,67 @@ export function parseRegisterFile(file: string, text: string): Entry {
   return { ...parsed.data, file };
 }
 
-/** What a check reads of a register file of the base it compares with (scripts/contracts/base.ts):
- * the entry's id and the paths of its case tables, the fields the base's rules compare. */
-export interface BaseEntry {
-  file: string;
+/** The fields the case and copy rules read from the base register.
+ * Key presence is kept before the current reader can default an absent list to []. */
+export interface BaseEntry extends SchemaEntry {
   id: string;
   cases: { path: string }[];
+  hasCopies: boolean;
+  hasCopyLists: boolean;
+  copies: { path: string; symbol: string; at?: string | undefined; schema: string }[];
 }
 
-/** The register file `file` of the base holds `text`, read for what BaseEntry names alone. The
- * base is the register of another commit, whose keys this reader need not know: a key it does not
- * read, and a value or a row of a shape it cannot read, is left out, so a change that removes or
- * renames a register key still reads the base it removes it from. Only a text that is not YAML
- * throws, naming the file. */
-export function parseBaseRegisterFile(file: string, text: string): BaseEntry {
-  const document = yamlDocument(file, text);
+/** Reads only the base fields the history rules use; unknown keys belong to the base's reader.
+ * A malformed copies list cannot be treated as an empty inventory. */
+export function parseBaseRegisterFile(file: string, contents: string): BaseEntry {
+  const document = yamlDocument(file, contents);
   const field = (holder: unknown, key: string): unknown =>
     holder !== null && typeof holder === "object" ? Reflect.get(holder, key) : undefined;
+  const list = (value: unknown): unknown[] => (Array.isArray(value) ? value : []);
   const id = field(document, "id");
-  const cases = field(document, "cases");
+  const has = (key: string) =>
+    document !== null && typeof document === "object" && Object.hasOwn(document, key);
+  const copies = z
+    .array(z.object({ ...declaration, schema: text }))
+    .safeParse(has("copies") ? field(document, "copies") : []);
+  if (!copies.success)
+    throw new Error(
+      `${file}: its base copies list is unreadable: ${issueLines(document, copies.error.issues)}`
+    );
+  const source = field(document, "source");
+  const symbol = field(source, "symbol");
+  const rootName = field(document, "root_name");
   return {
     file,
     id: typeof id === "string" ? id : basename(file, ".yaml"),
-    cases: (Array.isArray(cases) ? cases : []).flatMap((row: unknown) => {
+    cases: list(field(document, "cases")).flatMap((row) => {
       const path = field(row, "path");
       return typeof path === "string" ? [{ path }] : [];
     }),
+    hasCopies: has("copies"),
+    hasCopyLists: ["copies", "kept_names", "kept_matches"].some(has),
+    copies: copies.data,
+    ...(typeof rootName === "string" ? { root_name: rootName } : {}),
+    source: {
+      ...(typeof symbol === "string" ? { symbol } : {}),
+      paths: list(field(source, "paths")).filter(
+        (path): path is string => typeof path === "string"
+      ),
+    },
+    steps: list(field(document, "steps")).map((step) => ({
+      outputs: list(field(step, "outputs")).flatMap((output) => {
+        const path = field(output, "path");
+        const kind = field(output, "kind");
+        return typeof path === "string"
+          ? [{ path, ...(typeof kind === "string" ? { kind } : {}) }]
+          : [];
+      }),
+    })),
   };
 }
 
 /** The id an entry's file name gives it. */
-export function fileId(entry: Entry): string {
+export function fileId(entry: { file: string }): string {
   return basename(entry.file, ".yaml");
 }
 

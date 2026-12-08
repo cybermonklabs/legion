@@ -16,6 +16,7 @@ export const BASE_REF = "origin/main";
 export interface Base {
   root: string;
   commit: string;
+  ref?: string | undefined;
 }
 
 /** The commit origin/main names in the tree at `root`, or the problem that names the ref. */
@@ -34,16 +35,15 @@ export function readBase(root: string): Base | Problem {
 /** The text of the file at `path` in the base, or undefined where the base holds none. A file
  * git cannot read for another reason throws, naming it. */
 export function baseText(base: Base, path: string): string | undefined {
+  const ref = base.ref ?? BASE_REF;
   const listed = spawn(["git", "ls-tree", "-z", "--name-only", base.commit, "--", path], base.root);
   if (listed.exitCode !== 0) {
-    throw new Error(
-      `git ls-tree ${BASE_REF} -- ${path} exited ${listed.exitCode}: ${listed.stderr}`
-    );
+    throw new Error(`git ls-tree ${ref} -- ${path} exited ${listed.exitCode}: ${listed.stderr}`);
   }
   if (!listed.stdout.split("\0").includes(path)) return undefined;
   const shown = spawn(["git", "show", `${base.commit}:${path}`], base.root);
   if (shown.exitCode !== 0) {
-    throw new Error(`git show ${BASE_REF}:${path} exited ${shown.exitCode}: ${shown.stderr}`);
+    throw new Error(`git show ${ref}:${path} exited ${shown.exitCode}: ${shown.stderr}`);
   }
   return shown.stdout;
 }
