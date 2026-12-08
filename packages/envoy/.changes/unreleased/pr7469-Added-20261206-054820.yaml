@@ -19,8 +19,9 @@ body: |-
   its removable documents uses those shared upload steps. Its `artifact.created`, queued by
   `api.QueueArtifactEvent`, causes both its node's and its block index's statements. The upload
   route schedules settlement after commit, and the seed settles each document itself once its
-  planned updates are stored. Its role documents keep their own path, and no shape count or row
-  of the default data set changes.
+  planned updates are stored. Its role documents keep their own path, under their issue's owner
+  lock, which every document the seed writes through the document service takes before any other
+  write, and no shape count or row of the default data set changes.
   `--counts <file> --template-on <server url> --shape <name>` finds or makes the shape's template
   on that server, a seeded clone of the server's migrated template named from the counts, the
   build and the migrations, writes its name to `--template-out <file>`, and drops the shape's

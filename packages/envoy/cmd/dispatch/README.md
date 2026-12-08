@@ -1704,7 +1704,8 @@ The caller then commits the ledger.
 After commit, the upload route schedules the document's settlement.
 The seed schedules none there, and settles each document itself once every update it plans for that document is stored.
 The plan supplies its fixed document id and the slug in the same field the upload fills; its author is `alice`, not a roster session, so the database-clock create cannot add to `day_events`, even when the seed runs on the census's day.
-A role document (`verification.md`, `plan.md`) and a document no issue owns keep the seed's own path: in a transaction with no owner lock and no event, the document's node and row before the document service's version and block index, whose statements carry the sentinel.
+A role document (`verification.md`, `plan.md`) and a document no issue owns keep the seed's own path: in a transaction that takes the document's owner lock first (`store.LockOwner` of `store.OwnerOf`: the issue's for a role document, the document's own for one no issue owns) and appends no event, the document's node and row before the document service's version and block index, whose statements carry the sentinel.
+Every document the seed writes through the document service, a spec and a removable document included, takes its owner lock before any node, row, room or ledger write.
 The default data set is unchanged.
 Every other issue holds one primary document of one version, written as rows as the default data set writes its documents, and its own `issue.created` event.
 `priorities` priorities go in as the default data set's do, with no member, and the `day_events` events of the day `2026-12-31`, the last whole day of the seed's span, go last, each with a session of the roster as its actor, so they hold the newest ids.

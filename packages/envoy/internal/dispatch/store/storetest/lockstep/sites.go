@@ -215,15 +215,18 @@ var storeWriteCallSites = map[string]string{
 	"cmd/dispatch-seed/write_items.go#writeFollowerNodes": "cmd/dispatch-seed#TestTheSeedsFollowerWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_items.go#writeMessages":      "cmd/dispatch-seed#TestTheSeedsObjectNodeWritesTakeTheStoreLockOrder",
 	// A --counts shape's writers beside the default data set's: its subject issues' documents
-	// (createLiveDocument), each written through the document service. A primary spec is written in
-	// its issue's create, under the issue's owner lock taken before any write, the statements of its
-	// node write and index caused by the issue.created the create appends after them; a removable
-	// document goes through QueueArtifactEvent (above), whose artifact.created causes its
-	// statements; and a role document, or one no issue owns, writes its node and row before the
-	// ledger's version and block index, with no owner lock or event, its statements at the
-	// sentinel. Its copies' files' nodes go before their rows (writeShapeFiles); and its answer to
-	// a question block's ask, under the issue's owner lock, the settle's node write before the asks
-	// row and the answer's tuples under its ask.answered event (answerQuestion).
+	// (createLiveDocument), each written through the document service in a transaction that takes
+	// the document's owner lock (store.OwnerOf) before any write. A primary spec is written in its
+	// issue's create, under the issue's owner lock, the statements of its node write and index
+	// caused by the issue.created the create appends after them; a removable document goes through
+	// QueueArtifactEvent (above), under its issue's owner lock, whose artifact.created causes its
+	// statements; and a role document, under its issue's owner lock, or one no issue owns, under
+	// its own, writes its node and row before the ledger's version and block index, with no event,
+	// its statements at the sentinel. TestTheSeedsLiveSpecWriteTakesTheStoreLockOrder holds each of
+	// the spec's, the role document's and the unowned document's later steps beside the owner lock.
+	// Its copies' files' nodes go before their rows (writeShapeFiles); and its answer to a question
+	// block's ask, under the issue's owner lock, the settle's node write before the asks row and
+	// the answer's tuples under its ask.answered event (answerQuestion).
 	"cmd/dispatch-seed/write_docs.go#createLiveDocument":     "cmd/dispatch-seed#TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_shape_parts.go#writeShapeFiles": "cmd/dispatch-seed#TestTheSeedsFileWriteTakesTheStoreLockOrder",
 	"cmd/dispatch-seed/write_shape_parts.go#answerQuestion":  "cmd/dispatch-seed#TestTheSeedsQuestionAnswerTakesTheStoreLockOrder",

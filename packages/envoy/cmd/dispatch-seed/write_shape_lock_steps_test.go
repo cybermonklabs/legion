@@ -32,17 +32,19 @@ import (
 // document node's statements under that event. It takes the issue's row in the event append,
 // after the document work, as the upload does.
 //
-// A role document (an issue's Verification document, here) keeps the seed's own path. It takes no
-// owner lock and no owner row: it writes the document's node through graphstore.Write, which
-// appends the base attributes that node carries right after it, and then the document's row, which
-// names the node by its ref_key. It then joins the document service's ledger to its transaction and
-// seeds the document's text, its stored state in doc_updates; the ledger's write phase writes the
-// version, whose insert writes the document's revision fence row (the trigger
+// A role document (an issue's Verification document, here) keeps the seed's own path. It takes its
+// issue's owner lock first, as every write of a document here takes its owner's
+// (createLiveDocument), and no owner row: it writes the document's node through graphstore.Write,
+// which appends the base attributes that node carries right after it, and then the document's row,
+// which names the node by its ref_key. It then joins the document service's ledger to its
+// transaction and seeds the document's text, its stored state in doc_updates; the ledger's write
+// phase writes the version, whose insert writes the document's revision fence row (the trigger
 // document_block_versions_owe), and the block index's plan: the fence row again, the blocks' nodes
 // in ascending (kind, id) in one statement, and their document_blocks rows, which name those nodes.
 // Only then, once the write phase has landed (Ledger.CommitReading), does it append what the index
 // stated, under the sentinel, since no event recorded the version (graphstore.Caused); what it
-// commits is caused by no event (requireLiveDocumentAtTheSentinel).
+// commits is caused by no event (requireLiveDocumentAtTheSentinel). A document no issue owns takes
+// the same path under its own owner lock (TestTheSeedsLiveSpecWriteTakesTheStoreLockOrder).
 //
 // A primary document is its issue's spec, whose write is the issue's create (createLiveDocument,
 // as api's createIssueFrom): it takes the issue's owner lock first, before any row; writes the
@@ -191,33 +193,20 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 	}
 	roleWritten(t, warmRole)
 
-	t.Run("the role document's write takes no owner lock and no owner row", func(t *testing.T) {
-		for _, held := range []struct {
-			name string
-			hold func(t *testing.T, holder pgx.Tx, issue string)
-		}{
-			{"the issue's owner lock", func(t *testing.T, holder pgx.Tx, issue string) {
-				if err := store.LockOwner(ctx, holder, store.IssueOwner(issue)); err != nil {
-					t.Fatalf("hold the issue's owner lock: %v", err)
-				}
-			}},
-			{"the issue's owner row", func(t *testing.T, holder pgx.Tx, issue string) {
-				var open bool
-				if err := holder.QueryRow(ctx,
-					`select closed_at is null from issues where key = $1 for no key update`, issue).Scan(&open); err != nil {
-					t.Fatalf("hold the issue's row: %v", err)
-				}
-			}},
-		} {
-			index := f.nextLiveRoleDocument(t)
-			holder, release := beginSeedLockHolder(t, f.database)
-			held.hold(t, holder, f.run.plan.issues[f.run.plan.documents[index].Issue].Key)
-			pid, done := f.startLiveDocument(t, index)
-			f.requireUnblocked(t, holder, pid, done, held.name,
-				"the seed's role document write takes no owner lock or row; one that took it after its document's node took the owner out of the order")
-			release()
-			roleWritten(t, index)
+	t.Run("the role document's write takes no owner row", func(t *testing.T) {
+		index := f.nextLiveRoleDocument(t)
+		holder, release := beginSeedLockHolder(t, f.database)
+		var open bool
+		if err := holder.QueryRow(ctx,
+			`select closed_at is null from issues where key = $1 for no key update`,
+			f.run.plan.issues[f.run.plan.documents[index].Issue].Key).Scan(&open); err != nil {
+			t.Fatalf("hold the issue's row: %v", err)
 		}
+		pid, done := f.startLiveDocument(t, index)
+		f.requireUnblocked(t, holder, pid, done, "the issue's owner row",
+			"the seed's role document write takes its issue's owner lock and never the issue's row; one that took the row would take it after its document's node, out of the order")
+		release()
+		roleWritten(t, index)
 	})
 
 	holdIndexTuple := func(t *testing.T, holder pgx.Tx, _ int) {
@@ -236,6 +225,12 @@ func TestTheSeedsLiveDocumentWriteTakesTheStoreLockOrder(t *testing.T) {
 		}
 	}
 	waitsAtEachStep("the role document's write", []liveStep{
+		{"the issue's owner lock", "", lockstep.OwnerLockStatement, func(t *testing.T, holder pgx.Tx, index int) {
+			t.Helper()
+			if err := store.LockOwner(ctx, holder, store.IssueOwner(f.run.plan.issues[f.run.plan.documents[index].Issue].Key)); err != nil {
+				t.Fatalf("hold the issue's owner lock: %v", err)
+			}
+		}},
 		{"the document's node", "graph_nodes", seedNodeWrite, holdTable("graph_nodes")},
 		{"the document's tuples", "graph_tuples", seedTupleAppend, holdTable("graph_tuples")},
 		{"the document's row", "artifacts", "insert into artifacts (", holdTable("artifacts")},

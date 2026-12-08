@@ -287,11 +287,14 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 }
 
 // createLiveDocument writes document index new, holding markdown, in a transaction of its own, by
-// one of three paths. On each the document service seeds the text, queues version 1, records task
-// progress and indexes the references, and its ledger commits the queued writes together. None
-// arms the document's settlement: the seed settles each document it writes here itself, once
-// every update it plans for that document is stored (writeLiveDocuments and growAndSettle, through
-// settleShapeDocuments).
+// one of three paths. Each takes the document's owner lock first (store.LockOwner of
+// store.OwnerOf: its issue's, or the document's own where no issue owns it), before any node, row,
+// room or ledger write, as every writer of that owner takes it first (the store's lock order, on
+// api/inbox_read.go's markInboxReadThreads). On each the document service seeds the text, queues
+// version 1, records task progress and indexes the references, and its ledger commits the queued
+// writes together. None arms the document's settlement: the seed settles each document it writes
+// here itself, once every update it plans for that document is stored (writeLiveDocuments and
+// growAndSettle, through settleShapeDocuments).
 //
 // A removable document (an issue's, not primary, with no role) is an upload: it uses the upload's
 // steps, docs.QueueNewArtifact, docs.WriteDocumentText and api.QueueArtifactEvent, under the
@@ -301,22 +304,22 @@ func (r *seedRun) writeLiveSpec(ctx context.Context, index int) error {
 //
 // A primary document of an issue is its spec, a live subject issue's, and its transaction is the
 // issue's create (api's createIssueFrom), of an issue whose row the seed has written already
-// (writeIssues). So it takes the issue's owner lock first, before it writes anything, as every
-// writer of an owner takes it (the store's lock order, on api/inbox_read.go's
-// markInboxReadThreads), and holds what the spec's node write states for the issue's event
-// (graphstore.PlanUncaused). Once the index is queued it queues, as the create queues them, the
-// issue's issue.created through the server's broker (events.Broker.QueueAppend), which takes the
-// issue's row and its first seq, 1, and is dated at the transaction's now(), the time the ledger
-// dates the spec's version 1 at (docs.Ledger.NextVersion); the stamp of the spec's new references
-// with that event (refs.QueueStamp); and what the node write and the block index stated, under it
+// (writeIssues), under the issue's owner lock, which the create takes first too. It holds what the
+// spec's node write states for the issue's event (graphstore.PlanUncaused). Once the index is
+// queued it queues, as the create queues them, the issue's issue.created through the server's
+// broker (events.Broker.QueueAppend), which takes the issue's row and its first seq, 1, and is
+// dated at the transaction's now(), the time the ledger dates the spec's version 1 at
+// (docs.Ledger.NextVersion); the stamp of the spec's new references with that event
+// (refs.QueueStamp); and what the node write and the block index stated, under it
 // (graphstore.QueueCaused). The event's payload is the issue as its create left it, which the
 // issue events step kept (liveCreated), naming the spec as the issue's primary document and the
 // references its index moved, and its actor is the issue's author, the row's created_by.
 //
 // A role document (the issue's Verification document or plan) and a document no issue owns keep
-// the seed's own path: no owner lock and no event, the document's node (graphstore.Write) and then
-// its row before the document service's work, and what the block index stated appended at the
-// sentinel once the ledger's write phase has landed (graphstore.Caused).
+// the seed's own path, under the owner lock taken first (the issue's for a role document, the
+// document's own for one no issue owns) and with no event: the document's node (graphstore.Write)
+// and then its row before the document service's work, and what the block index stated appended at
+// the sentinel once the ledger's write phase has landed (graphstore.Caused).
 func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown string) error {
 	document := r.plan.documents[index]
 	live := document.LiveSpec
@@ -340,10 +343,10 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 		return err
 	}
 	defer func() { _ = tx.Rollback(context.WithoutCancel(ctx)) }()
+	if err := store.LockOwner(ctx, tx, *store.OwnerOf(issueKey, &document.ID)); err != nil {
+		return fmt.Errorf("lock the document's owner: %w", err)
+	}
 	if issueKey != nil && !document.Primary && live.Role == "" {
-		if err := store.LockOwners(ctx, tx, store.IssueOwner(owner)); err != nil {
-			return fmt.Errorf("lock the issue: %w", err)
-		}
 		documentCtx, ledger := r.documents.Join(ctx, tx)
 		defer ledger.Discard()
 		// The plan supplies the same slug field the upload fills with nextArtifactSlug, and
@@ -377,9 +380,6 @@ func (r *seedRun) createLiveDocument(ctx context.Context, index int, markdown st
 	node := graphstore.ArtifactNode(graphstore.ArtifactRefKey(owner, projectKey, "", document.Slug), projectKey, "", live.Actor, created)
 	var nodeWrite graphstore.Uncaused
 	if creates {
-		if err := store.LockOwners(ctx, tx, store.IssueOwner(owner)); err != nil {
-			return fmt.Errorf("lock the issue: %w", err)
-		}
 		nodeWrite = graphstore.PlanUncaused([]graphstore.Node{node}, nil)
 		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
 			graphstore.QueueNodes(b, nodeWrite)

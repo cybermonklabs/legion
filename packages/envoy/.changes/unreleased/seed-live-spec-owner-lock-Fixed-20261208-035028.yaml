@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  The counts-mode seed takes a live spec's canonical owner lock before writing its graph node,
+  artifact row or document room. Issue-owned specs lock their issue. Documents with no issue lock
+  their artifact. The document service's ledger writes keep the store's lock order.
+time: 2026-12-08T03:50:28Z
+custom:
+  Issue: seed-live-spec-owner-lock
