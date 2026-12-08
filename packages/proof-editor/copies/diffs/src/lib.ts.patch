@@ -3,7 +3,7 @@
 # revision: 24a5fc94915cda5704897c497af6312c140db40d
 --- a/src/lib.ts
 +++ b/src/lib.ts
-@@ -21,83 +21,193 @@
+@@ -21,83 +21,198 @@
   * any app-shell singleton.
   */
  
@@ -158,7 +158,12 @@
 +import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 +import { collabCursorPlugin } from "./collab-cursor-plugin";
 +import type { ProofEditorAccess } from "./dispatch-action-bar";
-+import { commentOnSelection, dispatchActionBarPlugin, setAccess } from "./dispatch-action-bar";
++import {
++  commentOnSelection,
++  defineSelection,
++  dispatchActionBarPlugin,
++  setAccess,
++} from "./dispatch-action-bar";
  import { configureDispatchLinks } from "./dispatch-links";
 +import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 +import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
@@ -256,7 +261,7 @@
  export type {
    BlockAttributeKind,
    BlockAttributeSchema,
-@@ -105,22 +215,81 @@ export type {
+@@ -105,22 +220,81 @@ export type {
    BlockTypeSchema,
    HostBlockRenderer,
  } from "./block-schema";
@@ -342,7 +347,7 @@
  
  export interface ProofEditorUser {
    name: string;
-@@ -137,11 +306,19 @@ export interface CreateProofEditorOptions {
+@@ -137,15 +311,27 @@ export interface CreateProofEditorOptions {
    awareness?: Awareness | null;
    /** Local user identity for cursor labels. */
    user: ProofEditorUser;
@@ -365,7 +370,15 @@
     *  Reply/Resolve/Unresolve/Accept/Reject/Delete on the mark popover (no
     *  local mutation is applied for these — the host's server is expected to
     *  mutate and the change arrives back through the shared Y.Doc). */
-@@ -157,18 +334,91 @@ export interface CreateProofEditorOptions {
+   onMarkAction?: (action: MarkAction) => void | Promise<void>;
++  /** Offers Define on the selection bar, on every access, for a selection that holds text, and
++   *  is called when the reader presses it (or `defineSelection`). It writes nothing: the host
++   *  reads the selected words and their place on screen from the selection itself. */
++  onDefine?: () => void;
+   /** Margin mode: report clicks and hover on mark spans and register neither
+    *  the mark popover nor the arrow-comment plugin; the host renders threads
+    *  itself. */
+@@ -157,18 +343,91 @@ export interface CreateProofEditorOptions {
    blockSchema?: BlockSchema;
    /** Renders a host-owned typed block node when the schema declares `render: "host"`. */
    renderBlock?: HostBlockRenderer;
@@ -460,7 +473,7 @@
    /** Apply mark metadata received from a peer, re-anchoring by quote. Unified
     *  Proof marks (comment/suggestion/flagged/approved) only — see
     *  ./dispatch-marks.ts's module doc for why dispatchAsk marks are outside
-@@ -177,18 +427,97 @@ export interface ProofEditorHandle extends TypedBlockCommands {
+@@ -177,18 +436,102 @@ export interface ProofEditorHandle extends TypedBlockCommands {
      metadata: Record<string, StoredMark>,
      options?: { hydrateAnchors?: boolean }
    ): void;
@@ -496,6 +509,11 @@
 +   *  while the document is read-only and takes no comments, where the bar offers no Comment, and
 +   *  in an editor built with `proofMarks: false`, which has no bar. */
 +  commentOnSelection(): boolean;
++  /** Defines the current selection exactly as the selection bar's Define button does, `onDefine`
++   *  included, and answers whether it did: false for a selection that holds no text, for an
++   *  editor given no `onDefine`, and in an editor built with `proofMarks: false`, which has no
++   *  bar. */
++  defineSelection(): boolean;
 +  /** Scrolls a mark's anchor into view and pulses it, and answers true; answers false, and does
 +   *  nothing, where the editor draws no such mark (yet). Works for both the
 +   *  unified marks system and dispatchAsk marks: both render `data-id`.
@@ -567,7 +585,7 @@
  }
  
  function installCollabCursorsWhenReady(
-@@ -204,6 +533,13 @@ function installCollabCursorsWhenReady(
+@@ -204,6 +547,13 @@ function installCollabCursorsWhenReady(
    const maxAttempts = 120;
    const attemptInstall = (attempt: number) => {
      if (!isAlive() || hasCursorPlugin()) return;
@@ -581,7 +599,7 @@
  
      let mappingReady = false;
      try {
-@@ -228,13 +564,11 @@ function installCollabCursorsWhenReady(
+@@ -228,13 +578,11 @@ function installCollabCursorsWhenReady(
      }
  
      try {
@@ -598,7 +616,7 @@
        view.updateState(view.state.reconfigure({ plugins: nextPlugins }));
      } catch (error) {
        console.warn("[@sjawhar/proof-editor] failed to install yCursor plugin", error);
-@@ -244,57 +578,276 @@ function installCollabCursorsWhenReady(
+@@ -244,57 +592,276 @@ function installCollabCursorsWhenReady(
    attemptInstall(0);
  }
  
@@ -894,7 +912,7 @@
      .use(heatmapPlugin)
      .use(agentCursorPlugin)
      .use(suggestionsPlugins);
-@@ -304,24 +857,51 @@ export async function createProofEditor(
+@@ -304,24 +871,57 @@ export async function createProofEditor(
      builder.use(
        dispatchMarkEventsPlugin({ onMarkClick: opts.onMarkClick, onMarkHover: opts.onMarkHover })
      );
@@ -902,11 +920,17 @@
 +  } else if (proofMarks) {
      builder.use(markPopoverPlugin).use(arrowCommentPlugin);
    }
-+  // This library's own Comment/Suggest/Ask bar replaces upstream's
++  // This library's own Comment/Suggest/Ask/Define bar replaces upstream's
 +  // markSelectionBarPlugin, which has no extension point for Ask or a hook
 +  // for Comment/Suggest.
 +  if (proofMarks)
-+    builder.use(dispatchActionBarPlugin({ by: opts.user.name, onMarkAction: opts.onMarkAction }));
++    builder.use(
++      dispatchActionBarPlugin({
++        by: opts.user.name,
++        onMarkAction: opts.onMarkAction,
++        onDefine: opts.onDefine,
++      })
++    );
  
    const editor = await builder
 -    // This library's own Comment/Suggest/Ask bar replaces upstream's
@@ -952,7 +976,7 @@
      .config((ctx) => {
        ctx.update(remarkStringifyOptionsCtx, (prev) => ({
          ...prev,
-@@ -330,23 +910,46 @@ export async function createProofEditor(
+@@ -330,23 +930,46 @@ export async function createProofEditor(
            proofMark: proofMarkHandler,
            dispatchMark: dispatchMarkHandler,
          },
@@ -1004,7 +1028,7 @@
  
    // --- Collab binding -------------------------------------------------
    // Adapted from ProofEditorImpl's initFromShare() collab-activation block.
-@@ -354,91 +957,211 @@ export async function createProofEditor(
+@@ -354,91 +977,215 @@ export async function createProofEditor(
    // connecting without it: y-prosemirror's cursor plugin can throw (nodeSize
    // on undefined) if it evaluates awareness state before the ySync plugin's
    // mapping is populated.
@@ -1179,6 +1203,10 @@
 +      if (view.isDestroyed) return false;
 +      return commentOnSelection(view);
 +    },
++    defineSelection(): boolean {
++      if (view.isDestroyed) return false;
++      return defineSelection(view);
++    },
 +    focusMark(markId: string, { reveal = true }: { reveal?: boolean } = {}): boolean {
        const escaped = cssEscapeAttrValue(markId);
        const elements = view.dom.querySelectorAll<HTMLElement>(`[data-id="${escaped}"]`);
@@ -1259,7 +1287,7 @@
      },
      blockIdAtSelection(): string | null {
        const $head = view.state.selection.$head;
-@@ -448,16 +1171,147 @@ export async function createProofEditor(
+@@ -448,16 +1195,147 @@ export async function createProofEditor(
        }
        return null;
      },
