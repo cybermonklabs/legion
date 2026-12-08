@@ -120,6 +120,67 @@ It never prints a row's content, caller text or a credential.
 | 4 | Corrupt: a digest, length, size-bound, framing or JSON failure |
 | 5 | Foreign: a reconstructed identity differs from the index's or manifest's claim |
 
+`envoy-broker audit-evidence project --archive DIR --calls FILE --classes FILE --from T --to T [--lookback D] [--padding P]`
+checks the evidence of the judged grants of the window `--from` to `--to` offline, with the projector `audit.ProjectEvidence` (`internal/cipher/audit/judge_evidence_project.go`), and makes no rule of its own.
+It opens no network connection and no database and reads no setting: the projector's package and its imports hold no `net/http`, `database/sql`, `github.com/jackc/pgx` or `cloud.google.com/go/storage` package.
+`--from` and `--to` are RFC 3339 times, as `2026-12-07T10:00:00Z`, and `--to` is not before `--from`.
+`--lookback D`, a Go duration, 24 hours unless given, is how far before `--from` the copy and the log entries reach, so that they hold the grant record of each call in the window.
+The classification holds no `max_grant`, so the operator gives a `--lookback` of at least the longest `max_grant` a judge-tier scope may grant.
+`--padding P`, 5 minutes unless given, bounds how far outside the window a horizon line fences a commit.
+Neither is negative.
+
+`DIR` is a local copy of the archive: each object's bytes alone in a file at its key under `DIR`, a batch index at `DIR/audit/v1/<generation>/<phase>-<xid>-<id>.ndjson` and a fragmented row's manifest and fragments under `DIR/audit/v1/rows/`, beside `DIR/listing.txt`.
+Take the listing first and then the copy, so the copy holds each object the listing names, since the archive never rewrites or deletes an object:
+
+```sh
+gcloud storage ls 'gs://<bucket>/audit/v1/**' > DIR/listing.txt
+gcloud storage rsync --recursive 'gs://<bucket>/audit/v1' DIR/audit/v1
+```
+
+`listing.txt` is that flat listing: one `gs://<bucket>/<key>` object URL a line, each line ended by a newline but the last, all of one bucket, with no `--recursive` header, no prefix, no blank line and no carriage return.
+A line outside that form exits 3.
+The command reads each batch index the listing names, with the manifest and fragments under `audit/v1/rows/` of each fragmented row in it, and opens no object the listing does not name.
+A listed object the copy lacks is missing evidence; the copy may leave out the indexes before the one that holds the first cursor above the lookback's fence.
+The copy holds the objects' bytes alone, so the command makes each check of the bytes that `audit-export verify` makes: each key's form, each size bound, the record framing, strict cursor order, the row count bound, inline or manifest by size, each row's length and SHA-256, the JSON grammar and identity of projection version 1, the manifest's exact bytes, and each fragment's count, size and SHA-256.
+It cannot check what the bucket stores beside the bytes: the objects' metadata and content types, an index's stored digest, and the object generation; `audit-export verify` checks those in the bucket.
+
+`--calls` is the broker's log entries as `gcloud logging read --format=json` writes them, one JSON array of entries in any order, each line the entry's `jsonPayload` and its time the entry's `timestamp`.
+It reads the airlock's call and refusal lines with their `judge_evidence`, the `airlock proxy: evidence start`, `mark` and `stop` lines, the `broker: policy revision` lines and the exporter's `audit export: horizon` lines, and reads past every other entry.
+The entries reach from one minute before `--from` minus `--lookback` to ten minutes after `--to`:
+
+```sh
+gcloud logging read '<the broker containers> AND timestamp>="<--from minus --lookback minus 1m>" AND timestamp<="<--to plus 10m>"' --format=json > calls.json
+```
+
+`--classes` is a classification, the form of the deployment repository's `broker/judge/route-classes.json`: a JSON object of four members, each object in it holding the members named here and no other, or the file exits 3.
+
+- `version` is 1.
+
+- `revisions` lists each policy revision the file classifies, once, as `envoy-broker policy-head` prints its identity: `identity_version` 1, `revision`, `snapshot_digest`, `profile_generation`, `profile_file_digest`, `configuration_digest`, `descriptor_version`, `validated_revision` and `validated_at`.
+  `profile_file_digest` is the SHA-256, in hex, of the profiles file's bytes, which `sha256sum` checks against the reviewed file.
+
+- `scopes` gives each name once: `name`; `fingerprints`, each fingerprint of the name the file classifies, as `envoy-broker profiles check FILE --secrets-json TAGS` prints it for the reviewed profiles file and the secrets' tags; `allow`, each allow row of the name (`method`, `host`, `pathPrefix`, `class`, `link`), each `method`, `host` and `pathPrefix` once, its class covering every route the row admits; `permissions` (`name`, `class`, `link`); and, for a name whose fingerprint is empty, as `DATADOG_DISPATCH_RUM_READ`, `value_versions`, each store version of its value the file classifies, whose permissions are the name's.
+
+- `sources` gives each source once: `name` and its `reserved` operations (`method`, `host`, `path`, `kind`, `link`), which the reserved-route probe drives and the command checks for form alone.
+
+A class is `none` or one of the reserved kinds `a` to `d`, and a kind is one of `a` to `d`.
+The projector compares the file's strings with the records' and computes no digest of them; the report names the SHA-256 of the file's bytes.
+
+Standard output holds one JSON line, the report (`audit.EvidenceReport`): `schema` `judge-evidence/1`, `exit` and `exit_rule`, which says which exit wins where several apply, the window, `lookback` and `padding`, `classification_sha256`, `identities`, each distinct policy identity the selected records carry, `grants`, `calls`, `incarnations`, `generations`, `findings` and `gaps`, and on exit 3 `refusal`.
+It holds no reason text, person data, request path or query, header, body or credential.
+
+| Exit | Meaning | Standard output |
+| --- | --- | --- |
+| 0 | The evidence is complete and holds no finding | the report |
+| 1 | A finding: a `forwarded`, `unknown` or `answered` call off its grant's target or with no allow row; a call of any outcome on a row of a class other than `none`, or on one the classification does not hold for its name, fingerprint and policy identity; a call whose name, fingerprint, target or `grant_revision` is not its grant record's; a call whose grant record the copy does not hold though it covers the lookback; a judged grant whose identity the classification does not hold or whose revision is not its `request.granted` detail's; a released name whose permissions the classification does not hold or holds of a class other than `none`; a judged name with no target kind but `AIRLOCK_JUDGE_PROBE` and `DATADOG_DISPATCH_RUM_READ`; a record whose identity differs from its revision's `broker: policy revision` line. A finding wins over missing evidence | the report |
+| 2 | Missing evidence: a missing `seq`; an edge of the window that no line, start line or stop line of a process covers; an incarnation a `grant.used` event names with no line, or a `forwarded`, `unknown` or `answered` call whose incarnation no release of its grant names; a call line with no member under a grant the archive does not show as not judged; a judged grant with no `judge_evidence`; a listed object the copy lacks, cannot read, or whose bytes or identity fail a check, named with its key and kind; a break in a generation's chain of indexes; a generation with no horizon line to fence the window. A missing or unreadable `--calls` or `--classes` file or `listing.txt` is missing evidence too, named on standard error | the report; none for an input file |
+| 3 | An input outside its form, named on standard error: an archived record or a log entry with a member the schema does not hold, a field outside its form or one the shared redactor would change, a classification with another member, or a `listing.txt` line that is no object URL | the report, with `refusal` |
+| 4 | Usage error: a flag error or a missing flag, a time or a duration outside its form, `--to` before `--from`, or a negative `--lookback` or `--padding`; nothing was read | none |
+
+A check of the production evidence reads 7 days.
+When the command runs, the broker's log bucket and the archive still hold the window, the lookback and one minute before it, and ten minutes after the window.
+A missing edge reads as missing evidence, exit 2, so a retention too short fails the check and never passes it.
+
 With `BROKER_AUDIT_EXPORT_BUCKET` set, the serving broker exports every committed audit row to
 that bucket once, at start and then every 60 seconds, on its work pool, and reports
 `cipher_audit_export_enabled 1` and `cipher_audit_export_lag_seconds`, the age in seconds of the

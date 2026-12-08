@@ -1964,8 +1964,9 @@ const (
 
 // runSubcommand runs the subcommand args name and answers its exit code. It is every argument
 // this binary takes: an unknown name, a missing or malformed argument to a name it knows, is
-// refused with 2 and a usage line, never a fall-through to serving. A removed subcommand is
-// refused the same way, naming the one that replaced it.
+// refused with 2 and a usage line, never a fall-through to serving; audit-evidence project,
+// whose 2 is missing evidence, refuses its usage with 4 (exitEvidenceUsage). A removed subcommand
+// is refused the same way, naming the one that replaced it.
 func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case endSessionsCommand:
@@ -2026,14 +2027,20 @@ func runSubcommand(ctx context.Context, args []string, stdout, stderr io.Writer)
 			return exitArchiveUsage
 		}
 		return auditExportVerify(ctx, args[2:], os.Getenv, stdout, stderr)
+	case auditEvidenceCommand:
+		if len(args) < 2 || args[1] != auditEvidenceProjectCommand {
+			fmt.Fprintf(stderr, "broker: usage: broker %s\n", auditEvidenceProjectForm)
+			return exitEvidenceUsage
+		}
+		return auditEvidenceProject(ctx, args[2:], stdout, stderr)
 	case removedAirlockCheckCommand:
 		fmt.Fprintf(stderr, "broker: %s is removed: the airlock's rules are the kinds of the profiles file now; check that file with broker %s\n",
 			removedAirlockCheckCommand, profilesCheckForm)
 		return 2
 	}
-	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
+	fmt.Fprintf(stderr, "broker: unknown subcommand %q; the subcommands are %s <login>, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s and %s, and broker with no argument serves\n",
 		args[0], endSessionsCommand, versionsCommand, revokeDispatchSignInsCommand, migrateCommand, auditGenerationRotateForm, auditFactsBackfillForm,
-		auditExportVerifyName, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
+		auditExportVerifyName, auditEvidenceProjectName, profilesCheckForm, approvalsCountForm, policyConfigForm, policyHeadForm)
 	return 2
 }
 

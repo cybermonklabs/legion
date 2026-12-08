@@ -1471,18 +1471,23 @@ older broker wrote with none (`packages/envoy/cmd/cipherd/README.md` gives its r
 exits),
 `audit-export verify --bucket <bucket> --index <batch-index-key> (--row-id <audit-id> | --all-rows)`,
 which verifies one batch index of the audit archive by its content
-(`packages/envoy/cmd/cipherd/README.md` gives its output and its exits), `profiles check`,
+(`packages/envoy/cmd/cipherd/README.md` gives its output and its exits),
+`audit-evidence project --archive <dir> --calls <file> --classes <file> --from <time> --to <time>`,
+which checks the evidence of the judged grants of a window offline, from a local copy of the audit
+archive beside its `listing.txt`, the broker's log entries and a classification of the routes
+(`packages/envoy/cmd/cipherd/README.md` gives its inputs, its report and its exits), `profiles check`,
 which reads the file `BROKER_PROFILES_FILE` names and needs no setting, `approvals count`, which
 reads a file of log entries, `policy-config`, which reads a settings file and no setting
 ([Ordering a profiles change](#ordering-a-profiles-change)), and `policy-head`, which prints the
 committed policy head's identity ([The committed policy head](#the-committed-policy-head)); the
 removed `airlock-check` is refused naming `profiles check`, anything else is refused with a usage
 line, and `envoy-broker` with no argument serves. Every one of them but `audit-export verify`,
-`profiles check`, `approvals count` and `policy-config` reads the broker's database, signs in to it
-as the server does, and binds no listener.
+`audit-evidence project`, `profiles check`, `approvals count` and `policy-config` reads the
+broker's database, signs in to it as the server does, and binds no listener.
 `audit-export verify` binds no listener and opens no database.
 It reads the archive from Cloud Storage with Application Default Credentials, by GET requests alone.
 For a development stand-in, it reads `BROKER_AUDIT_TEST_GCS_URL` and checks that `BROKER_SECRETS_STORE` names a development store.
+`audit-evidence project` reads its files alone: it binds no listener, opens no network connection and no database, and reads no setting.
 `end-sessions` and `versions` read the broker's
 settings, so either runs in any one-off process of the image that has what the serving broker
 has, all three items below. `revoke-dispatch-signins`, `migrate`, `audit-generation rotate`,
@@ -1513,7 +1518,7 @@ one-off pod, job or container of the image with those settings in its environmen
 writes through that login, and `revoke-dispatch-signins` through the broker itself; `migrate`
 writes the schema, `audit-generation rotate` the audit generation registry, and
 `audit-facts backfill` the rows of `audit_facts_backfill`, each as the login that runs the
-migrations; `versions`, `audit-export verify` and `policy-head` write nothing. Run `end-sessions`
+migrations; `versions`, `audit-export verify`, `audit-evidence project` and `policy-head` write nothing. Run `end-sessions`
 and `revoke-dispatch-signins` with the image that serves now, `versions` with the image you mean
 to roll out, and `policy-head` with a released image, never a build of a branch.
 
