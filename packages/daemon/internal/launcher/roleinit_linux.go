@@ -173,9 +173,12 @@ func prepareReviewObjects(ctx context.Context, dir string) error {
 		return errors.New("review requires a compiled Git executable")
 	}
 	run := workspace.NewRunnerEntering(roleSetupStarter, workspace.CommandTimeout, map[string]string{"git": git}, enterRoleUserNamespace(0))
-	if err := workspace.PreparePodReviewObjects(ctx, run, dir, os.Getenv(workspace.ReviewBaseEnv), head); err != nil {
+	base := os.Getenv(workspace.ReviewBaseEnv)
+	if err := workspace.PreparePodReviewObjects(ctx, run, dir, base, head); err != nil {
 		return fmt.Errorf("prepare the recorded review commits: %w", err)
 	}
+	// The pod log records the verified launch commits, not the shared checkout's HEAD.
+	fmt.Fprintf(os.Stderr, "role-init: recorded review commits verified in %s: head %s, base %s\n", dir, head, base)
 	return os.Setenv(workspace.ReviewGitExecEnv, git)
 }
 

@@ -42,10 +42,11 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // which start in the workspace and do see it. The reviewer starts though it is the first role on
 // the volume and no shim has yet made the TMPDIR on the volume that every role is told. The
 // reviewer reads each recorded head through the workspace it is told, even after another role
-// moves the local branch; a missing commit stops role initialization before its shim starts. A
-// retired review clone an earlier build kept on the volume stays there, and no role, the reviewer
-// included, sees it or writes through its cover to the volume. The implementer's checkout does not
-// move.
+// moves the local branch; a missing commit stops role initialization before its shim starts.
+// Successful preparation logs the verified head and base, while a refused preparation logs no
+// success. A retired review clone an earlier build kept on the volume stays there, and no role,
+// the reviewer included, sees it or writes through its cover to the volume. The implementer's
+// checkout does not move.
 func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
@@ -104,6 +105,15 @@ func TestAReviewerRoleReadsTheRecordedHeadInTheIssueWorkspace(t *testing.T) {
 	}
 	if pwd, ran := report["agent-reviewer3 pwd"]; ran {
 		t.Errorf("the reviewer's shim ran in %s at a head the shared clone does not hold\n%s", pwd, output)
+	}
+	for _, start := range []struct{ name, head string }{{"first", report["stage first"]}, {"second", report["stage second"]}} {
+		want := "role-init: recorded review commits verified in " + report["stage workspace"] + ": head " + start.head + ", base " + report["stage base"] + "\n"
+		if start.head == "" || !strings.Contains(string(output), want) {
+			t.Errorf("the %s start logged no verified launch commits %q\n%s", start.name, want, output)
+		}
+	}
+	if third := report["stage third"]; third == "" || strings.Contains(string(output), ": head "+third+", base ") {
+		t.Errorf("the refused start logged a verified head %q\n%s", third, output)
 	}
 	for _, role := range []string{"tester", "implementer"} {
 		for _, want := range []struct{ key, value, why string }{
@@ -259,7 +269,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 	// volume (sandbox.roleEnvironment's scratch). Nothing makes it before the reviewer, the first
 	// role, starts: a cold issue pod has not run the shim that creates it.
 	tmp := filepath.Join(state, "scratch", "tmp")
-	fmt.Printf("stage workspace=%s\nstage first=%s\nstage tmpdir-before=%s\n", located.Dir, first, presence(tmp))
+	fmt.Printf("stage workspace=%s\nstage base=%s\nstage first=%s\nstage tmpdir-before=%s\n", located.Dir, base, first, presence(tmp))
 	// A clone an earlier build kept for the reviewer on the issue's volume, before any role starts.
 	if err := os.MkdirAll(filepath.Join(review, ".jj"), 0o755); err != nil {
 		return err
