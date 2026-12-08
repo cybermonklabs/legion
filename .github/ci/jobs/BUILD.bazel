@@ -514,6 +514,9 @@ job_steps_test(
         "//.github/scripts:go-cpu-exec.py",
         "//:go_work",
         "//packages/envoy:go.mod",
+        # backend-count.sh counts a store for each non-test Go file of the registry, by its name
+        # and whatever its build constraint (packages/envoy/scripts/backend-count.sh).
+        "//packages/envoy/internal/cipher/secretstore/backends:go_files",
         "//packages/envoy/scripts:backend-count.sh",
         "//packages/envoy/scripts:database-skips.sh",
     ],

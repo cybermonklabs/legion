@@ -31,6 +31,7 @@ func capturedQuery(t *testing.T, name string) *cqueryOutput {
 
 func writeConfigurations(t *testing.T, root string, file configurations.File) {
 	t.Helper()
+	writeFixtureWorkflow(t, root)
 	raw, err := json.Marshal(file)
 	if err != nil {
 		t.Fatal(err)

@@ -20,6 +20,11 @@ A value a test reads must be the same in every kind of run, or its key differs i
 `.bazelrc`'s ci configuration fixes the daemon's fuzz and property counts (`LEGION_RUN_FUZZ_ITERS=2000`, `LEGION_KEPT_PROPERTY_RUNS=8`), and each service a CI job starts for its tests is at a fixed `localhost` address with a published port.
 Every test target declares its non-source reads in `data` (a Bun target copies its declared files into `$TEST_TMPDIR` before running, so an undeclared read fails);
 targets that cannot run sandboxed carry `tags = ["no-sandbox"]` (and `requires-network` where they pull) and still list all inputs in `data`.
+A test that starts Bun, Node.js or the Go command names it in its macro's `tools` list (`bazel/tools/defs.bzl`), even when it only looks the command up to decide whether to skip.
+The macro adds the tool's files to `data`, and `//bazel/tools:with_tools` puts its directory first on `PATH`; the Go SDK also supplies `gofmt`.
+A Bun target already holds Bun and puts both `bun` and `bunx` on its own `PATH`.
+A shell or Go target that holds `"bun"` runs `bun x` rather than `bunx`, since `@bun//:bun` supplies the `bun` executable alone.
+A helper's subprocesses need the same declarations as a test's own commands, including tests in suites held back from pull requests.
 A Bun target holds its own workspace's `package.json` whole, and of each other manifest it installs from only its read fields, what `bun install`, Bun's module resolution and its bundler read and what the dashboard's build writes its notices from:
 that workspace's `package_fields` target (`bun_manifest_fields` in `bazel/bun/defs.bzl`, written by `tools/bazelci/cmd/bun-manifest-fields`), whose files are those of every workspace it links too.
 The macros add the `package_fields` of the root and of each workspace the target installs from (`BUN_WORKSPACES`:
@@ -34,6 +39,7 @@ Each Go file of the modules the root `go.work` uses must compile in a required C
 From the root, `go run ./tools/bazelci/cmd/bazel-tags` prints each file that no required target compiles.
 It reads `.github/ci/configurations.json`, or the file given by `-configurations`, and inventories every full merge-group configuration.
 This includes suites held back from pull requests.
+It also reads `.github/workflows/ci.yaml`, or the file given by `-workflow`, for the shard job's `timeout-minutes`, which strictly bounds each shard configuration's `--test_timeout` values after conversion to seconds.
 It uses each configuration's target sets, build or test command, flags and runner architecture.
 Configured `bazel cquery` edges supply build tags, platforms and transitions.
 A wildcard-only manual target proves no coverage unless a requested target depends on it.

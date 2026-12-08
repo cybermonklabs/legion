@@ -986,7 +986,7 @@ pins:
   # of reads was proven against, and TestGhReadsAreProvenAgainstThePinnedCheck holds it to this
   # row, so a bump moves both, by the steps that constant's comment gives.
   - name: leak-check
-    version: leak-check-v39
+    version: leak-check-v40
 
   # GNU tar, which the worker image's tar stage builds for its /usr/bin/tar (TAR_VERSION,
   # TAR_ORIG_SHA256 and TAR_DEBIAN_SHA256): Ubuntu's tar source package at the version that Ubuntu

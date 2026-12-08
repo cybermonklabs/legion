@@ -2001,10 +2001,19 @@ flag of the command moves, is told to move that parent first
 (`dispatch issue-update --issue <PARENT> --status in_progress --include-parent`), then to run the
 reparent again, with `--issue` and `--status` only where the call had them.
 A status change prints the flags of `dispatch issue-update --status` that move the issues.
-Those flags go with `--status` alone, and with `--reason` for done, so a call that also changed
-another field is told to send that change in a call of its own.
+Those flags go with `--status` alone, with `--reason` for done and with `--expected-sequence` for
+another status, so a call that also changed another field is told to send that change in a call
+of its own.
 A reparent refused for a child, against the status it also wrote, is told to run the status change
 first, in a call of its own, and the reparent after it, without `--status`.
+Either way, a call that carried `--expected-sequence` is told that the first of its two calls
+keeps that sequence, and that before the second it reads the issue again, decides the second
+call's changes again from that read (a `--blocked-by` list from that read's `blocked_by`, for
+example), and sends that read's `last_seq` in `--expected-sequence`.
+A fenced reparent after a status change is decided again the same way, so it is not told to keep
+the call's other flags.
+The sequence read again alone would let the second call write what the call decided on the old
+read, a whole `--blocked-by` list among it, over a link another session added between the calls.
 When Dispatch took the call but the session's state (a picture, the ledger, the memory) could not
 be written, the result still prints, with one line saying so. `dispatch proxy` is the exception to
 this paragraph's output and exit statuses. It leaves standard output to its command, and it writes
@@ -2353,8 +2362,9 @@ day whose answer carries no `due_date` says the day was not saved and exits 1
 stores, no due date, and says nothing of it.
 With `--include-children`, `--unlink-children` or `--include-parent`, `dispatch issue-update`
 sends `POST /api/v1/issues/{key}/status-change` (`DispatchClient.changeIssueStatus`) in place of
-the PATCH. The three flags go with `--status` alone, and with `--reason` beside `done`, which is
-posted first as for every close. The schema refuses them beside any other field,
+the PATCH. The three flags go with `--status` alone, with `--reason` beside `done`, which is
+posted first as for every close, and with `--expected-sequence` beside any other status, which
+the status change route reads as the PATCH does. The schema refuses them beside any other field,
 `--include-children` beside `--unlink-children`, and `--include-children` with `--status done`,
 before anything is sent (exit 2). Only a person who is signed in at a browser can close the open
 issues under an issue together with it, and the command presents a token: that person does it on

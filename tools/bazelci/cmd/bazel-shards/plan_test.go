@@ -76,6 +76,15 @@ func writeJSON(t *testing.T, path string, value any) {
 	}
 }
 
+func writeWorkflow(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "workflow.yaml")
+	if err := os.WriteFile(path, []byte("jobs:\n  shard:\n    timeout-minutes: 60\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func labels(prefix string, n int) []target {
 	var out []target
 	for i := range n {
@@ -114,9 +123,9 @@ func evenColdSeconds(t *testing.T, file configurations.File) string {
 
 // sampleConfigurations is a configuration file of each kind: shards on both architectures, a
 // label two configurations share, a tagged configuration, a build configuration whose compile-only
-// target is manual, a test configuration with a manual test, the browser jobs and lint; a
-// cold-seconds file that lists some of their labels; and answers, what the query gives each
-// configuration.
+// target is manual, a test configuration with a manual test, the browser jobs and lint, a shard
+// and the lint configuration declaring git_reads; a cold-seconds file that lists some of their
+// labels; and answers, what the query gives each configuration.
 func sampleConfigurations(t *testing.T, root string) (configs, cold string, answers map[string][]target) {
 	t.Helper()
 	goFile(t, filepath.Join(root, "pkg", "tagged", "memory_test.go"), "memory", "func TestUnderMemory(t *testing.T) {}")
@@ -130,7 +139,7 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 	file := configurations.File{Configurations: []configurations.Configuration{
 		{Name: "x86-64", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=60,300,900,1800"},
 			PatternSets: []configurations.PatternSet{{From: "a/a", Patterns: []string{"//pkg/a/...", "-//pkg/a/skip:all"}}, {From: "b/b", Patterns: []string{"//pkg/shared:shared_test"}}}},
-		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"},
+		{Name: "x86-64-timeout-900", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"}, GitReads: []string{"order", "stamp"},
 			PatternSets: []configurations.PatternSet{{From: "c/c", Patterns: []string{"//pkg/c/...", "//pkg/shared:shared_test"}}}},
 		{Name: "x86-64-build", Architecture: "x86-64", Job: "shard", Command: "build", Flags: []string{"--test_timeout=60,300,900,1800"},
 			PatternSets: []configurations.PatternSet{{From: "d/compile-only", Patterns: []string{"//pkg/d:d_benchdb_build", "//pkg/d"}}, {From: "d/wild", Patterns: []string{"//pkg/d2/..."}}}},
@@ -142,7 +151,7 @@ func sampleConfigurations(t *testing.T, root string) (configs, cold string, answ
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/alone", Patterns: []string{"//web:alone_a", "//web:alone_b"}}}},
 		{Name: "browser-embedder", Architecture: "x86-64", Job: "browser", BrowserJob: "embedder", Command: "test", Flags: []string{},
 			PatternSets: []configurations.PatternSet{{From: "dispatch-browser/embedder", Patterns: []string{"//web:embedder"}}, {From: "dispatch-browser-pr/embedder", Patterns: []string{"//web:embedder"}}}},
-		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{}, GitReads: []string{"order"},
 			PatternSets: []configurations.PatternSet{{From: "lint/go-notices", Patterns: []string{"//ci/jobs:lint_steps"}}, {From: "lint steps", Patterns: []string{"//ci/checks:all", "//ci/checks:named_check"}}}},
 	}}
 	configs = filepath.Join(root, "configurations.json")
@@ -207,7 +216,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	q := &fakeQuery{answers: answers}
 	var stdout, stderr bytes.Buffer
-	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "3", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
+	status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "3", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
 	if status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
@@ -221,7 +230,7 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 
 	// What the plan must hold: each configuration's labels, less the manual targets that only a
 	// wildcard matches.
-	file, err := configurations.Read(configs)
+	file, err := configurations.Read(configs, writeWorkflow(t))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -348,12 +357,13 @@ func TestPlanListsEveryLabelOnce(t *testing.T) {
 		t.Errorf("the run did not print %q for its %d labels with no row: %s", line, unlisted, stderr.String())
 	}
 
-	// Each group carries its configuration's command and flags, and its label file holds its labels.
+	// Each group carries its configuration's command, flags and git_reads, and its label file holds
+	// its labels.
 	for _, e := range append(append(slices.Clone(p.Shard), p.Browser...), p.Lint...) {
 		for _, g := range e.Groups {
 			c := byName[g.Configuration]
-			if g.Command != c.Command || !slices.Equal(g.StartupFlags, nonNil(c.StartupFlags)) || g.RunUnder != c.RunUnder {
-				t.Errorf("%s/%s: command %s, startup %v, run-under %q; want those of its configuration", e.Entry, g.Configuration, g.Command, g.StartupFlags, g.RunUnder)
+			if g.Command != c.Command || !slices.Equal(g.StartupFlags, nonNil(c.StartupFlags)) || g.RunUnder != c.RunUnder || !slices.Equal(g.GitReads, c.GitReads) {
+				t.Errorf("%s/%s: command %s, startup %v, run-under %q, git reads %v; want those of its configuration", e.Entry, g.Configuration, g.Command, g.StartupFlags, g.RunUnder, g.GitReads)
 			}
 			wantFlags := nonNil(c.Flags)
 			if c.Name == "arm64-memory" {
@@ -516,7 +526,7 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 			t.Fatal(err)
 		}
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "3", "--base", "HEAD^", "--registry-mode", "head", "--summary", summary, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "3", "--base", "HEAD^", "--registry-mode", "head", "--summary", summary, "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("exit %d: %s", status, &stderr)
 		}
 		p, err := readPlan(out)
@@ -612,6 +622,151 @@ func TestPlanPlacesShardLabelsByColdSeconds(t *testing.T) {
 	}
 }
 
+// TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem: a shard entry carries the restores its
+// groups' configurations declare, once however many of its groups declare them, and an entry
+// none of whose groups declares one holds no restores field, so its matrix entry asks for
+// nothing; the plan reads back with the field.
+func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	shard := func(name, architecture string, restores ...string) configurations.Configuration {
+		return configurations.Configuration{Name: name, Architecture: architecture, Job: "shard", Command: "test", Flags: []string{"--test_timeout=900"}, Restores: restores,
+			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}}}
+	}
+	file := configurations.File{Configurations: []configurations.Configuration{
+		shard("notices", "x86-64", "go-notices"), shard("notices-too", "x86-64", "go-notices"), shard("x", "x86-64"), shard("y", "arm64"),
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+			PatternSets: []configurations.PatternSet{{From: "lint/lint", Patterns: []string{"//lint:a"}}}},
+	}}
+	configs := filepath.Join(t.TempDir(), "configurations.json")
+	writeJSON(t, configs, file)
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		var got []target
+		for _, label := range map[string][]string{
+			"notices": {"//n:a"}, "notices-too": {"//n:b"}, "x": {"//x:a", "//x:b", "//x:c"}, "y": {"//y:a"}, "lint": {"//lint:a"},
+		}[c.Name] {
+			got = append(got, target{Label: label})
+		}
+		answers[c.Expression()] = got
+	}
+	// Longest first over two x86-64 entries: //n:a (100) goes to x86-64-1, //x:a (60) and //x:b
+	// (50) to x86-64-2, then //n:b (10) and //x:c (5) to x86-64-1, so x86-64-1 holds both groups
+	// that declare go-notices beside one that declares none, and x86-64-2 neither.
+	cold := writeColdSeconds(t, t.TempDir(),
+		"notices\t//n:a\t100", "notices-too\t//n:b\t10", "x\t//x:a\t60", "x\t//x:b\t50", "x\t//x:c\t5", "y\t//y:a\t20", "lint\t//lint:a\t15")
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		t.Fatalf("exit %d: %s", status, &stderr)
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups := map[string][]string{}
+	for _, e := range p.entries() {
+		for _, g := range e.Groups {
+			groups[e.Entry] = append(groups[e.Entry], g.Configuration)
+		}
+	}
+	if want := map[string][]string{"x86-64-1": {"notices", "notices-too", "x"}, "x86-64-2": {"x"}, "arm64-1": {"y"}, "lint": {"lint"}}; !reflect.DeepEqual(groups, want) {
+		t.Fatalf("the entries' groups are %v, want %v", groups, want)
+	}
+
+	raw, err := os.ReadFile(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var written struct {
+		Shard []map[string]json.RawMessage `json:"shard"`
+		Lint  []map[string]json.RawMessage `json:"lint"`
+	}
+	if err := json.Unmarshal(raw, &written); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string][]string{}
+	for _, e := range append(written.Shard, written.Lint...) {
+		var name string
+		if err := json.Unmarshal(e["entry"], &name); err != nil {
+			t.Fatal(err)
+		}
+		got[name] = nil
+		if held, ok := e["restores"]; ok {
+			var restores []string
+			if err := json.Unmarshal(held, &restores); err != nil {
+				t.Fatal(err)
+			}
+			got[name] = append([]string{}, restores...)
+		}
+	}
+	if want := map[string][]string{"x86-64-1": {"go-notices"}, "x86-64-2": nil, "arm64-1": nil, "lint": nil}; !reflect.DeepEqual(got, want) {
+		t.Errorf("the plan file's entries hold the restores %v, want %v (nil: no restores field)", got, want)
+	}
+	for _, e := range p.entries() {
+		if want := got[e.Entry]; !reflect.DeepEqual(e.Restores, want) {
+			t.Errorf("%s reads back with the restores %v, want %v", e.Entry, e.Restores, want)
+		}
+	}
+}
+
+// TestPlanCarriesTheAirlockFuzzRestoreIntoTheEntryThatHoldsItsConfiguration: both arm64 entries
+// hold other model labels, but only the entry holding the airlock configuration restores its
+// corpus. The plan and label files are written and read through the plan CLI.
+func TestPlanCarriesTheAirlockFuzzRestoreIntoTheEntryThatHoldsItsConfiguration(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	shard := func(name, architecture string, restores ...string) configurations.Configuration {
+		return configurations.Configuration{Name: name, Architecture: architecture, Job: "shard", Command: "test", Flags: []string{"--test_timeout=1500"}, Restores: restores,
+			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}}}
+	}
+	file := configurations.File{Configurations: []configurations.Configuration{
+		shard("formal-models", "arm64"), shard("formal-models-airlock", "arm64", "airlock-fuzz"), shard("y", "arm64"), shard("x", "x86-64"),
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+			PatternSets: []configurations.PatternSet{{From: "lint/lint", Patterns: []string{"//lint:a"}}}},
+	}}
+	configs := filepath.Join(t.TempDir(), "configurations.json")
+	writeJSON(t, configs, file)
+	held := map[string][]string{
+		"formal-models": {"//m:fixture", "//m:sim", "//m:validate"}, "formal-models-airlock": {"//tests/models:airlock_ci_test"},
+		"y": {"//y:a", "//y:b"}, "x": {"//x:a"}, "lint": {"//lint:a"},
+	}
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		var got []target
+		for _, label := range held[c.Name] {
+			got = append(got, target{Label: label})
+		}
+		answers[c.Expression()] = got
+	}
+	// Longest first: the airlock (157) goes to arm64-1, //y:a (100) and //y:b (60) to arm64-2,
+	// //m:fixture (17) to arm64-1, then //m:sim (3) and //m:validate (1) to arm64-2. Each entry
+	// holds a formal-models group; arm64-1 alone holds the airlock's.
+	cold := writeColdSeconds(t, t.TempDir(),
+		"formal-models\t//m:fixture\t17", "formal-models\t//m:sim\t3", "formal-models\t//m:validate\t1",
+		"formal-models-airlock\t//tests/models:airlock_ci_test\t157", "y\t//y:a\t100", "y\t//y:b\t60", "x\t//x:a\t10", "lint\t//lint:a\t15")
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		t.Fatalf("exit %d: %s", status, &stderr)
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, restores := map[string][]string{}, map[string][]string{}
+	for _, e := range p.Shard {
+		for _, g := range e.Groups {
+			groups[e.Entry] = append(groups[e.Entry], g.Configuration)
+		}
+		restores[e.Entry] = e.Restores
+	}
+	if want := map[string][]string{"arm64-1": {"formal-models", "formal-models-airlock"}, "arm64-2": {"formal-models", "y"}, "x86-64-1": {"x"}}; !reflect.DeepEqual(groups, want) {
+		t.Fatalf("the shard entries' groups are %v, want %v", groups, want)
+	}
+	if want := map[string][]string{"arm64-1": {"airlock-fuzz"}, "arm64-2": nil, "x86-64-1": nil}; !reflect.DeepEqual(restores, want) {
+		t.Errorf("the shard entries read back with the restores %v, want %v", restores, want)
+	}
+}
+
 // TestColdSecondsCostAnUnlistedLabelItsConfigurationsMedian: a label with a row costs its row; one
 // without costs its configuration's median row (the mean of the middle two of an even number), or
 // its architecture's where the configuration has no row.
@@ -674,7 +829,7 @@ func TestPlanRefusesABadColdSecondsFile(t *testing.T) {
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
+		status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: q.query})
 		if status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), c.refusal) {
 			t.Errorf("a cold-seconds file that %s: exit %d after %d queries, stderr %q; want 2 before any, naming %q", c.why, status, q.calls, stderr.String(), c.refusal)
 		}
@@ -688,13 +843,12 @@ func TestPlanRefusesABadColdSecondsFile(t *testing.T) {
 	} {
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith(append([]string{"plan", "--root", root, "--configurations", configs, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, args...), &stdout, &stderr, deps{query: q.query})
-		want := "the cold-seconds file: open "
-		if len(args) == 0 {
-			want = "takes --configurations, --cold-seconds,"
+		status := runWith(append([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, args...), &stdout, &stderr, deps{query: q.query})
+		if status != 2 || q.calls != 0 {
+			t.Errorf("flags %q: exit %d after %d queries, stderr %q; want 2 before any query", args, status, q.calls, stderr.String())
 		}
-		if status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), want) {
-			t.Errorf("flags %q: exit %d after %d queries, stderr %q; want 2 before any, naming %q", args, status, q.calls, stderr.String(), want)
+		if len(args) != 0 && !strings.Contains(stderr.String(), args[1]) {
+			t.Errorf("flags %q: stderr %q; want refusal naming the missing file %q", args, stderr.String(), args[1])
 		}
 	}
 }
@@ -717,7 +871,7 @@ func TestPlanBaseAndPreviousUseExplicitInputs(t *testing.T) {
 		}
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
 		var stdout, stderr bytes.Buffer
-		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[1], "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[1], "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 			t.Fatalf("exit %d: %s", status, stderr.String())
 		}
 		p, err := readPlan(out)
@@ -750,7 +904,7 @@ func TestPlanBaseAndPreviousUseExplicitInputs(t *testing.T) {
 	// Another base and the manual-main mode come only through their flags, not the event.
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[0][:12], "--registry-mode", "merged-range", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "2", "--shards-arm64", "2", "--base", commits[0][:12], "--registry-mode", "merged-range", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
 	p, err := readPlan(out)
@@ -775,7 +929,7 @@ func TestPlanRequiresDeclaredBaseAndMode(t *testing.T) {
 		{"--base", "HEAD^", "--registry-mode", "event-name"},
 	} {
 		out := filepath.Join(t.TempDir(), "shard-plan.json")
-		args := []string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--out", out}
+		args := []string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--out", out}
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
 		status := runWith(append(args, flags...), &stdout, &stderr, deps{query: q.query})
@@ -795,7 +949,7 @@ func TestShardPlanRoundTrip(t *testing.T) {
 	configs, cold, answers := sampleConfigurations(t, root)
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "6", "--shards-arm64", "4", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
 		t.Fatalf("exit %d: %s", status, stderr.String())
 	}
 	first, err := readPlan(out)
@@ -865,7 +1019,7 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 		writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{bad}})
 		q := &fakeQuery{}
 		var stdout, stderr bytes.Buffer
-		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+		status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
 		if status != 2 || q.calls != 0 {
 			t.Errorf("a configuration that %s: exit %d after %d queries, want 2 before any; stderr %s", c.why, status, q.calls, stderr.String())
 		}
@@ -873,23 +1027,22 @@ func TestPlanRefusesABadConfiguration(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "configurations.json")
 	writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{good, good}})
 	var stdout, stderr bytes.Buffer
-	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: (&fakeQuery{}).query}); status != 2 {
 		t.Errorf("two configurations of one name: exit %d, want 2", status)
 	}
 	// A configuration whose query gives no target fails the run: a pattern that names nothing is a
 	// mistake, never an empty job.
 	writeJSON(t, path, configurations.File{Configurations: []configurations.Configuration{good}})
 	q := &fakeQuery{answers: map[string][]target{good.Expression(): nil}}
-	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
+	if status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query}); status != 1 {
 		t.Errorf("a configuration of no target: exit %d, want 1", status)
 	}
 }
 
 // TestPlanRefusesAShardTestTimeoutTheJobEndsFirst: a shard configuration that states no
-// --test_timeout, which leaves an eternal test Bazel's 3600 seconds, and one whose --test_timeout,
-// or any of its four values, is 3600 seconds or more, which the shard job's timeout-minutes of 60
-// end first, is refused before any query, and the refusal names the configuration and why; one
-// whose every value is under 3600 is taken.
+// --test_timeout, or whose --test_timeout has a value at or above the fixture workflow's shard
+// deadline, is refused before any query, and the refusal names the configuration and why.
+// A configuration whose every value is under that deadline is taken.
 func TestPlanRefusesAShardTestTimeoutTheJobEndsFirst(t *testing.T) {
 	root, _ := gitRepo(t, "base", "head")
 	for _, c := range []struct {
@@ -912,7 +1065,7 @@ func TestPlanRefusesAShardTestTimeoutTheJobEndsFirst(t *testing.T) {
 			writeJSON(t, path, file)
 			q := &fakeQuery{answers: map[string][]target{config.Expression(): {{Label: "//a:a_test"}}}}
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", path, "--cold-seconds", evenColdSeconds(t, file), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
+			status := runWith([]string{"plan", "--root", root, "--configurations", path, "--workflow", writeWorkflow(t), "--cold-seconds", evenColdSeconds(t, file), "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD^", "--registry-mode", "head", "--out", filepath.Join(t.TempDir(), "p.json")}, &stdout, &stderr, deps{query: q.query})
 			if c.refusal == "" {
 				if status != 0 {
 					t.Errorf("flags %q: exit %d, want 0; stderr %s", c.flags, status, stderr.String())
@@ -938,20 +1091,23 @@ func writePreviousPin(t *testing.T, root, previous string) {
 }
 
 // The real planner and query decoders consume the two native query envelopes. The suite metadata
-// remains complete on a held-back pull request without adding any suite target to its jobs.
+// remains complete on a held-back pull request without adding any suite target to its jobs. The
+// suite is the sets that declare dispatch_admission, of a job named pair-builds here; a set of a
+// job named dispatch-two-builds that declares no dispatch_admission is no part of it, so the
+// suite's query and its input graph name //pair:go_test alone.
 func TestPlanRecordsDispatchAdmissionWithoutSelectingWork(t *testing.T) {
 	root, commits := gitRepo(t, "previous", "head")
 	writePreviousPin(t, root, commits[0])
 	file := configurations.File{
-		HeldBackSuites: map[string]string{"dispatch-two-builds": "dispatch_two_builds"},
+		HeldBackSuites: map[string]string{"pair-builds": "pair_builds"},
 		Configurations: []configurations.Configuration{
 			{Name: "pair", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--test_timeout=1800"},
 				PatternSets: []configurations.PatternSet{
-					{From: "fast/unit", Patterns: []string{"//fast:unit"}},
-					{From: "dispatch-two-builds/previous", Patterns: []string{"//pair:go_test"}},
+					{From: "dispatch-two-builds/unit", Patterns: []string{"//fast:unit"}},
+					{From: "pair-builds/previous", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}},
 				}},
 			{Name: "pair-same", Architecture: "x86-64", Job: "shard", Command: "test", Flags: []string{"--config=twobuild-same", "--test_timeout=1800"},
-				PatternSets: []configurations.PatternSet{{From: "dispatch-two-builds/same", Patterns: []string{"//pair:go_test"}}}},
+				PatternSets: []configurations.PatternSet{{From: "pair-builds/same", DispatchAdmission: true, Patterns: []string{"//pair:go_test"}}}},
 		},
 	}
 	configs := filepath.Join(root, "configurations.json")
@@ -984,7 +1140,7 @@ fi
 			writeJSON(t, payload, map[string]any{"pull_request": map[string]any{"labels": []string{}}})
 			out := filepath.Join(t.TempDir(), "shard-plan.json")
 			var stdout, stderr bytes.Buffer
-			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold,
+			status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold,
 				"--shards-x64", "2", "--shards-arm64", "1", "--base", commits[0], "--registry-mode", "head",
 				"--event-name", event, "--event-path", payload, "--bazel", bazel, "--out", out}, &stdout, &stderr, deps{})
 			if status != 0 {
@@ -1024,12 +1180,28 @@ fi
 	}
 	var stdout, stderr bytes.Buffer
 	out := filepath.Join(t.TempDir(), "shard-plan.json")
-	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--cold-seconds", cold,
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold,
 		"--shards-x64", "2", "--shards-arm64", "1", "--base", commits[0], "--registry-mode", "head",
 		"--bazel", bazel, "--out", out}, &stdout, &stderr, deps{}); status != 1 {
 		t.Fatalf("missing effective previous pin: exit %d, %s", status, &stderr)
 	}
 	if _, err := os.Stat(out); !os.IsNotExist(err) {
 		t.Fatalf("a missing previous pin still wrote the plan: %v", err)
+	}
+}
+
+func TestConfigurationCommandsRequireWorkflow(t *testing.T) {
+	for _, args := range [][]string{
+		{"plan", "--configurations", "configurations.json", "--cold-seconds", "cold.tsv", "--shards-x64", "1", "--shards-arm64", "1", "--base", "HEAD", "--registry-mode", "head", "--out", "plan.json"},
+		{"report-skips", "--plan", "plan.json", "--configurations", "configurations.json", "--results", "results"},
+	} {
+		t.Run(args[0], func(t *testing.T) {
+			q := &fakeQuery{}
+			var stdout, stderr bytes.Buffer
+			status := runWith(args, &stdout, &stderr, deps{query: q.query})
+			if status != 2 || q.calls != 0 || !strings.Contains(stderr.String(), "--workflow") {
+				t.Fatalf("exit %d after %d queries, stderr %q; want usage refusal naming --workflow", status, q.calls, stderr.String())
+			}
+		})
 	}
 }

@@ -231,10 +231,10 @@
 #            check-legion-release-paths.sh, a pull request's release path
 #            check; release.yaml's publish job, which names the archives it
 #            checks after them; and go-release-notices.sh, which writes each
-#            target's notices in lint and in ci-caches.yaml. No other reader
-#            holds a rule of the list: a list this refuses fails lint's notices
-#            step and its release path check, which a change to the list
-#            runs. Each entry must
+#            target's notices in lint's go_release_notices target and in
+#            ci-caches.yaml. No other reader holds a rule of the list: a list
+#            this refuses fails go_release_notices and the release path
+#            check, which a change to the list runs. Each entry must
 #            be two names of lower-case letters and digits on each side of
 #            one /, as every GOOS and GOARCH go knows is: go builds an empty
 #            GOOS or GOARCH for the host's own and refuses a padded one only

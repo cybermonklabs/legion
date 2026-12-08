@@ -18,6 +18,9 @@ where every one of these comments first stood.
 It copies every row of `.github/ci-images.yaml` that ghcr.io/cybermonklabs/legion/ci does not hold, and every tool asset of `.github/ci-tools.yaml` (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 A fork's run skips the copy, since GitHub gives it no `packages: write`.
 Then it runs `bazel run //tools/bazelci/cmd/bazel-shards -- plan` over `.github/ci/configurations.json`, with 6 x86-64 and 5 arm64 shard entries (#the-plan-places-each-shard-label-by-its-cold-seconds says why five), and writes `$RUNNER_TEMP/shard-plan.json` and its label files.
+Its `.github/actions/setup-bazel` step passes `restore-go-caches: 'false'`: neither the planner nor the cache helpers read host-Go caches, since Bazel builds them with rules_go and the plan runs Bazel's queries.
+The job restores neither go-modules nor main's go-notices entry, including the module fallback.
+It still restores the repository caches and Bun's install cache, which the plan's queries can read when they fetch `@bun_deps`, and puts the Go SDK on PATH as every job that builds does (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
 
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
@@ -41,10 +44,11 @@ tests; the existing `//tools/...` test patterns hold the uploader, sweep, replay
 The capture workspaces under tools/bazelci/testdata stay fixtures, excluded from outer Bazel
 traversal by `.bazelignore` and from Gazelle by the root BUILD file.
 
-`changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries (`entry`, `architecture`, `runs_on`) as its outputs `shard`, `browser` and `lint`.
+`changes` uploads the plan and its label files as the artifact `shard-plan`, kept 30 days, which every job of the plan downloads, and writes each matrix's entries, each the plan's entry less its groups (`entry`, `architecture`, `runs_on`, and `restores` where a group's configuration declares one), as its outputs `shard`, `browser` and `lint`.
 
 The same JSON envelope includes versioned `dispatch_admission` metadata for release readers.
-It records the full configured compatibility suite from the existing `dispatch-two-builds/` source metadata, including labels held back from a pull request.
+It records the full configured compatibility suite, the tests of each pattern set of `.github/ci/configurations.json` that declares `"dispatch_admission": true` (the four sets from `dispatch-two-builds/`), including labels held back from a pull request.
+The plan reads that field alone, so a set's source job decides nothing of the evidence.
 It does not add a target to the run or select work from changed paths.
 
 The planner queries Bazel's source-file dependency closure and `buildfiles()` for those labels.
@@ -99,36 +103,25 @@ Each configuration group of a job is one Bazel command, and its `Elapsed time` i
 - A label with no time in either run has no row.
 
 That gave 819 rows: 377 shares of a group's Elapsed time by test seconds, 17 equal shares of the three `x86-64-build` groups, 392 #6877 times of labels the run did not time, and 33 passing #6877 times of rows that failed in the run.
-Six of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), and the four airlock targets that the `arm64-formal-models` configuration replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), so their rows are gone.
-The five targets of `arm64-formal-models` take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps` takes 0.4, the median of the other 48 steps targets' rows.
-So the file holds 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
+Six of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), and the four airlock targets that the formal models' targets replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), so their rows are gone.
+The five formal-models targets take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, the one target of `arm64-formal-models-airlock`, and of `arm64-formal-models` `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps`, of `arm64-formal-models` too, takes 0.4, the median of the other 48 steps targets' rows.
+At that point the file held 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
 The 16 labels with no time in either run cost their configuration's median: eight of the `arm64` group that failed analysis in `shard (arm64-1)`, which #6877's head did not define (`//.github/actions/setup-bazel:remote_cache_test`, `//.github/ci/jobs:proof_sdk_offline_test`, `//.github/ci/jobs:tool_fallback_arm_test`, `//.github/scripts:check_workflow_secrets_test`, gone since with the checker, `//.github/scripts:dispatch_browser_report_test`, `//.github/scripts:dispatch_browser_target_test`, `//bazel/bun:tool_row_test`, `//bazel/dispatch:source_digest_mismatch_test`), `//packages/envoy/infra:provider_schema_test` of arm64-race-1800, also new since #6877, and seven of arm64-envoy that no #6877 summary read lists (`proxyrulestest_test`, `backends_listing_test` and `secretstoretest_test` under `packages/envoy/internal/cipher`; `seed-issue-shape_test`, `githubapptest_test`, `independent_test` and `specgraphtest_test` under `packages/envoy/internal/dispatch`).
 Thirteen groups, 1,735.5 s of Elapsed time, gave it to no label: the browser groups of `alone`, `multiprocess` and `visual`, `x86-64-browser-full`, `x86-64-two-builds-browser`, `x86-64-heldport-image`, `x86-64-smoke` and `x86-64-smoke-image`, and arm64-4's `arm64-envoy-stacks` and arm64-1's `arm64-base`, each of whose rows failed and passed in #6877; and the three that failed analysis, arm64-1's `arm64` and `arm64-timeout-900` and arm64-4's `arm64-forced-order`.
 A label added later costs its configuration's median until a cold run's logs give it a row, by the same method.
+The file retains the published `lint` row of `//.github/scripts:go_release_notices`: 521.0 s, its share of a group in run 47736009707 in which it timed out at 900.7 s.
+That is a historical placement weight, not a passing measurement of the complete notices path.
+The file holds 818 rows.
+The unpublished four-part estimates are not scheduling inputs; the single notices target remains in lint while a native conversion is prepared separately.
 
-What it predicts for a run with no cache, with the plan's own placement over this commit's configurations and the run's labels (the 835, less `//.github/scripts:check_workflow_secrets` and its test, which are gone, and with `//scripts:typecheck_guide_layout`, which the `arm64` configuration now names: 834 labels, 16 with no row), each entry taking 2.5 minutes before its first group (1.49 to 2.53 in run 47736009707) and then its Bazel seconds:
-
-| Entries | Bazel seconds of each | Predicted minutes of each |
-| --- | ---: | ---: |
-| 6 x86-64 | 2,450.6 to 2,450.7 | 43.3 |
-| 4 arm64 | 3,490.4 | 60.7 |
-| 5 arm64, as ci.yaml plans | 2,792.3 to 2,792.4 | 49.0 |
-| `alone`, `multiprocess`, `embedder`, `visual` | 125.2, 109.8, 427.7, 98.4 | 4.6, 4.3, 9.6, 4.1 |
-| `lint` (45-minute limit) | 1,253.8 | 23.4 |
-
-The `lint` row counts `//.github/scripts:go_release_notices` at 521.0 s, its share of a group in which it timed out at 900 s; with `-trimpath` and no build cache it can hit, it took 1,095.4 s in run 47846105895, whose lint job took 28 minutes 18 seconds (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
-
-Four arm64 entries do not fit: the arm64 labels' cold seconds sum to 13,961.6, and four entries of 57.5 minutes of Bazel hold 13,800.
-So ci.yaml plans five, the architect's decision (dispatch://INFRA-7803/comment/46fe27c6-5662-4320-8c9d-6db773883851); a seventh x86-64 entry would make a merge-group run 24 jobs, R9's whole limit.
+ci.yaml plans six x86-64 and five arm64 shard entries.
 With five, a pull-request run gives at most 22 jobs a runner (`changes`, 11 shards, 4 browser, `lint`, `browser-report`, `priority-conflicts`, `changelog-fragments`, `pr-title` and `ci-ok`), and a merge-group run at most 23 (no `changelog-fragments`; `private-names` and `cancel-started`), as each job's `if:` gives.
-The cache upload after Bazel is not in the prediction, and `timeout-minutes` counts it: in run 47736009707 it took 0.57 to 21.28 minutes for 0.45 to 9.43 GB, under the old placement.
-With the upload its entry had in that run added, `x86-64-1` (21.28) and `x86-64-5` (19.21) would pass 60 minutes, at 64.6 and 62.6; the 34.6 GB the six x86-64 entries uploaded, spread evenly, is about 13 minutes each.
-At five arm64 entries, `arm64-1` with its 2.64 ends at 51.7 and `arm64-4` with its 7.31 at 56.4; the logs of arm64-2 and arm64-3 are gone and no arm64-5 ran, so their uploads are not known.
-`c-bucket-down`'s second run reads each entry's whole job time, upload included, against this prediction.
+Cold-seconds weights exclude the cache upload after Bazel, but the job's `timeout-minutes` includes it.
+Complete-job proof must include setup, every target and teardown; a placement estimate is not a passing timing result.
 
 ## A lane label turns on one slow suite on a pull request
 
-An ordinary `pull_request` run requests all configured targets except the held-back suites below and the worker image's pattern set.
+An ordinary `pull_request` run requests all configured targets except the held-back suites below and each pattern set that declares `"full_runs_only": true`, the worker image's set.
 `.github/ci/configurations.json` maps each source job (the part before `/` in a pattern set's `from`) to its existing lane suffix.
 The plan leaves that job's pattern sets out before querying unless the event carries its `lane:<suffix>` label.
 Shared labels still requested by a fast pattern set remain in the plan, once per configuration.
@@ -161,11 +154,12 @@ Merge groups, `workflow_dispatch` runs (including the full scratch cache drills)
 A pull request's matrices have the same entries as every other run's: six x86-64 shards, five arm64 shards, four browser entries and one lint entry.
 `dispatch-browser-pr` is no held-back suite, so an ordinary pull request's browser matrix holds the `embedder` entry.
 
-The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) is no held-back suite and has no lane.
-The plan of a `pull_request` run leaves it out whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
-A check request cannot add it either: the plan's rule for it reads no lane.
-Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request it with every other configured target.
-.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why.
+The worker image's pattern set `worker-image/worker-image` (the image target `//packages/daemon:worker_image` and the step files `//.github/ci/jobs:worker-image_steps`, in the configuration `x86-64-worker-image`) declares `"full_runs_only": true`, and is no held-back suite and has no lane.
+The plan of a `pull_request` run leaves out each set that declares the field, whatever the run's labels, and so does the plan of a trusted approval, which requests every held-back suite (#a-large-pull-request-runs-its-slow-suites-once-at-the-approved-head).
+A check request cannot add such a set either: the plan's rule reads the field, and no lane, label or set name.
+`tools/bazelci/configurations/configurations.go#Read` refuses the field on a set whose source job is a held-back suite, since a lane would enable that set on a pull request.
+Merge groups, `workflow_dispatch` runs, main's scheduled audit and a local plan with no event request such a set with every other configured target.
+.github/ci-notes/ci-job-worker-image.md#why-no-pull-requests-plan-requests-the-images-targets says why the worker image's set declares it.
 
 The issue-check request integration belongs at `bazel-shards`' `runPolicy.lanes`, before `plan` filters pattern sets by `held_back_suites`.
 This checkout has no head-pinned request consumer or request inputs in `ci.yaml`; it does not invent an unpinned suite input.
@@ -190,22 +184,33 @@ The two extra runner jobs, `lead` and the hold, keep an approval run within the 
 Each of the three jobs is a matrix over its entries of the plan: at most 6 x86-64 and 5 arm64 shard entries, the four browser jobs (`alone`, `multiprocess`, `embedder` and `visual`) and the lint job.
 An entry's runner is the plan's `runs_on`: ubuntu-24.04 for x86-64, ubuntu-24.04-arm for arm64.
 Each job checks out, runs `.github/actions/setup-bazel`, downloads the plan, fetches the git objects its entry's groups read, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- run` for its entry.
-The checkout is one commit deep, so the step "Fetch the git history this entry's configurations read, and read the worker image's stamp" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
+The checkout is one commit deep, so the step "Fetch the git history this entry's groups read, and read the contract-order stamp their git_reads ask for" reads the entry's groups off the plan and fetches, with no blob and before Bazel runs, what they read:
 - for a group whose flags pass `--test_env=CI_BASE_SHA`, the plan's `ci_base_sha`, one commit deep, where the checkout lacks it (#the-commit-a-change-is-measured-against);
-- for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or that holds `x86-64-worker-image`, the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
+- for one that runs `bazel/go/contract-order-status.sh` as its workspace status command (`x86-64-stamped`), or whose `git_reads` holds `order` (`x86-64-worker-image`), the checked-out commit's history and main's, which the contract entries' merge order reads (.github/ci-notes/ci-job-daemon-go.md#how-the-merge-order-unit-reads-mains-history).
 
 ci.yaml writes the step once, in the shard job, as the anchor `.github/workflows/ci.yaml#git_history`, and the browser and lint jobs repeat it by its alias.
-The flags decide the base's fetch, so a configuration that passes the base gets it in whichever job runs it.
+The step runs `.github/scripts/ci-entry-history.sh`, which calls `.github/scripts/fetch-depth-if-shallow.sh` for a missing base and `scripts/daemon-contract-order.sh --stamp` for the stamp a group's `git_reads` asks for.
+`git_reads` is a field a configuration of `.github/ci/configurations.json` declares, holding `order`, `stamp` or both, and the plan copies it into each group of that configuration; `tools/bazelci/configurations/configurations.go#Read` refuses any other value and a value named twice.
+The flags and `git_reads` decide every fetch, so a configuration that reads git gets what it reads in whichever job runs it, and the step names no configuration.
 The fetch with no blob makes origin the checkout's promisor remote: git fetches a blob a target reads when it reads it, and a test's own fetch from origin takes no blob either.
 `//packages/envoy/internal/dispatch/pmdoc/gen:differential` reads the base with `git archive` and fetches nothing itself: in run 47789266992, whose step fetched for the merge order alone, it failed with `fatal: not a tree object` on the base.
 The other base-reading checks fetch the base themselves where the checkout lacks it, as in a run outside CI, and in CI find it fetched.
 The move registry's test (`arm64-registry`) also fetches the commits from the base to the checked-out commit itself, with `.github/scripts/edited-migrations-base.sh --require-ancestor`, so a base that is no ancestor of that commit fails that test alone.
-An entry that holds `x86-64-worker-image` then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
+An entry whose groups' `git_reads` hold `stamp`, as `x86-64-worker-image`'s do, then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
+`restores` is a field a shard configuration of `.github/ci/configurations.json` declares, holding `airlock-fuzz`, `go-notices` or both, and the plan copies it, once and sorted, into each shard entry that holds a group of that configuration.
+The current consumer is `arm64-formal-models-airlock`, which declares `airlock-fuzz`; no shard configuration requests the notices restore.
+`tools/bazelci/configurations/configurations.go#Read` refuses any other value, a value named twice, and the field on a browser or lint configuration.
+The shard job's two fuzz corpus steps, which name the corpus's path and restore it, run only where the field holds `airlock-fuzz`, on the one entry that holds `//tests/models:airlock_ci_test`, the target that reads the corpus, and on no other arm64 entry (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
+None of these steps names a configuration.
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
 The job uploads two artifacts, `bazel-results-<job>-<attempt>` and `bazel-cache-<job>-<attempt>`, with hidden files: the results artifact is kept 90 days, and the cache artifact 30 days.
 Each contains one invocation-token subdirectory per invocation, with the existing single-invocation layout and UUID pairing.
+In a run whose upload takes the entries of test actions alone (a pull request's run, the merge bot's staging run of an `automation/merge-bot/*` branch, and any other run of a branch's own code), each invocation's cache directory holds only the entries of the test actions that invocation executed, its tests' own and their `test.xml` generations', and the blobs they name: no build action's entry or output, and nothing an earlier invocation of the job left in the disk cache.
+A merge group's run, a push, scheduled or dispatched run of `refs/heads/main`, and a dispatched run of a `refs/heads/scratch/` branch keep the disk cache whole; a run of a tag named `main` or of a branch `scratch-x` is none of these.
+`tools/bazelci/bep/bundle.go#CacheScopeOf` reads which from the job's `GITHUB_EVENT_NAME` and `GITHUB_REF`, for `bazel-shards run` and for each `bazel-cache bundle` step alike, and the results directory is the same in either scope.
+The smaller artifact grants nothing: the upload job reads each run's scope from GitHub's record of it and applies it to whatever the artifact holds (.github/ci-notes/cache-upload.md#what-the-upload-writes-in-which-order).
 A collection error fails the job but leaves later configuration groups to run.
 In an audit-mode run (the `schedule` event, or a dispatch whose `audit` input is true) every command adds `--config=audit` (#the-daily-run-every-job-a-merge-group-can-run-at-mains-tip).
 The lint job runs more steps: the `--runner-worker` case of `.github/scripts/gh-read.test.sh`, which reads the job's start off the real Runner.Worker, and a Bazel test has none among its parents, the check of a changed jj pin's attestation (#a-jj-pin-change-proves-its-archives-provenance), and on a pull request the quality report's steps (#the-quality-report-in-the-lint-job).
@@ -223,15 +228,21 @@ The tests still fail rather than skip when their namespace prerequisites are ref
 
 Shard and browser jobs end within 60 minutes, the reader role's one-hour session.
 The plan places the shard labels by their cold seconds so that a run with no cache ends within it, and says where its prediction does not (#the-plan-places-each-shard-label-by-its-cold-seconds).
-Each shard configuration states a `--test_timeout`, each of whose values is under the job's 3600 seconds, so Bazel's own deadline ends a hung test, and names it, before the runner cancels the job: with none stated, an eternal test takes Bazel's default of 3600 seconds, the job's own end.
-`bazel-shards plan` refuses a shard configuration that states none and one with a value of 3600 or more (`tools/bazelci/configurations/configurations.go#shardJobSeconds`); the browser and lint configurations are not held to it.
+Each shard configuration states a `--test_timeout`, each of whose values is under the shard job's `timeout-minutes` in the supplied workflow, converted to seconds, so Bazel's own deadline ends a hung test, and names it, before the runner cancels the job.
+`bazel-shards plan` reads that bound from the file `--workflow` names and refuses a shard configuration that states no timeout or has a value at or above the bound (`tools/bazelci/configurations/configurations.go#Read`); the browser and lint configurations are not held to it.
 arm64-race-3000 gives the API's race tests 3000 seconds, about twice the 1,517.6 s that the longest of them, api_test, took in #6877's run 47738906071, and arm64-race-docs and arm64-memory give 1800, against 555.9 s for docs_test and 356.8 s for dispatch_test in that run (dispatch://INFRA-7803/comment/54d5d73e-10ca-4264-8d73-75b3c85300e5).
 The shard configurations that stated none take `--test_timeout=60,300,900,1800`: Bazel's own 60, 300 and 900 seconds for a short, moderate and long test, and 1800 for an eternal one, against 1,017 s for the longest test the cold-seconds file records of them, e2e_full_shard_5 of x86-64-browser-full (dispatch://INFRA-7803/comment/081ac675-0c1a-49e1-aea1-94faf39a33cc).
 The one exception is x86-64-worker-image, whose image build has no passing time on record in this layout: it takes `--test_timeout=60,300,900,1200`, 2.1 times the longest "Build and push" step of the 20 newest successful runs of worker-image.yaml on main, 566 s in run 41058486970 (then 491 s in run 41783484645 and 460 s in run 42082057976), and 2.0 times the longest of release.yaml's 20 newest successful calls of it, 589 s in run 47712476578.
-Lint's limit is 45 minutes, including the quality report, which ends three minutes before that limit (dispatch://INFRA-7803/comment/52246ab8-b47b-4aa1-9283-4e2859d374c5).
-Its longest target, `//.github/scripts:go_release_notices`, is eternal, and the lint configuration's `--test_timeout=60,300,900,2200` gives it 2,200 s, about twice its 1,095.4 s in run 47846105895: that run restored `main`'s go-notices entry, whose build cache holds no `-trimpath` compile, so it built every release command cold, and its lint job took 28 minutes 18 seconds.
-A run from a fork restores no Actions cache, and a run that cannot read the bucket runs each target within the job's own limit (R20), so the lint job's limit holds a cold run at every time, as the shard jobs' 60 minutes hold theirs.
-A run that reads a `-trimpath` go-notices entry ends well inside both limits.
+Lint temporarily retains its published 45-minute job limit, including the quality report, which ends three minutes before that limit.
+`//.github/scripts:go_release_notices` remains one `eternal` target of the arm64 lint configuration, whose existing `--test_timeout=60,300,900,2200` gives it 2,200 s.
+The script takes only an output directory and runs all 28 build/notices operations, in release order, with their release commands, flags, GOOS, GOARCH and CGO_ENABLED.
+It retains Legion's link assertions, every license check and the notices contents.
+The target declares Go and the host checker, `//tools:go_licenses`, through bazel/tools, rather than rebuilding the checker inside the test.
+Lint restores main's arm64 go-notices entry on every run with `go-notices: always`; the fill and the target both run the one-argument script.
+These are the existing published work path and limits, not increased limits or acceptance of an over-480-second target as the final timing fix.
+The failed unpublished four-part shell split is not active: its first isolated run passed all 28 operations but failed its complete-path timing bounds.
+A native conversion is prepared separately, including placement of the Darwin client builds; its complete cold performance is unproven.
+A fork restores no Actions cache, so cold proof must cover the real lint job and each other job in the cleaned prefix, each counted once.
 The issue's replay measures what each entry takes cold and warm (dispatch://INFRA-7803/spec, R10).
 
 ## Every Bazel step's output is text, not workflow commands
@@ -385,14 +396,17 @@ The skip reports' two downloads and their count run within the same 10 minutes, 
 
 ## The database skip reports
 
-After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan.
+After the browser report, `browser-report` runs the two database skip reports that the envoy-go and envoy-go-race-api jobs ran before the shard plan, named `broker` and `dispatch-api` now.
 Their steps run where the job was not cancelled, so a failed browser row hides neither report, and neither report hides the browser report.
 The job downloads `bazel-results-shard-arm64-*` and the shard plan, and runs `bazel run //tools/bazelci/cmd/bazel-shards -- report-skips` over them; the package doc of that command says the rest.
 
 Each report makes go test -json events of its logs with `go tool test2json` and hands them to `database-skips.sh --report`, the one counter; no test runs again.
 So an unexpected skip, an `EXPECTED_SKIPS` line whose test no log holds, and a counted package with test files whose tests all skipped fail the job, as they failed the old reports.
-envoy-go's report reads the logs of `arm64-envoy` in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
-envoy-go-race-api's report reads the logs of `arm64-race-3000` in `internal/dispatch/api`, and hands the counter that package whole.
+Each report reads the logs of the configuration whose `database_skips` names it in `.github/ci/configurations.json`, so `report-skips` names no configuration or unit: `arm64-envoy` declares `"database_skips": "broker"`, and `arm64-race-3000` declares `"database_skips": "dispatch-api"`.
+`tools/bazelci/configurations/configurations.go#Read` refuses a report it does not know, a report on a browser or lint configuration, whose results no shard job collects, and one report on two configurations; a report that no configuration names fails.
+The broker report reads its configuration's logs in `internal/cipher` and every package under it, `cmd/cipherd` and `internal/holdrecord`, and hands the counter each such package.
+The dispatch-api report reads its configuration's logs in `internal/dispatch/api`, and hands the counter that package whole.
+Each line a report prints names the report and its configuration, as `broker (arm64-envoy)`; no step or check reads those lines, and the counter's `database_skips=` line is the counter's own.
 Each report reads every shard entry that holds a group of its configuration: the plan splits a configuration's labels over the entries, and a package's `EXPECTED_SKIPS` lines must find their tests across all of them.
 The two reports stay apart, as the old ones were.
 
@@ -471,7 +485,10 @@ A flag is a fixed string, the same in every run, so a target has one key in each
 check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` tests an output of `changes`, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a passing required check, so each refuses such an attempt in a step of its own instead.
 
 Caches: no step of this workflow saves an Actions cache entry.
-Its jobs restore only `setup-bazel`'s families: `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches), and main's newest `go-notices` entry, which that workflow's `notices` job fills: the lint job restores it on every run, with no end condition, and every other job only while main holds no `go-modules` entry, in its place (.github/ci-notes/ci-caches.md#mains-go-notices-entry-in-lint-and-in-place-of-a-go-modules-entry).
+Its jobs restore `setup-bazel`'s families: `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches).
+The lint job also restores main's newest arm64 `go-notices` entry on every run, with no end condition; every other job except `changes` uses the fallback only while main holds no `go-modules` entry (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
+`changes`, whose planner and cache helpers read no host-Go caches, restores neither `go-modules` nor `go-notices` (#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
+The one other restore is the shard job's, of the airlock's fuzz corpus, which the deep legs of ci-job-formal-models.yaml save, on the shard entry whose restores name `airlock-fuzz` (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
 The other Go families that ci-caches.yaml fills, go-envoy and go-envoy-test, serve the release and results workflows and the nightly's re-record job, which restore them, and no job of this workflow.
 A build or test result comes from the remote cache (#the-remote-cache-each-bazel-job-reads).
 
@@ -636,9 +653,9 @@ of the same ref and entry, but never a running one.
 Every base-reading check reads one CI_BASE_SHA: the migration check, the pmdoc differential,
 the move registry, the daemon API contract, ShellCheck, the clone gate, browser recipe admission
 and the Dispatch boundary target's choice of check.
-The changes job runs `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole
-commit, and gives it to `bazel-shards plan --base`; each job exports that commit from the plan.
-The script is the only base policy:
+The changes job runs `.github/scripts/ci-find-base.sh`, which calls `.github/scripts/edited-migrations-base.sh`, resolves its answer to a whole commit, and appends `sha` and `registry_mode` to GITHUB_OUTPUT.
+The job gives that commit to `bazel-shards plan --base`; each job exports it from the plan.
+edited-migrations-base.sh is the only base policy:
 - on a pull request and on a schedule, the checked-out commit's first parent;
 - on a merge group, the merge base of HEAD with main, under every queued entry ahead of it;
 - on a dispatch with a migration-base input, that commit;
@@ -646,7 +663,9 @@ The script is the only base policy:
 - on a dispatch of main without the input, no base: the script keeps its existing exit 2.
 
 A configuration whose tests read the base passes it with `--test_env=CI_BASE_SHA`, so only those
-targets' keys follow the base. No target reads an event file or chooses another base.
+targets' keys follow the base. No target reads an event file or chooses another base; browser
+recipe admission compares with that commit's merge base with main, which the commit and main's
+history decide (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 The same flag makes the entry's job fetch the base, one commit deep and with no blob, before
 Bazel runs (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 The registry check alone also receives REGISTRY_MODE, computed before Bazel: `merged-range` for a
@@ -1030,27 +1049,43 @@ ShellCheck process holds the memory of every file it read, so a process over man
 past what the runner holds and is killed with no finding printed. A process per file holds only
 that file, but the largest shell files still need more than a share of the runner: each of the
 two largest takes gigabytes alone, one of them more than 4 GiB. So a file of 400 KiB or more runs
-alone, one after another, and every other file runs in groups of 32, as many groups at once as the
-available memory holds in 4 GiB parts, at least one and no more than the CPUs. No cap holds a
-process to its share: the Docker run that capped each one is gone with the image. A file with a
+alone, one after another. The rest run from a per-file queue, starting the next file as soon as a
+slot is free, with as many files at once as the available memory holds in 4 GiB parts, at least
+one and no more than the CPUs. No cap holds a process to its share: the Docker run that capped
+each one is gone with the image. A file with a
 finding prints it in gcc form, and its status 1 needs no other line; any other status prints an
 error naming the file and the status. With no changed `shell` file, xargs runs nothing and the
 check passes.
 
 ## The quality report in the lint job
 
-The last steps of the lint job, after its targets, build tools/quality/cmd/quality and run
-`quality report`: for each of eight standard linters (golangci-lint, tsc, dependency-cruiser,
-Knip, ShellCheck, sqruff, ryl and markdownlint), the findings the change adds, removes and keeps,
-read on the merge commit's first parent (the base) and on the merge commit (the head), with the
-head's tool versions and the base's configuration files. A tool runs only when the change touches
-a file of a class it reads (tools/quality/internal/census/classes.go), so with no such file the
-report installs nothing. The job summary holds the table and the findings, the artifact
-`quality-report` holds report.json for 30 days, and a step posts the check run `quality-report` on
-the pull request's head.
-These steps are the lint job's only steps that install a tool, and the only checks of the lint job
-that are no target of the lint configuration: whether the report becomes one is still to be
-decided.
+The last steps of the lint job, after its targets, put the Bun Bazel fetched on PATH, build
+tools/quality/cmd/quality and run `quality report`: for each of eight standard linters
+(golangci-lint, tsc, dependency-cruiser, Knip, ShellCheck, sqruff, ryl and markdownlint), the
+findings the change adds, removes and keeps, read on the merge commit's first parent (the base)
+and on the merge commit (the head), with the head's tool versions and the base's configuration
+files. A tool runs only when the change touches a file of a class it reads
+(tools/quality/internal/census/classes.go), so with no such file the report installs nothing. The
+job summary holds the table and the findings, the artifact `quality-report` holds report.json for
+30 days, and a step posts the check run `quality-report` on the pull request's head.
+
+These steps are R8's second exception (dispatch://INFRA-7803/spec, R8): on a pull request alone,
+after the job's targets, they install the report's tools and the workspace's packages at run time,
+as the report does on `main`. The report runs a bare `bun`, so the first step,
+`.github/scripts/quality-bun-path.sh`, puts Bazel's own pinned Bun (`@bun//:bun`, held to the
+digest of its `.github/ci-tools.yaml` row) on PATH with three Bazel commands and no
+`--config=ci`: `bazel fetch --repo=@bun`, `bazel info output_base` and
+`bazel cquery --output=files @bun//:bun`, which build, test and run no target. It reads the file
+under the output base, where the fetch puts it, since the execution root's `external/` holds only
+the repositories of the last command that ran actions. Then the report
+itself installs the workspace's packages in the head checkout and in the base worktree
+(`tools/quality/internal/tools/jsenv.go#PrepareJS`), its npm tools
+(`tools/quality/internal/tools/jsenv.go#NpmTools`), and
+golangci-lint, and runs ShellCheck's and sqruff's images. None of these steps builds a target or
+writes a cache entry, and no merge-group, `main` or daily run runs them, so nothing they install
+reaches a target's key. Their time is part of the lint job, which `ci-ok` needs, so R11's
+pull-request feedback time counts it. `c-quality-exception` of dispatch://INFRA-7803 checks each of
+these limits. The report and its tools are INFRA-6473's.
 
 The report's tools write the tree they read: on a change that reaches the dashboard's composite TypeScript programs, tsc's adapter (`tools/quality/internal/tools/tsc.go#tscBuild`) cleans and builds `packages/dispatch/.tsbuild/`, and `tools/quality/internal/tools/jsenv.go#PrepareJS` runs `bun install --frozen-lockfile` and builds packages/contracts.
 On a pull request the report takes the job's checkout for the head side, as `tools/quality/cmd/quality/report.go#headTree` does where HEAD is the head, and the `all_files` of each package (`glob(["**"])`) holds every file under `packages/dispatch`, `.tsbuild/` among them once it exists.
@@ -1063,7 +1098,7 @@ setup this job has already done; and it would hold the daemon's read of the head
 while it ran (`packages/daemon/internal/daemon/merge_state_query.go#headChecks` waits on every
 running check run).
 
-The build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
+The Bun, build and report steps run on `pull_request` alone, never on a merge group or a dispatch, so
 the merge queue runs none of it. Each step carries `continue-on-error`, and the report step has
 `timeout-minutes: 15` beside the report's own deadline of 14 minutes, so a finding, a tool that
 cannot read its input or a hang never fails lint, and ci-ok never depends on the report. The
@@ -1186,8 +1221,9 @@ A move puts each package under a path that its own module claims, or that no mod
 The one exception is a rename inside the claim of another module that already held the package's directory at the base, which carries the package's own claim.
 Where a map left bytes other than `write`'s, the next pull request that changes an output runs `write` and commits each file it changed, the baseline among them, and a pull request that changes neither output runs `check` and passes.
 
-The target's `data` is the one list of what it reads: each input of its commands that can change a refusal or a check's result, with a comment on each entry whose name does not say why the target reads it.
-`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, so the target holds the module's Go files through globs (`//packages/envoy:go_tree`, which `bazel/tree-aggregates.sh` writes), not through the sources of its Go libraries, which leave out each file whose constraint Gazelle reads as false.
+The target's `data` is the one list of what it reads: each input of its commands that can change a refusal or a check's result.
+`check` reads every non-test Go file of the `packages/envoy` module, whatever its build constraint, so the target holds the `go_files` of the module's packages (`//packages/envoy:go_tree`, which `bazel/tree-aggregates.sh` writes), not the sources of its Go libraries: `bazel/go/defs.bzl` says why the two differ.
+The Go rules and handwritten packages share that filegroup convention through `bazel/go/defs.bzl#all_files`.
 `bazel/tree-aggregates.sh` holds each aggregate to the packages under its directory, so a package added there fails the tree-aggregates-complete case of `.github/scripts/ci-bazel-jobs.test.sh` until the script writes it in, and then reaches the target: a package added anywhere in the module changes what `check` decides, since the test-support rule denies each package of test support there.
 The target holds `//tools/moves/registry:moves`, each move's map and the registry's `registry_test.go`, because the mode script reads them to choose `check` or `check --exact`, so a cached result's check is the one its head chooses; a map changes no refusal, and a move's Go files are in the target.
 A change to any file the target holds gives it a new key, a change to a test file under Dispatch's server too, though `run.tests: false` keeps golangci-lint from loading it; the Go test targets, which hold the test files, check that a package with a changed test file still loads.
@@ -1270,8 +1306,8 @@ It runs on a pull request, a merge group and a dispatch, which is every event th
 
 `check_ci_images_package` runs from the checkout in `arm64-base`, which passes `--test_env=CI_BASE_SHA` only to that check.
 The immutable commit is part of this target's native key, not a global environment input for unrelated targets.
-The script invokes `edited-migrations-base.sh` in keyed mode at that same working path.
-It fetches the declared object when absent and exports it as `RECIPE_BASE`, without reading the event or choosing another base.
+The script invokes `edited-migrations-base.sh` in keyed mode with `--main-merge-base` at that same working path.
+It fetches the declared commit and main as deep as their merge base needs and exports that merge base as `RECIPE_BASE`, without reading the event: the commit of main under a stacked pull request's branch, and the declared commit itself wherever that is a commit of main.
 The [browser publication and pin procedure](browser-image-publish.md#why-only-main-publishes-the-browser-image) defines rule 10's recipe comparison and retained-base-pin exception.
 It also defines independent pinning and the stale-pin interval for requested package checks.
 
@@ -1332,7 +1368,7 @@ After the Bun halves it proves the other arm64 rows the same way: crane-aarch64,
 ## The browser suite's targets in this router
 
 Every browser row of the Dispatch suite runs in a Bazel target of `packages/dispatch/BUILD.bazel`; full runs request them all, while ordinary pull requests hold back the full suite unless `lane:dispatch_browser` enables it, and keep `e2e_embedder` through the fast `dispatch-browser-pr/embedder` set.
-The x86-64 shard entries hold the full lane's six shard legs (configuration `x86-64-browser-full`), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
+The x86-64 shard entries hold the full lane's shard legs (configuration `x86-64-browser-full`, as many as `packages/dispatch/BUILD.bazel#_SHARDS` says), and the `browser` job's four entries hold the alone, multiprocess, embedder and visual legs (configurations `browser-alone`, `browser-multiprocess`, `browser-embedder` and `browser-visual`).
 No step of those jobs builds, places or starts anything for a leg: each target holds the Go binaries and the dashboard it serves, places them in the checkout, starts its stacks' Postgres and a shard leg's file store from pinned images, and writes its reports under its test outputs, which the job's kept test logs carry (.github/ci-notes/dispatch-browser.md#what-a-browser-target-runs).
 The `browser-report` job merges what the targets that ran wrote (#the-browser-report-job).
 
@@ -1767,15 +1803,18 @@ requests the formal models' targets, which are no held-back suite, as it request
 required target but two kinds: the held-back suites an ordinary pull request's lanes do not
 enable, and the worker image's set on any pull request's run, an approval's included
 (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); the remote cache decides which run
-again. They are the pattern sets `formal-models/<unit>` of the
-configuration `arm64-formal-models` (.github/ci/configurations.json), each a step of the
-formal-models job that ran on main:
+again. They are the pattern sets `formal-models/<unit>` of the configurations
+`arm64-formal-models` and `arm64-formal-models-airlock` (.github/ci/configurations.json), each a
+step of the formal-models job that ran on main:
 - `formal-models/formal-models`: `//tests/models:validate_test`, `models validate`, and
   `//tests/models:fixture_sim_test`, the fixture's simulation as a pod runs it
   (`models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`), with
   `//.github/ci/jobs:formal-models_steps`, the step files of the deep job;
 - `formal-models/fixture`: `//tests/models:fixture_ci_test`, the fixture's leg at the depth ci;
-- `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci.
+- `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci,
+  alone in `arm64-formal-models-airlock`, whose flags are the other's and which declares the
+  restore `airlock-fuzz`, so the shard job restores the airlock's fuzz corpus on the entry that
+  holds this target and on no other (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 Each runs the models command from the checkout through tests/models/models.sh, and its data is
 what the command reads, which the comment above the targets in tests/models/BUILD.bazel lists:
 the manifest and each model's files, every model's manifest-validation inputs, the Go packages a
@@ -1794,12 +1833,12 @@ At the depth ci, in the shard jobs, each leg target runs `models run <model> --d
 --enforce-limit`, as each leg of the formal-models job ran it on a runner of its own, with its
 report, the go test -json events, and its Markdown summary among the test's undeclared outputs.
 The legs are exclusive, so Bazel runs each alone on its arm64 entry, the runner each model's limit
-was measured on, and the configuration's `--test_timeout=1500` is the leg's 25 minutes.
+was measured on, and the configurations' `--test_timeout=1500` is the leg's 25 minutes.
 The tools come from Bazel, so the run downloads none: Quint, its evaluator, the Temurin Java runtime
 and Apalache from ci_tool repositories, which models.sh lays out as install-model-tools installs
 them, markers and all, so the installer finds each installed; Lean's lake from the lean_toolchain
 repository; Go from the Go SDK.
-The airlock's leg fuzzes from the corpus the shard job restores
+The airlock's leg fuzzes from the corpus the shard job restores on its entry
 (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families): @airlock_fuzz_corpus
 (bazel/go/fuzz_corpus.bzl) copies it in, so a cached result is keyed on the corpus it ran with.
 Where no corpus was restored, the repository holds an empty corpus, zero inputs, which is as much
@@ -2495,7 +2534,9 @@ So in this step the script's own `::error::` lines are text, not annotations; th
 
 A job that builds, tests or lints prepares its runner with the checkout, `.github/actions/setup-bazel`
 and the service containers its tests reach, and no other step installs a tool (R8 of
-dispatch://INFRA-7803/spec). Each tool a test runs that the runner image does not carry is in the
+dispatch://INFRA-7803/spec), but for two exceptions: the lint job's `--runner-worker` case of
+`.github/scripts/gh-read.test.sh`, which installs nothing, and the quality report's steps
+(#the-quality-report-in-the-lint-job). Each tool a test runs that the runner image does not carry is in the
 data of the target that runs it: a `ci_tool` repository of a `.github/ci-tools.yaml` row
 (`bazel/tools/repositories.bzl`), a Debian package that `bazel/deb/packages.lock.json` pins, the
 Chromium that `bazel/playwright/browsers.lock.json` pins, or the Go SDK Bazel fetched for
@@ -2635,7 +2676,7 @@ A step that reads an action's output from `bazel-bin` after its build finds it o
 
 What every job's `~/.bazelrc` holds, whether it reads the remote cache or not:
 
-- `common --disk_cache=$RUNNER_TEMP/bazel-new`: empty at the job's start, it holds what this job's own actions made, the entries the job keeps for the upload job.
+- `common --disk_cache=$RUNNER_TEMP/bazel-new`: empty at the job's start, it holds what this job's own actions made, of which each invocation's cache artifact keeps the entries its run's scope takes for the upload job (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
   No step restores a disk cache from the Actions cache any more, and `.github/workflows/ci-caches.yaml` saves none (`.github/ci-notes/ci-caches.md#the-bazel-caches`).
 
 - `build:ci --build_event_json_file=$RUNNER_TEMP/bazel-invocation/bep.json` and `build:ci --execution_log_compact_file=$RUNNER_TEMP/bazel-invocation/execution-log.binpb.zst`: each build, test and run invocation under `--config=ci` writes its build events and its compact execution log there, and replaces the last invocation's, so the step that runs an invocation reads the two before the next one starts.

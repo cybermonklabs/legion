@@ -103,6 +103,7 @@ go_test(
         "dispatch_cluster_only_test.go",
         "dispatch_connections_test.go",
         "dispatch_construct_test.go",
+        "dispatch_conversation_frame_origins_test.go",
         "dispatch_drain_test.go",
         "dispatch_entrance_test.go",
         "dispatch_existing_cluster_test.go",
@@ -121,6 +122,7 @@ go_test(
         "dispatch_seed_uid_test.go",
         "dispatch_served_origins_test.go",
         "dispatch_service_identity_test.go",
+        "dispatch_shared_agent_token_test.go",
         "dispatch_signin_domain_dispatch_rule_test.go",
         "dispatch_signin_domain_vectors_test.go",
         "dispatch_signin_passkey_test.go",
@@ -149,11 +151,13 @@ go_test(
         "//packages/envoy/cmd/dispatch:testdata/signin-domain-vectors.json",  # keep
     ],
     embed = [":gcp"],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/natschart",

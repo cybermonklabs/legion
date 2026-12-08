@@ -50,7 +50,8 @@
 # a later pull request. It verifies main-publisher provenance, then updates the row and every
 # matching .github consumer. Verify the proposed digest independently before approving it
 # (.github/ci-notes/browser-image-publish.md).
-# Rule 10 permits a changed recipe to retain only its declared base's valid digest.
+# Rule 10 permits a changed recipe to retain only the valid digest of the commit of main under
+# its declared base, so a stack's recipe edit counts for each pull request of the stack.
 # Until the pin update merges, a change with no recipe delta fails package admission,
 # including the daily audit. Retaining the base pin does not prove publication.
 #

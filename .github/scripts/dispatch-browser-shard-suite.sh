@@ -42,7 +42,7 @@ set -euo pipefail
 
 usage() {
   echo "::error::dispatch-browser-shard-suite.sh takes this leg's shard number, the run's" \
-    "lane, the stacks' connection limit and the job's leg count:" \
+    "lane, the stacks' connection limit and the lane's leg count:" \
     ".github/scripts/dispatch-browser-shard-suite.sh" \
     "<shard> <pull-request|full|references> <connections> <legs>. It was given: $*"
   exit 1
@@ -54,8 +54,8 @@ lane=$2
 connections=$3
 legs=$4
 [[ "$legs" =~ ^[1-9][0-9]*$ ]] || {
-  echo "::error::<legs> is the shard job's leg count, \${{ strategy.job-total }}, a positive" \
-    "whole number, not '$legs'"
+  echo "::error::<legs> is the lane's leg count, _SHARDS of packages/dispatch/BUILD.bazel, a" \
+    "positive whole number, not '$legs'"
   exit 1
 }
 

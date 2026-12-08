@@ -16,11 +16,13 @@ go_test(
         # image reaches these tests too.
         "//packages/envoy:smoke_image",  # keep
     ],
-    # Its tests run the host go in the checkout (testcheckout), with the runner's module cache.
+    # Its tests run the go of the Go SDK the target holds, first on its PATH (bazel/tools/defs.bzl),
+    # in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
+    tools = ["go"],
     deps = [
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -37,9 +39,9 @@ go_test(
     ],
 )
 
-# The systemroots probe rdsbundle_test.go builds with the host go (cmdtest.BuildCommand), as its
-# sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of smoke_test compiles
-# nothing of it.
+# The systemroots probe rdsbundle_test.go builds with the target's go (cmdtest.BuildCommand), as
+# its sources (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of smoke_test
+# compiles nothing of it.
 # keep
 go_srcs(
     name = "commands_go_srcs",

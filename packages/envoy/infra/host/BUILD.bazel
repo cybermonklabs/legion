@@ -37,14 +37,18 @@ go_test(
         "//packages/envoy/infra/host/heldportwrapper:heldport_image",  # keep
     ],
     embed = [":host"],
-    # Its live tests run the host go, Docker and Pulumi, with the runner's module cache.
+    # Its live tests run go, Docker and Pulumi, with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
     ],  # keep
-    # The pinned Pulumi CLI, first on PATH, and the docker provider plugin's tarball its live
-    # programs install (ENVOY_INFRA_DOCKER_PLUGIN): bazel/tools/defs.bzl.
-    tools = ["pulumi"],
+    # The pinned Pulumi CLI, first on PATH, the docker provider plugin's tarball its live programs
+    # install (ENVOY_INFRA_DOCKER_PLUGIN), and the Go SDK whose go builds the provider plugin and
+    # the SDK consumer, first on PATH: bazel/tools/defs.bzl.
+    tools = [
+        "go",
+        "pulumi",
+    ],
     deps = [
         "//packages/envoy/infra/core",
         "//packages/envoy/infra/internal/pulumitest",
@@ -61,7 +65,7 @@ go_test(
     ],
 )
 
-# The provider plugin pulumitest.Plugin builds with the host go, as its sources
+# The provider plugin pulumitest.Plugin builds with the target's go, as its sources
 # (bazel/go:srcs.bzl): no test runs a binary Bazel built, so a run of host_test compiles nothing
 # of it.
 # keep

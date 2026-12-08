@@ -63,8 +63,8 @@ bun_script_test(
 )
 
 # Job envoy-go-build (unit envoy-go-build/envoy-go-build): the Go contracts' check (`bun run
-# check:go`): gen-go.ts renders every Go output, pipes each through the host's gofmt (on PATH)
-# and compares it with the committed file.
+# check:go`): gen-go.ts renders every Go output, pipes each through the gofmt of the Go SDK this
+# target holds, first on its PATH (bazel/tools/defs.bzl), and compares it with the committed file.
 bun_script_test(
     name = "check_go",
     data = glob(
@@ -72,6 +72,7 @@ bun_script_test(
         exclude = ["dist/**"],
     ) + _GO_READS,
     script = "check:go",
+    tools = ["go"],
 )
 
 # The documents and the script every typecheck that runs gen-api.ts reads: it renders the

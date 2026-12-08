@@ -69,7 +69,7 @@ go_test(
         "way_back_doc_test.go",
         "without_jit_test.go",
     ],
-    # The tests that run the host's go (`go list -deps ./cmd/legion`, packages.Load) are
+    # The tests that run go (`go list -deps ./cmd/legion`, packages.Load) are
     # textcheck_go_list_test's, and the credential check, which reads every text file of the
     # repository, is textcheck_repository_walk_test's (both below).
     args = [
@@ -117,7 +117,7 @@ go_test(
     ],
 )
 
-# The tests of this package that run the host's go (`go list -deps ./cmd/legion`, and
+# The tests of this package that run go (`go list -deps ./cmd/legion`, and
 # packages.Load of ./cmd/legion or the whole daemon module, which runs go list too), outside the
 # sandbox: go needs its module cache, its build cache and the network for a module the cache
 # lacks, which .bazelrc's ci config passes
@@ -146,6 +146,16 @@ go_test_part(
     tags = [
         "no-sandbox",
         "requires-network",
+    ],
+    # The daemon's tools (bazel/tools/defs.bzl, go_tools) and the Go SDK whose go they run, each
+    # first on PATH.
+    tools = [
+        "gh",
+        "go",
+        "jj",
+        "omp",
+        "tmux",
+        "uv",
     ],
 )
 

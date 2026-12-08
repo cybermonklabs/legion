@@ -25,7 +25,7 @@
 # variable unset, so the check reads through urllib as it does in CI, behind an https_proxy
 # naming `proxy.py` below on 127.0.0.1, which answers for ghcr.io itself and forwards nothing.
 # So the two checks that read ghcr.io are driven by a case, and nothing is pulled. The keyed
-# base case clones and fetches over file://, and the helper cases put a stand-in docker first on
+# base cases clone and fetch over file://, and the helper cases put a stand-in docker first on
 # PATH, so they run no real build, probe or registry read.
 #
 # EVERY CASE NAMES ITS MODE. The check takes one mode: `tree` runs the checks that read the
@@ -297,13 +297,14 @@ run_check() {
   set -e
 }
 
-# commit_base <root>: makes the fixture a git repository and commits the whole tree as it is, the
-# base a change is measured against; echoes that commit. The fixture's ci_images.py becomes a
-# copy of the real one first, since rule 10 runs the base's own copy of it and a symbolic link to
-# a path outside the tree is not a file a commit can carry.
+# commit_base <root>: makes the fixture a git repository and commits the whole tree as it is on
+# main, the base a change is measured against; echoes that commit. The fixture's ci_images.py
+# becomes a copy of the real one first, since rule 10 runs the base's own copy of it and a
+# symbolic link to a path outside the tree is not a file a commit can carry. The branch is main
+# because the keyed base cases' package mode measures against the merge base with main.
 commit_base() {
   cp --remove-destination "$script_dir/ci_images.py" "$1/.github/scripts/ci_images.py"
-  git -C "$1" init -q
+  git -C "$1" init -q --initial-branch=main
   git -C "$1" add -A
   git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m base
   git -C "$1" rev-parse HEAD
@@ -678,7 +679,8 @@ check "and the tree mode passes the same tree" "$(is "$status" 0)"
 
 echo "case: rule 10 — recipe ahead of the pin, and this change edits it"
 # Only main publishes the image. A declared base reaches the package target through CI_BASE_SHA,
-# then its keyed fetch passes that commit as RECIPE_BASE. A recipe edit can retain that base pin.
+# then its keyed fetch passes that commit's merge base with main as RECIPE_BASE. A recipe edit can
+# retain that base pin.
 root=$(fixture built-label-recipe-edited)
 browser_row "$root"
 browser_job "$root" "$BROWSER"
@@ -827,6 +829,7 @@ check "and counts the built row behind the recipe this change edits" \
   "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
 
 echo "case: the native package path fetches its declared immutable base in the actual checkout"
+# The base is a commit of main, so its merge base with main is the base itself.
 root=$(fixture package-keyed-base)
 browser_row "$root"
 published=$(recipe "$root")
@@ -851,6 +854,72 @@ check "and hashes the fetched recipe under its own rule" \
   "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
 check "the base object is available at the executed working path" \
   "$(git -C "$checkout" cat-file -e "$base^{commit}" && echo true || echo false)"
+
+# branch_commit <root> <branch> <message>: starts <branch> at the fixture's HEAD, commits the whole
+# tree on it, and echoes that commit.
+branch_commit() {
+  git -C "$1" checkout -q -b "$2"
+  git -C "$1" add -A
+  git -C "$1" -c user.name=test -c user.email=test@example.invalid commit -q -m "$3"
+  git -C "$1" rev-parse HEAD
+}
+
+# run_keyed <root> <CI_BASE_SHA> <label>: runs the package mode as its target does in CI, in a
+# checkout one commit deep of the fixture's HEAD, as actions/checkout leaves a run's tree, with
+# CI_BASE_SHA set and the browser row's image labelled <label>. Sets `out` and `status` as
+# run_check does.
+run_keyed() {
+  local checkout
+  checkout="$work/$(basename "$1")-checkout"
+  # Match GitHub's ability to serve a reachable commit by its sha.
+  git -C "$1" config uploadpack.allowReachableSHA1InWant true
+  git clone -q --depth=1 "file://$1" "$checkout"
+  set +e
+  out=$(CI_BASE_SHA="$2" CI_IMAGES_MANIFEST_HEAD="$head_script" LABELS="$BROWSER=$3" \
+    "$checkout/.github/scripts/check-ci-images.sh" package 2>&1)
+  status=$?
+  set -e
+}
+
+echo "case: rule 10 — a pull request stacked on a branch whose stack edits the recipe keeps main's pin"
+# The change that reaches main is the whole stack, so rule 10 measures against the merge base of
+# the run's base with main. Main holds the recipe the pinned image is labelled with; the stack's
+# branch edits the recipe and keeps that pin; the pull request on that branch edits nothing of
+# the recipe. The run checks out the pull request's commit on the branch, as it would GitHub's
+# merge commit, whose first parent, the branch's head, is the run's base: that head already holds
+# the edited recipe, and the commit of main under it does not.
+root=$(fixture package-stacked-recipe-edited)
+browser_row "$root"
+published=$(recipe "$root")
+main_commit=$(commit_base "$root")
+echo 'RUN echo the recipe edit the stack makes' >> "$root/.github/docker/browser.Dockerfile"
+stack=$(branch_commit "$root" stack 'the stack edits the recipe')
+echo 'the pull request edits no file of the recipe' > "$root/pull-request.txt"
+branch_commit "$root" pull-request 'the pull request' > /dev/null
+run_keyed "$root" "$stack" "$published"
+check "the package mode exits 0" "$(is "$status" 0)"
+check "and counts the built row behind the recipe the stack edits" \
+  "$(contains "$out" '1 built row(s) behind the recipe this change edits')"
+check "and measures against the commit of main under the stack" \
+  "$(contains "$out" "$main_commit, the merge base of CI_BASE_SHA $stack with main ")"
+
+echo "control: rule 10 — a pull request stacked on a branch whose stack leaves the recipe as main holds it"
+# Main's own window: main holds an edited recipe and still pins the image labelled with the
+# recipe before it. Neither the stack's branch nor the pull request on it edits the recipe, so
+# the commit of main under the stack holds the recipe this tree holds, and the pin is refused.
+root=$(fixture package-stacked-recipe-unchanged)
+browser_row "$root"
+published=$(recipe "$root")
+echo 'RUN echo an edit main merged and nothing pinned' >> "$root/.github/docker/browser.Dockerfile"
+commit_base "$root" > /dev/null
+echo 'the stack edits no file of the recipe' > "$root/stack.txt"
+stack=$(branch_commit "$root" stack 'the stack')
+echo 'the pull request edits no file of the recipe' > "$root/pull-request.txt"
+branch_commit "$root" pull-request 'the pull request' > /dev/null
+run_keyed "$root" "$stack" "$published"
+check "fails" "$(is "$status" 1)"
+check "and says the change leaves the recipe as its base holds it" \
+  "$(contains "$out" 'This change leaves the recipe as [0-9a-f]* holds it')"
 
 echo "case: the actual package entrypoint cannot fetch a base"
 root=$(fixture package-no-base)

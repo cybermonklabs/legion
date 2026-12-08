@@ -5,8 +5,8 @@ name: Dispatch browser nightly
 # lane's targets in every run, and the remote cache decides which run
 # (.github/ci-notes/ci.md#the-browser-suites-targets-in-this-router). The pull-request lane and
 # the references lane have no targets (the plan of dispatch://INFRA-7803, departure 6). This run
-# runs the full lane's six shard legs, four alone legs, multiprocess, embedder and visual legs
-# on main's tip every night with no cache (.github/workflows/dispatch-browser.yaml, which holds
+# runs the full lane's shard legs, four alone legs, multiprocess, embedder and visual legs on
+# main's tip every night with no cache (.github/workflows/dispatch-browser.yaml, which holds
 # every step). The re-record job's own head, below, says what it guards and why it is here rather
 # than in a file of its own.
 #
@@ -64,9 +64,8 @@ jobs:
   # runs //packages/dispatch:e2e_report_merge over them, then uploads the merged report. This
   # workflow posts no check.
   #
-  # The job passes `dispatch-browser` as `job`, so its artifacts use that prefix:
-  # packages/dispatch/e2e/tools/shard-weights.ts reads the merged report by the artifact name
-  # `dispatch-browser-report-1`.
+  # The job passes `job`, the prefix of every artifact it uploads: packages/dispatch/e2e/tools/
+  # shard-weights.ts reads it here to name the merged report's artifact.
   dispatch-browser:
     permissions:
       contents: read

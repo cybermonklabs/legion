@@ -32,8 +32,7 @@ go_test(
         anchored(["TestEachStoreStaysInItsPackage"]),
     ],  # keep
     # TestEachStoreStaysInItsPackage, which backends_listing_test below runs with these tags (a
-    # part inherits them), runs the host go in the checkout (testcheckout), with the runner's
-    # module cache.
+    # part inherits them), runs go in the checkout (testcheckout), with the runner's module cache.
     tags = [
         "no-sandbox",
         "requires-network",
@@ -60,7 +59,7 @@ go_test(
 # TestEachStoreStaysInItsPackage lists every package of the envoy module with `go list ./...` in
 # the checkout (loadListing), so it reads the module's whole tree and the root go.work. It runs as
 # a part of its own, so the store contract tests above do not start on every change under
-# packages/envoy.
+# packages/envoy, and holds the Go SDK whose go that is, first on its PATH (bazel/tools/defs.bzl).
 # keep
 go_test_part(
     name = "backends_listing_test",
@@ -73,19 +72,5 @@ go_test_part(
         "//:go_work",
         "//packages/envoy:tree",
     ],
-)
-
-# Non-test Go files parsed by cmd/cipher-refgen (run by //packages/envoy/internal/dispatch/api).
-# keep
-filegroup(
-    name = "files_any_go_but_all_any_test_go",
-    srcs = glob(
-        ["*.go"],
-        exclude = [
-            "**/*_test.go",
-        ],
-    ),
-    visibility = [
-        "//packages/envoy/internal/dispatch/api:__pkg__",
-    ],
+    tools = ["go"],
 )

@@ -78,6 +78,8 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 	env := append(os.Environ(), "CI_BASE_SHA="+p.CIBaseSHA, "REGISTRY_MODE="+p.RegistryMode, "REGISTRY_HEAD_SHA="+p.Head)
 	runID, _ := strconv.ParseInt(os.Getenv("GITHUB_RUN_ID"), 10, 64)
 	attempt, _ := strconv.Atoi(os.Getenv("GITHUB_RUN_ATTEMPT"))
+	event := os.Getenv("GITHUB_EVENT_NAME")
+	scope := bep.CacheScopeOf(event, os.Getenv("GITHUB_REF"))
 	architecture := e.Architecture
 	if architecture == "x86-64" {
 		architecture = "x64"
@@ -117,10 +119,11 @@ func runRun(args []string, stdout, stderr io.Writer) int {
 		_, err = bep.Bundle(bep.BundleInput{
 			BEP: filepath.Join(dir, "bep.json"), ExecLog: filepath.Join(dir, "execution-log.binpb.zst"),
 			DiskCache: diskCacheDir,
+			Scope:     scope,
 			Results:   filepath.Join(resultsDir, token),
 			Cache:     filepath.Join(cacheDir, token),
 			Origin: bep.Origin{
-				Repository: os.Getenv("GITHUB_REPOSITORY"), HeadSHA: p.Head, Event: os.Getenv("GITHUB_EVENT_NAME"),
+				Repository: os.Getenv("GITHUB_REPOSITORY"), HeadSHA: p.Head, Event: event,
 				RunID: runID, Attempt: attempt, Job: *job + "-" + e.Entry, Invocation: token,
 				Architecture: architecture, Command: g.Command,
 			},

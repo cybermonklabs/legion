@@ -30,11 +30,14 @@ GitHub verifies an attestation of this workflow on `refs/heads/main` for its dig
 the row and every matching pin under `.github`, including the shell-script consumer, onto it.
 
 `main` holds a recipe ahead of its pin until the independent pin update merges.
-Rule 10 compares the current recipe with the declared immutable base's recipe under that base's own hash rule.
+Rule 10 compares the current recipe with the recipe of the merge base of the run's base with `main`, under that commit's own hash rule.
+The change that reaches `main` is the whole stack: a pull request stacked on another's branch has that branch's head as its base, which already holds the stack's recipe edit, and that edit reaches `main` with the stack.
 The run chooses `CI_BASE_SHA` once in `changes`, preserving main underneath the whole merge group.
 Only the package check's `arm64-base` configuration forwards that SHA into its native key.
-The check runs at the checkout, fetches that exact base when absent and passes it as `RECIPE_BASE`.
-Its Git reads use that immutable commit, not an undeclared branch ref.
+The check runs at the checkout and finds the merge base of that SHA with `main` with `.github/scripts/edited-migrations-base.sh --main-merge-base`, which fetches both histories as deep as that merge base needs; it passes that commit as `RECIPE_BASE`.
+Where `CI_BASE_SHA` is a commit of `main`, as for a pull request into `main`, a merge group, a scheduled run or a dispatch with `migration-base`, that merge base is `CI_BASE_SHA` itself.
+Main's queue squashes each pull request into a new commit, so each commit `main` gains is one no earlier base holds, and the key's SHA names one merge base however far `main` moves.
+Its reads of the recipe and the pin use that commit, not a branch ref.
 It extracts the base's context, workflow, hash module and helper when present.
 Older rules run without a helper. A base rule that requires a missing helper fails.
 A current recipe label passes.

@@ -659,13 +659,7 @@ func TestTheWindowNotifiesOnlyWhenARowChanges(t *testing.T) {
 	} {
 		conn := listenConn(t, ctx, pool, mergewindow.MergeWindowChannel)
 		recordWindowPayload(t, ctx, pool, probe.payload)
-		wait := 2 * time.Second
-		if !probe.heard {
-			wait = 500 * time.Millisecond
-		}
-		if heard := nextNotification(t, ctx, conn, wait) != nil; heard != probe.heard {
-			t.Fatalf("%s: notified %t, want %t", probe.name, heard, probe.heard)
-		}
+		requireNotifiedBeforeMarker(t, ctx, pool, conn, mergewindow.MergeWindowChannel, probe.name, probe.heard)
 	}
 }
 
