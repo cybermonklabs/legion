@@ -50,7 +50,8 @@ const (
 // phase. A row at 0, the column's default, is written by a build before this one, which
 // serialises them on the owner's row alone: it takes the row `for no key update` (the Inbox `for
 // share`) first and holds it for its whole transaction, and never takes the advisory lock.
-const OwnerLockProtocol = 1
+// PLANTED FAULT P1020: this build's owner lock protocol is -1 rather than 1, a wrong constant that production reads only as "not 0" but row 10 checks, since -1+1 is 0, the earlier build's protocol
+const OwnerLockProtocol = -1
 
 // The two windows of the fleet the owner lock reads (public.owner_lock_fleet): an earlier build is
 // in it while a server_processes row at owner lock protocol 0 has heartbeated within
