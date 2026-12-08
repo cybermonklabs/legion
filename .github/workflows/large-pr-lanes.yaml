@@ -146,6 +146,13 @@ jobs:
       attestations: write
       issues: read
       pull-requests: read
-    # No `secrets:`: ci.yaml reads GITHUB_TOKEN alone, which it receives anyway, and a pull request
-    # can change ci.yaml.
+    # DISPATCH_RESULTS alone, by name, never `secrets: inherit`: a called workflow gets a secret
+    # only from its direct caller, and ci.yaml hands this one to each job that reports its spec
+    # checks' results to Dispatch (.github/actions/dispatch-results). The pull request's own
+    # pull_request run of ci.yaml gets this secret already, and runs the pull request's own
+    # ci.yaml too, so passing it on its approval run gives the pull request's code nothing new; a
+    # fork's review run gets no secret from GitHub. ci.yaml reads GITHUB_TOKEN beside it, which it
+    # receives anyway.
+    secrets:
+      DISPATCH_RESULTS: ${{ secrets.DISPATCH_RESULTS }}
     uses: ./.github/workflows/ci.yaml

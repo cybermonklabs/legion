@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-double-encoding-raw-literals: check reads the double-encoding rule as three literal
 # spellings in the raw path ("%252f", "%252e", "%255c"), as it did before it read the decoded
 # path, so "%25%32%46", "%252%46" and "%25%32%45", which decode to "%2F" and "%2E", reach a

@@ -16,7 +16,7 @@ on:
         type: string
         default: ""
       commit:
-        description: Optional full commit SHA
+        description: Optional full commit SHA to check, never a reporting-commit override
         type: string
         default: ""
       row:
@@ -36,61 +36,83 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: read
+      actions: read
       id-token: write
+      checks: read
     # This job must belong to this file: the identity requires job_workflow_ref == workflow_ref.
+    env:
+      PROVIDER: ${{ vars.FORMAL_MODELS_DEEP_WIF_PROVIDER }}
+      SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_SERVICE_ACCOUNT }}
+      MANAGER_PROJECT: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_PROJECT }}
+      MANAGER_LOCATION: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_LOCATION }}
+      MANAGER_CLUSTER: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_CLUSTER }}
+      NAMESPACE: ${{ vars.FORMAL_MODELS_DEEP_NAMESPACE }}
+      COMPUTE_CLASS: ${{ vars.FORMAL_MODELS_DEEP_COMPUTE_CLASS }}
+      JOB_SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT }}
+      CHECKPOINT_BUCKET: ${{ vars.FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET }}
+      MODEL: ${{ inputs.model }}
+      COMMIT: ${{ inputs.commit }}
+      ROW: ${{ inputs.row }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
         with:
-          go-version-file: tools/go.mod
+          go-version-file: packages/envoy/go.mod
           go-download-base-url: https://go.dev/dl
           token: ''
           cache: false
-      - name: Reconcile deep proof Jobs
+      - id: snapshot
+        name: Find the newest authorized Job-record snapshot
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 .github/scripts/model_job_records.py
+      - name: Restore that exact artifact from its verified workflow run
+        if: steps.snapshot.outputs.artifact-id != ''
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          artifact-ids: ${{ steps.snapshot.outputs.artifact-id }}
+          run-id: ${{ steps.snapshot.outputs.run-id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/model-retained-records
+          digest-mismatch: error
+      - id: reconcile
+        name: Reconcile Jobs without discarding unarchived provenance
         env:
           MODE: ${{ github.event_name == 'schedule' && (github.event.schedule == '47 * * * *' && 'reconcile' || 'enroll') || inputs.mode }}
-          PROVIDER: ${{ vars.FORMAL_MODELS_DEEP_WIF_PROVIDER }}
-          SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_SERVICE_ACCOUNT }}
-          MANAGER_PROJECT: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_PROJECT }}
-          MANAGER_LOCATION: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_LOCATION }}
-          MANAGER_CLUSTER: ${{ vars.FORMAL_MODELS_DEEP_MANAGER_CLUSTER }}
-          NAMESPACE: ${{ vars.FORMAL_MODELS_DEEP_NAMESPACE }}
-          COMPUTE_CLASS: ${{ vars.FORMAL_MODELS_DEEP_COMPUTE_CLASS }}
-          JOB_SERVICE_ACCOUNT: ${{ vars.FORMAL_MODELS_DEEP_JOB_SERVICE_ACCOUNT }}
-          CHECKPOINT_BUCKET: ${{ vars.FORMAL_MODELS_DEEP_CHECKPOINT_BUCKET }}
-          MODEL: ${{ inputs.model }}
-          COMMIT: ${{ inputs.commit }}
-          ROW: ${{ inputs.row }}
-        run: |
-          # The measured scratch quantity is committed, not a deployment value
-          # (tests/models/README.md, "Scheduled deep Jobs").
-          storage=tools/models/deep-storage.json
-          if [[ ! -f $storage ]]; then
-            echo "::error file=$storage::$storage is missing, so the deep Jobs have no measured ephemeral-storage quantity. Commit it as tests/models/README.md (\"Scheduled deep Jobs\") describes. This run submitted no Job." >&2
-            exit 1
-          fi
-          if ! ephemeral_storage=$(jq -ser 'if length == 1 then .[0].ephemeralStorage else empty end | strings | select(. != "")' "$storage"); then
-            echo "::error file=$storage::$storage is not one JSON object with a non-empty string ephemeralStorage, so the deep Jobs have no measured ephemeral-storage quantity. This run submitted no Job." >&2
-            exit 1
-          fi
-          args=(
-            --mode "$MODE"
-            --provider "$PROVIDER"
-            --gcp-service-account "$SERVICE_ACCOUNT"
-            --gcp-project "$MANAGER_PROJECT"
-            --cluster-location "$MANAGER_LOCATION"
-            --cluster "$MANAGER_CLUSTER"
-            --namespace "$NAMESPACE"
-            --compute-class "$COMPUTE_CLASS"
-            --job-service-account "$JOB_SERVICE_ACCOUNT"
-            --checkpoint-bucket "$CHECKPOINT_BUCKET"
-            --checkpoint-mount-option implicit-dirs
-            --ephemeral-storage "$ephemeral_storage"
-            --summary "$GITHUB_STEP_SUMMARY"
-          )
-          if [[ -n "$MODEL" ]]; then args+=(--model "$MODEL"); fi
-          if [[ -n "$COMMIT" ]]; then args+=(--commit "$COMMIT"); fi
-          if [[ -n "$ROW" ]]; then args+=(--row "$ROW"); fi
-          go -C tools run ./models/cmd/models deep-jobs "${args[@]}"
+          SNAPSHOT_REQUIRED: ${{ steps.snapshot.outputs.artifact-id != '' }}
+        run: python3 .github/scripts/model-jobs.py workflow
+      # Only check results that Dispatch has not acknowledged are reported, before the archive.
+      - name: Report the results of this job's spec checks
+        if: ${{ !cancelled() && steps.reconcile.outputs.has-reports == 'true' }}
+        continue-on-error: true
+        uses: ./.github/actions/dispatch-results
+        with:
+          config: ${{ secrets.DISPATCH_RESULTS }}
+          job-results: ${{ runner.temp }}/model-deep-reports.json
+      # A check is acknowledged only by its own stored result line. Failed writes stay pending.
+      - name: Record the results Dispatch stored
+        if: ${{ !cancelled() && steps.reconcile.outputs.has-reports == 'true' }}
+        run: python3 .github/scripts/model_job_records.py acknowledge
+      # Only the non-private manager Job name/UID, commit/row identity, typed outcomes and
+      # acknowledgements are archived. The selected snapshot stays intact while its replacement
+      # is uploaded under the other name.
+      - id: archive
+        name: Retain Job records before retiring their Jobs
+        if: ${{ !cancelled() && steps.reconcile.outputs.has-records == 'true' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.snapshot.outputs.publish-name }}
+          path: ${{ runner.temp }}/model-job-records
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
+      - name: Retire archived Jobs and submit only their permitted continuations
+        if: ${{ !cancelled() && steps.archive.outcome == 'success' }}
+        env:
+          MODE: reconcile
+          ARCHIVE_ID: ${{ steps.archive.outputs.artifact-id }}
+          SNAPSHOT_REQUIRED: ${{ steps.snapshot.outputs.artifact-id != '' }}
+        run: python3 .github/scripts/model-jobs.py workflow

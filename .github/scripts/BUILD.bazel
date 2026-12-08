@@ -13,7 +13,7 @@ load("//bazel/sh:defs.bzl", "harness_test", "step_test")
 # ci-bazel-jobs.test.sh, which asks Bazel about the tree it runs in.
 
 # What check-workflow-files.sh imports and runs from beside its own file (its `scripts`): rules 7,
-# 10 and 12 to 19 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
+# 10 and 12 to 17 (postgres_service_steps.py, bun_test_steps.py, ci_workflow_rules.py, and
 # ci_ok_classes.py with the jq program it runs, which rule 16 imports when the tree holds a
 # router), the modules they read, and rule 7's command line (postgres-service-settings.sh). Every
 # target that runs the check names this one list, so a module the check imports later is declared
@@ -359,7 +359,7 @@ harness_test(
     ],
 )
 
-# Job test: the workflow file check's rules 12 to 19, ci_workflow_rules.py's, over router
+# Job test: the workflow file check's rules 12 to 17, ci_workflow_rules.py's, over router
 # fixtures of its own, through the real check-workflow-files.sh; rule 16 runs ci-ok-classes.jq
 # with jq, through ci_ok_classes.py.
 harness_test(
@@ -370,6 +370,43 @@ harness_test(
         "test-lib.sh",
         "//:.github/ci-notes/README.md",
     ],
+)
+
+# Job test: the outcome lines of each model job's check steps, with a stand-in go and spec-check.
+harness_test(
+    name = "model_outcomes_test",
+    src = "model-outcomes.test.sh",
+    data = [
+        "model-outcomes.sh",
+        "test-lib.sh",
+    ],
+)
+
+# Real processes and durable records, including baseline ordering and interrupted runtime credit.
+harness_test(
+    name = "model_runtime_test",
+    src = "model-runtime.test.sh",
+    data = [
+        "model-jobs.py",
+        "model_job_records.py",
+        "model-outcomes.sh",
+        "model-process.py",
+        "model-results.py",
+    ],
+)
+
+# The fixture model job runs this against its pinned JRE and checkers.
+harness_test(
+    name = "quint_check_test",
+    src = "quint-check.test.sh",
+    data = [
+        "model-process.py",
+        "model-results.py",
+        "quint-check.sh",
+        "testdata/quint-selectors/selectors.qnt",
+    ],
+    tags = ["manual"],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # Job test: the Postgres service settings and their read-back.
@@ -707,16 +744,6 @@ harness_test(
         "cancel-started-act.sh",
         "gh-read.sh",
         "merge-group-cancels.sh",
-        "test-lib.sh",
-    ],
-)
-
-# Job test: the check and the masks of the CI results secret (placeholder values).
-harness_test(
-    name = "ci_results_private_forms_test",
-    src = "ci-results-private-forms.test.sh",
-    data = [
-        "ci-results-private-forms.sh",
         "test-lib.sh",
     ],
 )
@@ -1222,8 +1249,10 @@ exports_files(
 # The scripts a job's steps run and the files they read, which the step targets of
 # //.github/ci/jobs name (each in the data of a job's _steps target), the suites and the scripts
 # the browser legs of //packages/dispatch and the docs site's build (//docs/site:build) run,
-# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets), and
-# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with.
+# go_build_tags.py, which the darwin vets of the Go modules run (their go_vet_darwin targets),
+# ci_ok_classes.py with its jq program, which bazel/coverage-list.py reads ci-ok's classes with,
+# and ci-tools.sh, which the harness of .github/actions/install-elan copies into the checkout it
+# builds.
 exports_files(
     [
         "build-envoy-command.sh",
@@ -1279,11 +1308,18 @@ exports_files(
         "install-frozen-bun.sh",
         "mirror-ci-images.sh",
         "mirror-ci-tools.sh",
+        "model-outcomes.sh",
+        "model-deep-storage.json",
+        "model-jobs.py",
+        "model-process.py",
+        "model-results.py",
+        "model_job_records.py",
         "pg-connection-ceiling.sh",
         "post-check-run.sh",
         "postgres-roundtrips.sh",
         "postgres-service-address.sh",
         "postgres-service-settings.sh",
+        "quint-check.sh",
         "race_memory.py",
         "release-build-legion.sh",
         "release-push.sh",
@@ -1298,6 +1334,7 @@ exports_files(
         "workflow_paths.py",
     ],
     visibility = [
+        "//.github/actions/install-elan:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
         "//docs/site:__pkg__",
@@ -1308,9 +1345,7 @@ exports_files(
     ],
 )
 
-# The fetch helper every tool install sources: a step file as the scripts above are, with their
-# visibility, and a file the bounded fixture's tests of the models command copy into the scratch
-# repository they write (tools/models/cmd/models/bounded_test.go), named in models_test's data.
+# The fetch helper every tool install sources, with the same step-file visibility.
 exports_files(
     ["ci-tools.sh"],
     visibility = [
@@ -1321,8 +1356,23 @@ exports_files(
         "//packages/dispatch:__pkg__",
         "//packages/envoy:__pkg__",
         "//packages/envoy/infra:__pkg__",
-        "//tools/models/cmd/models:__pkg__",
     ],
+)
+
+filegroup(
+    name = "model_native_runtime",
+    srcs = [
+        "model-deep-storage.json",
+        "model-jobs.py",
+        "model-process.py",
+        "model-results.py",
+        "model_job_records.py",
+        "quint-check.sh",
+        "//:.github/ci-tools.yaml",
+        "//:.github/ci/model-checks.yaml",
+        "//:.github/workflows/ci-job-models.yaml",
+    ],
+    visibility = ["//.github/ci/jobs:__pkg__"],
 )
 
 # The library each harness sources, for the harnesses of other directories.
@@ -1330,6 +1380,7 @@ exports_files(
     ["test-lib.sh"],
     visibility = [
         "//.github/actions/architecture-check:__pkg__",
+        "//.github/actions/install-elan:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//bazel:__pkg__",
     ],

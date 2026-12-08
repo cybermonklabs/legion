@@ -62,6 +62,7 @@ go_library(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/api/apicode",
         "//packages/envoy/internal/dispatch/architecture/notes",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/delivery/citebody",
         "//packages/envoy/internal/dispatch/duty",
         "//packages/envoy/internal/dispatch/events",
@@ -300,10 +301,8 @@ exports_files(
     ],
 )
 
-# The file a fault of the merge-window model patches (tests/models/manifest.json,
-# code-reconcile-returns-before-read), outside the model's code path: the formal-models step target
-# of //.github/ci/jobs holds it as a path the models command reads, and the manifest's test, whose
-# validation runs git apply --check on the patch, names it in its data.
+# The native merge-window fault code-reconcile-returns-before-read patches this file.
+# The model job's step target holds it beside the model's other inputs.
 # keep
 exports_files(
     [
@@ -311,7 +310,6 @@ exports_files(
     ],
     visibility = [
         "//.github/ci/jobs:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )
 

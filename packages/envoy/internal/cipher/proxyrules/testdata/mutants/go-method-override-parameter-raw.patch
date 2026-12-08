@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-method-override-parameter-raw: check compares a query parameter's name as it was sent,
 # folded, with "_method" and "%5fmethod", as the rule did before it decoded names, so
 # "_meth%6Fd", "%5F%6Detho%64", ".method" and "+_method", which Express and PHP read as

@@ -2,9 +2,11 @@
 # keep
 exports_files(
     [
+        "README.md",
         "fixture/fixture.qnt",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/modelreplay/fixturelock:__pkg__",
     ],
 )
@@ -30,6 +32,20 @@ filegroup(
 filegroup(
     name = "all_files",
     srcs = glob(["**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The fixture job's Quint steps read this directory, its README and planted fault included.
+filegroup(
+    name = "fixture",
+    srcs = glob(["fixture/**"]),
+    visibility = ["//visibility:public"],
+)
+
+# The native merge-window steps and build Jobs read all modules, patches and execution notes.
+filegroup(
+    name = "merge_window",
+    srcs = glob(["merge-window/**"]),
     visibility = ["//visibility:public"],
 )
 

@@ -1,0 +1,450 @@
+#!/usr/bin/env bash
+# Real process, filesystem, baseline and runtime-credit transitions. No checker is mocked.
+set -euo pipefail
+script_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export MODEL_SCRIPT_DIR="$script_dir"
+export PYTHONDONTWRITEBYTECODE=1
+python3 - <<'PY'
+import importlib.util
+import base64
+import copy
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
+here = Path(os.environ['MODEL_SCRIPT_DIR'])
+sys.path.insert(0, str(here))
+def module(name, filename):
+    spec = importlib.util.spec_from_file_location(name, here / filename)
+    value = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(value)
+    return value
+runtime = module('runtime', 'model-process.py')
+results = module('results', 'model-results.py')
+jobs = module('jobs', 'model-jobs.py')
+records = module('records', 'model_job_records.py')
+
+class NativeRuntime(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.git_env = {key:value for key,value in os.environ.items() if not key.startswith('GIT_')}
+        self.git_env.update(GIT_CONFIG_GLOBAL='/dev/null', GIT_CONFIG_NOSYSTEM='1')
+
+    def test_abandoned_credit_is_charged_in_the_next_job(self):
+        ledger = runtime.Credit(self.root / 'ledger', 5, beat=10, slice_seconds=2)
+        ledger.open()
+        ledger.stopped.set()
+        recovered = runtime.Credit(self.root / 'ledger', 5)
+        self.assertEqual(recovered.charged, 2)
+        self.assertEqual(recovered.remaining, 3)
+        self.assertEqual(recovered.measured, 0)
+
+    def test_closed_epoch_wins_over_a_late_credit(self):
+        ledger = runtime.Credit(self.root / 'ledger', 5, beat=10, slice_seconds=2)
+        ledger.open()
+        elapsed = ledger.close()
+        runtime.atomic(ledger.epoch / 'credit.json', {'Credit': 5000000000})
+        recovered = runtime.Credit(self.root / 'ledger', 5)
+        self.assertAlmostEqual(recovered.charged, elapsed, places=6)
+        self.assertAlmostEqual(recovered.measured, elapsed, places=6)
+
+    def test_late_acknowledgement_cannot_revive_expired_credit(self):
+        original = runtime.atomic
+        waiting = threading.Event()
+        release = threading.Event()
+        writes = [0]
+        def delayed(path, value):
+            if Path(path).name == 'credit.json':
+                writes[0] += 1
+                if writes[0] == 2:
+                    waiting.set()
+                    release.wait(5)
+            original(path, value)
+        runtime.atomic = delayed
+        ledger = runtime.Credit(self.root / 'ledger', 5, beat=0.02, slice_seconds=0.3)
+        try:
+            ledger.open()
+            self.assertTrue(waiting.wait(2))
+            time.sleep(0.35)
+            release.set()
+            ledger.renewal.join(2)
+            self.assertTrue(ledger.expired)
+            self.assertEqual(ledger.ack, 0.3)
+        finally:
+            release.set()
+            ledger.stopped.set()
+            runtime.atomic = original
+
+    def test_actual_process_completion_is_replayed_only_for_the_same_source(self):
+        output = self.root / 'output.json'
+        counter = self.root / 'counter'
+        env = dict(os.environ, MODEL_CHECKPOINT_DIR=str(self.root / 'store'), MODEL_STEP_ID='check-a', MODEL_SOURCE_KEY='source-a')
+        program = 'from pathlib import Path; p=Path(' + repr(str(counter)) + '); p.write_text(p.read_text()+"x" if p.exists() else "x")'
+        command = [sys.executable, str(here / 'model-process.py'), '--timeout', '5', '--result', str(output), '--', sys.executable, '-c', program]
+        self.assertEqual(subprocess.run(command, env=env).returncode, 0)
+        self.assertEqual(subprocess.run(command, env=env).returncode, 0)
+        self.assertEqual(counter.read_text(), 'x')
+        env['MODEL_SOURCE_KEY'] = 'source-b'
+        self.assertEqual(subprocess.run(command, env=env).returncode, 0)
+        self.assertEqual(counter.read_text(), 'xx')
+
+    def test_deadline_does_not_start_an_unresumable_process(self):
+        output = self.root / 'output.json'
+        sentinel = self.root / 'started'
+        env = dict(os.environ, MODEL_CHECKPOINT_DIR=str(self.root / 'store'), MODEL_STEP_ID='check-b', MODEL_DEADLINE=str(time.time()+1))
+        command = [sys.executable, str(here / 'model-process.py'), '--timeout', '5', '--result', str(output), '--', sys.executable, '-c', 'from pathlib import Path; Path('+repr(str(sentinel))+').touch()']
+        self.assertNotEqual(subprocess.run(command, env=env).returncode, 0)
+        self.assertEqual(json.loads(output.read_text())['reason'], 'continues')
+        self.assertFalse(sentinel.exists())
+
+    def test_actual_timeout_is_not_a_checker_result(self):
+        output = self.root / 'output.json'
+        command = [sys.executable, str(here / 'model-process.py'), '--timeout', '0.2', '--result', str(output), '--', sys.executable, '-c', 'import time; time.sleep(30)']
+        self.assertEqual(subprocess.run(command).returncode, 124)
+        self.assertEqual(json.loads(output.read_text())['reason'], 'timeout')
+
+    def test_fault_waits_for_its_own_passing_baseline(self):
+        base = self.root / 'baseline.json'
+        source = self.root / 'value'
+        source.write_text('sound\n')
+        patch = self.root / 'fault.patch'
+        patch.write_text('--- a/value\n+++ b/value\n@@ -1 +1 @@\n-sound\n+fault\n')
+        subprocess.run(['git', 'init', '-q', str(self.root)], env=self.git_env, check=True)
+        sentinel = self.root / 'observed'
+        cookie = dict(MODEL_RUN='run-a', MODEL_COMMIT='commit-a', MODEL_ROW='row-a')
+        env = dict(self.git_env, **cookie, MODEL_RESULT=str(self.root/'result.json'), MODEL_BASELINES=json.dumps([str(base)]))
+        command = [sys.executable, str(here/'model-results.py'), 'patched', str(patch), '--', sys.executable, '-c', 'from pathlib import Path; Path("observed").write_text(Path("value").read_text())']
+        runtime.atomic(base, dict(cookie, verdict='none'))
+        self.assertNotEqual(subprocess.run(command, cwd=self.root, env=env).returncode, 0)
+        self.assertFalse(sentinel.exists())
+        self.assertEqual(source.read_text(), 'sound\n')
+        runtime.atomic(base, dict(cookie, verdict='pass', MODEL_ROW='sibling'))
+        self.assertNotEqual(subprocess.run(command, cwd=self.root, env=env).returncode, 0)
+        self.assertFalse(sentinel.exists())
+        runtime.atomic(base, dict(cookie, verdict='pass'))
+        self.assertEqual(subprocess.run(command, cwd=self.root, env=env).returncode, 0)
+        self.assertEqual(sentinel.read_text(), 'fault\n')
+        self.assertEqual(source.read_text(), 'sound\n')
+
+    def test_bounded_decoder_requires_the_named_complete_counterexample(self):
+        complete = {'stage':'verifying','invariants':['safe'],'status':'violation','message':'found a counterexample','trace':[{},{}]}
+        self.assertEqual(results.decode_apalache(complete, 1, 'safe', 1)[0], 'violation')
+        self.assertEqual(results.decode_apalache(complete, 1, 'other', 1)[0], 'none')
+        self.assertEqual(results.decode_apalache(complete, 1, 'safe', 0)[0], 'none')
+        self.assertEqual(results.decode_apalache(dict(complete, message='reached a deadlock'), 1, 'safe', 1)[0], 'none')
+        self.assertEqual(results.decode_apalache({}, 1, 'safe', 1)[0], 'none')
+
+    def test_invocation_order_uses_nanoseconds_not_textual_timestamp_shape(self):
+        self.assertLess(jobs.timestamp('2026-12-08T00:00:00Z'), jobs.timestamp('2026-12-08T00:00:00.000000001Z'))
+        self.assertFalse(jobs.active({'status':{'conditions':[{'type':'Complete','status':'True'}]}}))
+        self.assertTrue(jobs.active({'spec':{'suspend':True}}))
+
+    def test_checkpoint_publication_keeps_the_previous_generation_after_a_partial_copy(self):
+        source = self.root/'meta'/'run-1'
+        source.mkdir(parents=True)
+        (source/'states').write_text('first generation')
+        store = self.root/'checkpoint'
+        state = {}
+        runtime.publish_checkpoint(store, source, state, 10)
+        (source/'states').write_text('second generation')
+        def partial_copy(src, target):
+            Path(target).mkdir(parents=True)
+            (Path(target)/'states').write_text('partial')
+            raise OSError('injected copy interruption')
+        with patch.object(runtime.shutil,'copytree',side_effect=partial_copy):
+            with self.assertRaises(OSError):
+                runtime.publish_checkpoint(store, source, state, 20)
+        self.assertEqual(json.loads((store/'checkpoint.json').read_text())['Generation'], 1)
+        self.assertEqual((store/'g1'/'run-1'/'states').read_text(), 'first generation')
+        runtime.publish_checkpoint(store, source, state, 20)
+        self.assertFalse((store/'g1').exists())
+        meta = self.root/'recovered'
+        meta.mkdir()
+        args = runtime.recover_checkpoint(store, meta, state)
+        self.assertEqual(args, ['-recover', str(meta/'run-1')])
+        self.assertEqual((meta/'run-1'/'states').read_text(), 'second generation')
+        self.assertEqual(state['States'], 20)
+
+    def test_a_completed_process_keeps_done_and_manifest_but_removes_checkpoint_generations(self):
+        store = self.root/'store'
+        output = self.root/'process.json'
+        program = ('from pathlib import Path; import json; '
+                   'd=next((Path('+repr(str(store))+')/\"checks\").iterdir()); '
+                   '(d/\"g1\").mkdir(); (d/\"g1\"/\"state\").write_text(\"checkpoint\"); '
+                   '(d/\"checkpoint.json\").write_text(json.dumps({\"Generation\":1,\"Run\":\"run-1\"}))')
+        env = dict(os.environ, MODEL_CHECKPOINT_DIR=str(store), MODEL_STEP_ID='complete-check', MODEL_SOURCE_KEY='source')
+        command = [sys.executable,str(here/'model-process.py'),'--timeout','5','--result',str(output),'--',sys.executable,'-c',program]
+        self.assertEqual(subprocess.run(command,env=env).returncode, 0)
+        directory = next((store/'checks').iterdir())
+        self.assertTrue((directory/'done.json').exists())
+        self.assertTrue((directory/'checkpoint.json').exists())
+        self.assertFalse((directory/'g1').exists())
+
+    def test_one_fault_tree_stays_patched_through_its_observations(self):
+        source = self.root/'value'
+        source.write_text('sound\n')
+        fault = self.root/'fault.patch'
+        fault.write_text('--- a/value\n+++ b/value\n@@ -1 +1 @@\n-sound\n+fault\n')
+        subprocess.run(['git','init','-q',str(self.root)],env=self.git_env,check=True)
+        cookie = dict(MODEL_RUN='same-run',MODEL_COMMIT='same-commit',MODEL_ROW='same-row')
+        baseline = self.root/'baseline.json'
+        runtime.atomic(baseline, dict(cookie, verdict='pass'))
+        env = dict(self.git_env,**cookie,MODEL_FAULT='fault-a',MODEL_PATCH=str(fault),MODEL_BASELINES=json.dumps([str(baseline)]))
+        with patch.object(jobs,'ROOT',self.root):
+            group = jobs.NativePatches()
+            try:
+                group.prepare(env)
+                self.assertEqual(source.read_text(),'fault\n')
+                group.prepare(env)  # A second git apply would fail on this already-patched tree.
+                self.assertEqual(source.read_text(),'fault\n')
+                self.assertEqual(env['MODEL_PATCH_APPLIED'],str(fault))
+            finally:
+                group.close()
+        self.assertEqual(source.read_text(),'sound\n')
+
+    def test_a_checker_that_never_starts_spends_only_its_measured_credit(self):
+        store = self.root/'store'
+        output = self.root/'start.json'
+        env = dict(os.environ, MODEL_CHECKPOINT_DIR=str(store), MODEL_STEP_ID='never-starts', MODEL_SOURCE_KEY='source')
+        command = [sys.executable, str(here/'model-process.py'), '--timeout', '900', '--result', str(output), '--', str(self.root/'missing-checker')]
+        self.assertEqual(subprocess.run(command, env=env).returncode, 125)
+        self.assertEqual(json.loads(output.read_text())['reason'], 'infrastructure')
+        directory = next((store/'checks').iterdir())
+        self.assertTrue((directory/'ledger'/'e1'/'closed.json').exists())
+        self.assertFalse((directory/'done.json').exists())
+        recovered = runtime.Credit(directory/'ledger', 900)
+        self.assertLess(recovered.charged, 60)  # Its unclosed prepaid credit would have been 600 seconds.
+        self.assertGreater(recovered.remaining, 840)
+
+    def test_a_stalled_credit_store_continues_with_its_unused_bound(self):
+        store = self.root/'store'
+        output = self.root/'ledger.json'
+        original_atomic, original_credit = runtime.atomic, runtime.Credit
+        release = threading.Event()
+        writes = [0]
+        def stalled(path, value):
+            if Path(path).name == 'credit.json':
+                writes[0] += 1
+                if writes[0] > 1:
+                    release.wait(5)
+            original_atomic(path, value)
+        options = SimpleNamespace(timeout=30.0, result=str(output), save=[], tlc_meta=None, tlc_main=None,
+                                  command=['--', sys.executable, '-c', 'import time; time.sleep(30)'])
+        env = {'MODEL_CHECKPOINT_DIR': str(store), 'MODEL_STEP_ID': 'stalled-store', 'MODEL_SOURCE_KEY': 'source'}
+        with patch.dict(os.environ, env), patch.object(runtime, 'atomic', stalled), \
+                patch.object(runtime, 'Credit', lambda directory, bound: original_credit(directory, bound, beat=0.05, slice_seconds=0.5)):
+            try:
+                code = runtime.process(options)
+            finally:
+                release.set()
+        value = json.loads(output.read_text())
+        self.assertEqual((code, value['reason']), (125, 'ledger'))
+        directory = next((store/'checks').iterdir())
+        self.assertFalse((directory/'done.json').exists())
+        self.assertGreater(original_credit(directory/'ledger', 30).remaining, 25)
+        # The checker reports the process reason as its result kind. Only an exhausted bound is terminal.
+        self.assertEqual(jobs.row_status([{'verdict':'pass'}, {'verdict':'none','result_kind':value['reason']}], 0), 'continues')
+        self.assertEqual(jobs.row_status([{'verdict':'pass'}, {'verdict':'none','result_kind':'timeout'}], 0), 'noresult')
+
+    def test_a_stop_during_a_long_checkpoint_copy_keeps_its_cause_and_the_last_complete_generation(self):
+        store = self.root/'store'
+        meta = self.root/'meta'
+        (meta/'run-1').mkdir(parents=True)
+        (meta/'run-1'/'states').write_text('checkpoint')
+        output = self.root/'copy.json'
+        program = ('import time; print("Checkpointing of run states/run-1", flush=True); '
+                   'print("Checkpointing completed at (2026-12-08)", flush=True); time.sleep(60)')
+        options = SimpleNamespace(timeout=600.0, result=str(output), save=[], tlc_meta=str(meta), tlc_main=str(self.root/'Main.tla'),
+                                  command=['--', sys.executable, '-c', program])
+        copying, release = threading.Event(), threading.Event()
+        original_copy = runtime.shutil.copytree
+        def slow_copy(source, target, *args, **kwargs):
+            copying.set()
+            release.wait(30)
+            return original_copy(source, target, *args, **kwargs)
+        env = {'MODEL_CHECKPOINT_DIR': str(store), 'MODEL_STEP_ID': 'long-copy', 'MODEL_SOURCE_KEY': 'source',
+               'MODEL_DEADLINE': str(time.time() + 62)}
+        with patch.dict(os.environ, env), patch.object(runtime.shutil, 'copytree', slow_copy):
+            try:
+                code = runtime.process(options)
+                directory = next((store/'checks').iterdir())
+                self.assertTrue(copying.is_set())
+                self.assertEqual((code, json.loads(output.read_text())['reason']), (125, 'continues'))
+                self.assertFalse((directory/'done.json').exists())
+                self.assertFalse((directory/'checkpoint.json').exists())
+            finally:
+                release.set()
+        deadline = time.time() + 10
+        while not (directory/'checkpoint.json').exists() and time.time() < deadline:
+            time.sleep(0.05)
+        # The reader that ran the copy finishes after the stop, closing its own pipe.
+        for thread in threading.enumerate():
+            if thread.name in ('model-process-stdout', 'model-process-stderr'):
+                thread.join(10)
+                self.assertFalse(thread.is_alive())
+        # The copy that was in flight is named only once it is complete.
+        self.assertEqual(json.loads((directory/'checkpoint.json').read_text())['Generation'], 1)
+        self.assertEqual((directory/'g1'/'run-1'/'states').read_text(), 'checkpoint')
+
+    def proof_record(self, commit='a'*40):
+        job = {'apiVersion':'batch/v1','kind':'Job','metadata':{
+            'name':'model-native-proof','uid':'8d51920b-85ed-48ad-b97f-237eb92d1038',
+            'creationTimestamp':'2026-12-08T00:00:00Z',
+            'annotations':{'formal-model/commit':commit,'formal-model/row':'proof-row','private':'private-do-not-publish'},
+            'labels':{'formal-model/model':'merge-window'},'namespace':'private-do-not-publish'},
+            'spec':{'template':{'spec':{'serviceAccountName':'private-do-not-publish'}}},
+            'status':{'conditions':[{'type':'Complete','status':'True'}]}}
+        outcome = {'Model':'merge-window','Depth':'deep','Row':'proof-row','Commit':commit,'CheckedHead':commit,
+                   'Status':'pass','Written':'2026-12-08T00:01:00Z','Rows':[{'Check':'native-proof','Status':'PASS','Kind':'property','Observation':'not_observed','Line':'private-do-not-publish'}]}
+        return job, outcome
+
+    def test_job_records_keep_actual_identity_without_private_configuration(self):
+        job, outcome = self.proof_record()
+        value = records.retained_record(job, outcome)
+        self.assertEqual(value['Job']['metadata']['uid'], job['metadata']['uid'])
+        self.assertEqual(value['Job']['metadata']['name'], job['metadata']['name'])
+        self.assertNotIn('private-do-not-publish', json.dumps(value))
+        self.assertEqual(value['Outcome']['Rows'][0]['Kind'], 'property')
+        self.assertEqual(value['Outcome']['Rows'][0]['Observation'], 'not_observed')
+        outcome['Rows'][0]['Observation'] = 'observed'
+        self.assertEqual(records.retained_record(job, outcome)['Outcome']['Rows'][0]['Observation'], 'observed')
+        with self.assertRaises(ValueError):
+            records.retained_record(job, dict(outcome, CheckedHead='b'*40))
+
+    def test_artifact_names_and_short_branch_names_do_not_authorize_a_snapshot(self):
+        good = {'id':10,'name':records.SNAPSHOTS[0],'expired':False,'workflow_run':{'id':7,'head_sha':'a'*40}}
+        other = {'id':11,'name':records.SNAPSHOTS[1],'expired':False,'workflow_run':{'id':8,'head_sha':'a'*40}}
+        tagged = {'id':12,'name':records.SNAPSHOTS[0],'expired':False,'workflow_run':{'id':9,'head_sha':'b'*40}}
+        class GitHub:
+            repository = 'example/repo'
+            def pages(self, path, key):
+                return [good, other, tagged]
+            def run(self, run_id):
+                return {'id':run_id,'path':records.WORKFLOW if run_id in (7, 9) else '.github/workflows/another.yaml',
+                        'event':'schedule','head_branch':'main','head_sha':'b'*40 if run_id == 9 else 'a'*40,
+                        'repository':{'full_name':self.repository},'head_repository':{'full_name':self.repository}}
+            def contains(self, branch, sha):
+                # A tag named main can run this workflow on code that the default branch lacks.
+                return branch == 'main' and sha == 'a'*40
+        selected, publish = records.find_snapshot(GitHub(), 'main', '7')
+        self.assertEqual(selected['id'], 10)
+        self.assertEqual(publish, records.SNAPSHOTS[1])
+        good['expired'] = True
+        with self.assertRaises(ValueError):
+            records.find_snapshot(GitHub(), 'main', '9')
+
+    def test_only_stored_results_are_acknowledged_and_a_newer_job_supersedes_the_row(self):
+        directory = self.root/'records'
+        directory.mkdir()
+        job, outcome = self.proof_record()
+        outcome['Rows'] = [{'Check':'native-a','Status':'PASS'},{'Check':'native-b','Status':'FAIL'}]
+        record = records.retained_record(job, outcome)
+        runtime.atomic(directory/records.record_name(record), record)
+        reports = records.undelivered([record], {})
+        self.assertEqual([row['Check'] for row in reports[0]['Outcome']['Rows']], ['native-a','native-b'])
+        reports_path, results = self.root/'reports.json', self.root/'results.jsonl'
+        runtime.atomic(reports_path, reports)
+        commit = 'a'*40
+        results.write_text('\n'.join(json.dumps(line) for line in [
+            {'check':'native-a','exit':0,'result_id':'stored-a','commit':commit},
+            {'check':'native-b','exit':1,'result_id':'','commit':commit,'why':'refused'},
+            {'check':'native-b','exit':0,'result_id':'stored-elsewhere','commit':'b'*40}]) + '\nnot json\n')
+        self.assertEqual(records.acknowledge(reports_path, results, directory), 1)
+        _, deliveries, _ = records.read_snapshot(directory)
+        pending = records.undelivered([record], deliveries)
+        self.assertEqual(pending[0]['Outcome']['Rows'], [{'Check':'native-b','Status':'FAIL'}])
+        self.assertEqual(json.loads((directory/records.record_name(record)).read_text()), record)
+        runtime.atomic(reports_path, pending)
+        results.write_text(json.dumps({'check':'native-b','exit':0,'result_id':'stored-b','commit':commit}) + '\n')
+        self.assertEqual(records.acknowledge(reports_path, results, directory), 1)
+        _, deliveries, _ = records.read_snapshot(directory)
+        self.assertEqual(records.undelivered([record], deliveries), [])
+        newer_job, newer_outcome = self.proof_record()
+        newer_job['metadata']['uid'] = 'f2a63c6e-3fb3-4c0d-9d0c-2c3f1e7d4b11'
+        newer_outcome['Written'] = '2026-12-08T00:02:00.5Z'
+        newer = records.retained_record(newer_job, newer_outcome)
+        pending = records.undelivered([record, newer], deliveries)
+        self.assertEqual([entry['Job']['metadata']['uid'] for entry in pending], [newer_job['metadata']['uid']])
+
+    def test_corrupt_selected_snapshot_does_not_become_an_empty_restore(self):
+        directory = self.root / 'selected'
+        directory.mkdir()
+        (directory/'job.json').write_text('{broken')
+        with self.assertRaises(ValueError):
+            records.read_records(directory, required=True)
+
+    def test_an_ended_job_is_not_retired_before_its_record_is_archived(self):
+        source = self.root / 'repo'
+        source.mkdir()
+        subprocess.run(['git','init','-q',str(source)], env=self.git_env, check=True)
+        row = {'part':'native-part','route':'build','model':'merge-window','row':'proof-row','bound':60,'heap':'16G','workers':8}
+        native = source/jobs.WORKFLOW
+        native.parent.mkdir(parents=True)
+        native.write_text(json.dumps({'jobs':{'formal-models-deep':{'depth':'deep','matrix':[row],'steps':[]}}}))
+        subprocess.run(['git','-C',str(source),'add','.'], env=self.git_env, check=True)
+        subprocess.run(['git','-C',str(source),'-c','user.name=CI','-c','user.email=ci@example.com','-c','commit.gpgsign=false','commit','-q','-m','native row'], env=self.git_env, check=True)
+        commit = subprocess.check_output(['git','-C',str(source),'rev-parse','HEAD'], env=self.git_env, text=True).strip()
+        job, outcome = self.proof_record(commit)
+        job['metadata']['labels']['formal-model/row'] = jobs.slug('proof-row')
+        prefix = 'merge-window/'+commit+'/'+jobs.slug('proof-row')
+        class Manager:
+            def __init__(self):
+                self.deleted = []
+                self.jobs = [copy.deepcopy(job)]
+            def authenticate(self, options):
+                return 'fixture-token'
+            def request(self, operation, url, *args, **kwargs):
+                if operation == 'GKE discovery':
+                    return {'endpoint':'manager.example.test','masterAuth':{'clusterCaCertificate':base64.b64encode(b'fixture-ca').decode()}}
+                if operation == 'list Jobs':
+                    return {'items':copy.deepcopy(self.jobs),'metadata':{}}
+                if operation == 'list row records':
+                    return {'items':[{'name':prefix+'/outcome.json','updated':outcome['Written']}]}
+                if operation == 'read started.json':
+                    return dict({key:outcome[key] for key in ('Model','Depth','Row','Commit')}, Written='2026-12-08T00:00:10Z')
+                if operation == 'read outcome.json':
+                    return copy.deepcopy(outcome)
+                if operation == 'delete Job':
+                    self.deleted.append(url)
+                    self.jobs = []
+                    return {}
+                raise AssertionError(operation)
+        manager = Manager()
+        options = SimpleNamespace(**{key:'fixture' for key in ('provider','gcp_service_account','gcp_project','cluster_location','cluster','namespace','compute_class','job_service_account','checkpoint_bucket','ephemeral_storage')},
+                                  prefix='',mode='enroll',commit=commit,model='merge-window',row='',summary='',dry_run=False,
+                                  records_dir=str(self.root/'published'),retained_records=str(self.root/'restore'),require_snapshot=False,
+                                  reports=str(self.root/'reports.json'),archive_id='')
+        with patch.object(jobs,'ROOT',source), patch.object(jobs,'API',return_value=manager), patch.object(jobs.ssl,'create_default_context',return_value=None):
+            self.assertEqual(jobs.reconcile(options), 0)
+            self.assertEqual(manager.deleted, [])
+            # Results are reported before the archive, so that archive carries Dispatch's acknowledgement.
+            reports = json.loads(Path(options.reports).read_text())
+            self.assertEqual(reports[0]['Job']['metadata']['annotations']['formal-model/commit'], commit)
+            self.assertEqual(len(list(Path(options.records_dir).glob('*.json'))), 1)
+            results = self.root/'results.jsonl'
+            results.write_text(json.dumps({'check':'native-proof','exit':0,'result_id':'stored','commit':commit}) + '\n')
+            self.assertEqual(records.acknowledge(options.reports, results, options.records_dir), 1)
+            # This receipt is supplied only after the workflow's real upload action succeeds.
+            options.archive_id = '123'
+            self.assertEqual(jobs.reconcile(options), 0)
+            self.assertEqual(len(manager.deleted), 1)
+            # A later tick restores that archive: nothing is reported again, and the commit settles.
+            later = SimpleNamespace(**dict(vars(options), archive_id='', retained_records=options.records_dir,
+                                           records_dir=str(self.root/'published-later'), require_snapshot=True))
+            self.assertEqual(jobs.reconcile(later), 0)
+            self.assertEqual(json.loads(Path(later.reports).read_text()), [])
+            self.assertTrue((Path(later.records_dir)/records.settled_name('merge-window', commit)).exists())
+            self.assertEqual(len(manager.deleted), 1)
+
+unittest.main(verbosity=2)
+PY

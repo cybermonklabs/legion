@@ -395,6 +395,7 @@ exports_files(
     [
         ".github/changelog-packages",
         ".github/ci-images.yaml",
+        ".github/ci/model-checks.yaml",
         ".github/ci-notes/README.md",
         ".github/docker/browser.Dockerfile",
         ".github/e2e-scripts.json",
@@ -405,6 +406,7 @@ exports_files(
         ".github/workflows/ci-job-envoy-go.yaml",
         ".github/workflows/ci-job-envoy-go-race.yaml",
         ".github/workflows/ci-job-lint.yaml",
+        ".github/workflows/ci-job-models.yaml",
         ".github/workflows/ci-job-test.yaml",
         ".github/workflows/ci-job-text-checks.yaml",
         ".github/workflows/ci.yaml",
@@ -529,6 +531,8 @@ filegroup(
     visibility = [
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
+        "//packages/envoy/internal/dispatch/api:__pkg__",
+        "//packages/envoy/internal/dispatch/checkrunjob:__pkg__",
     ],
 )
 
@@ -548,8 +552,7 @@ filegroup(
 )
 
 # Every spec file, which envoy-go-build's spec-check step judges whole
-# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one),
-# and whose program checks rule 19 (m) of check-workflow-files.sh reads.
+# (.github/actions/spec-check/action.yml, inputs.path.default; allow_empty until main holds one).
 # keep
 filegroup(
     name = "dispatch_spec",
@@ -886,6 +889,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
@@ -1121,16 +1125,6 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
-        "//tools/models/cmd/models:all_files",
-        "//tools/models/internal/buildjob:all_files",
-        "//tools/models/internal/checker:all_files",
-        "//tools/models/internal/deepjobs:all_files",
-        "//tools/models/internal/manifest:all_files",
-        "//tools/models/internal/modeltools:all_files",
-        "//tools/models/internal/report:all_files",
-        "//tools/models/internal/runner:all_files",
-        "//tools/models/internal/selection:all_files",
-        "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",
@@ -1175,10 +1169,8 @@ exports_files(
     ],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest) and the bounded
-# fixture's tests of the models command (tools/models/cmd/models), which copy it, the tool list the
-# harnesses of .github/scripts read, the steps of //.github/ci/jobs, whose install actions read it,
-# and fixturegit's pin of jj, which every test that runs the pinned jj reads.
+# The tool list the shell harnesses and install actions read, fixturegit's jj pin,
+# and modelreplay's pins of Quint and its evaluator.
 # keep
 exports_files(
     [".github/ci-tools.yaml"],
@@ -1187,7 +1179,5 @@ exports_files(
         "//.github/scripts:__pkg__",
         "//packages/daemon/internal/fixturegit:__pkg__",
         "//packages/envoy/modelreplay:__pkg__",
-        "//tools/models/cmd/models:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )

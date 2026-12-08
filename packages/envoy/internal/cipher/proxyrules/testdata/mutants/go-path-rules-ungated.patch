@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-path-rules-ungated: check reads the empty-segment, encoded-slash and backslash rules for
 # every kind, a kind with no allow list included, where they bound no prefix and refuse paths
 # real clients send (Cloud Storage's "dir%2Fobj"). Caught by the comparison fuzz test: the

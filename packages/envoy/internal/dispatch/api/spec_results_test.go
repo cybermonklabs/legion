@@ -229,27 +229,53 @@ type specCheckRunAnswer struct {
 	name, headSHA string
 }
 
-// specGitHub is the GitHub the route reads: the installation of the repository, its check runs by
-// id, the tree and blobs of .dispatch/spec at a commit, and workflow files by commit and path. A
-// status set in checkRunStatus, filesStatus or workflowStatus answers every read of that kind with
-// it. truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
-// padding lists that many entries beside the files that are no spec files (nested directories). It
-// counts each read, so a test can see a cached read made once, and a file read that never
-// happened, and keeps each workflow file asked for as "<commit> <path>".
+// specGitHub is the GitHub the route reads: the installation of the repository, the repository
+// with its default branch, defaultBranch, its check runs by id, the tree and blobs of
+// .dispatch/spec at a commit, workflow files by commit and path, the parents of a commit by its
+// sha, the status of GitHub's compare of a branch with a commit by "<branch>...<commit>", and the
+// base branch of a pull request by its number. A status set in repositoryStatus, checkRunStatus,
+// filesStatus, workflowStatus, commitStatus or compareStatus answers every read of that kind with
+// it, and one set in pathStatus every read of the workflow file at that path, at any commit.
+// truncated marks each tree listing truncated, as GitHub marks one past its own bounds, and
+// padding lists that many entries beside the files that are no spec files (nested directories).
+// It counts each read of the repository, of a check run, of a tree, of a blob and of a pull
+// request, so a test can see a cached read made once, and a read that never happened, and keeps
+// each workflow file asked for as "<commit> <path>".
 type specGitHub struct {
-	mu             sync.Mutex
-	checkRuns      map[int64]specCheckRunAnswer
-	files          map[string]map[string]string
-	workflows      map[string]map[string]string
-	checkRunStatus int
-	filesStatus    int
-	workflowStatus int
-	truncated      bool
-	padding        int
-	checkRunReads  int
-	treeReads      int
-	blobReads      int
-	workflowsAsked []string
+	mu               sync.Mutex
+	defaultBranch    string
+	checkRuns        map[int64]specCheckRunAnswer
+	files            map[string]map[string]string
+	workflows        map[string]map[string]string
+	parents          map[string][]string
+	compares         map[string]string
+	pulls            map[string]string
+	repositoryStatus int
+	checkRunStatus   int
+	filesStatus      int
+	workflowStatus   int
+	pathStatus       map[string]int
+	commitStatus     int
+	compareStatus    int
+	truncated        bool
+	padding          int
+	repositoryReads  int
+	checkRunReads    int
+	treeReads        int
+	blobReads        int
+	pullReads        int
+	workflowsAsked   []string
+}
+
+// specGitHubRefusal answers status, where it is set, as GitHub answers a read it refuses or fails,
+// and reports whether it did.
+func specGitHubRefusal(w http.ResponseWriter, status int) bool {
+	if status == 0 {
+		return false
+	}
+	w.WriteHeader(status)
+	fmt.Fprint(w, `{"message":"Server Error"}`)
+	return true
 }
 
 func (g *specGitHub) serve(t *testing.T) string {
@@ -262,13 +288,66 @@ func (g *specGitHub) serve(t *testing.T) string {
 		w.WriteHeader(http.StatusCreated)
 		fmt.Fprint(w, `{"token":"ghs_fake_77","expires_at":"2099-01-01T00:00:00Z"}`)
 	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.repositoryReads++
+		if specGitHubRefusal(w, g.repositoryStatus) {
+			return
+		}
+		fmt.Fprintf(w, `{"full_name":%q,"default_branch":%q}`, r.PathValue("owner")+"/"+r.PathValue("repo"), g.defaultBranch)
+	})
+	// The Git database's commit, which names the commit's parents.
+	mux.HandleFunc("GET /repos/{owner}/{repo}/git/commits/{sha}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if specGitHubRefusal(w, g.commitStatus) {
+			return
+		}
+		parents, ok := g.parents[r.PathValue("sha")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		answer := map[string]any{"sha": r.PathValue("sha"), "parents": []map[string]string{}}
+		for _, parent := range parents {
+			answer["parents"] = append(answer["parents"].([]map[string]string), map[string]string{"sha": parent})
+		}
+		_ = json.NewEncoder(w).Encode(answer)
+	})
+	// The compare's second page, as CommitOnBranch asks for it: its status alone.
+	mux.HandleFunc("GET /repos/{owner}/{repo}/compare/{basehead}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		if specGitHubRefusal(w, g.compareStatus) {
+			return
+		}
+		status, ok := g.compares[r.PathValue("basehead")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"status":%q,"commits":[],"files":[]}`, status)
+	})
+	mux.HandleFunc("GET /repos/{owner}/{repo}/pulls/{number}", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.pullReads++
+		base, ok := g.pulls[r.PathValue("number")]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"message":"Not Found"}`)
+			return
+		}
+		fmt.Fprintf(w, `{"number":%s,"base":{"ref":%q}}`, r.PathValue("number"), base)
+	})
 	mux.HandleFunc("GET /repos/{owner}/{repo}/check-runs/{id}", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.checkRunReads++
-		if g.checkRunStatus != 0 {
-			w.WriteHeader(g.checkRunStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+		if specGitHubRefusal(w, g.checkRunStatus) {
 			return
 		}
 		var id int64
@@ -285,9 +364,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		g.mu.Lock()
 		defer g.mu.Unlock()
 		g.treeReads++
-		if g.filesStatus != 0 {
-			w.WriteHeader(g.filesStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+		if specGitHubRefusal(w, g.filesStatus) {
 			return
 		}
 		commit, dir, _ := strings.Cut(r.PathValue("ref"), ":")
@@ -327,9 +404,7 @@ func (g *specGitHub) serve(t *testing.T) string {
 		defer g.mu.Unlock()
 		commit, path := r.URL.Query().Get("ref"), r.PathValue("path")
 		g.workflowsAsked = append(g.workflowsAsked, commit+" "+path)
-		if g.workflowStatus != 0 {
-			w.WriteHeader(g.workflowStatus)
-			fmt.Fprint(w, `{"message":"Server Error"}`)
+		if specGitHubRefusal(w, g.workflowStatus) || specGitHubRefusal(w, g.pathStatus[path]) {
 			return
 		}
 		content, ok := g.workflows[commit][path]
@@ -369,9 +444,10 @@ func newSpecResultsRig(t *testing.T) *specResultsRig {
 func newSpecResultsRigOn(t *testing.T, serving testServerOptions) *specResultsRig {
 	t.Helper()
 	github := &specGitHub{
-		checkRuns: map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
-		files:     map[string]map[string]string{specResultsCommit: specResultsFiles},
-		workflows: map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
+		defaultBranch: "main",
+		checkRuns:     map[int64]specCheckRunAnswer{specResultsCheckRun: {name: "go-checks", headSHA: specResultsCommit}},
+		files:         map[string]map[string]string{specResultsCommit: specResultsFiles},
+		workflows:     map[string]map[string]string{specResultsCommit: {specResultsWorkflowPath: specResultsWorkflow}},
 	}
 	pemText := fixtureAppPEM(t)
 	serving.app = &auth.AppConfig{ClientID: "Iv1.test", PEM: pemText}

@@ -309,6 +309,7 @@ exports_files(
         "bin/dispatch.ts",
     ],
     visibility = [
+        "//.github/ci/jobs:__pkg__",
         "//packages/envoy/cmd/dispatch:__pkg__",
     ],
 )

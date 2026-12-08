@@ -1,3 +1,4 @@
+# caught-by: lake build Airlock.T1_structure
 # lean-repeat-header-of-name: the model's rewrite answers each position with the first swapped
 # header of that name, so a request carrying two cookies comes back carrying the first one's
 # value twice - a rewrite that drops, repeats and reorders the headers of one name. Caught by

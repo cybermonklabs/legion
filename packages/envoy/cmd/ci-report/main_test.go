@@ -66,6 +66,76 @@ func TestEachTestThatRanWritesOneResult(t *testing.T) {
 		}
 	})
 
+	// --check-run-name and --workflow name the job by its check run: the job the name maps to by
+	// the jobs of the workflow file the job ran (R5, checkrunjob.JobOf), whose checks are planned
+	// and called as --job's are.
+	t.Run("a check run's name and the workflow file its job ran pick the checks of its job", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		workflow := legsWorkflow(t)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "go-checks (leg 2)", workflow)...)
+		if got.code != 0 {
+			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+		}
+		expectLines(t, got.stdout, p.stored())
+		expectCalls(t, stub, p.wantCalls(t, commit))
+		if want := fmt.Sprintf("ci-report: the check run %q is a run of the job %q, as %s says\n", "go-checks (leg 2)", job, workflow); !strings.Contains(got.stderr, want) {
+			t.Errorf("stderr holds no line %q:\n%s", want, got.stderr)
+		}
+		if want := fmt.Sprintf("ci-report: 8 checks of %s at %s name job %s; 3 results written, 0 calls failed\n", filepath.Join(dir, ".dispatch", "spec"), commit, job); !strings.HasSuffix(got.stderr, want) {
+			t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)
+		}
+	})
+	t.Run("a check run of no job of the workflow file writes no result, says why and exits 0", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		workflow := legsWorkflow(t)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "lint (leg 2)", workflow)...)
+		want := fmt.Sprintf("ci-report: %s: the check run \"lint (leg 2)\" is a run of no job of this file: no job of the workflow file can make a check run named \"lint (leg 2)\"; so no check of %s at %s is its job's, and no result is written\n",
+			workflow, filepath.Join(dir, ".dispatch", "spec"), commit)
+		if got.code != 0 || got.stdout != "" || !strings.HasSuffix(got.stderr, want) {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no line and stderr ending %q", got.code, got.stdout, got.stderr, want)
+		}
+		expectCalls(t, stub, nil)
+	})
+
+	// --caller-workflow names the file a pull_request_review run entered through, whose job that
+	// calls ci.yaml starts each check run's name (R5, checkrunjob.JobOfCalled): the rest picks the
+	// checks of its job as a check run of a run of ci.yaml does, and a name that does not start so
+	// makes no call.
+	callerWorkflow := filepath.Join(t.TempDir(), "large-pr-lanes.yaml")
+	writeFile(t, callerWorkflow, "on:\n  pull_request_review:\njobs:\n  lead:\n    runs-on: ubuntu-24.04\n  approval:\n    needs: lead\n    uses: ./.github/workflows/ci.yaml\n")
+	t.Run("with the caller workflow file, the name after its job that calls ci.yaml picks the checks of its job", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		workflow := legsWorkflow(t)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), append(p.checkRunArgs(stub.path, "approval / go-checks (leg 2)", workflow), "--caller-workflow", callerWorkflow)...)
+		if got.code != 0 {
+			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+		}
+		expectLines(t, got.stdout, p.stored())
+		expectCalls(t, stub, p.wantCalls(t, commit))
+		if want := fmt.Sprintf("ci-report: the check run %q is a run of the job %q, as %s says\n", "approval / go-checks (leg 2)", job, workflow); !strings.Contains(got.stderr, want) {
+			t.Errorf("stderr holds no line %q:\n%s", want, got.stderr)
+		}
+	})
+	t.Run("with the caller workflow file, a name that does not start with its job writes no result, says why and exits 0", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		workflow := legsWorkflow(t)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), append(p.checkRunArgs(stub.path, "go-checks (leg 2)", workflow), "--caller-workflow", callerWorkflow)...)
+		want := fmt.Sprintf("ci-report: %s: the check run \"go-checks (leg 2)\" is a run of no job of this file: \"go-checks (leg 2)\" does not start with \"approval\", the name of the caller workflow file's job that calls ./.github/workflows/ci.yaml, and \" / \"; so no check of %s at %s is its job's, and no result is written\n",
+			workflow, filepath.Join(dir, ".dispatch", "spec"), commit)
+		if got.code != 0 || got.stdout != "" || !strings.HasSuffix(got.stderr, want) {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 0, no line and stderr ending %q", got.code, got.stdout, got.stderr, want)
+		}
+		expectCalls(t, stub, nil)
+	})
+
 	// The step reads the check nodes of the files at its commit, through git, and never the files
 	// of the working tree (R12). A step before it that changes the files and commits nothing
 	// changes no line and no call.
@@ -221,6 +291,176 @@ Failing example: A read that waits for a lock that nobody holds.
 			args:  []string{"result", "--project", "ACME", "--check", check, "--verdict", "pass", "--commit", commit, "--observed-file", "-"},
 			stdin: ran[0].Output,
 		}})
+	})
+}
+
+// probeOutcomes is an outcomes file for the probe's job go-checks, as a job's step lists the
+// outcome of each of its steps: two checks of the job that ended success and failure, one whose
+// step was cancelled, with white space around the parts and an empty line, then a check of
+// another job, web-checks, and an id that is no check at all.
+const probeOutcomes = "the-claim-stays-after-a-restart=success\n  the-owner-stays-after-a-restart = failure \n\na-read-of-many-claims-ends-in-time=cancelled\na-read-of-one-claim-ends-in-time=success\nno-such-check=success\n"
+
+// outcomesArgs is args with --report given as --outcomes-file of outcomes.
+func outcomesArgs(args []string, report, outcomes string) []string {
+	args = slices.Clone(args)
+	at := slices.Index(args, report)
+	args[at-1], args[at] = "--outcomes-file", outcomes
+	return args
+}
+
+// TestAnOutcomesFileWritesTheVerdictEachOutcomeGives runs ci-report with --outcomes-file over the
+// probe's spec files: each listed check of the job gets the verdict R4 gives its step's outcome,
+// success pass, failure fail and any other could_not_run, with its line of the file as what it
+// observed; a check of the job that the file does not list gets no call, and so does a listed id
+// that is no check of the job, each with a line that says why.
+func TestAnOutcomesFileWritesTheVerdictEachOutcomeGives(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	p := newProbe(t)
+	// Each check of the job, in the tree's order: its line as the probe's report gives it, with the
+	// outcome, the call and the why of its listed outcome, then each listed id that is no check of
+	// the job, in the file's order.
+	const notListed = "the outcomes file lists no outcome of this check"
+	wantLines := p.lines(nil, nil, nil)
+	for i, l := range wantLines {
+		wantLines[i].Outcome, wantLines[i].Why = "absent", notListed
+		switch l.Check {
+		case "a-read-of-many-claims-ends-in-time":
+			// A step whose outcome is neither success nor failure could not run its check, and the
+			// line says which outcome the step ended with.
+			wantLines[i].Outcome = "could_not_run"
+			wantLines[i].Why = `the job's step of this check ended "cancelled", which is neither success nor failure`
+		case "the-claim-stays-after-a-restart":
+			wantLines[i].Outcome, wantLines[i].Why = "pass", ""
+		case "the-owner-stays-after-a-restart":
+			wantLines[i].Outcome, wantLines[i].Why = "fail", ""
+		default:
+			continue
+		}
+		wantLines[i].Exit, wantLines[i].ResultID = new(0), "row-"+l.Check
+	}
+	wantLines = append(wantLines,
+		line{Check: "a-read-of-one-claim-ends-in-time", Test: "example.com/acme/probe/slow TestTheQuickReadEnds", Outcome: "absent",
+			Why: `the outcomes file lists it, and its test part names the job "web-checks", not "go-checks", so this job writes no result of it`},
+		line{Check: "no-such-check", Outcome: "absent", Why: "the outcomes file lists it, and the spec files hold no check of that id, so no result is written"},
+	)
+	wantCalls := func(commit string) []call {
+		args := func(check, verdict string) []string {
+			return []string{"result", "--project", "ACME", "--check", check, "--verdict", verdict, "--commit", commit, "--observed-file", "-"}
+		}
+		return []call{
+			{args: args("a-read-of-many-claims-ends-in-time", "could_not_run"), stdin: "a-read-of-many-claims-ends-in-time=cancelled"},
+			{args: args("the-claim-stays-after-a-restart", "pass"), stdin: "the-claim-stays-after-a-restart=success"},
+			{args: args("the-owner-stays-after-a-restart", "fail"), stdin: "the-owner-stays-after-a-restart = failure"},
+		}
+	}
+	outcomes := filepath.Join(t.TempDir(), "outcomes.txt")
+	writeFile(t, outcomes, probeOutcomes)
+
+	for _, row := range []struct {
+		name string
+		args func(cli string) []string
+	}{
+		{"for --job", func(cli string) []string { return outcomesArgs(p.args(cli), p.report, outcomes) }},
+		{"for the job of a check run", func(cli string) []string {
+			return outcomesArgs(p.checkRunArgs(cli, "go-checks (leg 2)", legsWorkflow(t)), p.report, outcomes)
+		}},
+	} {
+		t.Run("each listed check of the job gets the verdict of its step's outcome, "+row.name, func(t *testing.T) {
+			t.Parallel()
+			dir, commit := checkout(t, probeSpec)
+			stub := newStub(t)
+			got := runReporter(t, binary, dir, stub.env("store"), row.args(stub.path)...)
+			if got.code != 0 {
+				t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+			}
+			expectLines(t, got.stdout, wantLines)
+			expectCalls(t, stub, wantCalls(commit))
+			if want := fmt.Sprintf("ci-report: 8 checks of %s at %s name job %s; 3 results written, 0 calls failed\n", filepath.Join(dir, ".dispatch", "spec"), commit, job); !strings.HasSuffix(got.stderr, want) {
+				t.Errorf("stderr does not end with %q:\n%s", want, got.stderr)
+			}
+		})
+	}
+
+	// A failed call fails the step as for a report, after every listed check got its call.
+	t.Run("a refused write exits 1 after each listed check of the job got its call", func(t *testing.T) {
+		t.Parallel()
+		dir, commit := checkout(t, probeSpec)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("refuse"), outcomesArgs(p.args(stub.path), p.report, outcomes)...)
+		if got.code != 1 {
+			t.Fatalf("exit %d, want 1; stderr:\n%s", got.code, got.stderr)
+		}
+		expectCalls(t, stub, wantCalls(commit))
+		for _, l := range parseLines(t, got.stdout) {
+			if l.Exit != nil && (*l.Exit != 1 || l.Why != noPlaceholderLine) {
+				t.Errorf("the line of %s has exit %d and why %q, want exit 1 and the refusal %q", l.Check, *l.Exit, l.Why, noPlaceholderLine)
+			}
+		}
+	})
+
+	for _, row := range []struct{ name, content, want string }{
+		{"a line with no =", "the-claim-stays-after-a-restart success\n", `:1: "the-claim-stays-after-a-restart success" is no line <check id>=<step outcome>` + "\n"},
+		{"a line with no id", "the-claim-stays-after-a-restart=success\n=failure\n", `:2: "=failure" is no line <check id>=<step outcome>` + "\n"},
+		{"a check listed twice", "the-claim-stays-after-a-restart=success\n\nthe-claim-stays-after-a-restart=failure\n",
+			":3: check the-claim-stays-after-a-restart is listed again, after line 1, so its outcome is not one\n"},
+	} {
+		t.Run("an outcomes file with "+row.name+" writes no result and exits 2", func(t *testing.T) {
+			t.Parallel()
+			dir, _ := checkout(t, probeSpec)
+			file := filepath.Join(t.TempDir(), "outcomes.txt")
+			writeFile(t, file, row.content)
+			stub := newStub(t)
+			got := runReporter(t, binary, dir, stub.env("store"), outcomesArgs(p.args(stub.path), p.report, file)...)
+			if want := "ci-report: " + file + row.want; got.code != 2 || got.stdout != "" || !strings.HasSuffix(got.stderr, want) {
+				t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no line and stderr ending %q", got.code, got.stdout, got.stderr, want)
+			}
+			expectCalls(t, stub, nil)
+		})
+	}
+}
+
+// TestTheCommitFlagNamesTheCommitAndItsSpecFiles: --commit names the commit each result is for,
+// and the spec files are read at that commit, through git, and not at the checkout's HEAD, as
+// Dispatch's results route reads them at the commit of a result. A commit the checkout does not
+// hold writes no result.
+func TestTheCommitFlagNamesTheCommitAndItsSpecFiles(t *testing.T) {
+	t.Parallel()
+	binary := cmdtest.Build(t, "ci-report")
+	p := newProbe(t)
+
+	t.Run("the results are for --commit, and its spec files plan them, whatever HEAD holds", func(t *testing.T) {
+		t.Parallel()
+		dir, first := checkout(t, probeSpec)
+		// HEAD gives the check whose test failed to lint, which would take its line and its call
+		// away, and holds a check of the job whose test passed, which would add one.
+		spec := filepath.Join(dir, ".dispatch", "spec")
+		replaceIn(t, filepath.Join(spec, "probe.yaml"), "selector: example.com/acme/probe/claims TestTheOwnerStaysAfterARestart\n  job: go-checks\n",
+			"selector: example.com/acme/probe/claims TestTheOwnerStaysAfterARestart\n  job: lint\n")
+		writeFile(t, filepath.Join(spec, "added.yaml"), quickReadCheck)
+		git(t, dir, "add", "-A")
+		git(t, dir, "commit", "-q", "-m", "the head")
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), append(p.args(stub.path), "--commit", first)...)
+		if got.code != 0 {
+			t.Fatalf("exit %d, want 0; stderr:\n%s", got.code, got.stderr)
+		}
+		expectLines(t, got.stdout, p.stored())
+		expectCalls(t, stub, p.wantCalls(t, first))
+		if want := fmt.Sprintf("ci-report: the commit is %s, which --commit names; GITHUB_SHA is %s\n", first, otherSHA); !strings.Contains(got.stderr, want) {
+			t.Errorf("stderr holds no line %q:\n%s", want, got.stderr)
+		}
+	})
+
+	t.Run("a commit the checkout does not hold writes no result and exits 2", func(t *testing.T) {
+		t.Parallel()
+		dir, _ := checkout(t, probeSpec)
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), append(p.args(stub.path), "--commit", otherSHA)...)
+		if want := "ci-report: --commit " + otherSHA + " is no commit the checkout holds, so its spec files cannot be read: git cat-file -e " + otherSHA + "^{commit}: "; got.code != 2 || got.stdout != "" || !strings.Contains(got.stderr, want) {
+			t.Errorf("exit %d, stdout %q, stderr %q; want exit 2, no line and stderr holding %q", got.code, got.stdout, got.stderr, want)
+		}
+		expectCalls(t, stub, nil)
 	})
 }
 
@@ -598,6 +838,15 @@ func TestAnInputItCannotReadWritesNoResult(t *testing.T) {
 		}
 	})
 
+	t.Run("a workflow file it cannot read writes no result and exits 2", func(t *testing.T) {
+		t.Parallel()
+		dir, _ := checkout(t, probeSpec)
+		missing := filepath.Join(t.TempDir(), "missing.yaml")
+		stub := newStub(t)
+		got := runReporter(t, binary, dir, stub.env("store"), p.checkRunArgs(stub.path, "go-checks (leg 2)", missing)...)
+		refused(t, got, stub, "ci-report: "+missing+": cannot be read: open "+missing+": no such file or directory\n")
+	})
+
 	t.Run("a checkout with no spec directory has no check, and says so", func(t *testing.T) {
 		t.Parallel()
 		dir, commit := checkout(t, "")
@@ -674,6 +923,45 @@ func TestTheArguments(t *testing.T) {
 				if got.code != 2 || got.stdout != "" || got.stderr != want {
 					t.Errorf("%s %s: exit %d, stdout %q, stderr %q; want exit 2 and stderr %q", form, all[i], got.code, got.stdout, got.stderr, want)
 				}
+			}
+		}
+	})
+
+	// The job is named one way: --job, or --check-run-name with --workflow.
+	t.Run("a check run's name without its workflow file, a workflow file alone, or either with --job exits 2 with the usage", func(t *testing.T) {
+		t.Parallel()
+		rest := []string{"--report", p.report, "--project", "ACME"}
+		for _, row := range []struct {
+			args []string
+			line string
+		}{
+			{[]string{"--dir", ".dispatch/spec", "--check-run-name", "go-checks (leg 2)"}, "--workflow is required with --check-run-name"},
+			{[]string{"--dir", ".dispatch/spec", "--workflow", "ci.yaml"}, "--check-run-name is required with --workflow"},
+			{[]string{"--dir", ".dispatch/spec", "--caller-workflow", "large-pr-lanes.yaml"}, "--check-run-name is required with --caller-workflow"},
+			{[]string{"--dir", ".dispatch/spec", "--job", job, "--check-run-name", "go-checks (leg 2)", "--workflow", "ci.yaml"}, "takes --job, or --check-run-name with --workflow, and not both"},
+			{[]string{"--dir", ".dispatch/spec", "--job", job, "--workflow", "ci.yaml"}, "takes --job, or --check-run-name with --workflow, and not both"},
+		} {
+			got := runReporter(t, binary, t.TempDir(), nil, slices.Concat(row.args, rest)...)
+			if want := "ci-report: " + row.line + "\n" + usage + "\n"; got.code != 2 || got.stdout != "" || got.stderr != want {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit 2 and stderr %q", row.args, got.code, got.stdout, got.stderr, want)
+			}
+		}
+	})
+
+	// The outcomes come one way, --report or --outcomes-file, and --commit is a whole commit.
+	t.Run("a report beside an outcomes file, or a --commit that is no 40 lowercase hex, exits 2 with the usage", func(t *testing.T) {
+		t.Parallel()
+		for _, row := range []struct {
+			args []string
+			line string
+		}{
+			{append(p.args("dispatch"), "--outcomes-file", "outcomes.txt"), "takes --report or --outcomes-file, and not both"},
+			{append(p.args("dispatch"), "--commit", "HEAD"), `--commit is a commit of 40 lowercase hex characters, not "HEAD"`},
+			{append(p.args("dispatch"), "--commit", strings.ToUpper(otherSHA)), fmt.Sprintf("--commit is a commit of 40 lowercase hex characters, not %q", strings.ToUpper(otherSHA))},
+		} {
+			got := runReporter(t, binary, t.TempDir(), nil, row.args...)
+			if want := "ci-report: " + row.line + "\n" + usage + "\n"; got.code != 2 || got.stdout != "" || got.stderr != want {
+				t.Errorf("%q: exit %d, stdout %q, stderr %q; want exit 2 and stderr %q", row.args, got.code, got.stdout, got.stderr, want)
 			}
 		}
 	})

@@ -1,3 +1,4 @@
+# caught-by: comparison
 # go-method-override: check drops the refusal of a method override header under an allow
 # list, so an allow of {GET, /prefix} carries the value on a request whose
 # X-HTTP-Method-Override names DELETE and the service acts on that. Caught by the comparison

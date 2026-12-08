@@ -140,6 +140,7 @@ func resolveBootFeatures(env settingValues, boot bootConfig) (bootConfig, error)
 	if err != nil {
 		return bootConfig{}, err
 	}
+	boot.ResultsOIDCAudience = strings.TrimSpace(env.get("DISPATCH_RESULTS_OIDC_AUDIENCE"))
 
 	agentSecretsURL := strings.TrimSuffix(strings.TrimSpace(env.get("DISPATCH_AGENT_SECRETS_URL")), "/")
 	if agentSecretsURL != "" {

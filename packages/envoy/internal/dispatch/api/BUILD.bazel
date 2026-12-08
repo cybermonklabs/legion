@@ -5,6 +5,7 @@ load(":test_groups.bzl", "GROUPS")  # keep
 go_library(
     name = "api",
     srcs = [
+        "actions_token.go",
         "agent_artifacts.go",
         "agent_interrupts.go",
         "agent_stream.go",
@@ -730,6 +731,7 @@ go_library(
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/decisionread",
@@ -1060,6 +1062,7 @@ go_test(
         "deploys_writer_test.go",
         "derived_test.go",
         "direct_messages_test.go",
+        "dispatch_results_action_test.go",
         "display_trees_test.go",
         "document_precondition_test.go",
         "document_read_one_version_test.go",
@@ -1590,6 +1593,8 @@ go_test(
         "spec_form_test.go",
         "spec_form_visible_test.go",
         "spec_form_workload_test.go",
+        "spec_results_actions_test.go",
+        "spec_results_deep_test.go",
         "spec_results_test.go",
         "spec_source_test.go",
         "spec_tie_test.go",
@@ -1685,7 +1690,9 @@ go_test(
     ],  # keep
     data = glob(["testdata/**"]) + [
         ":commands_go_srcs",  # keep
+        "//.github/actions/dispatch-results:action.yml",  # keep
         "//:bun_install_inputs",  # keep
+        "//:github_workflows",  # keep
         "//packages/cipher-client:srcs",  # keep
         "//packages/contracts:files_fixtures_dispatch_results_any",  # keep
         "//packages/contracts:files_fixtures_dispatch_version_blocks_any",  # keep
@@ -1718,6 +1725,7 @@ go_test(
         "//packages/envoy/internal/dispatch/delivery/measures:testdata/dora-fixture.json",  # keep
         "//packages/envoy/internal/dispatch/githubapp:testdata/compare-not-available.json",  # keep
         "//packages/envoy/internal/dispatch/pmdoc:files_testdata_corpus_any_md",  # keep
+        "//packages/envoy/internal/dispatch/specreport:testdata/report.jsonl",  # keep
         "//packages/envoy/internal/dispatch/store:files_migrations_any",  # keep
         # inbox_dismissed_narrowing_test.go reads two of explaintest's captured plans.
         "//packages/envoy/internal/explaintest:testdata/bitmap_recheck.json",  # keep
@@ -1866,6 +1874,7 @@ go_test(
         "//packages/envoy/listenerwire",
         "//packages/envoy/lockwaittest",
         "//packages/envoy/testcheckout",
+        "//packages/envoy/testexec",
         "//packages/envoy/testparallel",
         "@com_github_google_uuid//:uuid",
         "@com_github_gorilla_websocket//:websocket",
@@ -1877,6 +1886,7 @@ go_test(
         "@com_github_reearth_ygo//persistence",
         "@com_github_reearth_ygo//sync",
         "@com_github_santhosh_tekuri_jsonschema_v6//:jsonschema",
+        "@in_gopkg_yaml_v3//:yaml_v3",
         "@org_golang_x_sync//semaphore",
     ],
 )
@@ -2078,7 +2088,9 @@ filegroup(
 go_srcs(
     name = "commands_go_srcs",
     deps = [
+        "//packages/envoy/cmd/ci-report",
         "//packages/envoy/cmd/cipher-refgen",
         "//packages/envoy/cmd/dispatch",
+        "//packages/envoy/cmd/spec-check",
     ],
 )

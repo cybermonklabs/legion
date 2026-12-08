@@ -691,17 +691,20 @@ func requestKeyHeader(r *http.Request) (key string, present bool, err error) {
 const serviceLoginPrefix = "service:"
 
 // requestKeyLogin is whom a caller's keys belong to: a person's canonical login, whether they write
-// from the dashboard or through an agent's personal token, a CI job's run for its results token,
-// a service token's subject, or the shared agent token, which names nobody. A results token names
-// its result entry's person, who sent nothing (R12), so its keys are its run's,
-// `ci-run:<repository>#<check run>`: the repository and the check run of the job, which no other
-// job of any run shares, and two jobs of one entry never replay each other's writes.
+// from the dashboard or through an agent's personal token, a CI job's run for its results token or
+// its own GitHub Actions token, a service token's subject, or the shared agent token, which names
+// nobody. A results token names its result entry's person, who sent nothing (R12), and a GitHub
+// Actions token names no person, so the keys of either are its run's (ciRunLogin): the repository
+// and the check run of the job, which no other job of any run shares, and two jobs of one entry
+// never replay each other's writes.
 func requestKeyLogin(actor model.Actor, human bool) string {
 	switch {
 	case human:
 		return model.CanonicalLogin(actor.ID)
 	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.CI != nil:
-		return "ci-run:" + actor.Credential.CI.Repository + "#" + strconv.FormatInt(actor.Credential.CI.CheckRun, 10)
+		return ciRunLogin(actor.Credential.CI.Repository, actor.Credential.CI.CheckRun)
+	case actor.Credential != nil && actor.Credential.ResultsOnly && actor.Credential.Actions != nil:
+		return ciRunLogin(actor.Credential.Actions.Repository, actor.Credential.Actions.CheckRun)
 	case actor.Owner != nil:
 		return model.CanonicalLogin(*actor.Owner)
 	case actor.Service != nil:
@@ -709,6 +712,13 @@ func requestKeyLogin(actor model.Actor, human bool) string {
 	default:
 		return requestKeyAgentToken
 	}
+}
+
+// ciRunLogin is the writer a CI job's run names, `ci-run:<repository>#<check run>`: whom its keys
+// belong to (requestKeyLogin), and the caller a GitHub Actions token's access-log line names
+// (actionsTokenActor).
+func ciRunLogin(repository string, checkRun int64) string {
+	return "ci-run:" + repository + "#" + strconv.FormatInt(checkRun, 10)
 }
 
 // patternWildcards names a route pattern's wildcards in order, the path values a request's digest

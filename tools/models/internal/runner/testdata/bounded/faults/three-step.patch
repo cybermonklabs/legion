@@ -1,8 +1,0 @@
-# three-step: a step of 3 reaches 3 from init, which noThreeCounting refutes within three steps.
---- a/tests/models/bounded/bounded.qnt
-+++ b/tests/models/bounded/bounded.qnt
-@@ -11,3 +11,3 @@ module bounded {
- 
--  action step = x' = (x + 2) % 6
-+  action step = x' = (x + 3) % 6
-   action stay = x' = x

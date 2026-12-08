@@ -176,19 +176,46 @@ type Credential struct {
 	// access.CredentialCovers': for a full member's credential, and one that names no person, only
 	// which private projects it reaches; for a restricted member's, every project it reaches.
 	Projects []string
-	// ResultsOnly is a broker-issued token that writes only the results of its project's spec
-	// checks (ciphertoken.ScopeResults): one the secrets broker minted from a result entry for one
-	// CI run, naming a person, one project and the run. The person stays inside the server: a
-	// result, an answer and the access log name the run (SpecCheckRecorder). Dispatch serves it on
-	// the routes whose declaration states ResultsScope (api's routeDecl.ResultsScope) alone and
-	// answers it 403 RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else
-	// the route does. False for every other credential.
+	// ResultsOnly is a credential that writes only the results of a project's spec checks. Two
+	// credentials set it: a broker-issued token (ciphertoken.ScopeResults) the secrets broker
+	// minted from a result entry for one CI run, naming a person, one project and the run, which
+	// carries CI; and a CI job's own GitHub Actions OIDC token, which Dispatch's results verifier
+	// verified (api's actionsTokenActor), naming no person and no project, which carries Actions.
+	// The person a broker's token names stays inside the server: a result, an answer and the
+	// access log name the run (SpecCheckRecorder). Dispatch serves either on the routes whose
+	// declaration states ResultsScope (api's routeDecl.ResultsScope) alone and answers it 403
+	// RESULTS_ONLY_TOKEN on every other (refuseLimitedToken), before anything else the route
+	// does. False for every other credential.
 	ResultsOnly bool
-	// CI is the run a ResultsOnly credential was minted for, read whole by the verifier
+	// CI is the run a broker's ResultsOnly credential was minted for, read whole by the verifier
 	// (ciphertoken.Caller.CI, oauthwire.ParseCIRun): what that credential writes is held to the
 	// run's commit, repository and check run, and its stored columns come from this one reading.
-	// Nil for every other credential.
+	// Nil for every other credential, a GitHub Actions token among them.
 	CI *oauthwire.Run
+	// Actions is the run a ResultsOnly credential that is a CI job's own GitHub Actions OIDC
+	// token names, read whole from its verified claims (ActionsRun). What that credential writes
+	// is held to the run's event, workflow, repository, pull request's base and check run by the
+	// results route. Nil for every other credential, a broker's results token among them.
+	Actions *ActionsRun
+}
+
+// ActionsRun is the run a CI job's own GitHub Actions OIDC token names, as Dispatch's results
+// verifier read it from the token's verified claims (api's actionsRunOf): each claim of that name
+// as GitHub writes it, every one of them set but BaseRef, SHA, WorkflowSHA and JobWorkflowSHA 40
+// lowercase hex digits, and ID, Attempt and CheckRun the claims run_id, run_attempt and
+// check_run_id read as positive numbers. WorkflowRef is the token's workflow_ref, the workflow
+// file the run entered through, at the commit WorkflowSHA, and JobWorkflowRef its
+// job_workflow_ref, the file the job is written in, at JobWorkflowSHA, each
+// `<repository>/<path>@<ref>` as GitHub writes them. A reader takes neither as a branch's ref:
+// a pull request's run is on refs/pull/<n>/merge. Whether each names the file the results route
+// takes at the run's own ref is the route's to judge, so the reading refuses no ref. BaseRef is
+// the token's base_ref, which GitHub writes as the name of the pull request's base branch on a
+// pull_request and a pull_request_target run, and empty on a pull_request_review run (run
+// 47834167184), a merge_group run and a schedule run; whether it is the repository's default
+// branch is the route's to judge too, so the reading takes it as it is, empty included.
+type ActionsRun struct {
+	Repository, WorkflowRef, WorkflowSHA, JobWorkflowRef, JobWorkflowSHA, Ref, BaseRef, SHA, EventName, RunnerEnvironment string
+	ID, Attempt, CheckRun                                                                                                 int64
 }
 
 // Holds reports whether the credential holds one scope. A nil Credential holds none, so a

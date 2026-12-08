@@ -1,10 +1,15 @@
 // Package specresults is what every recorder of a result of a check of the spec files shares (R12
-// of the spec): the reads of GitHub a result is judged by, each held for the life of the process
-// (Reads), which are the check run a job's run names (Reads.CheckRun), what the spec files at a
-// commit hold (Reads.FilesAt) and whether the workflow file a job ran shows a check run to be a run
-// of a check's job (Reads.JobOfCheckRun); whether a run's repository is its project's default
-// repository, and which projects default to a repository (IsProjectsDefaultRepository,
-// DefaultRepositoryProjects); what a result keeps of what the job observed
+// of the spec): the reads of GitHub a result is judged by, which the process holds (Reads): the
+// check run a job's run names (Reads.CheckRun), what the spec files at a commit hold
+// (Reads.FilesAt), whether the workflow file a job ran shows a check run to be a run of a check's
+// job (Reads.JobOfCheckRun), the jobs that file holds (Reads.JobsAt), the job of a caller
+// workflow file that calls ci.yaml (Reads.CallerAt) and a commit's parents
+// (Reads.Parents), each for the life of the process, the default branch of a repository, for
+// a few minutes (Reads.DefaultBranch), and whether a commit is on a branch, read anew each time
+// (Reads.OnBranch);
+// whether a run's repository is its project's default repository, and which projects default to
+// a repository (IsProjectsDefaultRepository, DefaultRepositoryProjects); what a result keeps of
+// what the job observed
 // (CutObserved); the one writer of spec_check_results (Insert), which writes each result with the
 // recorder its row names, and its read (Results); and the record of Dispatch's own reads of
 // CI-results runs, one for each run and attempt, with the results each read wrote or its refusal
@@ -25,15 +30,16 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
-	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/bytelru"
+	"github.com/sjawhar/envoy/internal/dispatch/checkrunjob"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
@@ -110,49 +116,60 @@ func CheckRunCommitRefusal(headSHA, checkRun, run, runSHA string) string {
 		headSHA, checkRun, run, runSHA)
 }
 
-// workflowJobs is what a recorder reads of a workflow file at a commit: the name GitHub gives the
-// check runs of each of its jobs, the job's `name:` where it sets one and else its id, among the
-// names of the jobs with a matrix or among those of the jobs with none. A job whose name holds an
-// expression (`${{`) is in neither, since the names of its check runs are known only once a run
-// evaluates it. Problem, when set, is why the file says nothing of its jobs: it is over
-// notes.MaxFileSize, or it does not read as a workflow file.
-type workflowJobs struct {
-	Problem string   `json:"problem,omitempty"`
-	Matrix  []string `json:"matrix,omitempty"`
-	Plain   []string `json:"plain,omitempty"`
-	// Expressions is whether a job of the file is named by something a run evaluates: its name
-	// holds an expression, or is no scalar. The name of a check run such a job makes is known only
-	// to that run, so no name of the file's own says which job made a given check run.
-	Expressions bool `json:"expressions,omitempty"`
-}
+// workflowJobs is what a recorder reads of a workflow file at a commit, the one reading of a
+// workflow file's jobs (checkrunjob.ReadJobs, whose checkrunjob.Jobs says what each field holds),
+// with the rules by which JobOfCheckRun judges a check run of it. Its Problem is set too where
+// the file is over notes.MaxFileSize, or GitHub's answer for it over the response limit
+// (workflowAt).
+type workflowJobs checkrunjob.Jobs
 
 // Reads keeps what a recorder reads of GitHub for the life of the process, since none of it
 // changes: a check run's name and commit, by repository and id, what the spec files hold, by
-// repository and commit, and the jobs of a workflow file, by repository, commit and path. Each is
-// held as JSON in a byte-bounded cache, so many runs and commits cannot grow it without bound
-// (bytelru). The zero value is ready: its first read makes the caches. The API's server holds one
-// for the results route (package api's server.specReads).
+// repository and commit, what a workflow file says of its jobs, and of its job that calls ci.yaml,
+// by repository, commit and path, and a commit's parents, by repository and commit. A
+// repository's default branch can change, since its owner can rename it or name another, so it
+// is kept by repository and the defaultBranchWindow it was read in, and read again in the next
+// (DefaultBranch); whether a commit is on a branch can change each time the branch moves, so it
+// is kept not at all (OnBranch). Each read that is kept is held as JSON in a byte-bounded cache,
+// so many runs and commits cannot grow it without bound (bytelru). The zero value is ready: its
+// first read makes the caches. The API's server holds one for the results route (package api's
+// server.specReads).
 type Reads struct {
-	once      sync.Once
-	checkRuns *bytelru.Cache[string, []byte]
-	checks    *bytelru.Cache[string, []byte]
-	workflows *bytelru.Cache[string, []byte]
+	once            sync.Once
+	checkRuns       *bytelru.Cache[string, []byte]
+	checks          *bytelru.Cache[string, []byte]
+	workflows       *bytelru.Cache[string, []byte]
+	defaultBranches *bytelru.Cache[string, []byte]
+	parents         *bytelru.Cache[string, []byte]
 }
 
-// The bounds of the three caches: a check run is a hundred bytes, a commit's checks a few hundred
+// The bounds of the five caches: a check run is a hundred bytes, a commit's checks a few hundred
 // bytes each, and a workflow file's jobs a name each. The names are a part of a file of at most
-// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache.
+// notes.MaxFileSize, so the jobs of every file within that bound fit the workflow cache, which
+// holds a caller file's one job name too. A default branch is a name of a few bytes, charged its
+// JSON alone, so its cache holds some thousands of reads, a repository's reads of earlier windows
+// among them until newer ones push them out; a commit's parents are a commit's name or two, so
+// the parents' cache holds some ten thousand commits' parents.
 const (
-	specCheckRunCacheBytes = 1 << 20
-	specChecksCacheBytes   = 16 << 20
-	specWorkflowCacheBytes = 4 << 20
+	specCheckRunCacheBytes      = 1 << 20
+	specChecksCacheBytes        = 16 << 20
+	specWorkflowCacheBytes      = 4 << 20
+	specDefaultBranchCacheBytes = 16 << 10
+	specParentCacheBytes        = 1 << 20
 )
+
+// defaultBranchWindow is how long DefaultBranch holds what GitHub named a repository's default
+// branch: a rename reaches the results route within it, and a read in each later window asks
+// GitHub again.
+const defaultBranchWindow = 5 * time.Minute
 
 func (c *Reads) init() {
 	c.once.Do(func() {
 		c.checkRuns = bytelru.New[string, []byte](specCheckRunCacheBytes)
 		c.checks = bytelru.New[string, []byte](specChecksCacheBytes)
 		c.workflows = bytelru.New[string, []byte](specWorkflowCacheBytes)
+		c.defaultBranches = bytelru.New[string, []byte](specDefaultBranchCacheBytes)
+		c.parents = bytelru.New[string, []byte](specParentCacheBytes)
 	})
 }
 
@@ -216,6 +233,56 @@ func (c *Reads) CheckRun(ctx context.Context, reader *Repository, id int64) (git
 		}
 		return reader.github.CheckRun(ctx, token, reader.owner, reader.name, id)
 	})
+}
+
+// DefaultBranch is the name of the default branch of reader's repository: the process's answer
+// cached within this defaultBranchWindow, or GitHub's (githubapp.Client.DefaultBranch, whose 403
+// or 404 is githubapp.ErrRepositoryUnreadable, which the caller judges). Each answer is kept under
+// the window it was read in, so the first read in each later window asks GitHub again, and a
+// rename of the default branch reaches the reader within one window; a failed read is kept not at
+// all, and reads that miss together each ask GitHub. The results route reads it for a
+// pull_request and a pull_request_review run, whose base must be that branch (package api's
+// spec_results.go).
+func (c *Reads) DefaultBranch(ctx context.Context, reader *Repository) (string, error) {
+	c.init()
+	window := time.Now().Truncate(defaultBranchWindow).Unix()
+	return readCached(c.defaultBranches, reader.full+"@"+strconv.FormatInt(window, 10), func() (string, error) {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return "", err
+		}
+		return reader.github.DefaultBranch(ctx, token, reader.owner, reader.name)
+	})
+}
+
+// Parents is the parents of commit in reader's repository, first parent first, none for a commit
+// with none: the process's cached answer, or GitHub's (githubapp.Client.CommitParents, whose 403
+// or 404 is githubapp.ErrRepositoryUnreadable, which the caller judges). A commit never changes,
+// so its parents are kept for the life of the process. The results route reads them of the merge
+// commit a pull_request_review run tested, whose first parent is the base that run tested on and
+// whose second is the head it tested (package api's spec_results.go).
+func (c *Reads) Parents(ctx context.Context, reader *Repository, commit string) ([]string, error) {
+	c.init()
+	return readCached(c.parents, reader.full+"@"+commit, func() ([]string, error) {
+		token, err := reader.installationToken(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return reader.github.CommitParents(ctx, token, reader.owner, reader.name, commit)
+	})
+}
+
+// OnBranch is whether commit is a commit of branch in reader's repository, its head or one of its
+// ancestors, as GitHub's compare of the two reads `identical` or `behind`
+// (githubapp.Client.CommitOnBranch, whose errors the caller judges: its 404 is
+// githubapp.ErrRepositoryUnreadable). GitHub is asked each time, and nothing is kept: a branch
+// moves, so a commit that is not on it can be on it a moment later.
+func (c *Reads) OnBranch(ctx context.Context, reader *Repository, branch, commit string) (bool, error) {
+	token, err := reader.installationToken(ctx)
+	if err != nil {
+		return false, err
+	}
+	return reader.github.CommitOnBranch(ctx, token, reader.owner, reader.name, branch, commit)
 }
 
 // FilesAt is what the spec files of reader's repository at commit hold: the process's cached
@@ -329,7 +396,7 @@ func (e *WorkflowReadError) Unwrap() error { return e.Err }
 // branch that calls the default branch's file, the branch's own copy at its commit can hold a job
 // the copy that ran lacks, or lack one it holds. The name is read every way readingsOf reads it.
 // A reading is the job's where its part is the job's name and workflowJobs.whyNotTheJob finds
-// nothing against it, or where legOf reads its part as a leg of the job and
+// nothing against it, or where checkrunjob.LegOf reads its part as a leg of the job and
 // workflowJobs.whyNotALeg finds nothing against it, and no job of the file makes another reading
 // (workflowJobs.otherReading). A name with no reading of either shape is refused before the file
 // is read.
@@ -337,7 +404,7 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	readings := readingsOf(checkRun.Name)
 	var shaped []checkRunReading
 	for _, reading := range readings {
-		if _, isLeg := legOf(reading.part, check.Job); isLeg || reading.part == check.Job {
+		if _, isLeg := checkrunjob.LegOf(reading.part, check.Job); isLeg || reading.part == check.Job {
 			shaped = append(shaped, reading)
 		}
 	}
@@ -362,7 +429,7 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	var refusal error
 	for _, reading := range shaped {
 		job, leg, why := reading.part, "", ""
-		if readLeg, isLeg := legOf(reading.part, check.Job); isLeg {
+		if readLeg, isLeg := checkrunjob.LegOf(reading.part, check.Job); isLeg {
 			job, leg = check.Job, readLeg
 			if why = jobs.whyNotALeg(reading.part, check.Job, where); why != "" {
 				why = fmt.Sprintf("a leg of %q only where the workflow file the job ran makes %q a matrix job, and %s", check.Job, check.Job, why)
@@ -385,10 +452,6 @@ func (c *Reads) JobOfCheckRun(ctx context.Context, reader *Repository, run oauth
 	return "", "", refusal
 }
 
-// CalledJobSeparator is what GitHub writes between the calling job's name and the called job's in
-// the name of the check run of a job of a called (reusable) workflow.
-const CalledJobSeparator = " / "
-
 // checkRunReading is one way to read a check run's name: part is the name GitHub gives the check
 // run of a job of the workflow file the job ran, and caller the name of the job that called that
 // file, "" where part is the whole name.
@@ -407,12 +470,13 @@ func (r checkRunReading) of(name string) string {
 // it and after it, as GitHub names the check run of a job of a called workflow: the calling job's
 // name, " / ", and the called job's own check run's name. The calling job is written in the
 // calling file, which names it as it likes, and a leg of a called matrix job carries its matrix
-// values, so either can hold " / ", and no one " / " is where the calling job's name ends.
+// values, so either can hold " / ", and no one " / " is where the calling job's name ends
+// (checkrunjob.CalledJobSeparator).
 func readingsOf(name string) []checkRunReading {
 	readings := []checkRunReading{{part: name}}
-	for at := 1; at+len(CalledJobSeparator) < len(name); at++ {
-		if strings.HasPrefix(name[at:], CalledJobSeparator) {
-			readings = append(readings, checkRunReading{caller: name[:at], part: name[at+len(CalledJobSeparator):]})
+	for at := 1; at+len(checkrunjob.CalledJobSeparator) < len(name); at++ {
+		if strings.HasPrefix(name[at:], checkrunjob.CalledJobSeparator) {
+			readings = append(readings, checkRunReading{caller: name[:at], part: name[at+len(checkrunjob.CalledJobSeparator):]})
 		}
 	}
 	return readings
@@ -422,7 +486,7 @@ func readingsOf(name string) []checkRunReading {
 // its commit), show a reading of readings other than taken to be a check run a job of theirs
 // makes, or "" where they show none: such a name reads as two check runs, so it does not say
 // which job ran. A job with no matrix makes the check run of its name, and a matrix job can make
-// one that legOf reads as a leg of it, since Dispatch reads no matrix values.
+// one that checkrunjob.LegOf reads as a leg of it, since Dispatch reads no matrix values.
 func (jobs workflowJobs) otherReading(readings []checkRunReading, taken checkRunReading, where string) string {
 	for _, reading := range readings {
 		if reading == taken {
@@ -436,30 +500,12 @@ func (jobs workflowJobs) otherReading(readings []checkRunReading, taken checkRun
 			return fmt.Sprintf("and it reads too as %q%s, which the job of that name in %s makes, so the name does not say which job ran", reading.part, called, where)
 		}
 		for _, matrixJob := range jobs.Matrix {
-			if leg, ok := legOf(reading.part, matrixJob); ok {
+			if leg, ok := checkrunjob.LegOf(reading.part, matrixJob); ok {
 				return fmt.Sprintf("and it reads too as %q%s, which the matrix job %q in %s can make for its leg %q, so the name does not say which job ran", reading.part, called, matrixJob, where, leg)
 			}
 		}
 	}
 	return ""
-}
-
-// legOf reads name, a check run's name, as GitHub names the check run of one leg of a matrix job
-// called job: the job's name, " (", the leg's matrix values, ")". The leg is all that the
-// parentheses hold, a matrix value that holds parentheses of its own included; ok is false for any
-// other name, and for a job of no name. GitHub writes that shape for a job that is no leg too, one
-// whose own name ends in parentheses, so the shape alone makes no check run a leg: JobOfCheckRun
-// takes the leg only where the workflow file the job ran says so (workflowJobs.whyNotALeg).
-func legOf(name, job string) (leg string, ok bool) {
-	if job == "" {
-		return "", false
-	}
-	rest, ok := strings.CutPrefix(name, job+" (")
-	if !ok {
-		return "", false
-	}
-	leg, ok = strings.CutSuffix(rest, ")")
-	return leg, ok && leg != ""
 }
 
 // whyNotTheJob is why jobs, the jobs of the workflow file the job ran (where names that file at
@@ -468,9 +514,9 @@ func legOf(name, job string) (leg string, ok bool) {
 // matrix job carries its values in its name, so a matrix job named name makes no check run of
 // that name at all. JobOfCheckRun takes a name only where one job of the file has it, so the name
 // is refused where a second job has it, whatever its kind (named counts both). The name is refused
-// too where a matrix job J can make it for a leg (legOf(name, J)), and where a job's name holds
-// an expression. A matrix job's legs are known only once a run expands its matrix, and Dispatch
-// reads no matrix values, so the leg's shape alone refuses the name.
+// too where a matrix job J can make it for a leg (checkrunjob.LegOf(name, J)), and where a job's
+// name holds an expression. A matrix job's legs are known only once a run expands its matrix, and
+// Dispatch reads no matrix values, so the leg's shape alone refuses the name.
 func (jobs workflowJobs) whyNotTheJob(name, where string) string {
 	switch {
 	case jobs.Problem != "":
@@ -486,12 +532,12 @@ func (jobs workflowJobs) whyNotTheJob(name, where string) string {
 }
 
 // whyNotALeg is why jobs, the jobs of the workflow file the job ran (where names that file at
-// its commit), do not show the check run called name, which legOf reads as a leg of job, to be a
-// leg of job, or "" where they show it. They show it where some job named job has a matrix, no
-// job with no matrix is named name, no other matrix job can make the name for a leg of its own,
-// and no job's name holds an expression: such a job, or a name a run evaluates, can make a check
-// run of that very name, so the name would not say which job ran. A file that says nothing of its
-// jobs shows nothing.
+// its commit), do not show the check run called name, which checkrunjob.LegOf reads as a leg of
+// job, to be a leg of job, or "" where they show it. They show it where some job named job has a
+// matrix, no job with no matrix is named name, no other matrix job can make the name for a leg of
+// its own, and no job's name holds an expression: such a job, or a name a run evaluates, can make
+// a check run of that very name, so the name would not say which job ran. A file that says
+// nothing of its jobs shows nothing.
 func (jobs workflowJobs) whyNotALeg(name, job, where string) string {
 	switch {
 	case jobs.Problem != "":
@@ -507,9 +553,9 @@ func (jobs workflowJobs) whyNotALeg(name, job, where string) string {
 }
 
 // otherMatrixJobsLeg is why a matrix job of jobs other than one named own ("" for none) can make
-// a check run called name for a leg of its own (legOf), so the name does not say which job ran, or
-// "" where none can. A second matrix job named own is such another job. Dispatch reads no matrix
-// values, so a job whose legs' names can be name is one that can make it.
+// a check run called name for a leg of its own (checkrunjob.LegOf), so the name does not say which
+// job ran, or "" where none can. A second matrix job named own is such another job. Dispatch reads
+// no matrix values, so a job whose legs' names can be name is one that can make it.
 func (jobs workflowJobs) otherMatrixJobsLeg(name, own, where string) string {
 	skipped := own == ""
 	for _, matrixJob := range jobs.Matrix {
@@ -517,7 +563,7 @@ func (jobs workflowJobs) otherMatrixJobsLeg(name, own, where string) string {
 			skipped = true
 			continue
 		}
-		if leg, ok := legOf(name, matrixJob); ok {
+		if leg, ok := checkrunjob.LegOf(name, matrixJob); ok {
 			return fmt.Sprintf("the matrix job %q in %s can make a check run of that name for its leg %q, so the name does not say which job ran", matrixJob, where, leg)
 		}
 	}
@@ -538,81 +584,72 @@ func (jobs workflowJobs) named(name string) int {
 }
 
 // workflowAt is what the workflow file at path in reader's repository at commit says of its jobs:
-// the process's cached answer, or the file GitHub serves read with readWorkflowJobs. A file over
+// the process's cached answer, or the file GitHub serves read with checkrunjob.ReadJobs. A file over
 // notes.MaxFileSize, or one whose answer is over the response limit Dispatch reads a file within,
 // is a problem of the file and not a GitHub that did not answer: a commit's file never changes, so
 // every read of it answers the same.
 func (c *Reads) workflowAt(ctx context.Context, reader *Repository, commit, path string) (workflowJobs, error) {
 	c.init()
 	return readCached(c.workflows, reader.full+"@"+commit+":"+path, func() (workflowJobs, error) {
-		token, err := reader.installationToken(ctx)
-		if err != nil {
-			return workflowJobs{}, err
+		content, problem, err := reader.workflowFile(ctx, commit, path)
+		if err != nil || problem != "" {
+			return workflowJobs{Problem: problem}, err
 		}
-		content, err := reader.github.File(ctx, token, reader.owner, reader.name, commit, path)
-		var tooLarge *githubapp.ResponseTooLargeError
-		switch {
-		case errors.Is(err, notes.ErrFileTooLarge):
-			return workflowJobs{Problem: err.Error()}, nil
-		case errors.As(err, &tooLarge):
-			return workflowJobs{Problem: fmt.Sprintf("GitHub's answer for it is over %d bytes, the most Dispatch reads of one file", tooLarge.Limit)}, nil
-		case err != nil:
-			return workflowJobs{}, err
-		}
-		return readWorkflowJobs(content), nil
+		return workflowJobs(checkrunjob.ReadJobs(content)), nil
 	})
 }
 
-// readWorkflowJobs reads the jobs of a workflow file (workflowJobs). A job's name is its `name:`
-// where that is set, else its id, as GitHub names the job's check runs. A job has a matrix where
-// its `strategy.matrix` is a mapping with a key, or an expression, which GitHub expands into legs
-// when the run starts. A file that YAML cannot read into jobs is a problem of the file.
-func readWorkflowJobs(content []byte) workflowJobs {
-	var workflow struct {
-		Jobs map[string]struct {
-			Name     yaml.Node `yaml:"name"`
-			Strategy struct {
-				Matrix yaml.Node `yaml:"matrix"`
-			} `yaml:"strategy"`
-		} `yaml:"jobs"`
+// workflowFile is the workflow file at path in reader's repository at commit, as GitHub serves it,
+// or the problem of a file over notes.MaxFileSize or of an answer over the response limit
+// Dispatch reads a file within, or GitHub's failure to answer.
+func (r *Repository) workflowFile(ctx context.Context, commit, path string) (content []byte, problem string, err error) {
+	token, err := r.installationToken(ctx)
+	if err != nil {
+		return nil, "", err
 	}
-	if err := yaml.Unmarshal(content, &workflow); err != nil {
-		return workflowJobs{Problem: fmt.Sprintf("it does not read as a workflow file: %v", err)}
+	content, err = r.github.File(ctx, token, r.owner, r.name, commit, path)
+	var tooLarge *githubapp.ResponseTooLargeError
+	switch {
+	case errors.Is(err, notes.ErrFileTooLarge):
+		return nil, err.Error(), nil
+	case errors.As(err, &tooLarge):
+		return nil, fmt.Sprintf("GitHub's answer for it is over %d bytes, the most Dispatch reads of one file", tooLarge.Limit), nil
 	}
-	var jobs workflowJobs
-	for id, job := range workflow.Jobs {
-		name := id
-		if node := YAMLValue(&job.Name); node.Kind != 0 && node.Tag != "!!null" {
-			if node.Kind != yaml.ScalarNode {
-				jobs.Expressions = true
-				continue
-			}
-			name = node.Value
-		}
-		if strings.Contains(name, "${{") {
-			jobs.Expressions = true
-			continue
-		}
-		matrix := YAMLValue(&job.Strategy.Matrix)
-		if matrix.Kind == yaml.MappingNode && len(matrix.Content) > 0 ||
-			matrix.Kind == yaml.ScalarNode && matrix.Tag != "!!null" && matrix.Value != "" {
-			jobs.Matrix = append(jobs.Matrix, name)
-		} else {
-			jobs.Plain = append(jobs.Plain, name)
-		}
-	}
-	// Sorted, so one file is held as one encoding whatever order the map gives its jobs in.
-	slices.Sort(jobs.Matrix)
-	slices.Sort(jobs.Plain)
-	return jobs
+	return content, "", err
 }
 
-// YAMLValue is the node an alias names, followed to the end, or node itself where it is no alias.
-func YAMLValue(node *yaml.Node) *yaml.Node {
-	for node.Kind == yaml.AliasNode && node.Alias != nil {
-		node = node.Alias
-	}
-	return node
+// JobsAt is what the workflow file at path in reader's repository at commit says of its jobs, read
+// as JobOfCheckRun reads the file (workflowAt): the process's cached answer, or the file GitHub
+// serves read with checkrunjob.ReadJobs, whose Problem is set too where the file is over
+// notes.MaxFileSize or GitHub's answer for it over the response limit. An error is GitHub's
+// failure to answer, which the caller judges (GitHub's 403 or 404 is
+// githubapp.ErrRepositoryUnreadable). The results route reads with it the jobs of the file a GitHub
+// Actions token's job ran, at the token's job_workflow_sha, and maps the check run's name to its
+// job with checkrunjob.JobOf (package api's spec_results.go).
+func (c *Reads) JobsAt(ctx context.Context, reader *Repository, commit, path string) (checkrunjob.Jobs, error) {
+	jobs, err := c.workflowAt(ctx, reader, commit, path)
+	return checkrunjob.Jobs(jobs), err
+}
+
+// CallerAt is what the workflow file at path in reader's repository at commit, the file a run
+// entered through, says of its job that calls ci.yaml (checkrunjob.ReadCaller): the process's
+// cached answer, held in the workflow cache beside the jobs of the files jobs ran, or the file
+// GitHub serves read so, whose Problem is set too where the file is over notes.MaxFileSize or
+// GitHub's answer for it over the response limit, as JobsAt's. An error is GitHub's failure to
+// answer, which the caller judges. The results route reads with it large-pr-lanes.yaml at the
+// token's workflow_sha for a pull_request_review run, whose check runs' names start with that
+// job's name (checkrunjob.JobOfCalled).
+func (c *Reads) CallerAt(ctx context.Context, reader *Repository, commit, path string) (checkrunjob.Caller, error) {
+	c.init()
+	// "caller:" starts no key of the jobs of a file, each of which starts with a repository's name,
+	// which holds no ":".
+	return readCached(c.workflows, "caller:"+reader.full+"@"+commit+":"+path, func() (checkrunjob.Caller, error) {
+		content, problem, err := reader.workflowFile(ctx, commit, path)
+		if err != nil || problem != "" {
+			return checkrunjob.Caller{Problem: problem}, err
+		}
+		return checkrunjob.ReadCaller(content), nil
+	})
 }
 
 // CutObserved is what a result keeps of what a job observed: the text whole when it is

@@ -10,6 +10,11 @@ The rule covers delivery rank, readiness, conflict answers, shared heads, native
 
 A model comment `plan-window:N` cites line N of the window plan at version 6, the plan whose rule the model follows. The window plan and the other records this document names (the window's spec, the model's spec and verification plan, the decisions and the findings report) are design records kept outside this repository.
 
+Execution uses the checker-native steps in `.github/ci/model-checks.yaml`, called by `.github/workflows/ci-job-models.yaml` and build Jobs.
+The complete effective schedule is [native-checks.md](native-checks.md), including every old property, fault observation, baseline and resource.
+References below to manifest labels or selector objects identify the immutable inventory at `7a5900ba2aaa9948614aa5a87c5716f77db4e2f0`.
+That inventory is historical source evidence, not a retained runtime manifest.
+
 ## Files
 
 - `merge_window.qnt`: records, pure definitions, environment and system actions, properties and fairness controls, over two constants: the instance's requests `PRS` and heads `HEADS`. Its `step` is the full model's step and its `init` the full model's start, which `merge_window_full`, `merge_window_deep` and `race_bounds` take. The step includes the queue cap's setting (`configureCap`), the read gap (`readGap`), the tail removal (`removeTail`) and the change of an issue's `blocked_by` facts (`changeBlocking`). Every other module instantiates this one.
@@ -35,24 +40,28 @@ A model comment `plan-window:N` cites line N of the window plan at version 6, th
 - `traces/accepted-race.itf.json`: the canonical two-transition lost-enqueue trace in Informal Trace Format (ITF), with `merge_window_full::W::state` and `transitions`. `traces/accepted-race-original.itf.json` preserves the historical JSON values, source metadata, `enterAny` actions and choices as an archival control; only its whitespace follows the repository formatter. It is not a replay input of the current schema.
 - The replay-only `rankControl` metadata records the model's own verdicts under the window's code's rank (`CODE_RANK`) and the three rules between it and the model's (`rankControlAt`). `model_rank_replay_test.go` checks the real comparator against actual model and `Needed`/`Evaluate` results, including unrelated member, head, queue and Dispatch-record errors beside a known rank failure, and holds the allowance of known rank failures to the base (`TestKnownRankFailuresCloseOnTheOneRank`).
 
-The tools are the shared runner's pins: Quint **0.35.0**, its Rust evaluator **0.8.0**, and for the exhaustive stage TLC from the pinned Apalache. The pins are in `.github/ci-tools.yaml`, and `go -C tools run ./models/cmd/models tools` installs them ([Tools](../README.md#tools)).
+The pinned tools are Quint **0.35.0**, its Rust evaluator **0.8.0**, and TLC from the pinned Apalache distribution.
+`.github/actions/install-model-tools/install.sh` installs them from `.github/ci-tools.yaml` with digest checks.
+The [shared execution guide](../README.md#run-a-model) gives the install procedure.
 
 ## Run the model
 
-Run these from the repository root ([Commands](../README.md#commands)):
+Run each native step from the repository root with the environment shown in the workflow.
+The [complete command map](native-checks.md) gives every literal command, selector, resource and required baseline.
+The fast surface is the `model-merge-window` caller of `.github/workflows/ci-job-models.yaml`.
+Its 42 matrix legs each have a five-minute deadline, including setup and compilation.
+Every planted fast fault, witness and Go comparison remains required.
+No passing fast time is claimed before the parent measures that surface.
 
-```sh
-go -C tools run ./models/cmd/models validate
-go -C tools run ./models/cmd/models list
-go -C tools run ./models/cmd/models select --depth ci --model merge-window
-go -C tools run ./models/cmd/models run merge-window --depth ci --enforce-limit --jobs 4
-go -C tools run ./models/cmd/models run merge-window --depth ci --leg exhaustive --enforce-limit --jobs 4
-go -C tools run ./models/cmd/models run merge-window --depth ci --stage test --jobs 1
-go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 500 --steps 15 --jobs 2
-go -C tools run ./models/cmd/models run merge-window --depth sim --seed 6540 --samples 2000 --steps 30 --property queuedConflictNeverFree --jobs 2
-```
+Deep GitHub legs retain full-environment sampling.
+The standalone `.github/workflows/formal-models-deep-jobs.yaml` submits the 85 exhaustive rows using the same native step commands.
+It retains each row's heap, eight workers, cumulative bound, induction components, observations and checkpoint continuation.
+Run Java only in CI or a build Job.
+A timeout, incomplete proof or missing baseline is `could_not_run`, never a pass.
 
-`run` defaults `--jobs` to the machine's CPU count, so name it on a shared machine. The exhaustive stage runs TLC only with `MODELS_JAVA=1` and the Java settings that `tools --java` prints. Without them, every TLC check reports `NOTRUN`, which is no result. Run the `deep` rows in build Jobs (`job merge-window --depth deep`, one Job per row, or `run merge-window --depth deep --row <row>` as a row's Job runs it; [Build Jobs](../README.md#build-jobs)), not on a development machine. A run that its bound or the model's limit stops gives `NORESULT`, which is never a pass.
+The independent-read carry diagnostic remains unregistered and not bound to the replay.
+Historical-commit reporting uses retained manager Job records and the default-branch ancestor authorization.
+The [shared guide](../README.md#reporting-checked-commits) gives its provenance rules and required deployment settings.
 
 ## State and definitions
 
@@ -549,9 +558,13 @@ The Go replays use `modelreplay.Quint(t).Run(t, modelreplay.RunOptions{...})` an
   A PASS of the scripted runs and saved race proves this directed coverage, not a pass of the sample.
   A sampled trace that reaches an approval behind a conflict-resolving merge, a running or missing required check, a base conflict or checks read only at an older head is compared like any other state.
 
-## How the shared runner runs this model
+## Archived runner inventory at the first parent
 
-The manifest entry `merge-window` in [`../manifest.json`](../manifest.json) has these parts:
+This section through “Definition controls” preserves the first parent's runner inventory, original-row mapping, proof rationale and measurements.
+Its old CLI words and manifest fields are archived evidence, not current execution instructions.
+The executable replacement for every effective row is [native-checks.md](native-checks.md).
+
+The archived manifest entry `merge-window` at `7a5900ba2aaa9948614aa5a87c5716f77db4e2f0` had these parts:
 
 - **Properties.** 180 Quint properties and 7 Go properties.
   - The 21 non-temporal properties (12 holds, 2 violates and 7 witnesses) name `depths: ["deep"]` and no stage: at `deep` the simulator checks each on `merge_window_full`, and TLC checks the violates and witnesses on `merge_window_deep`, at that depth's bounds. The 12 holds' `exhaustive` rows come from their induction proofs on `merge_window_deep` instead ("Results from induction and from TLC").

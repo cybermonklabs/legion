@@ -1,8 +1,0 @@
-# stay-moves: staying counts on, so from inductiveInit it reaches 3.
---- a/tests/models/bounded/bounded.qnt
-+++ b/tests/models/bounded/bounded.qnt
-@@ -12,3 +12,3 @@ module bounded {
-   action step = x' = (x + 2) % 6
--  action stay = x' = x
-+  action stay = x' = (x + 2) % 6
-   // Enabled at 0 alone, so from any other start no step is enabled.

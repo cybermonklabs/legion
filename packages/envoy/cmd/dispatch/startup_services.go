@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
 )
 
@@ -176,6 +177,12 @@ func (startup *startupState) configureRuntime() {
 		os.Exit(1)
 	}
 	built.BrokerTokens = brokerTokens
+	// A concrete pointer, so nil, where no audience is set, is no verifier.
+	actionsAudience := resultsAudience(boot, serverURL)
+	built.ActionsTokens = actionsTokenVerifier(actionsAudience)
+	if built.ActionsTokens != nil {
+		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", actionsAudience)
+	}
 	// The registry /metrics serves (dispatchHandler), built whether or not NATS is configured:
 	// the probe answers from the moment the server does, and a process with no bus simply leaves
 	// the outbox's counter at zero. The API adds the gauges of the mention sends it holds behind

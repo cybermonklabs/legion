@@ -278,7 +278,7 @@ jobs:
       - name: Mark the fault's log before the faulted elan install
         run: .github/scripts/ci-tools-proof.sh probe github.com
 
-      # The action installs nothing where it finds an elan, so the one the healthy half left goes.
+      # A matching marker would reuse the healthy half's elan without fetching the copy.
       - name: Take elan away, so the faulted install must read the copy
         run: rm -rf "$RUNNER_TEMP/elan"
 

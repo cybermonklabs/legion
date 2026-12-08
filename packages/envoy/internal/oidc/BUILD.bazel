@@ -7,6 +7,7 @@ go_library(
         "clientcheck.go",
         "codeflow.go",
         "discovery.go",
+        "github.go",
         "google.go",
         "iap.go",
         "keys.go",

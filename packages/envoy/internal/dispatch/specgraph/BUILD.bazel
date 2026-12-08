@@ -18,7 +18,6 @@ go_library(
         "history.go",
         "loops.go",
         "members.go",
-        "modelcode.go",
         "nodes.go",
         "place.go",
         "read.go",
@@ -120,6 +119,7 @@ filegroup(
     name = "files_testdata_all",
     srcs = glob(["testdata/**"]),
     visibility = [
+        "//packages/envoy/cmd/ci-report:__pkg__",
         "//packages/envoy/cmd/spec-check:__pkg__",
     ],
 )

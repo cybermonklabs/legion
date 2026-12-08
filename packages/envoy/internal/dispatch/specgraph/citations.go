@@ -76,10 +76,17 @@ type CitationInput struct {
 //
 // A check that this rule refuses reads unknown at the commit, and no result of it counts there
 // (R48).
+//
+// Citations judges no check whose runner is models: it skips one before any rule, as it skips a
+// check whose procedure is not program. A model check's test is the step check-<check id> of its
+// job, not a go test of a report. .github/scripts/model-outcomes.sh fails the job where a check of
+// the job has no such step or a check step has no check, and the results step writes could_not_run
+// for a step that ended neither success nor failure, so the job holds both of R48's rules for its
+// own checks in every run.
 func Citations(t Tree, in CitationInput) CitationFaults {
 	var faults CitationFaults
 	for _, c := range t.Checks {
-		if c.Procedure != ProcedureProgram {
+		if c.Procedure != ProcedureProgram || (c.Test != nil && c.Test.Runner == "models") {
 			continue
 		}
 		if rule, detail := in.cite(c); rule != "" {

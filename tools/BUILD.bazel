@@ -17,9 +17,8 @@ exports_files(
     ],
 )
 
-# The module files go.work names, for the test that runs go list (textcheck_go_list_test) and
-# for //:go_work, the go.mod the model manifest's test validates, and the two a cache key of the
-# envoy-infra jobs' steps hashes, for their step targets (//.github/ci/jobs).
+# The module files go.work names, for the test that runs go list (textcheck_go_list_test), for
+# //:go_work, and for the envoy-infra jobs' step targets, whose cache keys hash them.
 # keep
 exports_files(
     [
@@ -30,7 +29,6 @@ exports_files(
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//packages/daemon/internal/textcheck:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )
 
@@ -75,16 +73,6 @@ filegroup(
         "//tools/bazelci/internal/shell:all_files",
         "//tools/bazelci/s3record:all_files",
         "//tools/internal/testcheckout:all_files",
-        "//tools/models/cmd/models:all_files",
-        "//tools/models/internal/buildjob:all_files",
-        "//tools/models/internal/checker:all_files",
-        "//tools/models/internal/deepjobs:all_files",
-        "//tools/models/internal/manifest:all_files",
-        "//tools/models/internal/modeltools:all_files",
-        "//tools/models/internal/report:all_files",
-        "//tools/models/internal/runner:all_files",
-        "//tools/models/internal/selection:all_files",
-        "//tools/models/internal/verdict:all_files",
         "//tools/moves/cmd/legion-carry:all_files",
         "//tools/moves/internal/carry:all_files",
         "//tools/moves/internal/check:all_files",

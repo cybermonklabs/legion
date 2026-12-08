@@ -16,7 +16,7 @@ feeds the combined events to `packages/envoy/scripts/database-skips.sh --report`
 database broker suites (`./internal/cipher/...`, `./cmd/cipherd/`, and `./internal/holdrecord/`)
 to run with `BROKER_TEST_DATABASE_URL` set and to skip nothing, failing on any
 skip there except the airlock's model comparisons named in `EXPECTED_SKIPS` (each needs a built
-Lean model of the airlock, and the formal-models job runs them). The auth service's `natscallout`
+Lean model of the airlock, and the model-airlock job runs them). The auth service's `natscallout`
 is included in `envoy-go/legs` as well as in `envoy-go-race`, since its hold rows open the
 broker's Postgres and skip without it: this step counts their skips. A report that shows no run of
 a reached table package prints `database_skips=UNKNOWN` and fails too, a run that reached none of

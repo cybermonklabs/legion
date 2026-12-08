@@ -799,7 +799,13 @@ def main():
         jobs_context = dict(context, needs=Succeeded(changes={"result": args.changes_result, "outputs": values}))
         try:
             for job_id, job in (document.get("jobs") or {}).items():
-                running = runs(job or {}, Evaluator(jobs_context), f"job {job_id} of {args.workflow}")
+                job = job or {}
+                needs = job.get("needs") or []
+                needs = [needs] if isinstance(needs, str) else list(needs)
+                has_status = bool(re.search(r"\b(?:success|always|failure|cancelled)\s*\(", str(job.get("if", "")), re.I))
+                running = runs(job, Evaluator(jobs_context), f"job {job_id} of {args.workflow}")
+                if "changes" in needs and not has_status and args.changes_result != "success":
+                    running = False
                 print(f"{job_id}={'true' if running else 'false'}")
         except Refused as refusal:
             print(f"ci_router_outputs: --ci-jobs: {refusal}", file=sys.stderr)

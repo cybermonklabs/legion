@@ -85,6 +85,31 @@ func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
 	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
+// resultsAudience is the audience a CI job's own GitHub Actions OIDC token carries for the results
+// route to take it: boot's DISPATCH_RESULTS_OIDC_AUDIENCE where it is set, else serverURL,
+// Dispatch's own URL as DISPATCH_SERVER_URL or envoy.json's dispatch.serverUrl holds it, so a
+// deployment that names its URL needs no setting of its own for it. Empty, with neither, Dispatch
+// takes no such token. It is never DISPATCH_OIDC_AUDIENCE, the audience of the projected
+// service-account tokens, a credential of another kind.
+func resultsAudience(boot bootConfig, serverURL string) string {
+	if boot.ResultsOIDCAudience != "" {
+		return boot.ResultsOIDCAudience
+	}
+	return serverURL
+}
+
+// actionsTokenVerifier is the verifier of the OIDC tokens GitHub Actions' issuer
+// (oidc.GitHubActionsIssuer) mints for audience (resultsAudience), a CI job's own credential for
+// the results route, nil for no audience. It reads nothing at boot: GitHub's discovery document
+// and keys are read by the first such token, and until they are read, a token is answered 503
+// ACTIONS_ISSUER_UNAVAILABLE.
+func actionsTokenVerifier(audience string) *oidc.LazyVerifier {
+	if audience == "" {
+		return nil
+	}
+	return oidc.NewLazyVerifier(oidc.GitHubActionsIssuer, audience)
+}
+
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait
 // DISPATCH_TEST_OIDC_DISCOVERY_RETRY sets, as the spacing between failed attempts and as the
 // background loop's first wait, where it is set, and none of their own otherwise.

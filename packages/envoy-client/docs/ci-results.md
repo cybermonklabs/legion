@@ -10,18 +10,23 @@ result --project` nor `dispatch results`: each uploads its report, and Dispatch 
 is a CI job's record of its result of a check of the spec files, and the one call that is no
 session's (`jobResultCommand` in `dispatch-commands/job-result.ts`). It reads no `DISPATCH_HOST`, no envoy.json
 and no session state, and it asks no AskGate and no listener. A refusal is written to a session's
-ledger only where the environment names a session id, as every refusal of the command is. The job
-runs it under `agent-secrets result-grant -- …`, which exchanges the run's token at the secrets
-broker for the proxy placeholder of a result grant and gives it to the command in
-`DISPATCH_RESULTS_TOKEN`, beside the airlock proxy's settings. Dispatch is `DISPATCH_URL`, and the
-credential is that placeholder alone (`ownIdentityDispatch` in `dispatch-config.ts`,
-`airlockCredential` in `airlock-credential.ts`): the write carries it as its one `Authorization`
-header, `DPoP <placeholder>`, and no proof of its own, and the airlock proxy puts the run's
-results token and a proof of its own key in its place. The command reads no bearer and no broker
-variable, so it trades nothing, `AGENT_SECRETS_MACHINE_IDENTITY` included, and holds no Dispatch
-credential. With no placeholder it sends nothing and exits 2, naming `agent-secrets
-result-grant`. The body is `{commit, check, verdict, observed}` and nothing else, and the write
-sends that one `POST` and nothing else to Dispatch's host. A result keeps 2000
+ledger only where the environment names a session id, as every refusal of the command is.
+Dispatch is `DISPATCH_URL`, and the credential is the value of `DISPATCH_RESULTS_TOKEN` alone
+(`ownIdentityDispatch` in `dispatch-config.ts`, `resultsCredential` in `results-credential.ts`),
+the write's one `Authorization` header. A value that reads as a JWT (three base64url parts, whose
+first two decode to JSON objects, the second holding an `iss`) is the job's own GitHub Actions
+OIDC token, which `.github/actions/dispatch-results` asks GitHub for: it goes out as
+`Bearer <token>`, with no proof, and Dispatch's results route verifies it and decides alone who
+issued it, so the command needs to know no issuer. Any other value is the proxy placeholder of a
+result grant, which `agent-secrets result-grant -- …` gives the command after it exchanges the
+run's token at the secrets broker, beside the airlock proxy's settings: it goes out as
+`DPoP <placeholder>`, with no proof of its own, and the airlock proxy puts the run's results token
+and a proof of its own key in its place. The broker's placeholder is never a JWT. The command
+reads no other bearer and no broker variable, so it trades nothing,
+`AGENT_SECRETS_MACHINE_IDENTITY` included, and no line it prints quotes the token. With no value
+it sends nothing and exits 2, naming both. The body is `{commit, check, verdict, observed}` and
+nothing else, and the write sends that one `POST` and nothing else to Dispatch's host. A result
+keeps 2000
 characters of `observed` (`SPEC_CHECK_OBSERVED_MAX`), so the command sends at most that: a
 longer text goes as its first 500 characters (`SPEC_CHECK_OBSERVED_START`), a line that says the
 middle was cut (`SPEC_CHECK_OBSERVED_CUT_NOTE`) and its last characters
@@ -150,6 +155,17 @@ gives each condition of the read and the code it refuses a run with, and the des
 `GET /api/v1/projects/{key}/results` in the
 [HTTP API v1 reference](https://cybermonklabs.github.io/legion/dispatch/reference/api-v1/) gives
 what Dispatch answers of each read it recorded.
+
+## A job's own GitHub Actions token
+
+`.github/actions/dispatch-results`, a step at the end of a job, just before its ci-ok report
+step, asks GitHub for the job's own OIDC token, for the audience Dispatch's results route takes
+(Dispatch's `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL), and gives it to each
+`dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
+presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
+`merge_group` or a `schedule` run of `ci.yaml`: it holds the result to the token's check run, its
+`head_sha` the result's commit, and to the checks whose job that check run's name maps to. The
+action's own description says what it reads and when it joins no network and writes nothing.
 
 ## The Go producer and the broker's grant
 

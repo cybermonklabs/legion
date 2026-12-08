@@ -1,8 +1,0 @@
-# malformed: the source no longer parses, which decides no check.
---- a/tests/models/bounded/bounded.qnt
-+++ b/tests/models/bounded/bounded.qnt
-@@ -12,3 +12,3 @@ module bounded {
-   action step = x' = (x + 2) % 6
--  action stay = x' = x
-+  action stay = x' =
-   // Enabled at 0 alone, so from any other start no step is enabled.

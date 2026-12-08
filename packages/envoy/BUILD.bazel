@@ -214,6 +214,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:all_files",
         "//packages/envoy/internal/dispatch/benchtime:all_files",
         "//packages/envoy/internal/dispatch/bytelru:all_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:all_files",
         "//packages/envoy/internal/dispatch/cipher:all_files",
         "//packages/envoy/internal/dispatch/cireconcile:all_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:all_files",
@@ -583,6 +584,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:context_files",
         "//packages/envoy/internal/dispatch/benchtime:context_files",
         "//packages/envoy/internal/dispatch/bytelru:context_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:context_files",
         "//packages/envoy/internal/dispatch/cipher:context_files",
         "//packages/envoy/internal/dispatch/cireconcile:context_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:context_files",
@@ -790,9 +792,8 @@ filegroup(
     visibility = ["//visibility:public"],
 )
 
-# The paths the model manifest names, for its test (tools/models/internal/manifest), and go.mod
-# for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and the step
-# targets of //.github/ci/jobs, whose setup-go reads it.
+# The go.mod for //:go_work, the harnesses of .github/scripts that read it or run its Go too, and
+# the step targets of //.github/ci/jobs, whose setup-go reads it.
 # keep
 exports_files(
     ["go.mod"],
@@ -800,7 +801,6 @@ exports_files(
         "//:__pkg__",
         "//.github/ci/jobs:__pkg__",
         "//.github/scripts:__pkg__",
-        "//tools/models/internal/manifest:__pkg__",
     ],
 )
 
@@ -1387,6 +1387,7 @@ go_srcs(
         "//packages/envoy/internal/dispatch/auth",
         "//packages/envoy/internal/dispatch/benchtime",
         "//packages/envoy/internal/dispatch/bytelru",
+        "//packages/envoy/internal/dispatch/checkrunjob",
         "//packages/envoy/internal/dispatch/cipher",
         "//packages/envoy/internal/dispatch/cireconcile",
         "//packages/envoy/internal/dispatch/config",
@@ -1731,6 +1732,7 @@ filegroup(
         "//packages/envoy/internal/dispatch/auth:go_files",
         "//packages/envoy/internal/dispatch/benchtime:go_files",
         "//packages/envoy/internal/dispatch/bytelru:go_files",
+        "//packages/envoy/internal/dispatch/checkrunjob:go_files",
         "//packages/envoy/internal/dispatch/cipher:go_files",
         "//packages/envoy/internal/dispatch/cireconcile:go_files",
         "//packages/envoy/internal/dispatch/cmd/seed-issue-shape:go_files",
