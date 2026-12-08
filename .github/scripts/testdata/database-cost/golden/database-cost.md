@@ -469,7 +469,7 @@ And 2 more such tests under 1 s each, 0.03 s in all.
 
 Each side's time is the slower of its runs; a cut whose after time is not lower saves nothing. Its main tip is the first parent of the merge commit each of its runs checked out: every run, before and after, merged its head into that commit of main.
 
-A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists the cut job's own service log over its tests, and the second each binary of the cut's package in that job with each of its servers' log during its window and the number of the job's other binaries on that server. Each figure is the whole server's log, and none is summed with another window or with the job's figure.
+A cut that --wal-trial names is a WAL trial. For each run of each side, the first table of WAL trials lists the cut job's own service log over its tests where its resolved workflow and job give it a Postgres service. When both resolve and give it no Postgres service, the server cell names `not applicable` and the workflow file and job, leaving the service WAL value blank, never 0. An unresolved workflow or job does not establish inapplicability, so missing service readings still fail `check`. Jobs with their own Postgres service still need valid service readings. The second table lists each binary of the cut's package in that job with each of its servers' log during its window and the number of the job's other binaries on that server. Every binary window still needs its server's WAL readings, including for a job with no own Postgres service. Each figure is the whole server's log, and none is summed with another window or with the job's figure. This changes no historical missing reading, failed run or trial verdict.
 
 ### Cuts
 
