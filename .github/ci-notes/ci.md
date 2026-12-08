@@ -3940,12 +3940,14 @@ judges a document of 1 MB in bounded work
 of the judging thread's CPU time and of the process's heap allocation between a broken document and
 a clean one, which the detector's shadow memory and instrumentation change; and the documents
 package measures the heap a room keeps, which the detector's shadow memory and instrumentation
-move, and holds two regressions at a size that cannot shrink: an upload past the decode cap of
+move, and holds three regressions at a size that cannot shrink: an upload past the decode cap of
 1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
-1.6 GiB under the detector, and a settlement that stamps 150,000 blocks, more than ygo's default
-pending queue of 100,000 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the
-binary by about 2.7 GB under it. Neither of the two starts a goroutine of its own, and the parallel
-tests of their code stay in the race build. Those are out of the race build altogether
+1.6 GiB under the detector; the decisions step's write past that same cap
+(TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap); and a settlement
+that stamps 150,000 blocks, more than ygo's default pending queue of 100,000
+(TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the binary by about 2.7 GB under
+it. None starts a goroutine of its own, and the parallel tests of
+their shared code stay in the race build. Those are out of the race build altogether
 (//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
 (raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
