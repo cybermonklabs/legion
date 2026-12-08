@@ -327,7 +327,7 @@ function answerFor(
           ask: askBody(),
           artifact_id: ARTIFACT_ID,
           version: 1,
-          approval: { state: "awaiting", latest_version: 1, version: 1 },
+          approval: { state: "awaiting", latest_version: 1, version: 1, carries_version: null },
         },
         201
       );
