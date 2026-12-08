@@ -49,9 +49,6 @@ const mainProcessRegisterInsert = `
 	values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
 	on conflict (instance) do update set heartbeat_at = now()`
 
-// thisBuildProcessRegisterInsert is a registration of this build, which processes.Register writes
-// as its admission does: the server_processes row and, in the same statement, its
-// server_process_block_spans row.
 const thisBuildProcessRegisterInsert = `
 	with registered as (
 		insert into server_processes (instance, commit, dashboard_build, signing_keys,
