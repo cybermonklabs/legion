@@ -105,6 +105,10 @@ func RequireTag(t testing.TB, dir, tag string) {
 	report(t, "the `//go:build "+tag+"` files of "+dir, read, broken, marked, err)
 }
 
+// report is the verdict of Require and RequireTag on the tests read in where, which serialTests
+// or serialTestsIn answered: it fails t when err says the tests could not be read, and when no
+// test was read, since a check that read nothing passes nothing; it logs each test that runs
+// alone with the reason its first line gives, and fails t naming each test that breaks the rule.
 func report(t testing.TB, where string, read int, broken, marked []foundTest, err error) {
 	t.Helper()
 	switch {
@@ -148,6 +152,7 @@ func serialTests(dir string) (read int, broken, marked []foundTest, err error) {
 	return serialTestsIn(paths)
 }
 
+// testFiles answers the _test.go files directly in dir, and an error when dir cannot be read.
 func testFiles(dir string) ([]string, error) {
 	// A directory that is not there globs to nothing, which would read as a package with no test.
 	if _, err := os.Stat(dir); err != nil {
@@ -194,6 +199,8 @@ func filesOfTag(paths []string, tag string) (selected, misshapen []string, err e
 	return selected, misshapen, nil
 }
 
+// goBuildLine is file's first `//go:build` line among the comments before its package clause, the
+// only place a constraint binds, or "" where it has none.
 func goBuildLine(file *ast.File) string {
 	for _, group := range file.Comments {
 		if group.Pos() >= file.Package {
@@ -208,6 +215,9 @@ func goBuildLine(file *ast.File) string {
 	return ""
 }
 
+// serialTestsIn is serialTests over the test files at paths: how many top-level tests they hold,
+// those that break the rule, and those that run alone for the reason their first line gives, each
+// in file order.
 func serialTestsIn(paths []string) (read int, broken, marked []foundTest, err error) {
 	fset := token.NewFileSet()
 	for _, path := range paths {

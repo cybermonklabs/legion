@@ -391,6 +391,14 @@ func TestRequireFailsOnATestThatBreaksTheRuleAndOnWhatItCannotRead(t *testing.T)
 // keptTagged is a test file behind the twobuild tag alone whose one test keeps the rule.
 const keptTagged = "//go:build twobuild\n\npackage tagged\n\nimport \"testing\"\n\nfunc TestTaggedKeepsParallel(t *testing.T) {\n\tt.Parallel()\n}\n"
 
+// RequireTag reads the test files whose constraint is the tag alone, whatever their names and
+// whatever comment comes before the constraint, and no other file: it names each test of those
+// files that breaks the rule, and none of an untagged file, of a file of another tag or of a file
+// of a tag that holds the tag's name in a longer one. It fails a package with a file that names
+// the tag in any other shape (a conjunction, a disjunction, a negation, a parenthesised form),
+// naming that file and reading none of its tests; it fails a package whose files of the tag hold
+// no test, and a directory that is not there; and it passes a package whose every test of the tag
+// keeps the rule, whatever the tests of its other files do.
 func TestRequireTagReadsTheFilesOfItsTagAlone(t *testing.T) {
 	t.Parallel()
 	broken := &failures{TB: t}

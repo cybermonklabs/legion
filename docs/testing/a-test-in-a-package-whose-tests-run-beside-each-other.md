@@ -1,8 +1,8 @@
 # A test in a package whose tests run beside each other
 
-Every top-level test of these packages, in every build (a file behind `e2e`, `multiprocess` or
-another tag included, since it runs in some lane), calls `t.Parallel()` as its first statement, or
-says on its first line, in a `// Not parallel:` comment, why it cannot:
+Every top-level test of these packages, in every build unless the list names a build, calls
+`t.Parallel()` as its first statement, or says on its first line, in a `// Not parallel:`
+comment, why it cannot:
 
 - in `packages/envoy`: `internal/dispatch/api`, `internal/dispatch/docs`,
   `internal/dispatch/delivery`, `internal/bus`, `cmd/listener`, the broker's
@@ -10,7 +10,9 @@ says on its first line, in a `// Not parallel:` comment, why it cannot:
   `internal/cipher/natscallout`, the agent-secrets client's `internal/cipherclient`, the
   agent-secrets helper's `internal/cipher/helper`, and the 20 smaller packages of "[A test in
   Dispatch's smaller packages runs beside the others](a-test-in-dispatchs-smaller-packages-runs-beside-the-others.md#a-test-in-dispatchs-smaller-packages-runs-beside-the-others)" below, with `internal/dispatch/refs` and
-  `internal/dispatch/store`, and the files of `cmd/dispatch`'s `twobuild` build alone (`twobuild_*_test.go`, below);
+  `internal/dispatch/store`;
+
+- in `packages/envoy/cmd/dispatch`: the `memory` build;
 
 - in the envoy-infra module: `infra/gcp` (`packages/envoy/infra/gcp`);
 
@@ -34,8 +36,14 @@ A package whose files of other builds do not keep the rule holds one build's fil
 It fails naming each file whose constraint names the tag in another shape, since that script refuses such a file.
 A package that comes to run its tests beside each other adds itself to the list above and that test.
 
-In `cmd/dispatch` the rule holds for the files of the `twobuild` build alone, since the package's files of other builds do not keep it.
-`TestEveryTwoBuildTestCallsParallelOrSaysWhyNot` (`twobuild_parallel_rule_test.go`) holds them to it by calling `RequireTag` with the tag `twobuild`.
+`cmd/dispatch`'s `TestEveryMemoryTestCallsParallelOrSaysWhyNot` (`parallel_rule_memory_test.go`) calls `RequireTag` with the tag `memory`.
+That test is one of those files, so `.github/scripts/go-tagged-tests.sh` puts it in the memory Go step of `dispatch-memory`.
+Three top-level tests run alone:
+`TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound` and `TestTableRowsOfSpannedTablesShareOneSpanBudget` read the test process's `TotalAlloc`, which other tests would add to, and `TestTheHeaviestStoredDocumentsStayWithinTheMemoryBound` builds the stored copies the parallel tests clone.
+A memory row opens every template another test can build before it reserves slots (`dispatchSlots.reserve`), so it waits for no other test to build a template while holding slots.
+It reserves the most processes its schedule runs at once before its first start that runs beside another of its own.
+
+`cmd/dispatch`'s `TestEveryTwoBuildTestCallsParallelOrSaysWhyNot` (`twobuild_parallel_rule_test.go`) calls `RequireTag` with the tag `twobuild`.
 That test is one of those files, so `.github/scripts/go-tagged-tests.sh` puts it in the twobuild Go step of both `dispatch-two-builds` and `dispatch-two-builds-same`, beside the rows it checks.
 A parallel two-build row that starts Dispatch processes calls `dispatchSlots.reserve(t, n)` as its second statement, right after `t.Parallel()` and before any helper, where `n` is the most processes it runs at once; a row that starts none reserves none.
 The lane's database template is made inside a `sync.Once` by whichever row asks for it first (`laneDatabase`), and making it boots two processes on that row's `t`.
