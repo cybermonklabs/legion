@@ -26,9 +26,8 @@ import (
 // read, naming the session. GET /v1/sessions does not refuse the listing for it: it lists that
 // session with no topics and roles beside the readable one with its topics, and logs nothing,
 // because it joins the interest copy (store.Registry.Cached) and reads no key of the bucket. The
-// copy never holds a record it could not decode (interestCache.Apply evicts it), so the row the
-// listing builds from the copy is the same row the read-through routes report: the session, with
-// no topics.
+// copy never holds a record it could not decode (interestCache.Apply evicts it), so the listing
+// builds that session's row without its unreadable interest record's topics and roles.
 func TestAnUnreadableInterestRecordIsAnsweredAsUnreadable(t *testing.T) {
 	t.Parallel()
 	const (

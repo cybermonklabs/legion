@@ -1713,11 +1713,12 @@ func TestRoleGetHandlerReturnsLiveHolder(t *testing.T) {
 }
 
 // A restored role claim routes while its holder is live, survives the holder's absence for one
-// session TTL after the registry opened, and is released after that. Deleting the holder's session
-// ends its liveness and the registry's clock ends the grace window, so no step waits on a real TTL
-// and none can lose a race with one: both listeners' session registries judge the holder on one
-// fake that stands still (session.WithSessionClock), and the session bucket keeps its record past
-// any run of the test binary (stagedAhead), so nats-server drops nothing while the row runs.
+// live window after the registry opened, and is released by the reaper after that. Deleting the
+// holder's session ends its liveness and the registry's clock ends the grace window, so no step
+// waits on a real TTL and none can lose a race with one: both listeners' session registries judge
+// the holder on one fake that stands still (session.WithSessionClock), and the session bucket
+// keeps its record past any run of the test binary (stagedAhead), so nats-server drops nothing
+// while the row runs.
 func TestRoleClaimRestoresWhileHolderIsLiveAndDropsAfterTTL(t *testing.T) {
 	t.Parallel()
 	client := setupPublishTestClient(t)
@@ -5210,16 +5211,16 @@ func sameNoInterestRecordRowValues(t *testing.T, gotName, wantName string, got, 
 func compareNoInterestRecordRow(t *testing.T, what string, got, want map[string]json.RawMessage) {
 	t.Helper()
 	sameNoInterestRecordRowValues(t, what+": the answer", "the fixture row", got, want, noInterestRecordClockKeys)
-	var updatedAt, lastSeen int64
-	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil {
-		t.Errorf("%s: updated_at = %s, want an integer: %v", what, got["updated_at"], err)
+	var updatedAt, lastSeen *int64
+	if err := json.Unmarshal(got["updated_at"], &updatedAt); err != nil || updatedAt == nil {
+		t.Errorf("%s: updated_at = %s, want a non-null integer (decode error: %v)", what, got["updated_at"], err)
 	}
-	if err := json.Unmarshal(got["last_seen"], &lastSeen); err != nil {
-		t.Errorf("%s: last_seen = %s, want an integer: %v", what, got["last_seen"], err)
+	if err := json.Unmarshal(got["last_seen"], &lastSeen); err != nil || lastSeen == nil {
+		t.Errorf("%s: last_seen = %s, want a non-null integer (decode error: %v)", what, got["last_seen"], err)
 	}
-	if updatedAt != lastSeen {
+	if updatedAt != nil && lastSeen != nil && *updatedAt != *lastSeen {
 		t.Errorf("%s: updated_at = %d and last_seen = %d, want the one moment the session was registered",
-			what, updatedAt, lastSeen)
+			what, *updatedAt, *lastSeen)
 	}
 }
 

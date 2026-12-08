@@ -4348,64 +4348,37 @@ func exceptionRecipient(t *testing.T, exception contracts.Envelope) string {
 
 func TestHealthzConsumerLag(t *testing.T) {
 	t.Parallel()
-	natsURI := testnats.URL(t)
-	conn := testnats.Connect(t, natsURI)
-	defer conn.Close()
-
-	// Create a bus client
-	client, err := bus.ConnectOwningStream([]string{natsURI})
-	if err != nil {
-		t.Fatalf("failed to create bus client: %v", err)
+	client := setupTestNATS(t)
+	const consumer = "listener-healthz-lag"
+	// Leave deliveries unacknowledged: the durable stops delivering at its existing limit,
+	// so one more publish leaves distinct, nonzero pending and acknowledgement counts.
+	get := setupUnboundDurableFixture(t, client, consumer, func(*natsgo.Msg) {})
+	ctx, cancel := clock.WithShownDeadline(testwait.Context(t))
+	defer cancel()
+	payload := []byte("held for lag")
+	for i := range consumerMaxAckPending + 1 {
+		if _, err := client.JS().Publish("notifications.github.acme.widgets.push.branch.main", payload, natsgo.Context(ctx)); err != nil {
+			t.Fatalf("publish lag message %d: %v", i, err)
+		}
 	}
-	defer bustest.Close(t, client)
+	testwait.Until(t, "the durable to hold one pending message and a full unacknowledged window", func() (string, bool) {
+		info, err := client.JS().ConsumerInfo(bus.Stream, consumer, natsgo.Context(ctx))
+		if err != nil {
+			t.Fatalf("read the durable's lag: %v", err)
+		}
+		return fmt.Sprintf("pending %d, awaiting acknowledgement %d", info.NumPending, info.NumAckPending),
+			info.NumPending == 1 && info.NumAckPending == consumerMaxAckPending
+	})
 
-	// Create a consumer
-	consumerName := "listener-test-machine"
-	_ = client.JS().DeleteConsumer(bus.Stream, consumerName)
-	_, err = client.Subscribe(
-		"",
-		func(msg *natsgo.Msg) { _ = msg.Ack() },
-		natsgo.BindStream(bus.Stream),
-		natsgo.ConsumerFilterSubjects(bus.StreamSubjects()...),
-		natsgo.Durable(consumerName),
-		natsgo.AckExplicit(),
-		natsgo.ManualAck(),
-	)
-	if err != nil {
-		t.Fatalf("failed to create subscription: %v", err)
+	code, response := get()
+	if code != http.StatusOK || response["status"] != "healthy" {
+		t.Fatalf("/healthz = %d %v, want 200 healthy", code, response)
 	}
-	defer func() { _ = client.JS().DeleteConsumer(bus.Stream, consumerName) }()
-
-	// Get consumer info to verify it exists and has the expected fields
-	consumerInfo, err := client.JS().ConsumerInfo(bus.Stream, consumerName)
-	if err != nil {
-		t.Fatalf("failed to get consumer info: %v", err)
+	if got := response["num_pending"]; got != float64(1) {
+		t.Errorf("/healthz num_pending = %v, want 1", got)
 	}
-
-	// Verify consumer info has the fields we need for /healthz
-	if consumerInfo == nil {
-		t.Fatal("expected consumer info, got nil")
-	}
-
-	// Simulate the /healthz handler response with consumer lag fields
-	response := map[string]interface{}{"status": "healthy"}
-	response["num_pending"] = consumerInfo.NumPending
-	response["num_ack_pending"] = consumerInfo.NumAckPending
-
-	// Verify the response contains the expected fields
-	if _, ok := response["num_pending"]; !ok {
-		t.Fatal("expected num_pending in response")
-	}
-	if _, ok := response["num_ack_pending"]; !ok {
-		t.Fatal("expected num_ack_pending in response")
-	}
-
-	// Verify the values are correct types
-	if response["num_pending"] != consumerInfo.NumPending {
-		t.Fatalf("expected num_pending %d, got %v", consumerInfo.NumPending, response["num_pending"])
-	}
-	if response["num_ack_pending"] != consumerInfo.NumAckPending {
-		t.Fatalf("expected num_ack_pending %d, got %v", consumerInfo.NumAckPending, response["num_ack_pending"])
+	if got := response["num_ack_pending"]; got != float64(consumerMaxAckPending) {
+		t.Errorf("/healthz num_ack_pending = %v, want %d", got, consumerMaxAckPending)
 	}
 }
 
