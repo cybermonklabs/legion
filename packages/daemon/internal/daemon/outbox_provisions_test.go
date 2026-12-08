@@ -11,7 +11,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -38,70 +37,20 @@ import (
 // checkout alone.
 
 // storeStep is a stand-in for the commands a provision runs on the shared clone: under the
-// request's store lock, counting how many run at once. The provision that holds the lock stays in
-// its step until every other provision has come to a store step of the same number, or past it
-// (storeSteps), so another provision is at the lock while it is inside: waiting on it, or, were the
-// lock not the repository's one, inside beside it, which worst counts.
-func storeStep(t *testing.T, request workspace.Request, inStore, worst *atomic.Int32, steps *storeSteps, step int) {
+// request's store lock, counting how many run at once.
+func storeStep(t *testing.T, request workspace.Request, inStore, worst *atomic.Int32) {
 	t.Helper()
 	if request.StoreLock == nil {
 		t.Errorf("the provision of %s was handed no store lock", request.Issue)
 		return
 	}
-	steps.come(request.Issue, step)
 	request.StoreLock.Lock()
 	defer request.StoreLock.Unlock()
 	now := inStore.Add(1)
 	defer inStore.Add(-1)
 	for seen := worst.Load(); now > seen && !worst.CompareAndSwap(seen, now); seen = worst.Load() {
 	}
-	if !steps.awaitOthers(request.Issue, step) {
-		t.Errorf("the provision of %s held its store step %d until the test ended: another provision never came to it", request.Issue, step)
-	}
-}
-
-// storeSteps is the store step each provision of issues has come to (storeStep), and the end of
-// the wait for them, the test's own (testwait.Context).
-type storeSteps struct {
-	issues  []string
-	ended   <-chan struct{}
-	mu      sync.Mutex
-	came    map[string]int
-	changed chan struct{}
-}
-
-func newStoreSteps(t *testing.T, issues ...string) *storeSteps {
-	return &storeSteps{issues: issues, ended: testwait.Context(t).Done(), came: map[string]int{}, changed: make(chan struct{})}
-}
-
-// come records that issue has come to its store step number step.
-func (s *storeSteps) come(issue string, step int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.came[issue] = step
-	close(s.changed)
-	s.changed = make(chan struct{})
-}
-
-// awaitOthers waits until every issue but self has come to store step step or past it, and
-// reports false when the test's wait ended first.
-func (s *storeSteps) awaitOthers(self string, step int) bool {
-	for {
-		s.mu.Lock()
-		changed, all := s.changed, true
-		for _, issue := range s.issues {
-			all = all && (issue == self || s.came[issue] >= step)
-		}
-		s.mu.Unlock()
-		if all {
-			return true
-		}
-		select {
-		case <-changed:
-		case <-s.ended:
-			return false
-		}
-	}
+	time.Sleep(10 * time.Millisecond)
 }
 
 // Two issues of one repository provision at the same time: the second starts while the first is
@@ -115,14 +64,13 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 	var once sync.Once
 	locks := map[string]sync.Locker{}
 	var locksMu sync.Mutex
-	steps := newStoreSteps(t, "WIDGETS-1", "WIDGETS-2")
 	r := &outbox{
 		stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
 		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			locksMu.Lock()
 			locks[request.Issue] = request.StoreLock
 			locksMu.Unlock()
-			storeStep(t, request, &inStore, &worst, steps, 1)
+			storeStep(t, request, &inStore, &worst)
 			if checkouts.Add(1) == 2 {
 				once.Do(func() { close(overlapped) })
 			}
@@ -131,7 +79,7 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 			case <-time.After(20 * time.Second):
 				return workspace.Workspace{}, fmt.Errorf("the provision of %s never overlapped another's", request.Issue)
 			}
-			storeStep(t, request, &inStore, &worst, steps, 2)
+			storeStep(t, request, &inStore, &worst)
 			return workspace.Workspace{}, nil
 		},
 	}
@@ -169,55 +117,54 @@ func TestProvisionsOfTwoIssuesOverlapAndTheirStoreStepsDoNot(t *testing.T) {
 }
 
 // At most provisionConcurrency checkouts run at once: one more waits for a running one to end. Each
-// provision is handed the wait for a place, which it takes around its checkout. The stand-ins do
-// no I/O and the places are a channel (provisionLocks.slot), so the test runs in a synctest bubble:
-// once synctest.Wait returns, every provision is durably blocked, the ones with a place on release
-// and the one more on the full slots channel, so the count of running checkouts is final.
+// provision is handed the wait for a place, which it takes around its checkout.
 func TestCheckoutsAreBoundedByTheirConcurrency(t *testing.T) {
 	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		var running, most atomic.Int32
-		release := make(chan struct{})
-		r := &outbox{
-			stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
-			provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
-				if request.CheckoutSlot == nil {
-					return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed no checkout place to wait for", request.Issue)
-				}
-				done, err := request.CheckoutSlot(ctx)
-				if err != nil {
-					return workspace.Workspace{}, err
-				}
-				defer done()
-				now := running.Add(1)
-				defer running.Add(-1)
-				for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
-				}
-				<-release
-				return workspace.Workspace{}, nil
-			},
-		}
-		repo := ghrepo.MustParse("acme/widgets")
-		var wg sync.WaitGroup
-		for i := range provisionConcurrency + 1 {
-			wg.Add(1)
-			go func(key string) {
-				defer wg.Done()
-				if err := r.provisionIn(context.Background(), key, repo, "main", false); err != nil {
-					t.Errorf("provision %s: %v", key, err)
-				}
-			}(fmt.Sprintf("WIDGETS-%d", i+1))
-		}
-		synctest.Wait()
-		if got := running.Load(); got != provisionConcurrency {
-			t.Errorf("%d checkouts run at once with %d asked for, want %d", got, provisionConcurrency+1, provisionConcurrency)
-		}
-		close(release)
-		wg.Wait()
-		if got := most.Load(); got != provisionConcurrency {
-			t.Errorf("at most %d checkouts ran at once, want %d", got, provisionConcurrency)
-		}
-	})
+	var running, most atomic.Int32
+	release := make(chan struct{})
+	r := &outbox{
+		stateDir: t.TempDir(), tokens: outboxTokens{}, log: quietLogger(),
+		provision: func(ctx context.Context, request workspace.Request) (workspace.Workspace, error) {
+			if request.CheckoutSlot == nil {
+				return workspace.Workspace{}, fmt.Errorf("the provision of %s was handed no checkout place to wait for", request.Issue)
+			}
+			done, err := request.CheckoutSlot(ctx)
+			if err != nil {
+				return workspace.Workspace{}, err
+			}
+			defer done()
+			now := running.Add(1)
+			defer running.Add(-1)
+			for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
+			}
+			<-release
+			return workspace.Workspace{}, nil
+		},
+	}
+	repo := ghrepo.MustParse("acme/widgets")
+	var wg sync.WaitGroup
+	for i := range provisionConcurrency + 1 {
+		wg.Add(1)
+		go func(key string) {
+			defer wg.Done()
+			if err := r.provisionIn(context.Background(), key, repo, "main", false); err != nil {
+				t.Errorf("provision %s: %v", key, err)
+			}
+		}(fmt.Sprintf("WIDGETS-%d", i+1))
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for running.Load() < provisionConcurrency && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	time.Sleep(100 * time.Millisecond)
+	if got := running.Load(); got != provisionConcurrency {
+		t.Errorf("%d checkouts run at once with %d asked for, want %d", got, provisionConcurrency+1, provisionConcurrency)
+	}
+	close(release)
+	wg.Wait()
+	if got := most.Load(); got != provisionConcurrency {
+		t.Errorf("at most %d checkouts ran at once, want %d", got, provisionConcurrency)
+	}
 }
 
 // A provision waiting on its repository's store lock holds no checkout place: with one provision
@@ -263,10 +210,10 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 			}
 		}(fmt.Sprintf("WIDGETS-%d", i+1))
 	}
-	testwait.Until(t, fmt.Sprintf("the %d provisions of acme/widgets to come to its store lock", provisionConcurrency+1), func() (int32, bool) {
-		got := waiting.Load()
-		return got, got == provisionConcurrency+1
-	})
+	deadline := time.Now().Add(20 * time.Second)
+	for waiting.Load() < provisionConcurrency+1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
 	other := make(chan error, 1)
 	go func() { other <- r.provisionIn(context.Background(), "GADGETS-1", gadgets, "main", false) }()
 	select {
@@ -282,30 +229,17 @@ func TestAProvisionOfAnotherRepositoryIsNotBlockedByProvisionsWaitingOnOneStoreL
 }
 
 // Two launches of one issue that both found its workspace missing (ensureWorkspace) provision it
-// once: provisions of one issue take turns, and the second finds the first's workspace there. The
-// first launch's provision holds until the second launch has come to the issue's turn
-// (outbox.beforeIssueTurn), so the second asks for the turn while the first holds it.
+// once: provisions of one issue take turns, and the second finds the first's workspace there.
 func TestTwoLaunchesThatFindOneWorkspaceMissingProvisionItOnce(t *testing.T) {
 	t.Parallel()
-	var provisions, came atomic.Int32
-	second := make(chan struct{})
-	ended := testwait.Context(t).Done()
+	var provisions atomic.Int32
 	stateDir := t.TempDir()
 	repo := ghrepo.MustParse("acme/widgets")
 	r := &outbox{
 		stateDir: stateDir, tokens: outboxTokens{}, log: quietLogger(),
-		beforeIssueTurn: func(string) {
-			if came.Add(1) == 2 {
-				close(second)
-			}
-		},
 		provision: func(_ context.Context, request workspace.Request) (workspace.Workspace, error) {
 			provisions.Add(1)
-			select {
-			case <-second:
-			case <-ended:
-				return workspace.Workspace{}, fmt.Errorf("the provision of %s held until the test ended: the second launch never came to the issue's turn", request.Issue)
-			}
+			time.Sleep(50 * time.Millisecond)
 			located, err := workspace.Location(request.StateDir, request.Repo, request.Issue)
 			if err != nil {
 				return workspace.Workspace{}, err

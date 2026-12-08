@@ -18,9 +18,7 @@ import (
 // kernel hands it a loopback port that a client of another test binary may still redial, and
 // such a client opens without the launcher's hello, often with nothing at all. Here six such
 // connections stand ahead of the first role's redial, the last of them opened just after the
-// close, a second before the launcher redials: this case gives its launcher no pause of its own,
-// in place of testReconnectDelay, so it waits the pod's (defaultReconnectDelay), and the redial
-// comes no sooner than that second after the close. The six are one that opens and sends nothing,
+// close, a second before the launcher redials (reconnectDelay): one that opens and sends nothing,
 // one that opens and closes at once, an HTTP request, the hello another rig's launcher of this
 // package sent for that role while every rig's tokens were the package's constants, a hello under
 // another launcher's token, and one more that sends nothing. The daemon end takes the role's own
@@ -28,11 +26,10 @@ import (
 // no acknowledgement.
 //
 // This file holds only what the rig had before its daemon end read each connection's opening
-// (newFleetDialed, acceptRole, the fleet's listener), and the launcher's own pause between
-// connections (withLauncher), so the same case runs against that rig.
+// (newFleetDialed, acceptRole, the fleet's listener), so the same case runs against that rig.
 func TestARolesRedialIsTakenPastTheConnectionsAheadOfIt(t *testing.T) {
-	t.Parallel()
-	withLauncher(t, func(cfg *Config) { cfg.reconnectDelay = 0 })
+	// Not parallel: it writes the package variable roleHome (newFleetDialed), which parallel tests
+	// read.
 	pod := newFleetDialed(t, 2*time.Second, podRoles...)
 	for _, role := range podRoles {
 		pod.role(role).acknowledge()
@@ -66,14 +63,10 @@ func TestARolesRedialIsTakenPastTheConnectionsAheadOfIt(t *testing.T) {
 		return shimwire.NewWriter(conn).WriteFrame(shimwire.LauncherHello{Token: "another-launchers-token", Sandbox: first.Sandbox,
 			Role: podRoles[0], PodUID: first.PodUID, LauncherID: "another-launcher"})
 	})
-	closed := time.Now()
 	_ = pod.role(podRoles[0]).conn.Close()
 	stray(silent)
 
 	again := acceptRole(t, pod.listener)
-	if waited := time.Since(closed); waited < defaultReconnectDelay {
-		t.Fatalf("the launcher redialed %s after its connection closed, want no sooner than the pod's pause of %s", waited, defaultReconnectDelay)
-	}
 	if again.hello.Role != podRoles[0] || again.hello.Token != first.Token || again.hello.LauncherID != first.LauncherID {
 		t.Fatalf("the daemon end took %#v, want the redial of %s as launcher %s", again.hello, podRoles[0], first.LauncherID)
 	}

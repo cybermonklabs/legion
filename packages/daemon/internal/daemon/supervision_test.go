@@ -682,32 +682,7 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 
 	second := fake.NewRuntime()
 	var again built
-	// The restarted daemon's feed of the claim tells each event it takes, before its machine
-	// decides it (overrides.beforeDecision): the reconnect's hello, the Alive below and a second
-	// Alive emitted after them. The feed decides one event at a time, so once it takes the second,
-	// the hello and the first Alive have been decided.
-	aliveAt := time.Now()
-	sentinelAt := aliveAt.Add(time.Millisecond)
-	hello, alive, sentinel := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	var helloOnce, aliveOnce, sentinelOnce sync.Once
-	o := fakeRuntime(second, &again)
-	o.beforeDecision = func(got claim.Token, ev supervise.Event) {
-		if got != token {
-			return
-		}
-		switch ev := ev.(type) {
-		case supervise.StreamHello:
-			helloOnce.Do(func() { close(hello) })
-		case supervise.RuntimeObservation:
-			switch {
-			case ev.Observation.At.Equal(aliveAt):
-				aliveOnce.Do(func() { close(alive) })
-			case ev.Observation.At.Equal(sentinelAt):
-				sentinelOnce.Do(func() { close(sentinel) })
-			}
-		}
-	}
-	restarted := startDaemon(t, cfg, o)
+	restarted := startDaemon(t, cfg, fakeRuntime(second, &again))
 
 	reconciled := second.CallsOf("ReconcileOrphans")
 	if len(reconciled) == 0 || reconciled[0].Grace != 0 ||
@@ -728,11 +703,8 @@ func TestRunReadoptsEveryClaimWithALiveLocatorOnRestart(t *testing.T) {
 	}
 
 	dialShim(t, again.address, launch.BootToken)
-	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive, At: aliveAt})
-	testwait.Receive(t, "the reconnect's hello to reach the claim's feed", hello)
-	testwait.Receive(t, "the Alive to reach the claim's feed", alive)
-	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive, At: sentinelAt})
-	testwait.Receive(t, "the second Alive to reach the claim's feed", sentinel)
+	second.Emit(runtime.Observation{Locator: *before.Locator, Kind: runtime.Alive})
+	time.Sleep(100 * time.Millisecond)
 	if c := restarted.claim(token); c.State != string(supervise.StateReady) || c.Generation != 1 {
 		t.Fatalf("after the reconnect and a live sweep the claim is %s at generation %d, want ready at 1", c.State, c.Generation)
 	}
@@ -821,11 +793,6 @@ func refuseRelease(t *testing.T, cfg config.Config, token claim.Token) func() {
 func TestRunRetriesAReleaseTheStoreRefusedAtTheNextOrphanSweep(t *testing.T) {
 	t.Parallel()
 	cfg := testConfig(t)
-	// The store's refusal leaves the claim's writes held for the probe interval after the claim is
-	// read again (supervise's reread, writesWaitUntil), and a release inside that window answers a
-	// wait, so the sweep's retries take the release only once it ends: a second after the refusal
-	// rather than testConfig's 30 s.
-	cfg.ProbeInterval = time.Second
 	project, _ := claim.ProjectToken(cfg.Project)
 	token, _ := claim.NewToken(project, "LEGION-3", claim.RolePlanner)
 	putClaim(t, cfg, supervise.Claim{

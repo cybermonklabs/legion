@@ -46,7 +46,6 @@ func inRound(token claim.Token, set func(c *supervise.Claim)) supervise.Claim {
 // order of the questions is what the last row holds: an answer stands whatever the ask clock
 // holds.
 func TestUpdateStateOfAnswersOneOfTheFourStates(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		set  func(c *supervise.Claim)

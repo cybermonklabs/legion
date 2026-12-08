@@ -1,7 +1,6 @@
 package launcher
 
 import (
-	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -39,9 +38,8 @@ import (
 // only where that walk found a lock: once for the locks it found, and a second time on a clock
 // pass that reaches the recheck before it removes any of them (holders). It then counts the loose
 // refs under refs/jj, and packs them only at gitPackThreshold of them or after a pack that did not
-// succeed (gitpack.go), so most passes of a pod's life start no git at all. A test shortens it on
-// its own launcher (gitLockConfig).
-const gitLockInterval = time.Minute
+// succeed (gitpack.go), so most passes of a pod's life start no git at all.
+var gitLockInterval = time.Minute
 
 // gitLockGuard is the age under which a lock is kept: a lock younger than this is taken for one
 // a live writer made, whatever /proc said. It is Gitaly's, GitLab's git service, which removes a
@@ -55,43 +53,33 @@ const gitLockGuard = 15 * time.Minute
 // gitLockRecheck is the wait between the two reads of a lock a clock pass is about to remove. The
 // holder read and the age read are two instants of one clone that is being written: a second read
 // of the same file, with no holder and the same mtime, is how a pass tells a lock nothing is
-// using from one a writer took between the pass's reads. A test shortens it on its own launcher
-// (gitLockConfig), because this package's tests run under the race detector.
-const gitLockRecheck = 2 * time.Second
+// using from one a writer took between the pass's reads. A test shortens it, because this
+// package's tests run under the race detector.
+var gitLockRecheck = 2 * time.Second
 
-// gitLockProc is the /proc a launcher's sweep reads (gitLockSweep.proc): the container's own,
-// where PID 1 of the container sees every process that may hold a lock.
-const gitLockProc = "/proc"
+// gitLockRemove is the removal newGitLockSweep gives the sweep (gitLockSweep.remove): os.Remove.
+// It is a variable for the row that holds a real launcher's pass inside a role start, which
+// builds its sweep here and so takes no field of its own. The removal is the one place such a
+// row can hold a pass at: every read a pass makes of the clone is one a role cannot hold, a
+// worktree entry's gitdir that is a fifo among them (internal/workspace's readGitdir).
+var gitLockRemove = os.Remove
 
-// gitLockConfig is what a launcher's sweep is built from (newGitLockSweep, Config.gitLock), each
-// field's zero value the pod's own: the working directory it derives its workspace from (workDir,
-// the launcher's own, os.Getwd), the two numbers a test shortens (interval and recheck,
-// gitLockInterval and gitLockRecheck), the removal (remove, os.Remove), the /proc (proc,
-// gitLockProc) and the command line of its pack's init (launch, packLaunch) it is given, and
-// served, which is handed the channel serve answers for the sweep serveGitLockSweep starts, closed
-// once that sweep's ticker goroutine has returned, and is nil in the launcher.
-//
-// A test sets them on its own launcher rather than on the process. A row that drives a real
-// launcher builds no sweep of its own, so each is its seam into the one the launcher builds: the
-// workspace of a clone of the row's own, with no chdir of the whole process; the removal, the one
-// place such a row can hold a pass at, since every read a pass makes of the clone is one a role
-// cannot hold, a worktree entry's gitdir that is a fifo among them (internal/workspace's
-// readGitdir); a /proc of the row's own (useSweepingLauncher), as it points the memory guard at a
-// pod of its own, since the /proc of the machine a test runs on lists processes the row knows
+// gitLockProc is the /proc newGitLockSweep gives the sweep (gitLockSweep.proc): the container's
+// own, where PID 1 of the container sees every process that may hold a lock. It is a variable for
+// the rows that drive a real launcher, which builds its sweep here and so takes no field of its
+// own. Such a row points it at a /proc of its own (useSweepingLauncher), as it points the memory
+// guard at a pod of its own: the /proc of the machine a test runs on lists processes the row knows
 // nothing of, and on a machine several users share, any git or jj of another user is one whose
-// open files the test cannot read, which keeps every lock the row planted (holders); the pack's
-// init, which a row has re-enter the test binary (usePackHelper), since a test binary is not
-// `legion`; and served, for the row that holds Run to waiting for the ticker goroutine before it
-// returns (TestTheSweepStopsWithTheContainerContextBeforeRunReturns), which reads the channel once
-// Run has returned: closed, no pass of the sweep can run any more.
-type gitLockConfig struct {
-	workDir           string
-	interval, recheck time.Duration
-	remove            func(string) error
-	proc              string
-	launch            packLauncher
-	served            func(<-chan struct{})
-}
+// open files the test cannot read, which keeps every lock the row planted (holders).
+var gitLockProc = "/proc"
+
+// gitLockServed is handed the channel serve answers for the sweep serveGitLockSweep starts, which
+// is closed once that sweep's ticker goroutine has returned. It does nothing in the launcher; it
+// is a variable for the row that holds Run to waiting for that goroutine before it returns
+// (TestTheSweepStopsWithTheContainerContextBeforeRunReturns), which reads the channel once Run has
+// returned: closed, no pass of the sweep can run any more. It is read in the caller's goroutine,
+// for the reason newGitLockSweep reads the variables above there.
+var gitLockServed = func(<-chan struct{}) {}
 
 // gitLockFirstPassBound is how long the launcher's first pass may spend between the locks it
 // decides and on its pack of the loose refs under refs/jj. It exists for the reason testPGBound
@@ -125,12 +113,12 @@ const gitLockFirstPassBound = 30 * time.Second
 // ws is the jj workspace the clone is swept through and the clone itself, which the launcher
 // derives from its own working directory and otherwise learns from the first role start it
 // serves (learn), and fromWorkDir says which of the two it was. proc is the container's /proc,
-// which the holder read walks. guard, interval and recheck are the sweep's three numbers, read
-// once by whoever builds the sweep. remove and now are the removal (os.Remove, or the launcher's
-// gitLockConfig.remove) and the clock, each a field because a test answers them itself: one to
-// refuse or hold a removal, one to pin a line's age. The walk (workspace.GitLocksOf) is called
-// outright, since every caller of the sweep, test or not, wants the real one; it is the layout
-// guard and the walk of the clone in one call, so every pass of this sweep holds the rule the init
+// which the holder read walks. guard, interval and recheck are the package's three numbers, read
+// once by whoever builds the sweep. remove and now are the removal (os.Remove, through
+// gitLockRemove) and the clock, each a field because a test answers them itself: one to refuse or
+// hold a removal, one to pin a line's age. The walk (workspace.GitLocksOf) is called outright,
+// since every caller of the sweep, test or not, wants the real one; it is the layout guard and
+// the walk of the clone in one call, so every pass of this sweep holds the rule the init
 // container's own sweep holds, from the same helper. The workspace is derived once, by whoever
 // gave the sweep its workspace, and held in ws. log is the launcher's own log line,
 // roleLog.linef, which carries no role prefix: the sweep belongs to no role.
@@ -139,17 +127,17 @@ const gitLockFirstPassBound = 30 * time.Second
 // the pack's (gitpack.go): the program it runs, "git" from the launcher's PATH, where a test puts a
 // stand-in; the start it runs through, the launcher's pid guard's, so PID 1's reaper leaves its
 // exit to its own wait, which no default stands in for (newGitLockSweep); the command line of the
-// init git runs under in namespaces of its own (packLaunch, or the launcher's gitLockConfig.launch
-// where a test re-enters its binary) and the cover those namespaces are built over, the launcher's
-// one cover of its roles (Config.roleCover), which no default stands in for either; whether the
-// pod runs in a GKE Sandbox microVM, the launcher's own Config.MicroVM (serveGitLockSweep), which
-// decides the init's namespaces and how its processes are ended as it decides a role-init's; the
-// bound of the launcher's first pass, which a test shortens (every other pack's is gitPackBound,
-// which a test ends through expire); the clock that ends each bound, context.WithTimeout unless a
-// test ends it at a fact of its own; what the cleanup after a pack a signal ended runs right
-// before it reads which files that pack left, nothing unless a test holds that read to a fact of
-// its own; and the end of every process a microVM pack's init left in its user namespace,
-// sweepUserNamespace unless a test turns it off to see a process it would have ended.
+// init git runs under in namespaces of its own (packLaunch, which a test replaces with its
+// re-entrant helper) and the cover those namespaces are built over, the launcher's one cover of
+// its roles (roleCoverFor), which no default stands in for either; whether the pod runs in a GKE
+// Sandbox microVM, the launcher's own Config.MicroVM (serveGitLockSweep), which decides the init's
+// namespaces and how its processes are ended as it decides a role-init's; the bound of the
+// launcher's first pass, which a test shortens (every other pack's is gitPackBound, which a test
+// ends through expire); the clock that ends each bound, context.WithTimeout unless a test ends it
+// at a fact of its own; what the cleanup after a pack a signal ended runs right before it reads
+// which files that pack left, nothing unless a test holds that read to a fact of its own; and the
+// end of every process a microVM pack's init left in its user namespace, sweepUserNamespace unless
+// a test turns it off to see a process it would have ended.
 // packFailed and packSame are what the pack remembers from one pass to the next: the pack of the
 // pass before did not succeed, so this one packs whatever the count; and the pack before left the
 // count as it was, whose line was written.
@@ -168,7 +156,7 @@ type gitLockSweep struct {
 
 	git        string
 	start      procgroup.Starter
-	launch     packLauncher
+	launch     func(PackRefsConfig) (argv, env []string, err error)
 	cover      RoleCover
 	microVM    bool
 	firstBound time.Duration
@@ -258,37 +246,34 @@ type gitLockSweep struct {
 // (newGitLockSweep), gives it to every role manager, runs its first pass and its clock (serve),
 // and answers the channel serve answers, closed once its ticker has returned.
 //
-// The sweep runs only where the launcher is the container's first process (firstProcess), as
+// The sweep runs only where the launcher is the container's first process (containerInit), as
 // the memory guard does (serveMemoryGuard). A pass keeps a lock that a process holds open and may
 // remove one that none holds, and it reads the holders from /proc: PID 1 of the container sees
 // every process of the container, each role's namespaces' included, where a launcher started
 // anywhere else (by hand inside a role) sees that role's processes alone and would remove a lock
 // another role's git or jj holds. Any other launcher logs one line, sweeps nothing, and answers a
 // channel already closed. No manager then holds a sweep (manager.gitLocks), so a role start
-// learns nothing (learn) and starts its role on the clone as it stands. The sweep's pack starts
-// through the launcher's pid guard (pidGuard.starter), which every manager holds, so PID 1's
-// orphan reaper leaves the pack's exit to the pack's own wait, and its git runs in namespaces
-// built over the cover of this launcher's roles (Config.roleCover of its --roles-dir), the one
+// learns nothing (learn) and starts its role on the clone as the clone stands. The sweep's pack
+// starts through the launcher's pid guard (pidGuard.starter), which every manager holds, so PID
+// 1's orphan reaper leaves the pack's exit to the pack's own wait, and its git runs in namespaces
+// built over the cover of this launcher's roles (roleCoverFor of its --roles-dir), the one
 // role-init and the trimmer's deleter are built over, made once here for the sweep's life, in
 // those the pod's sandbox allows (Config.MicroVM), as a role-init's are.
 func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{} {
-	cfg := managers[0].cfg
-	if !cfg.firstProcess() {
+	if !containerInit() {
 		managers[0].log.linef("launcher: git lock sweep: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may hold a lock",
 			os.Getpid())
 		done := make(chan struct{})
 		close(done)
 		return done
 	}
-	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), cfg.roleCover(), cfg.gitLock)
-	sweep.microVM = cfg.MicroVM
+	sweep := newGitLockSweep(managers[0].log.linef, managers[0].guard.starter(), roleCoverFor(managers[0].cfg.RolesDir))
+	sweep.microVM = managers[0].cfg.MicroVM
 	for _, m := range managers {
 		m.gitLocks = sweep
 	}
 	done := sweep.serve(ctx)
-	if cfg.gitLock.served != nil {
-		cfg.gitLock.served(done)
-	}
+	gitLockServed(done)
 	return done
 }
 
@@ -313,12 +298,13 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // person reading the pod's log sees which clone every pass of the pod walks, or which one it
 // would not walk and why.
 //
-// cfg is the launcher's own gitLockConfig, whose zero fields are the pod's: the launcher's own
-// working directory, the package's interval and recheck, os.Remove, the container's /proc and
-// packLaunch. A test's launcher names a working directory, numbers, a removal, a /proc and a
-// pack's launch that re-enters its binary of the test's own there. The guard, the first pass's
-// bound and every other pack's (gitPackBound) are constants nothing writes; a test that varies
-// the first two writes the sweep's own field, and one that ends a pack's bound early ends it
+// The two numbers a test shortens, the interval and the recheck, the removal a test holds, the
+// /proc a test points the sweep at and the pack's launch a test re-enters its binary through are
+// read here, in the caller's own goroutine, and never inside the ticker's: they are package
+// variables, and a goroutine still reading one after the test restored it is a data race the race
+// detector fails the test for (serveTestPG reads its interval the same way). The guard, the first
+// pass's bound and every other pack's (gitPackBound) are constants nothing writes; a test that
+// varies the first two writes the sweep's own field, and one that ends a pack's bound early ends it
 // through expire.
 //
 // The pack's start is the caller's, start, and has no default: the launcher's is its pid guard's
@@ -328,25 +314,16 @@ func serveGitLockSweep(ctx context.Context, managers []*manager) <-chan struct{}
 // (procgroup.Starter). So is the cover the pack's namespaces are built over, cover: a default would
 // be a view of the container the launcher's process reaches without having chosen it. The pack's
 // program is git from the launcher's PATH, the image's own.
-func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover, cfg gitLockConfig) *gitLockSweep {
+func newGitLockSweep(log func(format string, args ...any), start procgroup.Starter, cover RoleCover) *gitLockSweep {
 	s := &gitLockSweep{
-		proc: cmp.Or(cfg.proc, gitLockProc), guard: gitLockGuard, interval: cmp.Or(cfg.interval, gitLockInterval),
-		recheck: cmp.Or(cfg.recheck, gitLockRecheck), remove: cfg.remove, now: time.Now, log: log,
-		git: "git", start: start, launch: cfg.launch, cover: cover, firstBound: gitLockFirstPassBound,
+		proc: gitLockProc, guard: gitLockGuard, interval: gitLockInterval, recheck: gitLockRecheck,
+		remove: gitLockRemove, now: time.Now, log: log,
+		git: "git", start: start, launch: packLaunch, cover: cover, firstBound: gitLockFirstPassBound,
 	}
-	if s.remove == nil {
-		s.remove = os.Remove
-	}
-	if s.launch == nil {
-		s.launch = packLaunch
-	}
-	dir := cfg.workDir
-	if dir == "" {
-		var err error
-		if dir, err = os.Getwd(); err != nil {
-			s.log("launcher: the git lock sweep cannot read the launcher's working directory (%q); it takes its workspace from the first role start", err)
-			return s
-		}
+	dir, err := os.Getwd()
+	if err != nil {
+		s.log("launcher: the git lock sweep cannot read the launcher's working directory (%q); it takes its workspace from the first role start", err)
+		return s
 	}
 	ws, err := workspace.WorkspaceOf(dir)
 	if err != nil {

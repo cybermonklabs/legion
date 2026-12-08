@@ -111,62 +111,11 @@ type Config struct {
 	// form names the directory it projects that role's Secret into, as the kubelet projects it at
 	// <RolesDir>/<role>/gh in a pod.
 	GHDir string
-
-	// The fields below are what a test sets of its own launcher alone, so that tests that set
-	// them run beside each other (docs/testing.md, "A test in a daemon package that states the
-	// rule runs beside the others"). A pod's launcher leaves each at its zero value, which is the
-	// launcher's own behaviour each says.
-
-	// containerInit stands in for the reading firstProcess makes, os.Getpid() == 1: a test stands
-	// its test process in for the container's first process, or not.
-	containerInit func() bool
-	// newMemoryGuard and newGuest build the pod's memory watch in place of memoryguard.New and
-	// memoryguard.NewGuest (buildMemoryGuard, buildGuest).
-	newMemoryGuard func(memoryguard.Config) *memoryguard.Guard
-	newGuest       func(memoryguard.GuestConfig) *memoryguard.Guest
-	// podTrimmer runs the pod's cache trimmer's loop in place of trimmer.run (serveVolumeTrim), so a
-	// test can drive the trimmer its launcher built — its tree, its volume reading, its /proc, its
-	// clock and its ticker — and watch the very loop Run waits on return.
-	podTrimmer func(ctx context.Context, trim *trimmer)
-	// roleHome, roleHomeMounts and roleFixedRoot are the home a role's overlay covers, where the
-	// container mounts what belongs under it, and the root a role's own directories are bound back
-	// under (roleCover): "" is the worker image's Home, HomeMountsDir and FixedRoot, which a machine
-	// running the tests does not have. roleInitLaunch runs each generation's role-init in place of
-	// this binary's own subcommand (RoleInitConfig.launch).
-	roleHome, roleHomeMounts, roleFixedRoot string
-	roleInitLaunch                          roleInitLauncher
-	// trimDeleteLaunch runs each sweep's deleter (startRemover) and workspaceReadLaunch the
-	// contained workspace read (readWorkspace) in place of this binary's own subcommands.
-	trimDeleteLaunch    trimDeleteLauncher
-	workspaceReadLaunch workspaceReadLauncher
-	// gitLock is what the clone's git lock sweep is built from (newGitLockSweep).
-	gitLock gitLockConfig
-	// peerProc, ptraceScopeFile and launcherExecutable are what a writer generation's checks read
-	// in place of /proc, Yama's ptrace_scope and /proc/self/exe (sessionPeer, requireTraceScope).
-	peerProc, ptraceScopeFile string
-	launcherExecutable        func() (string, error)
-	// resumeLookup bounds a resume's session table lookup; its zero value is the launcher's own
-	// (resumeLookup).
-	resumeLookup resumeLookup
-	// keeperSaved is called at the end of each periodic save pass of a Claude Code generation's
-	// keeper (claudeKeeper.run).
-	keeperSaved func()
-	// leakCheckTag is the launcher's leak-check pin, "" for the one its environment names
-	// (leakguard.TagVariable).
-	leakCheckTag string
-	// credentialPoll is how often a start's wait reads its role's gh files, 0 for
-	// defaultCredentialPoll (awaitGitHubCredential).
-	credentialPoll time.Duration
-	// reconnectDelay is the pause between daemon connections, 0 for defaultReconnectDelay
-	// (serveUntil).
-	reconnectDelay time.Duration
-	// testPG is what the pod's test database's script is run with (testPGConfig).
-	testPG testPGConfig
 }
 
-// defaultReconnectDelay is the pause between daemon connections. A lost connection never stops
-// the child: a daemon restart re-adopts the role process the launcher still owns.
-const defaultReconnectDelay = time.Second
+// reconnectDelay is the pause between daemon connections. A lost connection never stops the
+// child: a daemon restart re-adopts the role process the launcher still owns.
+const reconnectDelay = time.Second
 
 // Run serves launcher commands until ctx ends. A stopped child is reported, never restarted by
 // the launcher: the daemon owns generations and decides whether a new generation should start.
@@ -314,7 +263,7 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 // internal/runtime/sandbox), so that trimmer waits for settings that never come and reads,
 // deletes and reports nothing (trimmer.awaitSettings).
 //
-// The trimmer runs only where the launcher is PID 1 of its PID namespace (firstProcess), which in
+// The trimmer runs only where the launcher is PID 1 of its PID namespace (containerInit), which in
 // an issue pod is the container's first process, as the memory guard and the git lock sweep do
 // (serveMemoryGuard, serveGitLockSweep). A sweep deletes no entry a process of the pod is using,
 // and it reads what each process uses from /proc (readUsedPaths): PID 1 of the container sees every
@@ -339,7 +288,7 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 // (trimmer.run).
 //
 // It is given the cover each sweep's deleter builds its own mount namespace over before it
-// removes anything, the one role-init is given (roleCover): this launcher's roles directory,
+// removes anything, the one role-init is given (roleCoverFor): this launcher's roles directory,
 // under which every role's private, state and agent-secrets directories and launcher token live,
 // and the home, the home mounts directory and the fixed root, which hold the home every role
 // starts from, the pod's shared config home and the mount points a role's own directories are
@@ -349,17 +298,16 @@ func serveMetadataFor(ctx context.Context, cfg Config, managers []*manager, logf
 // container, or the controller's where the session database names a writer audience. guard is
 // the launcher's pidGuard, which each sweep's deleter starts through so PID 1's reaper leaves its
 // exit to the deleter's own wait, in the namespaces the pod's sandbox (Config.MicroVM) allows
-// (startRemover). The trimmer's own loop is trimmer.run, or the configuration's podTrimmer where a
-// test drives the trimmer the launcher built.
+// (startRemover).
 func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan struct{} {
 	done := make(chan struct{})
-	if !m.cfg.firstProcess() {
+	if !containerInit() {
 		m.log.linef("launcher: volume trim: off reason=the launcher is pid %d, not the container's first process, so it cannot see every process that may be using the volume",
 			os.Getpid())
 		close(done)
 		return done
 	}
-	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, m.cfg.roleCover(), startRemover(guard, m.cfg.MicroVM, m.cfg.trimDeleteLaunch))
+	trim := newTrimmer(m.volumeTrim, m.volumeTrimming, m.sendVolumeReport, m.logf, roleCoverFor(m.cfg.RolesDir), startRemover(guard, m.cfg.MicroVM))
 	go func() {
 		defer close(done)
 		select {
@@ -367,14 +315,17 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 			return
 		case <-m.acknowledged:
 		}
-		if m.cfg.podTrimmer != nil {
-			m.cfg.podTrimmer(ctx, trim)
-			return
-		}
-		trim.run(ctx)
+		podTrimmer(ctx, trim)
 	}()
 	return done
 }
+
+// podTrimmer is the trimmer's own loop, a package variable so a test can drive the trimmer the
+// launcher built — its tree, its volume reading, its /proc, its clock and its ticker — and watch
+// the very loop Run waits on return. Only a launcher taken for the container's first process
+// (containerInit) reads it, and only a test that runs alone makes a launcher one
+// (useContainerInit).
+var podTrimmer = func(ctx context.Context, trim *trimmer) { trim.run(ctx) }
 
 // newManagers is one manager per role the launcher serves, each with its own token, private
 // directory, launcher id and, in an issue pod's container, its own prefix in the container's log.
@@ -386,13 +337,12 @@ func serveVolumeTrim(ctx context.Context, m *manager, guard *pidGuard) <-chan st
 // container's files rather than a pipe through the launcher.
 func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	// One install of the shared public leak check per launcher process, for the pin of its own
-	// environment (leakguard.TagVariable, or the configuration's leakCheckTag where a test names
-	// one): the daemon pushes it to whichever role's connection it starts first, and every other
-	// role's connection finds it installed. Its one run of the check starts through the guard: it
-	// is this process's child, and the reaper would otherwise take its exit before the install's
-	// own wait read it, which fails the install with `the served check could not be run: waitid:
-	// no child processes` (or, under gVisor, `wait: no child processes` or `waitid: no such
-	// process`), and the role's launch with it.
+	// environment: the daemon pushes it to whichever role's connection it starts first, and
+	// every other role's connection finds it installed. Its one run of the check starts through
+	// the guard: it is this process's child, and the reaper would otherwise take its exit before
+	// the install's own wait read it, which fails the install with `the served check could not be
+	// run: waitid: no child processes` (or, under gVisor, `wait: no child processes` or `waitid: no
+	// such process`), and the role's launch with it.
 	//
 	// The install runs the served check only from its own copy of the served bytes, unpacked
 	// under buildDir (leakguard.ServedInstall.BuildDir), and runs nothing from the staging copy
@@ -402,15 +352,11 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	// RoleHomesDir among them. The controller's single-role container passes its own
 	// memory-backed private directory: that pod runs one role, so no other role is there to write
 	// it.
-	tag := cfg.leakCheckTag
-	if tag == "" {
-		tag = os.Getenv(leakguard.TagVariable)
-	}
 	buildDir := cfg.PrivateDir
 	if cfg.RolesDir != "" {
 		buildDir = filepath.Join(cfg.RolesDir, RoleHomesDir)
 	}
-	check := newCheckInstall(tag, cfg.LeakCheckDir, buildDir, guard.starter())
+	check := newCheckInstall(os.Getenv(leakguard.TagVariable), cfg.LeakCheckDir, buildDir, guard.starter())
 	if cfg.RolesDir == "" {
 		return []*manager{{
 			cfg: cfg, role: cfg.Role, token: cfg.Token, private: cfg.PrivateDir, launcherID: randomID(),
@@ -443,14 +389,9 @@ func newManagers(cfg Config, guard *pidGuard) ([]*manager, error) {
 	return managers, nil
 }
 
-// serveUntil serves one role's daemon connections until ctx ends, reconnecting between them, a
-// pause apart (defaultReconnectDelay, or the configuration's reconnectDelay where a test sets
-// one), and stops that role's child when it does.
+// serveUntil serves one role's daemon connections until ctx ends, reconnecting between them, and
+// stops that role's child when it does.
 func (m *manager) serveUntil(ctx context.Context, address string) error {
-	delay := m.cfg.reconnectDelay
-	if delay == 0 {
-		delay = defaultReconnectDelay
-	}
 	for {
 		err := m.serve(ctx, address)
 		if ctx.Err() != nil {
@@ -462,7 +403,7 @@ func (m *manager) serveUntil(ctx context.Context, address string) error {
 		case <-ctx.Done():
 			m.stopActive()
 			return ctx.Err()
-		case <-time.After(delay):
+		case <-time.After(reconnectDelay):
 		}
 	}
 }
@@ -1259,7 +1200,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	// received: body was marshalled from it above, and the change is made to this call's copy of
 	// the frame with its argv copied (resumeArgv), so the caller's frame is not changed either.
 	if command.ResumeSession != "" {
-		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL, m.cfg.resumeLookup)
+		file, err := sessionByID(ctx, env, command.ResumeSession, clientURL)
 		if err != nil {
 			return abandon(err)
 		}
@@ -1272,11 +1213,10 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	if keeper, err = newClaudeKeeper(env, command.ResumeFile, clientURL, m.stderr); err != nil {
 		return abandon(err)
 	}
-	keeper.takeSeams(m.cfg)
 	recreated := false
 	var sessions *ompsessions.Conn
 	if command.ResumeFile != "" {
-		if recreated, sessions, err = resumable(ctx, issueEnv, command.ResumeFile, clientURL, m.cfg.resumeLookup, m.stderr); err != nil {
+		if recreated, sessions, err = resumable(ctx, issueEnv, command.ResumeFile, clientURL, m.stderr); err != nil {
 			return abandon(err)
 		}
 	}
@@ -1291,7 +1231,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 	env = mergeEnv(env, []string{WorkspaceRecreatedVariable + "=" + strconv.FormatBool(recreated)})
 	// The pod's own test database: the DSN this launcher serves, over whatever the daemon's start
 	// command carried, and no such variable at all when this launcher serves none (testPGEnv).
-	env = testPGEnv(env, m.cfg.TestPostgres, m.cfg.fixedRoot())
+	env = testPGEnv(env, m.cfg.TestPostgres)
 	// A start may name the credential its role's gh files must hold: its sender names it when it
 	// has just written that credential into the role's Secret, so the child starts only once the
 	// kubelet's projection holds it, and its first push or comment is never made as the App the
@@ -1413,9 +1353,9 @@ func (m *manager) ghRoot(env []string) string {
 	return shimwire.EnvValue(env, "LEGION_GH_OWNERS_DIR")
 }
 
-// defaultCredentialPoll is how often a start's wait reads its role's gh files
-// (awaitGitHubCredential); a test gives its own launcher a shorter one (Config.credentialPoll).
-const defaultCredentialPoll = time.Second
+// credentialPoll is how often a start's wait reads its role's gh files (awaitGitHubCredential); a
+// test shortens it.
+var credentialPoll = time.Second
 
 // errConnectionEnded is credentialEnded's answer for a start whose connection ended before its
 // child started (startMark.connectionEnded).
@@ -1463,9 +1403,8 @@ func (m *manager) credentialEnded(generation uint64, want shimwire.LauncherGitHu
 	return nil
 }
 
-// awaitGitHubCredential waits, reading every defaultCredentialPoll (or the configuration's
-// credentialPoll where a test sets one), until the role's hosts.yml that want names holds a token
-// whose SHA-256 is want's digest. It reads the file as every reader of a role's
+// awaitGitHubCredential waits, reading every credentialPoll, until the role's hosts.yml that want
+// names holds a token whose SHA-256 is want's digest. It reads the file as every reader of a role's
 // gh files does (ghconfig.DirToken): a regular file only, never itself a link, never waiting on a
 // named pipe, and no more than ghconfig.MaxFileBytes of it; Validate has refused a HostsFile that
 // is no hosts.yml under the role's gh directory. It gives up where credentialEnded answers (a stop
@@ -1490,11 +1429,7 @@ func (m *manager) awaitGitHubCredential(ctx context.Context, env []string, gener
 	}
 	expired := time.NewTimer(time.Until(mark.received.Add(time.Duration(want.WaitMs) * time.Millisecond)))
 	defer expired.Stop()
-	poll := m.cfg.credentialPoll
-	if poll == 0 {
-		poll = defaultCredentialPoll
-	}
-	tick := time.NewTicker(poll)
+	tick := time.NewTicker(credentialPoll)
 	defer tick.Stop()
 	for {
 		if err := ended(); err != nil {
@@ -1542,8 +1477,7 @@ func (m *manager) command(start shimwire.LauncherStart, env []string) (*roleProc
 	if m.namespaced {
 		stdout, stderr := m.log.writers(m.role)
 		process, err := newRoleProcess(RoleInitConfig{
-			RoleCover: m.cfg.roleCover(), Role: m.role, Generation: start.Generation, Argv: start.Argv,
-			launch:  m.cfg.roleInitLaunch,
+			RoleCover: roleCoverFor(m.cfg.RolesDir), Role: m.role, Generation: start.Generation, Argv: start.Argv,
 			MicroVM: m.cfg.MicroVM,
 		}, env, stdout, stderr)
 		if err != nil {
@@ -1934,7 +1868,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	}
 	if database.WriterAudience != "" {
 		if !m.cfg.MicroVM {
-			if err := requireTraceScope(m.cfg.traceScopeFile()); err != nil {
+			if err := requireTraceScope(); err != nil {
 				return nil, "", fmt.Errorf("generation %d: %v", generation, err)
 			}
 		}
@@ -1949,7 +1883,7 @@ func (m *manager) startSession(ctx context.Context, command shimwire.LauncherSta
 	local := ompsessions.Endpoint{SocketDir: dir, Database: database.Name, User: database.User}
 	agent := local
 	if m.namespaced {
-		agent.SocketDir = generationDir(filepath.Join(m.cfg.fixedRoot(), RolePrivateDir), generation)
+		agent.SocketDir = generationDir(filepath.Join(roleFixedRoot, RolePrivateDir), generation)
 	}
 	if err := writeCredential(filepath.Join(dir, ompsessions.DSNFileName), agent.AgentURL()); err != nil {
 		return nil, "", fmt.Errorf("write the session database URL for generation %d: %v", generation, err)
@@ -2005,8 +1939,8 @@ func endSession(proxy *sessionproxy.Proxy, dir string) {
 // only what was pushed. A workspace with no record, or a child with no workspace (the controller),
 // was not. A record that cannot be read, which an init container killed mid-write can leave, only
 // decides that notice: it is written to log and taken as no record, and the resume goes ahead.
-func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
-	sessions, err := newSessionDial(env, clientURL, lookup)
+func resumable(ctx context.Context, env []string, file, clientURL string, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
+	sessions, err := newSessionDial(env, clientURL)
 	if err != nil {
 		return false, nil, fmt.Errorf("resume session %s: %w: %v", file, shimwire.SessionStoreUnreachable, err)
 	}
@@ -2055,8 +1989,8 @@ func sessionWritten(parent context.Context, sessions sessionDial, file string) (
 // path resume that follows (resumable) dials its own and hands it to the keeper. A table that could
 // not be asked at all is shimwire.SessionStoreUnreachable; a table that answers it holds no such
 // session is shimwire.SessionGone, refused at once, so no child starts.
-func sessionByID(ctx context.Context, env []string, id, clientURL string, lookup resumeLookup) (string, error) {
-	sessions, err := newSessionDial(env, clientURL, lookup)
+func sessionByID(ctx context.Context, env []string, id, clientURL string) (string, error) {
+	sessions, err := newSessionDial(env, clientURL)
 	if err != nil {
 		return "", fmt.Errorf("resume session %s: %w: %v", id, shimwire.SessionStoreUnreachable, err)
 	}

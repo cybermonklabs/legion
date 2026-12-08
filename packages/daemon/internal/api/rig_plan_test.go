@@ -22,7 +22,6 @@ import (
 // reads the plan request (scored-runs-contracts.ts, PlanRequest) and writes the plan answer; with
 // neither it runs its own cases.
 func TestRigPlanCheck(t *testing.T) {
-	t.Parallel()
 	request, answer := os.Getenv("RIG_TEXTS_REQUEST"), os.Getenv("RIG_TEXTS_ANSWER")
 	if (request == "") != (answer == "") {
 		t.Fatalf("RIG_TEXTS_REQUEST is %q and RIG_TEXTS_ANSWER is %q: give both or neither", request, answer)

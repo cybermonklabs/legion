@@ -116,7 +116,6 @@ func issueKeyServed(t *testing.T, body []byte, name string) map[string]json.RawM
 // root and the queued root, and what holds it is `admission.blocked` beside this. An issue
 // holding a slot and an issue the line does not name are served no `waitingLine` key at all.
 func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
-	t.Parallel()
 	state := waitingLineState()
 	body := stateFrom(t, state, "10.1.24.9:4100", podClaims(DaemonAPIVersion()))
 	line, served := state.Admission.Waiting, waitingLinesServed(t, body)
@@ -154,7 +153,6 @@ func TestTheWaitingLinePlaceIsServedOnEachIssue(t *testing.T) {
 // contract below this one is served no issue carrying the field, and a caller whose pod
 // records this contract is served it on every member of the line.
 func TestTheWaitingLinePlaceIsStrippedBelowItsContract(t *testing.T) {
-	t.Parallel()
 	state := waitingLineState()
 	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(waitingLineContract-1))
 	if served := waitingLinesServed(t, behind); len(served) != 0 {
@@ -175,7 +173,6 @@ func TestTheWaitingLinePlaceIsStrippedBelowItsContract(t *testing.T) {
 // waitingLineContract is the contract whose entry in version.go added the field, and this
 // daemon's own contract is never below it: a caller at this contract is served the place.
 func TestWaitingLineContractIsTheContractThatAddedTheField(t *testing.T) {
-	t.Parallel()
 	const addedWaitingLine = 58
 	if waitingLineContract != addedWaitingLine {
 		t.Fatalf("waitingLineContract = %d, want %d, the contract whose entry in version.go added each waiting issue's place in the line",
@@ -252,7 +249,6 @@ func mergeWaitsServed(t *testing.T, body []byte) map[string]MergeWaitView {
 // is served no issue carrying the key, and a caller whose pod records this contract is served it
 // on every round that waits, with everything the round waits on.
 func TestTheMergeWaitIsStrippedBelowItsContract(t *testing.T) {
-	t.Parallel()
 	state := mergeWaitState()
 	behind := stateFrom(t, state, statePodAddr+":4100", podClaims(mergeWaitContract-1))
 	if served := mergeWaitsServed(t, behind); len(served) != 0 {
@@ -284,7 +280,6 @@ func TestTheMergeWaitIsStrippedBelowItsContract(t *testing.T) {
 // mergeWaitContract is the contract whose entry in version.go added the object, and this daemon's
 // own contract is never below it: a caller at this contract is served what the round waits on.
 func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
-	t.Parallel()
 	// The literal is a deliberate pin of the number the version.go entry that added the merge wait
 	// declares: a renumber moves it with the other sites, and the test fails while
 	// mergeWaitContract says another number.
@@ -356,7 +351,6 @@ func TestMergeWaitContractIsTheContractThatAddedTheObject(t *testing.T) {
 // for the renumber that already left five sentences behind, not a reader of every text that
 // names a contract.
 func TestTheShippedTextsNameTheWaitingLinesOwnContract(t *testing.T) {
-	t.Parallel()
 	checked := scanContractTexts(t, contractScan{
 		fields:         []string{WaitingLineField},
 		without:        []string{"retired", "stranded"},
@@ -609,7 +603,6 @@ func declarationComment(text, declares string) (start, end int, err error) {
 // the copy carries every wrapped window of the shipped texts, which internal/textcheck's
 // TestAContractNumberWrappedOntoTheNextLineYieldsItsWindow and its check of the copy hold.
 func TestTheContractScanHoldsANumberWrappedOntoTheNextLine(t *testing.T) {
-	t.Parallel()
 	stale := waitingLineContract - 1
 	for _, wrapped := range []struct {
 		shape, text string

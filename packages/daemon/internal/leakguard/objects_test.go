@@ -34,7 +34,6 @@ func tagPush(repo, pushed, destination string) PushRequest {
 // refs/tags/pushed (tagPush). A tag the destination already holds, at a ref of its own, is not
 // read again: its message names a host here, and a push of it to another ref passes.
 func TestAnAnnotatedTagsTaggerAndMessageAreRead(t *testing.T) {
-	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -108,7 +107,6 @@ func TestAnAnnotatedTagsTaggerAndMessageAreRead(t *testing.T) {
 // refs/tags/pushed (tagPush). A blob the destination holds, at a tag of its own, is not read
 // again: it names a host here, and a push of it to another ref passes.
 func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
-	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -270,7 +268,6 @@ func TestABlobOrATreeARefOrATagIsAtIsRead(t *testing.T) {
 // names nothing, whose own author names a host, is refused for its author once: the merge's
 // author is read as its author record, and no header record reads it again.
 func TestAMergeOfASignedTagHasItsMergetagRead(t *testing.T) {
-	t.Parallel()
 	if _, err := exec.LookPath("ssh-keygen"); err != nil {
 		t.Skip("no ssh-keygen on this machine, which git signs a tag with under gpg.format=ssh")
 	}

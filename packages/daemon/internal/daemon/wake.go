@@ -111,12 +111,8 @@ func (w *workflowRuntime) tickWakes(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			now := w.clockNow().UTC()
-			w.wakeTick(ctx, now, first)
+			w.wakeTick(ctx, w.clockNow().UTC(), first)
 			first = false
-			if w.wakeTicked != nil {
-				w.wakeTicked(now)
-			}
 		}
 	}
 }

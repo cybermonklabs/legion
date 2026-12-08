@@ -28,7 +28,6 @@ func waitingLineFieldsServed(t *testing.T, body []byte) map[string]map[string]st
 // one that holds no slot: the view carries a pointer so that the value is a value and not an
 // absence (WaitingLineView.HoldsSlot).
 func TestWaitingLinePartAndKeyAreServedOnTheWire(t *testing.T) {
-	t.Parallel()
 	state := waitingLineState()
 	body := stateFrom(t, state, statePodAddr+":4100", podClaims(DaemonAPIVersion()))
 	served := waitingLineFieldsServed(t, body)

@@ -23,7 +23,6 @@ import (
 // retry reach the agent and are answered 200, and the pod update is answered 404 NO_POD by this
 // daemon, which runs no pod update rounds.
 func TestWhilePausedTheAgentDoorRefusesResumeAndRetryAndStillStopsAndSuspends(t *testing.T) {
-	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	grant := h.controllerSession()
 	// The implementer the controller suspended, which its resume would lift, and the tester its

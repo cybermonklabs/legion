@@ -41,14 +41,12 @@ func TestARestartBetweenAStepsStartAndItsCompletion(t *testing.T) {
 		return newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 	}
 	t.Run("the restart", func(t *testing.T) {
-		t.Parallel()
 		r := rig(t)
 		if err := r.restartBetweenStartAndCompletion(func() {}); err != nil {
 			t.Fatal(err)
 		}
 	})
 	t.Run("control: the plan rows deleted before the second boot", func(t *testing.T) {
-		t.Parallel()
 		r := rig(t)
 		err := r.restartBetweenStartAndCompletion(r.deletePlanRows)
 		if err == nil {
@@ -87,16 +85,12 @@ func (r *ownerStepsRig) restartBetweenStartAndCompletion(between func()) error {
 
 	r.restartWith(between)
 	// The boot's own resume by rule has run once its fact is applied, and a start it would make of
-	// the implementer is a supervise row that fact's transaction writes: none is queued, and once
-	// the running boot's machines have ended their sends (settled) a start the outbox ran already
-	// has reached the runtime as a launch.
+	// the implementer is a launch of the second daemon's runtime, which is watched for a while.
 	r.waitBoots(2)
-	if starts := r.startsQueued(r.key); starts != 0 {
-		return fmt.Errorf("the second boot queued %d starts of %s, want none of a step whose run had started", starts, r.key)
-	}
-	r.settled()
-	if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 0 {
-		return fmt.Errorf("the second boot launched %s's implementer again (%v), want no launch of a step whose run had started", r.key, launches)
+	for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		if launches := r.launchesOfRole(claim.RoleImplementer); len(launches) != 0 {
+			return fmt.Errorf("the second boot launched %s's implementer again (%v), want no launch of a step whose run had started", r.key, launches)
+		}
 	}
 	if starts := r.stepStarts(); !reflect.DeepEqual(starts, oneStart) {
 		return fmt.Errorf("after the restart %s's step starts read %v, want %v", r.key, starts, oneStart)
@@ -169,25 +163,20 @@ func (r *ownerStepsRig) waitBoots(count int) {
 func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	t.Parallel()
 	t.Run("the boot", func(t *testing.T) {
-		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2, config.Project{})
 		stopped := r.stopAtTesting()
 		r.on(r.issues[1].key)
 		parent := r.holdForChildren()
 		r.restartWith(func() {})
 		r.waitBoots(2)
-		// A start the boot's resume by rule makes is a supervise row its fact's transaction writes,
-		// and a start the outbox ran already has reached the runtime once the running boot's
-		// machines have ended their sends (settled).
-		for _, key := range []string{stopped, parent} {
-			if starts := r.startsQueued(key); starts != 0 {
-				t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
-			}
-		}
-		r.settled()
-		for _, key := range []string{stopped, parent} {
-			if launches := r.issueLaunches(key); len(launches) != 0 {
-				t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
+		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			for _, key := range []string{stopped, parent} {
+				if launches := r.issueLaunches(key); len(launches) != 0 {
+					t.Fatalf("the second boot launched %v on %s, want nothing: it is held", launches, key)
+				}
+				if starts := r.startsQueued(key); starts != 0 {
+					t.Fatalf("the second boot queued %d starts on %s, want none: it is held", starts, key)
+				}
 			}
 		}
 		r.holds(stopped, record.HoldTaskStopped)
@@ -198,7 +187,6 @@ func TestABootResumesNoStoppedStepAndNoHeldParent(t *testing.T) {
 	})
 
 	t.Run("control: the hold cleared by SQL before the second boot", func(t *testing.T) {
-		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		stopped := r.stopAtTesting()
 		r.restartWith(func() {

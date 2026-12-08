@@ -47,7 +47,6 @@ func completionKeys(t *testing.T, h *harness, key string) []string {
 // fail naming another step, after the workflow refused the first, is a fact of its own; a fail
 // naming none keeps today's key.
 func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
-	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	tester := newLiveClaim(t, h, "LEGION-208", claim.RoleTester)
@@ -101,7 +100,6 @@ func TestAFailedStepNamesTheStepItReturnsTo(t *testing.T) {
 // returnTo is refused, whatever its verdict, and nothing is recorded. Control: the same report
 // without it is taken.
 func TestACheckReportNamesNoStepToReturnTo(t *testing.T) {
-	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Done)
 	seedCheck(t, h, "LEGION-208", claim.RoleTester, false, false)

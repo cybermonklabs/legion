@@ -18,7 +18,6 @@ import (
 // kind too. Here the counter knows the read's token as installation 77's, and GitHub's answer
 // names the core counter.
 func TestALeakCheckReadCountsUnderTheLeakCheckCallerKind(t *testing.T) {
-	t.Parallel()
 	counter := githubrate.NewCounter()
 	counter.Register(sourceToken, "77")
 	githubrest.SetTransport(counter.Transport(nil))

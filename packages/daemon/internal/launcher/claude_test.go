@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/sjawhar/envoy/lockwaittest"
 
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
@@ -205,23 +204,14 @@ func TestAClaudeResumeRestoresBeforeTheChildStartsAndNeverShortensALongerFile(t 
 }
 
 // A fresh transcript is saved as it grows, and only up to its last newline: a line Claude Code has
-// begun and not finished is never in the table, and joins it once finished. The keeper's periodic
-// passes are read by their end (Config.keeperSaved): the second pass to end after the row holds
-// the first line began after the pass that saved it, which read the half line and left it out.
+// begun and not finished is never in the table, and joins it once finished.
 func TestAClaudeSaveEndsAtANewline(t *testing.T) {
 	t.Parallel()
-	saved := make(chan struct{}, 1)
-	c := newClaudeRig(t, Config{keeperSaved: func() {
-		select {
-		case saved <- struct{}{}:
-		default:
-		}
-	}})
+	c := newClaudeRig(t, Config{})
 	c.launch(1, "exec sleep 600", false)
 	write(t, c.transcript, "{\"n\":1}\n{\"n\":", time.Now())
 	c.awaitRow(c.transcript, "{\"n\":1}\n")
-	testwait.Receive(t, "a save pass of the keeper to end", saved)
-	testwait.Receive(t, "the save pass after it to end", saved)
+	time.Sleep(saveInterval + saveInterval/2)
 	if got, _ := c.row(c.transcript); got != "{\"n\":1}\n" {
 		t.Fatalf("with a line half written the table holds %q, want the lines before it alone", got)
 	}
@@ -316,9 +306,7 @@ func TestAClaudeResumeIsToldWhetherItsWorkspaceWasRecreatedSinceTheLastSave(t *t
 // A fresh transcript is marked saved only once the table holds it, which is what claude-envoy
 // waits for before the daemon records it: while the session database refuses the save, here by
 // holding a lock the save waits on, no marker is written and the child runs on; once the save
-// commits the marker follows. The save's wait is read where the server holds it, a backend of the
-// session database waiting for the lock on omp_session_files (lockwaittest.WaitingOn), on a
-// connection of the test's own outside the transaction that holds it.
+// commits the marker follows.
 func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 	t.Parallel()
 	c := newClaudeRig(t, Config{})
@@ -346,17 +334,7 @@ func TestAClaudeSaveMarksAFreshTranscriptOnlyAfterItsFirstCommit(t *testing.T) {
 		t.Fatal(err)
 	}
 	write(t, c.transcript, "{\"n\":1}\n", time.Now())
-	watcher, err := pgx.Connect(ctx, dsn)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = watcher.Close(context.Background()) })
-	testwait.Eventually(t, "the keeper's save to wait for the lock on omp_session_files", func() bool {
-		var waiting bool
-		err := watcher.QueryRow(ctx, `select exists (select 1 from pg_locks where relation = 'omp_session_files'::regclass and `+
-			lockwaittest.WaitingOn("relation")+`)`).Scan(&waiting)
-		return err == nil && waiting
-	})
+	time.Sleep(saveInterval + saveInterval/2)
 	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("the transcript was marked saved while no save could commit (%v)", err)
 	}
@@ -474,7 +452,7 @@ func processRig(t *testing.T) (g *rig, kill func()) {
 		t.Fatal(err)
 	}
 	command := exec.Command(self, reentry(t, "TestLauncherProcess")...)
-	command.Env = reentryEnv(os.Environ(), launcherProcessEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(),
+	command.Env = append(os.Environ(), launcherProcessEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(),
 		"LEGION_LAUNCHER_TEST_PRIVATE="+private, "LEGION_LAUNCHER_TEST_TOKEN="+token)
 	// The launcher's output goes to a file rather than a pipe: its child inherits it, and a pipe
 	// would hold the launcher's Wait open for as long as the child outlives the launcher.

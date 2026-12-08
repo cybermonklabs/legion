@@ -171,7 +171,6 @@ func taskStates(t *testing.T, h *harness) map[string]record.PlanTask {
 // claim with no phase start while another task runs (its control: restartWorkedPhase reading the
 // held task only for an issue that stands held, under which that case applies no retry).
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsRole(t *testing.T) {
-	t.Parallel()
 	controllersRetry := func(t *testing.T, h *harness, _ claim.Token) *httptest.ResponseRecorder {
 		return askAgentAction(t, h, "/legion/v1/agents/retry", "LEGION-209", claim.RoleReviewer)
 	}

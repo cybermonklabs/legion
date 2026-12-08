@@ -30,7 +30,6 @@ import (
 // parent ran out of attempts (CHILD_RELEASE_STALLED) and for the one the recovery of an unread
 // repository will not record, since its chain stops at a parent in backlog.
 func TestASubArchitectsStalledReleaseIsToldOnItsOwnIssue(t *testing.T) {
-	t.Parallel()
 	const root, own = "LEGION-208", "LEGION-209"
 	stalledOn := func(t *testing.T, h *harness, issue string) []string {
 		t.Helper()

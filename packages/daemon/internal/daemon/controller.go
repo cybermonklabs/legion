@@ -81,9 +81,6 @@ type controllerKeeper struct {
 	// turnBound is `controller_turn_bound_minutes`, 0 for the rule off
 	// (config.Config.ControllerTurnBound).
 	turnBound time.Duration
-	// kept, when not nil, is called after each keep of run's loop (plan.controllerKept); nil, in
-	// production, calls nothing.
-	kept func()
 }
 
 // newControllerKeeper is the keeper of project's controller, with the wait before its first retry
@@ -103,9 +100,6 @@ func (k *controllerKeeper) run(ctx context.Context, every time.Duration) {
 	for {
 		if err := k.keep(); err != nil && ctx.Err() == nil {
 			k.log.Error("controller: keep the daemon's controller running", "claim", k.token(), "error", err)
-		}
-		if k.kept != nil {
-			k.kept()
 		}
 		select {
 		case <-ctx.Done():
@@ -398,9 +392,6 @@ func watchController(ctx context.Context, st *store.Store, cfg config.Config, p 
 				}
 				logged = time.Now()
 			}
-		}
-		if p.controllerSweepPass != nil {
-			p.controllerSweepPass()
 		}
 		select {
 		case <-ctx.Done():

@@ -68,7 +68,7 @@ func TestALauncherWhoseTestBinaryIsKilledEndsAndDialsNoMore(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = output.Close() })
 	run := exec.Command(self, "-test.run=^TestALauncherWhoseTestBinaryIsKilledEndsAndDialsNoMore$", "-test.count=1", "-test.v")
-	run.Env = reentryEnv(os.Environ(), orphanHelperEnv+"="+report, "TMPDIR="+dir)
+	run.Env = append(os.Environ(), orphanHelperEnv+"="+report, "TMPDIR="+dir)
 	run.Stdout, run.Stderr = output, output
 	if _, err := run.StdinPipe(); err != nil {
 		t.Fatal(err)

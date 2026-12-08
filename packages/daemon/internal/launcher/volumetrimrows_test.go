@@ -1793,14 +1793,18 @@ func TestASwitchOffWhoseBoundPanicsSendsNoOlderReportInItsPlace(t *testing.T) {
 	}
 	// The trimmer ends, or, where run took the held report for the last one, waits to try it: a
 	// try is offered so that such a copy sends it.
-	offerSettingsTicksUntil(t, f, "the trimmer's loop to end", func() bool {
+	deadline := time.Now().Add(beforeDeadline(t))
+	for ended := false; !ended && time.Now().Before(deadline); {
 		select {
 		case <-done:
-			return true
+			ended = true
 		default:
-			return false
+			if at, waiting := f.ticks.live(volumeSettingsWait); waiting {
+				f.ticks.offer(t, at, 200*time.Millisecond)
+			}
+			time.Sleep(testwait.Poll)
 		}
-	})
+	}
 	if sent := f.reports(); len(sent) != 0 {
 		t.Errorf("the trimmer sent %d reports after its last report's bound panicked, the first with the stop reason %q, want none: the sweep report it held is no last report", len(sent), sent[0].StopReason)
 	}

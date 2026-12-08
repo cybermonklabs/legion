@@ -24,7 +24,6 @@ import (
 // nothing stays held, and the operator's listing, which changes nothing, still answers
 // (LEGION-650).
 func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := SpawnRequest{Tree: "LEGION-208", Issue: "LEGION-209", Role: claim.RoleImplementer, Prompt: "Reply ready and wait."}
@@ -92,7 +91,6 @@ func TestTheOperatorsRequestsThatWouldChangeAClaimAreRefusedOnceTheStopHasBegun(
 // A claim stays held while any route decides it: a suspension and a close can decide one claim at
 // once, and the first to return must not end the other's hold (LEGION-650).
 func TestAClaimStaysHeldWhileAnyRouteDecidesIt(t *testing.T) {
-	t.Parallel()
 	d := NewRouteDecisions()
 	const a, b claim.Token = "legion-legion-legion-208-architect", "legion-legion-legion-209-implementer"
 	first := d.begin([]claim.Token{a})
@@ -136,7 +134,6 @@ func (r *heldAtRelease) Release(ctx context.Context, k runtime.Known) error {
 // over its own. Another tree's claims are not held, and nothing is once the route returns
 // (LEGION-650).
 func TestTheOperatorsCloseHoldsTheTreesClaimsFromBeforeTheRootsClose(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	workers := []claim.Token{"legion-legion-legion-209-implementer", "legion-legion-legion-210-tester"}
 	elsewhere := claim.Token("legion-legion-legion-301-implementer")

@@ -24,7 +24,6 @@ import (
 // role a single launch after its reset. The controller's retry sends supervise.RequestAskedRetry,
 // which no `OneAttemptLeft` reaches, and this holds it there.
 func TestAResetOfAFailedCheckRoleGivesItsWholeBudgetAtEveryDoor(t *testing.T) {
-	t.Parallel()
 	doors := append([]freshSessionDoor{
 		{"the operator's retry", supervise.SuspendedByOperator, func(t *testing.T, h *harness, issue string, role claim.Role, _ http.Header) *httptest.ResponseRecorder {
 			t.Helper()

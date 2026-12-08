@@ -29,7 +29,7 @@ import (
 // arrived: it is the process's pacing, which the rows hold to the pause the answer asked for, and
 // no bound of the test's.
 func TestTheIdleRigRoleProcessRegistersThroughABusyListener(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets environment variables of the whole process (t.Setenv in idleRigBusyListener.start).
 	subscribe := func(p *idleRigRoleProcess) error { return p.subscribe(nil) }
 	claimRole := func(p *idleRigRoleProcess) error { return p.claimRole() }
 	const (
@@ -109,9 +109,7 @@ type idleRigBusyListener struct {
 }
 
 // start serves the listener until t ends and answers a role process whose ENVOY_URL names it,
-// built as the role process builds itself, with an environment and an argv of its pod's shape. The
-// environment is the process's own (newIdleRigRoleProcess's getenv), not the test process's, so the
-// rows run beside the package's other tests.
+// built as the role process builds itself, with an environment and an argv of its pod's shape.
 func (l *idleRigBusyListener) start(t *testing.T) *idleRigRoleProcess {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -130,11 +128,13 @@ func (l *idleRigBusyListener) start(t *testing.T) *idleRigRoleProcess {
 		idleRigBusyListenerLands(w, r, p)
 	}))
 	t.Cleanup(server.Close)
-	env := map[string]string{
+	for name, value := range map[string]string{
 		"LEGION_SANDBOX": "pod-1", "LEGION_ISSUE": "", "LEGION_ROLE": "implementer", "LEGION_GENERATION": "1",
 		"LEGION_DAEMON_URL": "http://127.0.0.1:1", "ENVOY_URL": server.URL, "ENVOY_NATS_URL": "nats://127.0.0.1:1",
+	} {
+		t.Setenv(name, value)
 	}
-	p, err := newIdleRigRoleProcess("http://127.0.0.1:1", []string{"legion", "--connect", "tcp://127.0.0.1:1"}, getenvOf(env))
+	p, err := newIdleRigRoleProcess("http://127.0.0.1:1", []string{"legion", "--connect", "tcp://127.0.0.1:1"})
 	if err != nil {
 		t.Fatal(err)
 	}

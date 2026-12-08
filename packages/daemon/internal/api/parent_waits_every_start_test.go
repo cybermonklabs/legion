@@ -37,7 +37,6 @@ func inEngineFact(t *testing.T, h *harness, engine *workflow.Engine, fn func(ctx
 // dispatch://INFRA-3320/artifact/verification-md#b-k12 runs here, beside internal/admit's and
 // internal/daemon's test of the same name, and #b-k13 runs in TestParentWaitsHoldsNoSlotAndComesBack.
 func TestParentWaitsHoldsEveryPhaseStart(t *testing.T) {
-	t.Parallel()
 	t.Run(staleCompletionAfterTheReturn, staleTesterCompletionAfterTheReturn)
 }
 

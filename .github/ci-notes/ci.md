@@ -3480,12 +3480,8 @@ two prompt probes of agentmodels_omp_test.go. They left daemon-go in
 dispatch://INFRA-1413: the pack reads bun.lock and the two plugin packages, and the
 agent-model probe stages skills/, so that filter named the lockfile and skills/, and a change
 to either ran the daemon's whole Go suite. Here they run on their own inputs, and the
-daemon-go race legs leave them out of their groups' -run: internal/daemon's groups file names
-them under `elsewhere`, which .github/scripts/ci_job_reads.py holds to PLUGIN_PACK_TESTS, the
-list it builds this job's step text from. The race step passes no -skip, because beside a
-group's -run one made the testing package compile that -run again for every test and subtest
-([ci-job-daemon-go.md](ci-job-daemon-go.md#why-the-race-step-passes-go-test-no-skip-pattern));
-the plain step keeps its -skip, since it passes no -run and its one pattern stays compiled.
+daemon-go race step skips them by name (.github/scripts/ci_job_reads.py's PLUGIN_PACK_TESTS
+builds both steps' text).
 
 ## The private-names-port job, and the closure it took off the test filter
 

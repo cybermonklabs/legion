@@ -39,7 +39,6 @@ func keyedTester(t *testing.T, h *harness, keyed claim.Token) {
 // launching, so the spawn is refused as one of a launched claim and launches nothing. A route that
 // derived the role's own token would create and launch `…-tester`, a claim that runs no step.
 func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("spawn the tree's architect = %d; body %s", recorder.Code, recorder.Body)
@@ -75,7 +74,6 @@ func TestAnOperatorsSpawnOfARoleReachesTheClaimOfItsStepsAgent(t *testing.T) {
 // it is launching, so the fresh session is refused naming it. A route that derived the role's own
 // token would answer that it supervises no claim `…-tester`.
 func TestTheControllersFreshSessionOfARoleNamesTheClaimOfItsStepsAgent(t *testing.T) {
-	t.Parallel()
 	h := freshSessionHarness(t, &phaseRestarter{})
 	keyed, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	keyedTester(t, h, keyed)
@@ -129,7 +127,6 @@ func wantUntouched(t *testing.T, h *harness, want supervise.Claim) {
 // row's claim would spawn ACME's claim, rewriting its project, session and state (store's
 // AdmitClaim), and would tell the controller this daemon supervises no such claim.
 func TestAStepRowOfAnotherProjectsIssueNamesThisDaemonsOwnClaim(t *testing.T) {
-	t.Parallel()
 	local, err := claim.NewToken(testProject, "ACME-7", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +208,6 @@ func (p phasesReadTwice) Phases(ctx context.Context, tx pgx.Tx, issue string) ([
 // it, and a route that read the step again to word its answer would answer 500. The control is
 // the same spawn with nothing moving: it launches key a's agent as the tester.
 func TestAnOperatorsSpawnWhoseStepMovesUnderItLaunchesNothing(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		moves bool
@@ -278,7 +274,6 @@ func (s afterCreatingClaim) Create(ctx context.Context, c supervise.Claim, promp
 }
 
 func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	const route = "/legion/v1/operator/claims"
 	if got := h.operator(http.MethodPost, route, spawnBody()); got.Code != http.StatusCreated {
@@ -321,7 +316,6 @@ func TestARefusedSpawnDoesNotRetireTheClaimAnotherSpawnLaunched(t *testing.T) {
 // is recorded. Refused by the workflow alone, after the route's read of GitHub, the completion
 // would leave that pull request recorded behind an answer that it changed nothing.
 func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *testing.T) {
-	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -359,7 +353,6 @@ func TestACompletionFromAClaimThatDoesNotWorkItsStepRecordsNoPullRequest(t *test
 // HANDOFF_NOT_THE_STEPS_WORKER, GitHub is asked nothing and no pull request is recorded. A route
 // that read the row's raw Claim ("") would find no worker and record the pull request.
 func TestACompletionFromANumberedAgentOfAStepWithNoClaimRecordsNoPullRequest(t *testing.T) {
-	t.Parallel()
 	github := newHandoffGitHub(t)
 	h := newWorkflowHandoffHarness(t, github, io.Discard)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)

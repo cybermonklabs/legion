@@ -32,12 +32,11 @@ const sandboxNamespace = "legion"
 // its `createPod`) rebuilt over HTTP rather than over client-go's object trackers.
 //
 // The controller stand-in is opt-in. run reconciles pods and Services. runSuspensionOnly
-// acknowledges Suspended Sandboxes with no pod, but changes no pods or Services. Either passes over
-// every object at once after each write the API stores, and at issueSandboxControllerTick besides
-// (loop). With neither, the API serves the daemon's requests without reconciling. Each Sandbox
-// stands for the disk of the pod it would have, since an issue pod's disk is its own generic
-// ephemeral volume whose claim the pod owns: only a foreground delete, which garbage collection
-// carries through the pod to the claim, takes it.
+// acknowledges Suspended Sandboxes with no pod, but changes no pods or Services. With neither,
+// the API serves the daemon's requests without reconciling. Each Sandbox stands for the disk
+// of the pod it would have, since an issue pod's disk is its own generic ephemeral volume
+// whose claim the pod owns: only a foreground delete, which garbage collection carries
+// through the pod to the claim, takes it.
 //
 // What it serves is the subset the runtime uses: the Sandboxes, pods, Services and Secrets of one
 // namespace, each resource listable, watchable (with client-go's watch-list semantics: the initial
@@ -82,10 +81,6 @@ type issueSandboxAPI struct {
 	// the API already answers the write that event carries.
 	hold    func(resource string, event kubeEvent) bool
 	release <-chan struct{}
-	// changed wakes the controller stand-in (loop) at each write the API stores (putLocked,
-	// deleteLocked), so it passes over the change at once rather than at its next tick. One
-	// waiting signal is enough: a pass reads every object.
-	changed chan struct{}
 }
 
 // holdWatches has every watch hold at the first event hold picks until release is closed, and
@@ -134,8 +129,7 @@ func kubeResourceOf(name string) (kubeResource, bool) {
 // It serves nothing of itself: a caller mounts it on a server of its own, or calls serve.
 func newIssueSandboxAPI(sandboxes ...map[string]any) *issueSandboxAPI {
 	a := &issueSandboxAPI{objects: map[string]map[string]map[string]any{},
-		watches: map[string][]chan kubeEvent{}, disks: map[string]bool{}, deletes: map[string]metav1.DeleteOptions{},
-		changed: make(chan struct{}, 1)}
+		watches: map[string][]chan kubeEvent{}, disks: map[string]bool{}, deletes: map[string]metav1.DeleteOptions{}}
 	for _, r := range kubeResources {
 		a.objects[r.resource] = map[string]map[string]any{}
 	}
@@ -211,30 +205,18 @@ func (a *issueSandboxAPI) runSuspensionOnly(t *testing.T) func() {
 	return a.loop(t, a.reportSuspensions)
 }
 
-// issueSandboxControllerTick is how often the controller stand-in passes over the API's objects
-// when no write wakes it (issueSandboxAPI.changed): a test that edits the objects in place, or a
-// hook a test sets once the stand-in runs, is reconciled within it. Every write the API stores
-// wakes a pass at once, so a pass at a tick finds nothing to do but in those cases, and a pass
-// over every object, a hundred times a second, was most of the stand-in's work.
-const issueSandboxControllerTick = 100 * time.Millisecond
-
-// loop runs pass once at its start, at once after each write the API stores, and at every
-// issueSandboxControllerTick besides, until t ends or the stop function it returns is called.
 func (a *issueSandboxAPI) loop(t *testing.T, pass func()) func() {
 	t.Helper()
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		tick := time.NewTicker(issueSandboxControllerTick)
+		tick := time.NewTicker(10 * time.Millisecond)
 		defer tick.Stop()
-		pass()
 		for {
 			select {
 			case <-stop:
 				return
-			case <-a.changed:
-				pass()
 			case <-tick.C:
 				pass()
 			}
@@ -586,18 +568,12 @@ func (a *issueSandboxAPI) deleteLocked(resource, name string) {
 	a.notifyLocked(resource, kubeEvent{Type: "DELETED", Object: object})
 }
 
-// notifyLocked tells every watcher of resource of a write the API stored (putLocked,
-// deleteLocked), and wakes the controller stand-in to pass over it (changed).
 func (a *issueSandboxAPI) notifyLocked(resource string, event kubeEvent) {
 	for _, watch := range a.watches[resource] {
 		select {
 		case watch <- event:
 		default:
 		}
-	}
-	select {
-	case a.changed <- struct{}{}:
-	default:
 	}
 }
 

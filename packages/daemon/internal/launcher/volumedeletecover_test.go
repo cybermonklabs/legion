@@ -89,11 +89,11 @@ func plantReplacedBait(t *testing.T, cover RoleCover, system string, at time.Tim
 // from that list is this case naming the path that left and that case naming the bait that went,
 // and a path added to it is this case naming the path that arrived with no bait planted under
 // it. The cover is the pod's own, written out as the worker image lays it out, with the
-// launcher's own construction of it read back beside it (Config.roleCover).
+// launcher's own construction of it read back beside it (roleCoverFor).
 func TestTheCoverNamesEveryPathARolesNamespaceReplaces(t *testing.T) {
 	t.Parallel()
 	cover := podCover()
-	if built := (Config{RolesDir: cover.RolesDir}).roleCover(); built != cover {
+	if built := roleCoverFor(cover.RolesDir); built != cover {
 		t.Errorf("the launcher builds the cover %+v for an issue pod, want the layout of the worker image, %+v", built, cover)
 	}
 	want := roleReplacedBait(cover, "/")

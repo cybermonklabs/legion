@@ -219,7 +219,8 @@ func transferredRepositories() *repositories {
 func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := workflowConfigOnWithDSN(t, workflowNATS(t), pool.Config().ConnString(), liveTreeBoard)
+	cfg := workflowConfigOn(t, workflowNATS(t), liveTreeBoard)
+	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.RepositoryRenames = ghrepo.MustRenames(ghrepo.MustRename(renameFrom, "CyberMonkLabs/Legion"))
 	p := cfg.Project
 	seedRenameRecords(t, pool, p,
@@ -293,7 +294,8 @@ func TestTheBootWritesEachRenamesNewNameOverItsOldOnce(t *testing.T) {
 func TestARenameWriteThatFailsIsLoggedAndTheNextBootWritesIt(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := workflowConfigOnWithDSN(t, workflowNATS(t), pool.Config().ConnString(), liveTreeBoard)
+	cfg := workflowConfigOn(t, workflowNATS(t), liveTreeBoard)
+	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.RepositoryRenames = transferredLegion
 	p := cfg.Project
 	refused, written := p+"-5", p+"-7"

@@ -1,8 +1,7 @@
 # The plugin-pack job: the three tests of internal/daemon in PLUGIN_PACK_TESTS, which the
-# daemon-go race legs leave out of their groups' -run (the groups file's `elsewhere`) - the one
-# that packs the two plugin releases and loads them, and the two prompt probes of
-# agentmodels_omp_test.go, one of which stages the prompts this checkout ships as the release
-# stages them. The step runs those tests alone,
+# daemon-go race step skips by name - the one that packs the two plugin releases and loads
+# them, and the two prompt probes of agentmodels_omp_test.go, one of which stages the prompts
+# this checkout ships as the release stages them. The step runs those tests alone,
 # and compiles the package they are in to do it, so this filter is that package's whole test
 # closure as well as what the three read: the two plugin packages, what their prepack builds
 # each bundle from, skills/, and the lockfile the frozen install reads. The job exists for

@@ -42,7 +42,6 @@ func buildBytecodeLauncher(buildBody string) string {
 // and the --build-bytecode run, each on the install's own copy under ServedInstall.BuildDir. No
 // install leaves anything under its build directory.
 func TestBytecodePairInstallPaths(t *testing.T) {
-	t.Parallel()
 	const cacheTag = "cpython-313"
 	pycName, sumsName := bytecodeNames(cacheTag)
 	pycBytes := []byte("synthetic checked hash-based bytecode\n")
@@ -248,7 +247,6 @@ func within(path, root string) bool {
 // build's pair and lands it byte for byte, a role's shim holds the install to it (Installed), and
 // a guarded call runs it, never the forged module.
 func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testing.T) {
-	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)
@@ -357,7 +355,6 @@ func TestBytecodePairForgedIntoTheStagingDuringTheBuildIsNotTheToldPair(t *testi
 // served check's manifest digest refuses that install. TestBytecodePairInstallPaths holds both
 // runs to the install's own copy under ServedInstall.BuildDir.
 func TestBytecodePairStagedLauncherSwappedBeforeTheRunsNeverRuns(t *testing.T) {
-	t.Parallel()
 	python, tag := bytecodePython(t)
 	pycName, sumsName := bytecodeNames(tag)
 	program := bytecodeProgram("deployment", 0)

@@ -123,7 +123,6 @@ func pauseRefusalServed(t *testing.T, recorder *httptest.ResponseRecorder, targe
 // pause that held the wake. Were placedByPod to answer false for the records, the route would
 // serve every caller that states no contract this daemon's own body, the key with it.
 func TestTheReleaseRecordsPlaceACallerThatStatesNoContractByItsPod(t *testing.T) {
-	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	h.placePodCallers()
 	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)
@@ -201,7 +200,6 @@ func TestTheReleaseRecordsPlaceACallerThatStatesNoContractByItsPod(t *testing.T)
 // served the setting. Were placedByPod to answer false for it, the writer would serve every
 // caller that states no contract the setting.
 func TestAPauseUnavailableRefusalPlacesACallerThatStatesNoContractByItsPod(t *testing.T) {
-	t.Parallel()
 	offIdle := pauseCapable()
 	offIdle.Runtime.Kubernetes.IdleRelease.IdleMinutes = 0
 	h := newPauseHarness(t, offIdle)
@@ -236,7 +234,6 @@ func TestAPauseUnavailableRefusalPlacesACallerThatStatesNoContractByItsPod(t *te
 // served the pause. Were placedByPod to answer false for it, the writer would serve every caller
 // that states no contract the pause.
 func TestAProjectPausedRefusalPlacesACallerThatStatesNoContractByItsPod(t *testing.T) {
-	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	h.placePodCallers()
 	grant := h.controllerSession()

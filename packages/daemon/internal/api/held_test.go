@@ -43,7 +43,6 @@ func heldServed(t *testing.T, body []byte) (rows []HeldIssue, carried bool) {
 // claims cannot be read is no case here: the claims are the state's own snapshot (stateFor), so
 // a read that fails refuses the whole request before this is asked.
 func TestTheHeldListIsStrippedBelowItsContract(t *testing.T) {
-	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(heldContract-1))
 	wantRows, wantCarried := heldServed(t, full)
 	if !wantCarried || len(wantRows) == 0 {
@@ -95,7 +94,6 @@ func TestTheHeldListIsStrippedBelowItsContract(t *testing.T) {
 // The body a pod before the contract is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, held list and all.
 func TestTheStateServedToAPodBeforeTheHeldContractLeavesTheNextCallersStateWhole(t *testing.T) {
-	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(heldContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -112,7 +110,6 @@ func TestTheStateServedToAPodBeforeTheHeldContractLeavesTheNextCallersStateWhole
 // heldContract is the contract whose entry in version.go added the key, and this daemon's own
 // contract is never below it: a caller at this contract is served the list.
 func TestTheHeldContractIsTheContractThatAddedTheKey(t *testing.T) {
-	t.Parallel()
 	const addedHeld = 98
 	if heldContract != addedHeld {
 		t.Fatalf("heldContract = %d, want %d, the contract whose entry in version.go added `admission.held`",

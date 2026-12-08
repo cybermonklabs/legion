@@ -55,7 +55,6 @@ func writesNamingTheHost(t *testing.T, local string) []namedWrite {
 // refused by the rule pass, after the shared check cleared them and the visibility read answered
 // public.
 func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
-	t.Parallel()
 	for _, write := range writesNamingTheHost(t, noSHA) {
 		t.Run(write.name, func(t *testing.T) {
 			var asked []string
@@ -83,7 +82,6 @@ func TestANamedRuleFileRefusesAFixtureName(t *testing.T) {
 // push's commits are never read (the stand-in git on PATH, which would be asked for the commit the
 // push names, never runs). An empty pointer names no file either.
 func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		pointer []string
@@ -132,7 +130,6 @@ func TestNoRuleFileRunsNoPrivateNameRule(t *testing.T) {
 // MaxRulesFile is refused for its length, and one at the bound is read whole, so what refuses it
 // is what it holds.
 func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// content is the file's text; a case with none writes no file at all.
@@ -218,7 +215,6 @@ func TestARuleFileTheGuardCannotReadRefusesTheWrite(t *testing.T) {
 // pointer the environment holds, here one to a file that is not there, over which a guard would
 // refuse the write, changes nothing.
 func TestARuleSetChecksRecordsWithNoGuard(t *testing.T) {
-	// Not parallel: t.Setenv of RulesFileVar in the process's environment.
 	t.Setenv(RulesFileVar, filepath.Join(t.TempDir(), "absent.toml"))
 	rules := fixtureRules(t)
 	if err := rules.Check(bound(t), "the write", RefRecord("refs/heads/legion/INVENTED-1")); err != nil {
@@ -233,7 +229,6 @@ func TestARuleSetChecksRecordsWithNoGuard(t *testing.T) {
 // The secret and its pointer are spelled as the deployment spells them: a role's guard reads the
 // pointer its launch's runtime sets for the secret.
 func TestTheRuleFileVariableIsTheLaunchSecretsPointer(t *testing.T) {
-	t.Parallel()
 	for got, want := range map[string]string{
 		RulesSecret:  "LEGION_PRIVATE_NAME_RULES",
 		RulesFileVar: "LEGION_PRIVATE_NAME_RULES_FILE",

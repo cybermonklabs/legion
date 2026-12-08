@@ -42,7 +42,8 @@ const stopTickInterval = 20 * time.Millisecond
 func stoppedWorkerDaemon(t *testing.T) (*store.Pool, config.Config, overrides, *fake.Runtime) {
 	t.Helper()
 	pool := isolatedOutboxPool(t)
-	cfg := workflowConfigWithDSN(t, workflowNATS(t), pool.Config().ConnString())
+	cfg := workflowConfig(t, workflowNATS(t))
+	cfg.PostgresDSN = pool.Config().ConnString()
 	cfg.ControllerWakeInterval = stopTickInterval
 	rt := fake.NewRuntime()
 	// A pods runtime provisions each claim's workspace itself, so the daemon clones and fetches

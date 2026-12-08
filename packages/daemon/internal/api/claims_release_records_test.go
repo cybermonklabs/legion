@@ -26,7 +26,6 @@ func readRecords(token claim.Token, secret, since string) ReleaseRecordsRequest 
 // INFRA-945 R6: a pod reads its project's idle-release records with the one credential it holds —
 // its claim's — and gets back every release, resume and hold of the window it named.
 func TestClaimReleaseRecordsServeAPodTheProjectsWindow(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(bootToken, "ses_implementer")
@@ -123,7 +122,6 @@ func TestClaimReleaseRecordsServeAPodTheProjectsWindow(t *testing.T) {
 // no credential at all is the blank-field 400 every claim route answers, and a wrong secret, a
 // claim the daemon does not hold and a claim no agent has registered on are all the same 403.
 func TestClaimReleaseRecordsRefuseACallerThatCannotProveItsClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(bootToken, "ses_implementer")
@@ -146,7 +144,6 @@ func TestClaimReleaseRecordsRefuseACallerThatCannotProveItsClaim(t *testing.T) {
 // The window is the caller's to name: one missing, and one the daemon cannot read as an instant,
 // are each refused rather than answered with the whole table.
 func TestClaimReleaseRecordsRefuseAnUnreadableSince(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, bootToken := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(bootToken, "ses_implementer")

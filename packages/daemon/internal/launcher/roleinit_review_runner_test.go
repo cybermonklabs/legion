@@ -112,7 +112,7 @@ func runReviewRunner(t *testing.T, shape func(root, state string, plan *reviewRu
 		t.Fatal(err)
 	}
 	helper := exec.Command(self, "-test.run=^TestReviewRunnerHelper$")
-	helper.Env = reentryEnv(os.Environ(), reviewRunnerEnv+"="+string(encoded))
+	helper.Env = append(os.Environ(), reviewRunnerEnv+"="+string(encoded))
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -136,7 +136,6 @@ func runReviewRunner(t *testing.T, shape func(root, state string, plan *reviewRu
 // control is the same probe under a runner with no namespace, which runs in the helper's own user
 // namespace: it reads a map of its parent's, not the role's.
 func TestTheReviewClonesCommandsRunInTheRolesOwnUserNamespace(t *testing.T) {
-	t.Parallel()
 	plan, output := runReviewRunner(t, func(root, _ string, plan *reviewRunnerPlan) { plan.Plain = filepath.Join(root, "plain") })
 	read := func(file, what string) []string {
 		t.Helper()
@@ -169,7 +168,6 @@ func TestTheReviewClonesCommandsRunInTheRolesOwnUserNamespace(t *testing.T) {
 // can write in the TMPDIR role-init made. The helper first reads that the TMPDIR is not there, so
 // the row cannot pass on a directory something else made.
 func TestAReviewerFirstOnANewVolumeMakesItsScratchBeforeItsClone(t *testing.T) {
-	t.Parallel()
 	plan, output := runReviewRunner(t, func(_, state string, plan *reviewRunnerPlan) { plan.TempDir = filepath.Join(state, "scratch", "tmp") })
 	if !strings.Contains(string(output), "helper tmpdir-before=absent\n") {
 		t.Fatalf("the helper did not read the TMPDIR %s as absent before role-init, so the row proves nothing about who made it:\n%s", plan.TempDir, output)
@@ -188,7 +186,6 @@ func TestAReviewerFirstOnANewVolumeMakesItsScratchBeforeItsClone(t *testing.T) {
 // where the plan names a record for it, the probe under a runner with no namespace. It reports
 // roleWorkspace's error and exits.
 func TestReviewRunnerHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewRunnerEnv)
 	if encoded == "" {
 		return

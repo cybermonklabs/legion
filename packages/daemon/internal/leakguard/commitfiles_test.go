@@ -51,7 +51,6 @@ func pushOf(t *testing.T, held, added map[string]string, edit func(t *testing.T,
 // shows "Binary files ... differ", and a line the commit keeps of a text parent's file adds none.
 // The glob and icase pathspec settings a hook can inherit change no answer.
 func TestAFileIsBinaryByItsOwnContentAlone(t *testing.T) {
-	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	refused := []string{"notes.lock: " + leakguardtest.RulesHostClass}
 	for _, tc := range []struct {
@@ -290,7 +289,6 @@ func asked(t *testing.T, record string) []string {
 // beside a file held back for git's diff refuses the push with no numstat started. The bound here
 // is 64 bytes, and the objects the guard asks for are kept (blobRecord).
 func TestACommitsFileAboveTheBoundRefusesThePush(t *testing.T) {
-	t.Parallel()
 	big := strings.Repeat("a line of ordinary prose\n", 4)
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const line = "at " + leakguardtest.RulesHost
@@ -430,7 +428,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // standard error follows its own failure, named as its: a stand-in that writes an error: line and
 // then runs the real cat-file, which answers "<id> missing" for the blob the repository lacks.
 func TestABlobCatFileDoesNotAnswerRefusesNamingTheCommitAndThePath(t *testing.T) {
-	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
 	// read is the setup failure of the push of head onto base, under a guard whose environment
@@ -492,7 +489,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // and exits 128, refuses the push as a setup failure named by git's command, diff-tree, with its
 // standard error quoted.
 func TestAFailedNumstatRefusesNamedByGitsCommand(t *testing.T) {
-	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const failed = "LEAK CHECK SETUP ERROR: the push to origin: what the push adds could not be read: "
 	repo, base, head, destination := pushOf(t, nil,
@@ -517,7 +513,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // guard asks for are kept (blobRecord), and are the commit's object, asked first, then the
 // commit's own file alone.
 func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
-	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	repo, base, head, destination := pushOf(t,
 		map[string]string{"notes.lock": "a line of the parent\n"},
@@ -547,7 +542,6 @@ func TestAFileNoLineCanBeTakenFromIsNotAskedFor(t *testing.T) {
 // alone adds lines, and a submodule adds its path alone: it has no blob of this repository's to
 // read a line from.
 func TestAFilesRecordsCarryItsPath(t *testing.T) {
-	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)
@@ -658,7 +652,6 @@ func TestAFilesRecordsCarryItsPath(t *testing.T) {
 // handed over whole: a line split there would leave the commit's same line unmatched, and the push
 // would be refused.
 func TestACommitsLinesAreReadFromItsBlobs(t *testing.T) {
-	t.Parallel()
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	// prose is the file the changed rename moves: enough of it that git still finds the rename
 	// once the commit has added named to it, which takes half of the new file to be the old one's.
@@ -746,7 +739,6 @@ const movedFiles = 12500
 // object first, then for that file's two blobs alone, the commit's and then its parent's. The
 // trees are written with plumbing, one blob for every moved file.
 func TestACommitThatMovesThousandsOfFilesIsReadForItsLine(t *testing.T) {
-	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)

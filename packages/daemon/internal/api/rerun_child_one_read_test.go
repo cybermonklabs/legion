@@ -45,7 +45,6 @@ func (c *countingRecords) TreeIssues(ctx context.Context, tx pgx.Tx, tree string
 // ownership and again for the two judgements. Now childOfTree reads the tree once for every
 // judgement, so each architect's request is held to one read.
 func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
-	t.Parallel()
 	// underChild is an issue under statusChild that is out of the workflow: the architect of
 	// statusChild may run it again.
 	const underChild = "LEGION-300"
@@ -102,7 +101,6 @@ func TestRerunChildJudgesTheTreeFromOneRead(t *testing.T) {
 // the record takes writes todo at the sequence of its own reading of the child. No reason names an
 // operation the daemon no longer serves.
 func TestRerunChildBeforeTheDaemonTookTheBacklogSaysToWait(t *testing.T) {
-	t.Parallel()
 	wait := func(status string) string {
 		return "Dispatch shows " + status + " for LEGION-209, but the daemon has not taken that move yet. The record still shows LEGION-209 in phase planning. " +
 			"Call rerun_child again when read_record shows LEGION-209 at phase done. " +

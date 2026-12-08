@@ -118,7 +118,7 @@ const (
 	volumeFaultLimit = 3
 	// volumeSettingsWait is how often a trimmer with no settings it can run asks for settings
 	// again (awaitSettings). It is no part of how fast an operator's change reaches the pod:
-	// the launcher redials once a second (defaultReconnectDelay) and an acknowledgement is put in
+	// the launcher redials once a second (reconnectDelay) and an acknowledgement is put in
 	// force the moment it arrives (manager.applyAck), so this is only how long a pod goes on
 	// guarding nothing after the settings it may run by are already in force — ten seconds
 	// against an interval that is sixty by default, and against a volume that took hours to
@@ -207,7 +207,7 @@ type trimmer struct {
 	logf  func(format string, args ...any)
 	// volumeRoot, procRoot, cover, self and roots are the machine, each an argument so a test
 	// drives a tree of its own: VolumeRoot, "/proc", the cover each sweep's deleter builds its
-	// own namespace over (Config.roleCover of the launcher's --roles-dir), os.Getpid() and
+	// own namespace over (roleCoverFor of the launcher's --roles-dir), os.Getpid() and
 	// ReclaimableRoots in the pod.
 	volumeRoot, procRoot string
 	cover                RoleCover
@@ -355,11 +355,11 @@ const (
 //
 // It is where the trimmer contains every panic that tick does not recover (tick says why it
 // recovers at all), and it sits here because run is the whole of what the trimmer's goroutine
-// runs: serveVolumeTrim's goroutine waits for the first acknowledgement and calls run, or the
-// podTrimmer of a test's Config, and nothing else. So one recovery here holds every path of that
-// goroutine outside tick's own: the wait for settings and the held report it tries
-// (awaitSettings, flush), the interval loop's clock and lines (intervals), what tick's deferred
-// handler runs once it has recovered (fault), and the last report.
+// runs: serveVolumeTrim's goroutine waits for the first acknowledgement and calls podTrimmer,
+// which calls run, and nothing else. So one recovery here holds every path of that goroutine
+// outside tick's own: the wait for settings and the held report it tries (awaitSettings, flush),
+// the interval loop's clock and lines (intervals), what tick's deferred handler runs once it has
+// recovered (fault), and the last report.
 //
 // A panic of the work is a fault as tick's are (fault): written with its stack, kept for the next
 // report and added to the row of the kind of work it interrupted (faultRow), toward

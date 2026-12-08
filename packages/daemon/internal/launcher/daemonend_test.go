@@ -248,7 +248,7 @@ func init() {
 func runChild(t *testing.T, run, child string, timeout time.Duration) (string, int) {
 	t.Helper()
 	command := exec.Command(os.Args[0], "-test.run="+run, "-test.count=1", "-test.v", "-test.timeout="+timeout.String())
-	command.Env = reentryEnv(os.Environ(), helloWaitChildEnv+"="+child)
+	command.Env = append(os.Environ(), helloWaitChildEnv+"="+child)
 	out, err := command.CombinedOutput()
 	code := 0
 	if exit, failed := err.(*exec.ExitError); failed {

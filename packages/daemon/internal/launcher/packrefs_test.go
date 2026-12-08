@@ -19,9 +19,8 @@ func init() {
 }
 
 // packRefsHelperPlan is what the init of a row's pack is built over: the flags it would have been
-// given on the command line (PackRefsConfig), and the root the image's own paths are taken from
-// (the cover's systemRoot, which JSON does not carry), which the child must be told since it is a
-// process of its own.
+// given on the command line (PackRefsConfig), and the root the image's own paths are taken from,
+// which the child must be told since it is a process of its own.
 type packRefsHelperPlan struct {
 	Config     PackRefsConfig `json:"config"`
 	SystemRoot string         `json:"systemRoot"`
@@ -29,21 +28,23 @@ type packRefsHelperPlan struct {
 
 // packHelperLaunch is packLaunch for a test binary: it re-enters the binary as TestPackRefsHelper,
 // with what the launcher would pass on the command line carried in packRefsEnv, and the image's
-// own paths rooted where the pack's cover roots them (RoleCover.systemRoot). Each init it starts
-// is a child of t, which ends before t's own deadline (reentry).
+// own paths rooted where they are as it is called (roleSystemRoot), which it reads in t's own
+// goroutine rather than in the sweep's. Each init it starts is a child of t, which ends before t's
+// own deadline (reentry).
 //
 // A binary built with -race sleeps atexit_sleep_ms (1 s by default) before it exits, which an init
 // would spend after every git, whose end the launcher reads only once the init has gone, so a stop
 // a row times would carry that second. The helper turns the sleep off, keeping whatever else
 // GORACE asks for (roleInitHelperLaunch).
-func packHelperLaunch(t *testing.T) packLauncher {
+func packHelperLaunch(t *testing.T) func(PackRefsConfig) ([]string, []string, error) {
 	t.Helper()
 	self, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
+	root := roleSystemRoot
 	return func(cfg PackRefsConfig) ([]string, []string, error) {
-		body, err := json.Marshal(packRefsHelperPlan{Config: cfg, SystemRoot: cfg.systemRoot})
+		body, err := json.Marshal(packRefsHelperPlan{Config: cfg, SystemRoot: root})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -53,11 +54,14 @@ func packHelperLaunch(t *testing.T) packLauncher {
 }
 
 // usePackHelper has the sweep of every launcher this row starts (newGitLockSweep) start its pack's
-// init as packHelperLaunch does, until the row's end (gitLockConfig.launch, withLauncher).
+// init as packHelperLaunch does, until the row's end. It is called before the launcher starts, so
+// the sweep reads it in the row's own goroutine, and its restore runs after the launcher's own
+// cleanup, which waits for Run.
 func usePackHelper(t *testing.T) {
 	t.Helper()
-	launch := packHelperLaunch(t)
-	withLauncher(t, func(cfg *Config) { cfg.gitLock.launch = launch })
+	previous := packLaunch
+	packLaunch = packHelperLaunch(t)
+	t.Cleanup(func() { packLaunch = previous })
 }
 
 // TestPackRefsHelper is the pack's init itself, as `legion launcher pack-refs` runs it: the sweep
@@ -76,7 +80,7 @@ func TestPackRefsHelper(t *testing.T) {
 		fmt.Fprintln(os.Stderr, "pack-refs: what this init was given:", err)
 		os.Exit(PackRefsSetupFailedExit)
 	}
-	plan.Config.systemRoot = plan.SystemRoot
+	roleSystemRoot = plan.SystemRoot
 	plan.Config.Stdout, plan.Config.Stderr = os.Stdout, os.Stderr
 	if err := PackRefs(plan.Config); err != nil {
 		fmt.Fprintln(os.Stderr, err)

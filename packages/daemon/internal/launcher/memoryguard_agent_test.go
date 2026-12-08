@@ -329,7 +329,6 @@ func agentRoles(t *testing.T, command uint64) (*guardPod, *guardRig, map[string]
 	listener := listenForLauncher(t, tokens...)
 	stderr := &lockedBuffer{}
 	cfg.Connect, cfg.PodUID, cfg.Stdout, cfg.Stderr, cfg.StopGrace = "tcp://"+listener.Addr().String(), "pod-1", stderr, stderr, 2*time.Second
-	cfg = launcherFor(t, cfg)
 	pids := &pidGuard{}
 	managers, err := newManagers(cfg, pids)
 	if err != nil {
@@ -390,7 +389,8 @@ func (r *guardRig) baseStay() {
 // reviewer's connection with the guard-agent cause; where it grew by less, 300 MiB, the guard ends
 // none and gives the rise up. It never ends the tester's.
 func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKills(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
+	// launcher reads to tell whether it is the container's first process.
 	for _, tc := range []struct {
 		name     string
 		reviewer uint64
@@ -445,7 +445,8 @@ func TestMemoryGuardEndsOnlyTheAgentOfARoleWhoseOwnAcknowledgementCarriesAgentKi
 // frees nothing, and once the wait has passed with the reading not fallen the guard gives the rise
 // up, though the tester's agent grew by 1 GiB since the stay's base scan, and drops no report.
 func TestANewLauncherMeetingAnOlderDaemonEndsNoAgentAndKeepsItsOtherKills(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
+	// launcher reads to tell whether it is the container's first process.
 	older := defaultsAck()
 	if line, err := json.Marshal(older); err != nil || strings.Contains(string(line), "agentKills") {
 		t.Fatalf("the older daemon's acknowledgement encodes as %s (%v), want no agentKills member", line, err)

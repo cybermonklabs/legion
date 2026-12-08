@@ -25,7 +25,6 @@ import (
 // names key a implementer; version 2 gives the role implementer to a fresh step 1 beside key a, so
 // key a keeps implementer at its step and the fresh step takes implementer-2.
 func TestARegisteredVersionThatWouldRenameAKeyTakesItAndNumbersTheOtherAgent(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	records := record.NewStore()
 	engine := workflow.New(records, workflow.Config{Project: testProject, Repositories: testRepositories}, slog.New(slog.NewTextHandler(io.Discard, nil)))

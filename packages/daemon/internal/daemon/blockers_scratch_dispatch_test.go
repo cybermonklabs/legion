@@ -26,7 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/testnats"
-	"github.com/sjawhar/legion/daemon/internal/testpg"
+	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -79,10 +79,11 @@ func TestBlockedIssuesAreNotStartedAgainstScratchDispatch(t *testing.T) {
 	natsURL := testnats.URL(t)
 	baseURL, token := startScratchDispatchWithNATS(t, natsURL)
 
-	cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
-	// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
+	cfg := workflowConfig(t, natsURL)
+	// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
 	cfg.Project = "B" + randomSuffix(t)[:9]
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.PostgresDSN = blockersDatabase(t)
 	// The cap counts the issues the daemon has started, not the trees (dispatch://INFRA-980), and
 	// this run puts ten issues of one project through the workflow, a tree's children among them.
 	// It is set above every count this run reaches so that no step here is ever the cap's doing:
@@ -985,17 +986,15 @@ func registerLaunch(t *testing.T, d *daemon, launch runtime.SpawnSpec) (string, 
 	return session, registered.Secret
 }
 
-// blockersDatabase is a Postgres database of this daemon's own, a clone of the package's migrated
-// template (testpg.Clone) dropped when the test ends, so the daemon's boot finds its schema in
-// place. It matters because of one table: processed_events, keyed by (source, event_id) alone. The
-// scratch Dispatch numbers its own events from one in a database of its own, so every run
-// publishes `dispatch-1` again, and a daemon sharing the test server's database with every other
-// test would take this run's events for ones already processed and skip them. The admission slot
-// index, unique across the whole database, is a second reason. The rig hands it to
-// workflowConfigWithDSN, so the configuration clones no second database it would not use.
+// blockersDatabase is a Postgres database of this daemon's own, dropped when the test ends. The
+// daemon migrates it itself at boot. It matters because of one table: processed_events, keyed by
+// (source, event_id) alone. The scratch Dispatch numbers its own events from one in a database of
+// its own, so every run publishes `dispatch-1` again, and a daemon sharing the test server's
+// database with every other test would take this run's events for ones already processed and skip
+// them. The admission slot index, unique across the whole database, is a second reason.
 func blockersDatabase(t *testing.T) string {
 	t.Helper()
-	return testpg.Clone(t, "legion_blockers_test")
+	return testdb.Database(t, "legion_blockers_test")
 }
 
 // blockersGitHub is GitHub's REST API as this daemon's boot and its outbox call it: a repository's
@@ -1035,10 +1034,8 @@ func blockersGitHub(t *testing.T) string {
 }
 
 // scratchDispatchClient is the test's own client of the scratch Dispatch server; the daemon has
-// its own. It sets no timeout: each request carries testwait.Context, which ends at the test
-// binary's deadline less testwait's margin, so a reply the machine's load makes slow still counts
-// and one that never comes fails the test by name.
-var scratchDispatchClient = &http.Client{}
+// its own.
+var scratchDispatchClient = &http.Client{Timeout: 10 * time.Second}
 
 // dispatchCall sends one request to the scratch Dispatch server as the person `smoke` — the
 // trusted identity header the harness starts the server with — and decodes its answer into `into`
@@ -1053,7 +1050,7 @@ func dispatchCall(t *testing.T, baseURL, method, path string, body, into any) {
 		}
 		reader = bytes.NewReader(encoded)
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, baseURL+path, reader)
+	request, err := http.NewRequest(method, baseURL+path, reader)
 	if err != nil {
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}

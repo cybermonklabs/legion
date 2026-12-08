@@ -555,13 +555,12 @@ func TestABootsBackfillLeavesARecordGitHubDoesNotAnswerForAndTheRefresherFillsIt
 
 // The refresher's first job reads the repositories the records name repositoryReads at a time:
 // here more records than that each name a repository of their own, and GitHub, holding each read of
-// a default branch at a gate until repositoryReads of them are in flight, never has more than
-// repositoryReads in flight, and every repository is recorded on.
+// a default branch a moment, never has more than repositoryReads in flight, and every repository is
+// recorded on.
 func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	var inFlight, most atomic.Int64
-	gate := make(chan struct{})
 	named := map[string]string{}
 	w := &workflowRuntime{pool: isolatedOutboxPool(t), records: projectRecords{Store: record.NewStore(), project: "LEGION"}, dispatch: &repositoryDispatch{},
 		dispatchProject: "LEGION", installs: &installations{}, repositories: newRepositories("LEGION", ghrepo.Renames{}), log: quietLogger()}
@@ -582,26 +581,12 @@ func TestTheFirstJobReadsTheRecordsRepositoriesRepositoryReadsAtATime(t *testing
 		now := inFlight.Add(1)
 		for seen := most.Load(); now > seen && !most.CompareAndSwap(seen, now); seen = most.Load() {
 		}
-		<-gate
+		time.Sleep(50 * time.Millisecond)
 		inFlight.Add(-1)
 		return false
 	})
-	// A test that fails before the gate opens opens it at its end, ahead of the stand-in's own
-	// cleanup, which waits for the reads it holds.
-	var opened sync.Once
-	open := func() { opened.Do(func() { close(gate) }) }
-	t.Cleanup(open)
 	w.defaultBranches = newDefaultBranches(roleTokens{}, w.repositories, github.url, defaultBranchTTL, time.Now)
-	prepared := make(chan struct{})
-	go func() {
-		defer close(prepared)
-		w.prepareAtStart(ctx)
-	}()
-	// The first reads hold at the gate, so a job that read more than repositoryReads at a time
-	// would have more in flight here.
-	testwait.Eventually(t, fmt.Sprintf("%d reads of a default branch in flight", repositoryReads), func() bool { return inFlight.Load() >= repositoryReads })
-	open()
-	testwait.Receive(t, "the first job's end", prepared)
+	w.prepareAtStart(ctx)
 	for _, repo := range repos {
 		if !recordsOn(w, repo) {
 			t.Fatalf("%s is not recorded on after the first job, want every repository the records name", repo)

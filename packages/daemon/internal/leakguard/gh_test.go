@@ -34,7 +34,6 @@ const theProgram = "# stands for the shared check a read rule was proven against
 // check that is not the proven one — its program another file, or no file — and as a write, the
 // same call reads the destination's visibility and is refused by the rules.
 func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
-	t.Parallel()
 	const repo = "invented-org/invented-repo"
 	args := []string{"search", "code", leakguardtest.RulesHost}
 	proven := hexSHA256(theProgram)
@@ -128,7 +127,6 @@ func TestAGhCallThatWritesNothingRunsTheSharedCheckAlone(t *testing.T) {
 // work: the check has not run when check is told, and has when visibility is; the visibility read
 // comes after visibility is told and before rules is.
 func TestGhCallReportsEachStepAsItStartsIt(t *testing.T) {
-	t.Parallel()
 	const repo = "invented-org/invented-repo"
 	for _, tc := range []struct {
 		name          string
@@ -250,7 +248,6 @@ func hexSHA256(text string) string {
 // skills/legion-retro/references/pr-body-content.md writes a pull request's body with
 // `gh api --method PATCH repos/<owner>/<repo>/pulls/<n> -F body=@"$dir/body.md"`.
 func TestAGhCallsBodyFileIsRead(t *testing.T) {
-	t.Parallel()
 	body := filepath.Join(t.TempDir(), "body.md")
 	if err := os.WriteFile(body, []byte("the box is at "+leakguardtest.RulesHost+"\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -284,7 +281,6 @@ func TestAGhCallsBodyFileIsRead(t *testing.T) {
 // into memory, and that failure alone says the file is more than the guard reads of what a call
 // sends, which a file that cannot be opened does not.
 func TestAGhCallsBodyFileThatCannotBeReadIsASetupFailure(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	absent := filepath.Join(dir, "absent.md")
 	huge := filepath.Join(dir, "huge.md")
@@ -332,7 +328,6 @@ func TestAGhCallsBodyFileThatCannotBeReadIsASetupFailure(t *testing.T) {
 // says (TestTheGhShapeScansWhatItBuffered): there is no file of that name to open, and a guard
 // that tried would turn every such call into a setup failure.
 func TestAGhCallsBodyFileOfStandardInputOpensNoFile(t *testing.T) {
-	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), passes), Public)
 	if _, err := guard.GhCall(bound(t), GhRequest{
 		Args: []string{"pr", "comment", "1", "--body-file", "-"},
@@ -347,7 +342,6 @@ func TestAGhCallsBodyFileOfStandardInputOpensNoFile(t *testing.T) {
 // separately and with its value attached, on every leaf that carries it. The same argv past a
 // bare `--` names no option gh reads and is cleared, and so is the same call without --attach.
 func TestAGhCallsUploadTheGuardDoesNotReadIsASetupFailure(t *testing.T) {
-	t.Parallel()
 	for _, args := range [][]string{
 		{"pr", "comment", "1", "--body", "hi", "--attach", "notes.svg"},
 		{"issue", "create", "--title", "t", "--body", "b", "--attach=notes.svg#alt"},
@@ -376,7 +370,6 @@ func TestAGhCallsUploadTheGuardDoesNotReadIsASetupFailure(t *testing.T) {
 // A body file naming nothing private is cleared, which is what makes the refusal above a report
 // of the text rather than of the option.
 func TestAGhCallsCleanBodyFileIsCleared(t *testing.T) {
-	t.Parallel()
 	body := filepath.Join(t.TempDir(), "body.md")
 	if err := os.WriteFile(body, []byte("the box is in the other room\n"), 0o600); err != nil {
 		t.Fatal(err)
@@ -397,7 +390,6 @@ func TestAGhCallsCleanBodyFileIsCleared(t *testing.T) {
 // `@-` name no file but standard input, which the tables answer apart (sent, GhSent.StdinSent),
 // for the guard to read as GhRequest.Sent says.
 func TestTheFilesAGhCallWouldSend(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		args  []string
@@ -557,7 +549,6 @@ func TestTheFilesAGhCallWouldSend(t *testing.T) {
 // be two answers to one question. A caller that hands no parse at all — a nil GhRequest.Sent,
 // which is what a bare argv is — still gets the table.
 func TestTheFilesTheCallerParsedAreTheFilesRead(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	named := filepath.Join(dir, "named.md")
 	unnamed := filepath.Join(dir, "unnamed.md")
@@ -606,7 +597,6 @@ func TestTheFilesTheCallerParsedAreTheFilesRead(t *testing.T) {
 // and the argv makes no field of it. The file's name holds an `=`, so a reader that took `-dF`
 // for gh api's field option would make a field of the path.
 func TestAShortClusterOutsideGhAPIIsNoField(t *testing.T) {
-	t.Parallel()
 	body := fieldFile(t, "notes=draft.md", "the "+leakguardtest.PairName+" and the "+leakguardtest.PairWord)
 	args := []string{"pr", "create", "-dF", body}
 	for _, record := range readGhArgv(args).records {
@@ -624,7 +614,6 @@ func TestAShortClusterOutsideGhAPIIsNoField(t *testing.T) {
 // though a read of the argument whole joins them, and the two in one literal are refused, the
 // report naming the literal.
 func TestGhAPIShortClusterQueryReadsOneLiteralAtATime(t *testing.T) {
-	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	together := graphQLMutation("a clean title", "the "+leakguardtest.PairName+" and the "+leakguardtest.PairWord)
 	refusedWhole(t, apart)
@@ -652,7 +641,6 @@ func TestGhAPIShortClusterQueryReadsOneLiteralAtATime(t *testing.T) {
 // by that literal. A query of standard input whose use the caller's parse does not know, where
 // the parse names the field, is read one literal at a time.
 func TestGhAPIGraphQLStandardInputIsReadByTheFieldsThatTakeIt(t *testing.T) {
-	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	escaped := graphQLMutation("the "+strings.Replace(leakguardtest.PairName, "l", `\u006c`, 1)+" and the "+leakguardtest.PairWord, "a clean body")
 	refusedWhole(t, apart)
@@ -703,7 +691,6 @@ func TestGhAPIGraphQLStandardInputIsReadByTheFieldsThatTakeIt(t *testing.T) {
 // fixture's pair, which an input of no known use, read decoded as well, is refused for; and either
 // input is refused where its own text names the pair.
 func TestGhStandardInputIsReadAsTheCommandUsesIt(t *testing.T) {
-	t.Parallel()
 	// The word with its first letter written as a JSON escape: decoded, the document's one string
 	// names the pair, and as text it does not.
 	escaped := `{"body":"the ` + leakguardtest.PairName + ` and the \u006d` + leakguardtest.PairWord[1:] + `"}`
@@ -743,7 +730,6 @@ func TestGhStandardInputIsReadAsTheCommandUsesIt(t *testing.T) {
 // would read that option's value as an argument of its own, a field or the endpoint where gh reads
 // a value, and a table holding one too many would take the argument after a flag for its value.
 func TestGhLeafOptionTablesAreTheirHelps(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		help string
 		leaf *ghLeaf
@@ -807,7 +793,6 @@ func TestGhLeafOptionTablesAreTheirHelps(t *testing.T) {
 // JSON body comes through are driven here: `gh api --input <file>` and the standard input the
 // shared check's exit-4 handshake buffers.
 func TestAJsonBodysEscapesAreRead(t *testing.T) {
-	t.Parallel()
 	// The host, with the first letter of each of its three labels written as a JSON escape, so
 	// no pattern of the rule file matches the bytes of the document itself.
 	escaped := `{"body": "the box is at \u0061mber-kite.\u0073till-meadow.ts.\u006eet"}`
@@ -862,7 +847,6 @@ func TestAJsonBodysEscapesAreRead(t *testing.T) {
 // still whole for gh. A check that asks reads the input in its handshake, before any visibility
 // answer, so the bound refuses the call to a private destination there too.
 func TestStandardInputPastTheBoundIsASetupFailure(t *testing.T) {
-	t.Parallel()
 	const size = maxGhFile + 1
 	for _, tc := range []struct {
 		name string

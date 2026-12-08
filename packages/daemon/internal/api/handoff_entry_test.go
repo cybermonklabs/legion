@@ -32,7 +32,6 @@ import (
 // HANDOFF_STALE_ENTRY before any fact is applied, and the refusal sends the tester to the
 // new task's own work: that task's turn reports a handoff of its own, which is taken.
 func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
-	t.Parallel()
 	h, engine, facts := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -158,7 +157,6 @@ func TestAStaleEntrysCompletionDoesNotTakeTheNextTestingPhases(t *testing.T) {
 // a turn of its own. The refusal is the same one, and it names the task waiting on the claim
 // rather than telling the worker to wait for one.
 func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T) {
-	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedEntry(t, h, "LEGION-208", claim.RoleTester, 1)
@@ -212,7 +210,6 @@ func TestACompletionIsRefusedWhileTheNextEntrysTaskWaitsUnconfirmed(t *testing.T
 // The code is written out here beside it, so a rename of the constant's value — which would
 // otherwise rewrite the fixture with nobody reading the diff — fails here by its own name.
 func TestStaleEntryInstructionGolden(t *testing.T) {
-	t.Parallel()
 	if intake.StaleEntryCode != "HANDOFF_STALE_ENTRY" {
 		t.Fatalf("intake.StaleEntryCode = %q, want the wire code HANDOFF_STALE_ENTRY", intake.StaleEntryCode)
 	}
@@ -239,7 +236,6 @@ func TestStaleEntryInstructionGolden(t *testing.T) {
 // both numbers: the transition raises the row in the transaction that composes the entry's task,
 // so the record never produces it.
 func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		row     int64
@@ -303,7 +299,6 @@ func TestACompletionIsHeldToItsEntryOnlyWhenBothSidesNameOne(t *testing.T) {
 // delivers, and every completion of that phase would be refused HANDOFF_STALE_ENTRY until
 // something outside the workflow moved the issue.
 func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
-	t.Parallel()
 	h, engine, facts := newEntryHarness(t)
 	ctx := context.Background()
 	h.recordIssue(record.Issue{Key: "LEGION-208", Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets", Tree: "LEGION-208",
@@ -366,7 +361,6 @@ func TestAHeldPhasesRetryKeepsTheEntryItsWorkerStillServes(t *testing.T) {
 // phase's answer; the commit it names is the head the record holds. It is taken, and the fact it
 // reports moves the issue on to reviewing.
 func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
-	t.Parallel()
 	h, _, facts := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -415,7 +409,6 @@ func TestABehindCompletionAtTheRecordedHeadIsTaken(t *testing.T) {
 // is recorded. Its control is TestABehindCompletionAtTheRecordedHeadIsTaken, the same completion
 // at the same head whose current entry a forward move raised.
 func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
-	t.Parallel()
 	h, _, facts := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -450,7 +443,6 @@ func TestABehindCompletionWhoseEntryAMoveBackRaisedIsRefused(t *testing.T) {
 // before, nothing is recorded, and the refusal names what the completion gave against what the
 // record holds.
 func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
-	t.Parallel()
 	// The commit before headSHA: the head the tester tested before a push moved the pull request on.
 	const earlierSHA = "a99e0000000000000000000000000000000000ff"
 	for _, tc := range []struct {
@@ -504,7 +496,6 @@ func TestABehindCompletionAwayFromTheRecordedHeadIsRefused(t *testing.T) {
 // decided it and names no head: at this head, naming the two would answer the worker with the one
 // reading under which a behind completion is taken.
 func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -545,7 +536,6 @@ func TestABehindCompletionOfAPhaseWithNoRecordIsRefused(t *testing.T) {
 // the worker would be given the second entry's task after its own answer had moved the issue on,
 // and would do the same work again at the same head for the same answer.
 func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing.T) {
-	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	holdPhases(h)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
@@ -590,7 +580,6 @@ func TestTheCurrentEntrysTaskIsDroppedAfterAnAcceptedBehindCompletion(t *testing
 // waits for a task that never comes, and tells its architect that a completion the daemon took
 // was refused.
 func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
-	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -627,7 +616,6 @@ func TestARepeatOfAnAcceptedBehindCompletionIsAnsweredAsARepeat(t *testing.T) {
 // daemon sends it: that task was dropped when the issue left testing, and the role's own answer
 // to the phase already stands.
 func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRolesPhase(t *testing.T) {
-	t.Parallel()
 	h, _, _ := newEntryHarness(t)
 	seedIssueAt(t, h, "LEGION-208", phase.Testing)
 	seedPullRequest(t, h, "LEGION-208", headSHA)
@@ -656,7 +644,6 @@ func TestAFurtherCompletionAfterATakenBehindCompletionIsAnsweredAsNoLongerTheRol
 // which the architect worked before this change too: there the fence reads on and refuses it for
 // its entry. Every one of them leaves the issue where it stood and the row on its entry.
 func TestArchitectUnchangedByItsCompletionAtAdmitted(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		at   phase.Phase
@@ -877,7 +864,6 @@ func deliverPhaseTask(t *testing.T, h *harness, token claim.Token, id, task stri
 // reports entry 1, whether its row stands on 2 (a behind completion at the recorded head, which
 // the fence takes) or on 1.
 func TestACompletionCarriesTheEntryItsClaimServes(t *testing.T) {
-	t.Parallel()
 	for _, row := range []int64{2, 1} {
 		t.Run(fmt.Sprintf("the row on %d", row), func(t *testing.T) {
 			h, _, facts := newEntryHarness(t)

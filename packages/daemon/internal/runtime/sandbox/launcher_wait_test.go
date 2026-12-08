@@ -68,31 +68,33 @@ func (g *rig) pendingPod(name string, status func(*corev1.Pod)) time.Time {
 // A pod's role launchers start only once workspace-init has finished. Its fill, with retries of a
 // transient failure, may run past the boot timeout. A launch whose pod is still provisioning then
 // keeps waiting for its launcher, and starts the role in that same pod once the launcher connects:
-// the claim is charged no launch failure. The wait runs on the rig's fake clock, moved one recheck
-// at a time (stepTo) a second past the boot timeout while the pod provisions.
+// the claim is charged no launch failure.
 func TestALaunchWaitsForAPodProvisioningPastTheBootTimeout(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
 	spec := workerSpec(t)
 	machine, _, _ := supervisedSandboxMachine(t, g, spec)
-	fc := clocktest.New(rigNow)
-	g.r.clock = fc
 	launched := make(chan error, 1)
 	go func() { launched <- machine.Handle(g.ctx, supervise.RequestSpawn{Claim: spec.Claim}) }()
 	name := SandboxName(spec.Claim)
 	g.pendingPod(name, initializing)
 	uid := g.pod(name).UID
-	ended := func() bool { return len(launched) > 0 }
 
-	began := g.launcherWaitBegun(fc, g.r.bootTimeout)
-	g.stepTo(fc, began.Add(g.r.bootTimeout+time.Second), ended)
-	if ended() {
-		t.Fatalf("the launch ended while its pod was still in workspace-init: %v", <-launched)
+	select {
+	case err := <-launched:
+		t.Fatalf("the launch ended while its pod was still in workspace-init: %v", err)
+	case <-time.After(g.opts.BootTimeout + time.Second):
 	}
-	g.launcherConnects(spec.Claim, name)
-	if err := testwait.Receive(t, "the launch to start the role once its launcher connected", launched); err != nil {
-		t.Fatalf("the launch failed once its pod had provisioned: %v", err)
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
+	g.launcher(spec.Claim)
+	select {
+	case err := <-launched:
+		if err != nil {
+			t.Fatalf("the launch failed once its pod had provisioned: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the launch did not start the role once its launcher connected")
 	}
 	got := machine.Claim()
 	if got.Budgets.LaunchFailures != 0 || got.Locator == nil || got.Locator.Sandbox.PodUID != string(uid) {
@@ -108,59 +110,54 @@ func TestALaunchWaitsForAPodProvisioningPastTheBootTimeout(t *testing.T) {
 
 // The wait provisioning extends is still bounded once provisioning ends: the launcher then has the
 // boot timeout to connect, and a launch whose launcher never does fails then, not at the end of
-// ProvisionBound. The wait runs on the rig's fake clock, moved one recheck at a time (stepTo): the
-// pod provisions until a second past the boot timeout from its appearance, the launch still waits
-// one recheck short of the boot timeout after that, and gives up at it.
+// ProvisionBound.
 func TestALaunchGivesUpTheBootTimeoutAfterItsPodStopsProvisioning(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
-	fc := clocktest.New(rigNow)
-	l := g.timedLaunchOnFakeClock(fc, workerSpec(t), g.r.bootTimeout)
-	g.provisions(l.name)
-	g.stepTo(fc, l.began.Add(g.r.bootTimeout+time.Second), l.ended)
-	if l.ended() {
-		t.Fatalf("the launch gave up %s after its pod appeared, while the pod was still provisioning: %v", fc.Now().Sub(l.began), <-l.result)
-	}
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
+	name := SandboxName(workerToken)
+	appeared := g.pendingPod(name, initializing)
+	time.Sleep(g.opts.BootTimeout + time.Second)
+	provisioned := time.Now()
+	g.update(g.pod(name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
 
-	lastProvisioned := fc.Now()
-	g.update(g.pod(l.name), func(p *corev1.Pod) { p.Status = runningStatusOf(p.Spec) })
-	g.eventually("the store to hold the pod past workspace-init", func() bool {
-		pod := g.r.storedPod(l.name)
-		return pod != nil && !provisioning(pod)
-	})
-	g.stepTo(fc, lastProvisioned.Add(g.r.bootTimeout-recheckInterval), l.ended)
-	if l.ended() {
-		t.Fatalf("the launch gave up %s after its pod provisioned, want about the boot timeout %s: %v", fc.Now().Sub(lastProvisioned), g.r.bootTimeout, <-l.result)
-	}
-	g.stepTo(fc, lastProvisioned.Add(g.r.bootTimeout), l.ended)
-
-	err := testwait.Receive(t, "the launch", l.result)
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") {
-		t.Fatalf("Spawn = %v, want it timed out waiting for the role launcher", err)
-	}
-	if waited := l.endedAt.Sub(lastProvisioned); waited < g.r.bootTimeout-2*recheckInterval {
-		t.Fatalf("the launch gave up %s after its pod provisioned, want about the boot timeout %s", waited, g.r.bootTimeout)
-	}
-	if waited := l.endedAt.Sub(l.began); waited < 2*g.r.bootTimeout {
-		t.Fatalf("the launch gave up %s after its pod appeared, want the boot timeout counted from the end of provisioning", waited)
+	select {
+	case err := <-result:
+		if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") {
+			t.Fatalf("Spawn = %v, want it timed out waiting for the role launcher", err)
+		}
+		if waited := time.Since(provisioned); waited < g.opts.BootTimeout-2*recheckInterval {
+			t.Fatalf("the launch gave up %s after its pod provisioned, want about the boot timeout %s", waited, g.opts.BootTimeout)
+		}
+		if waited := time.Since(appeared); waited < 2*g.opts.BootTimeout {
+			t.Fatalf("the launch gave up %s after its pod appeared, want the boot timeout counted from the end of provisioning", waited)
+		}
+	case <-time.After(90 * time.Second):
+		t.Fatal("hang guard: the launch never ended after its pod provisioned")
 	}
 }
 
 // A pod that never runs an init container, as one whose image pull never finishes, is not
-// provisioning: its launch gives up at the boot timeout, on the rig's fake clock (stepTo).
+// provisioning: its launch gives up at the boot timeout.
 func TestALaunchWhosePodNeverProvisionsGivesUpAtTheBootTimeout(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
-	fc := clocktest.New(rigNow)
-	l := g.launchOnFakeClock(fc, workerSpec(t), g.r.bootTimeout)
-	g.stepTo(fc, l.began.Add(g.r.bootTimeout), l.ended)
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, workerSpec(t)); result <- err }()
+	name := SandboxName(workerToken)
+	g.pendingPod(name, pulling)
 
-	err := testwait.Receive(t, "the launch for a pod that never provisioned", l.result)
-	want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String() + " waiting for role launcher " + string(workerToken)
-	if err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Spawn = %v, want %q", err, want)
+	select {
+	case err := <-result:
+		want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String() + " waiting for role launcher " + string(workerToken)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Spawn = %v, want %q", err, want)
+		}
+	case <-time.After(90 * time.Second):
+		t.Fatal("hang guard: the launch never ended for a pod that never provisioned")
 	}
 }
 
@@ -285,10 +282,7 @@ func TestAPodNotReadyToStartHasNeverStartedOnceCreatedPastTheBoundAndScheduledPa
 // conditions come seconds after its creation: so the pod's age counts from its creation, since
 // from the conditions that try would find it younger than the boot timeout, keep it and wait on it
 // once more. The second row is that case at the rig's 2 s boot timeout: the conditions written a
-// second after the pod appeared, the next try half a second past the boot timeout. The first try's
-// wait runs on the rig's fake clock, moved one recheck at a time to the boot timeout (stepTo), and
-// the next try on the real clock again; the rig's present, which ages the pod, moves apart from
-// both (advance).
+// second after the pod appeared, the next try half a second past the boot timeout.
 // A pod that waited unscheduled for room through the first try, and that its node got just before
 // the next one, reads the same in the seconds until that node has made it ready to start, created
 // longer than the boot timeout ago. The next try keeps it, since its node got it less than its
@@ -322,8 +316,6 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 			g.autoStart.Store(false)
 			spec := workerSpec(t)
 			name := SandboxName(spec.Claim)
-			was, fc := g.r.clock, clocktest.New(rigNow)
-			g.r.clock = fc
 			result := make(chan error, 1)
 			go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
 			status := notReadyToStart(g.now.Load().Add(tc.reported))
@@ -332,22 +324,24 @@ func TestALaunchReplacesAPodItsNodeNeverStartedOncePastTheBootTimeout(t *testing
 			}
 			g.pendingPod(name, status)
 			stuck := g.pod(name).UID
-			g.stepTo(fc, g.launcherWaitBegun(fc, g.r.bootTimeout).Add(g.r.bootTimeout), func() bool { return len(result) > 0 })
-			err := testwait.Receive(t, "the launch for a pod that never started", result)
-			want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String()
-			if err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Spawn = %v, want %q, the failure the supervisor charges", err, want)
+			select {
+			case err := <-result:
+				want := "wait for its role launcher: timed out after " + g.opts.BootTimeout.String()
+				if err == nil || !strings.Contains(err.Error(), want) {
+					t.Fatalf("Spawn = %v, want %q, the failure the supervisor charges", err, want)
+				}
+			case <-time.After(90 * time.Second):
+				t.Fatal("hang guard: the launch never ended for a pod that never started")
 			}
-			g.r.clock = was
 
 			g.advance(tc.aged)
 			if tc.scheduledBefore > 0 {
 				g.update(g.pod(name), notReadyToStart(g.now.Load().Add(-tc.scheduledBefore)))
+				g.eventually("the store to see the pod on its node", func() bool {
+					pod := g.r.storedPod(name)
+					return pod != nil && pod.Spec.NodeName == unstartedNode
+				})
 			}
-			g.eventually("the store to see the pod on its node", func() bool {
-				pod := g.r.storedPod(name)
-				return pod != nil && pod.Spec.NodeName == unstartedNode
-			})
 			g.autoStart.Store(true)
 			spec.Generation = 2
 			loc := g.spawn(spec)
@@ -433,26 +427,25 @@ func TestTheLauncherWaitOutlastsTheFetchsWholeBudget(t *testing.T) {
 
 // A launch that gives up on a pod whose workspace-init is still running says so, with the state of
 // the repository cache that fills its clone: workspace-init's own failure, which would name it, has
-// not come. The wait runs on the rig's fake clock, moved one recheck at a time (stepTo), and must
-// have given up by twice the boot timeout and 5 s into it.
+// not come.
 func TestALaunchThatGivesUpOnWorkspaceInitNamesTheRepositorysCache(t *testing.T) {
 	t.Parallel()
 	g := newRig(t, nil, withTestBootTimeout())
 	g.autoStart.Store(false)
 	g.r.provisionBound = time.Second
 	spec := workerSpec(t)
-	fc := clocktest.New(rigNow)
-	l := g.launchOnFakeClock(fc, spec, g.r.bootTimeout)
-	g.provisions(l.name)
-	g.stepTo(fc, l.began.Add(2*g.opts.BootTimeout+5*time.Second), l.ended)
-	if !l.ended() {
-		t.Fatalf("the launch still waits %s into its wait, past its bound, on a pod whose workspace-init is still running", fc.Now().Sub(l.began))
-	}
+	result := make(chan error, 1)
+	go func() { _, err := g.r.Spawn(g.ctx, spec); result <- err }()
+	g.pendingPod(SandboxName(spec.Claim), initializing)
 
-	err := testwait.Receive(t, "the launch", l.result)
-	want := "; its workspace-init is still running; the repository cache of " + spec.Repository.String() + ", which workspace-init fills the clone from, is "
-	if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), want) {
-		t.Fatalf("Spawn = %v, want the launcher wait's timeout naming workspace-init and %q", err, want)
+	select {
+	case err := <-result:
+		want := "; its workspace-init is still running; the repository cache of " + spec.Repository.String() + ", which workspace-init fills the clone from, is "
+		if err == nil || !strings.Contains(err.Error(), "wait for its role launcher: timed out after") || !strings.Contains(err.Error(), want) {
+			t.Fatalf("Spawn = %v, want the launcher wait's timeout naming workspace-init and %q", err, want)
+		}
+	case <-time.After(2*g.opts.BootTimeout + 5*time.Second):
+		t.Fatal("the launch still waits past its bound on a pod whose workspace-init is still running")
 	}
 }
 
@@ -491,29 +484,6 @@ func (g *rig) launchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, star
 	g.r.clock = fc
 	l := &fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}
 	go func() { _, err := g.r.Spawn(g.ctx, spec); l.result <- err }()
-	g.pendingPod(l.name, pulling)
-	l.began = g.launcherWaitBegun(fc, start)
-	return l
-}
-
-// timedFakeClockLaunch is a fakeClockLaunch that also keeps endedAt, fc's moment as the launch
-// returned, written before result receives, so it is read only once result has been.
-type timedFakeClockLaunch struct {
-	fakeClockLaunch
-	endedAt time.Time
-}
-
-// timedLaunchOnFakeClock is launchOnFakeClock for a test that reads when, on fc, the launch
-// returned: its goroutine notes fc's moment as Spawn returns (endedAt), before result receives.
-func (g *rig) timedLaunchOnFakeClock(fc *clocktest.Fake, spec runtime.SpawnSpec, start time.Duration) *timedFakeClockLaunch {
-	g.t.Helper()
-	g.r.clock = fc
-	l := &timedFakeClockLaunch{fakeClockLaunch: fakeClockLaunch{name: SandboxName(spec.Claim), result: make(chan error, 1)}}
-	go func() {
-		_, err := g.r.Spawn(g.ctx, spec)
-		l.endedAt = fc.Now()
-		l.result <- err
-	}()
 	g.pendingPod(l.name, pulling)
 	l.began = g.launcherWaitBegun(fc, start)
 	return l

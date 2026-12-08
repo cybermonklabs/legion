@@ -15,7 +15,6 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
@@ -130,7 +129,6 @@ func setupFailure(t *testing.T, err error) *SetupFailure {
 // and every one of them refuses a record of its own that names something private. A write with no
 // repository behind it runs no entry point and no check (TestARuleSetChecksRecordsWithNoGuard).
 func TestEachEntryPointRefusesWhatTheCheckRefusesAndWhatTheRulesMatch(t *testing.T) {
-	t.Parallel()
 	cleanPush := PushRequest{
 		Dir:     t.TempDir(),
 		Remote:  "origin",
@@ -221,7 +219,6 @@ esac
 // would refuse fails here as a setup failure, and each call it records is the whole of what the
 // guard handed it.
 func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
-	t.Parallel()
 	const url = "https://github.com/invented-org/invented-repo.git"
 	gh := func(args ...string) func(context.Context, *Guard) error {
 		return func(ctx context.Context, guard *Guard) error {
@@ -280,7 +277,6 @@ func TestEachEntryPointCallsTheSharedCheckInAFormItTakes(t *testing.T) {
 // buffers that input to a regular file it hands over as a descriptor, the stand-in reads the file
 // twice over, and the caller gets the bytes back to hand gh in its place.
 func TestTheGhShapeBuffersStandardInputWhenTheCheckAsksForIt(t *testing.T) {
-	t.Parallel()
 	record := filepath.Join(t.TempDir(), "record")
 	asksForStdin := `if [ -z "${PUBLIC_LEAK_CHECK_STDIN}" ]; then
   echo 'this call reads standard input'
@@ -321,7 +317,6 @@ exit 0
 // What the gh shape buffered is scanned as a record of its own, so a body that never reaches an
 // argument is read all the same.
 func TestTheGhShapeScansWhatItBuffered(t *testing.T) {
-	t.Parallel()
 	guard := guardWith(t, leakguardtest.Write(t, t.TempDir(), leakguardtest.Reading(0, "")), Public)
 	body := "a body naming " + leakguardtest.RulesHost + "\n"
 	answer, err := guard.GhCall(bound(t), GhRequest{
@@ -340,7 +335,6 @@ func TestTheGhShapeScansWhatItBuffered(t *testing.T) {
 // than of the text: a guard that cannot tell a public repository from a private one has checked
 // nothing.
 func TestAVisibilityThatCannotBeReadRefuses(t *testing.T) {
-	t.Parallel()
 	guard := New(Options{
 		Check: leakguardtest.Write(t, t.TempDir(), passes),
 		Visibility: func(context.Context, string) (Visibility, error) {
@@ -360,7 +354,6 @@ func TestAVisibilityThatCannotBeReadRefuses(t *testing.T) {
 // a name of ours in a repository nobody outside the company can read is no leak, and that is the
 // same line the shared check draws for its own content scan.
 func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
-	t.Parallel()
 	for _, visibility := range []Visibility{Private, Internal} {
 		t.Run(string(visibility), func(t *testing.T) {
 			var asked []string
@@ -389,7 +382,6 @@ func TestAPrivateOrInternalDestinationSkipsTheRules(t *testing.T) {
 // own state volume for privateVisibilityBound, and a failed read leaves no answer behind for a
 // later call to mistake for a completed check.
 func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
-	t.Parallel()
 	t.Run("public", func(t *testing.T) {
 		var reads int
 		roleState := t.TempDir()
@@ -459,7 +451,6 @@ func TestVisibilityKeepsAnswersButNeverFailures(t *testing.T) {
 // A push reuses the role's kept private visibility answer within its 2-minute bound, and reads
 // GitHub again once that bound has passed, so a repository made public is read fresh after it.
 func TestPushUsesTheRoleKeptVisibility(t *testing.T) {
-	t.Parallel()
 	t0 := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
 	for _, tc := range []struct {
 		name      string
@@ -507,7 +498,6 @@ func TestPushUsesTheRoleKeptVisibility(t *testing.T) {
 // checker, CheckerVar, in the environment), and a check that exits 2. Each refuses the write, and
 // each says it is a failure of setup rather than of the text.
 func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
-	t.Parallel()
 	t.Run("no check resolves", func(t *testing.T) {
 		// An environment with no PUBLIC_LEAK_CHECK, a PATH with no check on it, and a
 		// configuration home holding no pointer file: the three places Resolve looks.
@@ -539,7 +529,6 @@ func TestTheSharedChecksFailuresAreSetupFailures(t *testing.T) {
 // bounded, as a report shows a label (shownText): a newline is written as Go writes it in a
 // quoted string, and a slug of a kilobyte is shown as its first 60 bytes and its last 140.
 func TestASetupFailureShowsWhatTheCallerWroteOnOneBoundedLine(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	passing := func(t *testing.T) string { return leakguardtest.Write(t, t.TempDir(), passes) }
 	long := strings.Repeat("r", 1024)
@@ -619,7 +608,6 @@ var theChecker = strings.Repeat("5e", 32)
 // executable (a dangling link, no execute bit), and a pointer file that names nothing or cannot be
 // read as a file.
 func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
-	t.Parallel()
 	noCheck := func(t *testing.T, extra ...string) *Guard {
 		t.Helper()
 		return New(Options{
@@ -855,7 +843,6 @@ func TestAGuardOfADeploymentThatNamesNoCheckRunsTheRulesAlone(t *testing.T) {
 // of the manifest are each refused as whyOtherCheck naming the digest and what is there, and the
 // check is never run. With no digest told, the same checks run, as they did before the setting.
 func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
-	t.Parallel()
 	const otherProgram = "# a check of another version\n"
 	launcher := leakguardtest.Recording(leakguardtest.Passes)
 	install := func(t *testing.T, launcher, program string, drop string) string {
@@ -965,7 +952,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			pass := filepath.Join(copies, "pass.sh")
-			if err := execfile.Write(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := os.WriteFile(pass, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			link := filepath.Join(t.TempDir(), checkName)
@@ -979,7 +966,7 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 			leakguardtest.Write(t, copies, launcher)
 			leakguardtest.Companions(t, copies, leakguardtest.Program)
 			other := filepath.Join(copies, "other.sh")
-			if err := execfile.Write(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
+			if err := os.WriteFile(other, []byte(leakguardtest.Recording("exit 0\n")), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			return other
@@ -1005,7 +992,6 @@ func TestAGuardUnderACheckerRunsOnlyTheCheckItNames(t *testing.T) {
 // documented formula; a reordering of the files, a missing file and an edit of any one of them
 // each change the digest or refuse it.
 func TestTheManifestDigestIsWhatSha256sumPrintsOfTheCheck(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	check := leakguardtest.Write(t, dir, leakguardtest.Passes)
 	leakguardtest.Companions(t, dir, leakguardtest.Program)
@@ -1083,7 +1069,6 @@ func manifestSHA256(check string) (string, error) {
 // still raw (termsafe.Escaped), none here, and writes a backslash as it is, so those lines, and
 // the shared check's already escaped ones, pass unchanged.
 func TestARefusalWritesNoControlByteOfAPathRaw(t *testing.T) {
-	t.Parallel()
 	const text = "the runner answers at " + leakguardtest.RulesHost
 	labels := []struct{ label, shown string }{
 		{"a b\x1b[2Kx.md", `a b\x1b[2Kx.md`},

@@ -33,7 +33,6 @@ func secretHash(secret string) []byte {
 // before the answer is written: a daemon that restarts one instruction later still recognises
 // the agent.
 func TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 
@@ -62,7 +61,6 @@ func TestRegisterIssuesASecretWhoseHashIsStoredBeforeTheResponse(t *testing.T) {
 // A claim's registration records the plugin contract it declared, shows it on the claim row, and
 // the operator's claim list shows it too; a claim never registered shows pluginContract 0.
 func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T) {
-	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 
@@ -112,7 +110,6 @@ func TestRegisterRecordsThePluginContractAndTheOperatorViewShowsIt(t *testing.T)
 // A daemon given no task agents answers an empty `promptAgents` list, never null: the plugin's
 // reader takes an array, and a role whose prompts dispatch no agent measures none.
 func TestRegisterAnswersAnEmptyPromptAgentsListWhenTheDaemonHasNone(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
@@ -131,7 +128,6 @@ func TestRegisterAnswersAnEmptyPromptAgentsListWhenTheDaemonHasNone(t *testing.T
 }
 
 func TestRegisterRefusesABootTokenNoLaunchMinted(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.launch("LEGION-208", claim.RoleArchitect)
 
@@ -141,7 +137,6 @@ func TestRegisterRefusesABootTokenNoLaunchMinted(t *testing.T) {
 // A pane the daemon has already replaced registering with its own launch's token answers for a
 // generation the claim has left: the agent of that pane is not the one the claim runs now.
 func TestRegisterRefusesTheBootTokenOfALaunchTheClaimHasReplaced(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, first := h.launch("LEGION-208", claim.RoleImplementer)
 	h.relaunch(token)
@@ -156,7 +151,6 @@ func TestRegisterRefusesTheBootTokenOfALaunchTheClaimHasReplaced(t *testing.T) {
 // relaunch, or with the token a first registration already spent — is refused with the shipped
 // sentence the plugin exits on.
 func TestRegisterRefusesAnotherSessionOnAClaimThatRecordedOne(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, first := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registered(first, "ses_implementer")
@@ -179,7 +173,6 @@ func TestRegisterRefusesAnotherSessionOnAClaimThatRecordedOne(t *testing.T) {
 // The recorded session registering again — its plugin restarted inside the same pane, or the
 // resumed agent — is issued a new secret, and the old one stops working.
 func TestTheRecordedSessionRegisteringAgainIsReissuedASecret(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	first := h.registered(boot, "ses_tester")
@@ -204,7 +197,6 @@ func TestTheRecordedSessionRegisteringAgainIsReissuedASecret(t *testing.T) {
 // The hash is persisted before the response or there is no response: a registration the store
 // would not take is a 500 that carries no secret, so no agent holds a secret the daemon forgot.
 func TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	err := store.Transact(h.ctx, h.store.Pool(), func(ctx context.Context, tx pgx.Tx) error {
@@ -234,7 +226,6 @@ func TestRegisterAnswers500AndNoSecretWhenTheStoreRefusesTheWrite(t *testing.T) 
 // A request the claim's state does not allow is refused with the machine's reason: a retired
 // claim — here a root its tree's close retired — registers nothing.
 func TestRegisterOnARetiredClaimIsRefusedWithTheMachinesReason(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	m, _ := h.supervisor.Machine(token)
@@ -247,7 +238,6 @@ func TestRegisterOnARetiredClaimIsRefusedWithTheMachinesReason(t *testing.T) {
 }
 
 func TestClaimRoutesRefuseABodyTheyDoNotRead(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	for _, testCase := range []struct {
 		name, route, body, wantFragment string
@@ -273,7 +263,6 @@ func TestClaimRoutesRefuseABodyTheyDoNotRead(t *testing.T) {
 }
 
 func TestReadyMakesTheRegisteredClaimReady(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -294,7 +283,6 @@ func TestReadyMakesTheRegisteredClaimReady(t *testing.T) {
 // (Options.ClaimReady), once per ready, so a relaunched architect's waiting notices are released;
 // a ready it refuses, naming another session, tells it nothing.
 func TestReadyOfTheClaimsSessionTellsTheWorkflow(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -322,7 +310,6 @@ func TestReadyOfTheClaimsSessionTellsTheWorkflow(t *testing.T) {
 // a reason to refuse the ready — the daemon runs the session and reports what it lacks — so the
 // route still answers 204.
 func TestReadyWithACapabilityReportTellsTheDaemonTheNormalisedReport(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -383,7 +370,6 @@ func TestReadyWithACapabilityReportTellsTheDaemonTheNormalisedReport(t *testing.
 // report kept and persisted, where a request-scoped context would cancel the store write and
 // leave the session unreported after a restart (LEGION-663, review round 1).
 func TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -418,7 +404,6 @@ func TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel(t
 // A ready without a report — the controller's, or a plugin that measured nothing — tells the
 // daemon no report, while the ready itself is taken as before.
 func TestReadyWithoutACapabilityReportTellsTheDaemonNothing(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -444,7 +429,6 @@ func TestReadyWithoutACapabilityReportTellsTheDaemonNothing(t *testing.T) {
 // takes the ready: the hook is told of the claim once, while the claim is still registered, with
 // its issue and its role, and the ready is then taken as before.
 func TestABootReadyQueuesTheRolePublicationBeforeTheMachineTakesIt(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	registered := h.registered(boot, "ses_tester")
@@ -472,7 +456,6 @@ func TestABootReadyQueuesTheRolePublicationBeforeTheMachineTakesIt(t *testing.T)
 // A ready that carries a capability report is a live session's report at an idle tick, not a boot
 // and not a role-regain, so it queues no publication: the boot's ready already did.
 func TestAReadyWithACapabilityReportQueuesNothing(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	registered := h.registered(boot, "ses_implementer")
@@ -498,7 +481,6 @@ func TestAReadyWithACapabilityReportQueuesNothing(t *testing.T) {
 // before its role is on its way to Dispatch. The plugin tries the ready again, and the ready
 // after the store takes the queue is taken and sends the task.
 func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleTester)
 	registered := h.registered(boot, "ses_tester")
@@ -541,7 +523,6 @@ func TestAReadyWhoseQueueFailsIsRefusedAndTakesNoTask(t *testing.T) {
 // ready and exit are the agent's own requests: each carries the secret its registration issued,
 // the generation it runs at, and the session it is — and each refusal is the one that failed.
 func TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence(t *testing.T) {
-	t.Parallel()
 	for _, route := range []string{"ready", "exit"} {
 		t.Run(route, func(t *testing.T) {
 			h := newHarness(t)
@@ -577,7 +558,6 @@ func TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence(t *testing.T) {
 // A worker's exit ends its claim, and the process with it: the claim is released at the process it
 // records.
 func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleReviewer)
 	registered := h.registered(boot, "ses_reviewer")
@@ -605,7 +585,6 @@ func TestAWorkerExitReleasesAndRetiresTheClaim(t *testing.T) {
 // Nothing in the register flow depends on the shim's hello: an agent whose registration
 // overtakes its shim's hello still registers.
 func TestRegisterBeforeTheHelloRegisters(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	if state := h.stored(token).State; state != supervise.StateLaunching {

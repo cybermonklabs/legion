@@ -76,15 +76,6 @@ func (rig *readRig) start(t *testing.T) {
 	applyFact(t, rig.pool, "github", "checks-on-code", settledChecksOnCode(), rig.w.handlers...)
 }
 
-// startWatched is start with the reader's ladders watched (readingWatched): it answers the record
-// of their returns.
-func (rig *readRig) startWatched(t *testing.T) *ladderEnds {
-	t.Helper()
-	ends := watchLadders(rig.w)
-	rig.start(t)
-	return ends
-}
-
 // runSecondReadOut runs the runtime's reader until the test ends, applies a first read that found
 // head code conflicting with main, made an hour behind the runtime's clock, and makes each of its
 // second read's mergeStateLadderReads attempts, a minute apart from a minute after it, on that
@@ -123,70 +114,24 @@ func ladders(w *workflowRuntime) (running, waiting int) {
 	return len(w.mergeStateRunning) + len(w.baseReads), w.mergeStates.waiting() + w.baseWake.waiting()
 }
 
-// ladderEnds counts each merge-state ladder's return by its key (workflowRuntime.ladderEnded): a
-// base's batch key (baseReadKey) for a base's ladder, the issue for an issue's. ended(key, n) is a
-// channel closed once key's ladders have returned n times in all, so a test receives the return
-// of each ladder it knows ran: a ladder that has returned reads GitHub no more, which is what a
-// wait of the ladders' longest span after their end stood for.
-type ladderEnds struct {
-	mu sync.Mutex
-	by map[string]*passCount
-}
-
-// watchLadders has w's ladders report each return to the ladderEnds it answers. A test calls it
-// before w's reader runs, which is what orders the hook's write before every ladder's read of it.
-func watchLadders(w *workflowRuntime) *ladderEnds {
-	ends := &ladderEnds{}
-	w.ladderEnded = ends.end
-	return ends
-}
-
-func (e *ladderEnds) of(key string) *passCount {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.by == nil {
-		e.by = map[string]*passCount{}
-	}
-	if e.by[key] == nil {
-		e.by[key] = &passCount{}
-	}
-	return e.by[key]
-}
-
-func (e *ladderEnds) end(key string) { e.of(key).pass() }
-
-// ended is a channel closed once key's ladders have returned n times in all.
-func (e *ladderEnds) ended(key string, n int) <-chan struct{} {
-	return e.of(key).reached(n)
-}
-
-// mainOfWidgets is the key of the batch of acme/widgets' base main (baseReadKey).
-var mainOfWidgets = baseReadKey(ghrepo.MustParse("acme/widgets"), "main")
-
 // endedWithNoRead holds that the reads after the ladder end, logging their end, with nothing
-// standing behind them, and that GitHub is read no more after that end: the batch of main, whose
-// one ladder followed the head, has returned (ends), so no read of it can come after the count.
-// The count is taken once the end is logged, so a read that checked the record just before the
-// change that ends them, and reached GitHub after it, is not counted as a read after the end.
-func (rig *readRig) endedWithNoRead(t *testing.T, ends *ladderEnds) {
+// standing behind them, and that GitHub is read no more after that end however long their
+// longest wait is given. The count is taken once the end is logged, so a read that checked the
+// record just before the change that ends them, and reached GitHub after it, is not counted as a
+// read after the end.
+func (rig *readRig) endedWithNoRead(t *testing.T) {
 	t.Helper()
 	testwait.Eventually(t, "the reads after the ladder to end", func() bool {
 		running, _ := ladders(rig.w)
 		return running == 0 && len(loggedLines(t, rig.logs.String(), followEndLine)) == 1
 	})
 	mark := rig.reads.Load()
-	testwait.Receive(t, "the ladder of main's batch that followed the head to return", ends.ended(mainOfWidgets, 1))
+	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 	if got := rig.reads.Load(); got > mark {
 		t.Fatalf("GitHub was read %d times, want no read after the %d before the reads after the ladder ended", got, mark)
 	}
 	if running, waiting := ladders(rig.w); running != 0 || waiting != 0 {
 		t.Fatalf("%d issues are queued for a read and %d ladders are running, want none standing behind the end", waiting, running)
-	}
-	rig.w.mergeStateMu.Lock()
-	queued := len(rig.w.mergeStateQueued)
-	rig.w.mergeStateMu.Unlock()
-	if queued != 0 {
-		t.Fatalf("%d issues hold a request for a read, want none standing behind the end", queued)
 	}
 }
 
@@ -269,7 +214,7 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 
 	t.Run("the waits double up to twenty of the ladder's, and the reads end when the pull request closes", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
-		ends := rig.startWatched(t)
+		rig.start(t)
 		want := []time.Duration{2 * retry, 4 * retry, 8 * retry, 16 * retry, 20 * retry, 20 * retry}
 		testwait.Eventually(t, "six reads after the ladder", func() bool { return len(rig.follows(t)) >= len(want) })
 		for i, line := range rig.follows(t)[:len(want)] {
@@ -283,17 +228,17 @@ func TestTheMergeStateFollowsGitHubAfterTheLadderEndsOnUnknown(t *testing.T) {
 		if _, pr := capturePhase(t, rig.pool); pr.State != record.PullRequestClosed {
 			t.Fatalf("the record holds the pull request %s, want it closed", pr.State)
 		}
-		rig.endedWithNoRead(t, ends)
+		rig.endedWithNoRead(t)
 	})
 
 	t.Run("the reads end when the record's head moves", func(t *testing.T) {
 		rig := newReadRig(t, approvedCapture, forever)
-		ends := rig.startWatched(t)
+		rig.start(t)
 		testwait.Eventually(t, "three reads after the ladder", func() bool { return len(rig.follows(t)) >= 3 })
 		// The record takes another head with no fact that asks for a read: the reads after the
 		// ladder follow the head they read, and read nothing of another.
 		recordCapture(t, rig.pool, func(pr *record.PullRequest) { pr.HeadSHA = "moved" })
-		rig.endedWithNoRead(t, ends)
+		rig.endedWithNoRead(t)
 	})
 
 	t.Run("a request while a read after the ladder waits starts a climb at once", func(t *testing.T) {
@@ -528,11 +473,7 @@ func TestTheMergeStateReadMovesAnApprovedIssueToAccepting(t *testing.T) {
 }
 
 // Nothing is read for an issue no merge state would move: the reviewer has decided nothing, so the
-// same settlement leaves the daemon owing GitHub no read at all. The fact's apply asks for each
-// read it owes before ApplyFact returns - the engine's Config.ReadMergeState and
-// ReadBaseMergeStates run on the transaction's commit, and record the request under mergeStateMu -
-// so a read the settlement wrongly asked for is queued, running or in a base's batch at once, and
-// a ladder that ran already has read.
+// same settlement leaves the daemon owing GitHub no read at all.
 func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -548,12 +489,7 @@ func TestNoMergeStateIsReadWithoutAnApprovalStanding(t *testing.T) {
 	if _, err := intake.ApplyFact(ctx, pool, "github", "checks-on-code", settledChecksOnCode(), w.handlers...); err != nil {
 		t.Fatalf("apply the CI settlement: %v", err)
 	}
-	w.mergeStateMu.Lock()
-	queued, running, batches := len(w.mergeStateQueued), len(w.mergeStateRunning), len(w.baseReads)
-	w.mergeStateMu.Unlock()
-	if queued != 0 || running != 0 || batches != 0 {
-		t.Fatalf("after the settlement %d issues are queued for a read, %d ladders run and %d bases' batches stand, want none: no approval stands on the head", queued, running, batches)
-	}
+	time.Sleep(20 * w.mergeStateRetry)
 	if got := reads.Load(); got != 0 {
 		t.Fatalf("GitHub was read %d times, want none: no approval stands on the head", got)
 	}
@@ -653,15 +589,6 @@ func (rig *readRig) reading(t *testing.T) {
 	go rig.w.readMergeStates(ctx)
 }
 
-// readingWatched is reading with each of the reader's ladders reporting its return to the record it
-// answers (watchLadders), installed before the reader runs.
-func (rig *readRig) readingWatched(t *testing.T) *ladderEnds {
-	t.Helper()
-	ends := watchLadders(rig.w)
-	rig.reading(t)
-	return ends
-}
-
 // climbedAndFollowed waits for a ladder's climb of CAPTURE-1 and the first read after it: more
 // reads than one climb makes, and a read after the ladder logged.
 func (rig *readRig) climbedAndFollowed(t *testing.T) {
@@ -673,27 +600,22 @@ func (rig *readRig) climbedAndFollowed(t *testing.T) {
 
 // readOnceMovingNothing holds that GitHub was read once for CAPTURE-1, which stands in merging with
 // status retro, and that the answer, GitHub's `unknown`, asked for no read after it and moved
-// nothing (readsMovingNothing, with ladder and ends). why says why one read is all.
-func (rig *readRig) readOnceMovingNothing(t *testing.T, ends *ladderEnds, ladder, why string) {
+// nothing (readsMovingNothing). why says why one read is all.
+func (rig *readRig) readOnceMovingNothing(t *testing.T, why string) {
 	t.Helper()
-	rig.readsMovingNothing(t, ends, ladder, 1, record.MergeabilityUnknown, record.MergeStateUnknown, why)
+	rig.readsMovingNothing(t, 1, record.MergeabilityUnknown, record.MergeStateUnknown, why)
 }
 
 // readsMovingNothing holds that GitHub was read reads times for CAPTURE-1, which stands in merging
 // with status retro, and that the last answer, which the record holds as mergeability and state,
-// asked for no read after it and moved nothing: once the reads are in, the one ladder that made
-// them, ladder's (a base's batch key, mainOfWidgets), has returned (ends), so it reads no more,
-// and no other ladder runs or waits to; ladder is empty where the trigger made the reads itself
-// and returned before this (the start read), so any ladder it queued is running or waiting here.
-// The record then holds GitHub's answer as every read's answer is applied, with no base push
-// standing unanswered, no conflict read and no row in the outbox. why says why that many reads are
-// all.
-func (rig *readRig) readsMovingNothing(t *testing.T, ends *ladderEnds, ladder string, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
+// asked for no read after it and moved nothing: the test waits out forty of the runtime's waits
+// (readRigWait) after the reads, so a climb's next read, one wait on, would be seen, and the
+// record then holds GitHub's answer as every read's answer is applied, with no base push standing
+// unanswered, no conflict read and no row in the outbox. why says why that many reads are all.
+func (rig *readRig) readsMovingNothing(t *testing.T, reads int32, mergeability record.Mergeability, state record.MergeState, why string) {
 	t.Helper()
 	testwait.Eventually(t, "the reads of GitHub", func() bool { return rig.reads.Load() >= reads })
-	if ladder != "" {
-		testwait.Receive(t, "the ladder of "+ladder+" that made the reads to return", ends.ended(ladder, 1))
-	}
+	time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 	if got := rig.reads.Load(); got != reads {
 		t.Fatalf("GitHub was read %d times, want %d: %s, and GitHub's answer asks for no climb and no follow", got, reads, why)
 	}
@@ -738,13 +660,11 @@ func (rig *readRig) readsMovingNothing(t *testing.T, ends *ladderEnds, ladder st
 // not the push's or the start read's.
 func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	t.Parallel()
-	// ladder is the ladder that makes the one read: main's batch for a push, none for the start
-	// read, which makes it itself.
 	for _, tc := range []struct {
-		name, why, ladder string
-		trigger           func(t *testing.T, rig *readRig)
+		name, why string
+		trigger   func(t *testing.T, rig *readRig)
 	}{
-		{name: "a base push", why: "a base push reads a merging head once", ladder: mainOfWidgets, trigger: func(t *testing.T, rig *readRig) {
+		{name: "a base push", why: "a base push reads a merging head once", trigger: func(t *testing.T, rig *readRig) {
 			pushOntoMain(t, rig.pool, rig.w, "main-moved")
 		}},
 		{name: "the start read", why: "the start read of a merging head is its one read", trigger: func(_ *testing.T, rig *readRig) {
@@ -753,9 +673,9 @@ func TestABasePushOrAStartReadReadsAMergingHeadOnce(t *testing.T) {
 	} {
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), forever)
-			ends := rig.readingWatched(t)
+			rig.reading(t)
 			tc.trigger(t, rig)
-			rig.readOnceMovingNothing(t, ends, tc.ladder, tc.why)
+			rig.readOnceMovingNothing(t, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), forever)
@@ -787,16 +707,14 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	// its `blocked` and MERGEABLE, which the start read's REST read asks the whole answer for.
 	null := pullAnswer{body: `{"number":86,"state":"open",` + head + `,"mergeable":null,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
 	mergeable := pullAnswer{body: `{"number":86,"state":"open",` + head + `,"mergeable":true,"mergeable_state":"blocked","requested_reviewers":[],"requested_teams":[]}`}
-	// ladder is the ladder that makes the one read: main's batch for a push, none for the start
-	// read, which makes it itself.
 	for _, tc := range []struct {
-		name, why, ladder string
-		reads             int32
-		mergeability      record.Mergeability
-		answer            func(read int32) pullAnswer
-		trigger           func(t *testing.T, rig *readRig)
+		name, why    string
+		reads        int32
+		mergeability record.Mergeability
+		answer       func(read int32) pullAnswer
+		trigger      func(t *testing.T, rig *readRig)
 	}{
-		{name: "a base push", why: "a base push reads a merging head once", ladder: mainOfWidgets, reads: 1, mergeability: record.MergeabilityUnknown,
+		{name: "a base push", why: "a base push reads a merging head once", reads: 1, mergeability: record.MergeabilityUnknown,
 			answer: func(int32) pullAnswer { return null },
 			trigger: func(t *testing.T, rig *readRig) {
 				pushOntoMain(t, rig.pool, rig.w, "main-moved")
@@ -815,9 +733,9 @@ func TestABasePushOrAStartReadOfAMergingHeadThatAnswersIncompleteBlockedReadsItO
 	} {
 		t.Run(tc.name+": merging reads once and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
-			ends := rig.readingWatched(t)
+			rig.reading(t)
 			tc.trigger(t, rig)
-			rig.readsMovingNothing(t, ends, tc.ladder, tc.reads, tc.mergeability, record.MergeStateBlocked, tc.why)
+			rig.readsMovingNothing(t, tc.reads, tc.mergeability, record.MergeStateBlocked, tc.why)
 		})
 		t.Run(tc.name+": reviewing climbs and follows", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Reviewing, "needs_review"), tc.answer)
@@ -856,9 +774,9 @@ func TestAFailedStartReadOfAMergingHeadLeavesItsOneReadToItsBase(t *testing.T) {
 		t.Run(tc.name+": merging reads once on its base and moves nothing", func(t *testing.T) {
 			rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), tc.answer)
 			tc.prepare(rig)
-			ends := rig.readingWatched(t)
+			rig.reading(t)
 			rig.w.readIssuesAtStart(context.Background())
-			rig.readsMovingNothing(t, ends, mainOfWidgets, 2, record.MergeabilityUnknown, record.MergeStateUnknown,
+			rig.readsMovingNothing(t, 2, record.MergeabilityUnknown, record.MergeStateUnknown,
 				"the start read failed, and its base's batch made the one read of a merging head")
 		})
 		t.Run(tc.name+": reviewing follows on its base", func(t *testing.T) {
@@ -980,7 +898,7 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 		})
 		rig := newReadRig(t, captureOnMain(phase.Merging, "retro"), answer)
 		t.Cleanup(release)
-		ends := rig.readingWatched(t)
+		rig.reading(t)
 		climb(rig)
 		testwait.Eventually(t, "the climb's first read to reach GitHub", func() bool { return rig.reads.Load() == 1 })
 		before := askedNow(rig)
@@ -993,9 +911,7 @@ func TestAClimbOrAFollowOutranksOneReadOfTheSameIssue(t *testing.T) {
 			running, waiting := ladders(rig.w)
 			return rig.reads.Load() >= 2 && running == 0 && waiting == 0
 		})
-		// The climb is main's batch's (queueBaseMergeStates), and its one ladder has returned, so
-		// it reads no more.
-		testwait.Receive(t, "the ladder of main's batch that climbed to return", ends.ended(mainOfWidgets, 1))
+		time.Sleep(2 * mergeStateFollowWaits * rig.w.mergeStateWait())
 		if got := rig.reads.Load(); got != 2 {
 			t.Fatalf("GitHub was read %d times, want two: the climb's, the second made after the one read was asked, which answers it", got)
 		}

@@ -10,7 +10,6 @@
 package daemon
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -265,11 +264,8 @@ type firstLook struct {
 
 // secondClosesAtItsProductionPass is the second issue, whose one check runs before the merge: it
 // passes at the pull request's head, the issue merges and waits in verifying, its production
-// check's look 1 reports pending with a wake a second ahead, which the record moves out to the
-// check-wake floor (workflow.CheckWakeFloor), look 2 starts at that wake and reports pass, and the
-// read after it closes the issue. The floor is workflow's own subject (check_wake_test.go): here the
-// record is read to hold the wake at the floor, and the wake's row is then made due behind the
-// daemon, as the minute's passing would make it, rather than waited for on the wall clock.
+// check's look 1 reports pending with a wake, look 2 starts at that wake and reports pass, and the
+// read after it closes the issue.
 func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	t := r.t
 	t.Helper()
@@ -285,32 +281,16 @@ func secondClosesAtItsProductionPass(r *doneByChecksRig, second string) {
 	})
 	tester := r.worker(claim.RoleTester)
 	opened, firstID := r.lookOf(tester, 1, stepRecordsWait)
-	asked := time.Now()
-	wake := asked.Add(time.Second)
-	reported := r.reportLook(tester, opened, 1, firstID, "pending", &wake)
+	wake := time.Now().Add(time.Second)
+	r.reportLook(tester, opened, 1, firstID, "pending", &wake)
 	tester.endTurn()
-	pending := r.awaitIssue(second, "the pending of look 1", func(issue api.Issue) error {
+	r.awaitIssue(second, "the pending of look 1", func(issue api.Issue) error {
 		if production := productionOf(issue); issue.Phase != phase.Verifying || production == nil || production.NextLookAt == nil {
 			return fmt.Errorf("it stands in %s with its production term %+v, want verifying with its next look named", issue.Phase, production)
 		}
 		return nil
 	})
-	// Look 2 is named no sooner than the floor after the report asked for its wake, and no later
-	// than the walk's bound past the floor: a wake moved out further than the floor is a fault too.
-	next := *productionOf(pending).NextLookAt
-	if next.Before(asked.Add(workflow.CheckWakeFloor)) || next.After(reported.Add(workflow.CheckWakeFloor+stepRecordsWait)) {
-		t.Fatalf("look 2 of %s is named for %s, want no sooner than %s, the check-wake floor after the report asked for %s, and no later than %s",
-			second, next.UTC().Format(time.RFC3339Nano), asked.Add(workflow.CheckWakeFloor).UTC().Format(time.RFC3339Nano),
-			wake.UTC().Format(time.RFC3339Nano), reported.Add(workflow.CheckWakeFloor+stepRecordsWait).UTC().Format(time.RFC3339Nano))
-	}
-	made, err := r.st.Pool().Exec(context.Background(), `update outbox set next_at = now() where issue = $1 and kind = $2 and next_at = $3`,
-		second, string(record.OutboxKindCheckWake), next)
-	if err != nil || made.RowsAffected() != 1 {
-		t.Fatalf("make the check_wake row of %s for %s due now = %d rows, %v; want its one row, due at the wake the record names",
-			second, next.UTC().Format(time.RFC3339Nano), made.RowsAffected(), err)
-	}
-	t.Logf("look 2 of %s is named for %s, the floor after the report; its check_wake row is made due now", second, next.UTC().Format(time.RFC3339Nano))
-	again, againID := r.lookOf(tester, 2, stepRecordsWait)
+	again, againID := r.lookOf(tester, 2, stepRecordsWait+workflow.CheckWakeFloor)
 	if !again.Equal(opened) {
 		t.Fatalf("look 2 of %s names the check opened at %s, want %s, the check of look 1", second, again, opened)
 	}

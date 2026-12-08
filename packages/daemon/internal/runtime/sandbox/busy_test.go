@@ -303,8 +303,13 @@ func burstOfRelaunches(t *testing.T, feedRefusal error) {
 		}()
 	}
 	for range all {
-		if err := testwait.Receive(t, "a relaunch of the burst to end", relaunched); err != nil {
-			t.Errorf("a relaunch of the burst: %v", err)
+		select {
+		case err := <-relaunched:
+			if err != nil {
+				t.Errorf("a relaunch of the burst: %v", err)
+			}
+		case <-time.After(time.Minute):
+			t.Fatal("the burst of relaunches did not end")
 		}
 	}
 	throttling.Store(false)

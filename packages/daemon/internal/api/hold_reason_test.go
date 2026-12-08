@@ -120,7 +120,6 @@ func recordHoldServed(t *testing.T, handler http.Handler, key string, contract i
 // its own and is in no pod's reckoning (podContracts). The state the source answered keeps the
 // two reasons for the next caller.
 func TestAnOlderCallerIsServedNoNewHoldReason(t *testing.T) {
-	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	state := heldIssues(t)
 	handler := stateServer(t, state, podClaims(DaemonAPIVersion()))
@@ -194,7 +193,6 @@ func heldRowsServed(t *testing.T, body []byte) map[string]map[string]any {
 // as they stand and still neither new word. The state the source answered keeps the two words
 // for the next caller.
 func TestAnOlderCallerReadsTheNewHeldWordsAsUnclassified(t *testing.T) {
-	t.Parallel()
 	const remote = "192.0.2.1:41000"
 	golden := len(heldIssues(t).Admission.Held)
 	state := heldWordIssues(t)

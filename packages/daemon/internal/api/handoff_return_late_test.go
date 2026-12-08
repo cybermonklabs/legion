@@ -25,7 +25,6 @@ import (
 // returnTo, a new key, is then taken (200), on the tester's own row. A 500 would answer every
 // retry of the same fail the same way, since its key names the step.
 func TestALateFailNamingAStepOffItsTasksLineIsRefusedNotFailed(t *testing.T) {
-	t.Parallel()
 	const root = "LEGION-208"
 	h, _, _ := newWorkflowHarness(t, workflow.Config{Project: testProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps()})

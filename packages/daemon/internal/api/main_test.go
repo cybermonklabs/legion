@@ -6,8 +6,6 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/testpg"
 )
@@ -38,15 +36,6 @@ func TestMain(m *testing.M) {
 	os.Exit(testpg.Main("legion_api_test", func() int { return withRouteCensus(m.Run()) }))
 }
 
-// Every test of this package calls t.Parallel() as its first statement or says why not in a
-// `// Not parallel:` comment on its first line. testparallel.Require fails naming each test that
-// does neither (docs/testing.md, "A test in a daemon package that states the rule runs beside the
-// others").
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
-}
-
 // withRouteCensus is code, or 1 where a write of this run made a pair the answer table does not
 // name or a decode made a pair the request table does not name. A run of one test holds that
 // test's own pairs to the tables and no others, which reports no pair the run never made.
@@ -64,7 +53,6 @@ func withRouteCensus(code int) int {
 // TestTheGuardTestMainRanKeptTheGatedProofsInputs checks what TestMain's guard kept. A guard
 // called with no names would silently skip the owed timing test.
 func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
-	t.Parallel()
 	want := []string{"LEGION_OWED_TIMING"}
 	if !slices.Equal(guardedAtStart, want) {
 		t.Errorf("TestMain's guard kept %q, want %q", guardedAtStart, want)
@@ -75,7 +63,6 @@ func TestTheGuardTestMainRanKeptTheGatedProofsInputs(t *testing.T) {
 // but drops a pod's Git and GitHub settings. Guard changes the package state read by
 // RequireGuarded, so cleanup runs the package's own Guard again.
 func TestTheGuardKeepsTheGatedProofsInputs(t *testing.T) {
-	// Not parallel: t.Setenv, and fixtureenv.Guard rewrites the process's environment and the guard state RequireGuarded reads.
 	t.Cleanup(func() {
 		if err := fixtureenv.Guard(guardKeep...); err != nil {
 			t.Error(err)

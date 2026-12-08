@@ -727,9 +727,9 @@ func controllerLiveBandStart(limit uint64, act int) uint64 {
 // watch and starts the log of sizes where the run logs them (logSizes): here and not in run,
 // since a probe Job's own test beside this file runs a generation through prepare and
 // startGeneration without run. The guard the launcher builds is handed the run's watch through
-// the launcher's own newMemoryGuard: its Config.Observe, the guard's measurement seam, and its
-// sink, which goes on to the launcher's own, so the watch takes each reading and each kill on the
-// guard's own loop (controllerLiveWatch), and keeps the guard's trace in a scenario that prints it
+// newMemoryGuard: its Config.Observe, the guard's measurement seam, and its sink, which goes on to
+// the launcher's own, so the watch takes each reading and each kill on the guard's own loop
+// (controllerLiveWatch), and keeps the guard's trace in a scenario that prints it
 // (controllerLiveTraced).
 func (r *controllerLiveRun) startGeneration() string {
 	if err := helperCopyRefusal(); err != nil {
@@ -755,6 +755,19 @@ func (r *controllerLiveRun) startGeneration() string {
 		r.stopSizes = sync.OnceFunc(r.logSizes())
 		r.t.Cleanup(r.stopSizes)
 	}
+	previous := newMemoryGuard
+	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+		guard.Observe = r.watch.observe
+		sink := guard.Sink
+		guard.Sink = func(k memoryguard.Kill) {
+			r.watch.sink(k)
+			if sink != nil {
+				sink(k)
+			}
+		}
+		return previous(guard)
+	}
+	r.t.Cleanup(func() { newMemoryGuard = previous })
 	token := ownToken("launcher-token")
 	listener := listenForLauncher(r.t, token)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -765,17 +778,6 @@ func (r *controllerLiveRun) startGeneration() string {
 		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
 		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
 		StopGrace: controllerLiveStopGrace,
-	}
-	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
-		guard.Observe = r.watch.observe
-		sink := guard.Sink
-		guard.Sink = func(k memoryguard.Kill) {
-			r.watch.sink(k)
-			if sink != nil {
-				sink(k)
-			}
-		}
-		return memoryguard.New(guard)
 	}
 	go func() {
 		err := Run(ctx, cfg)
@@ -804,11 +806,11 @@ func (r *controllerLiveRun) startGeneration() string {
 	}
 	started := conn.start(shimwire.LauncherStart{
 		ID: "start-1", Generation: 1, Argv: []string{self, shimArgument},
-		Env: reentryEnv(nil,
-			controllerLiveEnv+"=shim", controllerLiveDirEnv+"="+r.dir, controllerLiveAgentEnv+"="+r.agentExe,
-			controllerLiveHoldEnv+"="+strconv.Itoa(r.hold), controllerLiveRunEnv+"="+string(run),
-			"LEGION_WORKSPACE="+filepath.Join(r.t.TempDir(), "workspace"),
-		),
+		Env: []string{
+			controllerLiveEnv + "=shim", controllerLiveDirEnv + "=" + r.dir, controllerLiveAgentEnv + "=" + r.agentExe,
+			controllerLiveHoldEnv + "=" + strconv.Itoa(r.hold), controllerLiveRunEnv + "=" + string(run),
+			"LEGION_WORKSPACE=" + filepath.Join(r.t.TempDir(), "workspace"),
+		},
 	})
 	if !started.OK || conn.latest.Child == nil {
 		return fmt.Sprintf("the start is answered %+v with the state %+v, want the shim running", started, conn.latest)
@@ -2747,7 +2749,7 @@ func controllerLiveHelper() {
 // The agent reads its stdin, the shim's pipe, until the shim is gone.
 func controllerLiveShim() error {
 	agent := exec.Command(os.Getenv(controllerLiveAgentEnv), "--mode", "rpc")
-	agent.Env = reentryEnv(os.Environ(), controllerLiveEnv+"=agent")
+	agent.Env = append(os.Environ(), controllerLiveEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
 		return err
@@ -2885,7 +2887,7 @@ const (
 // namespace covers, or role-init cannot make a role's namespaces here.
 func TestIssuePodMemoryGuardLiveSandbox(t *testing.T) {
 	// Not parallel: the gated live test runs the guard on the whole machine's memory as the
-	// container's first process.
+	// container's first process, and it changes the process's working directory (t.Chdir).
 	if os.Getenv(memoryGuardLiveEnv) != "1" {
 		t.Skip("the live test runs only where " + memoryGuardLiveEnv + "=1: it runs an issue pod's guard on this machine's own memory, as the container's first process")
 	}
@@ -3096,7 +3098,7 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 	var output []byte
 	if err == nil {
 		probe := exec.Command(self, reentry(r.t, "TestRoleNamespaceProbeHelper")...)
-		probe.Env = reentryEnv(os.Environ(), roleProbeEnv+"="+r.t.TempDir())
+		probe.Env = append(os.Environ(), roleProbeEnv+"="+r.t.TempDir())
 		probe.SysProcAttr = attr
 		output, err = probe.CombinedOutput()
 	}
@@ -3106,16 +3108,16 @@ func (r *issueLiveRun) probeRoleNamespaces() string {
 	return ""
 }
 
-// startPod lays out the issue pod's roles (layOutRoles, useRoleLayout's layout), each role's
-// directory with its agent executable, runs the launcher's roles-dir form until the test's end,
-// answers each role's hello (issueLiveAck), starts each role's generation (start), and from there
-// reads each connection on a goroutine of its own (controllerLiveFrames). The guard the launcher
-// builds is handed the run's watch through the launcher's newMemoryGuard, as the controller pod's
-// live test hands it its own: its Config.Observe and its sink, which goes on to the launcher's.
-// The launcher's working directory is one of the test's own (gitLockConfig.workDir), which the
-// pod's git lock sweep reads as its workspace until a start names one (newGitLockSweep), so no
-// sweep reaches the checkout the Job built the test from; each start names an empty workspace of
-// the test's own, which role-init starts the shim in (roleWorkspace) and the sweep then reads.
+// startPod lays out the issue pod's roles (layOutRoles, useRoleLayout), each role's directory with
+// its agent executable, runs the launcher's roles-dir form until the test's end, answers each
+// role's hello (issueLiveAck), starts each role's generation (start), and from there reads each
+// connection on a goroutine of its own (controllerLiveFrames). The guard the launcher builds is
+// handed the run's watch through newMemoryGuard, as the controller pod's live test hands it its
+// own: its Config.Observe and its sink, which goes on to the launcher's. The process works in a
+// directory of the test's own, which the pod's git lock sweep reads as its workspace until a start
+// names one (newGitLockSweep), so no sweep reaches the checkout the Job built the test from; each
+// start names an empty workspace of the test's own, which role-init starts the shim in
+// (roleWorkspace) and the sweep then reads.
 func (r *issueLiveRun) startPod() string {
 	rolesDir := namespaceScratch(r.t, filepath.Join("reviewer", RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
 	fixed := namespaceScratch(r.t, filepath.Join(RolePrivateDir, shimwire.GenerationDir(9), ompsessions.SocketName))
@@ -3142,20 +3144,14 @@ func (r *issueLiveRun) startPod() string {
 	if err := layOutRoles(rolesDir, fixed, tokens); err != nil {
 		return err.Error()
 	}
-	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
-	cfg := Config{
-		Sandbox: issueLiveSandbox, PodUID: "pod-live", RolesDir: rolesDir, Roles: issueLiveRoles,
-		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
-		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
-		StopGrace: controllerLiveStopGrace,
-	}
-	cfg.roleHome, cfg.roleHomeMounts, cfg.roleFixedRoot = home, homeMounts, fixed
-	cfg.roleInitLaunch = roleInitByTestBinary(r.t)
-	if reason := r.outsideRoleCover(cfg.roleCover(), scratch); reason != "" {
+	useRoleLayout(r.t, home, homeMounts, fixed)
+	if reason := r.outsideRoleCover(rolesDir, scratch); reason != "" {
 		return reason
 	}
-	cfg.gitLock.workDir = scratch
-	cfg.newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
+	r.t.Chdir(scratch)
+	r.watch = &controllerLiveWatch{act: r.settings.ActPercent}
+	previous := newMemoryGuard
+	newMemoryGuard = func(guard memoryguard.Config) *memoryguard.Guard {
 		guard.Observe = r.watch.observe
 		sink := guard.Sink
 		guard.Sink = func(k memoryguard.Kill) {
@@ -3164,12 +3160,19 @@ func (r *issueLiveRun) startPod() string {
 				sink(k)
 			}
 		}
-		return memoryguard.New(guard)
+		return previous(guard)
 	}
+	r.t.Cleanup(func() { newMemoryGuard = previous })
 	listener := listenForLauncher(r.t, slices.Collect(maps.Values(tokens))...)
-	cfg.Connect = "tcp://" + listener.Addr().String()
 	ctx, cancel := context.WithCancel(context.Background())
 	result := make(chan error, 1)
+	cfg := Config{
+		Connect: "tcp://" + listener.Addr().String(), Sandbox: issueLiveSandbox, PodUID: "pod-live",
+		RolesDir: rolesDir, Roles: issueLiveRoles,
+		Stdout:    &controllerLiveLines{out: r.out, name: "stdout"},
+		Stderr:    &controllerLiveLines{out: r.out, name: "stderr", onLine: r.noteLine},
+		StopGrace: controllerLiveStopGrace,
+	}
 	go func() {
 		err := Run(ctx, cfg)
 		listener.codeReturned(err)
@@ -3222,7 +3225,7 @@ func (r *issueLiveRun) startPod() string {
 // each path a role's namespace replaces with one of its own (eachReplaced), the role's /tmp among
 // them, must hold neither the test binary, which runs each role's shim, nor scratch, which holds
 // the roles' own directories and their workspace.
-func (r *issueLiveRun) outsideRoleCover(cover RoleCover, scratch string) string {
+func (r *issueLiveRun) outsideRoleCover(rolesDir, scratch string) string {
 	var paths []string
 	for _, p := range []string{r.self, scratch} {
 		resolved, err := filepath.EvalSymlinks(p)
@@ -3231,7 +3234,7 @@ func (r *issueLiveRun) outsideRoleCover(cover RoleCover, scratch string) string 
 		}
 		paths = append(paths, resolved)
 	}
-	if err := eachReplaced(cover, func(_ roleReplacement, replaced string) error {
+	if err := eachReplaced(roleCoverFor(rolesDir), func(_ roleReplacement, replaced string) error {
 		for _, p := range paths {
 			if p == replaced || strings.HasPrefix(p, replaced+"/") {
 				return fmt.Errorf("%s is under %s, which a role's namespace replaces with its own: build the test binary, and run it with TMPDIR, outside it", p, replaced)
@@ -3254,10 +3257,10 @@ func (r *issueLiveRun) start(role, workspace string) shimwire.LauncherStart {
 	return shimwire.LauncherStart{
 		ID: "start-" + role, Generation: 1,
 		Argv: []string{r.env, issueLiveEnv + "=shim", r.self, shimArgument},
-		Env: reentryEnv(nil,
-			issueLiveDirEnv+"="+dir, issueLiveHoldEnv+"="+strconv.Itoa(issueLiveAgentHold),
-			issueLiveCapEnv+"="+strconv.FormatUint(r.growCap, 10), "LEGION_WORKSPACE="+workspace,
-		),
+		Env: []string{
+			issueLiveDirEnv + "=" + dir, issueLiveHoldEnv + "=" + strconv.Itoa(issueLiveAgentHold),
+			issueLiveCapEnv + "=" + strconv.FormatUint(r.growCap, 10), "LEGION_WORKSPACE=" + workspace,
+		},
 		AgentExecutable: filepath.Join(dir, issueLiveAgentName),
 	}
 }
@@ -3614,7 +3617,7 @@ func issueLiveHelper() {
 // pipe, until the shim is gone.
 func issueLiveShim() error {
 	agent := exec.Command(filepath.Join(os.Getenv(issueLiveDirEnv), issueLiveAgentName), "--mode", "rpc")
-	agent.Env = reentryEnv(os.Environ(), issueLiveEnv+"=agent")
+	agent.Env = append(os.Environ(), issueLiveEnv+"=agent")
 	agent.Stdout, agent.Stderr = os.Stdout, os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
 		return err

@@ -362,13 +362,7 @@ type CheckedNATS struct {
 // keyword DSN's password among it, which pgx masks only when written `password=<value>`); any
 // other refusal names the DSN's address and the driver's detail, never the DSN's password.
 func CheckStart(cfg config.Config, lookup func(string) (string, bool)) (CheckedNATS, []string, error) {
-	return checkStartIn(cfg, lookup, os.Getenv)
-}
-
-// checkStartIn is CheckStart over this daemon's OMP environment. Production uses os.Getenv; a
-// test supplies its own invocation without changing the process's environment.
-func checkStartIn(cfg config.Config, lookup func(string) (string, bool), getenv func(string) string) (CheckedNATS, []string, error) {
-	r, err := readBoot(cfg, lookup, getenv, true, slog.New(slog.DiscardHandler))
+	r, err := readBoot(cfg, lookup, os.Getenv, true, slog.New(slog.DiscardHandler))
 	if err != nil {
 		return CheckedNATS{}, nil, err
 	}

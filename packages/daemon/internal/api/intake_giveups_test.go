@@ -258,7 +258,6 @@ func discardAnswer(t *testing.T, recorder *httptest.ResponseRecorder) IntakeDisc
 // The first three close their records as their outcome, by the door's caller, at the replay's
 // time; the failed one stays open, keeping the error.
 func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
-	t.Parallel()
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -319,7 +318,6 @@ func TestTheGiveUpRoutesReplayARecordThroughBothDoors(t *testing.T) {
 // on past one that fails, which stays open and is counted among what remains; a record above the
 // sequence is not taken.
 func TestTheGiveUpRoutesReplayABulkSelectorThroughBothDoors(t *testing.T) {
-	t.Parallel()
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -366,7 +364,6 @@ func (f applyFunc) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact) (inta
 // first record is being applied, and the replay still applies and closes every record it took,
 // so none is left to wait for its claim to go stale.
 func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	asking, hangUp := context.WithCancel(context.Background())
 	defer hangUp()
@@ -423,7 +420,6 @@ func TestAReplayRunsToItsEndWhenItsCallerHangsUp(t *testing.T) {
 // holds — and a request that names no reason, a reason longer than 2,048 characters, or a
 // selection of neither form or both, each before it writes anything.
 func TestTheGiveUpRoutesDiscardThroughBothDoors(t *testing.T) {
-	t.Parallel()
 	const reason = "the event's issue was deleted in Dispatch"
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
@@ -533,7 +529,6 @@ func (g *countingGiveUps) made() []string {
 // controller's a request with no grant, a grant the daemon never minted, a phase worker's grant
 // and an architect's, is refused before the replay or the discard is called.
 func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	stand := &countingGiveUps{}
 	serveGiveUps(h, stand)
@@ -609,7 +604,6 @@ func TestTheGiveUpRoutesRefuseEveryCallerButTheOperatorAndTheController(t *testi
 // NO_INTAKE through either door; a daemon whose stop has begun refuses both through either door
 // with 503, naming the stop; and neither reaches the replay or the discard.
 func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	stand := &countingGiveUps{}
 	// One grant service for every server below, so the controller's grant redeems at each.
@@ -664,7 +658,6 @@ func TestTheGiveUpRoutesRefuseADaemonWithNoIntakeAndADaemonThatIsStopping(t *tes
 // through the controller's door with it is recorded as the operator's; a grant the controller's
 // registered session minted is recorded as that session's.
 func TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	giveUps, _ := workflowGiveUps(t, h)
 	serveGiveUps(h, giveUps)
@@ -692,7 +685,6 @@ func TestTheGiveUpRoutesRecordTheOperatorForAControllerGrantTheOperatorMinted(t 
 // is refused 404 through either door for a replay and a discard, a bulk replay of its consumer
 // takes nothing, and the record is left as it was.
 func TestTheGiveUpRoutesRefuseAnotherProjectsRecord(t *testing.T) {
-	t.Parallel()
 	for _, name := range giveUpDoorNames {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t)
@@ -726,7 +718,6 @@ func TestTheGiveUpRoutesRefuseAnotherProjectsRecord(t *testing.T) {
 // the keys each entry adds to it, so an entry's band finds its key to take and writes the line
 // narrowingsExpected counts for it.
 func TestAnOlderPluginContractGetsTheStateWithoutIntakeGiveUps(t *testing.T) {
-	t.Parallel()
 	if intakeGiveUpsContract > DaemonAPIVersion() {
 		t.Fatalf("intakeGiveUpsContract = %d, above DaemonAPIVersion %d: no caller could be served the key", intakeGiveUpsContract, DaemonAPIVersion())
 	}
@@ -783,12 +774,10 @@ var goldenIntakeDiscard = IntakeDiscardResponse{Discarded: []int64{41, 42}}
 
 // The replay's answer is what the controller's tool and `legion intake replay` read.
 func TestIntakeReplayAnswerGolden(t *testing.T) {
-	t.Parallel()
 	golden(t, "intake-replay.json", goldenIntakeReplay)
 }
 
 // The discard's answer is the ids it closed, in stream order.
 func TestIntakeDiscardAnswerGolden(t *testing.T) {
-	t.Parallel()
 	golden(t, "intake-discard.json", goldenIntakeDiscard)
 }

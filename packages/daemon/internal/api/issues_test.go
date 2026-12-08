@@ -9,7 +9,6 @@ import (
 )
 
 func TestIssueStatusUsesAControllerGrantForSynchronousDispatch(t *testing.T) {
-	t.Parallel()
 	h, _, statuses := newArchitectHarness(t, nil, nil)
 	grant := controllerGrant(t, h)
 	recorder := h.request(http.MethodPost, "/legion/v1/issues/status", IssueStatusRequest{
@@ -26,7 +25,6 @@ func TestIssueStatusUsesAControllerGrantForSynchronousDispatch(t *testing.T) {
 }
 
 func TestIssueStatusReportsAnExpiredControllerGrant(t *testing.T) {
-	t.Parallel()
 	now := time.Date(2026, 9, 23, 12, 0, 0, 0, time.UTC)
 	h, _, _ := newArchitectHarness(t, credential.New(func() time.Time { return now }), nil)
 	grant := controllerGrant(t, h)

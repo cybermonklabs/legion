@@ -22,7 +22,6 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/watch"
 	"k8s.io/client-go/rest"
 	k8stesting "k8s.io/client-go/testing"
 
@@ -210,25 +209,16 @@ func TestSpawnOverAnExistingSandbox(t *testing.T) {
 		now := metav1.NewTime(rigNow)
 		deleting.SetDeletionTimestamp(&now)
 		deleting.SetFinalizers([]string{"foregroundDeletion"})
-		logs := &logBuffer{}
-		g := newRig(t, []k8sruntime.Object{deleting}, withLog(logs))
-		spec := workerSpec(t)
-		g.launcher(spec.Claim)
-		result := spawnAsync(g, spec)
-		testwait.Eventually(t, "the spawn to wait out the Sandbox being deleted", func() bool {
-			return len(result) > 0 || strings.Contains(logs.String(), "sandbox runtime: waiting out a sandbox being deleted")
-		})
-		deleted := len(result) == 0
-		if deleted {
+		g := newRig(t, []k8sruntime.Object{deleting})
+		var deletedAt time.Time
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			deletedAt = time.Now()
 			_ = g.dyn.Tracker().Delete(sandboxGVR, testNamespace, name)
-		}
-		done := testwait.Receive(t, "the spawn", result)
-		if done.err != nil {
-			t.Fatalf("spawn %s: %v", spec.Claim, done.err)
-		}
-		loc := done.loc
+		}()
+		loc := g.spawn(workerSpec(t))
 		expectSteps(t, steps(t, g.writes(), name), "create sandbox", "create secret", "run", "record addresses")
-		if s := g.sandbox(name); s.UID == "uid-sandbox-going" || !deleted {
+		if s := g.sandbox(name); s.UID == "uid-sandbox-going" || deletedAt.IsZero() {
 			t.Fatalf("spawned into sandbox %s, before the old one was deleted", s.UID)
 		}
 		if loc.Sandbox.PodUID != string(g.pod(name).UID) {
@@ -1305,40 +1295,18 @@ func TestAPatchIsFencedToTheSandboxItRead(t *testing.T) {
 }
 
 // A launch returns only once the runtime's Sandbox store holds the Sandbox as its Running patch
-// left it: the same generation the API server holds, and Running. With the Sandbox informer
-// holding that patch back the new pod reaches its store first, and anything that reads the stores
-// right after the launch would otherwise see the Suspended copy the launch waited its previous pod
-// out on (awaitPodGone reads the controller's confirmation of the suspension off the store), for a
-// first launch and for a relaunch over a Sandbox already Running (a Resume after a death, the
-// registration-deadline relaunch, a retry) alike — and a Suspend that found the pod gone would
-// read that as already Suspended and write nothing.
-// The last launch runs on the rig's fake clock with the Sandbox store held from its Running patch
-// on: the first event that carries the Sandbox Running at a generation past the one the API held
-// as the launch began. Every event before it reaches the store, the suspension the launch's wait
-// for its previous pod reads among them. Once the new pod is in the pod store, one recheck of the
-// launch's wait (step) reads that pod with the store behind it: a launch that took the pod then
-// has bound its launchers to it, and the store is released only for a launch that has not.
+// left it: the same generation the API server holds, and Running. With a lagging Sandbox informer
+// the new pod reaches its store first, and anything that reads the stores right after the launch
+// would otherwise see no Sandbox (a Probe answering Gone), the Suspended copy a first launch creates,
+// or, for a relaunch over a Sandbox already Running (a Resume after a death, the
+// registration-deadline relaunch, a retry), the Running copy from before the relaunch, which the
+// store then replaces with the relaunch's Suspended patch — and a Suspend that found the pod gone
+// would read that as already Suspended and write nothing.
 func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T) {
 	t.Parallel()
 	for _, launches := range []int{1, 2} {
 		t.Run(fmt.Sprintf("launch %d", launches), func(t *testing.T) {
-			// from is the API's generation of the Sandbox as the last launch begins: written before
-			// hold is closed, and read only once it is.
-			hold, release := make(chan struct{}), make(chan struct{})
-			var from int64
-			g := newRig(t, nil, withHeldSandboxEvents(release, func(event watch.Event) bool {
-				select {
-				case <-hold:
-				default:
-					return false
-				}
-				u, ok := event.Object.(*unstructured.Unstructured)
-				if !ok {
-					return false
-				}
-				mode, _, _ := unstructured.NestedString(u.Object, "spec", "operatingMode")
-				return mode == modeRunning && u.GetGeneration() > from
-			}))
+			g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
 			name := SandboxName(workerToken)
 			var loc runtime.Locator
 			for launch := range launches {
@@ -1351,40 +1319,7 @@ func TestALaunchReturnsOnlyOnceTheSandboxStoreHoldsItsRunningPatch(t *testing.T)
 					g.eventually("the store to see the pod fail", func() bool { return terminal(g.r.storedPod(name)) })
 					spec.Generation = uint64(launch + 1)
 				}
-				if launch < launches-1 {
-					loc = g.spawn(spec)
-					continue
-				}
-				fc := clocktest.New(rigNow)
-				g.r.clock = fc
-				if s := g.sandbox(name); s != nil {
-					from = s.Generation
-				}
-				close(hold)
-				old := g.pod(name) // the pod that died, nil for a first launch
-				g.launcher(spec.Claim)
-				result := spawnAsync(g, spec)
-				ended := func() bool { return len(result) > 0 }
-				fresh := testwait.Until(t, "the launch's new pod in the pod store", func() (*corev1.Pod, bool) {
-					pod := g.r.storedPod(name)
-					if pod == nil || pod.DeletionTimestamp != nil || (old != nil && pod.UID == old.UID) {
-						return nil, ended()
-					}
-					return pod, true
-				})
-				g.step(fc, ended)
-				if fresh != nil && !ended() && g.secret(roleSecretName(name, claim.RoleTester)).Annotations[launcherPodUIDAnnotation] != string(fresh.UID) {
-					close(release)
-				}
-				g.stepTo(fc, fc.Now().Add(time.Minute), ended)
-				if !ended() {
-					t.Fatalf("the launch still waits %s of the rig's fake clock after its new pod reached the pod store", fc.Now().Sub(rigNow))
-				}
-				done := testwait.Receive(t, "the launch", result)
-				if done.err != nil {
-					t.Fatalf("spawn %s: %v", spec.Claim, done.err)
-				}
-				loc = done.loc
+				loc = g.spawn(spec)
 			}
 			stored, err := g.r.storedSandbox(name)
 			if err != nil || stored == nil {

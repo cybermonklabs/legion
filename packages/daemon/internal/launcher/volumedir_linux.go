@@ -124,10 +124,10 @@ func openElementAt(parent int, name, path string) (int, error) {
 // directory it is in. A name that became a link or a file between the unlink and the open is
 // refused by the open (ELOOP, or the fstat's ENOTDIR) and unlinked again as what it is now
 // (TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen, which makes that swap in the
-// window every time through the removal's betweenUnlinkAndOpen). A directory renamed away while
-// its names are removed is emptied where it went, through the descriptor already open on it, and
-// the link left in its place is refused by the last unlinkat, which answers ENOTDIR and leaves the
-// link standing: raced so in a test process with no containment, 80 trials of 80, on 2026-11-14,
+// window every time through betweenUnlinkAndOpen). A directory renamed away while its names are
+// removed is emptied where it went, through the descriptor already open on it, and the link left
+// in its place is refused by the last unlinkat, which answers ENOTDIR and leaves the link
+// standing: raced so in a test process with no containment, 80 trials of 80, on 2026-11-14,
 // kernel 4.19.0-gvisor, under go1.27.3 (TestTheDeletersRemovalFollowsNoLinkWithNoContainment).
 //
 // The error names what it failed on below dir by the entry's name, the name that failed and how
@@ -139,35 +139,12 @@ func openElementAt(parent int, name, path string) (int, error) {
 // buffer serves the whole tree.
 func removeEntryAt(dir *os.File, name string, names []byte) error {
 	removal := treeRemoval{names: names}
-	return removal.removeAt(dir, name)
+	return removal.remove(int(dir.Fd()), name)
 }
 
-// treeRemoval is one removeEntryAt: the buffer every directory's names are read into, and the
-// two windows a case makes its move in, each nil in the pod and in every deleter.
-//
-// betweenUnlinkAndOpen is called, where a case sets it, with the name remove is removing,
-// between the unlink of that name that failed and the open that follows it. That window is a
-// role's to race and no test's: it is the span between two syscalls, which a case racing it from
-// another goroutine meets only by chance, so the case that holds the open to its refusal makes its
-// swap here instead, in the window every time
-// (TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen).
-//
-// beforeRemoveDir is called, where a case sets it, with the name removeDir is about to rmdir,
-// between removeDir's read that found no names and the rmdir. A case makes a name in the
-// directory there, as a writer does in that window, which a case racing it from another
-// goroutine meets only by chance; or answers an error, which removeDir takes as the rmdir's
-// answer without making it, as ENOTEMPTY from a name no read lists
-// (TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain).
+// treeRemoval is one removeEntryAt: the buffer every directory's names are read into.
 type treeRemoval struct {
-	names                []byte
-	betweenUnlinkAndOpen func(name string)
-	beforeRemoveDir      func(name string) error
-}
-
-// removeAt removes name from the directory dir holds open (removeEntryAt), with this removal's
-// buffer and windows.
-func (r *treeRemoval) removeAt(dir *os.File, name string) error {
-	return r.remove(int(dir.Fd()), name)
+	names []byte
 }
 
 // remove removes name from the directory parent holds open. It is given the name alone and
@@ -184,8 +161,8 @@ func (r *treeRemoval) remove(parent int, name string) error {
 	if err := unlinkRetrying(parent, name, 0); err == nil || errors.Is(err, syscall.ENOENT) {
 		return nil
 	}
-	if r.betweenUnlinkAndOpen != nil {
-		r.betweenUnlinkAndOpen(name)
+	if betweenUnlinkAndOpen != nil {
+		betweenUnlinkAndOpen(name)
 	}
 	fd, err := openElementAt(parent, name, name)
 	switch {
@@ -205,6 +182,22 @@ func (r *treeRemoval) remove(parent int, name string) error {
 	_ = unix.Close(fd)
 	return under(name, err)
 }
+
+// beforeRemoveDir is called, where a case sets it, with the name removeDir is about to rmdir,
+// between removeDir's read that found no names and the rmdir. It is nil in the pod and in every
+// deleter. A case makes a name in the directory there, as a writer does in that window, which a
+// case racing it from another goroutine meets only by chance; or answers an error, which removeDir
+// takes as the rmdir's answer without making it, as ENOTEMPTY from a name no read lists
+// (TestARemovalOfADirectoryRefilledBeforeItsRmdirReadsItAgain).
+var beforeRemoveDir func(name string) error
+
+// betweenUnlinkAndOpen is called, where a case sets it, with the name remove is removing,
+// between the unlink of that name that failed and the open that follows it. It is nil in the pod
+// and in every deleter, where that window is a role's to race and no test's: the window is the
+// span between two syscalls, which a case racing it from another goroutine meets only by chance,
+// so the case that holds the open to its refusal makes its swap here instead, in the window
+// every time (TestARemovalUnlinksWhatWasSwappedInBetweenItsUnlinkAndItsOpen).
+var betweenUnlinkAndOpen func(name string)
 
 // volumeRemovalPasses is how many times removeDir removes the names it reads from one directory,
 // the reads after a refused rmdir included: the first pass, and one more for the names created
@@ -252,8 +245,8 @@ func (r *treeRemoval) removeDir(parent int, name string, fd int) error {
 			if refused != nil {
 				return &quotedPathError{op: "unlinkat", err: refused}
 			}
-			if r.beforeRemoveDir != nil {
-				err = r.beforeRemoveDir(name)
+			if beforeRemoveDir != nil {
+				err = beforeRemoveDir(name)
 			}
 			if err == nil {
 				err = unlinkRetrying(parent, name, unix.AT_REMOVEDIR)

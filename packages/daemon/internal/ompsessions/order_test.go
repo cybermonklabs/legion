@@ -97,7 +97,6 @@ func misordered(ctx context.Context, conn *pgx.Conn) error {
 // runs a statement. The control is a helper of the shape the transactions had before the openings,
 // pgx's begin read only and then each pin as a statement of its own: the check must name its begin.
 func TestEveryTransactionPinsBeforeItsWork(t *testing.T) {
-	t.Parallel()
 	ctx := context.Background()
 	dsn := testdb.PlainDatabase(t, "legion_ompsessions_order")
 	traced := &tracer{}

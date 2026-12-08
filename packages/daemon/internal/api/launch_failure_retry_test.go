@@ -24,7 +24,6 @@ import (
 // launch_failure_limit, all at one moment (stillClock), so the failed worker's window holds the
 // limit within the hour.
 func TestAPersonsRetryOfAPhaseWorkerHeldForItsFailedLaunchesLaunchesItAtOnce(t *testing.T) {
-	t.Parallel()
 	retry := func(t *testing.T, h *harness, token claim.Token) {
 		t.Helper()
 		if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(token)+"/retry", nil); recorder.Code != http.StatusAccepted {

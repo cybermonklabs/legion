@@ -117,17 +117,12 @@ func TestALaunchWhoseLauncherReconnectsBeforeItsStartIsWrittenFailsAndTheNextTry
 
 	armed.Store(true)
 	result := spawnAsync(g, nextGeneration(workerSpec(t), 2))
-	if early := testwait.Until(t, "the launch to reach its start", func() (*launched, bool) {
-		select {
-		case <-dropped:
-			return nil, true
-		case early := <-result:
-			return &early, true
-		default:
-			return nil, false
-		}
-	}); early != nil {
+	select {
+	case <-dropped:
+	case early := <-result:
 		t.Fatalf("the launch returned before it reached its start: %+v, %v", early.loc, early.err)
+	case <-time.After(90 * time.Second):
+		t.Fatal("hang guard: the launch never reached its start")
 	}
 	again := redial(t, g, workerToken, 0, false)
 	close(redialed)
@@ -166,17 +161,12 @@ func TestALaunchWhoseLauncherDropsAfterReadingItsStartFailsAndTheNextTryStarts(t
 	hangs := redial(t, g, workerToken, 0, true)
 
 	result := spawnAsync(g, nextGeneration(workerSpec(t), 2))
-	if early := testwait.Until(t, "the launch to send its Start", func() (*launched, bool) {
-		select {
-		case <-hangs.hungUp:
-			return nil, true
-		case early := <-result:
-			return &early, true
-		default:
-			return nil, false
-		}
-	}); early != nil {
+	select {
+	case <-hangs.hungUp:
+	case early := <-result:
 		t.Fatalf("the launch returned before its Start reached the launcher: %+v, %v", early.loc, early.err)
+	case <-time.After(90 * time.Second):
+		t.Fatal("hang guard: the launch never sent its Start")
 	}
 	again := redial(t, g, workerToken, 2, false)
 
@@ -229,11 +219,16 @@ func spawnAsync(g *rig, spec runtime.SpawnSpec) <-chan launched {
 }
 
 // awaitLaunch is the result of the Spawn behind result, failing the test when it has not returned
-// by the test binary's deadline (testwait.Receive): a launch that waits out its own launcher bound
-// returns well inside it.
+// within the hang guard: a launch that waits out its own launcher bound returns well inside it.
 func awaitLaunch(t *testing.T, result <-chan launched) launched {
 	t.Helper()
-	return testwait.Receive(t, "the launch to return", result)
+	select {
+	case done := <-result:
+		return done
+	case <-time.After(90 * time.Second):
+		t.Fatal("hang guard: the launch never returned")
+		return launched{}
+	}
 }
 
 // dropLauncher ends the connection of token's launcher as the daemon sees a dropped connection end:

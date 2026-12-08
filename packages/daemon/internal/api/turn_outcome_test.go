@@ -27,7 +27,6 @@ func (h *harness) turnOutcome(req claim.TurnOutcomeRequest) (*httptest.ResponseR
 // it is (dispatch://INFRA-4508), so the answer's `failed` is false at the limit and past it, and
 // the claim keeps the provider's words for the newest refusal.
 func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -66,7 +65,6 @@ func TestTheClaimsSecretReportsEveryTurnAndARunOfRefusalsFailsNoClaim(t *testing
 // The Claude bridge holds no registration secret — its pane's registration is claude-envoy's —
 // so it reports with the launch's own boot token, which names the same claim.
 func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-209", claim.RoleImplementer)
 
@@ -89,7 +87,6 @@ func TestTheLaunchsBootTokenReportsTheSameClaimsTurns(t *testing.T) {
 // generation but the one its launch was minted for. Either would otherwise walk a working claim
 // to the launch failure limit and abandon the session it is working in.
 func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, first := h.launch("LEGION-209", claim.RoleImplementer)
 	current := h.relaunch(token)
@@ -119,7 +116,6 @@ func TestATurnOutcomeFromAReplacedLaunchIsRefusedAndRecordsNothing(t *testing.T)
 // named none decodes, which would collide every turn on one key), a generation of 0, and an
 // outcome that is neither word.
 func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -189,7 +185,6 @@ func TestATurnOutcomeTheRouteCannotActOnIsRefusedAndRecordsNothing(t *testing.T)
 // with 1400, counts in the claim's run of provider-error turns and fails nothing, as a refusal
 // with no status does, where a 400 would fail the claim.
 func TestATurnOutcomeWithAStatusOutsideTheHTTPRangeIsTakenAsNoStatusWithAWarning(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -215,7 +210,6 @@ func TestATurnOutcomeWithAStatusOutsideTheHTTPRangeIsTakenAsNoStatusWithAWarning
 // A report of a generation the claim has left is not stale: it is a turn of that generation, and
 // the run is derived over the reports in generation order, so it counts where it belongs.
 func TestAReportOfAnEarlierGenerationIsRecordedInItsOwnPlace(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -239,7 +233,6 @@ func TestAReportOfAnEarlierGenerationIsRecordedInItsOwnPlace(t *testing.T) {
 // fails nothing, and refused with one that cannot, a 400, it fails the claim, and the answer's
 // `failed` says so (claim.TurnOutcomeResponse).
 func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")
@@ -275,7 +268,6 @@ func TestAnUnpromptedTurnsReportIsJudgedAndAnswersWhetherItFailedTheClaim(t *tes
 // has moved the session to the next model of its chain. The turn counts in the claim's run of
 // provider-error turns. A daemon before this one failed the claim under cause cyber_policy here.
 func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testing.T) {
-	t.Parallel()
 	for _, status := range []int{0, http.StatusBadRequest, http.StatusServiceUnavailable} {
 		t.Run(fmt.Sprintf("HTTP %d", status), func(t *testing.T) {
 			h := newHarness(t)
@@ -302,7 +294,6 @@ func TestAnUnpromptedTurnsCyberPolicyCodeFailsNothingWhateverItsStatus(t *testin
 // that names none, as a status outside the HTTP range is, and the route warns naming it rather
 // than refusing the report, so the turn is still counted.
 func TestATurnOutcomeWithAnUnknownCodeIsTakenAsNoCodeWithAWarning(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	registered := h.registered(boot, "ses_architect")

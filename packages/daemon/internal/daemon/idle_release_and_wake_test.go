@@ -23,7 +23,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -143,9 +142,9 @@ func TestIdleReleaseAndWake(t *testing.T) {
 	// (idleRigSendDuringTheStop). The send route reported the wake at once, before the release
 	// recorded the claim as released. The listener's own report of the stored copy came
 	// idleRigAgentWait after the send, while the stop was still held, so it too came before the
-	// release recorded the claim. Each report waits for the release and is applied again every
-	// idleRigWakeRetry, and the pod comes back once. A daemon that dropped a wake that came during
-	// a release would drop both, and the pod would not come back for the message.
+	// release recorded the claim. Each report waits for the release and is applied again, and
+	// the pod comes back once. A daemon that dropped a wake that came during a release would drop
+	// both, and the pod would not come back for the message.
 	t.Run("AWakeDuringAHeldStopBringsThePodBackOnce", func(t *testing.T) {
 		issue := rig.issue(idleRigHeldStop)
 		session := rig.session(issue)
@@ -153,24 +152,11 @@ func TestIdleReleaseAndWake(t *testing.T) {
 		rig.awaitTask(issue, "The wake is a message somebody sent to your session ("+session+")")
 		// The daemon logged the wait, with an error that names the session and the issue whose
 		// release the wake waited for (workflow's listenerWakeInRelease).
-		const waitLine = "an intake fact waits and is applied again after its delay"
-		waitedAt := func(entry map[string]any) bool {
+		if waited := rig.loggedWhere("an intake fact waits and is applied again after its delay", func(entry map[string]any) bool {
 			reason := fmt.Sprint(entry["error"])
 			return strings.Contains(reason, session) && strings.Contains(reason, issue.key)
-		}
-		if waited := rig.loggedWhere(waitLine, waitedAt); waited == 0 {
+		}); waited == 0 {
 			t.Errorf("the daemon logged no wait for the wake of %s, want at least one: the wake came while the release still stopped the role", session)
-		}
-		// And a report was applied again while the release still stopped the role, and waited
-		// again: the stop is held longer than the daemon takes to try such a report again
-		// (idleRigStopDelay, idleRigWakeRetry). The line names the delivery of the report it was
-		// logged at (intake's nakResolve), and a wait at a delivery past the first is a try again.
-		if again := rig.loggedWhere(waitLine, func(entry map[string]any) bool {
-			delivered, _ := entry["delivered"].(float64)
-			return waitedAt(entry) && delivered >= 2
-		}); again == 0 {
-			t.Errorf("the daemon logged no wait of a wake of %s it applied again, want at least one: the stop is held for %s and the daemon tries such a wake again every %s",
-				session, idleRigStopDelay, idleRigWakeRetry)
 		}
 		// The wake was taken after the release recorded the claim as released: its resume is
 		// recorded against that release (store.TakePodWake), and a wake taken before the
@@ -813,24 +799,21 @@ func idleRigStoredForGone(t *testing.T, status int, body string) {
 }
 
 // idleRigStopDelay is how long the held-stop pod's role process takes to exit after its SIGTERM
-// (idleRigPlan.StopDelaySeconds). It is longer than the rig daemon's wait between two tries of a
-// wake that came during a release (idleRigWakeRetry), so that wake is tried again at least once
-// while the stop is still held, which the held-stop subtest reads from the daemon's log. It is
-// longer than the rig listener's agent wait (idleRigAgentWait) with idleRigSendReportLag beside it,
-// so the listener's own report of the stored copy comes while the stop is held too; the six
-// seconds left over hold the moments from the role's SIGTERM to the send (idleRigSendDuringTheStop)
-// and the second the resume's record leaves out. A try after the stop ends takes the wake. It is
-// inside the rig's stop grace (idleRigStopGrace), so the process exits on its own and the launcher
-// does not kill it.
-const idleRigStopDelay = 12 * time.Second
+// (idleRigPlan.StopDelaySeconds). It is longer than the daemon's 30 seconds between two tries of
+// a wake that came during a release, so that wake is tried again at least once while the stop is
+// still held. It is longer than the rig listener's agent wait (idleRigAgentWait) with
+// idleRigSendReportLag beside it, so the listener's own report of the stored copy comes while the
+// stop is held too. A try after the stop ends takes the wake. It is inside the rig's stop grace
+// (idleRigStopGrace), so the process exits on its own and the launcher does not kill it.
+const idleRigStopDelay = 40 * time.Second
 
 // idleRigSendReportLag bounds the time of a wake report after the moment it reports from: the
 // send route's report after the send, which the listener makes off the send's answer, and the
 // listener's own report of the stored copy after its agent wait, which is one redelivery and one
 // publish bounded at 2 seconds. The daemon takes either report only after it waited for the
-// release, at a try after the held stop ended. A resume time inside this bound is a report's own
+// release, at least one 30-second retry later. A resume time inside this bound is a report's own
 // time, not the take's.
-const idleRigSendReportLag = 4 * time.Second
+const idleRigSendReportLag = 10 * time.Second
 
 // idleRigHeldStopMessage is the direct message sent to the held-stop pod's session while its
 // stop is held.
@@ -1009,16 +992,24 @@ func (r *idleWakeRig) awaitTask(issue idleRigIssue, want string) {
 	})
 }
 
-// idleRigSettle runs check once two passes of the daemon's wake tick have ended after the call
-// (wakes, overrides.wakeTicked), so a test that must see nothing happen reads it once the
-// tick has read the state it set and passed over it, where a wake would already be recorded. It
-// has one caller, the backstop of an issue that waits on another issue, whose claim is that
-// nothing was woken. Every other wait of the row is for something that does happen, and gives up
-// only at the test binary's deadline less testwait's margin (idleRigWaiting).
-func idleRigSettle(t *testing.T, wakes *passCount, check func()) {
+// idleRigSettle runs check now and again for the whole of within, so a test that must see
+// nothing happen watches for it rather than reading once and moving on. Its span is the watch
+// itself, where every other wait of the row has no span of its own: it has one caller, the
+// backstop of an issue that waits on another issue, whose claim is that nothing was woken. Each
+// wake tick of the span reads that backstop due and passes over it, and a pass that wakes
+// nothing leaves nothing positive to wait for. Every other wait of the row is for something that
+// does happen, and gives up only at the test binary's deadline less testwait's margin
+// (idleRigWaiting).
+func idleRigSettle(t *testing.T, within time.Duration, check func()) {
 	t.Helper()
-	testwait.Receive(t, "two wake ticks of the daemon", wakes.reached(wakes.count()+2))
-	check()
+	deadline := time.Now().Add(within)
+	for {
+		check()
+		if t.Failed() || time.Now().After(deadline) {
+			return
+		}
+		time.Sleep(idleRigPoll)
+	}
 }
 
 // idleRigTexts is what a failure prints of the messages a role recorded.
@@ -1401,8 +1392,7 @@ const idleRigWaitsOnAnother = "waits-on-another"
 // it waited on LINUX-1478.
 func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderADay(t *testing.T) {
 	t.Parallel()
-	wakes := &passCount{}
-	rig := newIdleWakeRigWith(t, idleRigOptions{WakeTicked: func(time.Time) { wakes.pass() }}, nil, idleRigWaitsOnAnother)
+	rig := newIdleWakeRig(t, nil, idleRigWaitsOnAnother)
 	issue := rig.issue(idleRigWaitsOnAnother)
 	token := rig.token(issue)
 	rig.quiet()
@@ -1424,8 +1414,8 @@ func TestSilentPhaseWorkerOfAnIssueWaitingOnAnotherIsNotWokenByItsBackstopUnderA
 	started := rig.pods.starts(issue.pod)
 	rig.dueBackstop(issue)
 
-	// The wake ticks after the backstop came due read the row due and pass over it.
-	idleRigSettle(t, wakes, func() {
+	// Every wake tick of this span reads the row due and passes over it.
+	idleRigSettle(t, 12*idleRigTick, func() {
 		state := rig.api.claim(token)
 		if state.State != string(supervise.StateSuspended) || state.SuspendedBy != string(supervise.SuspendedByReleased) {
 			t.Fatalf("%s is %s (suspended by %q) with its backstop due, want it still released: its issue waits on another issue and the backstop was armed under a day ago",

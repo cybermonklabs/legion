@@ -72,7 +72,6 @@ func capturedLine(t *testing.T, name, stream string) string {
 // streams as one, the debug lines ran on after the body, and the read answered no visibility
 // GitHub reports.
 func TestTheGhReadAnswersTheVisibilityWhateverGhWritesOnStandardError(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct{ name, rest string }{
 		{name: "nothing on standard error", rest: "cat " + shQuote(capturedRead(t, "debug", "stdout")) + "\nexit 0\n"},
 		{name: "gh's debug lines on standard error", rest: printsCaptured(t, "debug", 0)},
@@ -99,7 +98,6 @@ func TestTheGhReadAnswersTheVisibilityWhateverGhWritesOnStandardError(t *testing
 // takes ghTransportFailure's one path: the read goes on to curl, and then to ls-remote, and where
 // both of those fail too, the setup error names gh's line.
 func TestTheGhReadNamesATransportFailureFromStandardError(t *testing.T) {
-	t.Parallel()
 	tlsLine := `Get "https://api.github.com/repos/` + theRepo + `": net/http: TLS handshake timeout`
 	for _, tc := range []struct {
 		name, slug, rest string
@@ -129,7 +127,6 @@ func TestTheGhReadNamesATransportFailureFromStandardError(t *testing.T) {
 // line beside an answer on standard output is no such refusal, as it was not at the base: the
 // read is refused, naming what gh said on standard error, and git never runs.
 func TestTheGhReadReadsLegionGhsRefusalFromStandardError(t *testing.T) {
-	t.Parallel()
 	const owners = "/var/run/legion/gh"
 	for _, tc := range []struct {
 		name, rest string
@@ -173,7 +170,6 @@ func TestTheGhReadReadsLegionGhsRefusalFromStandardError(t *testing.T) {
 // exit 1. The status line on standard output makes the read a *notFoundError, which tells what
 // GitHub answered, and no other read follows it.
 func TestTheGhReadReadsANotFoundFromStandardOutput(t *testing.T) {
-	t.Parallel()
 	if line := capturedLine(t, "not-found", "stderr"); line != "gh: Not Found (HTTP 404)" {
 		t.Fatalf("gh's words on standard error are %q, want gh: Not Found (HTTP 404)", line)
 	}
@@ -199,7 +195,6 @@ func TestTheGhReadReadsANotFoundFromStandardOutput(t *testing.T) {
 // same report, and a push whose commit names nothing is passed; neither says `invalid object
 // name`, git's words for a trace line read as a commit.
 func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
-	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	remote, repo := filepath.Join(root, "remote.git"), filepath.Join(root, "repo")
 	// The fixture's own git runs under an environment that reaches no repository, remote,
@@ -275,7 +270,6 @@ func TestAPushUnderGitTraceIsJudgedAsWithoutIt(t *testing.T) {
 // transport fixture), and exits 1. At the base, which handed gh the caller's GH_DEBUG and read the
 // two streams as one, gh wrote the debug lines too, and the read was refused.
 func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		// env is what the guard's environment holds beyond the rig's own.
@@ -312,10 +306,9 @@ func TestATransportFailureUnderGhDebugFallsBackAsWithoutIt(t *testing.T) {
 // so a person who reads the failure reads what gh said. The guard's bound is shortened to 1 s
 // inside the caller's minute.
 func TestAGhReadStoppedByItsBoundNamesWhatGhSaid(t *testing.T) {
-	t.Parallel()
+	shorten(t, &ghReadBound, time.Second)
 	const line = "invented: the TLS handshake with api.github.com has not finished"
 	rig := newTransportRig(t, printsToStderr(line)+"exec sleep 86400\n", noGraphQL, curlAnswers("private"), answersTheRefs)
-	rig.guard.opts.ghReadBound = time.Second
 	var err error
 	answered(t, "the REST read whose gh never answers", func() { _, err = rig.guard.ghVisibility(bound(t), theRepo) })
 	var unreached *transportError

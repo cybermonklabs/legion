@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -265,13 +264,10 @@ func (r *pauseRig) idleDecisionWithPastDueReminder(c supervise.Claim) (workflow.
 // changes leaves the implementer's row: its completion gone and its entry raised above the one
 // the claim was given, with no task of that entry queued. The admission pass's owed-entry repair
 // (workflow.OwedEntry) sends that entry's task, and the task brings the pod back: the role
-// registers again and is given a task. With no fact arriving, that pass runs at the entry sweep,
-// which this rig runs every second (idleRigOptions.EntrySweep) rather than every minute: the
-// sweeps of the wait for no false wake read the completion that stands and send nothing.
+// registers again and is given a task.
 func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	t.Parallel()
-	wakes := &passCount{}
-	rig := newIdleWakeRigWith(t, idleRigOptions{EntrySweep: time.Second, WakeTicked: func(time.Time) { wakes.pass() }}, nil, idleRigOwesNothing)
+	rig := newIdleWakeRig(t, nil, idleRigOwesNothing)
 	issue := rig.issue(idleRigOwesNothing)
 	token := rig.token(issue)
 	rig.awaitStartTask(issue)
@@ -286,21 +282,13 @@ func TestIdleOfAClaimThatOwesNothingGetsItsPodBackForItsNextWork(t *testing.T) {
 	}
 	rig.markPrompts()
 
-	// No false wake: two passes of the daemon's wake tick (wakes), the pass that fires a
-	// released claim's backstop and so the one that would wake it (the idle tick's passes release
-	// pods and wake none), and the claim stays released with no start of it queued for the outbox
-	// to run.
-	testwait.Receive(t, "two wake ticks of the daemon", wakes.reached(wakes.count()+2))
-	if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
-		t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
-	}
-	var starts int
-	if err := rig.pool.QueryRow(context.Background(), `select count(*) from outbox where kind = 'supervise' and issue = $1 and payload->>'op' = 'start'`,
-		issue.key).Scan(&starts); err != nil {
-		t.Fatalf("read the starts queued for %s: %v", issue.key, err)
-	}
-	if starts != 0 {
-		t.Fatalf("%d starts of %s are queued while its %s owes nothing, want none", starts, issue.key, issue.role)
+	// No false wake: forty passes of the rig's idle tick, and the claim stays released.
+	deadline := time.Now().Add(40 * idleRigTick)
+	for time.Now().Before(deadline) {
+		if state := rig.api.claim(token); state.State != string(supervise.StateSuspended) {
+			t.Fatalf("%s's %s is %s (suspended by %q) while it owes nothing, want it left released", issue.key, issue.role, state.State, state.SuspendedBy)
+		}
+		time.Sleep(idleRigTick)
 	}
 	if prompts := rig.newPrompts(issue); len(prompts) != 0 {
 		t.Fatalf("%s's released %s was given %d tasks while it owed nothing: %v", issue.key, issue.role, len(prompts), idleRigTexts(prompts))

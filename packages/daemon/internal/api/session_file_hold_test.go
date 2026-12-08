@@ -26,7 +26,6 @@ import (
 // resumed into it. At fb53e0e1f2 both cases fail: the registration is answered 200 and records
 // the file, and the relaunch resumes it.
 func TestAnOhMyPiSessionFileIsHeldToItsClaim(t *testing.T) {
-	t.Parallel()
 	const holderFile = "/sessions/ses_holder.jsonl"
 
 	t.Run("a registration naming another claim's session file", func(t *testing.T) {

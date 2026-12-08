@@ -107,7 +107,6 @@ func deploymentRolesDropped() string {
 // LEGION-240 is at step, both name the checker, LEGION-241's checker is served as its worker, and
 // the checker's stranded claim, which the populated state's report names, is served.
 func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
-	t.Parallel()
 	var contracts []int
 	for _, row := range stateNarrowings() {
 		if below := row.contract - 1; below >= supervise.PodUpdateContract-1 && !slices.Contains(contracts, below) {
@@ -177,7 +176,6 @@ func TestAnOlderCallerSeesAStepIssueAsAtWork(t *testing.T) {
 // worker of a role of the deployment, whose task a step queues, reaches such a caller at all
 // (TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment).
 func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
-	t.Parallel()
 	state := populatedState(t)
 	issues := maps.Clone(state.Issues)
 	atStep := issues["LEGION-240"]
@@ -205,7 +203,6 @@ func TestAnOlderCallerSeesATaskPendingAtStepAsAtImplementing(t *testing.T) {
 // six, is served, so the band takes the role of the deployment alone. At the entry the checker is
 // served in both, and no line names it.
 func TestAnOlderCallerIsServedNoWorkerOfARoleOfTheDeployment(t *testing.T) {
-	t.Parallel()
 	state := populatedState(t)
 	if _, held := state.Issues["LEGION-241"].Workers["checker"]; !held {
 		t.Fatal("the populated state holds no checker among LEGION-241's workers; this proves nothing")
@@ -273,7 +270,6 @@ func withCheckerClaims(state State) State {
 // populated state holds none, and the stranded claim and the worker are that state's too; the wake
 // and the pause's wait are added to it here (withCheckerClaims).
 func TestEachClaimLeftOutForAnOlderCallerIsLogged(t *testing.T) {
-	t.Parallel()
 	state := withCheckerClaims(pausedState(t))
 	contract := entryNumber(deploymentRolesContract) - 1
 
@@ -389,7 +385,6 @@ func withoutDeploymentRoleKeys(t *testing.T, body []byte) []byte {
 // from its number, the record of that number holds no domain of the field, and the checker is
 // served there.
 func TestEachRoleRowIsTheSixBelowTheEntryAndOpenFromIt(t *testing.T) {
-	t.Parallel()
 	added := entryNumber(deploymentRolesContract)
 	records := recordsByKey(shapeRecordsOfBuild(t, packageEntryFixtures))
 	six := []string{"architect", "implementer", "merger", "planner", "reviewer", "tester"}
@@ -536,7 +531,6 @@ func checkerRegistered(t *testing.T, h *harness, contract int) (claim.Token, *ht
 // that relaunches onto no plugin both of the refusal's reasons hold, and the launch's is the one
 // named, as the machine reads it first too (supervise's staleRegistration).
 func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.T) {
-	t.Parallel()
 	added := entryNumber(deploymentRolesContract)
 	contract := added - 1
 	for _, relaunchable := range []bool{true, false} {
@@ -563,7 +557,6 @@ func TestACheckerWhoseLaunchInstallsNoPluginIsRefusedNamingAPodImage(t *testing.
 // relaunches the process onto the current plugin, which reads the role, and refuses it with the
 // stale-plugin sentence (supervise's staleRegistration).
 func TestARelaunchableCheckerOnAnOlderPluginIsAnsweredByItsMachine(t *testing.T) {
-	t.Parallel()
 	contract := entryNumber(deploymentRolesContract) - 1
 	h := newHarnessIn(t, true, checkerDeployment())
 	token, answer := checkerRegistered(t, h, contract)

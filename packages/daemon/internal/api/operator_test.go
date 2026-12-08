@@ -24,7 +24,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/wakepace"
 )
@@ -38,7 +37,6 @@ func spawnBody() SpawnRequest {
 // Every operator route compares the bearer in constant time and answers 403 to anything else —
 // no bearer, another scheme, the wrong token — before it reads a body or touches a claim.
 func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	routes := []struct{ method, target string }{
 		{http.MethodPost, "/legion/v1/operator/claims"},
@@ -76,7 +74,6 @@ func TestOperatorRoutesRefuseAnythingButTheOperatorBearer(t *testing.T) {
 // A daemon that holds no operator token refuses every operator request, the empty bearer
 // included: nothing compares equal to a token that is not there.
 func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{Supervisor: h.supervisor, BootTokens: h.tokens, Project: testProject, Steps: config.DesignGateRootIssues.Steps()}).Handler
 
@@ -89,7 +86,6 @@ func TestOperatorRoutesAreClosedWithoutAnOperatorToken(t *testing.T) {
 // The spawn surface: a claim named by its issue and role, its role prompt kept by the daemon, its
 // first task queued before the agent is ready, and its first launch made before the answer.
 func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	body := spawnBody()
 	body.Task = "Say hello."
@@ -128,7 +124,6 @@ func TestSpawnCreatesTheClaimQueuesItsTaskAndLaunchesIt(t *testing.T) {
 // with one parked launching for a turn minutes out (supervise's reserveWake, RequestSpawn.Exempt).
 // One person's spawn is not the wave the pacing exists for.
 func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	// One wake a minute, its burst already taken by another claim of this daemon, so a place
 	// joined now waits a minute for its turn: that is the wait a paced spawn would be held for.
@@ -162,7 +157,6 @@ func TestTheOperatorsSpawnLaunchesWhileTheWakeQueueIsSpent(t *testing.T) {
 // Prompt is optional: its absence leaves the daemon to compose the shared role prompt and Go
 // workflow addition for the selected role.
 func TestSpawnWithoutPromptLeavesRoleCompositionToTheDaemon(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	body := spawnBody()
 	body.Prompt = ""
@@ -178,7 +172,6 @@ func TestSpawnWithoutPromptLeavesRoleCompositionToTheDaemon(t *testing.T) {
 }
 
 func TestSpawnRefusesARequestItCannotName(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	for _, testCase := range []struct {
 		name, wantMessage string
@@ -205,7 +198,6 @@ func TestSpawnRefusesARequestItCannotName(t *testing.T) {
 // A spawn of a claim that exists is the machine's to judge: one already launched refuses, and
 // the refusal launches nothing.
 func TestSpawnOfALaunchedClaimIsRefused(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody()); recorder.Code != http.StatusCreated {
 		t.Fatalf("first spawn = %d; body %s", recorder.Code, recorder.Body)
@@ -219,7 +211,6 @@ func TestSpawnOfALaunchedClaimIsRefused(t *testing.T) {
 }
 
 func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 
@@ -250,7 +241,6 @@ func TestDeliverQueuesATaskOnTheClaim(t *testing.T) {
 // stop of it is refused, names suspend, and, since no workflow issue backs this tree, names the
 // close that ends it; a worker's claim it stops.
 func TestSuspendResumeAndStopDriveTheClaimsMachine(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	route := func(token claim.Token, action string) string {
@@ -328,7 +318,6 @@ func TestSuspendResumeAndStopDriveTheClaimsMachine(t *testing.T) {
 // The operator's retry relaunches it on the session it kept, with fresh budgets, and it comes up
 // as that session again (LEGION-725).
 func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -376,7 +365,6 @@ func TestTheOperatorsRetryRelaunchesAFailedClaimOnItsKeptSessionWithFreshBudgets
 // a resume path that fails every attempt. The operator then retries its architect claim, which must
 // spawn a fresh session rather than resume the abandoned one.
 func TestForgetSessionLetsTheOperatorRetryAFailedArchitectWithAFreshSpawn(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -421,7 +409,6 @@ func TestForgetSessionLetsTheOperatorRetryAFailedArchitectWithAFreshSpawn(t *tes
 // Forgetting a different session is refused, naming the session the claim actually records so the
 // operator cannot clear a newly registered session by mistake.
 func TestForgetSessionRefusesASessionMismatch(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -449,7 +436,6 @@ func TestForgetSessionRefusesASessionMismatch(t *testing.T) {
 // the process is stopped and only by naming that exact session. The pending task survives to the
 // fresh launch.
 func TestForgetSessionWithExplicitSessionResumesASuspendedClaimFresh(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	body := spawnBody()
 	body.Task = "Continue the review."
@@ -491,7 +477,6 @@ func TestForgetSessionWithExplicitSessionResumesASuspendedClaimFresh(t *testing.
 }
 
 func TestForgetSessionRefusesAStillLiveClaimEvenWithAnExplicitSession(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -507,7 +492,6 @@ func TestForgetSessionRefusesAStillLiveClaimEvenWithAnExplicitSession(t *testing
 // TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine and
 // TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase hold to.
 func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -551,7 +535,6 @@ func TestTheOperatorsRetryOfAClaimThatHasNotFailedIsRefused(t *testing.T) {
 // a phase, so the operator's retry of a failed phase worker is the machine's alone: it relaunches
 // the claim on its recorded session with fresh budgets, applying no fact and reading no issue.
 func TestTheOperatorsRetryOfAFailedPhaseWorkerWithNoRecordsRelaunchesIt(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	refused := fake.SpawnResult{Err: errors.New("the runtime refused the launch")}
@@ -653,7 +636,6 @@ func failedPhaseWorker(t *testing.T, handler intake.Handler, role claim.Role) (*
 // refusal of the fact is the route's answer. `legion claims retry --failed` relies on this to
 // relaunch every claim a runtime failed to launch once the cause is gone.
 func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *testing.T) {
-	t.Parallel()
 	facts := &heldRetrier{}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	heldIssue(t, h, phase.Implementing)
@@ -689,7 +671,6 @@ func TestTheOperatorsRetryOfAFailedPhaseWorkerOnAHeldIssueRetriesThePhase(t *tes
 // tree's members stay where they stood — so the operator is answered 409 naming the issue, the
 // phase and the claim, never 202.
 func TestTheOperatorsRetryOfAHeldPhaseThatStaysHeldIsRefused(t *testing.T) {
-	t.Parallel()
 	facts := &heldRetrier{lingers: true}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	heldIssue(t, h, phase.Implementing)
@@ -734,7 +715,6 @@ func (r *childrenWaiter) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 // (record.ReturnsPastImplementing) to the first step of its walk after implementing that stands at
 // or before that start, or to that start.
 func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *testing.T) {
-	t.Parallel()
 	const pastImplementing = "the daemon takes it back by itself to the first step of its walk after implementing, where that step stands at or before that start (testing on today's line)," +
 		" or to that start where the walk holds none or its pull request merged during the wait (a merge into another issue's branch is no merge of it),"
 	for _, tc := range []struct {
@@ -767,7 +747,6 @@ func TestTheOperatorsRetryThatMovesTheIssueToAwaitingChildrenSaysItWaits(t *test
 // worker: starting that phase would relaunch the other role under this claim's name. The route
 // applies nothing, and the claim is relaunched on its own, with whatever task it still holds.
 func TestTheOperatorsRetryOfAFailedPhaseWorkerHeldForAnotherRoleStartsNoPhase(t *testing.T) {
-	t.Parallel()
 	facts := &heldRetrier{}
 	h, workerToken := failedPhaseWorker(t, facts, claim.RoleImplementer)
 	heldIssue(t, h, phase.Testing)
@@ -829,7 +808,6 @@ func stoppedImplementer(t *testing.T, handler intake.Handler) (*harness, claim.T
 // the phase the worker works (intake.RestartPhase), which is what hands the relaunched role that
 // phase's task, and answers 202 with the claim as it is until that start runs.
 func TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase(t *testing.T) {
-	t.Parallel()
 	facts := &phaseRestarter{}
 	h, workerToken := stoppedImplementer(t, facts)
 	calls := len(h.runtime.Calls())
@@ -863,7 +841,6 @@ func TestTheOperatorsRetryOfAStoppedPhaseWorkerRestartsItsPhase(t *testing.T) {
 // restart queues spawns a new agent and gives it the phase's task: what a session the provider
 // refuses needs, since resuming it would be refused again.
 func TestTheOperatorsFreshSessionRetryForgetsTheSession(t *testing.T) {
-	t.Parallel()
 	facts := &phaseRestarter{}
 	h, workerToken := stoppedImplementer(t, facts)
 
@@ -902,7 +879,6 @@ func (r *sessionAtApply) Apply(ctx context.Context, tx pgx.Tx, fact intake.Fact)
 // machine first relaunches the claim on the very session the operator asked to drop — where the
 // forget is ignored, the operator reads a refusal, and the phase runs on in the refused session.
 func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied(t *testing.T) {
-	t.Parallel()
 	facts := &sessionAtApply{}
 	h, workerToken := stoppedImplementer(t, facts)
 	m, ok := h.supervisor.Machine(workerToken)
@@ -930,7 +906,6 @@ func TestTheOperatorsFreshSessionRetryForgetsTheSessionBeforeTheRestartIsApplied
 // of the steps its role works (worksPhase), whatever phase its issue stands in — admitted here,
 // which phase.RoleFor answers the architect for.
 func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *testing.T) {
-	t.Parallel()
 	facts := &phaseRestarter{}
 	h := newHarness(t)
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -975,7 +950,6 @@ func TestAnOperatorRetryOfAStoppedArchitectRelaunchesItThroughItsMachine(t *test
 // it is ready; the operator's suspend is what stops the tree's root there, so it is accepted, and
 // the suspension revokes the secret.
 func TestTheOperatorSuspendsARegisteredRootAndRevokesItsSecret(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	registered := h.registered(h.bootToken(architectToken), "ses_architect")
@@ -1000,7 +974,6 @@ func TestTheOperatorSuspendsARegisteredRootAndRevokesItsSecret(t *testing.T) {
 // shows the suspension held — what `legion claims suspend` waits on — and the claim is suspended
 // once its turn ends, the list then showing no hold.
 func TestTheOperatorsSuspendOfAnAgentInATurnWaitsForTheTurnToEnd(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -1048,7 +1021,6 @@ func TestTheOperatorsSuspendOfAnAgentInATurnWaitsForTheTurnToEnd(t *testing.T) {
 // the workflow's tree_close does. Its Sandbox and tree volume would otherwise outlive every use
 // under a sandbox.
 func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		reach func(h *harness)
@@ -1094,7 +1066,6 @@ func TestTheOperatorClosesATreeNoWorkflowIssueBacks(t *testing.T) {
 // reserves the tree's cleanup, has the runtime release the tree and confirms the reservation; it
 // never invents a workflow record merely to get cleanup.
 func TestOperatorCloseReleasesTheTreeAndConfirmsItsCleanupWithoutAWorkflowRecord(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil)
@@ -1112,7 +1083,6 @@ func TestOperatorCloseReleasesTheTreeAndConfirmsItsCleanupWithoutAWorkflowRecord
 // A failed release is not a successful close: the route tells the operator its durable cleanup is
 // pending, the reservation stays unconfirmed, and the same close asked again resumes it.
 func TestOperatorCloseSurfacesAFailedReleaseAndItsRetryResumesIt(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.runtime.FailCleanupTree(errors.New("foreground Sandbox delete conflicted"))
@@ -1136,7 +1106,6 @@ func TestOperatorCloseSurfacesAFailedReleaseAndItsRetryResumesIt(t *testing.T) {
 // While the tree's cleanup is reserved, nothing of the tree is admitted or launched: a new operator
 // root is refused naming the cleanup, and a worker of the tree is never stored.
 func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.runtime.FailCleanupTree(errors.New("foreground Sandbox delete conflicted"))
@@ -1163,7 +1132,6 @@ func TestOperatorSpawnsWaitForTheirTreesReservedCleanup(t *testing.T) {
 // reason, here a tree whose lifecycle the workflow holds, is that failure, not "waiting for durable
 // cleanup": nothing the operator waits on would ever let it through.
 func TestOperatorSpawnOfATreeTheWorkflowHoldsIsNotAWaitForCleanup(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	if _, err := h.store.OpenTreeLifecycle(h.ctx, testProject, "LEGION-208", treelifecycle.AuthorityWorkflow); err != nil {
 		t.Fatal(err)
@@ -1181,7 +1149,6 @@ func TestOperatorSpawnOfATreeTheWorkflowHoldsIsNotAWaitForCleanup(t *testing.T) 
 // A close asked again after its tree's cleanup confirmed reserves nothing and releases nothing: it
 // answers as the finished close it is.
 func TestOperatorCloseAfterConfirmedCleanupAnswersWithoutCleaning(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	for range 2 {
@@ -1199,7 +1166,6 @@ func TestOperatorCloseAfterConfirmedCleanupAnswersWithoutCleaning(t *testing.T) 
 // state. A worker left running would stay on a tree volume that is being deleted. Another tree's
 // claims are left alone.
 func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	for _, spawn := range []SpawnRequest{
@@ -1243,7 +1209,6 @@ func TestTheOperatorsCloseStopsEveryClaimOfTheTree(t *testing.T) {
 // is the recovery. The retired root takes its "already retired" row, and the workers' stops go
 // through.
 func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	workers := []claim.Token{"legion-legion-legion-209-implementer", "legion-legion-legion-210-tester"}
@@ -1297,7 +1262,6 @@ func TestTheOperatorsCloseNamesTheWorkersItCouldNotStop(t *testing.T) {
 // so the second close answers 200 and leaves every worker retired in the store rather than
 // telling the operator to wait out an interval this harness's clock never passes.
 func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	const worker = claim.Token("legion-legion-legion-209-implementer")
@@ -1337,7 +1301,6 @@ func TestTheOperatorsCloseAskedAgainWritesAWorkerStopTheStoreRefused(t *testing.
 // answer 200 over it: it is named with that reason, and with the restart that makes it stoppable,
 // since the stop route answers 404 for it, beside the closed root.
 func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1366,7 +1329,6 @@ func TestTheOperatorsCloseNamesAClaimItSupervisesNoMachineFor(t *testing.T) {
 // workflow issue's tree closes when its linger expires, and a worker's claim is stopped. Each
 // refusal changes nothing.
 func TestTheOperatorsCloseRefusesAWorkflowTreeAndAWorker(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1395,7 +1357,6 @@ func TestTheOperatorsCloseRefusesAWorkflowTreeAndAWorker(t *testing.T) {
 // fan-out from a claim that never held the tree, stopping the tree's live workers and leaving the
 // root alone. The refusal a live worker gets is the one a retired worker gets.
 func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1426,7 +1387,6 @@ func TestAClosedWorkersRetiredClaimStillRefusesAndStopsNothing(t *testing.T) {
 // A workflow issue's tree closes when its linger expires, whatever state its root claim is in: a
 // root that has already retired is not a way past TreeClosable.
 func TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	if recorder := h.operator(http.MethodPost, "/legion/v1/operator/claims/"+string(architectToken)+"/close", nil); recorder.Code != http.StatusOK {
@@ -1439,7 +1399,6 @@ func TestACloseOfARetiredRootStillAsksWhetherAWorkflowIssueBacksTheTree(t *testi
 }
 
 func TestListAnswersEveryClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	worker := spawnBody()
@@ -1463,7 +1422,6 @@ func TestListAnswersEveryClaim(t *testing.T) {
 // deaths its agent has had with work outstanding, and that a death interrupted its task, which is
 // sent behind the sentence saying so.
 func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token := claim.Token("legion-legion-legion-209-implementer")
 	if err := h.store.PutClaim(h.ctx, supervise.Claim{Token: token, Project: testProject, Tree: "LEGION-208", Issue: "LEGION-209",
@@ -1490,7 +1448,6 @@ func TestListShowsAClaimsDeathsAndItsInterruptedTask(t *testing.T) {
 // machine's claim (supervise's putStep), so a listing served from the published view alone
 // would show an operator the call a claim was in when this daemon booted, or none at all.
 func TestListShowsTheStoredStepOfASupervisedClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	if _, supervised := h.supervisor.Machine(architectToken); !supervised {
@@ -1533,7 +1490,6 @@ func TestListShowsTheStoredStepOfASupervisedClaim(t *testing.T) {
 // task, suspended, resumed, failed, forgotten, retried, and its tree closed last, because the
 // close retires every claim of it.
 func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	conn := fake.NewConn()
@@ -1672,7 +1628,6 @@ func TestEveryOperatorAnswerAboutOneClaimCarriesItsStoredStep(t *testing.T) {
 // 500 over the record beside it would read to an operator as a suspend that did not happen. The
 // failed read is a Warn naming the claim and the error.
 func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesCopy(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	logs := &bytes.Buffer{}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -1724,7 +1679,6 @@ func TestAnOperatorAnswerWhoseStepReadFailsCarriesNoRecordRatherThanTheMachinesC
 // the send that reaches a turn clears them, so a task no send has failed for carries none of
 // them on the wire.
 func TestClaimViewCarriesTheSendFailures(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token := claim.Token("legion-legion-legion-209-implementer")
 	queued := time.Date(2026, 9, 26, 7, 0, 0, 0, time.UTC)
@@ -1784,7 +1738,6 @@ func TestClaimViewCarriesTheSendFailures(t *testing.T) {
 // sweep's record beside it with each of its own lists the same way: the readers on the other
 // side of this wire require each list as an array, and one of them is the operator's own listing.
 func TestListOfNoClaimsIsAnEmptyArray(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	recorder := h.operator(http.MethodGet, "/legion/v1/operator/claims", nil)
 	want := `{"claims":[],"pod_update_rounds":{"swept":false,"max_open_rounds":null,"rounds_per_minute":null,` +
@@ -1795,7 +1748,6 @@ func TestListOfNoClaimsIsAnEmptyArray(t *testing.T) {
 }
 
 func TestForgetSessionRequiresTheRecordedSession(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -1810,7 +1762,6 @@ func TestForgetSessionRequiresTheRecordedSession(t *testing.T) {
 }
 
 func TestForgetSessionRechecksItsSessionInsideTheMachine(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -1842,8 +1793,8 @@ func TestForgetSessionRechecksItsSessionInsideTheMachine(t *testing.T) {
 	case <-snapshotted:
 	case recorder := <-response:
 		t.Fatalf("forget-session completed before its snapshot hook: %d %s", recorder.Code, recorder.Body)
-	case <-testwait.Context(t).Done():
-		t.Fatal("forget-session did not reach its snapshot hook before the test binary's deadline")
+	case <-time.After(time.Second):
+		t.Fatal("forget-session did not reach its snapshot hook")
 	}
 
 	machine, _ := h.supervisor.Machine(architectToken)
@@ -1876,7 +1827,6 @@ func TestForgetSessionRechecksItsSessionInsideTheMachine(t *testing.T) {
 }
 
 func TestForgetSessionRefusesDaemonStopAfterPreflight(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	h.operator(http.MethodPost, "/legion/v1/operator/claims", spawnBody())
 	h.ready(architectToken, "ses_architect", 1)
@@ -1909,8 +1859,8 @@ func TestForgetSessionRefusesDaemonStopAfterPreflight(t *testing.T) {
 	case <-snapshotted:
 	case recorder := <-response:
 		t.Fatalf("forget-session completed before its snapshot hook: %d %s", recorder.Code, recorder.Body)
-	case <-testwait.Context(t).Done():
-		t.Fatal("forget-session did not reach its snapshot hook before the test binary's deadline")
+	case <-time.After(time.Second):
+		t.Fatal("forget-session did not reach its snapshot hook")
 	}
 	beginStop()
 	close(resumeForget)
@@ -1935,7 +1885,6 @@ func TestForgetSessionRefusesDaemonStopAfterPreflight(t *testing.T) {
 // writes (list), so a body that carries no `pod_update_rounds` at all is a daemon of an older
 // release, which the operator's own command tells apart (cmd/legion's podUpdateRoundsLine).
 func TestClaimsListPodUpdateLine(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	for _, testCase := range []struct {
 		name   string

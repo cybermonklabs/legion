@@ -109,7 +109,6 @@ var implementerReviewer = []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}
 // applies every PlanGiven), so each registration reaches this handler, which stores nothing, under
 // the one id the route names it by, and is answered the same.
 func TestRegisterPlanTakesAPlanAndRefusesWithReasons(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	worker := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -181,7 +180,6 @@ func deploymentWith(name string, typ plan.Type) plan.Deployment {
 // type implementation after the implementer is refused, since Legion's retro is done by the
 // implementer.
 func TestRegisterPlanTakesARoleTheDeploymentDefines(t *testing.T) {
-	t.Parallel()
 	readsBeforeTheImplementer := PlanReason{Task: "a", Reason: "step 1 of task a names reviewer, and no step before it names the role implementer, whose pull request reviewer reads; a role of this deployment that reports pass or fail needs none. This release of Legion does not carry it out yet."}
 	checkerUndefined := PlanReason{Task: "a", Reason: "step 2 of task a names the role checker, which neither the deployment nor the plan defines."}
 	checker := deploymentWith("checker", plan.TypeTesting)
@@ -244,7 +242,6 @@ func (p *planReadFailing) Plan(ctx context.Context, tx pgx.Tx, issue string, gen
 // answered 200 without `running`, which would tell the owner that no step of the plan runs. The
 // control is the same registration once the read works again: it is answered 200 with the plan.
 func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	records := &planReadFailing{Store: record.NewStore(), fail: true}
 	h.handler = NewServer("127.0.0.1", 8437, Options{
@@ -279,7 +276,6 @@ func TestARegistrationWhoseReadOfTheRecordFailsIsAnsweredRecordUnavailable(t *te
 // `steps` as a list, never null and never absent, a task whose block names none included.
 // TestRegisterPlanTakesAPlanAndRefusesWithReasons holds the same for one task through the route.
 func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
-	t.Parallel()
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 7,
 		Tasks: []plan.Task{{ID: "a"}, {ID: "b", Steps: []plan.Step{{Role: "implementer"}}}}}, nil)}
 	shaped, _ := shapeAnswer(AnswerPlanRegister, answer, OwnerPlanContract, OwnerPlanContract)
@@ -298,7 +294,6 @@ func TestRegisterPlanWritesEveryTasksStepsAsAList(t *testing.T) {
 // a, the reviewer. A task that does not run, b, carries no `running` key at all, rather than an
 // empty or a null list.
 func TestRegisterPlanNamesTheActEachRunningTaskStandsAt(t *testing.T) {
-	t.Parallel()
 	running := []record.RunningStep{{Task: "a", Place: record.TaskPlace{Kind: record.PlaceStep, Position: 2}, Role: claim.RoleReviewer}}
 	answer := PlanRegisterResponse{Plan: registeredPlan(plan.Plan{ArtifactID: planDoc, Version: 3, Tasks: []plan.Task{
 		{ID: "a", Steps: []plan.Step{{Role: "implementer"}, {Role: "reviewer"}}}, {ID: "b"}}}, running)}
@@ -348,7 +343,6 @@ func servedVersion(t *testing.T, name string, status int, artifactID string) (di
 // control is a planAt that reads a 409 as a version with no blocks: the answer is then 409
 // PLAN_REFUSED, the plan refused for having no task.
 func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.givePlan(planDoc, 1, taskBlock("a", "Implementer!"))
@@ -386,7 +380,6 @@ func TestRegisterPlanAnswersADocumentItCannotRead(t *testing.T) {
 // for the same call again. The control is a planAt that answers ErrStoredFile as a failed read:
 // the answer is then 502 DISPATCH_FAILED, "retry register_plan".
 func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	dispatchServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -425,7 +418,6 @@ func TestRegisterPlanRefusesAVersionDispatchServesAsAStoredFile(t *testing.T) {
 // form of the primary document: version 1 is refused as two tasks, and version 3 refused as an
 // element with steps.
 func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	parented := func(block dispatch.DocumentBlock, parent string) dispatch.DocumentBlock {
@@ -481,7 +473,6 @@ func TestRegisterPlanReadsEachParentInTheRegisteredDocument(t *testing.T) {
 // an element read as a task, which Legion would carry out. The control is a FromBlocks with Places
 // taken out: the version is then refused as a plan of four tasks.
 func TestAVersionWithElementsAnswersItsOneTask(t *testing.T) {
-	t.Parallel()
 	const acmeDoc = "8c3f2e5a-4d9f-4a7c-9ea3-5f6a7b8c9d02"
 	document, err := servedVersion(t, "plan-with-parent.json", http.StatusOK, acmeDoc)
 	if err != nil {
@@ -523,7 +514,6 @@ func needing(block dispatch.DocumentBlock, needs string) dispatch.DocumentBlock 
 // a FromBlocks that keeps each word whole, which answers `task b needs dispatch://LEGION-208/artifact/plan-md#b-a.`
 // and `task b needs x.`, each as not carried out yet, and a and b as two tasks that no task needs.
 func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	// The words name plan.md as an artifact of LEGION-208, so the document is filed under that slug:
@@ -550,7 +540,6 @@ func TestRegisterPlanReadsEachNeedAsTheTaskItNames(t *testing.T) {
 // answered only as needs this release does not carry out yet; the control is Validate without its
 // check of cycles, whose answer holds no reason naming the chain.
 func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	statuses.approvals[planDoc] = dispatch.Approval{State: "none", LatestVersion: 1, Slug: "plan-md"}
@@ -592,7 +581,6 @@ func TestRegisterPlanRefusesACycleOfNeedsNamingIt(t *testing.T) {
 // ring, the long id and the long need are answered whole. It holds the counts and the size, and no
 // sentence.
 func TestRegisterPlanAnswersAPlanOfManyCausesWithinABound(t *testing.T) {
-	t.Parallel()
 	// perKind is plan.MostReasons reasons of one kind and its count, each written twice (in
 	// `error` and in `reasons`) at under 200 bytes with its JSON.
 	const perKind = (plan.MostReasons + 1) * 2 * 200
@@ -729,7 +717,6 @@ func credentialIn(text string) string {
 // `reasons` are never redacted; the control is the plan package's quoted cutting first, under
 // which each answer keeps 120 bytes of plantedUser in both.
 func TestRegisterPlanQuotesNoByteOfAURLsCredential(t *testing.T) {
-	t.Parallel()
 	cut := func(word string) string {
 		return fmt.Sprintf("%s… (cut from %d bytes)", word[:plan.MostQuotedBytes], len(word))
 	}
@@ -783,7 +770,6 @@ func TestRegisterPlanQuotesNoByteOfAURLsCredential(t *testing.T) {
 // a committed refusal of the fact: the route writes it as it came, a refused plan with its
 // reasons beside the code.
 func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		refusal *intake.Refusal
@@ -820,7 +806,6 @@ func TestRegisterPlanAnswersTheWorkflowsRefusals(t *testing.T) {
 // implementing, and the same child released with no plan given starts planning — is the engine's
 // half, which reads these facts by these names (intake.PlanGiven).
 func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	seedIssueAt(t, h, "LEGION-500", phase.Admitted)
@@ -869,7 +854,6 @@ func TestAPlanGivenBeforeTheWorkStartsIsTheFirstStep(t *testing.T) {
 // takes no plan of an earlier owner — the default steps or its own owner's plan, the log line and
 // the `plan-not-taken` notice — is the engine's half, which reads GivenBy.
 func TestAPlanOfAnEarlierOwnerIsNotTaken(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	earlier := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	root := "LEGION-208"
@@ -922,7 +906,6 @@ func seedMember(t *testing.T, h *harness, key, tree string) {
 // its own it is no architect of that tree, whatever tree its claim was registered in:
 // register_plan and stop_task both refuse it, and the root's architect is still taken.
 func TestAnArchitectWhoseIssueLeftTheTreeOwnsNoIssueOfIt(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	seedMember(t, h, "LEGION-209", "LEGION-208")
 	seedMember(t, h, "LEGION-211", "LEGION-208")
@@ -963,7 +946,6 @@ func stopTask(h *harness, grant, issue, task string) *httptest.ResponseRecorder 
 // and stopped once more is stopped twice. Whether the plan holds the task and whether it is done
 // is the workflow's to answer, in the words the route writes as they came.
 func TestStopTaskRecordsTheOwnersStop(t *testing.T) {
-	t.Parallel()
 	h, facts, _ := planHarness(t)
 	seedIssueAt(t, h, "LEGION-500", phase.Implementing)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
@@ -1017,7 +999,6 @@ func ownerKeyedSteps(role string, typ plan.Type) string {
 // The control: the causes of these families deleted from plan.stepReasons, on a scratch copy, make
 // each registration taken.
 func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
-	t.Parallel()
 	h, facts, statuses := planHarness(t)
 	architect := newLiveClaim(t, h, "LEGION-208", claim.RoleArchitect)
 	type family struct{ name, steps string }

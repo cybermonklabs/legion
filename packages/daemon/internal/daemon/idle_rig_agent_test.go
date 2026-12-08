@@ -103,9 +103,7 @@ type idleRigAdoption struct {
 // ExitsAsReleasedInProduction is a process that ends as a released Oh My Pi does in production:
 // it registers again every idleRigRegistrationRefresh while it runs and deletes nothing when it
 // stops (idleRigRoleProcess.run). A plan sets it or StopDelaySeconds, never both: a held stop
-// deletes the session record, and this process deletes nothing. RegistrationRefreshSeconds, above
-// zero, is how often such a process registers again in place of idleRigRegistrationRefresh: the
-// controller cases' listener holds a session live for less than that (idleRigControllerRefresh).
+// deletes the session record, and this process deletes nothing.
 //
 // HoldsBeforeEnvoy is a process that registers with the daemon and then waits, before it
 // registers with the Envoy listener and claims its role, until the rig sets it a plan without
@@ -114,10 +112,10 @@ type idleRigAdoption struct {
 // start, far sooner than an Oh My Pi does, and a test that needs the daemon's publish to meet a
 // role its woken session has not claimed yet would be racing it.
 //
-// A process reads Topics, ExitsAsReleasedInProduction and RegistrationRefreshSeconds once, as it
-// starts (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at
-// each task and each activity report, and StopDelaySeconds at its SIGTERM, so a test can hold one
-// stop of a role and no later one. So a plan that sets any of the first three, or HoldsBeforeEnvoy,
+// A process reads Topics and ExitsAsReleasedInProduction once, as it starts
+// (idleRigRoleProcess.run), after the plan no longer holds it, TakeTurn and Background at each
+// task and each activity report, and StopDelaySeconds at its SIGTERM, so a test can hold one stop
+// of a role and no later one. So a plan that sets either of the first two, or HoldsBeforeEnvoy,
 // reaches only a process that starts after it is set. The daemon's boot starts the role process
 // of every pod of the rig, so a plan for that process is given to newIdleWakeRig, which sets it
 // before the boot; a plan for a woken process is set before its wake.
@@ -127,7 +125,6 @@ type idleRigPlan struct {
 	Background                  []string `json:"background"`
 	StopDelaySeconds            int      `json:"stopDelaySeconds"`
 	ExitsAsReleasedInProduction bool     `json:"exitsAsReleasedInProduction"`
-	RegistrationRefreshSeconds  int      `json:"registrationRefreshSeconds"`
 	HoldsBeforeEnvoy            bool     `json:"holdsBeforeEnvoy"`
 }
 
@@ -151,9 +148,6 @@ type idleRigAgents struct {
 	plans   map[string]idleRigPlan
 	// plan is the plan a role with none of its own gets.
 	plan idleRigPlan
-	// pids is the process id each role process reported as it started (bootToken), in the order
-	// they started, which the rig's teardown reads (endProcesses).
-	pids []int
 }
 
 func newIdleRigAgents(t *testing.T, pool *store.Pool) *idleRigAgents {
@@ -244,7 +238,6 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		Pod, Role  string
 		Generation uint64
-		PID        int
 	}
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -252,9 +245,6 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	dir := a.private[idleRigKey(request.Pod, request.Role)]
-	if request.PID > 0 {
-		a.pids = append(a.pids, request.PID)
-	}
 	a.mu.Unlock()
 	if dir == "" {
 		http.Error(w, "no launcher private directory for "+idleRigKey(request.Pod, request.Role), http.StatusNotFound)
@@ -267,52 +257,6 @@ func (a *idleRigAgents) bootToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeIdleRigJSON(w, map[string]string{"token": strings.TrimSpace(string(token))})
-}
-
-// endProcesses kills, at the rig's teardown, each role process the rig's launchers still run:
-// every pid a role process reported as it started (bootToken) that still names a child of this
-// test process serving this rig (idleRigRoleProcessOf). The daemon has stopped by then, and no
-// test reads the stop of a role process at its end. A launcher whose context ends stops its role
-// as a container's shutdown does, a SIGTERM and then its StopGrace before the kill, and the role
-// processes left at a teardown took the whole grace, one pod after another (idleRigPods.stopAll);
-// killed here, each launcher finds its role ended. The rig registers it after its pods
-// (newIdleWakeRigWith), so it runs before their stop.
-func (a *idleRigAgents) endProcesses() {
-	a.mu.Lock()
-	pids := slices.Clone(a.pids)
-	a.mu.Unlock()
-	for _, pid := range pids {
-		if idleRigRoleProcessOf(pid, a.url) {
-			_ = syscall.Kill(pid, syscall.SIGKILL)
-		}
-	}
-}
-
-// idleRigRoleProcessOf reports whether pid is a role process of the rig whose service is rigURL that
-// this test process started and has not reaped: its parent is this process (/proc/<pid>/stat) and
-// its environment names the rig (idleRigURLVariable, /proc/<pid>/environ), read as docs/testing.md
-// has a test read a process it started. A child not yet reaped keeps its pid, so no other process
-// can hold it.
-func idleRigRoleProcessOf(pid int, rigURL string) bool {
-	stat, err := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid))
-	if err != nil {
-		return false
-	}
-	// The fields after the command's closing parenthesis, which the command may hold itself: the
-	// state, then the parent's pid.
-	end := bytes.LastIndexByte(stat, ')')
-	if end < 0 {
-		return false
-	}
-	fields := strings.Fields(string(stat[end+1:]))
-	if len(fields) < 2 || fields[1] != strconv.Itoa(os.Getpid()) {
-		return false
-	}
-	environ, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", pid))
-	if err != nil {
-		return false
-	}
-	return slices.Contains(strings.Split(string(environ), "\x00"), idleRigURLVariable+"="+rigURL)
 }
 
 // registered records a role process's registration and writes the session row its next resume is
@@ -429,7 +373,7 @@ func TestIdleRigRoleProcess(t *testing.T) {
 	if rig == "" {
 		return
 	}
-	process, err := newIdleRigRoleProcess(rig, os.Args, os.Getenv)
+	process, err := newIdleRigRoleProcess(rig, os.Args)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "idle rig role process:", err)
 		os.Exit(1)
@@ -445,10 +389,9 @@ func TestIdleRigRoleProcess(t *testing.T) {
 // and answers as a plugin in consumer mode does. They are packages/envoy's: bus.DeliverSubject
 // and contracts.LegacyAgentSubject build the two subjects, cmd/listener/session_relay.go names the
 // frame header and the replies, internal/bus/stream.go the probe header
-// (bus.ConnectionProbeHeader) and the stream (bus.Stream), internal/bus/session_consumers.go the
-// session's consumer on it (bus.SessionConsumerName), and cmd/listener/session_delivery.go the mode
-// the registration answers. The rig writes them out because they are another module's, and an
-// Envoy that renamed one would be a contract change this rig has to be told about.
+// (bus.ConnectionProbeHeader), and cmd/listener/session_delivery.go the mode the registration
+// answers. The rig writes them out because they are another module's, and an Envoy that renamed
+// one would be a contract change this rig has to be told about.
 const (
 	// idleRigDeliverSubjectPrefix and the session id are the session's relay subject, where the
 	// listener that owns the session publishes each message of its durable consumer.
@@ -470,19 +413,13 @@ const (
 	// idleRigDeliveryConsumer is the delivery mode a registration answers for a session whose
 	// own consumer the listener holds and relays.
 	idleRigDeliveryConsumer = "consumer"
-	// idleRigStream is the stream every message is stored on, and idleRigSessionConsumerPrefix and
-	// the session id the name of the session's own durable consumer on it, which the listener
-	// relays the session's messages from and acknowledges each in once the session answers it
-	// done.
-	idleRigStream                = "ENVOY_NOTIFICATIONS"
-	idleRigSessionConsumerPrefix = "s-"
 )
 
 // idleRigRegistrationRefresh is how often a process whose plan sets ExitsAsReleasedInProduction
-// registers again, where the plan sets no RegistrationRefreshSeconds. The plugin does so every 90 s
-// (SESSION_HEARTBEAT_MS); five seconds put the last registration moments before the release's
-// stop, so the stop's delete is weighed against a registration about as close to its moment as a
-// release can leave one (notify.DeleteConditions.NotRegisteredAfter).
+// registers again. The plugin does so every 90 s (SESSION_HEARTBEAT_MS); five seconds put the
+// last registration moments before the release's stop, so the stop's delete is weighed against a
+// registration about as close to its moment as a release can leave one
+// (notify.DeleteConditions.NotRegisteredAfter).
 const idleRigRegistrationRefresh = 5 * time.Second
 
 // idleRigEnvelope is what the rig reads of an Envoy envelope, the frame's data unchanged: the
@@ -555,28 +492,26 @@ type idleRigRoleProcess struct {
 	stopped   bool
 }
 
-// newIdleRigRoleProcess builds the role process from its pod's environment, as getenv reads it,
-// and from argv, the command line its launcher gave it (os.Args), so a test builds one as the
-// process builds itself: the role process hands os.Getenv, and a test an environment of its own,
-// leaving the test process's own as it found it.
-func newIdleRigRoleProcess(rig string, argv []string, getenv func(string) string) (*idleRigRoleProcess, error) {
+// newIdleRigRoleProcess builds the role process from its pod's environment and from argv, the
+// command line its launcher gave it (os.Args), so a test builds one as the process builds itself.
+func newIdleRigRoleProcess(rig string, argv []string) (*idleRigRoleProcess, error) {
 	// The client sets no timeout of its own: a request ends when it is answered or when this
 	// process does, which the rig's launcher ends when the test ends, so no bound of the rig's
 	// decides a request a loaded machine answers late. A fixed 20 s here once ended the process
 	// before it registered: on a machine at load5 1,100 to 2,000 the listener answered
 	// POST /v1/interests/subscribe later, and the pod was never ready.
 	p := &idleRigRoleProcess{rig: rig, client: &http.Client{}, recorded: map[uint64]bool{}}
-	p.pod = getenv("LEGION_SANDBOX")
+	p.pod = os.Getenv("LEGION_SANDBOX")
 	if p.pod == "" {
-		p.pod = getenv("LEGION_ISSUE")
+		p.pod = os.Getenv("LEGION_ISSUE")
 	}
-	p.role = getenv("LEGION_ROLE")
-	p.daemon = getenv("LEGION_DAEMON_URL")
-	p.envoy = getenv("ENVOY_URL")
-	p.natsURLs = getenv("ENVOY_NATS_URL")
-	generation, err := strconv.ParseUint(getenv("LEGION_GENERATION"), 10, 64)
+	p.role = os.Getenv("LEGION_ROLE")
+	p.daemon = os.Getenv("LEGION_DAEMON_URL")
+	p.envoy = os.Getenv("ENVOY_URL")
+	p.natsURLs = os.Getenv("ENVOY_NATS_URL")
+	generation, err := strconv.ParseUint(os.Getenv("LEGION_GENERATION"), 10, 64)
 	if err != nil {
-		return nil, fmt.Errorf("LEGION_GENERATION %q: %w", getenv("LEGION_GENERATION"), err)
+		return nil, fmt.Errorf("LEGION_GENERATION %q: %w", os.Getenv("LEGION_GENERATION"), err)
 	}
 	p.generation = generation
 	for i, arg := range argv {
@@ -608,10 +543,10 @@ func newIdleRigRoleProcess(rig string, argv []string, getenv func(string) string
 	return p, nil
 }
 
-// run connects and serves the daemon's frames from then on, and beside that registers, waits while
-// its plan holds it (idleRigPlan.HoldsBeforeEnvoy), registers with the Envoy listener, claims the
-// role and reports ready, until it is shut down: by the daemon, or by a SIGTERM, which its plan may
-// hold (holdStop).
+// run connects, registers, waits while its plan holds it (idleRigPlan.HoldsBeforeEnvoy),
+// registers with the Envoy listener, claims the role, reports ready, and then serves the daemon's
+// frames until it is shut down: by the daemon, or by a SIGTERM, which its plan may hold
+// (holdStop).
 func (p *idleRigRoleProcess) run() error {
 	bootToken, err := p.bootToken()
 	if err != nil {
@@ -621,17 +556,6 @@ func (p *idleRigRoleProcess) run() error {
 		return err
 	}
 	defer p.conn.Close()
-	// The daemon's frames are answered from the hello on, beside the calls below, as the shim
-	// answers them while its Oh My Pi starts. A process that read no frame until it had reported
-	// ready left the daemon's first ask of it — whether it is in a turn (supervise's streaming,
-	// a get_state behind its negotiate_protocol) — unanswered for the daemon's RPC timeout at
-	// every first launch of a rig's boot, which held each pod of the boot five seconds from its
-	// release. A task is the one frame that reads the registration (prompted reports with the
-	// claim's token and secret), so it waits for that; none comes before the ready, which comes
-	// after it.
-	registered := make(chan struct{})
-	served := make(chan error, 1)
-	go func() { served <- p.serve(registered) }()
 	if err := p.openDelivery(); err != nil {
 		return err
 	}
@@ -639,7 +563,6 @@ func (p *idleRigRoleProcess) run() error {
 	if err := p.register(bootToken); err != nil {
 		return err
 	}
-	close(registered)
 	plan, err := p.plan()
 	if err != nil {
 		return err
@@ -680,16 +603,14 @@ func (p *idleRigRoleProcess) run() error {
 	// makes its session gone.
 	end := p.unregister
 	if plan.ExitsAsReleasedInProduction {
-		interval := idleRigRegistrationRefresh
-		if plan.RegistrationRefreshSeconds > 0 {
-			interval = time.Duration(plan.RegistrationRefreshSeconds) * time.Second
-		}
-		go p.refreshRegistration(plan.Topics, interval)
+		go p.refreshRegistration(plan.Topics)
 		end = p.stopRefreshing
 	}
 	defer end()
 	stopping := make(chan os.Signal, 1)
 	signal.Notify(stopping, syscall.SIGTERM, syscall.SIGINT)
+	served := make(chan error, 1)
+	go func() { served <- p.serve() }()
 	select {
 	case err := <-served:
 		return err
@@ -720,14 +641,13 @@ func (p *idleRigRoleProcess) holdStop(delay time.Duration) {
 	os.Exit(0)
 }
 
-// refreshRegistration registers the session again, under the same epoch, every interval
-// (idleRigRegistrationRefresh, or the plan's RegistrationRefreshSeconds) until the process stops,
-// as the plugin's heartbeat does. A refresh the listener did not answer, or answered 5xx, is made
-// again inside the refresh (postListener), under refreshMu, so stopRefreshing waits for those
-// calls too; a refresh the listener refuses (4xx) is reported and the next one tried: one failed
-// heartbeat stops nothing.
-func (p *idleRigRoleProcess) refreshRegistration(topics []string, interval time.Duration) {
-	ticker := time.NewTicker(interval)
+// refreshRegistration registers the session again, under the same epoch, every
+// idleRigRegistrationRefresh until the process stops, as the plugin's heartbeat does. A refresh
+// the listener did not answer, or answered 5xx, is made again inside the refresh (postListener),
+// under refreshMu, so stopRefreshing waits for those calls too; a refresh the listener refuses
+// (4xx) is reported and the next one tried: one failed heartbeat stops nothing.
+func (p *idleRigRoleProcess) refreshRegistration(topics []string) {
+	ticker := time.NewTicker(idleRigRegistrationRefresh)
 	defer ticker.Stop()
 	for range ticker.C {
 		p.refreshMu.Lock()
@@ -766,12 +686,10 @@ func (p *idleRigRoleProcess) delete(url string) error {
 	return p.do(request, nil)
 }
 
-// bootToken asks the rig for this generation's boot token, and tells it this process's pid, which
-// the rig's teardown ends the process by (idleRigAgents.endProcesses).
 func (p *idleRigRoleProcess) bootToken() (string, error) {
 	var answer struct{ Token string }
 	if err := p.post(p.rig+"/agent/boot-token",
-		map[string]any{"pod": p.pod, "role": p.role, "generation": p.generation, "pid": os.Getpid()}, &answer); err != nil {
+		map[string]any{"pod": p.pod, "role": p.role, "generation": p.generation}, &answer); err != nil {
 		return "", err
 	}
 	if answer.Token == "" {
@@ -1033,9 +951,8 @@ func (p *idleRigRoleProcess) report(kinds []string) error {
 	return err
 }
 
-// serve answers the daemon's frames until the connection ends or a shutdown arrives. A task waits
-// for registered to close, since prompted reports with what the registration set (run).
-func (p *idleRigRoleProcess) serve(registered <-chan struct{}) error {
+// serve answers the daemon's frames until the connection ends or a shutdown arrives.
+func (p *idleRigRoleProcess) serve() error {
 	for {
 		frame, err := p.next()
 		if err != nil {
@@ -1053,7 +970,6 @@ func (p *idleRigRoleProcess) serve(registered <-chan struct{}) error {
 				return err
 			}
 		case shimwire.Prompt:
-			<-registered
 			if err := p.prompted(f); err != nil {
 				return err
 			}

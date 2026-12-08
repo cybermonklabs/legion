@@ -64,7 +64,6 @@ func phasesAndHeldWords(t *testing.T, body []byte) (phases, reasons map[string]s
 // new words, which is the state as the source holds it, and the source is left as it was for the
 // next caller.
 func TestAwaitingChildrenNarrowsToAdmittedAndChildrenFirstBelowItsContract(t *testing.T) {
-	t.Parallel()
 	state := awaitingChildrenState()
 	const operator = "192.0.2.1:41000"
 	for _, tc := range []struct {

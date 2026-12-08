@@ -51,7 +51,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 		t.Cleanup(st.Close)
 		tokens := loginTokens{appauth.Implement: "legion-implementer[bot]", appauth.Review: "legion-reviewer[bot]"}
 		w, err := openWorkflow(ctx, cfg, st, project, transport, nil, newRepositories(cfg.Project, cfg.RepositoryRenames),
-			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil, 0)
+			appauth.NewInstalled(), quietLogger(), tokens, repositoriesGitHub(t), nil, "", time.Now, nil, nil)
 		if err != nil {
 			t.Fatalf("open the workflow: %v", err)
 		}
@@ -373,7 +373,7 @@ func TestBrokerDaemonPublishesProjectController(t *testing.T) {
 	sharedCfg := cfg
 	sharedCfg.DispatchTokenBroker = false
 	sharedCfg.DispatchTokenFile = r.file("controller-shared-token", r.dispatch.token)
-	sharedTransport, err := settledDispatch(ctx, sharedCfg, r.dispatch.token, getenvOf(nil), readinessRetry, quietLogger())
+	sharedTransport, err := settledDispatch(ctx, sharedCfg, r.dispatch.token, getenvOf(nil), quietLogger())
 	if err != nil {
 		t.Fatal(err)
 	}

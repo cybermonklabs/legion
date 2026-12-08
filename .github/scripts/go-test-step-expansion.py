@@ -38,19 +38,18 @@ tens of minutes, for an answer a person needs twice per change (at the head and 
 base) rather than once per run. The checks it serves run by hand, before the merge.
 
 Between those hand runs CI holds the plugin-pack part of the property itself. The plugin-pack
-step's `-run` is built from PLUGIN_PACK_TESTS in ci_job_reads.py, and check-ci-filters.sh pins
-that step's whole script, so an edit to its text is refused (a step whose script is not its pinned
-text fails, naming the step and the first line that differs, and on that line each test its -run
-names and the pin does not, or the other way round). The daemon-go race legs leave those tests out
-of their groups' -run through internal/daemon's groups file's `elsewhere`, which
-ci_job_reads.py's hold_plugin_pack_elsewhere() holds to the same list at import, so the two jobs
-cannot come to name different tests. hold_plugin_pack_tests() refuses, at import, a name in that
-list that the package no longer declares and a test of agentmodels_omp_test.go the list does not
-name. And go-test-step-expansion.test.sh runs this script's step reader, with no `go` command,
-over every `go test` step of the head, so a step this script would refuse fails the pull request
-that makes it unreadable rather than the next hand run. What CI does not see is what this script
-decides: a (package, function) pair two steps of one run run without a declared reason, and one
-some step compiles while no step runs it.
+step's `-run` and the daemon-go race step's `-skip` are both built from one list,
+PLUGIN_PACK_TESTS in ci_job_reads.py, and check-ci-filters.sh pins each step's whole script, so an
+edit to either step's text is refused (a step whose script is not its pinned text fails, naming
+the step and the first line that differs, and on that line each test its -run or -skip names and
+the pin does not, or the other way round) and the two cannot come to name different tests.
+ci_job_reads.py's hold_plugin_pack_tests() refuses, at import, a name in that list that the
+package no longer declares and a test of agentmodels_omp_test.go the list does not name. And
+go-test-step-expansion.test.sh runs this script's step reader, with no `go` command, over every
+`go test` step of the head, so a step this script would refuse fails the pull request that makes
+it unreadable rather than the next hand run. What CI does not see is what this script decides: a
+(package, function) pair two steps of one run run without a declared reason, and one some step
+compiles while no step runs it.
 
 It starts no service and needs no Postgres, no NATS, no Docker and no Pulumi: it never runs a
 test. `go test -list` builds the test binary and asks it for its names, and each `TestMain` of the
@@ -184,10 +183,10 @@ ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ".github/workflows/ci.yaml"
 MODELS_MANIFEST = "tests/models/manifest.json"
 # The three Go modules this check covers. packages/daemon joined them with the first pair of
-# steps in this repository that share a package by test name (the plugin-pack step, whose -run
-# names three tests, and ci-job-daemon-go.yaml's race step, which then skipped those three and now
-# leaves them out of its legs' -run): the pairing is what makes each of the three run exactly once,
-# and a check that cannot see both steps cannot see it.
+# steps in this repository that share a package through a `-run` and a `-skip` naming the same
+# three tests (ci-job-plugin-pack.yaml and ci-job-daemon-go.yaml's race step): the pairing is
+# what makes each of the three run exactly once, and a check that cannot see both steps cannot
+# see it.
 MODULE_DIRS = ("packages/envoy", "packages/envoy/infra", "packages/daemon")
 
 

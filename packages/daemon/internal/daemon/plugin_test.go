@@ -78,7 +78,8 @@ func pluginTestLocator(token claim.Token) *runtime.Locator {
 func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := testConfigWithDSN(t, pool.Config().ConnString())
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -159,7 +160,8 @@ func TestRunRelaunchesAClaimOnAnotherPluginContractAtBootChargingNothing(t *test
 func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := testConfigWithDSN(t, pool.Config().ConnString())
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
@@ -249,7 +251,8 @@ func TestAStalePluginRelaunchTheLaunchPathRefusesIsRetriedAtTheNextSweep(t *test
 func TestRunLeavesAClaimAtTheDaemonsContractAloneAtBoot(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
-	cfg := testConfigWithDSN(t, pool.Config().ConnString())
+	cfg := testConfig(t)
+	cfg.PostgresDSN = pool.Config().ConnString()
 	project, err := claim.ProjectToken(cfg.Project)
 	if err != nil {
 		t.Fatal(err)

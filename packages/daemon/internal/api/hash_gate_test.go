@@ -169,7 +169,6 @@ func withoutReadTime(fact intake.GateRegistered) intake.GateRegistered {
 //   - GatedStepViewsOf answers `approved` with approvedVersion below currentVersion, and a step
 //     whose newer version owes its digest keeps the word it was last told.
 func TestHashGateRegistrationsTakeDispatchVerdict(t *testing.T) {
-	t.Parallel()
 	person := dispatch.Actor{Kind: "user", ID: "person"}
 	reviewedAt := time.Date(2026, 1, 5, 9, 0, 0, 0, time.UTC)
 	standingID := fmt.Sprintf("gate:%s:1:spec:%s:2:%d:digest-owed:false:current:%s", basisR, hashGateDocument, hashGateSince, standingSHA256)

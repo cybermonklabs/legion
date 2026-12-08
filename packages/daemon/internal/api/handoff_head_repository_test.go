@@ -19,7 +19,6 @@ const forkHeadSHA = "f0f0000000000000000000000000000000000f0f"
 // branch and the issue's own is closed: the branch has no open pull request of the repository's
 // own, so the completion is refused and nothing is recorded.
 func TestHandoffCompleteTakesNoPullRequestOfAFork(t *testing.T) {
-	t.Parallel()
 	github := newHandoffGitHub(t)
 	github.set(func(g *handoffGitHub) { g.fork, g.pullState = true, "closed" })
 	h := newWorkflowHandoffHarness(t, github, io.Discard)

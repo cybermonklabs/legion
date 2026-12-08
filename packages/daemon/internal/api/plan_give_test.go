@@ -239,7 +239,6 @@ func (w planWorld) notTaken(t *testing.T) []string {
 // route's id naming the giver's claim, with intake.ApplyFact answering a marked id as a duplicate,
 // under which the first row passes and the second stores nothing).
 func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		giver func(w planWorld) liveClaim
@@ -289,7 +288,6 @@ func TestAPlanVersionPassedOverIsStoredWhenGivenAgain(t *testing.T) {
 // record.Store.AddPlanGiver without its guard, under which a giver's give again rewrites the
 // version's givers and the time it was given, in place, which a count of rows does not see).
 func TestAGiveOfTheVersionInForceStoresNothing(t *testing.T) {
-	t.Parallel()
 	t.Run("taken at the issue's generation, given again by its giver and by another owner", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.sub, 1, "premise: the sub-architect's version 1")
@@ -335,7 +333,6 @@ func TestAGiveOfTheVersionInForceStoresNothing(t *testing.T) {
 // force (its control: versionRefusal taking a held version at or below the one in force as taken,
 // under which both gives answer 200 with version 1's plan while version 2 runs).
 func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name  string
 		given func(t *testing.T, w planWorld)
@@ -377,7 +374,6 @@ func TestAGiveOfAVersionBelowThePlanInForceIsRefusedWhateverItsID(t *testing.T) 
 // reading no earlier owner's plan at the give, under which the same version keeps the departed
 // sub-architect as a giver and the lower version is refused).
 func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		earlier, given int
@@ -416,7 +412,6 @@ func TestAnOwnersGiveOverAnEarlierOwnersVersionIsStoredAndRuns(t *testing.T) {
 // reading given_by alone, as a release before this one does, under which the first step passes the
 // version over and runs the default steps).
 func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
-	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.taken(t, w.root, 1, "the root's architect's version 1")
 	w.taken(t, w.sub, 1, "the sub-architect's give of the same version")
@@ -445,7 +440,6 @@ func TestAVersionRunsWhileOneOfItsGiversOwnsTheIssue(t *testing.T) {
 // (its control: versionRefusal reading no earlier owner's plan at the give, under which addGiver
 // adds the root's architect to the two who left).
 func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
-	t.Parallel()
 	given := func(t *testing.T) planWorld {
 		t.Helper()
 		w := newPlanWorld(t, true)
@@ -488,7 +482,6 @@ func TestAVersionEveryGiverOfWhichLeftIsPassedOver(t *testing.T) {
 // record.Store.AddPlanGiver without its guard, adding a giver the version names already, under
 // which the second delivery makes the sub-architect the last giver again).
 func TestAGiversGiveAgainAtGenerationZeroWritesNothing(t *testing.T) {
-	t.Parallel()
 	w := newPlanWorld(t, false)
 	w.taken(t, w.sub, 1, "the sub-architect's version 1")
 	w.taken(t, w.root, 1, "the root's architect's give of the same version")
@@ -545,7 +538,6 @@ func (w planWorld) handedOver(t *testing.T, run bool) {
 // that walks it (its control: versionRefusal taking no give as the version in force, sameVersion
 // false).
 func TestTheNewOwnersGiveOfAHandedOverVersion(t *testing.T) {
-	t.Parallel()
 	t.Run("a hand-over that carries its run", func(t *testing.T) {
 		w := newPlanWorld(t, true)
 		w.taken(t, w.root, 1, "premise: the root's architect's version 1")
@@ -603,7 +595,6 @@ func daemonHandlers(engine *workflow.Engine) []intake.Handler {
 // delivery rewrites the version's givers and the time it was given, in place, which a count of rows
 // does not see).
 func TestASecondDeliveryOfAStoredGiveWritesNothing(t *testing.T) {
-	t.Parallel()
 	w := newPlanWorld(t, true)
 	w.firstStep(t)
 	if stopped := stopTask(w.h, w.root.grant(t), "LEGION-209", plan.DefaultTask); stopped.Code != http.StatusOK {

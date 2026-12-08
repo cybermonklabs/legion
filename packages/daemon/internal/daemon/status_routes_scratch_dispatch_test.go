@@ -82,12 +82,13 @@ func TestStatusRoutesAgainstScratchDispatch(t *testing.T) {
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL})
 	baseURL := scratch.base
 
-	cfg := workflowConfigWithDSN(t, natsURL, blockersDatabase(t))
-	// Dispatch takes a project key of at most ten characters; this test uses its own prefix.
+	cfg := workflowConfig(t, natsURL)
+	// Dispatch takes a project key of at most ten characters; workflowConfig's is longer.
 	suffix := randomSuffix(t)[:9]
 	cfg.Project = "S" + suffix
 	other := "F" + suffix
 	cfg.Projects = map[string]config.Project{cfg.Project: {}}
+	cfg.PostgresDSN = blockersDatabase(t)
 	cfg.AdmissionCap = 16
 	// No controller tick runs: the first is an hour after the runtime starts (controllerFirstWake,
 	// below) and the next an hour after that, so nothing but the rows' own calls and events moves

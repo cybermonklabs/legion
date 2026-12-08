@@ -98,7 +98,7 @@ func runAsPIDOne(t *testing.T, helper string) string {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append(append([]string{}, prefix...), "/usr/bin/env", "-i"), reentryEnv([]string{"PATH=" + os.Getenv("PATH"), pidOneHelperEnv + "=1"})...)
+	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH="+os.Getenv("PATH"), pidOneHelperEnv+"=1")
 	// The helper's -test.timeout ends helperDeadlineGap before this test's deadline, not reentry's
 	// reentryMargin: this test's own cleanups after a helper that gave up need that gap. The
 	// arguments are reentryUntil's, as every re-entry's are.
@@ -148,10 +148,10 @@ func namespaceRig(t *testing.T, grace time.Duration) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	args := append(append(append([]string{}, prefix...), "/usr/bin/env", "-i"), reentryEnv([]string{"PATH=/usr/bin:/bin", "GOMAXPROCS=1",
-		namespaceHelperEnv + "=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://" + listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN=" + token,
-		"LEGION_LAUNCHER_TEST_PRIVATE=" + g.private, "LEGION_LAUNCHER_TEST_GRACE=" + grace.String()})...)
-	args = append(append(args, self), reentry(t, "TestLauncherPIDOneHelper")...)
+	args := append(append([]string{}, prefix...), "/usr/bin/env", "-i", "PATH=/usr/bin:/bin", "GOMAXPROCS=1",
+		namespaceHelperEnv+"=1", "LEGION_LAUNCHER_TEST_ADDRESS=tcp://"+listener.Addr().String(), "LEGION_LAUNCHER_TEST_TOKEN="+token,
+		"LEGION_LAUNCHER_TEST_PRIVATE="+g.private, "LEGION_LAUNCHER_TEST_GRACE="+grace.String(), self)
+	args = append(args, reentry(t, "TestLauncherPIDOneHelper")...)
 	command := exec.Command("sudo", args...)
 	var output bytes.Buffer
 	command.Stdout, command.Stderr = &output, &output

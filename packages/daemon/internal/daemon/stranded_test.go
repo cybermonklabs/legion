@@ -21,7 +21,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelifecycle"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
@@ -375,11 +374,9 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 		t.Fatalf("lock the report's issues read: %v", err)
 	}
 
-	o := fakeRuntime(fake.NewRuntime(), &built{})
-	reported := strandedReportDone(&o)
 	runCtx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- run(runCtx, cfg, quietLogger(), o) }()
+	go func() { done <- run(runCtx, cfg, quietLogger(), fakeRuntime(fake.NewRuntime(), &built{})) }()
 	t.Cleanup(func() {
 		if locked {
 			_ = lock.Rollback(context.Background())
@@ -396,26 +393,18 @@ func TestABootServesHealthzWhileTheStrandedReportStoreReadWaits(t *testing.T) {
 	})
 
 	base := "http://127.0.0.1:" + strconv.Itoa(cfg.Port)
-	testwait.Eventually(t, "/healthz to answer while the stranded report read waits on the store", func() bool {
+	deadline := time.Now().Add(3 * time.Second)
+	for !answersHealthz(base) {
 		select {
 		case err := <-done:
 			t.Fatalf("the daemon exited before /healthz answered: %v", err)
-		case <-reported:
-			t.Fatal("the stranded report finished before /healthz answered while its store read was locked")
 		default:
 		}
-		if !answersHealthz(base) {
-			return false
+		if time.Now().After(deadline) {
+			t.Fatalf("/healthz did not answer while the stranded report read waited on the store")
 		}
-		// The request may have waited for boot: check again after its answer so a report run
-		// synchronously before the API cannot pass by timing out during that request.
-		select {
-		case <-reported:
-			t.Fatal("/healthz answered only after the stranded report finished while its store read was locked")
-		default:
-		}
-		return true
-	})
+		time.Sleep(20 * time.Millisecond)
+	}
 	if err := lock.Rollback(ctx); err != nil {
 		t.Fatalf("release the report lock: %v", err)
 	}

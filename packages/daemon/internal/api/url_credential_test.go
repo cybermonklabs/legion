@@ -27,7 +27,6 @@ const urlCredentialUserinfo = "user:" + urlCredentialToken
 // stored claim, the claim's view as the state serves it (ClaimViewOf), and the ended work the
 // claim carries into its next process's prompt hold no part of the token.
 func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
-	t.Parallel()
 	h := newHarness(t)
 	token, _ := h.launch("LEGION-209", claim.RoleImplementer)
 	h.ready(token, "ses_implementer", 1)
@@ -84,7 +83,6 @@ func TestADeathCauseHoldsNoURLCredentialOfItsLogLines(t *testing.T) {
 // sentence-only one) answer the message with every URL's host and path and every other word kept,
 // and no part of the credential.
 func TestAnErrorAnswerHoldsNoURLCredentialOfItsMessage(t *testing.T) {
-	t.Parallel()
 	const message = `Dispatch did not answer the read of handoff record H-7 (Get "https://x/y?token=` + urlCredentialToken + `": EOF), ` +
 		"and the listing at https://" + urlCredentialUserinfo + "@dispatch.example/legion failed too; complete again"
 	const want = `Dispatch did not answer the read of handoff record H-7 (Get "https://x/y": EOF), ` +

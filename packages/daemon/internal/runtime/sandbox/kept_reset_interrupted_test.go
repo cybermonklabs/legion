@@ -11,9 +11,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	k8sruntime "k8s.io/apimachinery/pkg/runtime"
 	k8stesting "k8s.io/client-go/testing"
-
-	"github.com/sjawhar/legion/daemon/internal/clock/clocktest"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // A launch that resets a kept volume first suspends the Sandbox, then waits its pod out, and only
@@ -160,19 +157,15 @@ func TestAKeptVolumeIsResetAfterALaunchThatStoppedBeforeTheReset(t *testing.T) {
 		g.clearActions()
 		spec.Generation = 3
 		// The rig runs no controller, so this launch fails after its reset, in a wait for an
-		// object that the controller makes. Its writes are what this case reads. Its waits run on
-		// the rig's fake clock, moved one recheck at a time (stepTo): remove the two-second bound
-		// and the launch still waits for the controller's object a minute of that clock in, which
-		// the guard fails by name; one minute is far above the bounded wait.
-		fc := clocktest.New(rigNow)
-		g.r.clock = fc
-		result := spawnAsync(g, spec)
-		ended := func() bool { return len(result) > 0 }
-		g.stepTo(fc, rigNow.Add(time.Minute), ended)
-		if !ended() {
-			t.Fatalf("the next launch took %s of the rig's fake clock and still waits, want it bounded by the two-second boot timeout", fc.Now().Sub(rigNow))
+		// object that the controller makes. Its writes are what this case reads.
+		start := time.Now()
+		_, _ = g.r.Spawn(g.ctx, spec)
+		// Remove the two-second bound and this launch waits for the controller's object to the test
+		// deadline, passing vacuously after about 210 s. The guard fails it by name; one minute is far
+		// above the bounded wait and far below the deadline.
+		if elapsed := time.Since(start); elapsed > time.Minute {
+			t.Fatalf("the next launch took %s, want it bounded by the two-second boot timeout", elapsed)
 		}
-		testwait.Receive(t, "the next launch", result)
 		if s := g.sandbox(name); s == nil || s.UID == copied.GetUID() {
 			t.Fatalf("the next launch kept the Sandbox %s, whose kept volume failed workspace-init in pod %s: the fault reaches a second pod (writes %v)",
 				copied.GetUID(), old.Sandbox.PodUID, sandboxRemakes(g, name))

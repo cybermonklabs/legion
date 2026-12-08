@@ -5,13 +5,11 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 
 	"github.com/sjawhar/envoy/testexec"
@@ -34,28 +32,13 @@ type allHeadsDisk struct {
 	launcher        *rig
 }
 
-// requireAllHeadsGit checks the git option that prevents an all-head read from fetching more
-// objects. The probe runs once per test binary (allHeadsGit), and each caller then skips or fails
-// by what it answered, in its own test.
+// requireAllHeadsGit checks the git option that prevents an all-head read from fetching more objects.
 func requireAllHeadsGit(t *testing.T) {
 	t.Helper()
-	allHeadsGit.once.Do(func() {
-		if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
-			allHeadsGit.refusal = fmt.Sprintf("%v: %s", err, strings.TrimSpace(string(out)))
-		}
-	})
-	if allHeadsGit.refusal != "" {
-		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %s",
-			allHeadsGit.refusal)
+	if out, err := exec.Command("git", "--no-lazy-fetch", "version").CombinedOutput(); err != nil {
+		skipOutsideCI(t, "this git refuses --no-lazy-fetch, which every git of the all-head read runs with (git 2.44 and later take it): %v: %s",
+			err, strings.TrimSpace(string(out)))
 	}
-}
-
-// allHeadsGit is what the one probe of a test binary answered (requireAllHeadsGit): "" where this
-// machine's git takes --no-lazy-fetch, and otherwise why not. The git does not change while the
-// binary runs, so the tests that ask share one answer.
-var allHeadsGit struct {
-	once    sync.Once
-	refusal string
 }
 
 func newAllHeadsDisk(t *testing.T) *allHeadsDisk {
@@ -228,7 +211,6 @@ func markerRan(t *testing.T, left string) bool {
 // A pause's clean-disk proof must include a side head that no working copy or
 // bookmark reaches, and a commit reachable only through a nonstandard Git ref.
 func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
-	t.Parallel()
 	d := newAllHeadsDisk(t)
 	run, root, clone, ws, read := d.run, d.root, d.clone, d.ws, d.read
 	if got := read(); got.Count != 0 || got.Changed || got.Head == "" {
@@ -302,7 +284,6 @@ func TestTheLauncherReadsEveryHeadBeforeAPauseHeldDiskCanGo(t *testing.T) {
 // (readWith), leaves H out given H, as the daemon sends the merged heads it recorded: no work.
 // Given no head it counts H.
 func TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames(t *testing.T) {
-	t.Parallel()
 	d := newAllHeadsDisk(t)
 	merged := squashMergedHead(t, d.run, d.root, d.ws)
 	if got := d.read(); got.Changed || !slices.Equal(got.Commits, []string{merged}) {
@@ -322,7 +303,6 @@ func TestTheAllHeadReadLeavesOutTheMergedHeadTheDaemonNames(t *testing.T) {
 // still decides each one: a described commit is work, an undescribed one with a change is work, and
 // an undescribed one with no change is not, though its signature holds a blank continuation line.
 func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *testing.T) {
-	t.Parallel()
 	d := newAllHeadsDisk(t)
 	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
 	changed := d.treeWith("signed-change", "a change only Git holds\n")
@@ -367,7 +347,6 @@ func TestTheAllHeadReadRunsNoSignatureProgramTheClonesConfigurationNames(t *test
 // so a merge that keeps main's tree over a parent that adds a file is work, and a merge whose tree
 // and parents' trees are one tree is not.
 func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testing.T) {
-	t.Parallel()
 	d := newAllHeadsDisk(t)
 	base, baseTree := d.rev("refs/remotes/origin/main"), d.rev("refs/remotes/origin/main^{tree}")
 	side := d.gitOnlyCommit("refs/archive/side", commitObject(d.treeWith("side-change", "a change one parent holds\n"), []string{base}, "", ""))
@@ -395,7 +374,6 @@ func TestTheAllHeadReadCountsAnUndescribedGitOnlyCommitOnlyForItsChange(t *testi
 // second one's. Each stash's change is staged, so each index commit is a commit of its own: two
 // index commits of one tree, parent and message made in one second are one commit.
 func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
-	t.Parallel()
 	d := newAllHeadsDisk(t)
 	for _, change := range []string{"first stash\n", "second stash\n"} {
 		if err := os.WriteFile(filepath.Join(d.clone, "base.txt"), []byte(change), 0o644); err != nil {
@@ -430,7 +408,6 @@ func TestTheAllHeadReadCountsEveryStashNotOnlyTheNewest(t *testing.T) {
 // The row first shows that a diff of that commit under the read's own environment runs the
 // program, so a read that fetches would be seen.
 func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNames(t *testing.T) {
-	t.Parallel()
 	d := newAllHeadsDisk(t)
 	const missingTree = "2222222222222222222222222222222222222222"
 	lazy := d.gitOnlyCommit("refs/archive/lazy", commitObject(missingTree, []string{d.rev("refs/remotes/origin/main")}, "", ""))
@@ -472,7 +449,6 @@ func TestTheAllHeadReadMakesNoLazyFetchThroughAPromisorTheClonesConfigurationNam
 // gitReadOptions), under a graft file that does not exist (launcherReadEnv). So it reads the
 // parents the child's own object names, and counts the work.
 func TestTheAllHeadReadCountsACommitTheClonesGitFilesHide(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name string
 		cut  bool

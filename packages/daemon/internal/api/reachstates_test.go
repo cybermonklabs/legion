@@ -211,7 +211,6 @@ func (d reachDoor) reaches(state supervise.ClaimState) bool {
 // sentence around (agentAction.liveStates). A door that named the other door's set, or a set
 // that had gone stale against the predicate, fails here whatever the surrounding wording is.
 func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
-	t.Parallel()
 	all := claimStates(t)
 	for _, door := range reachDoors() {
 		t.Run(door.op.name, func(t *testing.T) {
@@ -244,7 +243,6 @@ func TestEachDoorNamesTheStatesItsOwnPredicatesReach(t *testing.T) {
 // them is, and the code each state takes is asserted with them, since the sentence changed and
 // the code did not.
 func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
-	t.Parallel()
 	all := claimStates(t)
 	stopped := statesTaken(all, startsAgain)
 	for _, door := range reachDoors() {
@@ -303,7 +301,6 @@ func TestTheHeldSuspensionRefusalNamesEachDoorsOwnLiveStates(t *testing.T) {
 // to state without denying each other: the claim is ready now, held now, and reached by
 // neither door while the hold stands.
 func TestTheHeldSuspensionRefusalReadsWholeAtEachDoor(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name  string
 		op    agentAction

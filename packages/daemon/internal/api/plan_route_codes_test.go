@@ -42,7 +42,6 @@ var historyEntry = regexp.MustCompile(`(?m)^// \d+: `)
 // census cannot read fails here naming where it stands (codeCensus.code). The control is the
 // newest code taken out of its entry, which this test then names.
 func TestEveryCodeThePlanRoutesAnswerIsInTheContractHistory(t *testing.T) {
-	t.Parallel()
 	census := loadCodeCensus(t)
 	route := census.reached(t, census.named(t, "api", "registerPlan", "stopTask"))
 	workflow := census.reached(t, census.named(t, "workflow", "planGiven", "taskStopped"))

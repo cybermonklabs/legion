@@ -5,7 +5,6 @@ import "testing"
 // TestReadRepositoryAnswerReadsEachCapture checks the fields and errors both callers rely on.
 // In the fork-of-a-fork capture, the parent and source differ, so the test catches a swapped field.
 func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
-	t.Parallel()
 	const forkSlug = "outside-author/sample-project"
 	const missingSlug = "outside-author/no-such-repository"
 	const rootSlug = "acme/sample-project"
@@ -96,7 +95,6 @@ func TestReadRepositoryAnswerReadsEachCapture(t *testing.T) {
 // TestReadRepositoryAnswerRejectsFailuresInOrder checks that a later problem in the response
 // cannot replace the earlier failure the caller needs to report.
 func TestReadRepositoryAnswerRejectsFailuresInOrder(t *testing.T) {
-	t.Parallel()
 	const slug = "outside-author/sample-project"
 	for _, tc := range []struct {
 		name     string
@@ -147,7 +145,6 @@ func TestReadRepositoryAnswerRejectsFailuresInOrder(t *testing.T) {
 // TestReadRepositoryAnswerLeavesAnOmittedForkFieldNil checks that the parser lets the caller
 // distinguish a missing field from an explicit false, rather than deciding whether to accept it.
 func TestReadRepositoryAnswerLeavesAnOmittedForkFieldNil(t *testing.T) {
-	t.Parallel()
 	const slug = "outside-author/sample-project"
 	response := CurlResponse{Stdout: "HTTP/2 200\r\n\r\n" + `{"full_name":"outside-author/sample-project"}`}
 	got, err := ReadRepositoryAnswer(response, slug)

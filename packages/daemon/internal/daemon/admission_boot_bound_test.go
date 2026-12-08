@@ -4,7 +4,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -12,12 +11,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The admission reconcile has a bound of its own (admissionReconcileBound) and runs on none of the
-// boot's budgets, so a reconcile longer than a budget still lets the boot serve. The boot's budget
-// here is 500 ms in place of production's thirty seconds (overrides.bootTimeout), and the
-// reconcile's insert takes 1.5 s, three budgets, as the name's thirty seconds and more stand to
-// production's budget.
-//
 // Put the delay in the reconcile's PostgreSQL transaction, not in Dispatch's HTTP response:
 // an individual Dispatch request has its own, shorter deadline.
 func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.T) {
@@ -49,7 +42,7 @@ func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.
 	if _, err := pool.Exec(ctx, `
 		create function slow_dispatch_issue_insert() returns trigger language plpgsql as $$
 		begin
-			perform pg_sleep(1.5);
+			perform pg_sleep(32);
 			return new;
 		end;
 		$$;
@@ -60,7 +53,6 @@ func TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds(t *testing.
 	}
 	o := fakeRuntime(fake.NewRuntime(), &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
-	o.bootTimeout = 500 * time.Millisecond
 	startDaemon(t, cfg, o)
 
 	var status string

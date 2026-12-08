@@ -7,7 +7,6 @@ import (
 )
 
 func TestTitlesReadsTheHeaderOfAnOhMyPiWrittenRow(t *testing.T) {
-	t.Parallel()
 	conn := connect(t)
 	ctx := context.Background()
 	if err := CreateTables(ctx, conn); err != nil {

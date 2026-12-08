@@ -101,7 +101,6 @@ func assertStands(t *testing.T, tasks map[string]record.PlanTask, task string, s
 // route reads the tester's step as a's, and the move back is refused, a's task having no
 // implementer's step, and the pass makes a done, whose step never started).
 func TestAStepThatWaitsIsNoRunningStepOfItsAgentsCalls(t *testing.T) {
-	t.Parallel()
 	const key = "LEGION-212"
 	t.Run("the move back", func(t *testing.T) {
 		h := newWorkflowHandoffHarness(t, newHandoffGitHub(t), io.Discard)

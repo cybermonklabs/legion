@@ -21,7 +21,6 @@ import (
 // workflow first by its owning architect's own backlog in Dispatch (ownersBacklog), which the
 // daemon takes as it takes a person's move (dispatch://INFRA-3178).
 func TestRepositoryCorrectionFollowsRerunChild(t *testing.T) {
-	t.Parallel()
 	h, handlers, statuses := statusHarness(t)
 	architect := newLiveClaim(t, h, statusRoot, claim.RoleArchitect)
 	ownersBacklog(t, h, handlers, statuses, architect, statusChild)

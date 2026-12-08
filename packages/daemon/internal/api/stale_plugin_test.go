@@ -83,7 +83,6 @@ func newCheckerHarnessInstallingNothing(t *testing.T, relaunchable bool, noInsta
 // The claim a launch does install a plugin for is the control: the same contract, the same
 // window, and the 409 the stale-caller rule has always answered.
 func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T) {
-	t.Parallel()
 	claudeRole := claim.RoleImplementer
 	h := newNoInstallHarness(t, func(c supervise.Claim) bool { return c.Role == claudeRole })
 	stale := DaemonAPIVersion() - 1
@@ -137,7 +136,6 @@ func TestAClaimWhoseLaunchInstallsNoPluginIsServedOnItsOldContract(t *testing.T)
 // contracts, once the route has decoded its caller; each refusal logs a Warn naming the route,
 // the claim, and both contracts.
 func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
-	t.Parallel()
 	h, logs := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -177,7 +175,6 @@ func TestStaleClaimIsRefusedOnReadyAndGrantsAndLogsAWarn(t *testing.T) {
 // turn is served until the relaunch the lane holds for that turn can start
 // (TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld).
 func TestStaleClaimIsRefusedOnHandoffComplete(t *testing.T) {
-	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, _ := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -215,7 +212,6 @@ func endTurn(t *testing.T, h *harness, token claim.Token) {
 // The same claim out of its turn is the control: nothing holds its relaunch then, and all three
 // calls are refused 409 STALE_PLUGIN_CONTRACT exactly as they always were.
 func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
-	t.Parallel()
 	stale := DaemonAPIVersion() - 1
 	for _, tc := range []struct {
 		name   string
@@ -285,7 +281,6 @@ func TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld(t *testing.T) {
 // refused the stale-caller 409; the identical body from a current claim gets today's 400 naming
 // the field, logged with the route and the decoder's error.
 func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
-	t.Parallel()
 	h, logs := newStaleHarness(t)
 	body := func(session, secret string) string {
 		return fmt.Sprintf(`{"sessionId":%q,"secret":%q,"tree":"LEGION-208","issue":"LEGION-208","push":true}`, session, secret)
@@ -324,7 +319,6 @@ func TestUndecodableGrantsBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t
 // naming the field, exactly as the grants family's own undecodable body does
 // (claimSecretCheck, the identity check ready and exit share).
 func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
-	t.Parallel()
 	h, _ := newStaleHarness(t)
 	withClaim := func(token claim.Token, session, secret string) string {
 		return fmt.Sprintf(`{"claimToken":%q,"sessionId":%q,"secret":%q,"generation":1,"push":true}`, token, session, secret)
@@ -358,7 +352,6 @@ func TestUndecodableReadyBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t 
 // caller is out of its turn, since a stale claim in one is served while its relaunch is held
 // (TestStaleClaimInATurnIsServedWhileItsRelaunchIsHeld).
 func TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACurrentOne(t *testing.T) {
-	t.Parallel()
 	github := newHandoffGitHub(t)
 	h, _ := newHandoffHarness(t, github, nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
@@ -389,7 +382,6 @@ func TestUndecodableHandoffCompleteBodyRefusesAStaleClaimButNamesTheFieldForACur
 // other: from a stale claim it is refused the stale-caller 409 first, as the unknown field above
 // is, and from a current claim it gets the decoder's 400 naming the string's place.
 func TestNulHandoffCompleteBodyRefusesAStaleClaimButNamesTheStringForACurrentOne(t *testing.T) {
-	t.Parallel()
 	h, facts := newHandoffHarness(t, newHandoffGitHub(t), nil, nil)
 	seedIssueAt(t, h, "LEGION-208", phase.Implementing)
 	stale := newLiveClaim(t, h, "LEGION-208", claim.RoleImplementer)
@@ -411,7 +403,6 @@ func TestNulHandoffCompleteBodyRefusesAStaleClaimButNamesTheStringForACurrentOne
 // The register route decodes leniently from the start: its body carries the contract the
 // record-and-relaunch path needs, so an unknown field reaches registration rather than a 400.
 func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
-	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-208", claim.RoleArchitect)
 	body := fmt.Sprintf(`{"bootToken":%q,"sessionId":"ses_architect","ompSessionFile":"/sessions/ses_architect.jsonl","agentId":"agent-ses_architect","pluginContract":23,"workerSecret":"x"}`, boot)
@@ -428,7 +419,6 @@ func TestUndecodableRegisterBodyReachesRegistration(t *testing.T) {
 
 // GET /legion/v1/state authenticates nobody, so a stale claim's presence never refuses it.
 func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
-	t.Parallel()
 	h, _ := newStaleHarness(t)
 	_, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)
@@ -446,7 +436,6 @@ func TestStateRouteUntouchedForAStaleClaim(t *testing.T) {
 // succeeds here, since nothing relaunches the process and refusing it would stall an agent that
 // works today.
 func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
-	t.Parallel()
 	h := newHarnessUnrelaunchable(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	session := "ses_implementer"
@@ -466,7 +455,6 @@ func TestUnrelaunchableDaemonRefusesNoCallForAStaleClaim(t *testing.T) {
 // the wrong contract): a grant after the restart is refused 409 naming `legion controller start`,
 // since the daemon is not the operator's controller's to relaunch.
 func TestOperatorControllersStaleGrantIsRefused(t *testing.T) {
-	t.Parallel()
 	h := newControllerHarness(t, false)
 	capability := h.mintedSecret()
 	registration := h.registeredController(capability, "ses_operator")
@@ -494,7 +482,6 @@ func TestOperatorControllersStaleGrantIsRefused(t *testing.T) {
 // (TestOperatorControllersStaleGrantIsRefused) leaves the operator-bearer grant's redeem
 // untouched.
 func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *testing.T) {
-	t.Parallel()
 	h := newControllerHarness(t, false)
 	capability := h.mintedSecret()
 	registration := h.registeredController(capability, "ses_operator")
@@ -525,7 +512,6 @@ func TestOperatorBearerGrantRedeemsDespiteTheControllerRecordsStaleContract(t *t
 // contract: the stale-caller refusal only ever replaces a 400 or runs after authentication, never
 // before it.
 func TestWrongSecretStillRefusedBeforeAnyStaleCheck(t *testing.T) {
-	t.Parallel()
 	h, _ := newStaleHarness(t)
 	token, boot := h.launch("LEGION-208", claim.RoleImplementer)
 	h.registerContract(boot, "ses_implementer", DaemonAPIVersion()-1, true)

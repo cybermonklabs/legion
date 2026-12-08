@@ -202,11 +202,9 @@ func pacedUntilParked(h *harness) (park func()) {
 // brings. Answered "in a turn", a controller would ask again after a turn nothing will end, in
 // the one window the compaction exists to recover from.
 func TestACompactionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled(t *testing.T) {
-	t.Parallel()
 	for _, cause := range parkedRelaunchCauses() {
 		for _, door := range compactDoors() {
 			t.Run(cause.name+": "+door.name, func(t *testing.T) {
-				t.Parallel()
 				h := compactHarness(t, nil)
 				token := workingUnderAParkedRelaunch(t, h, cause.observation)
 
@@ -224,11 +222,9 @@ func TestACompactionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled(t
 // circle. What it names is the launch in flight, as the compaction's refusal does.
 // The claim is left exactly as the park left it, its session included.
 func TestAFreshSessionRefusedWhileTheRelaunchWaitsItsTurnSaysTheClaimIsUnsettled(t *testing.T) {
-	t.Parallel()
 	for _, cause := range parkedRelaunchCauses() {
 		for _, door := range freshSessionDoors() {
 			t.Run(cause.name+": "+door.name, func(t *testing.T) {
-				t.Parallel()
 				h := compactHarness(t, nil)
 				token := workingUnderAParkedRelaunch(t, h, cause.observation)
 
@@ -297,10 +293,8 @@ func workingUnderAParkedRefresh(t *testing.T, h *harness) claim.Token {
 // would answer "in a turn" and send a controller back to wait out a turn the launch is about to
 // cut (api's relaunchWaits, supervise.StartsProcess).
 func TestARecoveryRefusedWhileTheStalePluginRefreshWaitsItsTurnNamesTheLaunchInFlight(t *testing.T) {
-	t.Parallel()
 	for _, door := range compactDoors() {
 		t.Run("the compaction: "+door.name, func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := workingUnderAParkedRefresh(t, h)
 
@@ -312,7 +306,6 @@ func TestARecoveryRefusedWhileTheStalePluginRefreshWaitsItsTurnNamesTheLaunchInF
 	}
 	for _, door := range freshSessionDoors() {
 		t.Run("the fresh session: "+door.name, func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := workingUnderAParkedRefresh(t, h)
 
@@ -691,12 +684,10 @@ func recoveryDoors() []recoveryDoor {
 // memory: the claim a restart rebuilt holds no report at all, and at e9e7ae6f that is what
 // made it unreachable, since the record alone reads the same as a claim in a turn.
 func TestAFreshSessionReachesAClaimOverADeadProcess(t *testing.T) {
-	t.Parallel()
 	for _, window := range deadProcessWindows() {
 		for _, verdict := range processGoneVerdicts() {
 			for _, door := range freshSessionDoors() {
 				t.Run(window.name+": "+verdict.name+": "+door.name, func(t *testing.T) {
-					t.Parallel()
 					h := compactHarness(t, nil)
 					token := window.build(t, h)
 					launchesAnswerAgain(t, h)
@@ -751,7 +742,6 @@ func TestAFreshSessionReachesAClaimOverADeadProcess(t *testing.T) {
 // running (aRepointOverALiveProcess). It is the row both doors answered this way before any of
 // them read a process, and the fix leaves it where it stands.
 func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
-	t.Parallel()
 	windows := append(deadProcessWindows(), deadProcessWindow{
 		name: "a relaunch the store refused over a live process",
 		build: func(t *testing.T, h *harness) claim.Token {
@@ -764,7 +754,6 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 			givenBack := window.keptEnd && verdict.result.Kind == runtime.Alive
 			for _, door := range recoveryDoors() {
 				t.Run(window.name+": "+verdict.name+": "+door.name, func(t *testing.T) {
-					t.Parallel()
 					h := compactHarness(t, nil)
 					token := window.build(t, h)
 					h.runtime.ScriptProbe(verdict.result)
@@ -807,12 +796,10 @@ func TestARecoveryRefusedOverALiveProcessNamesTheTurn(t *testing.T) {
 // the stored claim is exactly what the request found, for the caller to ask again when the
 // runtime answers (dispatch://INFRA-3161 R2, R3).
 func TestARecoveryRefusedWhenTheRuntimeCouldNotReadTheProcess(t *testing.T) {
-	t.Parallel()
 	for _, window := range deadProcessWindows() {
 		for _, verdict := range unreadableProcessVerdicts() {
 			for _, door := range recoveryDoors() {
 				t.Run(window.name+": "+verdict.name+": "+door.name, func(t *testing.T) {
-					t.Parallel()
 					h := compactHarness(t, nil)
 					token := window.build(t, h)
 					h.runtime.ScriptProbe(verdict.result)
@@ -843,12 +830,10 @@ func TestARecoveryRefusedWhenTheRuntimeCouldNotReadTheProcess(t *testing.T) {
 // claim is left stored working on the session it recorded, because the compaction changed
 // nothing about it.
 func TestACompactionOverADeadProcessNamesTheFreshSession(t *testing.T) {
-	t.Parallel()
 	for _, window := range deadProcessWindows() {
 		for _, verdict := range processGoneVerdicts() {
 			for _, door := range compactDoors() {
 				t.Run(window.name+": "+verdict.name+": "+door.name, func(t *testing.T) {
-					t.Parallel()
 					h := compactHarness(t, nil)
 					token := window.build(t, h)
 					h.runtime.ScriptProbe(verdict.result)
@@ -931,7 +916,6 @@ func deadControllerRefusal(token claim.Token) string {
 // Both windows are asked, as every dead-process row is: the controller in its turn, and the
 // same claim after a daemon restart, which holds no report of anything (deadProcessWindow).
 func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsSuspendAndResume(t *testing.T) {
-	t.Parallel()
 	windows := []deadProcessWindow{
 		{"a controller in a turn", workingController, false},
 		{"a daemon restart over that controller", func(t *testing.T, h *harness) claim.Token {
@@ -944,7 +928,6 @@ func TestACompactionOfTheControllerOverADeadProcessNamesTheOperatorsSuspendAndRe
 	for _, window := range windows {
 		for _, verdict := range processGoneVerdicts() {
 			t.Run(window.name+": "+verdict.name, func(t *testing.T) {
-				t.Parallel()
 				h := compactHarness(t, nil)
 				token := window.build(t, h)
 				h.runtime.ScriptProbe(verdict.result)
@@ -1046,10 +1029,8 @@ const wantSuspendedClaimStarts = "It is suspended, and nothing starts a suspende
 // step after the stop did not run, and a 409 that says the request stopped nothing and the claim
 // is no longer working.
 func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInItsAnswer(t *testing.T) {
-	t.Parallel()
 	for _, door := range freshSessionDoors() {
 		t.Run(door.name+": the start the store would not answer", func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
@@ -1081,7 +1062,6 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			}
 		})
 		t.Run(door.name+": the forget the store would not write", func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			writes := failingClaimWrites(h)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
@@ -1117,7 +1097,6 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			}
 		})
 		t.Run(door.name+": the launch the store would not write", func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			writes := failingClaimWrites(h)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
@@ -1157,7 +1136,6 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 			}
 		})
 		t.Run(door.name+": the live process the read finds instead", func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := workingAfterTheRelaunchWasRefused(t, h, aDeath())
 			h.runtime.ScriptProbe(fake.ProbeResult{Kind: runtime.Alive})
@@ -1187,7 +1165,6 @@ func TestAFreshSessionThatStoppedTheClaimAndCouldNotStartItSaysNotRestartedInIts
 // the lifecycle recheck answering, and the recheck the store would not answer
 // (refusingCheckLaunchStore). Each finds its own line and not the other's.
 func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.T) {
-	t.Parallel()
 	const (
 		startedLine = "api: the controller started an agent in a fresh session"
 		stoppedLine = "api: the controller's fresh session stopped an agent and did not start it again"
@@ -1201,7 +1178,6 @@ func TestTheControllersFreshSessionLogsWhetherItStartedTheClaimAgain(t *testing.
 		{"the start the store would not answer", false, stoppedLine, startedLine},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			// The server logs a start's end on a goroutine of its own (startUnderWay), which can
 			// still write while this test reads, so the log is one a writer and a reader may share.
 			var logged testlog.Buffer
@@ -1278,7 +1254,6 @@ func routeServer(h *harness) *server {
 // Neither changes the claim: it stays working under the launch the pacing holds. The negative
 // control is the step's own default put back, which answers both CLAIM_IN_A_TURN.
 func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *testing.T) {
-	t.Parallel()
 	for _, door := range []struct {
 		name    string
 		op      agentAction
@@ -1288,7 +1263,6 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 		{"the compaction", compactOp, wantCompactionReaches},
 	} {
 		t.Run("the read: "+door.name, func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			park := pacedUntilParked(h)
 			token := readyImplementer(t, h)
@@ -1327,7 +1301,6 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 		})
 	}
 	t.Run("the suspension", func(t *testing.T) {
-		t.Parallel()
 		h := compactHarness(t, nil)
 		token := workingUnderAParkedRelaunch(t, h, runtime.Observation{Kind: runtime.Gone})
 		m, _ := h.supervisor.Machine(token)
@@ -1363,7 +1336,6 @@ func TestARecoveryStepThatMeetsAParkRaisedAfterItsViewNamesTheLaunchInFlight(t *
 // negative control is the refusal answered from the machine's refusal alone, which made no read
 // and answered CLAIM_IN_A_TURN in every row.
 func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name    string
 		probe   fake.ProbeResult
@@ -1384,7 +1356,6 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := readyImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
@@ -1430,7 +1401,6 @@ func TestAFreshSessionsSuspensionRefusedAsWorkingIsAnsweredByASecondRead(t *test
 // view of a claim stored working handed to it over a machine whose claim records no process,
 // as the park raised after the view is above.
 func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *testing.T) {
-	t.Parallel()
 	for _, door := range []struct {
 		name    string
 		op      agentAction
@@ -1440,7 +1410,6 @@ func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *tes
 		{"the compaction", compactOp, wantCompactionReaches},
 	} {
 		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := suspendedImplementer(t, h, supervise.SuspendedByDaemon)
 			m, _ := h.supervisor.Machine(token)
@@ -1482,7 +1451,6 @@ func TestARecoveryStepRefusesAWorkingClaimThatRecordsNoProcessAsUnsettled(t *tes
 // The negative control is each arm replaced with refuseInATurn, which answers CLAIM_IN_A_TURN
 // for a claim with no turn.
 func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimMoved(t *testing.T) {
-	t.Parallel()
 	for _, door := range []struct {
 		name    string
 		reaches string
@@ -1496,7 +1464,6 @@ func TestARecoveryRefusedAsWorkingWhoseLaterViewIsNotWorkingAnswersThatTheClaimM
 		}},
 	} {
 		t.Run(door.name, func(t *testing.T) {
-			t.Parallel()
 			h := compactHarness(t, nil)
 			token := readyImplementer(t, h)
 			m, _ := h.supervisor.Machine(token)
@@ -1740,11 +1707,9 @@ func heldSuspensionRefusal(token claim.Token, startsAgain, operation, liveStates
 // operator's resume as what starts the agent rather than the fresh session the door refuses it
 // (wantHeldRefusal).
 func TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking(t *testing.T) {
-	t.Parallel()
 	for _, held := range heldSuspensionCases() {
 		for _, door := range compactDoors() {
 			t.Run(held.name+": "+door.name, func(t *testing.T) {
-				t.Parallel()
 				h := compactHarness(t, nil)
 				token := held.start(t, h)
 				m, _ := h.supervisor.Machine(token)
@@ -1757,7 +1722,6 @@ func TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking(t *testing
 		}
 		for _, door := range freshSessionDoors() {
 			t.Run(held.name+": "+door.name, func(t *testing.T) {
-				t.Parallel()
 				h := compactHarness(t, nil)
 				token := held.start(t, h)
 				m, _ := h.supervisor.Machine(token)
@@ -1785,7 +1749,6 @@ func TestARecoveryRefusedUnderAHeldSuspensionSaysTheClaimStopsWorking(t *testing
 // the operator's door asks it, since `controller` is no role the controller's own compact may
 // name (api's claimCompact).
 func TestACompactionRefusedUnderAHeldSuspensionOverTheControllerNamesItsKeeper(t *testing.T) {
-	t.Parallel()
 	h := compactHarness(t, nil)
 	// The hold that is live before the agent is: the operator's suspend reaches the controller
 	// its keeper launched before anything registered on it, so the machine holds the stop for

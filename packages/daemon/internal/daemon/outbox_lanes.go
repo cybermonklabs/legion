@@ -221,9 +221,6 @@ func (r *outbox) runLane(ctx context.Context, lane *outboxLane) {
 		if ctx.Err() != nil {
 			return
 		}
-		if r.lanePassed != nil {
-			r.lanePassed(lane.key)
-		}
 		if next != nil {
 			next.Stop()
 			next = nil

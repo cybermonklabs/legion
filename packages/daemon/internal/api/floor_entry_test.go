@@ -74,7 +74,6 @@ func refusedBelowTheFloor(entries []contractEntry, floor int) []string {
 // in main's merge order, so no release meets this. The control adds an entry below the floor to
 // the registered ones, and it is refused by name.
 func TestNoEntrySortsBelowTheFloorsEntry(t *testing.T) {
-	t.Parallel()
 	floor := floorEntry(t)
 	for _, refusal := range refusedBelowTheFloor(registeredEntries, floor) {
 		t.Error(refusal)

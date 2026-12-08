@@ -396,7 +396,7 @@ func spentRefusal(w http.ResponseWriter, status int, reset time.Time) {
 func rateTokens(t *testing.T, github *rateGitHub, apps config.GitHubApps) (*appauth.Manager, *githubrate.Counter) {
 	t.Helper()
 	t.Cleanup(func() { githubrest.SetTransport(nil) })
-	tokens, counter := countingTokens(apps, github.url, quietLogger(), tlsSettings{})
+	tokens, counter := countingTokens(apps, github.url, quietLogger())
 	t.Cleanup(tokens.Close)
 	return tokens, counter
 }

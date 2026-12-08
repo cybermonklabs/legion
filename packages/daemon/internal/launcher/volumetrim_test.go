@@ -624,7 +624,7 @@ func (f *trimFixture) assertPrefixed() {
 // anything at all without it, are volumedelete_test.go's cases, which give the trimmer the
 // deleter the pod runs (entryRemover, volumedelete.go).
 func (f *trimFixture) trimmer() *trimmer {
-	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false, nil))
+	tr := newTrimmer(f.settings, f.trimming, f.send, f.log, f.cover, startRemover(&pidGuard{}, false))
 	f.aim(tr)
 	tr.roots = rebasedOnto(f.root, tr.roots)
 	return tr
@@ -697,19 +697,24 @@ func (f *trimFixture) tick(ends string) {
 func (f *trimFixture) tickUntil(ends string) (int, int) {
 	f.t.Helper()
 	before := f.logged(ends)
-	type tick struct{ at, reads int }
-	taken := testwait.Until(f.t, "the trimmer to take a tick on an interval clock", func() (tick, bool) {
-		at, running := f.ticks.live(f.interval())
-		if !running {
-			return tick{}, false
+	deadline := time.Now().Add(beforeDeadline(f.t))
+	at, reads, taken := -1, 0, false
+	for !taken && time.Now().Before(deadline) {
+		var running bool
+		if at, running = f.ticks.live(f.interval()); running {
+			taken, reads = f.handTick(at)
 		}
-		took, reads := f.handTick(at)
-		return tick{at, reads}, took
-	})
+		if !taken {
+			time.Sleep(testwait.Poll)
+		}
+	}
+	if !taken {
+		f.t.Fatal("the trimmer took no tick: it is not waiting on an interval clock")
+	}
 	testwait.WithinPolling(f.t, beforeDeadline(f.t), testwait.Poll, "the interval to write a line holding "+strconv.Quote(ends), func() bool {
 		return f.logged(ends) > before
 	})
-	return taken.at, taken.reads
+	return at, reads
 }
 
 // handTick gives the trimmer one tick on the clock made at, only if its loop is waiting on that
@@ -1025,12 +1030,14 @@ func TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo(t *tes
 	// interval clock to take one on. A trimmer that refuses these settings makes no such clock
 	// — only the one it asks for settings on again — so nothing is offered and the wait ends
 	// at the refusal instead.
-	testwait.Eventually(t, "the trimmer to stay off or end a sweep", func() bool {
+	deadline := time.Now().Add(beforeDeadline(t))
+	for time.Now().Before(deadline) && f.logged("stays off") == 0 && f.logged("the sweep ended") == 0 {
 		if at, running := f.ticks.live(settingsInterval(*set)); running {
 			f.ticks.offer(t, at, 200*time.Millisecond)
+			continue
 		}
-		return f.logged("stays off") > 0 || f.logged("the sweep ended") > 0
-	})
+		time.Sleep(testwait.Poll)
+	}
 
 	if !f.exists(fresh.path) {
 		t.Errorf("the trimmer deleted %s, written moments ago, under a minimum age of %d minutes: that age wraps the sweep's cutoff past the sweep's own start, which makes every entry of every root eligible however recently it was written", fresh.path, overflowingAge)
@@ -1248,12 +1255,14 @@ func TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing(t *testing.T) {
 	// interval clock to take one on. A trimmer that refuses these settings makes no such clock
 	// — only the one it asks for settings on again — so nothing is offered and the wait ends
 	// at the refusal instead.
-	testwait.Eventually(t, "the trimmer to stay off or end a sweep", func() bool {
+	deadline := time.Now().Add(beforeDeadline(t))
+	for time.Now().Before(deadline) && f.logged("stays off") == 0 && f.logged("the sweep ended") == 0 {
 		if at, running := f.ticks.live(settingsInterval(*set)); running {
 			f.ticks.offer(t, at, 200*time.Millisecond)
+			continue
 		}
-		return f.logged("stays off") > 0 || f.logged("the sweep ended") > 0
-	})
+		time.Sleep(testwait.Poll)
+	}
 
 	if !f.exists(stale.path) {
 		t.Errorf("the trimmer deleted %s under a minimum age of %d minutes, which is past the greatest an operator may ask for: settings outside the trimmer's own ranges are refused and the trimmer stays off", stale.path, pastGreatest)
@@ -2902,7 +2911,7 @@ func startHandleHelper(t *testing.T, path string) int {
 	}
 	marker := filepath.Join(t.TempDir(), "holding")
 	child := exec.Command(self, reentry(t, "TestVolumeTrimHandleHelper")...)
-	child.Env = reentryEnv(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
+	child.Env = append(os.Environ(), volumeTrimHandleEnv+"="+path+"\n"+marker)
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Start(); err != nil {
 		t.Fatal(err)

@@ -60,7 +60,6 @@ func askPodUpdate(h *harness, grant, issue string) *httptest.ResponseRecorder {
 // The negative control is any of the three checks undone: the stand-in daemon is then asked, and
 // answers the round with 200.
 func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProject(t *testing.T) {
-	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	token, _ := h.launchIn("LEGION-208", "LEGION-209", claim.RoleImplementer)
 	registered := h.registered(h.bootToken(token), "ses_implementer")
@@ -99,7 +98,6 @@ func TestThePodUpdateNeedsAControllerGrantAnIssueKeyAndAnIssueOfTheDaemonsProjec
 // The negative control is the route taking any grant (no grant.Controller check): the daemon is
 // asked for the pod of LEGION-208, and the route answers the round with 200.
 func TestThePodUpdateRefusesAnArchitectsGrant(t *testing.T) {
-	t.Parallel()
 	h, asked, _ := podUpdateHarness(t, func(string) (PodUpdateResponse, error) { return podUpdateAnswer, nil })
 	architect := treeArchitect(t, h)
 
@@ -118,7 +116,6 @@ func TestThePodUpdateRefusesAnArchitectsGrant(t *testing.T) {
 // The negative control is the refusals answered as one failure (every one 500): each row of the
 // table below names the code it reads.
 func TestThePodUpdateAnswersTheDaemonsRoundOrItsRefusal(t *testing.T) {
-	t.Parallel()
 	refusals := map[string]struct {
 		refused    *PodUpdateRefused
 		status     int

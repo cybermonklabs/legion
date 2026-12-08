@@ -18,7 +18,6 @@ import (
 // claim (its suspension) are both read: every operator route renders a claim through
 // operatorView. A task that gives the id more than once has each of them withheld.
 func TestTheOperatorClaimViewWithholdsTheLookID(t *testing.T) {
-	t.Parallel()
 	for _, sent := range []bool{false, true} {
 		name := "before the send"
 		if sent {

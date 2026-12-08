@@ -39,25 +39,29 @@ func git(t *testing.T, clone string, args ...string) string {
 // logs nothing; a clone with the current helper and no useHttpPath is rewritten. A state directory
 // with no clone is nothing to do.
 func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets environment variables of the whole process.
 	if _, err := os.Stat(realGit); err != nil {
 		t.Skipf("no git at %s: %v", realGit, err)
 	}
 	// The clone's helper keys are read with `git config --get-all`, which lists every scope, and the
 	// host's own config can carry the very helper asserted here (`gh auth setup-git` writes the
 	// github.com one to ~/.gitconfig). Neither the global nor the system file may reach the test,
-	// and each reader is shut out of them by the measure that fits it. The fix-up's runner gets
-	// an environment of this test's own, with neither configuration file. It drops the pod's
-	// GIT_CONFIG_* block itself (workspace's withoutGitConfigPairs). The test's own git helper
-	// and git init carry fixtureenv.Isolated, which shuts out the files and environment block alike.
-	environ := append(os.Environ(), "GIT_CONFIG_GLOBAL="+os.DevNull, "GIT_CONFIG_SYSTEM="+os.DevNull)
+	// and each reader is shut out of them by the measure that fits it. The fix-up runs its git
+	// through workspace.execRunner.Run, which builds that child's environment out of this
+	// process's own, so the two t.Setenv lines below are the measure for it. That child needs no
+	// measure against the environment's own scope: the runner drops the pod's GIT_CONFIG_* block
+	// itself (withoutGitConfigPairs, internal/workspace/config.go:256 and :577-581). The test's
+	// own git helper and its `git init` below read nothing of this process's environment: each
+	// carries fixtureenv.Isolated, which shuts out the files and the environment block alike.
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
 	cfg := config.Config{Project: "WIDGETS", StateDir: t.TempDir(), Runtime: config.Runtime{Name: "tmux"}}
 	tools := map[string]string{"git": realGit}
 	var logs bytes.Buffer
 	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
 	// No clone yet: a daemon that has provisioned nothing skips the fix-up without a word.
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, environ, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential with no clone = %v, want nothing to do", err)
 	}
 	if logs.Len() != 0 {
@@ -83,7 +87,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 		clones = append(clones, located.Clone)
 	}
 
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, environ, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential: %v", err)
 	}
 	want := "\n" + workspace.GitHubCredentialHelper + "\n"
@@ -113,7 +117,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	for _, clone := range clones {
 		before = append(before, git(t, clone, "config", "--list", "--local"))
 	}
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, environ, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential on current clones: %v", err)
 	}
 	for i, clone := range clones {
@@ -129,7 +133,7 @@ func TestTmuxBootRewritesEveryOlderClonesCredentialHelper(t *testing.T) {
 	// owner's token, so it is rewritten too.
 	git(t, clones[1], "config", "--unset", "credential.useHttpPath")
 	logs.Reset()
-	if err := reconfigureCloneCredential(context.Background(), cfg, tools, environ, log); err != nil {
+	if err := reconfigureCloneCredential(context.Background(), cfg, tools, log); err != nil {
 		t.Fatalf("reconfigureCloneCredential on a clone without useHttpPath: %v", err)
 	}
 	if got := strings.TrimSpace(git(t, clones[1], "config", "credential.useHttpPath")); got != "true" || !strings.Contains(logs.String(), clones[1]) {

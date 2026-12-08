@@ -84,7 +84,7 @@ func runInMicroVMStage(t *testing.T) bool {
 		levels[at] = regexp.QuoteMeta(level)
 	}
 	stage := exec.Command(self, append(reentry(t, strings.Join(levels, "$/^")), "-test.v")...)
-	stage.Env = reentryEnv(os.Environ(), microVMCaseEnv+"="+t.Name())
+	stage.Env = append(os.Environ(), microVMCaseEnv+"="+t.Name())
 	asMicroVMStage(stage)
 	output, err := stage.CombinedOutput()
 	switch {
@@ -171,7 +171,7 @@ func guardEndsARealRolesHolder(t *testing.T, microVM bool) {
 		part = "microvm-init"
 	}
 	initProcess := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
-	initProcess.Env = reentryEnv(os.Environ(), memoryGuardRoleEnv+"="+part)
+	initProcess.Env = append(os.Environ(), memoryGuardRoleEnv+"="+part)
 	initProcess.ExtraFiles = []*os.File{readyWrite, statusWrite}
 	initProcess.SysProcAttr = attr
 	output := &lockedBuffer{}
@@ -351,7 +351,7 @@ func memoryGuardRoleInit(t *testing.T, ownProc bool) {
 		}
 	}
 	hold := exec.Command(self, reentry(t, "TestMemoryGuardOnRealRoleNamespaces")...)
-	hold.Env = reentryEnv(os.Environ(), memoryGuardRoleEnv+"=hold")
+	hold.Env = append(os.Environ(), memoryGuardRoleEnv+"=hold")
 	hold.ExtraFiles = []*os.File{ready}
 	hold.Stdout, hold.Stderr = os.Stdout, os.Stderr
 	hold.SysProcAttr = &syscall.SysProcAttr{
@@ -452,7 +452,8 @@ const (
 // the time of the high, the counter's high and low and the largest process, the agent; the next
 // hour's line carries that hour's readings alone.
 func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variable containerInit (useContainerInit), which every
+	// launcher reads to tell whether it is the container's first process.
 	python, err := exec.LookPath("python3")
 	if err != nil {
 		t.Skipf("no python3 to start the agent's Python kernel with: %v", err)
@@ -492,10 +493,10 @@ func TestControllerPodMemoryGuardEndsEachKindOfCommand(t *testing.T) {
 	conn := g.acceptController(controllerDefaultsAck())
 	result := conn.start(shimwire.LauncherStart{
 		ID: "start-1", Generation: 1, Argv: []string{self, shimArgument, controllerGuardSecret},
-		Env: reentryEnv(nil,
-			controllerGuardEnv+"=shim", controllerGuardDirEnv+"="+dir, controllerGuardAgentEnv+"="+agentExe,
-			controllerGuardPythonEnv+"="+python, "LEGION_WORKSPACE="+filepath.Join(t.TempDir(), "workspace"),
-		),
+		Env: []string{
+			controllerGuardEnv + "=shim", controllerGuardDirEnv + "=" + dir, controllerGuardAgentEnv + "=" + agentExe,
+			controllerGuardPythonEnv + "=" + python, "LEGION_WORKSPACE=" + filepath.Join(t.TempDir(), "workspace"),
+		},
 	})
 	if !result.OK || conn.latest.Child == nil {
 		t.Fatalf("the start is answered %+v with the state %+v, want the shim running; the launcher's log:\n%s", result, conn.latest, g.stderr.String())
@@ -745,7 +746,7 @@ func controllerGuardHelper() {
 // shim is gone, as each of the agent's commands reads the agent's.
 func controllerGuardShim() error {
 	agent := exec.Command(os.Getenv(controllerGuardAgentEnv), "--mode", "rpc", controllerGuardSecret)
-	agent.Env = reentryEnv(os.Environ(), controllerGuardEnv+"=agent")
+	agent.Env = append(os.Environ(), controllerGuardEnv+"=agent")
 	agent.Stderr = os.Stderr
 	if _, err := agent.StdinPipe(); err != nil {
 		return err
@@ -775,7 +776,7 @@ func controllerGuardAgent() error {
 	}
 	dir := os.Getenv(controllerGuardDirEnv)
 	eval := exec.Command(self, ompEvalKernel, controllerGuardSecret)
-	eval.Env = reentryEnv(os.Environ(), controllerGuardEnv+"=eval")
+	eval.Env = append(os.Environ(), controllerGuardEnv+"=eval")
 	python := exec.Command(os.Getenv(controllerGuardPythonEnv), "-u", filepath.Join(dir, "kernel.py"), controllerGuardSecret)
 	python.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	shell := exec.Command("/bin/sh", "-c", fmt.Sprintf(controllerShellCommand, controllerShellHeld), controllerGuardSecret)
@@ -860,7 +861,8 @@ func untilStdinEnds() {
 // (inMicroVMStage), and the watch reads the stage's /proc with the launcher's own classifier and
 // writes each score itself; the hour's line counts the child's one raise and no failed write.
 func TestTheGuestWatchKeepsANonDumpableAgentsScore(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it writes the package variable roleHome (useRoleLayout, through
+	// startPeerGeneration), which parallel tests read (roleCoverFlags).
 	if !inMicroVMStage(t) {
 		return
 	}

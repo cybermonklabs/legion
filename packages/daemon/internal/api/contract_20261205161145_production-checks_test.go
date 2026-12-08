@@ -59,7 +59,6 @@ func productionChecksState() State {
 }
 
 func TestACallerBelowTheProductionChecksContractGetsTheNewestCheckAlone(t *testing.T) {
-	t.Parallel()
 	state := productionChecksState()
 	const operator = "192.0.2.1:41000"
 	contract := entryNumber(productionChecksContract)

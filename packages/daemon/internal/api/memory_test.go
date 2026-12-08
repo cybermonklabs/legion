@@ -72,7 +72,6 @@ func issueViews(t *testing.T, body []byte) map[string]map[string]any {
 // draw has reached carries none of the three, which `omitempty` leaves off the wire rather than
 // writing as empty strings a strict reader would refuse.
 func TestTheStateShowsEveryIssueItsTreesMemoryDraw(t *testing.T) {
-	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	issues := issueViews(t, body)
 
@@ -142,7 +141,6 @@ var (
 // reads the wakes, whose tool-call line reads the step records and whose merge-wait line reads the
 // waits — are served all of them, the basis and every root's `treeRuns` with the rest.
 func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
-	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(memoryContract-1))
 	fullWakes, fullCarried := wakesServed(t, full)
 	fields := []string{"memoryGroup", "updateRound", "gatedSteps", "waitingLine", "leakCheckCause", TreeMovedAtField, QuietHoursField,
@@ -756,7 +754,6 @@ func TestTheStateRouteServesAPodItsPluginContractsIssues(t *testing.T) {
 // The body a pod a contract behind is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, memory draws and all.
 func TestTheStateServedToAPodBeforeTheMemoryContractLeavesTheNextCallersStateWhole(t *testing.T) {
-	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(memoryContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -773,7 +770,6 @@ func TestTheStateServedToAPodBeforeTheMemoryContractLeavesTheNextCallersStateWho
 // memoryContract is the contract whose entry in version.go added the three fields, and this
 // daemon's own contract is never below it: a caller at this contract is served them.
 func TestTheMemoryContractIsTheContractThatAddedTheFields(t *testing.T) {
-	t.Parallel()
 	const addedMemory = 49
 	if memoryContract != addedMemory {
 		t.Fatalf("memoryContract = %d, want %d, the contract whose entry in version.go added the issues' memory group",
@@ -790,7 +786,6 @@ func TestTheMemoryContractIsTheContractThatAddedTheFields(t *testing.T) {
 // cuts with supervise.PodUpdateContract, memoryContract and treeContract are what the table above
 // walks, so a constant that moves is a band that moves with it.
 func TestTheWakesWaitingContractIsTheContractThatAddedTheKey(t *testing.T) {
-	t.Parallel()
 	const addedWakesWaiting = 53
 	if wakesWaitingContract != addedWakesWaiting {
 		t.Fatalf("wakesWaitingContract = %d, want %d, the contract whose entry in version.go added `wakesWaiting`",

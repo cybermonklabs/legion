@@ -52,7 +52,6 @@ func treesServed(t *testing.T, body []byte) (roots []string, carried bool, issue
 // keys. A pod whose claims cannot be read is no case here: the claims are the state's own
 // snapshot (stateFor), so a read that fails refuses the whole request before this is asked.
 func TestTheStateRouteServesAPodItsPluginContractsTrees(t *testing.T) {
-	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(treeContract-1))
 	wantRoots, wantCarried, wantIssues := treesServed(t, full)
 	if !wantCarried || len(wantRoots) == 0 || len(wantIssues) == 0 {
@@ -98,7 +97,6 @@ func TestTheStateRouteServesAPodItsPluginContractsTrees(t *testing.T) {
 // The body a pod before the contract is served is a copy: the next caller of the same daemon, at
 // this contract, is served the state as the source answered it, live trees and all.
 func TestTheStateServedToAPodBeforeTheTreeContractLeavesTheNextCallersStateWhole(t *testing.T) {
-	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(treeContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -115,7 +113,6 @@ func TestTheStateServedToAPodBeforeTheTreeContractLeavesTheNextCallersStateWhole
 // treeContract is the contract whose entry in version.go added the two keys, and this daemon's own
 // contract is never below it: a caller at this contract is served them.
 func TestTheTreeContractIsTheContractThatAddedTheKeys(t *testing.T) {
-	t.Parallel()
 	const addedTrees = 51
 	if treeContract != addedTrees {
 		t.Fatalf("treeContract = %d, want %d, the contract whose entry in version.go added `admission.trees` and the issues' `tree`",

@@ -29,7 +29,6 @@ func unreadRankAdmission() Admission {
 }
 
 func TestDeliveryRankContractServesTheRankAndRetiresRootRank(t *testing.T) {
-	t.Parallel()
 	state := State{Admission: unreadRankAdmission(), Issues: map[string]Issue{
 		"LEGION-10": {WaitingLine: &WaitingLineView{Place: 1, Length: 1, OwnRank: "B", LegacyRootRank: "A", RootKey: "LEGION-1"}},
 	}}
@@ -62,7 +61,6 @@ func TestDeliveryRankContractServesTheRankAndRetiresRootRank(t *testing.T) {
 // served the reading without the key, and a caller at the slots-reading entry, which requires it,
 // is served `{"count": 0}`, as that entry's daemon served it. The source's reading stays as it was.
 func TestDeliveryRankContractServesNoBelowFirstWaitingWithoutACurrentDecision(t *testing.T) {
-	t.Parallel()
 	reading := record.SlotsReadingOf(2, nil, nil, nil, nil)
 	if reading.BelowFirstWaiting != nil {
 		t.Fatalf("the reading with no current decision carries belowFirstWaiting %+v, want none", reading.BelowFirstWaiting)

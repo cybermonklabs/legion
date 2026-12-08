@@ -47,10 +47,9 @@ func (r *bootSweepToItsBudget) ReconcileOrphans(ctx context.Context, known []run
 // (catchUpPacing.join), and the outbox holds every notice row, so the row is not delivered and
 // stays to be read.
 //
-// The reconciliation waits out the boot's budget, so the test takes a little longer than that. The
-// budget here is 2 s in place of production's thirty seconds (overrides.bootTimeout), as
-// TestBootServesAfterAdmissionReconcileTakesMoreThanThirtySeconds shortens it to 500 ms: what the
-// test holds is that the budget's end leaves the restore to run, not how long the budget is.
+// The reconciliation waits out the real boot budget (bootTimeout), as
+// TestALiveTerminalFactQueuedPastTheBootBudgetDoesNotStopTheWorkflow waits out the replay's, so
+// the test takes a little longer than that.
 func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
@@ -79,7 +78,6 @@ func TestABootWhoseOrphanSweepSpendsItsBudgetStillRestoresItsHeldCatchUps(t *tes
 	o := fakeRuntime(rt, &built{})
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.holdOutbox = func(row record.OutboxRow) bool { return row.Kind == record.OutboxKindNotice }
-	o.bootTimeout = 2 * time.Second
 	startDaemonLogging(t, cfg, o, quietLogger())
 
 	select {

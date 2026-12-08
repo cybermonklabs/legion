@@ -40,9 +40,7 @@ var lists struct {
 // CompiledDependencies is the lookup of the types the compiler left for pattern and for each
 // package it imports: what importer.ForCompiler(fileset, "gc", lookup) opens when a test
 // type-checks pattern's own source. The go command reports the file of each from its build
-// cache, building any the test binary's own build did not; a race build of the test binary asks it
-// with -race (raceBuild), so the files it reports are the ones that build left there, rather than
-// the whole tree compiled again without the race detector. A test reads those rather than
+// cache, building any the test binary's own build did not. A test reads those rather than
 // type-checking the dependency tree from its source, which supervise's dependencies make tens of
 // seconds of a test binary's run (the source read supervise's sealed makes, in its table_test.go,
 // is the longest test in that package by itself); the record package imports supervise, so its
@@ -67,21 +65,9 @@ func CompiledDependencies(pattern string) (importer.Lookup, error) {
 }
 
 // listExports asks the go command where the compiler left the types of pattern and of each
-// package it imports, and answers the lookup that opens them by import path. A race build asks
-// for the race build's (raceBuild), which declares the same types.
+// package it imports, and answers the lookup that opens them by import path.
 func listExports(pattern string) (importer.Lookup, error) {
-	args := []string{"list"}
-	if raceBuild {
-		args = append(args, "-race")
-	}
-	args = append(args, "-deps", "-export", "-json=ImportPath,Export", pattern)
-	command := exec.Command("go", args...)
-	if raceBuild {
-		// A race binary was built with cgo even when its caller now exports CGO_ENABLED=0.
-		// Match that build rather than asking go list for an unsupported -race build.
-		command.Env = append(os.Environ(), "CGO_ENABLED=1")
-	}
-	listed, err := command.Output()
+	listed, err := exec.Command("go", "list", "-deps", "-export", "-json=ImportPath,Export", pattern).Output()
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) {

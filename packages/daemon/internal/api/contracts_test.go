@@ -71,9 +71,8 @@ func testRegistry(t *testing.T, stamp string, entries ...contractEntry) *contrac
 
 // installContractRegistry puts built in place of the package's own registry until the test ends,
 // so that every accessor of contracts.go, and every line of the shaping that reads one, reads
-// built; the registry in place before is put back after. Each test that calls it runs alone (its
-// `Not parallel:` line), and go test starts no parallel test until every serial one has ended, so no
-// other test reads the registry while one is installed.
+// built; the registry in place before is put back after. No test of this package calls
+// t.Parallel, so no other test reads the registry while one is installed.
 func installContractRegistry(t *testing.T, built *contractRegistry) {
 	t.Helper()
 	before := registry()
@@ -113,7 +112,6 @@ func wantNumbered(t *testing.T, want ...NumberedEntry) {
 // above every contract the build serves, which is where code naming an entry that this registry
 // lacks finds it.
 func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
-	// Not parallel: installContractRegistry replaces the package's registry (currentRegistry), which every route and accessor reads.
 	for _, registered := range [][]contractEntry{{laterEntry(), earlierEntry()}, {earlierEntry(), laterEntry()}} {
 		installContractRegistry(t, testRegistry(t, "", registered...))
 		if ContractOrderStamped() {
@@ -131,7 +129,6 @@ func TestAnEntrysNumberIsLPlusItsRank(t *testing.T) {
 // A stamped build numbers its entries in the stamp's order and in no other: stamped A then B, A
 // is L+1 and B is L+2 though B's id is the earlier, and stamped B then A, the other way round.
 func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
-	// Not parallel: installContractRegistry replaces the package's registry (currentRegistry), which every route and accessor reads.
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), earlierEntry(), laterEntry()))
 	if !ContractOrderStamped() {
 		t.Error("a stamped build reads as unstamped")
@@ -150,7 +147,6 @@ func TestAStampNumbersTheEntriesInItsOrder(t *testing.T) {
 // it is stamped, and one that carries none is not, which is what `legion version --contracts`
 // tells apart (`order stamped`, `order id`). Either declares L as its own contract.
 func TestAnEmptyStampIsStamped(t *testing.T) {
-	// Not parallel: installContractRegistry replaces the package's registry (currentRegistry), which every route and accessor reads.
 	installContractRegistry(t, testRegistry(t, contractOrderForm))
 	if !ContractOrderStamped() {
 		t.Errorf("a build stamped %q reads as unstamped", contractOrderForm)
@@ -169,7 +165,6 @@ func TestAnEmptyStampIsStamped(t *testing.T) {
 // registers no entry for, an id it names twice. A stamp of another form is refused too, naming
 // what it reads. This build's own registry, which the package's other tests read, is built.
 func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
-	t.Parallel()
 	later, earlier, stray := strconv.Itoa(laterTestContract), strconv.Itoa(earlierTestContract), strconv.Itoa(strayTestContract)
 	for _, tc := range []struct {
 		name            string
@@ -215,7 +210,6 @@ func TestAStampOfAnotherSetOfEntriesIsRefused(t *testing.T) {
 // own number is served both keys, and one at L neither, and each body's mark names the contract
 // it was shaped to beside the daemon's own.
 func TestACallerOfAnOlderBuildIsServedTheEntriesItsBuildCarries(t *testing.T) {
-	// Not parallel: installContractRegistry replaces the package's registry (currentRegistry), which every route and accessor reads.
 	installContractRegistry(t, testRegistry(t, stampOf(laterTestContract, earlierTestContract), laterEntry(), earlierEntry()))
 	handler := stateServer(t, populatedState(t), nil)
 	for _, tc := range []struct {
@@ -298,7 +292,6 @@ func answerAt(answers []Answer, id AnswerID) (Answer, bool) {
 // its key paths), a typed setting (on the state's row of Answers too), a removed route and a
 // field accepted by name. The frozen tables are left as they were.
 func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
-	// Not parallel: installContractRegistry replaces the package's registry (currentRegistry), which every route and accessor reads.
 	frozenEmptyRoutes := len(frozenAnswers[slices.IndexFunc(frozenAnswers, func(a Answer) bool { return a.ID == AnswerEmptyObject })].Routes)
 	frozenHoldReasons, frozenFields := len(holdReasons), enumeratedFields()
 	installContractRegistry(t, testRegistry(t, "", everyTableEntry()))
@@ -423,7 +416,6 @@ func TestEveryTableHoldsTheRowsOfARegisteredEntry(t *testing.T) {
 // and the field. The control is the same entry opening a field a frozen row declares, which
 // builds, so the refusal is of the missing row alone.
 func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
-	t.Parallel()
 	opening := func(keyPath string) contractEntry {
 		return contractEntry{id: laterTestContract, slug: "opening",
 			openedFields: []openedField{{answer: AnswerState, keyPath: keyPath}}}
@@ -448,7 +440,6 @@ func TestAnEntryThatOpensAFieldNoTableHoldsIsRefused(t *testing.T) {
 // enumerated fields' values (which carry the arrivals the value strips read) and openings, the
 // typed settings, the removed routes and the fields accepted by name.
 func TestNoFrozenRowNamesAnEntry(t *testing.T) {
-	t.Parallel()
 	atOrBelowL := func(table string, row any, contract int) {
 		t.Helper()
 		if contract > LastNumberedContract {
@@ -491,7 +482,6 @@ func TestNoFrozenRowNamesAnEntry(t *testing.T) {
 // entries this package registers have one id each, and the builder refuses two entries of one
 // id, naming both.
 func TestNoTwoEntriesShareAnId(t *testing.T) {
-	t.Parallel()
 	seen := map[int]contractEntry{}
 	for _, entry := range registeredEntries {
 		if other, taken := seen[entry.id]; taken {
@@ -527,7 +517,6 @@ var entryFixtureName = regexp.MustCompile(`^[0-9]{14}_.+\.json$`)
 // fixture. A run with -update writes the fixture of each entry that has none, so it counts
 // nothing; the run after it does.
 func TestEveryEntryHasOneFixture(t *testing.T) {
-	t.Parallel()
 	if *updateGolden {
 		t.Skip("the entry fixtures are being written; run the suite again without -update")
 	}

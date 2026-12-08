@@ -24,16 +24,15 @@ import (
 // user, mount, PID and IPC namespace of its own, or in a microVM pod a user, mount and IPC
 // namespace (applyRoleNamespace), covered through the one function the launcher's workspace read
 // uses (containEveryRoleCover: containDeletions over the launcher's one cover of its roles,
-// Config.roleCover, plus coverReviews over the volume's reviews directory), with git itself
-// started in the role's own unprivileged user namespace nested in it (enterRoleUserNamespace),
-// where those covers are locked so git holds no capability over them. Every directory some role's
-// namespace covers is an empty filesystem there, /proc is a procfs of the namespace's own, or in a
-// microVM pod the container's, as a microVM role keeps it, and the rest of /legion, where the
-// clone is, is as the container mounted it. The layout guard before the start
-// (workspace.PackRefsCommand) is a bound of its own: it refuses what leads a write or a removal
-// outside the git directory, a HEAD, config or objects/info/alternates that is no regular file,
-// and an objects or objects/info that is a symlink or no directory; git's other waits end at the
-// pack's time bound.
+// roleCoverFor, plus coverReviews over the volume's reviews directory), with git itself started in
+// the role's own unprivileged user namespace nested in it (enterRoleUserNamespace), where those
+// covers are locked so git holds no capability over them. Every directory some role's namespace
+// covers is an empty filesystem there, /proc is a procfs of the namespace's own, or in a microVM
+// pod the container's, as a microVM role keeps it, and the rest of /legion, where the clone is, is
+// as the container mounted it. The layout guard before the start (workspace.PackRefsCommand) is a
+// bound of its own: it refuses what leads a write or a removal outside the git directory, a HEAD,
+// config or objects/info/alternates that is no regular file, and an objects or objects/info that is
+// a symlink or no directory; git's other waits end at the pack's time bound.
 //
 // The namespace's init is this binary, `legion launcher pack-refs` (PackRefs), and git is its
 // child, never the init itself. The kernel delivers a signal an ancestor namespace sends to a PID
@@ -109,18 +108,14 @@ func (c PackRefsConfig) validate() error {
 	return nil
 }
 
-// packLauncher answers the command line and the extra environment that run one pack's init
-// (packLaunch).
-type packLauncher func(cfg PackRefsConfig) (argv, env []string, err error)
-
 // packLaunch is the command line and the extra environment that run one pack's init: this binary's
 // own hidden subcommand, with the cover on the command line from the one table role-init's, the
 // deleter's and the workspace read's are written from (RoleCover.flags), MicroVMFlag where
 // cfg.MicroVM says the pod runs in a GKE Sandbox microVM, then the reviews directory, the clone,
 // the status descriptor and, after --, git's argv. The sweep takes it where it is built
-// (newGitLockSweep). A test's launcher runs its re-entrant helper in its place
-// (gitLockConfig.launch), since a test binary is not `legion`.
-func packLaunch(cfg PackRefsConfig) (argv, env []string, err error) {
+// (newGitLockSweep). A test replaces it with its re-entrant helper, since a test binary is not
+// `legion`.
+var packLaunch = func(cfg PackRefsConfig) (argv, env []string, err error) {
 	self, err := os.Executable()
 	if err != nil {
 		return nil, nil, fmt.Errorf("find this binary: %w", err)

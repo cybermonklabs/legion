@@ -33,7 +33,6 @@ import (
 // refused HANDOFF_STALE_ENTRY, moves nothing and records nothing, and the completion of the
 // return's task is taken.
 func TestParentWaitsHoldsNoSlotAndComesBack(t *testing.T) {
-	t.Parallel()
 	const (
 		parent = "LEGION-300"
 		child  = "LEGION-301"

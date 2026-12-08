@@ -479,12 +479,12 @@ func TestTheBootWaitsOutARefusalOfItsServiceTokenThroughTheAuthService(t *testin
 // The configuration has no project mapped and runs on tmux with LEGION_OMP_PATH naming an
 // executable, so it gets past every other read.
 func TestCheckStartNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it calls t.Setenv (LEGION_OMP_PATH), since CheckStart resolves Oh My Pi from the process's own environment (os.Getenv), as `legion config check` does.
 	omp, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	getenv := getenvOf(map[string]string{"LEGION_OMP_PATH": omp})
+	t.Setenv("LEGION_OMP_PATH", omp)
 	paneSeed, paneUser := testnkeys.User(t)
 	daemonSeed, daemonUser := testnkeys.User(t)
 	token := testnkeys.ServiceToken(tokenAccount, time.Now().Add(time.Hour))
@@ -510,7 +510,7 @@ func TestCheckStartNamesTheAccountOfTheDaemonsServiceToken(t *testing.T) {
 				cfg.NatsDaemonNkeySeedFile = testnkeys.SeedFile(t, tc.daemonSeed+"\n")
 			}
 
-			checked, _, err := checkStartIn(cfg, lookup(tc.env), getenv)
+			checked, _, err := CheckStart(cfg, lookup(tc.env))
 
 			printed := fmt.Sprintf("%+v", checked)
 			for name, credential := range map[string]string{"the service token": token, "the daemon seed": daemonSeed, "the pane seed": paneSeed} {

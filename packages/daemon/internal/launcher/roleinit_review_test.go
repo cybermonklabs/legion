@@ -49,7 +49,6 @@ type reviewStagePlan struct{ Self, Mount, Path string }
 // own and starts the role in the issue's workspace: the role sees no clone there, and what it
 // writes there never reaches the volume.
 func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
-	t.Parallel()
 	requireRoleNamespaces(t)
 	self, err := os.Executable()
 	if err != nil {
@@ -73,7 +72,7 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 		t.Fatal(err)
 	}
 	stage := exec.Command(self, "-test.run=^TestReviewStageHelper$")
-	stage.Env = reentryEnv(os.Environ(), reviewStageEnv+"="+string(plan))
+	stage.Env = append(os.Environ(), reviewStageEnv+"="+string(plan))
 	stage.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:                 syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS | syscall.CLONE_NEWNET,
 		UidMappings:                []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
@@ -135,7 +134,6 @@ func TestARolesInitMakesTheReviewersOwnCloneThatNoOtherRoleSees(t *testing.T) {
 // issue's branch at origin and whose workspace is the issue's. It runs the reviewer's role-init
 // twice, the branch moving between them, then the tester's, and reports what it can see.
 func TestReviewStageHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	encoded := os.Getenv(reviewStageEnv)
 	if encoded == "" {
 		return
@@ -265,7 +263,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		return slices.Contains(podsafety.ScratchVariables, name)
 	})
 
-	launch := roleInitHelperLaunch(t, self)
+	roleInitLaunch = roleInitHelperLaunch(t, self)
 	cover := RoleCover{RolesDir: rolesDir, Home: home, HomeMounts: homeMounts, FixedRoot: fixedRoot}
 	generation := func(role, label, workspaceDir, head string) error {
 		roleEnv := append(slices.Clip(roleBase), "LEGION_WORKSPACE="+workspaceDir, "LEGION_ISSUE=ACME-1", "LEGION_DEFAULT_BRANCH=main",
@@ -275,8 +273,7 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 		}
 		process, err := newRoleProcess(RoleInitConfig{
 			RoleCover: cover, Role: role, Generation: 1,
-			Argv:   []string{self, "-test.run=^TestReviewAgentHelper$"},
-			launch: launch,
+			Argv: []string{self, "-test.run=^TestReviewAgentHelper$"},
 		}, roleEnv, os.Stdout, os.Stdout)
 		if err != nil {
 			return err
@@ -335,7 +332,6 @@ func runReviewStage(t *testing.T, plan reviewStagePlan) error {
 // in, the head of the clone there, how many entries the reviews directory shows it, and whether it
 // could write there.
 func TestReviewAgentHelper(t *testing.T) {
-	// Not parallel: a helper child, run in a process of its own; here it returns at once.
 	label, reviews, ok := strings.Cut(os.Getenv(reviewAgentEnv), " ")
 	if !ok {
 		return

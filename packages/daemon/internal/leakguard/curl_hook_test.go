@@ -12,7 +12,6 @@ import (
 )
 
 func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
-	t.Parallel()
 	for _, row := range []struct {
 		name, output string
 		status, exit int
@@ -88,7 +87,6 @@ func TestCurlRequestHookSeesActualAnswersAndTransportFailures(t *testing.T) {
 }
 
 func TestCurlRequestHookDoesNotRunBeforeLocalChecks(t *testing.T) {
-	t.Parallel()
 	for _, name := range []string{"no deadline", "too little time", "expired", "cancelled", "missing curl", "token newline", "token carriage return"} {
 		t.Run(name, func(t *testing.T) {
 			bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
@@ -135,7 +133,6 @@ func TestCurlRequestHookDoesNotRunBeforeLocalChecks(t *testing.T) {
 }
 
 func TestCurlRequestHookCanRefuseBeforeStartingTheChild(t *testing.T) {
-	t.Parallel()
 	bin, started := t.TempDir(), filepath.Join(t.TempDir(), "started")
 	writeProgram(t, bin, "curl", "echo ran > "+shQuote(started)+"\n")
 	refused := errors.New("request refused before curl")
@@ -156,7 +153,6 @@ func TestCurlRequestHookCanRefuseBeforeStartingTheChild(t *testing.T) {
 }
 
 func TestCurlRequestHookFinishesAReadThatNeverStarts(t *testing.T) {
-	t.Parallel()
 	curl := filepath.Join(t.TempDir(), "curl")
 	if err := os.WriteFile(curl, []byte("not executable"), 0o600); err != nil {
 		t.Fatal(err)

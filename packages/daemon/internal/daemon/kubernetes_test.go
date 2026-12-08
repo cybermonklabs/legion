@@ -43,26 +43,10 @@ import (
 
 // kubernetesConfig is testConfig under runtime: kubernetes, its client a kubeconfig whose current
 // context points at server, and every role's reservation at the loader's defaults, as a loaded
-// configuration holds them. kubernetesConfigWithDSN builds the same on a database its caller
-// names: a change here belongs there too.
+// configuration holds them.
 func kubernetesConfig(t *testing.T, server string) config.Config {
 	t.Helper()
 	cfg := testConfig(t)
-	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
-		StorageClass: "gp2", IssueVolume: "20Gi", Kubeconfig: writeKubeconfig(t, server, "test"),
-		Resources: config.DefaultResources(), RepositoryCache: config.DefaultRepositoryCache(),
-	}}
-	return cfg
-}
-
-// kubernetesConfigWithDSN is kubernetesConfig on dsn, a database the caller holds itself
-// (testConfigWithDSN): a test that runs on another database, or takes the runtime alone, clones
-// none it would not use. It sets what kubernetesConfig sets, on testConfigWithDSN in place of
-// testConfig.
-func kubernetesConfigWithDSN(t *testing.T, server, dsn string) config.Config {
-	t.Helper()
-	cfg := testConfigWithDSN(t, dsn)
 	cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
 		Namespace: "legion", Image: "ghcr.io/cybermonklabs/legion-worker@sha256:" + strings.Repeat("a", 64),
 		StorageClass: "gp2", IssueVolume: "20Gi", Kubeconfig: writeKubeconfig(t, server, "test"),
@@ -199,7 +183,8 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer apiServer.Close()
-	cfg := kubernetesConfigWithDSN(t, apiServer.URL, "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1")
+	cfg := kubernetesConfig(t, apiServer.URL)
+	cfg.PostgresDSN = "postgres://legion:legion@127.0.0.1:1/legion?sslmode=disable&connect_timeout=1"
 
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
@@ -217,24 +202,15 @@ func TestAKubernetesDaemonRefusesALegacyPerClaimSandboxBeforeItOpensItsStore(t *
 }
 
 // The store opens outside the start budget the cluster check spends, and the steps after the open
-// get a budget of their own (c-boot-db-retry case 7). The boot's budget here is 10 s in place of
-// production's 30 s (overrides.bootTimeout), and an attempt to open the store 3 s in place of 10 s
-// (overrides.storeOpenAttempt). The real cluster check uses 7 s of its 10 s budget, and the
-// database accepts the first connection and never answers it: the first attempt ends at its own
-// limit, the second, after storeOpenRetry's first wait of 1 s, opens the store 11 s into the start,
-// past the first budget whatever the migration takes, and the fresh database is migrated to the
-// binary's newest migration on the budget the steps after the open get. That budget is no shorter
-// because the migration runs on it, every migration from the first: a budget of 600 ms ended it in
-// a pod after 82 of its 237 migrations. That is the start LINUX's daemon could not make on
-// 2026-10-26, which opened its store on what the cluster check had left of the budget and exited
-// with `context deadline exceeded`.
+// get a budget of their own (c-boot-db-retry case 7). Here the real cluster check uses 22 s of the
+// 30 s budget, and the database accepts the first connection and never answers it: the first
+// attempt ends at its own limit, the second opens the store, and the fresh database is migrated
+// to the binary's newest migration more than 30 s into the start. That is the start LINUX's
+// daemon could not make on 2026-10-26, which opened its store on what the cluster check had left
+// of the budget and exited with `context deadline exceeded`.
 func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget(t *testing.T) {
 	t.Parallel()
-	const (
-		budget      = 10 * time.Second
-		openAttempt = 3 * time.Second
-		censusTakes = 7 * time.Second
-	)
+	const censusTakes = 22 * time.Second
 	var census sync.Once
 	apiServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -264,8 +240,9 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 		_ = json.NewEncoder(w).Encode(body)
 	}))
 	defer apiServer.Close()
+	cfg := kubernetesConfig(t, apiServer.URL)
 	database := testdb.Database(t, "legion_daemon_late_open")
-	cfg := kubernetesConfigWithDSN(t, apiServer.URL, testdb.Outage(t, database, testdb.Silent).DSN)
+	cfg.PostgresDSN = testdb.Outage(t, database, testdb.Silent).DSN
 	all, err := migrations.All()
 	if err != nil {
 		t.Fatalf("read the embedded migrations: %v", err)
@@ -281,9 +258,7 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 	defer cancel()
 	done := make(chan error, 1)
 	started := time.Now()
-	go func() {
-		done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen, bootTimeout: budget, storeOpenAttempt: openAttempt})
-	}()
+	go func() { done <- run(ctx, cfg, quietLogger(), overrides{clock: stillClock{}, listen: heldListen}) }()
 	// What follows the migration is not this test's: the runtime this configuration builds may
 	// refuse it (it names no session store), and the test stops the start once it reads the
 	// migration, so run may return before or after the stop, with anything but a refusal of the
@@ -316,13 +291,13 @@ func TestAKubernetesDaemonOpensItsStoreAfterAClusterCheckThatUsedMostOfItsBudget
 		}
 	}
 	if version != newest {
-		t.Fatalf("run returned %v %s into the start, and its database's schema version is %d, want %d", ended, took.Round(time.Millisecond), version, newest)
+		t.Fatalf("run returned %v %s into the start, and its database's schema version is %d, want %d", ended, took.Round(time.Second), version, newest)
 	}
 	if ended != nil && strings.Contains(ended.Error(), "connect to Postgres") {
 		t.Errorf("run = %v, want no refusal of the store it opened", ended)
 	}
-	if took <= budget {
-		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, budget)
+	if took <= bootTimeout {
+		t.Errorf("the database was migrated %s into the start, inside its first %s budget: the cluster check and the first attempt did not spend what this test is for", took, bootTimeout)
 	}
 }
 
@@ -386,7 +361,7 @@ func TestAKubernetesDaemonServesItsWorkerStreamOnTCPAndRunsNoHostPaneMachinery(t
 			}
 		})
 	})
-	cfg.Runtime = kubernetesConfigWithDSN(t, "https://127.0.0.1:1", cfg.PostgresDSN).Runtime
+	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	tokens := &workflowTokenRecorder{}
 	record := &built{}
 	o := fakeRuntime(fake.NewRuntime(), record)
@@ -536,7 +511,7 @@ func TestShimAddressSubstitutesAdvertiseHostsHostKeepingTheBoundPort(t *testing.
 func TestOpenSupervisionAdvertisesAdvertiseHostNotTheWildcardBind(t *testing.T) {
 	t.Parallel()
 	cfg := workflowConfig(t, workflowNATS(t))
-	cfg.Runtime = kubernetesConfigWithDSN(t, "https://127.0.0.1:1", cfg.PostgresDSN).Runtime
+	cfg.Runtime = kubernetesConfig(t, "https://127.0.0.1:1").Runtime
 	cfg.Bind, cfg.AdvertiseHost = "0.0.0.0", "legion-daemon-legsmoke.legion.svc"
 	cfg.Port = holdPortOn(t, "0.0.0.0")
 	cfg.DaemonURL = "http://127.0.0.1:" + strconv.Itoa(cfg.Port)

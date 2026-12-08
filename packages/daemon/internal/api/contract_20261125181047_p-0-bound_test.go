@@ -48,7 +48,6 @@ func p0BoundAnswerFixtures(t *testing.T) map[AnswerID]answerFixture {
 // control: it is served no number, so the claims could strip the key, and the caller in no pod is
 // served it by its placement alone. A change that strips the key for such a caller fails here.
 func TestACallerInNoPodStatingNoContractIsServedTheP0Holders(t *testing.T) {
-	t.Parallel()
 	state := populatedState(t)
 	if state.Admission.P0Holders == nil {
 		t.Fatal("the populated state holds no number of P0 holders, so this test proves nothing")

@@ -198,7 +198,6 @@ const claudeSession = "0b7c1d3e-5f60-4a72-8b94-c5d6e7f80912"
 // thumbprint: a registration is never made before the role's key is known. Each first write
 // presents the pod token the hello carried.
 func TestTheDaemonRegistersEachRoleSession(t *testing.T) {
-	t.Parallel()
 	broker := &registrationBroker{}
 	h := newRegistrationHarness(t, broker)
 	tester, omp := runRole(h, broker, claim.RoleTester, "pod-uid-tester", "ses_tester", "tp-tester")
@@ -258,7 +257,6 @@ func TestTheDaemonRegistersEachRoleSession(t *testing.T) {
 // resumes that id, the claim's recorded session (SpawnSpec.ResumeSessionID, which the runtime
 // passes as `--resume <id>`), and registers it for the new pod at that pod's hello.
 func TestTheDaemonRegistersTheIdItChose(t *testing.T) {
-	t.Parallel()
 	const chosen = "019a2b3c-4d5e-7f60-8a71-92b3c4d5e6f7"
 	broker := &registrationBroker{}
 	h := newRegistrationHarness(t, broker)
@@ -308,7 +306,6 @@ func TestTheDaemonRegistersTheIdItChose(t *testing.T) {
 // the resumed agent registers again, presenting the new pod's token and bound to the thumbprint
 // that hello names. The old pod's registration is renewed no longer: its process was let go.
 func TestARelaunchRegistersTheResumedSession(t *testing.T) {
-	t.Parallel()
 	broker := &registrationBroker{}
 	h := newRegistrationHarness(t, broker)
 	token, _ := runRole(h, broker, claim.RoleReviewer, "pod-uid-first", "ses_reviewer", "tp-first")
@@ -437,7 +434,6 @@ func (c clientRegistrar) ReleasePodSessions(ctx context.Context, names []string)
 // — never a sibling's — so the broker refuses either role a trade for the other's session. Every
 // renewal of each registration sends its own thumbprint again.
 func TestEachRegistrationCarriesItsRolesThumbprint(t *testing.T) {
-	t.Parallel()
 	const (
 		pod = "pod-uid-shared"
 		kA  = "thumbprint-of-the-testers-own-key-aaaaaaaaa"
@@ -484,7 +480,6 @@ func TestEachRegistrationCarriesItsRolesThumbprint(t *testing.T) {
 // every runtime call exactly as they are with the key set. The keyed run is the control: it
 // registers.
 func TestNoRegistrationWithoutTheKey(t *testing.T) {
-	t.Parallel()
 	type outcome struct {
 		answers []claim.RegisterResponse
 		claims  []supervise.Claim

@@ -30,19 +30,6 @@ DAEMON_PULL_STEP = "Pull the NATS and PgBouncer test container images"
 # The forced-order steps of plain leg 2.
 DAEMON_FORCED_ORDER_RUNS, DAEMON_FORCED_ORDER_READS = forced_order_steps(
     DAEMON_PLAIN_LEGS_JOB, DAEMON_FORCED_ORDER_PKGS, DAEMON, of="of the daemon ", workflow=DAEMON_FILE)
-# The background loop is outside the reducer's one-command form, so pin its whole script.
-# Each Run below names one untagged, non-race command build, as testbuild.buildEnvoy makes it.
-ENVOY_WARM_STEP = "Warm the Dispatch and listener build cache in the background"
-ENVOY_WARM_SCRIPT = r"""# shellcheck disable=SC2016 # the inner bash expands its arguments and build variables
-nohup bash -c '
-  work=$(mktemp -d "$1/envoy-build-warm.XXXXXX") || exit 0
-  for command in dispatch listener; do
-    start=$SECONDS; status=0
-    go build -C packages/envoy -o "$work/$command" "./cmd/$command" || status=$?
-    printf "%s exit=%s seconds=%s finished-at=%s\n" "$command" "$status" "$((SECONDS - start))" "$(date -u +%FT%TZ)" > "$1/envoy-build-warm-$command.status.tmp"
-    mv "$1/envoy-build-warm-$command.status.tmp" "$1/envoy-build-warm-$command.status"
-  done
-' _ "$RUNNER_TEMP" > "$RUNNER_TEMP/envoy-build-warm.log" 2>&1 < /dev/null &"""
 GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     script_run("scripts/e2e/stage1-skeleton.sh", 'go build -o "$work/legion" ./cmd/legion',
                at(DAEMON_PLAIN_LEGS_JOB, "Stage 1 live proof", DAEMON_FILE), DAEMON, ["./cmd/legion"], mode="build"),
@@ -51,22 +38,17 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     # scratch-Dispatch tests start.
     ceiling_run(DAEMON_RACE_LEGS_JOB, DAEMON_FILE),
 ], exact=[
-    pinned_step(DAEMON_RACE_LEGS_JOB, ENVOY_WARM_STEP, "", ENVOY_WARM_SCRIPT, [
-        (ENVOY, [f"./cmd/{command}"], f"go build of ./cmd/{command} to warm testbuild.buildEnvoy's cache",
-         {"mode": "build"})
-        for command in ("dispatch", "listener")
-    ], workflow=DAEMON_FILE),
     # check-ci-filters.sh reduces only a one-line go test, so each legs step's whole script is
     # pinned, as the envoy-go unit step's is: its packages come from .github/scripts/go_legs.py
-    # through xargs, and the plain step carries a -skip besides, neither of which is a form that
-    # check reduces. Each Run names every package the legs of its kind run: the race Run the
-    # packages go-legs.yaml lists in them, and the plain Run those it lists in the plain legs and
-    # each package `go list ./...` prints that no place names, which the last plain leg, the job
+    # through xargs, and it carries a -skip besides, neither of which is a form that check
+    # reduces. Each Run names every package the legs of its kind run: the race Run the packages
+    # go-legs.yaml lists in them, and the plain Run those it lists in the plain legs and each
+    # package `go list ./...` prints that no place names, which the last plain leg, the job
     # `unlisted` names, runs (DAEMON_PLAIN_PACKAGES, from leg_run_packages), so a change to only
     # such a package's test files starts this job. Each leg runs the step over its own share, so
     # the legs together compile and run those packages, each once. What a leg compiles is every
-    # test file of every package it runs, the tests it leaves out included: neither the plain
-    # step's -skip nor the -run of a race leg's group leaves a test out of the build, so the
+    # test file of every package it runs, the
+    # skipped tests' included: -skip leaves a test out of the run, never out of the build, so the
     # closure here is the step's whole closure and only those tests' own reads (the plugin-pack
     # gate, plugin-pack.py beside this file) leave this gate. The plain Run names the packages
     # the legs run rather than the superset ./...: the race Run claims the five packages the
@@ -84,7 +66,7 @@ GATE = gate("daemon_go_tests", "daemon-go", workflow=CI, runs=[
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_RACE_LEGS_JOB, DAEMON_RACE_STEP, DAEMON, DAEMON_RACE_SCRIPT, [
         (DAEMON, [f"./{p}/" for p in DAEMON_RACE_LEG_PACKAGES],
-         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests in no group's -run",
+         f"go test -race over each race leg's packages of {GO_LEGS}, the plugin-pack tests skipped by name",
          {"race": True}),
     ], workflow=DAEMON_FILE),
     pinned_step(DAEMON_PLAIN_LEGS_JOB, DAEMON_RACE_IMPOSSIBLE_STEP, DAEMON, DAEMON_RACE_IMPOSSIBLE_SCRIPT, [
@@ -158,3 +140,4 @@ GATE = with_reads(GATE, [
     Read('packages/envoy/internal/dispatch/delivery/**', "filter daemon_go_tests held packages/envoy/internal/dispatch/delivery/** by hand before the filters were computed: it selected 2 file(s) no other read of this gate declares", but=('**/*_test.go',)),
     Read('packages/envoy/internal/contracts/**', "filter daemon_go_tests held packages/envoy/internal/contracts/** by hand before the filters were computed: it selected 3 file(s) no other read of this gate declares", but=('**/*_test.go',)),
 ])
+# INFRA-7828's base cohort: this one comment line is the only difference from main ce5e30e7989318c62570aae89e738927e355656e, so the daemon-go legs run main's tree.

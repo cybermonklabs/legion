@@ -300,7 +300,6 @@ func resolved(t *testing.T, path string) string {
 // the call answers. Told no pair, a guarded call copies the four files alone and the stand-in
 // compiles the module from source.
 func TestBytecodePairBuiltAtInstallVerifiedBeforeFirstCallAndRunFromPrivateCopy(t *testing.T) {
-	t.Parallel()
 	python, tag := bytecodePython(t)
 	dir, bytecode, manifest, builds, build := bytecodeInstall(t, python, bytecodeProgram("deployment", 0))
 	pycName, sumsName := bytecodeNames(tag)
@@ -550,7 +549,6 @@ func swapPairOnRead(t *testing.T, install, pycName, sumsName string, pyc, sums [
 // from its private copy, whose module refuses the write, and the forged module never runs, though
 // the install's own launcher runs it from the swapped install.
 func TestBytecodePairTamperedAtSourceIsNotRun(t *testing.T) {
-	// Not parallel: copyTree writes the install's launcher with os.WriteFile, not execfile.Write, and runInstalled then runs it, which a child another test forks while that file is open for writing would make fail (ETXTBSY).
 	python, tag := bytecodePython(t)
 	pristine, bytecode, manifest, _, _ := bytecodeInstall(t, python, bytecodeProgram("deployment", 3))
 	pycName, sumsName := bytecodeNames(tag)

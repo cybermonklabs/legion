@@ -986,7 +986,11 @@ func TestAReadyArchitectsNoticesAreReleasedOffTheReadyRoute(t *testing.T) {
 		cancel()
 		<-stopped
 	}()
-	testwait.Eventually(t, "the release loop to release the ready architect's notice", due)
+	for deadline := time.Now().Add(5 * time.Second); !due(); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the release loop left the ready architect's notice waiting")
+		}
+	}
 }
 
 // A claim can read live while its session hears nothing: a pane's NATS connection is reconnecting,

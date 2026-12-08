@@ -101,7 +101,6 @@ func reviewDocument(t *testing.T, body, comment string) string {
 // stores as it stands. A body sent to another host is read whole
 // (TestAnUploadsBodyIsReadAsGitHubStoresIt).
 func TestGhJSONReadsOneFieldAtATime(t *testing.T) {
-	t.Parallel()
 	const endpoint = "repos/invented-org/invented-repo/pulls/1/reviews"
 	apart := reviewDocument(t, "the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	together := reviewDocument(t, "a clean review", "the "+leakguardtest.PairName+" and the "+leakguardtest.PairWord)
@@ -200,7 +199,6 @@ func TestGhJSONReadsOneFieldAtATime(t *testing.T) {
 // too, under -X GET and under --method=get alike, since gh reads the method in any case, and they
 // are read apart.
 func TestAnUploadsBodyIsReadAsGitHubStoresIt(t *testing.T) {
-	t.Parallel()
 	const upload = "https://uploads.github.com/repos/invented-org/invented-repo/releases/1/assets?name=a.json"
 	asset := `{"a":"the ` + leakguardtest.PairName + ` notes","b":"a ` + leakguardtest.PairWord + ` aside"}`
 	refusedWhole(t, asset)
@@ -298,7 +296,6 @@ func TestAnUploadsBodyIsReadAsGitHubStoresIt(t *testing.T) {
 // a pair whose escapes do not decode, and a whole REST URL whose path holds gh's `{owner}` and
 // `{repo}` as written add no record: the endpoint is read as written, and the call passes.
 func TestAnEndpointsPercentEscapesAreReadDecoded(t *testing.T) {
-	t.Parallel()
 	const uploads = "https://uploads.github.com/repos/invented-org/invented-repo/releases/1/assets"
 	// The fixture's one word with its t percent-escaped, so that no rule reads the word in the
 	// endpoint as written.
@@ -358,7 +355,6 @@ func TestAnEndpointsPercentEscapesAreReadDecoded(t *testing.T) {
 // to a private repository passes, and so does the call to a public one where no rule file is
 // named, which runs no rule.
 func TestEveryTextGitHubStoresIsReadAsItIsStored(t *testing.T) {
-	t.Parallel()
 	const (
 		repo    = "repos/invented-org/invented-repo"
 		uploads = "https://uploads.github.com/repos/invented-org/invented-repo/releases/1/assets?name=a.txt"
@@ -472,7 +468,6 @@ func TestEveryTextGitHubStoresIsReadAsItIsStored(t *testing.T) {
 // Under a check that does not ask, a run whose --json ends false sends no input, and nothing
 // reads it.
 func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
-	t.Parallel()
 	apart := `{"name":"` + leakguardtest.PairName + `","greeting":"` + leakguardtest.PairWord + `"}`
 	together := `{"name":"the ` + leakguardtest.PairName + ` and the ` + leakguardtest.PairWord + `","greeting":"hello"}`
 	refusedWhole(t, apart)
@@ -580,7 +575,6 @@ func TestGhWorkflowRunJSONReadsItsInputsOneFieldAtATime(t *testing.T) {
 // records the document is read as hold under 2 MB of labels altogether, one for each of its 9,999
 // names and one for the value, where labels holding each whole path would hold about 100 MB.
 func TestGhJSONReadsOneFieldOfADeepDocumentUnderABoundedLabel(t *testing.T) {
-	t.Parallel()
 	const depth = 9999
 	document := strings.Repeat(`{"a":`, depth) + `"` + leakguardtest.PairName + " " + leakguardtest.PairWord + `"` + strings.Repeat("}", depth)
 	const record = "the gh call's standard input"
@@ -615,7 +609,6 @@ func TestGhJSONReadsOneFieldOfADeepDocumentUnderABoundedLabel(t *testing.T) {
 // fixture's pair, under a label that holds a newline, a `\`, runes of several bytes and a byte
 // that is no UTF-8 at each end.
 func TestGhJSONShowsALongBodyLabelAsTheWholeLabelWould(t *testing.T) {
-	t.Parallel()
 	end := "a\nb\\ é漢𝄞 \xff "
 	whole := end + strings.Repeat("invented-dir/", 300) + end
 	pair := leakguardtest.PairName + " " + leakguardtest.PairWord
@@ -648,7 +641,6 @@ func TestGhJSONShowsALongBodyLabelAsTheWholeLabelWould(t *testing.T) {
 // path. A refusal shows each line as the whole path would show it, for a title and a body that
 // each name the fixture's pair.
 func TestGhJSONGraphQLShowsALongQueryFileLabelAsTheWholeLabelWould(t *testing.T) {
-	t.Parallel()
 	whole := strings.Repeat("invented-dir/", 300) + "query.graphql"
 	pair := leakguardtest.PairName + " " + leakguardtest.PairWord
 	query := `mutation { createIssue(input: {title: "` + pair + `", body: "` + pair + `"}) { issue { number } } }`
@@ -683,7 +675,6 @@ func TestGhJSONGraphQLShowsALongQueryFileLabelAsTheWholeLabelWould(t *testing.T)
 // the value of a member whose name is empty is read all the same, at the step `.""`. A name past
 // 64 bytes is shown to 64 in the label of each string beneath it, and "…" marks the cut.
 func TestGhJSONMakesNoRecordOfAnEmptyStringAndCutsALongName(t *testing.T) {
-	t.Parallel()
 	long := strings.Repeat("n", 100)
 	fields, ok := jsonFields(Record{Label: "the body", Text: `{"title":"","":"a value","list":["",""],"` + long + `":"a long name's value"}`}, false)
 	want := []Record{
@@ -704,7 +695,6 @@ func TestGhJSONMakesNoRecordOfAnEmptyStringAndCutsALongName(t *testing.T) {
 // field options is read so, a field's name as well as its value, and every other argument, those
 // past a bare `--` among them, is a record of its own.
 func TestGhJSONArgumentsReadOneFieldAtATime(t *testing.T) {
-	t.Parallel()
 	const endpoint = "repos/invented-org/invented-repo/issues"
 	t.Run("two fields pass", func(t *testing.T) {
 		args := []string{"api", endpoint, "-f", "title=" + leakguardtest.PairName, "-f", "body=" + leakguardtest.PairWord}
@@ -742,7 +732,6 @@ func TestGhJSONArgumentsReadOneFieldAtATime(t *testing.T) {
 // workflow run are fields, read apart: the fixture's two words in one input are refused, the
 // report naming the field, and in two inputs pass.
 func TestGhFieldsAreReadOnlyWhereGhHasThem(t *testing.T) {
-	t.Parallel()
 	lookalike := "-fix " + leakguardtest.PairName + "=" + leakguardtest.PairWord
 	refusedWhole(t, lookalike)
 	both := "the " + leakguardtest.PairName + " and the " + leakguardtest.PairWord
@@ -792,7 +781,6 @@ func graphQLBody(t *testing.T, query string) string {
 // well, which pflag reads as the same) and a JSON body's `query` — and a REST call's `query`
 // field is a field like any other.
 func TestGhJSONGraphQLStringsReadOneFieldAtATime(t *testing.T) {
-	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	together := graphQLMutation("a clean title", "the "+leakguardtest.PairName+" and the "+leakguardtest.PairWord)
 	refusedWhole(t, apart)
@@ -890,7 +878,6 @@ func TestGhJSONGraphQLStringsReadOneFieldAtATime(t *testing.T) {
 // literals pass, and a name written with an escape inside one literal is refused, from a `query=`
 // field and from an `--input` body alike.
 func TestGhJSONGraphQLEndpointSpellingsReadOneFieldAtATime(t *testing.T) {
-	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	escaped := graphQLMutation("the "+strings.Replace(leakguardtest.PairName, "l", `\u006c`, 1)+" and the "+leakguardtest.PairWord, "a clean body")
 	refusedWhole(t, apart)
@@ -929,7 +916,6 @@ func TestGhJSONGraphQLEndpointSpellingsReadOneFieldAtATime(t *testing.T) {
 // escape inside one literal is refused. Standard input named by `-F <name>=@-` for any other field
 // stays text GitHub stores as it stands.
 func TestGhJSONGraphQLQueryOnStandardInputReadsOneFieldAtATime(t *testing.T) {
-	t.Parallel()
 	apart := graphQLMutation("the "+leakguardtest.PairName+" notes", "a "+leakguardtest.PairWord+" aside")
 	escaped := graphQLMutation("the "+strings.Replace(leakguardtest.PairName, "l", `\u006c`, 1)+" and the "+leakguardtest.PairWord, "a clean body")
 	refusedWhole(t, apart)

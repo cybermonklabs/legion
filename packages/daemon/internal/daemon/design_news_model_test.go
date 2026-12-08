@@ -143,16 +143,8 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 	var mu sync.Mutex
 	counts := map[string]int{}
 	var ambiguous newsModelAmbiguity
-	// Each seed runs beside the others on a rig of its own (newNewsPathRig), after its parent's
-	// function has returned, so the totals are logged once every seed has ended.
-	t.Cleanup(func() {
-		mu.Lock()
-		defer mu.Unlock()
-		t.Logf("%d seeds of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
-	})
 	for _, seed := range seeds {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
-			t.Parallel()
 			m := newNewsModel(t, seed)
 			m.drive(steps)
 			m.quiesce()
@@ -165,6 +157,7 @@ func TestTheNewsRecordHoldsToWhatTheHolderWasReallyTold(t *testing.T) {
 			ambiguous.add(m.ambiguity)
 		})
 	}
+	t.Logf("%d seeds of %d steps; steps run: %v; %s", len(seeds), steps, counts, ambiguous)
 }
 
 // newsModelCISeed is the seed the model test runs where no variable names one. Its 40 steps reach

@@ -75,15 +75,12 @@ var keptShortRegressionSeeds = []int64{1, 4, 7, 8, 14, 19, 21, 22, 25, 27, 29, 3
 // the ones worth paying for every time.
 func TestKeptDecisionsRegressionSeeds(t *testing.T) {
 	t.Parallel()
-	// Each seed's run has a database of the test's pool that it holds alone while it runs
-	// (keptSeedPool), and a runtime and state directory of its own (newKeptRunOn), so the seeds run
-	// in parallel, with each other and with the other kept-decision seed tests.
-	databases := newKeptSeedPool(t, daemonTestParallelism)
+	// Each seed's run has a database, runtime and state directory of its own (newKeptRun), so the
+	// seeds run in parallel, with each other and with the other kept-decision seed tests.
 	for _, seed := range keptLongRegressionSeeds {
 		t.Run(fmt.Sprintf("seed-%d-at-300-steps", seed), func(t *testing.T) {
 			t.Parallel()
-			slot := databases.checkout(t)
-			run := newKeptRunOn(t, slot.open(t), seed, 300)
+			run := newKeptRun(t, seed, 300)
 			if seek := keptFaultSeek(seed); seek != nil {
 				seek(run)
 			}
@@ -91,19 +88,16 @@ func TestKeptDecisionsRegressionSeeds(t *testing.T) {
 			run.quiesce()
 			run.held()
 			run.report()
-			slot.giveBack(t, run)
 		})
 	}
 	for _, seed := range keptShortRegressionSeeds {
 		t.Run(fmt.Sprintf("seed-%d", seed), func(t *testing.T) {
 			t.Parallel()
-			slot := databases.checkout(t)
-			run := newKeptRunOn(t, slot.open(t), seed, keptPropertySteps)
+			run := newKeptRun(t, seed, keptPropertySteps)
 			run.drive()
 			run.quiesce()
 			run.held()
 			run.report()
-			slot.giveBack(t, run)
 		})
 	}
 }
@@ -146,15 +140,13 @@ func keptFaultSeek(seed int64) func(*keptRun) {
 // This test runs each at 300 steps and fails any whose marker does not fire.
 func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 	t.Parallel()
-	databases := newKeptSeedPool(t, daemonTestParallelism)
 	for _, tc := range keptFaultSeeds {
 		t.Run(fmt.Sprintf("seed-%d", tc.seed), func(t *testing.T) {
 			t.Parallel()
 			if !slices.Contains(keptLongRegressionSeeds, tc.seed) {
 				t.Fatalf("seed %d is not in keptLongRegressionSeeds", tc.seed)
 			}
-			slot := databases.checkout(t)
-			run := newKeptRunOn(t, slot.open(t), tc.seed, 300)
+			run := newKeptRun(t, tc.seed, 300)
 			tc.seek(run)
 			run.drive()
 			run.quiesce()
@@ -165,7 +157,6 @@ func TestEachKeptFaultSeedReachesTheStateOfItsFault(t *testing.T) {
 			if reached == 0 {
 				t.Fatalf("seed %d: %s reached 0 times; the seed does not reach the state of its fault", tc.seed, tc.fault)
 			}
-			slot.giveBack(t, run)
 		})
 	}
 }

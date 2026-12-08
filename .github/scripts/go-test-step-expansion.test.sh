@@ -165,9 +165,8 @@ print(sum(1 for tail in tails for words, _ in [ex.go_command(tail)]
           if len(words) > 1 and words[0] == "go" and words[1] == "test"))' "$file")
 check "$file pipes into a go test line this reader reads, under its variables and its wrapper" "$(is "$found" "1")"
 
-# A `-skip` line of this repository is daemon-go's plain step (its race step carried one too until
-# its legs left the plugin-pack tests out of their -run instead), and the rule expands
-# packages/daemon, so the space form below is reachable from a real step and the equals form
+# The one `-skip` line of this repository is daemon-go's race step, and the rule expands
+# packages/daemon now, so the space form below is reachable from a real step and the equals form
 # from none, which is why this case holds both. The parse is what these cases hold: measured at
 # b9e4127d0d78, `-skip '<pattern>'` left the pattern in the command's packages, where `go list`
 # refuses it as a malformed import path and the whole run stops at exit 2 naming a `go list`

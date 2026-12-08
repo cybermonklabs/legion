@@ -18,7 +18,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testtmp"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // PoolImage is ghcr.io/cybermonklabs/legion/ci, the copy of PgBouncer 1.25.2 (.github/ci-images.yaml),
@@ -248,7 +247,6 @@ func socketURL(user, password, database, socketDir, port string) (string, error)
 // pool's socket is in, a space and a `+` in its name included, to the pool's port and to the login
 // and database it was given, a password with a space and a `+` included.
 func TestThePoolURLReadsBackToItsSocketDirectory(t *testing.T) {
-	t.Parallel()
 	const dir, password = "/tmp/a pool+dir/lg1", "p@ss word+"
 	address, err := poolURL("postgres", password, "db", dir)
 	if err != nil {
@@ -268,7 +266,6 @@ func TestThePoolURLReadsBackToItsSocketDirectory(t *testing.T) {
 // refused by a message that names pgx's split of host=, and the split itself is still pgx's: it
 // reads the directory, percent-encoded, as more than one host.
 func TestThePoolURLRefusesASocketDirectoryWithAComma(t *testing.T) {
-	t.Parallel()
 	const dir = "/tmp/a,b/lg1"
 	if _, err := poolURL("postgres", "pw", "db", dir); err == nil || !strings.Contains(err.Error(), "pgx splits a URL's host= at each comma") {
 		t.Fatalf("poolURL(%q) = %v; want a refusal naming pgx's split of host= at a comma", dir, err)
@@ -296,7 +293,6 @@ func poolUser(uid, gid int) (string, error) {
 // TestThePoolRefusesToRunAsRoot: the pool's user is the test's own, and root is refused by a
 // message that names PgBouncer's own refusal.
 func TestThePoolRefusesToRunAsRoot(t *testing.T) {
-	t.Parallel()
 	if user, err := poolUser(1001, 118); err != nil || user != "1001:118" {
 		t.Fatalf("poolUser(1001, 118) = %q, %v; want 1001:118", user, err)
 	}
@@ -334,11 +330,9 @@ type poolTarget struct {
 }
 
 // startPool starts PgBouncer 1.25.2 (PoolImage) with docker in front of the server target names,
-// set up as settings says, and answers it as docker started it, before it answers a connection:
-// its ready waits until a connection through it opens (poolURL reaches a database through it) and
-// answers the directory of its unix socket, so a test that starts several pools, or a pool beside
-// other work of its own, waits for them side by side. The container is removed when the test
-// ends, and its removal is registered before docker runs (runContainer).
+// set up as settings says, and answers the directory of the pool's unix socket, once a connection
+// through it has opened (poolURL reaches a database through it). The container is removed when the
+// test ends, and its removal is registered before docker runs (runContainer).
 //
 // The pool listens on a unix socket alone, in a directory of the test's own (testtmp.Dir) that
 // docker mounts into the container, and on no TCP port. A port is the machine's: one the test
@@ -357,7 +351,7 @@ type poolTarget struct {
 // configuration reaches it through its environment, never its command line, so no process list
 // holds a password. It runs with 1 CPU and 256 MiB, as docs/testing.md asks of every container a
 // test starts.
-func startPool(t *testing.T, docker string, target poolTarget, settings pool) startingPool {
+func startPool(t *testing.T, docker string, target poolTarget, settings pool) string {
 	t.Helper()
 	socketDir := testtmp.Dir(t, ".s.PGSQL."+poolPort)
 	address, err := poolURL(target.users[0][0], target.users[0][1], target.ready, socketDir)
@@ -400,30 +394,18 @@ func startPool(t *testing.T, docker string, target poolTarget, settings pool) st
 	name := runContainer(t, docker, "legion-ompsessions-pool", "the pool", []string{"POOL_CONFIG=" + config, "POOL_USERS=" + strings.Join(users, "\n")},
 		append(args, "-e", "POOL_CONFIG", "-e", "POOL_USERS", "--entrypoint", "sh", PoolImage, "-c",
 			`printf "%s\n" "$POOL_USERS" > /tmp/userlist.txt && printf "%s" "$POOL_CONFIG" > /tmp/pgbouncer.ini && exec pgbouncer /tmp/pgbouncer.ini`)...)
-	return startingPool{docker: docker, name: name, socketDir: socketDir, address: address}
+	awaitConnection(t, docker, name, "the pool", address)
+	return socketDir
 }
 
-// startingPool is a pool startPool started: the docker that runs it, the name of its container,
-// the directory of its unix socket, and the URL through it that ready opens a connection to.
-type startingPool struct{ docker, name, socketDir, address string }
-
-// ready waits until a connection through the pool opens, for at most containerReadiness
-// (awaitConnection), and answers the directory of the pool's unix socket.
-func (p startingPool) ready(t *testing.T) string {
-	t.Helper()
-	awaitConnection(t, p.docker, p.name, "the pool", p.address)
-	return p.socketDir
-}
-
-// poolsInFrontOf starts a PgBouncer 1.25.2 (startPool) in front of the server direct names for each
-// of settings, set up as it says, all at once, and answers in settings' order the URL that reaches
-// direct's database through each, once each answers a connection. Each has one wildcard
-// [databases] entry, which serves every database on the server under its own name, and an
-// auth_file that holds the one login direct names, so a login that is no superuser, such as a
-// Legion pod's test login, signs in as well as CI's postgres. Each reaches the server as the test
-// does, with localhost read as 127.0.0.1 (PgBouncer tries every address a name resolves to, and a
-// server published on IPv4 alone refuses the connections it sends to ::1).
-func poolsInFrontOf(t *testing.T, docker, direct string, settings ...pool) []string {
+// poolInFrontOf starts PgBouncer 1.25.2 (startPool) in front of the server direct names, set up as
+// settings says, and answers the URL that reaches direct's database through it. One wildcard
+// [databases] entry serves every database on the server under its own name, and the pool's
+// auth_file holds the one login direct names, so a login that is no superuser, such as a Legion
+// pod's test login, signs in as well as CI's postgres. The pool reaches the server as the test does,
+// with localhost read as 127.0.0.1 (PgBouncer tries every address a name resolves to, and a server
+// published on IPv4 alone refuses the connections it sends to ::1).
+func poolInFrontOf(t *testing.T, docker, direct string, settings pool) string {
 	t.Helper()
 	server, err := pgconn.ParseConfig(direct)
 	if err != nil {
@@ -436,20 +418,13 @@ func poolsInFrontOf(t *testing.T, docker, direct string, settings ...pool) []str
 	if host == "localhost" {
 		host = "127.0.0.1"
 	}
-	target := poolTarget{host: host, port: server.Port, auth: "scram-sha-256", users: [][2]string{{server.User, server.Password}}, ready: server.Database}
-	starting := make([]startingPool, len(settings))
-	for i, setting := range settings {
-		starting[i] = startPool(t, docker, target, setting)
+	socketDir := startPool(t, docker, poolTarget{host: host, port: server.Port, auth: "scram-sha-256",
+		users: [][2]string{{server.User, server.Password}}, ready: server.Database}, settings)
+	address, err := poolURL(server.User, server.Password, server.Database, socketDir)
+	if err != nil {
+		t.Fatal(err)
 	}
-	addresses := make([]string, len(starting))
-	for i, started := range starting {
-		address, err := poolURL(server.User, server.Password, server.Database, started.ready(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		addresses[i] = address
-	}
-	return addresses
+	return address
 }
 
 // runContainer starts a container of the test's own, named from prefix, with docker run -d and
@@ -478,32 +453,33 @@ func runContainer(t *testing.T, docker, prefix, what string, env []string, args 
 	return name
 }
 
-// awaitConnection waits until a connection to address opens, asking every 500 ms for at most
-// containerReadiness (testwait.Holds), and fails the test with the log of the container name, which
-// serves it, where the container exits first or the bound passes; what names the server in the
-// failure.
+// awaitConnection waits until a connection to address opens, for at most containerReadiness, and
+// fails the test with the log of the container name, which serves it, where the container exits
+// first or the bound passes; what names the server in the failure.
 func awaitConnection(t *testing.T, docker, name, what, address string) {
 	t.Helper()
 	logs := func() string {
 		out, _ := exec.Command(docker, "logs", name).CombinedOutput()
 		return string(out)
 	}
-	var err error
-	if !testwait.Holds(containerReadiness, 500*time.Millisecond, func() bool {
+	deadline := time.Now().Add(containerReadiness)
+	for {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		var conn *pgx.Conn
-		if conn, err = pgx.Connect(ctx, address); err == nil {
+		conn, err := pgx.Connect(ctx, address)
+		if err == nil {
 			_ = conn.Close(ctx)
-			return true
+			cancel()
+			return
 		}
+		cancel()
 		running, _ := exec.Command(docker, "container", "inspect", "-f", "{{.State.Running}}", name).Output()
 		if strings.TrimSpace(string(running)) != "true" {
 			t.Fatalf("%s's container %s exited before it answered a connection (%v); its log:\n%s", what, name, err, logs())
 		}
-		return false
-	}) {
-		t.Fatalf("%s in container %s answered no connection within %s (%v); its log:\n%s", what, name, containerReadiness, err, logs())
+		if time.Now().After(deadline) {
+			t.Fatalf("%s in container %s answered no connection within %s (%v); its log:\n%s", what, name, containerReadiness, err, logs())
+		}
+		time.Sleep(500 * time.Millisecond)
 	}
 }
 
@@ -526,25 +502,23 @@ func awaitConnection(t *testing.T, docker, name, what, address string) {
 //     setting, to the second;
 //   - and the package's own client, which passes every leg.
 //
-// The test starts the three pools itself with docker, all at once (poolsInFrontOf). A pod has no
-// docker, so in a pod the test skips, saying so, and its pooled legs run in CI's daemon-go job,
-// where the test fails rather than skips without docker (dockerFor). Every other test of the
-// package runs in a pod as usual.
+// The test starts the pools itself with docker (poolInFrontOf). A pod has no docker, so in a pod the
+// test skips, saying so, and its pooled legs run in CI's daemon-go job, where the test fails
+// rather than skips without docker (dockerFor). Every other test of the package runs in a pod as
+// usual.
 func TestEveryPoolPinsItsSearchPath(t *testing.T) {
-	t.Parallel()
 	// The database first: a host with no LEGION_TEST_PG_DSN skips here, as every test that needs
 	// a database does. Where there is one and no docker, the test skips outside CI and fails on
 	// GitHub Actions (dockerFor).
 	direct := testdb.PlainDatabase(t, "legion_ompsessions_pin")
 	docker := dockerFor(t, noDocker)
 	ctx := context.Background()
-	pools := poolsInFrontOf(t, docker, direct, fresh, reusing, sessionMode)
-	throughFresh, throughReusing, throughSessionMode := pools[0], pools[1], pools[2]
+	throughFresh, throughReusing := poolInFrontOf(t, docker, direct, fresh), poolInFrontOf(t, docker, direct, reusing)
 
 	if failure := modeFailure(ctx, throughFresh); failure != "" {
 		t.Fatalf("the fresh pool: %s", failure)
 	}
-	if failure := modeFailure(ctx, throughSessionMode); failure == "" {
+	if failure := modeFailure(ctx, poolInFrontOf(t, docker, direct, sessionMode)); failure == "" {
 		t.Fatal("control: modeFailure found a pool in session mode in transaction mode, so it cannot tell the fresh pool's mode")
 	} else {
 		t.Logf("control: a pool in session mode: %s", failure)
@@ -604,7 +578,6 @@ func TestEveryPoolPinsItsSearchPath(t *testing.T) {
 // first line of the message it wants, since `go test -v` indents the lines after it. The two cases
 // of the pin check with a database need one themselves, and skip without it.
 func TestThePinCheckSkipsWithoutADatabaseOrDockerAndFailsWithoutDockerOnCI(t *testing.T) {
-	t.Parallel()
 	const pinTest, leftTest = "TestEveryPoolPinsItsSearchPath", "TestTheClientHoldsUnderEveryLeftSetting"
 	firstLine := func(message string) string {
 		line, _, _ := strings.Cut(message, "\n")

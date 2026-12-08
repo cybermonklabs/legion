@@ -80,7 +80,6 @@ func daemonKeyServed(t *testing.T, body []byte, key string) (json.RawMessage, bo
 // operator's `legion state`, and Dispatch, which reads the sequence, the store id and the run to
 // line the body up with the state events — are served the three keys as the source answered them.
 func TestTheStateSeqIsStrippedBelowItsContract(t *testing.T) {
-	t.Parallel()
 	full := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(shapedAnswersContract-1))
 	want, carried := stateSeqServed(t, full)
 	wantID, wantRun := stateIDServed(t, full), stateRunServed(t, full)
@@ -126,7 +125,6 @@ func TestTheStateSeqIsStrippedBelowItsContract(t *testing.T) {
 // absent key: the pointer keeps the sequence 0 apart from the body served down, which a reader at
 // this contract takes as a daemon that serves no sequence at all.
 func TestAStateSeqOfZeroIsServedAtItsContract(t *testing.T) {
-	t.Parallel()
 	state := populatedState(t)
 	state.Daemon.StateSeq = new(int64(0))
 	body := stateFrom(t, state, statePodAddr+":41000", podClaims(entryNumber(stateSeqContract)))
@@ -138,7 +136,6 @@ func TestAStateSeqOfZeroIsServedAtItsContract(t *testing.T) {
 // The body a pod below the contract is served is a copy: the next caller of the same daemon, in no
 // pod, is served the state as the source answered it, sequence, store and run and all.
 func TestTheStateServedToAPodBeforeTheStateSeqContractLeavesTheNextCallersStateWhole(t *testing.T) {
-	t.Parallel()
 	handler := stateServer(t, populatedState(t), podClaims(shapedAnswersContract-1))
 
 	behind := stateAsked(t, handler, statePodAddr+":41000")
@@ -156,7 +153,6 @@ func TestTheStateServedToAPodBeforeTheStateSeqContractLeavesTheNextCallersStateW
 // daemon's own contract, and a caller at this contract is served the sequence. The bound fails
 // where the entry's file registers no entry, which entryNumber numbers above that contract.
 func TestTheStateSeqEntryIsNumberedAtOrBelowTheDaemonsOwnContract(t *testing.T) {
-	t.Parallel()
 	added := entryNumber(stateSeqContract)
 	if added > DaemonAPIVersion() {
 		t.Fatalf("entryNumber(stateSeqContract) = %d, above DaemonAPIVersion %d: no caller could be served the key",

@@ -50,7 +50,6 @@ func heldReviewerSteps(t *testing.T, aHeld bool, retried claim.Agent) (*harness,
 // since reviewer-2 works b's step, and the retry of reviewer-2 names no task while two are held and
 // is refused TASK_REQUIRED.
 func TestARetryOfAClaimRetriesTheHeldTaskOfItsStep(t *testing.T) {
-	t.Parallel()
 	retry := func(t *testing.T, aHeld bool, retried claim.Agent) (int, string, []intake.Fact, map[string]record.PlanTask) {
 		t.Helper()
 		h, facts, token := heldReviewerSteps(t, aHeld, retried)

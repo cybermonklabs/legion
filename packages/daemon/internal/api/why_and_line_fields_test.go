@@ -109,7 +109,6 @@ func fieldNames(fields map[string]string) []string {
 // zeroed but the encoder still wrote would pass a reader of the struct and fail a reader of its
 // keys, and it is the keys a plugin's schema meets.
 func TestWaitingLineContractBands(t *testing.T) {
-	t.Parallel()
 	state := whyAndLineFieldsState()
 	full := lineFieldsOf(t, *state.Issues["LEGION-20"].WaitingLine)
 	for _, name := range []string{"partPlace", "holdsSlot", "reason"} {
@@ -200,7 +199,6 @@ func TestWaitingLineContractBands(t *testing.T) {
 // between the two is the whole reason the second strip exists: a caller there is served the
 // field the earlier contract describes and no field of this one.
 func TestWhyAndLineFieldsContractIsTheContractThatAddedThem(t *testing.T) {
-	t.Parallel()
 	const addedWhyAndLineFields = 85
 	if whyAndLineFieldsContract != addedWhyAndLineFields {
 		t.Fatalf("whyAndLineFieldsContract = %d, want %d, the contract whose entry in version.go added each issue's answer and the waiting line's own fields",

@@ -32,7 +32,6 @@ const (
 // under refs/remotes/origin/. The destination holds only the commit before it, so the real push
 // reads the commit and is refused. A push to the rehearsal itself reads none of what it holds.
 func TestACommitARehearsalHoldsIsReadAtThePushToTheDestination(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name, remote, tracked string
 		pushURL               bool
@@ -78,7 +77,6 @@ func TestACommitARehearsalHoldsIsReadAtThePushToTheDestination(t *testing.T) {
 // a different repository's fetch, even under refs/remotes/origin/. The commit here adds a line
 // the rules refuse. The destination's main is at the commit before it.
 func TestOnlyWhatTheDestinationAdvertisesHoldsACommit(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name, tracked string
 		passes        bool
@@ -172,7 +170,6 @@ func TestOnlyWhatTheDestinationAdvertisesHoldsACommit(t *testing.T) {
 // commit. A URL that only the clone's insteadOf can reach fails rather than counting as empty, and
 // an empty URL fails rather than reading the clone's own refs.
 func TestTheReadOfWhatTheDestinationHoldsIsMadeOutsideTheClone(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name                                 string
 		gitDir, relative, unreachable, empty bool
@@ -241,7 +238,6 @@ func TestTheReadOfWhatTheDestinationHoldsIsMadeOutsideTheClone(t *testing.T) {
 // would follow it to a decoy that holds the refused commit. The destination holds only the
 // preceding commit, so the push is read and refused.
 func TestTheReadOfWhatTheDestinationHoldsReadsNoConfigurationButItsCommandLine(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name string
 		env  func(dir string, config func(string) string, key, value string) []string
@@ -299,7 +295,6 @@ func TestTheReadOfWhatTheDestinationHoldsReadsNoConfigurationButItsCommandLine(t
 // The destination is local, so Git never uses the helper. The read ignores the other helpers
 // named in the environment, and the push's new commit is read and refused.
 func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLine(t *testing.T) {
-	t.Parallel()
 	_, req := pushOverHeldBase(t)
 	bin, record := t.TempDir(), filepath.Join(t.TempDir(), "record")
 	writeProgram(t, bin, "git", recordsItsCall(record)+"exec "+shQuote(fixturegit.CompiledGit(t))+" \"$@\"\n")
@@ -351,7 +346,6 @@ func TestTheReadOfWhatTheDestinationHoldsCarriesThePodsCredentialOnItsCommandLin
 // variables outside the transport subset. The stand-in records argv and env without networking or
 // running the helper.
 func TestHeldReadTransportEnvironment(t *testing.T) {
-	t.Parallel()
 	airlock := "http://" + cipheraddr.AirlockProxyUser + ":placeholder@broker.internal.example:13381"
 	const (
 		directoryPlaceholder = cipheraddr.PlaceholderPrefix + "directory-not-a-secret"
@@ -528,7 +522,6 @@ var heldCredentialedURL = "https://" + heldURLUserinfo + "@github.com/" + theRep
 // query, even when the URL is also the remote's name and Git quotes it on standard error.
 // The stand-in fails the URL reads and runs the real Git for everything else.
 func TestAFailedReadNamesItsURLWithoutItsCredential(t *testing.T) {
-	t.Parallel()
 	queriedURL := theURL + "?access_token=" + theToken
 	for _, tc := range []struct{ name, remote, url string }{
 		{"a push to a remote", "origin", heldCredentialedURL},
@@ -557,7 +550,7 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // the caller's context has no deadline. The stand-in never answers ls-remote but runs the real
 // Git for all other calls. The setup failure names the URL without its credential and Git's stop.
 func TestAReadOfWhatTheDestinationHoldsThatDoesNotAnswerEndsAtItsBound(t *testing.T) {
-	t.Parallel()
+	shorten(t, &heldReadBound, 2*time.Second)
 	_, req := pushOverHeldBase(t)
 	req.URL = heldCredentialedURL
 	guard := gitFirst(t, `case " $* " in
@@ -565,7 +558,6 @@ func TestAReadOfWhatTheDestinationHoldsThatDoesNotAnswerEndsAtItsBound(t *testin
 esac
 exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 `)
-	guard.opts.heldReadBound = 2 * time.Second
 	ctx, cancel := context.WithCancel(context.Background())
 	t.Cleanup(cancel)
 	var err error
@@ -577,7 +569,7 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 		Err: errors.New("git ls-remote " + redact.URLCredentials(req.URL) + ": git ran ")}).Error()
 	says(t, failed, strings.TrimSpace(want), "and was stopped by its bound")
 	if got := stopBound(t, err); got > 2 {
-		t.Errorf("git was stopped by a bound of %d s, want at most %s", got, guard.opts.heldReadBound)
+		t.Errorf("git was stopped by a bound of %d s, want at most %s", got, heldReadBound)
 	}
 	wantNoHeldCredential(t, failed)
 }
@@ -589,7 +581,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // turn, but the commit must still be read and refused. The head's full SHA-256 ID counts as held,
 // so the same push passes.
 func TestALineOfTheDestinationsRefsWhoseFieldIsNoObjectIDHoldsNothing(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name           string
 		field          func(string) string
@@ -650,7 +641,6 @@ exec `+shQuote(fixturegit.CompiledGit(t))+` "$@"
 // later branch points to a commit the clone lacks. Whether the push moves main or later, it
 // must read and refuse the push's own commit without fetching the missing one.
 func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
-	t.Parallel()
 	for _, tc := range []struct {
 		name    string
 		atLater bool
@@ -721,7 +711,6 @@ func TestTheReadOfWhatTheDestinationHoldsFetchesNothing(t *testing.T) {
 // even when the destination advertises no refs. A missing remote side holds nothing, so the
 // ancestral commit with the refused line is read. The pushed tip itself names nothing private.
 func TestAnUpdatesRemoteSideHoldsWhatTheCloneHas(t *testing.T) {
-	t.Parallel()
 	basePush := aPushOf(t, map[string]string{"held.md": heldLine})
 	other := aPushOf(t, map[string]string{"README.md": "one\n"})
 	fixture := fixturegit.Isolated(t, t.TempDir())

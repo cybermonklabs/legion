@@ -8,7 +8,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/execfile"
 	"github.com/sjawhar/legion/daemon/internal/fixturegit"
 	"github.com/sjawhar/legion/daemon/internal/leakguard/leakguardtest"
 )
@@ -242,7 +241,7 @@ if [[ $git_dir && -d $git_dir/objects ]]; then
     done >> "$record/object-types"
 fi
 ` + afterFetch + "\nexit \"$status\"\n"
-	if err := execfile.Write(filepath.Join(h.bin, "git"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(h.bin, "git"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -257,7 +256,7 @@ func (h *forkHarness) stubCurl(t *testing.T, answer []byte, hook string) {
 	}
 	script := "#!/usr/bin/env bash\n" + recordForkCall(filepath.Join(h.root, "curl-calls")) +
 		"cat > \"$record/stdin\"\n" + hook + "\nexec cat " + shQuote(body) + "\n"
-	if err := execfile.Write(filepath.Join(h.bin, "curl"), []byte(script), 0o700); err != nil {
+	if err := os.WriteFile(filepath.Join(h.bin, "curl"), []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -347,7 +346,6 @@ func (h *forkHarness) publishParentMain(t *testing.T) string {
 // TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld checks an annotated tag, a missing
 // main tip, and the union of destination and parent history. A line in the push itself still refuses it.
 func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
-	t.Parallel()
 	const host = leakguardtest.RulesHost
 	t.Run("a tag of the parent that the clone has", func(t *testing.T) {
 		h := newForkHarness(t)
@@ -411,7 +409,6 @@ func TestAPushToAForkCountsWhatItsPublicParentsTipsReachAsHeld(t *testing.T) {
 // TestTheParentsMissingTipsAreFetchedAsCommitsOnly checks that the fetch requests commits only
 // and uses neither an alternate nor negotiation tips. The scratch stores commits, not trees or blobs.
 func TestTheParentsMissingTipsAreFetchedAsCommitsOnly(t *testing.T) {
-	t.Parallel()
 	h := newForkHarness(t)
 	h.commit(t, h.clone, "parent-base.md", "the parent's push base names "+leakguardtest.RulesHost+"\n")
 	tip := h.publishParentMain(t)

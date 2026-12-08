@@ -14,6 +14,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
 
+// newMemoryGuard builds the pod's memory guard from the classifier, the sink and the log the
+// launcher gives it (serveMemoryGuard). It is memoryguard.New, held in a package variable so that a
+// test can point the guard the launcher built at a fake /proc, cgroup directory, clock and
+// Signaler, which memoryguard.Config takes, and keep the classifier and the sink the launcher gave
+// it.
+var newMemoryGuard = memoryguard.New
+
+// newGuest builds a microVM pod's guest watch from the classifier, the sink and the log the
+// launcher gives it (serveMemoryGuard). It is memoryguard.NewGuest, held in a package variable as
+// newMemoryGuard is, so that a test can point the watch the launcher built at a fake /proc, cgroup
+// directory and clock.
+var newGuest = memoryguard.NewGuest
+
 // guestSessionDrain is the guest watch's SessionDrain: how long after a role's session process
 // leaves /proc a SIGKILL the role's processes show can still be its role-init's. The guest watch
 // runs in a microVM pod, whose role-init is the child subreaper of the role's processes rather
@@ -39,7 +52,7 @@ const guestSessionDrain = roleNamespaceDrain + time.Second
 // role-init's kill to land.
 func controllerSessionDrain(stopGrace time.Duration) time.Duration { return stopGrace + time.Second }
 
-// firstProcess is whether this launcher is its container's first process, PID 1 of the
+// containerInit is whether this launcher is its container's first process, PID 1 of the
 // container's PID namespace, the one rule that also starts the orphan reaper (Run). Either form's
 // classifier holds only there: PID 1 sees every process of the container and owns each one no
 // role-init does (in the controller's pod, every one), the test database's postmaster is
@@ -48,37 +61,9 @@ func controllerSessionDrain(stopGrace time.Duration) time.Duration { return stop
 // classifier knows nothing of, and would end them. The clone's git lock sweep runs behind the same
 // rule (serveGitLockSweep), since a pass removes a lock no process it sees holds open, and so
 // does the pod's cache trimmer (serveVolumeTrim), since a sweep may delete a cache entry that no
-// process it sees is using. A test of the guard, of the sweep or of the trimmer stands its test
-// process in for PID 1 through containerInit, which a pod's launcher leaves nil.
-func (c Config) firstProcess() bool {
-	if c.containerInit != nil {
-		return c.containerInit()
-	}
-	return os.Getpid() == 1
-}
-
-// buildMemoryGuard builds the pod's memory guard from the classifier, the sink and the log the
-// launcher gives it (serveMemoryGuard): memoryguard.New, or newMemoryGuard where a test sets it, so
-// that a test can point the guard its own launcher built at a fake /proc, cgroup directory, clock
-// and Signaler, which memoryguard.Config takes, and keep the classifier and the sink the launcher
-// gave it.
-func (c Config) buildMemoryGuard(guard memoryguard.Config) *memoryguard.Guard {
-	if c.newMemoryGuard != nil {
-		return c.newMemoryGuard(guard)
-	}
-	return memoryguard.New(guard)
-}
-
-// buildGuest builds a microVM pod's guest watch from the classifier, the sink and the log the
-// launcher gives it (serveMemoryGuard): memoryguard.NewGuest, or newGuest where a test sets it, as
-// buildMemoryGuard builds the guard, so that a test can point the watch its own launcher built at a
-// fake /proc, cgroup directory and clock.
-func (c Config) buildGuest(guest memoryguard.GuestConfig) *memoryguard.Guest {
-	if c.newGuest != nil {
-		return c.newGuest(guest)
-	}
-	return memoryguard.NewGuest(guest)
-}
+// process it sees is using. It is a package variable so that a test of the guard, of the sweep
+// or of the trimmer can stand its test process in for PID 1.
+var containerInit = func() bool { return os.Getpid() == 1 }
 
 // maxWaitingMemoryKills is the most reports of the guard's kills a role keeps while no connection
 // can carry them. A role whose daemon stays away does not make PID 1 hold a report for every kill
@@ -106,7 +91,7 @@ const maxWaitingMemoryKills = 32
 // controller's pod runs with memoryguard.Config.IssuePod false, in either form, and an issue pod's
 // with it true, so the rules an issue pod's guard alone has never reach the controller's.
 //
-// The watch runs only where the launcher is the container's first process (firstProcess). Any
+// The watch runs only where the launcher is the container's first process (containerInit). Any
 // other launcher logs one line, through its form's writer, and runs none: no manager then holds a
 // guard, so serve hands no settings on and no report is ever queued.
 //
@@ -140,7 +125,7 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	if !singleRole {
 		logf = managers[0].log.linef
 	}
-	if !cfg.firstProcess() {
+	if !containerInit() {
 		logf("launcher: memory guard: off reason=the launcher is pid %d, not the container's first process, so it neither sees nor owns every process of the container",
 			os.Getpid())
 		close(done)
@@ -175,9 +160,9 @@ func serveMemoryGuard(ctx context.Context, cfg Config, managers []*manager, pids
 	var watch func(context.Context)
 	if cfg.runsGuest() {
 		logf("launcher: memory guard: off reason=the pod runs in a microVM, whose own kernel stops one process")
-		watch = cfg.buildGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
+		watch = newGuest(memoryguard.GuestConfig{Classify: classify, Sink: sink, Logf: logf, SessionDrain: drain}).Run
 	} else {
-		guard := cfg.buildMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
+		guard := newMemoryGuard(memoryguard.Config{Classify: classify, Sink: sink, Logf: logf, Start: start, IssuePod: !controllerPod})
 		for _, m := range managers {
 			m.memoryGuard = guard
 		}

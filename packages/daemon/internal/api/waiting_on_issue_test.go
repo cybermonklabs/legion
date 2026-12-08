@@ -33,7 +33,6 @@ func waitingOnIssueMember() Issue {
 // every other field of the member and every member of another kind as they are; a caller at the
 // contract is served the word. The state the source answered keeps the word for the next caller.
 func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
-	t.Parallel()
 	state := whyAndLineFieldsState()
 	issues := make(map[string]Issue, len(state.Issues)+1)
 	for key, issue := range state.Issues {
@@ -80,7 +79,6 @@ func TestWaitingOnIssueKindIsServedFromItsContract(t *testing.T) {
 // daemon's own contract is never below it; it stands above whyAndLineFieldsContract, which added
 // `kind` itself, since a word cannot arrive before its field.
 func TestWaitingOnIssueContractIsTheContractThatAddedIt(t *testing.T) {
-	t.Parallel()
 	const addedWaitingOnIssue = 132
 	if waitingOnIssueContract != addedWaitingOnIssue {
 		t.Fatalf("waitingOnIssueContract = %d, want %d", waitingOnIssueContract, addedWaitingOnIssue)

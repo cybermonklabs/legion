@@ -27,7 +27,6 @@ import (
 // the shared file's first line, then the n parents' lines, then the resolution's. A file the merge
 // adds is read as a path too, so a path rule and a word in its path refuse it.
 func TestAnOctopusMergeIsReadFromItsFiles(t *testing.T) {
-	t.Parallel()
 	const host, class = leakguardtest.RulesHost, leakguardtest.RulesHostClass
 	const notes = "docs/" + leakguardtest.Word + "-notes.md"
 	for _, parents := range []int{2, 33, 52, 64, 65} {
@@ -166,7 +165,6 @@ func octopusRepo(t *testing.T, parents int, named string) (repo, base, every, de
 // shares with it is the parent's and not the merge's own. With no diff attribute the same file is
 // binary and holds no line, so that line is the merge's own. The bound here is 64 bytes.
 func TestAMergesFileAboveTheBoundRefusesThePush(t *testing.T) {
-	t.Parallel()
 	big := strings.Repeat("a line of ordinary prose\n", 4)
 	const named = "the runner answers at " + leakguardtest.RulesHost + "\n"
 	const line = "at " + leakguardtest.RulesHost

@@ -394,17 +394,11 @@ func TestARestartedDaemonReadoptsItsControllerAndLaunchesNoSecond(t *testing.T) 
 	d.stop()
 
 	rebindHeldPorts(t, &cfg)
-	// The restarted daemon's keeper reports each look (overrides.controllerKept): a look at the
-	// re-adopted claim reading launching is where a second launch would be asked for.
-	kept := &passCount{}
-	o.controllerKept = kept.pass
 	d = startDaemon(t, cfg, o)
 	testwait.Eventually(t, "the restarted daemon to supervise its controller's claim", func() bool {
 		return d.claim(token).State == string(supervise.StateLaunching)
 	})
-	orphans := len(rt.CallsOf("ReconcileOrphans"))
-	testwait.Receive(t, "two looks of the keeper after the re-adopted claim reads launching", kept.reached(kept.count()+2))
-	testwait.Eventually(t, "two orphan sweeps after it", func() bool { return len(rt.CallsOf("ReconcileOrphans")) >= orphans+2 })
+	time.Sleep(5 * o.orphanSweep)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the restart, want once", spawns)
 	}
@@ -443,10 +437,7 @@ func TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim(t *testing.T) 
 	if !released {
 		t.Fatalf("the operator's daemon never released the controller's process; runtime calls %+v", rt.Calls())
 	}
-	// Under `controller: operator` no keeper runs, and the orphan sweep is the one pass left on a
-	// timer: two of its passes, each recorded by the fake runtime, are where a relaunch would come.
-	orphans := len(rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(t, "two orphan sweeps after the boot", func() bool { return len(rt.CallsOf("ReconcileOrphans")) >= orphans+2 })
+	time.Sleep(5 * o.orphanSweep)
 	if spawns := controllerSpawns(rt, token); spawns != 1 {
 		t.Fatalf("the controller was spawned %d times across the switch, want once", spawns)
 	}
@@ -711,10 +702,7 @@ func TestASwitchedBackDaemonNeverLaunchesAControllerLaunchACrashCutShort(t *test
 	if state := d.claim(token).State; state != string(supervise.StateRetired) {
 		t.Fatalf("the controller launch a crash cut short is %s once the operator's daemon booted, want retired", state)
 	}
-	// As in TestADaemonSwitchedBackToTheOperatorStopsItsControllersClaim, two orphan sweeps after
-	// the boot's retire are where a relaunch would come.
-	orphans := len(rt.CallsOf("ReconcileOrphans"))
-	testwait.Eventually(t, "two orphan sweeps after the boot's retire", func() bool { return len(rt.CallsOf("ReconcileOrphans")) >= orphans+2 })
+	time.Sleep(5 * o.orphanSweep)
 	if spawns := controllerSpawns(rt, token); spawns != 0 {
 		t.Fatalf("the operator's daemon spawned the controller %d times, want none", spawns)
 	}

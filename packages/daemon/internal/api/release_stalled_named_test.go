@@ -31,7 +31,6 @@ import (
 // stalled too, and its answer must not say that the architect of C was notified: nothing was
 // queued on C.
 func TestAStalledReleaseNamesOnlyAnArchitectItTold(t *testing.T) {
-	t.Parallel()
 	const root, own, parent, child = "LEGION-208", "LEGION-209", "LEGION-210", "LEGION-211"
 	h := newHarness(t)
 	records := record.NewStore()

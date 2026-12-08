@@ -14,7 +14,6 @@ import (
 // to the worker's phases row under the fact's lock: 0 for a claim that took no task of an entry,
 // and 2 for the tester that took entry 2's task.
 func TestAPhaseWorkersMoveBackNamesTheEntryItsClaimServes(t *testing.T) {
-	t.Parallel()
 	const key = "LEGION-208"
 	for _, tc := range []struct {
 		name  string

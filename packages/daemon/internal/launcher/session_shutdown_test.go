@@ -69,8 +69,8 @@ func TestASessionDatabaseServesItsChildThroughTheChildsShutdownGrace(t *testing.
 			ready, result := filepath.Join(scratch, "ready"), filepath.Join(scratch, "result")
 			start := shimwire.LauncherStart{
 				ID: "start-1", Generation: 1, Argv: append([]string{self}, reentry(t, "TestLauncherTermDialer")...),
-				Env: reentryEnv(nil, launcherTermDialerEnv+"=1", "LEGION_LAUNCHER_READY="+ready, "LEGION_LAUNCHER_RESULT="+result,
-					"LEGION_LAUNCHER_SOCKET="+filepath.Join(g.generationDir(1), ompsessions.SocketName)),
+				Env: []string{launcherTermDialerEnv + "=1", "LEGION_LAUNCHER_READY=" + ready, "LEGION_LAUNCHER_RESULT=" + result,
+					"LEGION_LAUNCHER_SOCKET=" + filepath.Join(g.generationDir(1), ompsessions.SocketName)},
 			}
 			if got := g.start(start); !got.OK {
 				t.Fatalf("start result = %#v", got)

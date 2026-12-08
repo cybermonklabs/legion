@@ -1,6 +1,6 @@
 package launcher
 
-//ci:reads packages/daemon/docker/legion-testpg pgDiskRig runs it through a link of its own, whose target is pgDiskScript (../../docker/legion-testpg) made absolute
+//ci:reads packages/daemon/docker/legion-testpg pgDiskRig runs it through the link it puts on PATH, whose target is pgDiskScript (../../docker/legion-testpg) made absolute
 
 import (
 	"bufio"
@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,16 +26,12 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
-// The free bytes and the size a case's disk check reads (testPGConfig.space): a disk of INFRA's
+// The free bytes and the size a case's disk check reads (testPGDiskSpace): a disk of INFRA's
 // 20 GiB, with 512 MiB free under the floor and the floor itself at it.
 const (
 	pgDiskSize  = 20 << 30
 	pgDiskUnder = 512 << 20
 )
-
-// pgDiskCompetitorFailureEnv marks the child of TestPGDiskCompetitorStopsAPartlyStartedServer.
-// TestMain's guard keeps every LEGION_TEST_ variable, so the child reaches its own marker branch.
-const pgDiskCompetitorFailureEnv = "LEGION_TEST_PG_DISK_COMPETITOR_FAILURE"
 
 // pgDiskInitName is where, in the cluster's directory, the script's start makes a new cluster
 // before it renames it to the data directory (legion-testpg's init). The launcher never names it:
@@ -45,15 +40,13 @@ const pgDiskInitName = "data.init"
 
 // pgDiskWait bounds a wait on one reset, whose own bound is testPGResetBound: a reset that waits
 // on the lock or on a process in the cluster waits once more for its stop, its initdb and its
-// start after that wait ends.
-const pgDiskWait = testPGResetBound
+// start after that wait ends. It is that bound as the package starts, before any test shortens it.
+var pgDiskWait = testPGResetBound
 
 // pgDiskRig is one test's own PostgreSQL, served by the worker image's real legion-testpg from a
-// short directory of the test's own (testtmp: the server binds its socket there), on that socket
-// directory alone and no TCP port (legion-testpg's parse_dsn). The rig's launcher configuration
-// names the script, the rig's DSN and what each run of the script is told (Config.testPG), so
-// neither the launcher nor the script ever reaches the machine's shared server or another test's,
-// and the tests that serve a rig run beside each other.
+// short directory of the test's own (testtmp: the server binds its socket there) on a free
+// loopback port of its own. testPGServedDSN points the launcher at that port for the test's life,
+// so neither the launcher nor the script ever reaches the machine's shared server.
 type pgDiskRig struct {
 	cfg       Config
 	dir       string
@@ -61,60 +54,22 @@ type pgDiskRig struct {
 	port      int
 	superuser string
 	bin       string // the real server bin directory the script would pick
-	link      string // the script's link, which every process of a run of the script names
+	link      string // the script's link on PATH, which every process of a run of the script names
 	log       *lockedBuffer
 }
 
 // newPGDiskRig serves the test's own cluster with the script's `ensure`, as the launcher's first
 // attempt does, and stops it when the test ends. Where the machine has no server for the script to
 // run, it skips the test in one line naming what is missing, and fails it in that line under
-// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server. Its DSN
-// names PostgreSQL's own port, 5432, whatever server the machine runs there: the rig's socket is
-// in a directory of its own, and the rig binds no TCP port.
+// GITHUB_ACTIONS (skipOutsideCI): the race leg that runs this package installs the server.
 func newPGDiskRig(t *testing.T) *pgDiskRig {
 	t.Helper()
-	return newPGDiskRigOn(t, 5432)
-}
-
-// newPGDiskRigOn is newPGDiskRig whose DSN names port, the number of the rig's socket.
-func newPGDiskRigOn(t *testing.T, port int) *pgDiskRig {
-	t.Helper()
-	link := filepath.Join(t.TempDir(), testPGProgram)
+	path := t.TempDir()
+	link := filepath.Join(path, testPGProgram)
 	if err := os.Symlink(pgDiskScript(t), link); err != nil {
 		t.Fatal(err)
 	}
-	requirePGDisk(t, link)
-	superuser, err := exec.Command("id", "-un").Output()
-	if err != nil {
-		t.Fatalf("id -un: %v", err)
-	}
-	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, "sockets", ".s.PGSQL.65535.lock"))
-	r := &pgDiskRig{
-		cfg:       Config{RolesDir: filepath.Join(root, "roles"), TestPostgres: true, TestPostgresDisk: true},
-		port:      port,
-		superuser: strings.TrimSpace(string(superuser)),
-		bin:       pgDiskServerBin(t),
-		link:      link,
-		log:       &lockedBuffer{},
-	}
-	r.dir = testPGDir(r.cfg.RolesDir)
-	r.dsn = r.databaseDSN("legion_test")
-	r.cfg.testPG = testPGConfig{program: link, dsn: r.dsn}
-	t.Cleanup(func() { r.stop(t) })
-	if err := makeTestPGLog(r.cfg.RolesDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun(r.cfg)); err != nil {
-		t.Fatalf("the first ensure: %v\n%s", err, r.log)
-	}
-	return r
-}
-
-// requirePGDisk skips a test the machine has no server for script to run, in one line naming what
-// is missing, and fails it in that line under GITHUB_ACTIONS (skipOutsideCI): the race leg that
-// runs this package installs the server.
-func requirePGDisk(t *testing.T, script string) {
-	t.Helper()
+	t.Setenv("PATH", path+string(os.PathListSeparator)+os.Getenv("PATH"))
 	var missing []string
 	for _, program := range []string{"psql", "pg_isready", "flock"} {
 		if _, err := exec.LookPath(program); err != nil {
@@ -124,10 +79,35 @@ func requirePGDisk(t *testing.T, script string) {
 	if len(missing) > 0 {
 		skipOutsideCI(t, "TestPGDisk needs %s on PATH, for the real %s", strings.Join(missing, ", "), testPGProgram)
 	}
-	if out, err := exec.Command(script, "check").CombinedOutput(); err != nil {
+	if out, err := exec.Command(testPGProgram, "check").CombinedOutput(); err != nil {
 		skipOutsideCI(t, "TestPGDisk needs a PostgreSQL server under /usr/lib/postgresql/*/bin (or PGBIN) with pgvector and pg_textsearch: %s check: %v: %s",
 			testPGProgram, err, strings.Join(strings.Fields(string(out)), " "))
 	}
+	superuser, err := exec.Command("id", "-un").Output()
+	if err != nil {
+		t.Fatalf("id -un: %v", err)
+	}
+	root := testtmp.Dir(t, filepath.Join("roles", TestPGDirName, "sockets", ".s.PGSQL.65535.lock"))
+	r := &pgDiskRig{
+		cfg:       Config{RolesDir: filepath.Join(root, "roles"), TestPostgres: true, TestPostgresDisk: true},
+		port:      pgDiskFreePort(t),
+		superuser: strings.TrimSpace(string(superuser)),
+		bin:       pgDiskServerBin(t),
+		link:      link,
+		log:       &lockedBuffer{},
+	}
+	r.dir = testPGDir(r.cfg.RolesDir)
+	r.dsn = r.databaseDSN("legion_test")
+	testPGServedDSN = r.dsn
+	t.Cleanup(func() { testPGServedDSN = TestPGDSN })
+	t.Cleanup(func() { r.stop(t) })
+	if err := makeTestPGLog(r.cfg.RolesDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := runTestPG(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, ensureRun()); err != nil {
+		t.Fatalf("the first ensure: %v\n%s", err, r.log)
+	}
+	return r
 }
 
 // pgDiskScript is the worker image's legion-testpg in this repository, at the relative path from
@@ -169,6 +149,20 @@ func pgDiskServerBin(t *testing.T) string {
 	return newest
 }
 
+// pgDiskFreePort is a loopback port nothing listens on as the test starts.
+func pgDiskFreePort(t *testing.T) int {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := listener.Addr().(*net.TCPAddr).Port
+	if err := listener.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return port
+}
+
 // stop ends the test's own server wherever it runs, its data directory or a cluster set aside, so
 // nothing of the test outlives it. An immediate stop is enough for a cluster deleted next.
 func (r *pgDiskRig) stop(t *testing.T) {
@@ -191,11 +185,9 @@ func pgDiskSpace(free uint64) func(string) (uint64, uint64, error) {
 }
 
 // check runs the launcher's own disk check, the one its loop runs, with the disk reading free and
-// the reset's bound the rig's configuration names, testPGResetBound where it names none.
+// the reset's bound testPGResetBound.
 func (r *pgDiskRig) check(free uint64) {
-	cfg := r.cfg
-	cfg.testPG.space = pgDiskSpace(free)
-	checkTestPGDisk(context.Background(), cfg, r.roleLog(), &pidGuard{})
+	checkTestPGDisk(context.Background(), r.cfg, r.roleLog(), &pidGuard{}, pgDiskSpace(free), testPGResetBound)
 }
 
 // checkInBackground runs check in a goroutine of its own and answers a channel closed when it
@@ -275,9 +267,9 @@ func (r *pgDiskRig) answers(t *testing.T) {
 	}
 }
 
-// listening is whether a server accepts connections on the test's socket.
+// listening is whether a server accepts connections on the test's port.
 func (r *pgDiskRig) listening() bool {
-	return exec.Command("pg_isready", "-q", "-h", filepath.Join(r.dir, "sockets"), "-p", strconv.Itoa(r.port)).Run() == nil
+	return exec.Command("pg_isready", "-q", "-h", "127.0.0.1", "-p", strconv.Itoa(r.port)).Run() == nil
 }
 
 // resetLines are the reset lines in the container's log, behind the launcher's prefix.
@@ -336,7 +328,7 @@ func (r *pgDiskRig) assertReset(t *testing.T) string {
 // cluster, and the reset's line names the databases the old cluster held, largest first, each
 // with its owner and its size, so a role reads which harness filled the disk.
 func TestPGDiskUnderTheFloorResetsAServerThatAnswersAndNamesWhatItHeld(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.check(pgDiskUnder)
@@ -358,10 +350,9 @@ func assertHeld(t *testing.T, line string, names ...string) {
 // pgDiskNamed is the most databases a reset's line names (legion-testpg's reset_locked, most).
 const pgDiskNamed = 20
 
-// databaseDSN is the DSN's login on the test's own server, on the database name: the rig's socket
-// directory and port, and no address (legion-testpg's parse_dsn).
+// databaseDSN is the DSN's login on the test's own server, on the database name.
 func (r *pgDiskRig) databaseDSN(name string) string {
-	return fmt.Sprintf("postgres://legion_test@/%s?host=%s&port=%d", name, url.QueryEscape(filepath.Join(r.dir, "sockets")), r.port)
+	return fmt.Sprintf("postgres://legion_test@127.0.0.1:%d/%s?sslmode=disable", r.port, name)
 }
 
 // pgDiskListTimeoutVariable is the variable that sets the time limit of a reset's list of the
@@ -375,10 +366,10 @@ const pgDiskListTimeoutVariable = "LEGION_TESTPG_LIST_TIMEOUT"
 // holds pg_proc locked in an open transaction of the superuser's, so the list's query waits on
 // it, as a catalog read the server is slow to answer would, until its limit, 1 s here, cuts it.
 func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
-	r.cfg.testPG.env = append(r.cfg.testPG.env, pgDiskListTimeoutVariable+"=1s")
+	t.Setenv(pgDiskListTimeoutVariable, "1s")
 	args := append([]string{"-X", "-w"}, r.superuserSocket()...)
 	holder := exec.Command("psql", append(args, "-c", "begin", "-c", "lock table pg_proc in access exclusive mode", "-c", "select pg_sleep(600)")...)
 	out, err := holder.StdoutPipe()
@@ -421,7 +412,7 @@ func TestPGDiskAResetWhoseListIsCutByItsTimeLimitStillResetsAndSaysTheListFailed
 // A server that does not answer is reset all the same, since waiting on it would let a full disk
 // crash it again and again, and the line says it read no databases.
 func TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	r.script(t, "stop")
@@ -436,7 +427,7 @@ func TestPGDiskUnderTheFloorResetsAServerThatDoesNotAnswer(t *testing.T) {
 // server answers, is down (and is started again) or refuses the DSN's login for want of
 // connections, which the check may log.
 func TestPGDiskAtOrOverTheFloorChangesNothing(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	want := []string{"tpg_one", "tpg_two"}
@@ -499,7 +490,7 @@ func pgDiskHolder(t *testing.T, cmd *exec.Cmd) (release func()) {
 // lock, the reset waits and the databases made before it are still there, served through the DSN,
 // and once the lock is released the reset runs.
 func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	lock := filepath.Join(r.dir, ".lock")
@@ -545,7 +536,7 @@ func TestPGDiskAResetWaitsForTheStartLock(t *testing.T) {
 // data directory, as a backend's is, the reset stops the server and then waits, and the cluster
 // stays where it is, whole, until that process is gone; then the reset runs.
 func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	data := filepath.Join(r.dir, "data")
@@ -592,7 +583,7 @@ func TestPGDiskAResetMovesNothingAProcessStillHolds(t *testing.T) {
 // namespace's processes alone: with such a process there, it resets at once and names no process
 // still running in the data directory.
 func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
@@ -613,7 +604,7 @@ func TestPGDiskAResetWaitsForNoProcessOfAnotherMountNamespace(t *testing.T) {
 // immediate one: it still runs once the reset is done, and the reset serves a new empty cluster
 // at once, saying the server did not answer.
 func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and writes the package variable testPGServedDSN (newPGDiskRig).
 	requireUserNamespaces(t)
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
@@ -657,28 +648,13 @@ func TestPGDiskAResetSendsNoStopToAProcessOfAnotherMountNamespace(t *testing.T) 
 }
 
 // requireUserNamespaces skips a test whose process of another mount namespace (foreignHolder)
-// this machine cannot start, and fails it under GITHUB_ACTIONS (skipOutsideCI). The probe runs once
-// per test binary (userNamespaces), and each caller then skips or fails by what it answered, in
-// its own test.
+// this machine cannot start, and fails it under GITHUB_ACTIONS (skipOutsideCI).
 func requireUserNamespaces(t *testing.T) {
 	t.Helper()
-	userNamespaces.once.Do(func() {
-		if out, err := exec.Command("unshare", "-Urm", "true").CombinedOutput(); err != nil {
-			userNamespaces.refusal = fmt.Sprintf("unshare -Urm true: %v: %s", err, strings.TrimSpace(string(out)))
-		}
-	})
-	if userNamespaces.refusal != "" {
-		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): %s",
-			userNamespaces.refusal)
+	if out, err := exec.Command("unshare", "-Urm", "true").CombinedOutput(); err != nil {
+		skipOutsideCI(t, "TestPGDisk's process of another mount namespace needs unprivileged user namespaces, which CI's race leg 4 allows (its sysctl step): unshare -Urm true: %v: %s",
+			err, strings.TrimSpace(string(out)))
 	}
-}
-
-// userNamespaces is what the one probe of a test binary answered (requireUserNamespaces): "" where
-// the machine starts a process in user and mount namespaces of its own, and otherwise why not. The
-// machine does not change while the binary runs, so the tests that ask share one answer.
-var userNamespaces struct {
-	once    sync.Once
-	refusal string
 }
 
 // foreignHolder starts a process in a mount namespace of its own that works in a directory it
@@ -774,8 +750,8 @@ func (r *pgDiskRig) binWithInitdb(t *testing.T, initdb string) string {
 	return bin
 }
 
-// running is every process whose command line names the cluster's directory or the script's link,
-// by pid, with that command line: what of the test's own still runs, a run of the script
+// running is every process whose command line names the cluster's directory or the script's link
+// on PATH, by pid, with that command line: what of the test's own still runs, a run of the script
 // or its server. A process that ends while it is read, or whose command line is empty, as a
 // zombie's is, is not running.
 func (r *pgDiskRig) running(t *testing.T) map[int]string {
@@ -828,7 +804,7 @@ func (r *pgDiskRig) assertCutAfterTheRename(t *testing.T) string {
 // makes one, and an empty cluster served on the DSN.
 func (r *pgDiskRig) assertNextCheckServesAnEmptyCluster(t *testing.T) {
 	t.Helper()
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.bin)
+	t.Setenv("PGBIN", r.bin)
 	r.check(pgDiskSize)
 	aside := filepath.Join(r.dir, testPGSetAsideName)
 	if said := r.log.String(); !strings.Contains(said, "launcher: test database: deleted "+aside+",") {
@@ -851,11 +827,11 @@ func (r *pgDiskRig) assertNextCheckServesAnEmptyCluster(t *testing.T) {
 // directory, and the next check, over the floor or under it, deletes what was set aside and
 // serves an empty cluster on the DSN. The cut is an initdb that kills the reset's own shell.
 func TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmptyOne(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and PGBIN and writes the variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	initdb := "#!/bin/sh\n# The reset's own shell runs initdb: killing it here cuts the reset right after its rename.\nkill -KILL \"$PPID\"\nexit 1\n"
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, initdb))
+	t.Setenv("PGBIN", r.binWithInitdb(t, initdb))
 	r.check(pgDiskUnder)
 	assertHeld(t, r.assertCutAfterTheRename(t), "tpg_one", "tpg_two")
 	r.assertNextCheckServesAnEmptyCluster(t)
@@ -870,7 +846,7 @@ func TestPGDiskACheckAfterAResetCutAtItsRenameDeletesTheOldClusterAndServesAnEmp
 // the same arguments, waits until it has written PG_VERSION in the directory --pgdata names, and
 // then kills it and the reset's own shell, which runs initdb.
 func TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmptyOne(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH and PGBIN and writes the variable testPGServedDSN (newPGDiskRig).
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	initdb := "#!/bin/sh\n" +
@@ -887,7 +863,7 @@ func TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmp
 		"done\n" +
 		"kill -KILL \"$real\" \"$PPID\"\n" +
 		"exit 1\n"
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, initdb))
+	t.Setenv("PGBIN", r.binWithInitdb(t, initdb))
 	r.check(pgDiskUnder)
 	assertHeld(t, r.assertCutAfterTheRename(t), "tpg_one", "tpg_two")
 	if init := filepath.Join(r.dir, pgDiskInitName); !pgDiskExists(t, filepath.Join(init, "PG_VERSION")) {
@@ -903,26 +879,27 @@ func TestPGDiskAResetCutDuringItsInitdbLeavesNoClusterAndTheNextCheckServesAnEmp
 // lock is free at once, and the next check deletes the old cluster the reset set aside and serves
 // an empty one on the DSN.
 func TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyCluster(t *testing.T) {
-	t.Parallel()
+	// Not parallel: it sets PATH, PGBIN, testPGServedDSN (newPGDiskRig) and testPGResetBound.
 	r := newPGDiskRig(t)
 	r.makeDatabases(t, "tpg_one", "tpg_two")
 	// The server is stopped first, so the reset reaches its initdb with no stop of its own to wait
 	// on, well inside the bound.
 	r.script(t, "stop")
-	const bound = 5 * time.Second
-	r.cfg.testPG.resetBound = bound
+	bound := testPGResetBound
+	testPGResetBound = 5 * time.Second
+	t.Cleanup(func() { testPGResetBound = bound })
 	// The initdb sleeps a second at a time for ten minutes, so the process that outlasts the bound
 	// is always this shell, whose command line names the cluster's directory, and a kill of it
 	// leaves no long sleep behind.
-	r.cfg.testPG.env = append(r.cfg.testPG.env, "PGBIN="+r.binWithInitdb(t, "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 600 ]; do sleep 1; i=$((i + 1)); done\n"))
+	t.Setenv("PGBIN", r.binWithInitdb(t, "#!/bin/sh\ni=0\nwhile [ \"$i\" -lt 600 ]; do sleep 1; i=$((i + 1)); done\n"))
 	started := time.Now()
 	r.check(pgDiskUnder)
 	took := time.Since(started)
-	if cut := fmt.Sprintf("%s reset did not finish within %s", testPGProgram, bound); !strings.Contains(r.log.String(), cut) {
+	if cut := fmt.Sprintf("%s reset did not finish within %s", testPGProgram, testPGResetBound); !strings.Contains(r.log.String(), cut) {
 		t.Fatalf("the check returned after %s and its log does not say %q\n%s", took, cut, r.log)
 	}
-	if took > bound+10*time.Second {
-		t.Errorf("the check returned %s after it started, want it at the reset's bound of %s", took, bound)
+	if took > testPGResetBound+10*time.Second {
+		t.Errorf("the check returned %s after it started, want it at the reset's bound of %s", took, testPGResetBound)
 	}
 	// A SIGKILL ends each process as the kernel next runs it, so their exits get a moment; a
 	// process the kill missed would go on for the initdb's ten minutes. One that is left is killed
@@ -945,20 +922,19 @@ func TestPGDiskAResetCutByItsBoundLeavesNoProcessAndTheNextCheckServesAnEmptyClu
 	r.assertNextCheckServesAnEmptyCluster(t)
 }
 
-// stubPGDisk writes a `legion-testpg` of the test's own, program, that appends one line per call —
-// the subcommand and the free bytes, the size and the floor it was told, or `unset` — to a file,
-// calls, and answers 0. A test names it as the script of its own launcher (testPGConfig.program).
-func stubPGDisk(t *testing.T) (program, calls string) {
+// stubPGDisk puts a `legion-testpg` on PATH that appends one line per call — the subcommand and
+// the free bytes, the size and the floor it was told, or `unset` — to a file, and answers 0.
+func stubPGDisk(t *testing.T) (calls string) {
 	t.Helper()
 	dir := t.TempDir()
 	calls = filepath.Join(dir, "calls")
 	script := "#!/bin/sh\nprintf '%s %s %s %s\\n' \"$1\" \"${" + testPGFreeVariable + "-unset}\" \"${" + testPGSizeVariable + "-unset}\" \"${" +
 		testPGFloorVariable + "-unset}\" >> " + calls + "\n"
-	program = filepath.Join(dir, testPGProgram)
-	if err := testexec.WriteFile(program, []byte(script), 0o755); err != nil {
+	if err := testexec.WriteFile(filepath.Join(dir, testPGProgram), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	return program, calls
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	return calls
 }
 
 // callLines are the whole lines of the stub's calls so far.
@@ -973,8 +949,13 @@ func callLines(calls string) []string {
 // under the floor each one resets, told the free bytes, the disk's size and the floor, and the
 // first deletes a cluster a cut reset set aside.
 func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
-	t.Parallel()
-	program, calls := stubPGDisk(t)
+	// Not parallel: it sets PATH (stubPGDisk) and writes testPGInterval and testPGDiskSpace.
+	calls := stubPGDisk(t)
+	testPGInterval = 20 * time.Millisecond
+	t.Cleanup(func() { testPGInterval = 15 * time.Second })
+	space := testPGDiskSpace
+	testPGDiskSpace = pgDiskSpace(1 << 30)
+	t.Cleanup(func() { testPGDiskSpace = space })
 	rolesDir := t.TempDir()
 	aside := filepath.Join(testPGDir(rolesDir), testPGSetAsideName)
 	if err := os.MkdirAll(filepath.Join(aside, "base"), 0o700); err != nil {
@@ -982,10 +963,9 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 	}
 	log := &lockedBuffer{}
 	ctx, cancel := context.WithCancel(context.Background())
-	// The ticker goroutine is waited for before the test ends, so no run of the stub outlives it.
-	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true, testPG: testPGConfig{
-		program: program, interval: 20 * time.Millisecond, space: pgDiskSpace(1 << 30),
-	}}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
+	// The ticker goroutine is waited for before the cleanups above restore the interval and the
+	// disk's reader, so no read of either outlives this test.
+	done := serveTestPG(ctx, Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{})
 	t.Cleanup(func() { cancel(); <-done })
 	if first := callLines(calls); len(first) == 0 || first[0] != "ensure unset unset unset\n" {
 		t.Fatalf("serveTestPG returned with the calls %q, want the plain ensure first", first)
@@ -1006,249 +986,19 @@ func TestPGDiskTheLoopChecksTheDiskAtOnceAndAtEveryTick(t *testing.T) {
 // A disk the check cannot read is logged, and that check runs the plain `ensure`: a reading that
 // fails never resets a cluster, and never leaves a dead server unstarted.
 func TestPGDiskACheckThatCannotReadTheDiskLogsAndEnsures(t *testing.T) {
-	t.Parallel()
-	program, calls := stubPGDisk(t)
+	// Not parallel: it sets the environment variable PATH (stubPGDisk).
+	calls := stubPGDisk(t)
 	rolesDir := t.TempDir()
 	if err := makeTestPGLog(rolesDir); err != nil {
 		t.Fatal(err)
 	}
 	log := &lockedBuffer{}
 	unread := func(string) (uint64, uint64, error) { return 0, 0, syscall.EIO }
-	checkTestPGDisk(context.Background(), Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true, testPG: testPGConfig{program: program, space: unread}},
-		&roleLog{stdout: log, stderr: log}, &pidGuard{})
+	checkTestPGDisk(context.Background(), Config{RolesDir: rolesDir, TestPostgres: true, TestPostgresDisk: true}, &roleLog{stdout: log, stderr: log}, &pidGuard{}, unread, testPGResetBound)
 	if got := callLines(calls); !slices.Equal(got, []string{"ensure unset unset unset\n"}) {
 		t.Errorf("the check ran %q, want the plain ensure alone", got)
 	}
 	if said := log.String(); !strings.Contains(said, "launcher: test database: read the bytes free") || !strings.Contains(said, syscall.EIO.Error()) {
 		t.Errorf("the container log holds %q, want the failed reading named", said)
-	}
-}
-
-// A rig's DSN names its own socket directory and no address (legion-testpg's parse_dsn), so its
-// server binds no TCP port, and a server on the loopback is never the one the script finds, starts
-// beside or resets, though that server answers on the very port the rig's DSN names, with the same
-// role and database. The other server here is the script's own production form, served from a
-// directory of its own on the loopback (pgDiskCompetitor), up before the rig's first ensure. After
-// that ensure, and again after a reset under the floor: the rig's DSN reaches, as legion_test, a
-// server that listens on no address and whose data directory is the rig's, which its own
-// postmaster runs; a database made and dropped through either DSN is never seen through the other;
-// and the other server serves on, started once, holding what it held.
-func TestPGDiskUnixSocketIgnoresCompetingLoopbackServer(t *testing.T) {
-	t.Parallel()
-	script := pgDiskScript(t)
-	requirePGDisk(t, script)
-	port, rival := pgDiskCompetitor(t, script)
-	r := newPGDiskRigOn(t, port)
-	query := func(t *testing.T, sql, dsn string) string {
-		t.Helper()
-		out, err := r.psql(sql, dsn)
-		if err != nil {
-			t.Fatalf("%v\n%s", err, r.log)
-		}
-		return out
-	}
-	for _, sql := range []string{"create database tpg_rival strategy file_copy", testdb.WithoutJIT("tpg_rival")} {
-		query(t, sql, rival)
-	}
-	const startedSQL = "select pg_postmaster_start_time()"
-	started := query(t, startedSQL, rival)
-	const serverSQL = "select format('%s|%s|%s|%s', current_user, current_setting('listen_addresses'), inet_server_addr() is null, current_setting('data_directory'))"
-	data := filepath.Join(r.dir, "data")
-	apart := func(t *testing.T) {
-		if got, want := query(t, serverSQL, r.dsn), "legion_test||t|"+data; got != want {
-			t.Errorf("the rig's DSN reaches the server %q (login, addresses, no address, data directory), want %q", got, want)
-		}
-		pid, err := os.ReadFile(filepath.Join(data, "postmaster.pid"))
-		if err != nil {
-			t.Fatalf("the rig's ensure started no postmaster of its own: %v\n%s", err, r.log)
-		}
-		first, _, _ := strings.Cut(string(pid), "\n")
-		resolved, err := filepath.EvalSymlinks(data)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if cwd, err := os.Readlink(filepath.Join("/proc", first, "cwd")); err != nil || cwd != resolved {
-			t.Errorf("the postmaster %s names, pid %s, works in %q (%v), want the rig's own data directory %s", filepath.Join(data, "postmaster.pid"), first, cwd, err, resolved)
-		}
-		if got := query(t, serverSQL, rival); !strings.HasPrefix(got, "legion_test|127.0.0.1|f|") || strings.HasSuffix(got, "|"+data) {
-			t.Errorf("the other server answers %q, want legion_test on 127.0.0.1 from a data directory not the rig's", got)
-		}
-		query(t, "create database tpg_rig strategy file_copy", r.dsn)
-		query(t, "create database tpg_other strategy file_copy", rival)
-		if made := r.made(t); !slices.Equal(made, []string{"tpg_rig"}) {
-			t.Errorf("through the rig's DSN the cluster holds %v, want tpg_rig alone and nothing the other server made", made)
-		}
-		if made := strings.Fields(query(t, madeSQL, rival)); !slices.Equal(made, []string{"tpg_other", "tpg_rival"}) {
-			t.Errorf("through the other server's DSN the cluster holds %v, want tpg_other and tpg_rival and nothing the rig made", made)
-		}
-		query(t, "drop database tpg_rig with (force)", r.dsn)
-		query(t, "drop database tpg_other with (force)", rival)
-		if again := query(t, startedSQL, rival); again != started {
-			t.Errorf("the other server started at %s and now says %s: the rig's script stopped or started it", started, again)
-		}
-	}
-	t.Run("after the rig's ensure", apart)
-	r.check(pgDiskUnder)
-	if lines := r.resetLines(); len(lines) != 1 || !strings.Contains(lines[0], "reset of the cluster in "+data+":") {
-		t.Fatalf("the reset lines are %q, want one, of the rig's cluster in %s\n%s", lines, data, r.log)
-	}
-	t.Run("after the rig's reset", apart)
-}
-
-// A failed ensure can leave a postmaster up: the script starts it before creating vector, the
-// role and the database. Run that real start with read-only sessions so vector creation fails,
-// and require the server's shutdown in the failure report. The child is expected to fail; its
-// caller checks that the failure came after startup and that the failed attempt was stopped.
-func TestPGDiskCompetitorStopsAPartlyStartedServer(t *testing.T) {
-	t.Parallel()
-	script := pgDiskScript(t)
-	if os.Getenv(pgDiskCompetitorFailureEnv) != "" {
-		pgDiskCompetitor(t, script)
-		t.Fatal("the competing server's ensure succeeded with read-only setup sessions")
-	}
-	requirePGDisk(t, script)
-	self, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Leave room for the child's testtmp directory and its socket's lock file.
-	root := testtmp.Dir(t, filepath.Join("lg4294967295", "sockets", ".s.PGSQL.65535.lock"))
-	resolved, err := filepath.EvalSymlinks(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		// A regression must not leak the server this case detects, even after the child has
-		// removed its data directory. Every backend inherits the postmaster's working directory.
-		entries, err := os.ReadDir("/proc")
-		if err != nil {
-			t.Errorf("find the failed competitor's processes: %v", err)
-			return
-		}
-		for _, entry := range entries {
-			pid, err := strconv.Atoi(entry.Name())
-			if err != nil {
-				continue
-			}
-			cwd, err := os.Readlink(filepath.Join("/proc", entry.Name(), "cwd"))
-			if err != nil || !strings.HasPrefix(cwd, resolved+string(os.PathSeparator)) {
-				continue
-			}
-			if err := syscall.Kill(pid, syscall.SIGKILL); err != nil && !errors.Is(err, syscall.ESRCH) {
-				t.Errorf("end the failed competitor's process %d in %s: %v", pid, cwd, err)
-			}
-		}
-	})
-	cmd := exec.Command(self, reentry(t, t.Name())...)
-	cmd.Env = reentryEnv(os.Environ(), pgDiskCompetitorFailureEnv+"=1", "TMPDIR="+root,
-		"PGOPTIONS=-c default_transaction_read_only=on", "LC_MESSAGES=C")
-	out, err := cmd.CombinedOutput()
-	var exited *exec.ExitError
-	if !errors.As(err, &exited) || exited.ExitCode() != 1 {
-		t.Fatalf("the competing server's failed ensure = %v, want the child test's exit 1:\n%s", err, out)
-	}
-	for _, want := range []string{
-		"database system is ready to accept connections",
-		"create extension vector in template1 failed",
-		"read-only transaction",
-		"database system is shut down",
-	} {
-		if !strings.Contains(string(out), want) {
-			t.Errorf("the failed start's report does not contain %q:\n%s", want, out)
-		}
-	}
-}
-
-// pgDiskCompetitor serves a cluster of the test's own as a pod's DSN is served, the script's
-// production form, through script: on the loopback, with the role and the database every rig's
-// DSN names, legion_test, from a short directory of its own (testtmp). It stops that server when
-// the test ends, and answers its port and its DSN.
-//
-// The port is one the kernel handed a probe that is let go of before the server binds it, so
-// another process may take it first: PostgreSQL binds no port 0 and takes no socket a test holds,
-// and the module's testport.Refused is a socket held bound for the test's whole life, which no
-// server can bind. A start refused for a port taken meanwhile, whose server log says "Address
-// already in use", is tried again on a fresh port and in a fresh directory, as Envoy's
-// testport.LoopbackPorts and AddressInUse have it (docs/testing.md); once bound, the port is the
-// server's for the test's life.
-func pgDiskCompetitor(t *testing.T, script string) (int, string) {
-	t.Helper()
-	const tries = 5
-	for try := 1; ; try++ {
-		probe, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
-		}
-		port := probe.Addr().(*net.TCPAddr).Port
-		if err := probe.Close(); err != nil {
-			t.Fatal(err)
-		}
-		dir := testtmp.Dir(t, filepath.Join("sockets", ".s.PGSQL.65535.lock"))
-		dsn := fmt.Sprintf("postgres://legion_test@127.0.0.1:%d/legion_test?sslmode=disable", port)
-		run := func(command string) error {
-			cmd := exec.Command(script, command)
-			cmd.Env = append(os.Environ(), TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+filepath.Join(dir, "server.log"))
-			if out, err := cmd.CombinedOutput(); err != nil {
-				return fmt.Errorf("%s %s: %w: %s", testPGProgram, command, err, strings.TrimSpace(string(out)))
-			}
-			return nil
-		}
-		stop := func() error {
-			pid := filepath.Join(dir, "data", "postmaster.pid")
-			if _, err := os.Stat(pid); errors.Is(err, os.ErrNotExist) {
-				return nil
-			} else if err != nil {
-				return fmt.Errorf("read the other server's pid file %s: %w", pid, err)
-			}
-			return run("stop")
-		}
-		// ensure can fail after starting the postmaster, so own its stop before it runs.
-		t.Cleanup(func() {
-			if err := stop(); err != nil {
-				t.Errorf("stopping the other server in %s: %v", dir, err)
-			}
-		})
-		err = run("ensure")
-		if err == nil {
-			return port, dsn
-		}
-		// Settle this attempt before either failing or retrying on another port. Cleanup is a
-		// second chance if the stop itself fails, not a reason to leave a server up until then.
-		if stopErr := stop(); stopErr != nil {
-			t.Fatalf("the other server on 127.0.0.1:%d, try %d of %d: %v; stopping its cluster in %s: %v", port, try, tries, err, dir, stopErr)
-		}
-		if logged, _ := os.ReadFile(filepath.Join(dir, "server.log")); try == tries || !strings.Contains(string(logged), "Address already in use") {
-			t.Fatalf("the other server on 127.0.0.1:%d, try %d of %d: %v\n%s", port, try, tries, err, logged)
-		}
-	}
-}
-
-// legion-testpg serves a DSN of the loopback or of its own cluster's socket directory alone
-// (parse_dsn): a DSN naming another host is refused, as a server outside the pod, and so is a DSN
-// with no host whose socket directory is not the cluster's own, /tmp here, where another process
-// may bind a socket, or whose query names an address the client would reach in its place
-// (hostaddr). Both commands that serve a DSN refuse each before they make anything, so the
-// cluster's directory stays empty. The refusal is the script's own: no server need be installed.
-func TestLegionTestPGRefusesNonLoopbackAndForeignSocketHost(t *testing.T) {
-	t.Parallel()
-	script := pgDiskScript(t)
-	for _, tc := range []struct{ dsn, refusal string }{
-		{"postgres://legion_test@10.0.0.1:5432/legion_test", "names host 10.0.0.1, which is no loopback address"},
-		{"postgres://legion_test@/legion_test?host=/tmp", "names the socket directory /tmp, which is not this cluster's own"},
-		{"postgres://legion_test@/legion_test?host=<sockets>&hostaddr=10.0.0.1", "names hostaddr in its query"},
-	} {
-		dir := t.TempDir()
-		dsn := strings.ReplaceAll(tc.dsn, "<sockets>", url.QueryEscape(filepath.Join(dir, "sockets")))
-		for _, command := range []string{"ensure", "reset"} {
-			cmd := exec.Command(script, command)
-			cmd.Env = append(os.Environ(), TestPGVariable+"="+dsn, testPGDirVariable+"="+dir, testPGLogVariable+"="+filepath.Join(dir, "server.log"))
-			out, err := cmd.CombinedOutput()
-			if err == nil || !strings.Contains(string(out), tc.refusal) {
-				t.Errorf("%s %s with %s = %v: %q, want it refused, saying it %s", testPGProgram, command, dsn, err, out, tc.refusal)
-			}
-		}
-		if entries, err := os.ReadDir(dir); err != nil || len(entries) != 0 {
-			t.Errorf("after refusing %s the script left %v in the cluster's directory (%v), want nothing", dsn, entries, err)
-		}
 	}
 }

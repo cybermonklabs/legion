@@ -38,7 +38,6 @@ func closeWaitsState() State {
 // and the phase, the state as the source holds it, and the source is left as it was for the next
 // caller.
 func TestCloseWaitsNarrowsToMergingAndAtWorkBelowItsContract(t *testing.T) {
-	t.Parallel()
 	state := closeWaitsState()
 	const operator = "192.0.2.1:41000"
 	for _, tc := range []struct {

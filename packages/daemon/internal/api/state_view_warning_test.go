@@ -16,7 +16,6 @@ import (
 // last, names that count (`skipped`). Every such request is still served the whole state. A request
 // with no `view` and a request for the observed view log nothing and are not counted.
 func TestTheStateRouteLogsTheOtherViewWarningAtMostOnceAMinuteAndNamesTheCountOfTheRest(t *testing.T) {
-	t.Parallel()
 	var logged strings.Builder
 	clock := time.Date(2026, 11, 24, 9, 0, 0, 0, time.UTC)
 	start := clock

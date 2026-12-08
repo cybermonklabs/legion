@@ -42,11 +42,16 @@ func (v *volumeSeam) reported(_ context.Context, issue, podUID string, report sh
 	return v.err
 }
 
-// took is the next report the seam was given, failing the test by the test binary's deadline
-// (testwait.Receive), naming what the test waited for.
+// took is the next report the seam was given, or a failure naming what the test waited for.
 func (v *volumeSeam) took(t *testing.T, what string) volumeReport {
 	t.Helper()
-	return testwait.Receive(t, "a report the seam is given, while the test waits for "+what, v.reports)
+	select {
+	case report := <-v.reports:
+		return report
+	case <-time.After(5 * time.Second):
+		t.Fatalf("the seam was given no report while the test waited for %s", what)
+		return volumeReport{}
+	}
 }
 
 // volumeLaunchers is a launchers whose volume seam is the test's, with the leak-check reader and

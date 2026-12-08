@@ -92,7 +92,6 @@ func observedViewFixture() ObservedState {
 // source read, byte for byte, which carries none of the whole state's other keys and none of the
 // other members of an issue.
 func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing.T) {
-	t.Parallel()
 	src := &observingSource{observed: observedFixture()}
 	txs := &fakeStateTransactions{tx: &fakeTx{}}
 
@@ -147,7 +146,6 @@ func TestTheStateRouteServesTheObservedViewFromTheSourcesObservedRead(t *testing
 // that a later version may refuse such a request. A request with no `view` and a request for the
 // observed view log no such warning.
 func TestTheStateRouteServesTheWholeStateForAnyOtherView(t *testing.T) {
-	t.Parallel()
 	serveLogged := func(t *testing.T, query string) (*httptest.ResponseRecorder, *observingSource, []map[string]any) {
 		t.Helper()
 		var logged strings.Builder
@@ -223,7 +221,6 @@ func warnRecords(t *testing.T, logged string) []map[string]any {
 // An observed read that fails is answered 500 with nothing of the view, and its transaction is
 // rolled back rather than committed.
 func TestTheObservedViewReportsASourceFailure(t *testing.T) {
-	t.Parallel()
 	var logged strings.Builder
 	src := &observingSource{observed: observedFixture(), err: errors.New("dial db.internal: refused")}
 	txs := &fakeStateTransactions{tx: &fakeTx{}}

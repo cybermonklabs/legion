@@ -54,7 +54,6 @@ var patchCall = []string{"api", "-X", "PATCH", "repos/" + theRepo + "/pulls/1", 
 // *SetupFailure or a *Refusal, or holds either marker, and none reports a source or keeps an
 // answer.
 func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
-	t.Parallel()
 	ghNotFound := ghPrints(leakguardtest.GhReadNotFound)
 	for _, tc := range []struct {
 		name string
@@ -152,7 +151,6 @@ func TestAVisibilityRead404IsToldAsNotFound(t *testing.T) {
 // reads (leakguardtest.GhReadServerError), which runs no other read and quotes gh's own line, and
 // a 500 that curl reads after gh could not reach GitHub, which runs no ls-remote.
 func TestAVisibilityRead500IsASetupFailure(t *testing.T) {
-	t.Parallel()
 	// gh prints the answer on standard output and its own line on standard error, as it printed
 	// the 404 (testdata/gh-rest-read/not-found), so the stand-in prints GhReadServerError so too:
 	// the guard quotes gh's standard error alone.

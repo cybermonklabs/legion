@@ -16,7 +16,6 @@ import (
 // not name. Each contract's exact value is asserted, so a band that served the wrong shape, or kept
 // the key where it drops it, fails.
 func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testing.T) {
-	t.Parallel()
 	state := populatedState(t)
 	if waiting := state.Issues["LEGION-220"].StartWaitsForPod; len(waiting) != 1 || waiting[0].Role != "checker" {
 		t.Fatalf("the populated state's LEGION-220 names %v as waiting for its pod, want the checker's start: this test proves nothing", waiting)
@@ -67,7 +66,6 @@ func TestACallerBelowTheStartWaitsForPodEntryIsServedNoIssueWithTheKey(t *testin
 // The controls are the band keeping an entry per claim, which serves `tester` twice, and a band that
 // orders by last start or by name, which serves `implementer` first.
 func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
-	t.Parallel()
 	own, err := claim.NewToken("legion", "LEGION-208", claim.RoleImplementer)
 	if err != nil {
 		t.Fatal(err)
@@ -102,7 +100,6 @@ func TestWithoutStartWaitTokensServesEachRoleOnce(t *testing.T) {
 // the start of that role with no token, so `legion state` reads such a daemon's whole state. The
 // control is the reader taking only the object form, which would fail the role-alone decode.
 func TestStartWaitViewUnmarshalsABareRole(t *testing.T) {
-	t.Parallel()
 	var v StartWaitView
 	if err := json.Unmarshal([]byte(`"implementer"`), &v); err != nil {
 		t.Fatalf("decode a bare role: %v", err)

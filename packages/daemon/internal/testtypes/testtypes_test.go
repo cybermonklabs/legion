@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
-
-	"github.com/sjawhar/envoy/testparallel"
 )
 
 // CheckPackage reads the files the build compiles and no other. A test file and a file a build
@@ -16,7 +14,6 @@ import (
 // would hold the daemon to code it never runs. Each of the two here declares A again, so reading
 // either one fails the check on the redeclaration rather than passing unseen.
 func TestCheckPackageReadsTheFilesTheBuildCompilesAndNoOther(t *testing.T) {
-	t.Parallel()
 	dir := t.TempDir()
 	for name, source := range map[string]string{
 		"a.go":      "package p\n\nconst A = 1\n",
@@ -46,13 +43,4 @@ func TestCheckPackageReadsTheFilesTheBuildCompilesAndNoOther(t *testing.T) {
 	if a, ok := checked.Types.Scope().Lookup("A").(*types.Const); !ok || a.Val().ExactString() != "1" {
 		t.Errorf("the checked package's A is %v, want the constant 1 that a.go declares", checked.Types.Scope().Lookup("A"))
 	}
-}
-
-// Every test of this package calls t.Parallel() as its first statement or says why not in a
-// `// Not parallel:` comment on its first line. testparallel.Require fails naming each test that
-// does neither (docs/testing.md, "A test in a daemon package that states the rule runs beside the
-// others").
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
 }

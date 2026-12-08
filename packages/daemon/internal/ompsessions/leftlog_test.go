@@ -258,7 +258,6 @@ var fixtureSessions = []struct {
 // line under another name before any error; a line that is not JSON of a pid the client did not use
 // is left out.
 func TestTheLogRuleCountsEveryStatementOfTheClientUnderItsName(t *testing.T) {
-	t.Parallel()
 	captured, err := os.ReadFile(logFixture)
 	if err != nil {
 		t.Fatal(err)

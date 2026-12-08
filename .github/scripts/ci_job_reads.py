@@ -1370,7 +1370,7 @@ def names_pattern(names):
 # of agentmodels_omp_test.go (another that loads a plugin on the real Oh My Pi,
 # promptreferences_omp_test.go's prompt reference probe, reads no file of the repository and stays
 # in the race step). They run once per run of the router, in the plugin-pack job, and the race
-# legs that run their package leave them out of their groups' -run lists:
+# step that runs their package skips them by name:
 #   * `packages/daemon/internal/daemon/promptreferences_omp_test.go#TestTheRealPluginsOnTheRealOhMyPi` and `packages/daemon/internal/daemon/promptreferences_omp_test.go#packedPlugin` packs
 #     packages/pi-envoy and packages/pi-legion with `bun pm pack`, and each pack runs that
 #     package's prepack, which reads bun.lock and builds the bundle from the installed workspace;
@@ -1389,9 +1389,8 @@ def names_pattern(names):
 # Their reads - the lockfile, the two plugin packages, what their prepack reads, and skills/ - are
 # inputs of this one job rather than of the daemon's whole Go suite, so a lockfile-only change, or
 # a change to one skill, runs these tests and no other daemon Go test (dispatch://INFRA-1413, A4).
-# The plugin-pack step's text is built from this one list, and check-ci-filters.sh pins its whole
-# script; hold_plugin_pack_elsewhere() below holds the race legs to leaving out exactly this list,
-# so the -run and the race legs cannot come to name different tests.
+# Both step texts are built from this one list, and check-ci-filters.sh pins each step's whole
+# script, so the -skip and the -run cannot come to name different tests.
 PLUGIN_PACK_TESTS = ["TestTheRealPluginsOnTheRealOhMyPi", "TestTheAgentModelCheckOnTheRealOhMyPi",
                      "TestTheImageProbeResolvesTheAgentsTheDaemonsPromptsName"]
 PLUGIN_PACK_PACKAGE = "internal/daemon"
@@ -1399,48 +1398,13 @@ PLUGIN_PACK_JOB = "plugin-pack"
 PLUGIN_PACK_STEP = "Pack the plugin releases and run the prompt probes on the real Oh My Pi"
 PLUGIN_PACK_PATTERN = names_pattern(PLUGIN_PACK_TESTS)
 PLUGIN_PACK_SCRIPT = f"{gotestsum_prefix('plugin-pack')} -count=1 -timeout 15m -run {PLUGIN_PACK_PATTERN} ./{PLUGIN_PACK_PACKAGE}/"
-
-
-# The race step passes go test no -skip. With a -run beside it, the testing package's matcher asks
-# each test and subtest name of the -run pattern and then of the -skip pattern, and
-# testing/internal/testdeps compiles a pattern again whenever it is asked another than the last
-# one, so every name compiled the leg's group pattern, 40 to 49 KB, again, under the matcher's
-# process-wide lock: 53 to 63 s of each internal/daemon group's wall (dispatch://INFRA-7828). The
-# race legs leave these tests out of their groups' -run lists instead: the package's groups file
-# names them under `elsewhere`, each to this job, and go_legs.py leaves a test named there out of
-# every group it prints, and refuses one a group names too.
-def hold_plugin_pack_elsewhere(entry: dict, groups: dict, elsewhere: dict) -> None:
-    """Refuse race legs that would run a plugin-pack test, or leave out a test that is none.
-    `entry` is go-legs.yaml's entry for packages/daemon, and `groups` and `elsewhere` are
-    PLUGIN_PACK_PACKAGE's groups file as go_legs.read_groups reads it. The race legs leave these
-    tests out only while they run that package as groups of its tests, since a leg that runs it
-    whole prints no -run and runs every test of it; and only while the file's `elsewhere` names
-    exactly PLUGIN_PACK_TESTS, each to PLUGIN_PACK_JOB, since a name it lacks runs in a race leg
-    as well and a test it names beside them runs in neither job. go_legs.py refuses a test that a
-    group names and `elsewhere` names too, but only in a race leg, which a pull request without
-    the daemon lane's label does not run, so this refuses it in the changes job of every run."""
-    path = go_legs.groups_path(DAEMON, PLUGIN_PACK_PACKAGE)
-    problems = []
-    held = [place for place in go_legs.places(entry)[0]
-            if place.job == DAEMON_RACE_JOB and place.package == PLUGIN_PACK_PACKAGE]
-    if not held or any(place.group is None for place in held):
-        problems.append(f"they run {PLUGIN_PACK_PACKAGE} other than as groups of its tests "
-                        f"({', '.join(place.shown() for place in held) or 'in no leg'}), and a leg that runs a "
-                        f"package whole prints no -run, so it would run the plugin-pack tests too: run it in "
-                        f"groups, a leg each (`- {PLUGIN_PACK_PACKAGE}: <group>`)")
-    wanted = {name: PLUGIN_PACK_JOB for name in PLUGIN_PACK_TESTS}
-    if elsewhere != wanted:
-        problems.append(f"{path}'s {go_legs.ELSEWHERE} is {dict(sorted(elsewhere.items()))}, and the tests the "
-                        f"{PLUGIN_PACK_JOB} job runs are {dict(sorted(wanted.items()))}: make them one, so a race "
-                        f"leg runs none of those tests and leaves no other out")
-    problems += [f"group {group} of {path} names {name}, which the {PLUGIN_PACK_JOB} job runs, so a race leg would "
-                 f"run it too: take it out of the group" for group, names in sorted(groups.items())
-                 for name in names if name in wanted]
-    if problems:
-        raise ValueError(f"{GO_LEGS}'s {DAEMON_RACE_JOB} legs and the plugin-pack tests: " + "; ".join(problems))
-
-
-hold_plugin_pack_elsewhere(DAEMON_LEGS, *go_legs.read_groups(DAEMON, PLUGIN_PACK_PACKAGE))
+# The skip belongs to the step that would otherwise run these tests, so the two lists are held
+# together here rather than by a reader noticing: a package moved out of the race step while the
+# pack tests stayed in it would run them twice and read the lockfile in both jobs.
+if PLUGIN_PACK_PACKAGE not in DAEMON_RACE_PACKAGES:
+    raise ValueError(f"the plugin-pack tests are in {PLUGIN_PACK_PACKAGE}, which no race step runs, so "
+                     f"nothing skips them there; name that package's step here, or move the -skip to the step that "
+                     f"runs them")
 
 
 PLUGIN_PACK_SOURCE = f"{DAEMON}/{PLUGIN_PACK_PACKAGE}"
@@ -1453,9 +1417,8 @@ def hold_plugin_pack_tests():
     """Refuse a PLUGIN_PACK_TESTS that is no longer the truth about internal/daemon's tests: a
     name this list holds that no test of the package declares, and a test of
     agentmodels_omp_test.go this list does not hold. Held to nothing, both pass every other check
-    green while a test leaves this job: the -run matches the names that are left, and the race
-    legs' groups file, whose `elsewhere` hold_plugin_pack_elsewhere() holds to this list, no longer
-    leaves the test out, so a daemon-go race leg runs it - and daemon_go_tests' filter names
+    green while a test leaves this job: the -run matches the names that are left, the -skip stops
+    naming the test, so the daemon-go race step runs it - and daemon_go_tests' filter names
     neither skills/** nor scripts/pi-plugin-prepack.sh, whose reads are declared on the
     plugin-pack gate below and keyed on these test names, so a skill edit runs that test in no job
     at all. The second rule is agentmodels_omp_test.go's alone, because that whole file moved into
@@ -1463,26 +1426,25 @@ def hold_plugin_pack_tests():
     promptreferences_omp_test.go is not such a file - only its pack test moved, and its other
     test, TestThePromptReferenceProbeOnTheRealOhMyPi, runs in the daemon-go race step and reads no
     file of the repository - so widening the rule to it would refuse a test that belongs where it
-    is. A test here is what `go test` runs as one and what the plugin-pack -run and the race legs'
-    `elsewhere` therefore have to name: every top-level Test, Fuzz or Example of GO_TEST_FUNC,
-    whatever its signature and however many lines it is written over, less TestMain, which is the
-    package's entry point. A Fuzz is one of them because a plain run runs its seed corpus, and
-    every Example is counted, since a plain run checks one that has an output comment and counting
-    the rest only refuses on the safe side. A declaration counts only where the plugin-pack job's
-    runner (ubuntu-24.04, amd64) compiles its file with no -tags (declared_tests): neither step
-    passes -tags, so a name behind a tag is one the -run cannot reach and the race legs need not
-    leave out, and a listed name left only in such a file is refused by the first rule below. A
-    `//go:build linux` file, which an older reading of this rule took for a tagged one, is
-    compiled and counts.
+    is. A test here is what `go test` runs as one and what the two steps' patterns therefore have
+    to name: every top-level Test, Fuzz or Example of GO_TEST_FUNC, whatever its signature and
+    however many lines it is written over, less TestMain, which is the package's entry point. A
+    Fuzz is one of them because a plain run runs its seed corpus, and every Example is counted,
+    since a plain run checks one that has an output comment and counting the rest only refuses
+    on the safe side. A declaration counts only where the plugin-pack job's runner
+    (ubuntu-24.04, amd64) compiles its file with no -tags (declared_tests): neither step passes
+    -tags, so a name behind a tag is one the -run cannot reach and the -skip need not skip, and a
+    listed name left only in such a file is refused by the first rule below. A `//go:build linux`
+    file, which an older reading of this rule took for a tagged one, is compiled and counts.
     What this guard does not see is a new test elsewhere in the package that packs a plugin
     (packedPlugin): it would run in the race step with none of this gate's reads on that job's
     filter, and a reader of such a test moves it here. Nor does it see a subtest - t.Run names no
-    declaration, and both the -run and the race legs' groups name a top-level test whole - or a
-    tagged test some other step's own -tags run compiles, which is that step's to declare. The
-    files are read as text (declared_tests: GO_TEST_FUNC over go_code_only, so a `func Test…` in a
-    comment or a string counts for nothing). A file of the package that writes none of these names
-    and is not the whole-file one can declare none of them, so it is not scanned: the package's
-    tests are 3.8 MB and go_code_only walks a file character by character."""
+    declaration, and both patterns match a top-level test whole - or a tagged test some other
+    step's own -tags run compiles, which is that step's to declare. The files are read as text
+    (declared_tests: GO_TEST_FUNC over go_code_only, so a `func Test…` in a comment or a string
+    counts for nothing). A file of the package that writes none of these names and is not the
+    whole-file one can declare none of them, so it is not scanned: the package's tests are 3.8 MB
+    and go_code_only walks a file character by character."""
     # A file neither step compiles declares no name either step can use, so it is read as
     # declaring none - the whole-file one included, whose listed tests the first rule then
     # reports as gone.
@@ -1494,12 +1456,11 @@ def hold_plugin_pack_tests():
         raise ValueError(f"PLUGIN_PACK_TESTS names {gone}, which no file of {PLUGIN_PACK_SOURCE} that the runner's "
                          f"linux/amd64 build compiles declares as a test `go test` runs (a top-level `func Test…`, "
                          f"`func Fuzz…` or `func Example…`, TestMain apart): the -run matches nothing of that name, "
-                         f"and the race legs' {go_legs.ELSEWHERE} leaves nothing out by it, so a test renamed out of "
-                         f"this list runs in a daemon-go race leg with none of this gate's reads on that job's filter. "
-                         f"Neither step passes -tags, so a declaration in a file that build leaves out, behind a tag "
-                         f"or for another platform, is none here. Follow the rename, move the test to a file that "
-                         f"build compiles, or take the name out and give the test's reads back to //ci:reads lines of "
-                         f"the file it is in")
+                         f"and the -skip skips nothing, so a test renamed out of this list runs in the daemon-go race "
+                         f"step with none of this gate's reads on that job's filter. Neither step passes -tags, so a "
+                         f"declaration in a file that build leaves out, behind a tag or for another platform, is none "
+                         f"here. Follow the rename, move the test to a file that build compiles, or take the name out "
+                         f"and give the test's reads back to //ci:reads lines of the file it is in")
     if whole_file is None:
         raise ValueError(f"PLUGIN_PACK_TESTS is the whole truth about {PLUGIN_PACK_WHOLE_FILE}, which is not there "
                          f"to read; follow the file here, or, where its tests have moved out of this job, take "
@@ -1650,14 +1611,11 @@ if SUPERVISE_TABLE_PACKAGE not in DAEMON_PLAIN_PACKAGES:
                      f"that runs them")
 # The plain legs' step skips both lists' tests, the supervise table's pins and the session client's
 # left-setting test, as one anchored pattern of their names, sorted as each list's own pattern is.
-# It passes no -run, so the -skip is the one pattern the testing package's matcher asks and
-# compiles once. The race legs' step passes no -skip: each leg's -run comes from go_legs.py, and a
-# -skip beside it would have every name compile that -run again (hold_plugin_pack_elsewhere says
-# why), so the plugin-pack tests are left out of its groups instead.
 DAEMON_PLAIN_SKIP = names_pattern(SUPERVISE_TABLE_TESTS + SESSION_CLIENT_LEFT_TESTS)
 DAEMON_PLAIN_SCRIPT = legs_script(DAEMON, DAEMON_PLAIN_JOB,
                                   f"{gotestsum_prefix('daemon-unit')} -count=1 -timeout 15m -skip {DAEMON_PLAIN_SKIP}")
-DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB, f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m")
+DAEMON_RACE_SCRIPT = legs_script(DAEMON, DAEMON_RACE_JOB,
+                                 f"{gotestsum_prefix('daemon-race')} -count=1 -race -timeout 30m -skip {PLUGIN_PACK_PATTERN}")
 
 
 def hold_supervise_table_tests():
@@ -2109,7 +2067,7 @@ def hold_race_api_restore_leg():
     package = RACE_API.packages[0].name
     groups = [p.group for p in go_legs.places(ENVOY_LEGS)[0]
               if p.job == RACE_API.job and str(p.leg) == str(RACE_API_RESTORE_LEG) and p.package == package]
-    named = sorted(group for group, names in go_legs.read_groups(ENVOY, package)[0].items() if RACE_API_RESTORE_TEST in names)
+    named = sorted(group for group, names in go_legs.read_groups(ENVOY, package).items() if RACE_API_RESTORE_TEST in names)
     problems = []
     if len(groups) != 1 or named != groups:
         problems.append(f"leg {RACE_API_RESTORE_LEG} of {RACE_API.job} in {GO_LEGS} runs group(s) {groups} of {package}, "

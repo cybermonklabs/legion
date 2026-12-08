@@ -1001,8 +1001,7 @@ func (h *heldEvents) Stop() {
 // deadline) unless withTestBootTimeout or withMeasuredBootTimeout cleared deadlineWaits, in which
 // case it is context.Background with no earlier deadline, so a finite-timeout row can assert its own
 // bound even under a short -timeout. A finite BootTimeout set through withOptions keeps
-// testwait.Context. newBubbleProbeRig builds the same rig inside a synctest bubble, whose t panics
-// at Deadline, which awaitWatches reads: a change here belongs there too.
+// testwait.Context.
 func newRig(t *testing.T, objects []k8sruntime.Object, options ...rigOption) *rig {
 	t.Helper()
 	var dynamicObjects []*unstructured.Unstructured
@@ -2162,20 +2161,26 @@ func modePatched(t *testing.T, body, mode string) bool {
 	return false
 }
 
-// withHeldSandboxInformer passes every watch event the Sandbox informer receives until hold is
-// closed, then holds the first event after that and every one behind it until release is closed
-// (withHeldSandboxEvents), as a store that has not caught up with the API's writes: the pod
-// informer, unheld, runs ahead of it meanwhile. A test whose store is held from its first event
-// passes hold closed.
-func withHeldSandboxInformer(hold, release <-chan struct{}) rigOption {
-	return withHeldSandboxEvents(release, func(watch.Event) bool {
-		select {
-		case <-hold:
-			return true
-		default:
-			return false
-		}
-	})
+// withLaggingSandboxInformer delays every watch event the Sandbox informer receives, as a store
+// that has not caught up with an API write: the pod informer, undelayed, then runs ahead of it.
+func withLaggingSandboxInformer(delay time.Duration) rigOption {
+	return func(g *rig, _ *Options) {
+		g.dyn.PrependWatchReactor("sandboxes", func(a k8stesting.Action) (bool, watch.Interface, error) {
+			upstream, err := sandboxTrackerWatch(g, a)
+			if err != nil {
+				return true, nil, err
+			}
+			events := make(chan watch.Event)
+			go func() {
+				defer close(events)
+				for ev := range upstream.ResultChan() {
+					time.Sleep(delay)
+					events <- ev
+				}
+			}()
+			return true, watch.NewProxyWatcher(events), nil
+		})
+	}
 }
 
 // breakableFeeds is what withBreakableFeeds keeps of the informers' feeds: the watches it served,

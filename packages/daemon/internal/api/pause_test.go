@@ -262,7 +262,6 @@ func (h *pauseHarness) wantActs(pauses, resumes int, endedBy, endedBySession str
 // TestPauseRoutes is the API half of check k5 of dispatch://INFRA-3759: the pause and resume
 // routes over the real pause service and a database of their own.
 func TestPauseRoutes(t *testing.T) {
-	t.Parallel()
 	controller := PauseActorView{Kind: "controller", Session: "ses_controller"}
 	operator := PauseActorView{Kind: "operator"}
 
@@ -640,7 +639,6 @@ func TestPauseRoutes(t *testing.T) {
 // and a caller in no pod are served the key as the source answered it. The paused state carries
 // `paused` (pausedState); the last pause is the state of the record its fixture composes.
 func TestTheStateRouteServesAPodItsPluginContractsPause(t *testing.T) {
-	t.Parallel()
 	running := composedFixture(t, apifixture.Path("state-last-pause.json"))
 	for _, state := range []struct {
 		name  string
@@ -688,7 +686,6 @@ func TestTheStateRouteServesAPodItsPluginContractsPause(t *testing.T) {
 // pauseContract is the contract whose entry in version.go added the two keys, and this daemon's
 // own contract is never below it: a caller at this contract is served them.
 func TestThePauseContractIsTheContractThatAddedTheKeys(t *testing.T) {
-	t.Parallel()
 	const addedPause = 178
 	if pauseContract != addedPause {
 		t.Fatalf("pauseContract = %d, want %d, the contract whose entry in version.go added `paused` and `lastPause`",
@@ -704,7 +701,6 @@ func TestThePauseContractIsTheContractThatAddedTheKeys(t *testing.T) {
 // paused, the pause with the claims whose stop it waits on and the rows it holds; once it has
 // ended, the last pause with who ended it and no `paused`.
 func TestPauseStateTxReadsThePauseThroughTheStatesSnapshot(t *testing.T) {
-	t.Parallel()
 	h := newPauseHarness(t, pauseCapable())
 	ctx := context.Background()
 	if err := h.store.PutClaim(ctx, supervise.Claim{Token: "legion-legion-legion-208-implementer", Project: testProject,

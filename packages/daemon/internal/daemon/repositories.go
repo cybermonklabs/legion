@@ -1009,7 +1009,7 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 // Each job's clock is its own (retrying), so a wake of one never moves another's wait. The jobs
 // share the goroutine, so one waits while another runs: a recovery woken during the first job's
 // preparation runs once it is done, at most ceil(n / repositoryReads) × 4 × reads().attempt
-// later for n repositories. A test's refresherTurn hears each turn as it begins to wait.
+// later for n repositories.
 func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	after := w.recheckAfter
 	if after == nil {
@@ -1044,9 +1044,6 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		var timer <-chan time.Time
 		if !next.IsZero() {
 			timer = after(max(0, next.Sub(now)))
-		}
-		if w.refresherTurn != nil {
-			w.refresherTurn(next)
 		}
 		select {
 		case <-ctx.Done():
@@ -1894,9 +1891,6 @@ func (w *workflowRuntime) unreadReasons() []string {
 // Nesting the repository state's lock (repositories.mu) inside this one is sound: nothing holding
 // the state's lock ever takes recoveringMu, since the state calls out to nothing.
 func (w *workflowRuntime) awaitRecovery(repo, tree, child, parent string) bool {
-	if w.beforeAwaitRecoveryLock != nil {
-		w.beforeAwaitRecoveryLock()
-	}
 	w.recoveringMu.Lock()
 	defer w.recoveringMu.Unlock()
 	if _, recorded := w.repositories.lookup(repo); recorded {

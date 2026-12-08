@@ -101,7 +101,6 @@ func closeWaitState() State {
 // contract, and one stating nothing from no pod, reads both as the source holds them, and the
 // source is left as it was.
 func TestAnOlderContractSeesMergingAndNoCloseWait(t *testing.T) {
-	t.Parallel()
 	state := closeWaitState()
 	const operator = "192.0.2.1:41000"
 	for _, tc := range []struct {

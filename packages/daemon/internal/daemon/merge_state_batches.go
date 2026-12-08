@@ -319,11 +319,8 @@ func (w *workflowRuntime) readBaseMergeStates(ctx context.Context) {
 
 // baseLadder runs key's batch ladder: a climb while a pull request is in one (climbBase), and the
 // reads that follow each owed pull request on its own ladder (followBase), for as long as anything
-// is owed (baseLadderNext). A test's ladderEnded hears it return.
+// is owed (baseLadderNext).
 func (w *workflowRuntime) baseLadder(ctx context.Context, key string) {
-	if w.ladderEnded != nil {
-		defer w.ladderEnded(key)
-	}
 	for {
 		climb, ok := w.baseLadderNext(ctx, key)
 		if !ok {

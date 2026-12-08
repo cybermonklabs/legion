@@ -26,7 +26,6 @@ func dispatchCredentialServed(t *testing.T, body []byte) (map[string]any, bool) 
 // its own calls run under and the two counts a deployment reads before it removes
 // dispatch_token_transition_file, the time of the last transition launch null before the first.
 func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
-	t.Parallel()
 	body := stateFrom(t, populatedState(t), "192.0.2.1:41000", podClaims(DaemonAPIVersion()))
 	credential, carried := dispatchCredentialServed(t, body)
 	want := map[string]any{
@@ -66,7 +65,6 @@ func TestTheStateServesTheDaemonsDispatchCredential(t *testing.T) {
 // (podContracts). The daemon's log says what was dropped, named here as a literal rather than read
 // from stateNarrowings, so a strip applied beside the table, which writes no line, fails here.
 func TestTheDispatchCredentialIsStrippedBelowItsContract(t *testing.T) {
-	t.Parallel()
 	state := populatedState(t)
 	for _, behind := range []struct {
 		name   string
@@ -119,7 +117,6 @@ func TestTheDispatchCredentialIsStrippedBelowItsContract(t *testing.T) {
 // dispatchCredentialContract is the contract whose entry in version.go added the key, and this
 // daemon's own contract is never below it: a caller at this contract is served the object.
 func TestTheDispatchCredentialContractIsTheContractThatAddedTheKey(t *testing.T) {
-	t.Parallel()
 	const addedDispatchCredential = 275
 	if dispatchCredentialContract != addedDispatchCredential {
 		t.Fatalf("dispatchCredentialContract = %d, want %d, the contract whose entry in version.go added `dispatchCredential`",

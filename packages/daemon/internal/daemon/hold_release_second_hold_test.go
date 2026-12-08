@@ -25,8 +25,7 @@ import (
 // so it is applied again rather than taken for the first release's duplicate, and the hold ends.
 // The second hold is made while every read of the position waits (park), so the test sees the
 // hold before the poll can act on it; the position the poll then reads is the same one that
-// released the first hold. It is made once the poll's first tick that found nothing held has run
-// its closing pass (promoteAfterHoldClears), whose fact is in processed_events.
+// released the first hold.
 func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) {
 	t.Parallel()
 	pool := isolatedOutboxPool(t)
@@ -61,14 +60,7 @@ func TestPollHoldReleaseReleasesASecondHoldTheSamePositionReaches(t *testing.T) 
 	hold(2)
 	go func() { w.pollHoldReleaseWith(ctx, reader); close(done) }()
 	testwait.Eventually(t, "the first hold released", func() bool { return !admission.Held() })
-	testwait.Eventually(t, "the poll's closing pass after the first release", func() bool {
-		var closing int
-		if err := pool.QueryRow(context.Background(), `select count(*) from processed_events
-			where source = 'dispatch' and event_id like 'dispatch-position:CAPTURE:test-boot:closing:%'`).Scan(&closing); err != nil {
-			t.Fatalf("read the poll's closing pass: %v", err)
-		}
-		return closing > 0
-	})
+	time.Sleep(50 * time.Millisecond)
 
 	release := reader.park()
 	hold(3)

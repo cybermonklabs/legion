@@ -22,7 +22,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
@@ -513,9 +512,7 @@ func TestTheReadJudgesEachReviewOnce(t *testing.T) {
 		t.Fatalf("after the first read the issue is in %s and the outsider's permission was read %d times, want reviewing and once", got, outsiderReads.Load())
 	}
 	promoted.Store(true)
-	testwait.Eventually(t, "the outsider's permission window to pass", func() bool {
-		return !w.noWriteAccess(permissionKey{repository: "acme/widgets", login: "an-outsider"})
-	})
+	time.Sleep(time.Millisecond)
 	readCapture(t, w)
 	if got, _ := capturePhase(t, pool); got != phase.Reviewing {
 		t.Fatalf("after the account was given write access the issue is in %s, want reviewing: its approval was judged when the account could not write", got)

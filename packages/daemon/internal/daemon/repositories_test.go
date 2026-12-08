@@ -1140,9 +1140,8 @@ func TestAReleaseWaitIsHeldOnlyWhileItsRepositoryIsUnread(t *testing.T) {
 // had taken its set, or committed, and no pass ever read it or told its architect.
 //
 // The call is held at recoveringMu by holding it here, as the pass's own lock is held while it
-// takes its set. The call says it has come to that lock (beforeAwaitRecoveryLock), right before it
-// takes it: with the entries read under it, there is nothing the call does before it, so the
-// answer depends on nothing but the lock.
+// takes its set. The pause only lets the call reach that lock: with the entries read under it,
+// there is nothing the call does before it, so the answer does not depend on the pause.
 func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testing.T) {
 	t.Parallel()
 	const repo, tree, filed, inFlight = "zeta/tools", "LEGION-1", "LEGION-2", "LEGION-3"
@@ -1152,12 +1151,10 @@ func TestAReleaseWaitInFlightAcrossAnAnswerIsRefusedRatherThanStranded(t *testin
 		t.Fatalf("the wait for %s was refused while zeta/tools is unread", filed)
 	}
 
-	atTheLock := make(chan struct{})
-	w.beforeAwaitRecoveryLock = func() { close(atTheLock) }
 	w.recoveringMu.Lock()
 	answered := make(chan bool, 1)
 	go func() { answered <- w.awaitRecovery(repo, tree, inFlight, tree) }()
-	testwait.Receive(t, "the wait in flight to come to recoveringMu", atTheLock)
+	time.Sleep(100 * time.Millisecond)
 	// While the call waits: a preparation records zeta/tools on GitHub's answer and moves it to
 	// the repositories to recover (readAnswered, which takes this lock, so it is written here),
 	// and the recovery's pass takes its set and its waits under the same lock

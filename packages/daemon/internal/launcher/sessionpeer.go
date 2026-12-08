@@ -1,7 +1,6 @@
 package launcher
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -19,46 +18,36 @@ import (
 )
 
 // ptraceScopeFile is Yama's ptrace_scope, which says which processes may attach to another with
-// ptrace. A test's launcher reads a file of the test's own in its place (Config.ptraceScopeFile).
-const ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
-
-// traceScopeFile is the ptrace_scope this launcher's Yama check reads: ptraceScopeFile, or the
-// configuration's ptraceScopeFile where a test names one.
-func (c Config) traceScopeFile() string { return cmp.Or(c.ptraceScopeFile, ptraceScopeFile) }
+// ptrace. A test points it at a file of its own.
+var ptraceScopeFile = "/proc/sys/kernel/yama/ptrace_scope"
 
 // peerProc is the /proc that a generation's session peer check reads the process table from
-// (sessionPeer); a test's launcher reads a fake one in its place (Config.peerProc).
-const peerProc = "/proc"
+// (sessionPeer). A test points it at a fake /proc.
+var peerProc = "/proc"
 
-// ownExecutable is the launcher's own executable, which a role's shim runs (roleShim), as
+// launcherExecutable is the launcher's own executable, which a role's shim runs (roleShim), as
 // /proc/self/exe names it. A test that runs its role's shim from a copy of its binary, outside
-// the /tmp that role-init covers, has its launcher answer that copy instead
-// (Config.launcherExecutable).
-func (c Config) ownExecutable() (string, error) {
-	if c.launcherExecutable != nil {
-		return c.launcherExecutable()
-	}
-	return os.Readlink("/proc/self/exe")
-}
+// the /tmp that role-init covers, answers that copy instead.
+var launcherExecutable = func() (string, error) { return os.Readlink("/proc/self/exe") }
 
 // requireTraceScope refuses a gVisor pod's generation that would use the session writer token
-// unless Yama's ptrace_scope, the file at path (Config.traceScopeFile), reads an integer of 1 or
-// more. The session peer check admits the agent's own process and no descendant of it. That holds
-// only while no descendant can act as the agent: take its admitted connection (pidfd_getfd), read
-// or write its memory (/proc/<pid>/mem, process_vm_writev) or trace it. Each of these needs ptrace
-// attach access, and a scope of 1 or more refuses that access to a descendant. A scope of 0, a file
-// that cannot be read and text that is not an integer each leave that open, so each refuses the
-// start. The error names the file and what it read. A microVM guest has no Yama, and there the
-// check refuses an agent that is still dumpable in its place (sessionPeer.requireNotDumpable).
-func requireTraceScope(path string) error {
-	raw, err := os.ReadFile(path)
+// unless Yama's ptrace_scope (ptraceScopeFile) reads an integer of 1 or more. The session peer
+// check admits the agent's own process and no descendant of it. That holds only while no
+// descendant can act as the agent: take its admitted connection (pidfd_getfd), read or write its
+// memory (/proc/<pid>/mem, process_vm_writev) or trace it. Each of these needs ptrace attach
+// access, and a scope of 1 or more refuses that access to a descendant. A scope of 0, a file that
+// cannot be read and text that is not an integer each leave that open, so each refuses the start.
+// The error names the file and what it read. A microVM guest has no Yama, and there the check
+// refuses an agent that is still dumpable in its place (sessionPeer.requireNotDumpable).
+func requireTraceScope() error {
+	raw, err := os.ReadFile(ptraceScopeFile)
 	if err != nil {
-		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", path, err)
+		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it cannot be read: %v", ptraceScopeFile, err)
 	}
 	text := strings.TrimSpace(string(raw))
 	if scope, err := strconv.Atoi(text); err != nil || scope < 1 {
 		return fmt.Errorf("the session writer token needs %s to read 1 or more, and it reads %q:"+
-			" a process of the role could then trace the agent and use its connection to the session database", path, text)
+			" a process of the role could then trace the agent and use its connection to the session database", ptraceScopeFile, text)
 	}
 	return nil
 }
@@ -124,9 +113,9 @@ type sessionPeer struct {
 	launcher int
 	// claude is whether the generation is a Claude Code one.
 	claude bool
-	// proc is the /proc the table is read from (peerProc, or the configuration's own). shim is the
-	// launcher's own executable, which a role's shim runs, and agent is the executable that the
-	// configured agent entry runs after its exec.
+	// proc is the /proc the table is read from (peerProc). shim is the launcher's own executable,
+	// which a role's shim runs, and agent is the executable that the configured agent entry
+	// runs after its exec.
 	proc, shim, agent string
 
 	// mu holds the pin: found is whether a check found the agent, and pid and start are its pid
@@ -144,7 +133,7 @@ type sessionPeer struct {
 // launcher's own executable must be readable: without either no process could be the agent, so the
 // start is refused rather than every connection of the generation.
 func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*sessionPeer, error) {
-	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: cmp.Or(m.cfg.peerProc, peerProc)}
+	p := &sessionPeer{m: m, generation: command.Generation, launcher: os.Getpid(), proc: peerProc}
 	agent, err := resolveAgentExecutable(command, env)
 	if err != nil {
 		return nil, err
@@ -153,7 +142,7 @@ func newSessionPeer(m *manager, command shimwire.LauncherStart, env []string) (*
 		p.claude = true
 		return p, nil
 	}
-	shim, err := m.cfg.ownExecutable()
+	shim, err := launcherExecutable()
 	if err != nil {
 		return nil, fmt.Errorf("read the launcher's own executable, which a role's shim runs: %v", err)
 	}

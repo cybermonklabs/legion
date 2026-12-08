@@ -12,7 +12,6 @@ import (
 // issue carrying none — one at work, one the record does not hold in the workflow — carries no
 // `why` key at all, rather than an empty object a reader would have to tell from an answer.
 func TestWhyStateIsServedOnTheIssueThatCarriesOne(t *testing.T) {
-	t.Parallel()
 	state := State{Issues: map[string]Issue{
 		"LEGION-208": {Key: "LEGION-208", Phase: phase.Implementing, Status: "in_progress",
 			Why: &WhyView{State: WhyClaimStopped,

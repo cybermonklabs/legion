@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -15,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
-	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
 // implementerToken is the implementer of the rig's tree root issue: a role of the architect's own
@@ -261,13 +261,11 @@ func TestAnEndWhoseSandboxCannotBeReadIsUncertain(t *testing.T) {
 // The pod store and the Sandbox store are fed by two informers that nothing orders, so the pod's
 // end can reach the runtime before the Suspended patch that names it does. A final verdict on a
 // role whose cached Sandbox does not name its pod is confirmed with one read of the Sandbox
-// itself before it is reported: with the Sandbox store held from the reviewer's launch until the
-// tester's end is read, the tester whose pod the reviewer's launch replaced is still reported
-// Displaced, never a death to charge.
+// itself before it is reported: with the Sandbox store 300 ms behind, the tester whose pod the
+// reviewer's launch replaced is still reported Displaced, never a death to charge.
 func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
-	hold, release := make(chan struct{}), make(chan struct{})
-	g := newRig(t, nil, withHeldSandboxInformer(hold, release))
+	g := newRig(t, nil, withLaggingSandboxInformer(300*time.Millisecond))
 	testerLoc := g.spawn(workerSpec(t))
 	if err := g.kube.Tracker().Delete(corev1.SchemeGroupVersion.WithResource("secrets"), testNamespace, roleSecretName(testerLoc.Sandbox.Name, claim.RoleReviewer)); err != nil {
 		t.Fatal(err)
@@ -278,7 +276,6 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	}
 	reviewer := testSpec(t, otherToken, claim.RoleReviewer, testTree)
 	g.launcher(reviewer.Claim)
-	close(hold)
 	spawned := make(chan error, 1)
 	go func() {
 		_, err := g.r.Spawn(g.ctx, reviewer)
@@ -289,8 +286,7 @@ func TestADisplacementIsConfirmedPastALaggingSandboxStore(t *testing.T) {
 	if !ended.Displaced || ended.Locator != testerLoc {
 		t.Errorf("the tester's end behind a lagging Sandbox store: %s, Displaced %t, at %+v (%s); want it displaced at its recorded locator", ended.Kind, ended.Displaced, ended.Locator, ended.Detail)
 	}
-	close(release)
-	if err := testwait.Receive(t, "the reviewer's launch", spawned); err != nil {
+	if err := <-spawned; err != nil {
 		t.Fatalf("Spawn the reviewer: %v", err)
 	}
 }
@@ -439,18 +435,14 @@ func TestARoleCheckedAfterASiblingReplacedItsEvictedPodReadsTheEviction(t *testi
 // after the pod store has shown the replacing pod: the two informers are ordered by nothing. A
 // check made in that window confirms its verdict with one read of the Sandbox itself (evaluate),
 // and a verdict that read no end off the cached Sandbox is read again from the one that records
-// it. The negative control is that read again left out: the check then carries no pod end. The
-// Sandbox store is held from its first watch event to the end of the test, so the check is made in
-// that window.
+// it. The negative control is that read again left out: the check then carries no pod end.
 func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	t.Parallel()
 	labels := claimLabels(claim.RoleTester)
 	name := SandboxName(workerToken)
-	held := make(chan struct{})
-	close(held)
 	g := newRig(t, []k8sruntime.Object{sandboxObject(t, name, sandboxUID, modeRunning, labels),
 		podObject(name, recorded, sandboxUID, labels, corev1.PodStatus{Phase: corev1.PodRunning})},
-		withoutController(), withHeldSandboxInformer(held, make(chan struct{})))
+		withoutController(), withLaggingSandboxInformer(2*time.Second))
 	want := runtime.PodEnd("Evicted", evictedMessage)
 
 	// The launch's suspension, as the API server holds it: the record of the ended pod's end.
@@ -463,7 +455,7 @@ func TestAnEndedPodsRecordIsReadPastALaggingSandboxStore(t *testing.T) {
 	if err := g.dyn.Tracker().Update(sandboxGVR, recording, testNamespace); err != nil {
 		t.Fatal(err)
 	}
-	// The pod that replaced it, which the pod store, unheld, shows first.
+	// The pod that replaced it, which the pod store, undelayed, shows first.
 	if err := g.kube.Tracker().Delete(podsGVR, testNamespace, name); err != nil {
 		t.Fatal(err)
 	}

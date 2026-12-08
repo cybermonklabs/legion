@@ -33,7 +33,6 @@ import (
 func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	t.Parallel()
 	t.Run("a plan with a tester and a plan with none", func(t *testing.T) {
-		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 2,
 			config.Project{ProductionCheck: claim.RoleTester})
 		r.givePlan("implementer", "tester")
@@ -60,16 +59,14 @@ func TestAProductionCheckFollowsAPlan(t *testing.T) {
 	})
 
 	t.Run("control: production_check off opens none", func(t *testing.T) {
-		t.Parallel()
 		r := newOwnerStepsRig(t, newLiveProofOn(t, workflowNATS(t)), startScratchDispatchOn(t, scratchDispatchOptions{}), 1, config.Project{})
 		r.givePlan("implementer", "tester")
 		r.openGate(phase.Implementing)
 		r.walkSteps([]string{"implementer", "tester"})
-		// The merge fact that moves the issue to done (walkSteps' last wait) writes a check
-		// openCheck opens in its own transaction, so a check opened under production_check: off is
-		// in production_checks by now.
-		if r.checkOpened() {
-			t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
+		for deadline := time.Now().Add(liveSettle); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+			if r.checkOpened() {
+				t.Fatalf("%s's merge opened a production check under production_check: off", r.key)
+			}
 		}
 	})
 }

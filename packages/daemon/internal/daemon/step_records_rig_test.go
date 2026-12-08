@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/githubtest"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
@@ -85,9 +84,6 @@ type stepRecordsRig struct {
 	// confirmations is each fact that a role's agent took its work, once a boot of the daemon has
 	// applied it (overrides.taskConfirmedApplied), which startTurn waits on.
 	confirmations taskConfirmations
-	// sup is the supervisor of the boot running now (overrides.supervising), which settled waits
-	// on.
-	sup atomic.Pointer[supervisor]
 	// clock, where it is set, is the clock each later boot's daemon runs on (overrides.clock) in
 	// place of fakeRuntime's stillClock, whose timers never fire. A test sets it where a hold it
 	// reaches lapses only at a timer, as an adoption held for a turn's report does at its grace.
@@ -96,23 +92,6 @@ type stepRecordsRig struct {
 	// seams a run of a rig built on this one holds the daemon at (doneByChecksOptions.tune). nil
 	// boots the daemon with the rig's overrides alone.
 	tune func(*overrides)
-}
-
-// settled waits, to the test binary's deadline, until every send a machine of the running boot
-// started has had its outcome handled (supervisor.wait): a launch an outbox start began has
-// reached the runtime by then.
-func (r *stepRecordsRig) settled() {
-	r.t.Helper()
-	sup := r.sup.Load()
-	if sup == nil {
-		r.t.Fatal("the daemon has not handed its supervisor over")
-	}
-	waited := make(chan struct{})
-	go func() {
-		sup.wait()
-		close(waited)
-	}()
-	testwait.Receive(r.t, "the running boot's machines to end their sends", waited)
 }
 
 // taskConfirmations counts, by claim and delivery, each fact that a role's agent took its work
@@ -321,17 +300,10 @@ func (r *stepRecordsRig) seed(rank string, seq int64, spec string) {
 	writePrompt(t, r.cfg, architect)
 }
 
-// stepRecordsOutboxSweep is how often a walk's daemon sweeps its outbox lanes (overrides.outboxSweep,
-// outboxLease in production). A row no commit wakes a lane for runs at the next sweep, and at
-// outboxLease that is up to 30 s of the wall clock per such row: a walk waits on such rows, as
-// a re-admission's resume or a production check's wake that the test makes due behind the daemon.
-const stepRecordsOutboxSweep = time.Second
-
 // boot starts the whole daemon on the store as it stands, over a fake runtime of its own. Every
 // boot writes to one log and bounds its reads of an agent's calls by one clock. The first boot
 // makes both, so the rigs built by a literal of their own (newOwnerStepsRig, inFlightRig) get
-// them too. Every boot sweeps its outbox every stepRecordsOutboxSweep and retries a failed row on
-// testRetryBackoff.
+// them too.
 func (r *stepRecordsRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -350,7 +322,6 @@ func (r *stepRecordsRig) boot() {
 	o := fakeRuntime(r.rt, r.built)
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = r.github.url
-	o.outboxSweep, o.retryBackoff = stepRecordsOutboxSweep, testRetryBackoff
 	o.streamWaitBegan = func(token claim.Token) {
 		select {
 		case r.waits <- token:
@@ -371,9 +342,6 @@ func (r *stepRecordsRig) boot() {
 	}
 	o.taskConfirmedApplied = r.confirmations.add
 	o.totalsClock = r.readClock
-	o.supervising = func(sup *supervisor, _ func(context.Context, string, string, intake.Fact) (intake.Result, error)) {
-		r.sup.Store(sup)
-	}
 	if r.clock != nil {
 		o.clock = r.clock
 	}

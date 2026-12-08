@@ -853,22 +853,16 @@ func TestASameRoleBackwardMoveNeverStopsTheWorkerInItsNewPhase(t *testing.T) {
 	}
 	conn := fake.NewConn()
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	// takeTask is the agent starting a turn on a task it was sent and has not yet taken. The send
-	// runs on startSend's goroutine, which the machine counts and which handles the prompt's
-	// acknowledgement (markRead) before Machine.Wait returns, so once the machine's work has ended
-	// the claim's pending task reads delivered or was never sent.
+	// takeTask is the agent starting a turn on a task it was sent and has not yet taken.
 	takeTask := func() {
 		t.Helper()
 		machine, _ := sup.Machine(token)
-		waited := make(chan struct{})
-		go func() {
-			machine.Wait()
-			close(waited)
-		}()
-		testwait.Receive(t, "the implementer's machine to end its sends", waited)
-		if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
-			if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
-				t.Fatalf("start the turn: %v", err)
+		for deadline := time.Now().Add(time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+			if p := machine.Claim().Pending; p != nil && !p.DeliveredAt.IsZero() && p.ConfirmedAt.IsZero() {
+				if err := machine.Handle(ctx, supervise.StreamTurnStart{Claim: token, DeliveryID: p.ID}); err != nil {
+					t.Fatalf("start the turn: %v", err)
+				}
+				return
 			}
 		}
 	}

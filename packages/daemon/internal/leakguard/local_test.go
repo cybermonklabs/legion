@@ -19,7 +19,6 @@ import (
 // never runs for it. That git logs each run and exits 0 printing nothing, so a read it answered
 // would find no remote, no setting and no exec path to compare, and the log says it ran.
 func TestStaysLocalRunsNoGitOfAForeignExecPath(t *testing.T) {
-	t.Parallel()
 	home, root := t.TempDir(), t.TempDir()
 	repo := filepath.Join(root, "repo")
 	fixture := fixturegit.Isolated(t, home)

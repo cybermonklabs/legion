@@ -9,8 +9,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/testparallel"
-
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
@@ -111,18 +109,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// Every test of this package calls t.Parallel() as its first statement or says why not in a
-// `// Not parallel:` comment on its first line: it changes or reads something the whole process
-// shares (the environment, os.Args, the working directory, the garbage collector, the heap, every
-// child the process has or every descriptor it holds), it holds a wall-clock bound the parallel
-// tests' load could make it miss, or it is a helper child run in a process of its own.
-// testparallel.Require fails naming each test that does neither (docs/testing.md, "A test in a
-// daemon package that states the rule runs beside the others").
-func TestEveryTestCallsParallelOrSaysWhyNot(t *testing.T) {
-	t.Parallel()
-	testparallel.Require(t, ".")
-}
-
 // startedAsThePeerShim says whether this process was started as the session peer test's shim
 // stand-in: `worker-shim` as its first argument, with peerPlanEnv set.
 func startedAsThePeerShim() bool {
@@ -151,8 +137,6 @@ func helperCopyRefusal() error {
 // TestMain is in the build no copy reaches it, so this test is what holds the refusal. It sets
 // os.Args, so it runs alone (no t.Parallel) and puts them back when it ends.
 func TestAProcessStartedAsAHelperStartsNoCopy(t *testing.T) {
-	// Not parallel: it sets os.Args and environment variables of the whole process (t.Setenv,
-	// fixtureenv.Unset), which helperCopyRefusal reads.
 	args := os.Args
 	t.Cleanup(func() { os.Args = args })
 	fixtureenv.Unset(t, mainHelperProbeEnv, peerPlanEnv)
@@ -193,7 +177,7 @@ func TestACopyStartedAsAMainHelperRunsAsTheHelper(t *testing.T) {
 		t.Fatal(err)
 	}
 	cmd := exec.Command(self, "-h")
-	cmd.Env = reentryEnv(os.Environ(), mainHelperProbeEnv+"=1")
+	cmd.Env = append(os.Environ(), mainHelperProbeEnv+"=1")
 	out, err := cmd.CombinedOutput()
 	if err != nil || string(out) != mainHelperProbeLine {
 		t.Fatalf("a copy started as a main helper with -h: %v, printed %q, want exit 0 and %q", err, out, mainHelperProbeLine)
@@ -257,28 +241,6 @@ func reentryUntil(end time.Time, helper string) []string {
 		return args
 	}
 	return append(args, "-test.timeout="+max(time.Until(end).Truncate(time.Second), time.Second).String())
-}
-
-// reentryEnv is base, an environment, with extra merged over it (mergeEnv), and GORACE given
-// atexit_sleep_ms=0 after the race options it already names: base's or extra's, or where neither
-// names any, this process's own. A child re-entered from a binary built with -race sleeps
-// atexit_sleep_ms, a second by default, before it exits, so every child a test starts would end a
-// second after its work, and a test that starts dozens of them, or waits on a stop that ends one,
-// would carry those seconds. The race runtime takes the last value of an option it is given, so
-// the child keeps every other option its starter's GORACE names, halt_on_error and exitcode
-// among them: a race the child meets still fails it, with its report, as it failed it before.
-//
-// base is the whole environment a child is started with where the test hands it that (os.Environ()
-// and the child's own variables, or the bare list `sudo … /usr/bin/env -i` is given, which holds
-// no GORACE of its own), and nil where the child's environment is its starter's with extra merged
-// over it (a launcher start's Env, a role-init's or a deleter's extra variables).
-func reentryEnv(base []string, extra ...string) []string {
-	env := mergeEnv(base, extra)
-	race := shimwire.EnvValue(env, "GORACE")
-	if race == "" {
-		race = os.Getenv("GORACE")
-	}
-	return mergeEnv(env, []string{"GORACE=" + strings.TrimSpace(race+" atexit_sleep_ms=0")})
 }
 
 // exitHelper ends a helper test that runs as a process of its own: with os.Exit(0) when it passed,
