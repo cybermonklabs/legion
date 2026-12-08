@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
@@ -451,11 +452,10 @@ func (s *server) readCommentThread(ctx context.Context, who model.Actor, id stri
 	return read, nil
 }
 
-// replyChainQuery is every comment transitively replying to the row(s) matching
-// "<seedColumn> = $1", oldest first; %s is that seed column. comments.reply_to has no
-// acyclicity constraint, so the walk unions on the visited row: a cycle repeats a row already
-// in the set and adds nothing, rather than spinning the request. query_plan_test.go plans
-// this exact text, so the plan it checks is the one the server runs.
+// replyChainQuery returns comments matching "<seedColumn> = $1" and all their descendants,
+// oldest first. It carries comment rows through the walk rather than fetching them again.
+// UNION keeps each row once, even when a cycle or multiple paths reach it.
+// query_plan_test.go explains this exact statement.
 const replyChainQuery = `
 		with recursive replies as (
 			select ` + commentThreadColumns + `
@@ -649,17 +649,26 @@ func (s *server) hydrateCommentReads(ctx context.Context, q queryer, who, scopeF
 // hydrateComments is the hydration both of those make, naming each comment's document for
 // scopeFor where it is not nil.
 func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor, scopeFor *model.Actor, comments []model.Comment) ([]model.Comment, error) {
+	if len(comments) == 0 {
+		return comments, nil
+	}
 	ids := make([]string, len(comments))
 	replies := make([]*model.Comment, len(comments))
 	for index := range comments {
 		ids[index] = comments[index].ID
 		replies[index] = &comments[index]
 	}
-	mentions, scopes, err := s.loadCommentMentionsAndScopes(ctx, q, ids, scopeFor)
+	query, arguments := commentSideTablesQuery, []any{ids}
+	if scopeFor != nil {
+		query = scopedCommentSideTablesQuery
+		arguments = append(arguments, refs.VisibilityArg(*scopeFor))
+	}
+	rows, err := q.Query(ctx, query, arguments...)
 	if err != nil {
 		return nil, err
 	}
-	deliveries, err := s.loadCommentDeliveries(ctx, q, ids)
+	sides, err := scanCommentSideTables(rows)
+	rows.Close()
 	if err != nil {
 		return nil, err
 	}
@@ -667,15 +676,20 @@ func (s *server) hydrateComments(ctx context.Context, q queryer, who model.Actor
 		return nil, err
 	}
 	for index := range comments {
-		comments[index].Mentions = mentions[comments[index].ID]
-		comments[index].Deliveries = deliveries[comments[index].ID]
-		if scopeFor == nil {
-			continue
+		comment := &comments[index]
+		side := sides[comment.ID]
+		comment.Mentions, comment.Deliveries = side.mentions, side.deliveries
+		if comment.Mentions == nil {
+			comment.Mentions = []model.Mention{}
 		}
-		scope := scopes[comments[index].ID]
-		comments[index].Scope = scope.body
-		if comments[index].ReplyBlock != nil {
-			comments[index].ReplyBlock.Scope = scope.block
+		if comment.Deliveries == nil {
+			comment.Deliveries = []model.CommentDelivery{}
+		}
+		if scopeFor != nil {
+			comment.Scope = side.scopes.body
+			if comment.ReplyBlock != nil {
+				comment.ReplyBlock.Scope = side.scopes.block
+			}
 		}
 	}
 	return comments, nil
@@ -768,106 +782,110 @@ type commentScopes struct {
 	body, block model.TextScope
 }
 
-// loadCommentMentionsAndScopes reads the mentions of each comment of commentIDs, keyed by
-// comment, an empty list for a comment with none, and where scopeFor is not nil, in the same
-// statement, the scopes of each comment for that reader (commentScopes): the document its body
-// resolves against and the document the excerpt of the block it answers resolves against. Each
-// listed comment's scopes are read once, beside its mentions, and a comment with no mention still
-// answers one row, which carries its scopes and no mention. Both statements answer one shape
-// (commentMentionsQuery, scopedCommentMentionsQuery), so one loop reads either; the scopes are nil
-// where scopeFor is.
-func (s *server) loadCommentMentionsAndScopes(ctx context.Context, q queryer, commentIDs []string, scopeFor *model.Actor) (map[string][]model.Mention, map[string]commentScopes, error) {
-	mentions := make(map[string][]model.Mention, len(commentIDs))
-	for _, id := range commentIDs {
-		mentions[id] = []model.Mention{}
-	}
-	if len(commentIDs) == 0 {
-		return mentions, nil, nil
-	}
-	query, arguments := commentMentionsQuery, []any{commentIDs}
-	var scopes map[string]commentScopes
-	if scopeFor != nil {
-		// A comment two Inbox threads hold is listed twice (loadInboxAskReplyChains), so the ids
-		// are made distinct before each one's scope is read and its mentions joined.
-		query, arguments = scopedCommentMentionsQuery, append(arguments, refs.VisibilityArg(*scopeFor))
-		scopes = make(map[string]commentScopes, len(commentIDs))
-	}
-	rows, err := q.Query(ctx, query, arguments...)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var commentID string
-		var body, block, target, delivery *string
-		var mention model.Mention
-		if err := rows.Scan(&commentID, &body, &block, &target, &delivery, &mention.SessionID); err != nil {
-			return nil, nil, err
-		}
-		if scopes != nil {
-			scopes[commentID] = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
-		}
-		if target == nil {
-			continue
-		}
-		mention.Target, mention.Delivery = *target, deref(delivery)
-		mentions[commentID] = append(mentions[commentID], mention)
-	}
-	return mentions, scopes, rows.Err()
+// commentSideTablesQuery reads the mentions and the delivery attempts of the comments $1 names, in
+// one statement. Both tables can have rows without a match in the other. Keep them separate so an
+// attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
+// commentDeliveryColumns and a mention's commentMentionColumns, and each ends with its kind, the
+// column named mention, false for an attempt and true for a mention, which scanCommentSideTables
+// finds by that name.
+const commentSideTablesQuery = `
+	select ` + commentDeliveryColumns + `, false as mention
+	from comment_deliveries
+	where comment_id = any($1::uuid[])
+	union all
+	select ` + commentMentionColumns + `, true
+	from comment_mentions
+	where comment_id = any($1::uuid[])
+	order by comment_id, target, attempt
+`
+
+// scopedCommentSideTablesQuery reads each distinct comment's scopes once beside its side rows.
+// The left join retains the scopes of a comment with no mention or delivery attempt.
+var scopedCommentSideTablesQuery = `
+	with listed as materialized (
+		select ids.id, ` + refs.ScopeColumn("comment", "ids.id", "$2") + ` as scope,
+		       ` + refs.ReplyBlockScopeColumn("listed_comment.replies_to_block", "$2") + ` as block_scope
+		from (select distinct id from unnest($1::uuid[]) as listed_ids(id)) ids
+		left join comments listed_comment on listed_comment.id = ids.id
+	), sides as (` + commentSideTablesQuery + `)
+	select sides.*, listed.id::text as scoped_comment_id, listed.scope, listed.block_scope
+	from listed
+	left join sides on sides.comment_id = listed.id::text
+	order by listed.id, sides.target, sides.attempt
+`
+
+type commentSideRows struct {
+	mentions   []model.Mention
+	deliveries []model.CommentDelivery
+	scopes     commentScopes
 }
 
-// commentMentionsQuery is loadCommentMentionsAndScopes' statement for a read that names no
-// comment's document: the mentions of each comment of $1, in the scoped statement's columns, each
-// scope null (scopedCommentMentionsQuery). Each row is a mention, so its target is never null.
-const commentMentionsQuery = `
-		select comment_id::text, null::text, null::text, target, delivery, resolved_session_id
-		from comment_mentions
-		where comment_id = any($1::uuid[])
-		order by comment_id, target
-	`
-
-// scopedCommentMentionsQuery is loadCommentMentionsAndScopes' statement for a read that names each
-// comment's documents: every distinct comment of $1 with, for the reader bound at $2, the scope of
-// its body (refs.ScopeColumn) and of the block it answers (refs.ReplyBlockScopeColumn), each read
-// once per comment, left joined to its mentions in the order the plain statement answers them; a
-// comment with no mention answers one row whose target is null.
-var scopedCommentMentionsQuery = `
-		with listed as materialized (
-			select ids.id, ` + refs.ScopeColumn("comment", "ids.id", "$2") + ` as scope,
-			       ` + refs.ReplyBlockScopeColumn("listed_comment.replies_to_block", "$2") + ` as block_scope
-			from (select distinct id from unnest($1::uuid[]) as listed_ids(id)) ids
-			left join comments listed_comment on listed_comment.id = ids.id
-		)
-		select listed.id::text, listed.scope, listed.block_scope, m.target, m.delivery, m.resolved_session_id
-		from listed
-		left join comment_mentions m on m.comment_id = listed.id
-		order by listed.id, m.target
-	`
-
-func (s *server) loadCommentDeliveries(ctx context.Context, q queryer, commentIDs []string) (map[string][]model.CommentDelivery, error) {
-	deliveries := make(map[string][]model.CommentDelivery, len(commentIDs))
-	for _, id := range commentIDs {
-		deliveries[id] = []model.CommentDelivery{}
+// scanCommentSideTables reads commentSideTablesQuery's rows into each comment's mentions and
+// delivery attempts. It reads each row's kind first, from the column it finds by the name mention,
+// and then the row as that kind: a mention's comment id, target, delivery and resolved session id
+// from commentMentionColumns, or an attempt by scanCommentDelivery, whose nil extra destination
+// skips the kind after commentDeliveryColumns. pgx's Scan decodes the row Next read each time it
+// is called and skips a nil destination, so one row is scanned twice.
+func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
+	fields := rows.FieldDescriptions()
+	kindColumn := slices.IndexFunc(fields, func(field pgconn.FieldDescription) bool { return field.Name == "mention" })
+	var isMention *bool
+	var scopedID, body, block *string
+	kind := make([]any, len(fields))
+	if kindColumn >= 0 {
+		kind[kindColumn] = &isMention
 	}
-	if len(commentIDs) == 0 {
-		return deliveries, nil
+	for index, field := range fields {
+		switch field.Name {
+		case "scoped_comment_id":
+			kind[index] = &scopedID
+		case "scope":
+			kind[index] = &body
+		case "block_scope":
+			kind[index] = &block
+		}
 	}
-	rows, err := q.Query(ctx, `
-		select `+commentDeliveryColumns+`
-		from comment_deliveries
-		where comment_id = any($1::uuid[])
-		order by comment_id, target, attempt
-	`, commentIDs)
-	if err != nil {
-		return nil, err
+	sides := make(map[string]commentSideRows)
+	var commentID string
+	var mention model.Mention
+	mentionFields := make([]any, len(fields))
+	mentionFields[0], mentionFields[1] = &commentID, &mention.Target
+	mentionFields[3], mentionFields[4] = &mention.Delivery, &mention.SessionID
+	var extra []any
+	if kindColumn >= 0 {
+		extra = make([]any, len(fields)-kindColumn)
 	}
-	defer rows.Close()
 	for rows.Next() {
-		delivery, err := scanCommentDelivery(rows)
+		if kindColumn < 0 {
+			return nil, errors.New("read comment side tables: no column is named mention")
+		}
+		if err := rows.Scan(kind...); err != nil {
+			return nil, err
+		}
+		if scopedID != nil {
+			side := sides[*scopedID]
+			side.scopes = commentScopes{body: model.ScopeNamed(body), block: model.ScopeNamed(block)}
+			sides[*scopedID] = side
+		}
+		if isMention == nil {
+			continue
+		}
+		if *isMention {
+			if err := rows.Scan(mentionFields...); err != nil {
+				return nil, err
+			}
+			side := sides[commentID]
+			side.mentions = append(side.mentions, mention)
+			sides[commentID] = side
+			continue
+		}
+		delivery, err := scanCommentDelivery(rows, extra...)
 		if err != nil {
 			return nil, err
 		}
-		deliveries[delivery.CommentID] = append(deliveries[delivery.CommentID], delivery)
+		side := sides[delivery.CommentID]
+		side.deliveries = append(side.deliveries, delivery)
+		sides[delivery.CommentID] = side
 	}
-	return deliveries, rows.Err()
+	return sides, rows.Err()
 }
