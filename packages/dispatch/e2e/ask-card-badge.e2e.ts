@@ -1,7 +1,7 @@
-/** @stack real The server rewrites in the background through the stand-in, which holds its
- *  answer or refuses it, and the page follows the rewrite's quiet events over the live socket; a
- *  decision block's card is drawn inside the live document, and the thread record is the new
- *  issue page's. */
+/** @stack real The stand-in holds its answer while the badge is read; the server refuses a
+ *  rewrite that changes an option's label and applies one that keeps it. The page follows the
+ *  rewrite's quiet events over the live socket; a decision block's card is drawn inside the
+ *  live document, and the thread record is the new issue page's. */
 
 import {
   badgeOf,
@@ -12,8 +12,6 @@ import {
   openSurface,
   pressMenuItem,
   QUESTION,
-  REWRITE_DEFINE_MODEL,
-  REWRITE_PROMPT,
   REWRITTEN,
   rewriteRule,
   SURFACES,
@@ -32,8 +30,9 @@ import { asUser } from "./users";
  * desktop's 1440 px window and a phone's own screen, the badge stands in the top row
  * (`[data-ask-card-end]`), after who asked and the relative time, and moves nothing. Each row
  * reads the card before Rewrite, then in each badge state in turn: Rewriting… while the stand-in
- * holds a failing answer, Rewrite failed, Rewriting… again while it holds a rewrite, Rewritten,
- * Original after `w`, and Rewritten after a second `w`. On the phone's screen Rewrite is the
+ * holds a rewrite that breaks a kept part (an option's label), Rewrite failed once the server
+ * refuses it, Rewriting… again while the stand-in holds a kept rewrite, Rewritten, Original
+ * after `w`, and Rewritten after a second `w`. On the phone's screen Rewrite is the
  * card's menu item and the badge's own press stands for `w`, as a phone's reader has no keys.
  * Each row writes a picture of the card in Rewriting… and in Rewritten under its output
  * directory.
@@ -395,14 +394,11 @@ async function badgeOn(page: Page, surface: Surface, testInfo: TestInfo): Promis
   await expect(badge, at("before Rewrite")).toHaveCount(0);
   const before = await settledReading(hand, question, null, at("before Rewrite"));
 
-  // A Rewrite the stand-in refuses with a 400, which the model's client does not try again.
-  await setModelRules([
-    {
-      contains: REWRITE_PROMPT,
-      model: REWRITE_DEFINE_MODEL,
-      reply: { delayMs: HOLD_MS, status: 400, text: "the stand-in refuses this rewrite" },
-    },
-  ]);
+  // keptRewrite reads a decision block's question from its document too. Change only the second
+  // option's label, which the server must keep, so it refuses the rewrite without changing words.
+  const broken: { options: { label: string }[] } = JSON.parse(await keptRewrite(seeded.askId));
+  broken.options[1].label = "Move it first";
+  await setModelRules([rewriteRule(JSON.stringify(broken), { delayMs: HOLD_MS })]);
   await pressRewrite(page, hand, seeded.askId, screen);
   await expect(badge).toHaveText("Rewriting…");
   const rewriting = await settledReading(hand, question, "rewriting", at("Rewriting…"));
