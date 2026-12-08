@@ -12,5 +12,6 @@ go_library(
         "//tools/moves/internal/gitx",
         "//tools/moves/internal/manifest",
         "//tools/moves/internal/transform",
+        "//tools/moves/internal/tsbridge",
     ],
 )

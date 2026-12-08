@@ -64,7 +64,12 @@ func AbsoluteLinkRefusal(root string, paths map[string]bool) string {
 	return ""
 }
 
-type readPath struct{ path, role string }
+// ReadPath is one source path a model's manifest entry makes the command read,
+// with the role validationPaths gives it: why the command reads the path.
+type ReadPath struct {
+	Path string `json:"path"`
+	Role string `json:"role"`
+}
 
 const goModuleDirectory = "Go module directory"
 
@@ -76,8 +81,8 @@ func nearestExistingParent(root, path string) string {
 	}
 }
 
-func faultPatchPaths(model object) ([]readPath, error) {
-	var paths []readPath
+func faultPatchPaths(model object) ([]ReadPath, error) {
+	var paths []ReadPath
 	faults, ok := model.get("faults").([]any)
 	if !ok {
 		return nil, errors.New("expected an array of faults")
@@ -87,18 +92,18 @@ func faultPatchPaths(model object) ([]readPath, error) {
 		if !ok || !relative(f.get("patch")) {
 			return nil, errors.New("expected a fault with a relative patch path")
 		}
-		paths = append(paths, readPath{filepath.Clean(f.text("patch")), "fault patch"})
+		paths = append(paths, ReadPath{filepath.Clean(f.text("patch")), "fault patch"})
 	}
 	return paths, nil
 }
 
-func validationPaths(ctx context.Context, m object, root string) ([]readPath, error) {
-	var paths []readPath
+func validationPaths(ctx context.Context, m object, root string) ([]ReadPath, error) {
+	var paths []ReadPath
 	add := func(value any, role string) error {
 		if !relative(value) {
 			return fmt.Errorf("bad %s", role)
 		}
-		paths = append(paths, readPath{filepath.Clean(value.(string)), role})
+		paths = append(paths, ReadPath{filepath.Clean(value.(string)), role})
 		return nil
 	}
 	if err := add(m.get("dir"), "model directory"); err != nil {
@@ -119,7 +124,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 	}
 	for _, p := range patches {
 		paths = append(paths, p)
-		full := filepath.Join(root, p.path)
+		full := filepath.Join(root, p.Path)
 		if !fileKind(full, "file") {
 			continue
 		}
@@ -136,7 +141,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 			if targets[name] && !fileKind(filepath.Join(root, path), "path") {
 				path = nearestExistingParent(root, path)
 			}
-			paths = append(paths, readPath{path, "fault patch target"})
+			paths = append(paths, ReadPath{path, "fault patch target"})
 		}
 	}
 	inputs, ok := m.get("inputs").([]any)
@@ -161,10 +166,10 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 			program, _ := args[0].(string)
 			pin := generatorPins[program]
 			if pin.path != "" {
-				paths = append(paths, readPath{pin.path, "generator tool pin"})
+				paths = append(paths, ReadPath{pin.path, "generator tool pin"})
 			}
 			if relative(program) && !GeneratorIsTool(root, program) {
-				paths = append(paths, readPath{filepath.Clean(program), "generator program"})
+				paths = append(paths, ReadPath{filepath.Clean(program), "generator program"})
 			}
 		}
 	}
@@ -176,7 +181,7 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 		if !relative(c.get("proofs")) {
 			return nil, errors.New("bad Lean proofs file")
 		}
-		paths = append(paths, readPath{filepath.Join(m.text("dir"), c.text("proofs")), "Lean proofs file"})
+		paths = append(paths, ReadPath{filepath.Join(m.text("dir"), c.text("proofs")), "Lean proofs file"})
 		if err := add(c.get("axioms_script"), "Lean axioms script path"); err != nil {
 			return nil, err
 		}
@@ -191,16 +196,16 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 			return nil, errors.New("bad Go test path")
 		}
 		module := filepath.Clean(test.text("module"))
-		paths = append(paths, readPath{module, goModuleDirectory},
-			readPath{filepath.Join(module, "go.mod"), "Go module file"},
-			readPath{filepath.Join(module, test.text("package")), "Go package directory"})
+		paths = append(paths, ReadPath{module, goModuleDirectory},
+			ReadPath{filepath.Join(module, "go.mod"), "Go module file"},
+			ReadPath{filepath.Join(module, test.text("package")), "Go package directory"})
 		if RegularFile(filepath.Join(root, module, "go.mod")) {
 			workspace, err := Workspace(ctx, root, module)
 			if err != nil {
 				return nil, err
 			}
 			for _, local := range workspace.Directories[1:] {
-				paths = append(paths, readPath{local, "Go workspace module"})
+				paths = append(paths, ReadPath{local, "Go workspace module"})
 			}
 			// The walk reads each go.mod where Go does: a linked one at its
 			// target, which Resolve names, with each link on the way added to
@@ -212,30 +217,38 @@ func validationPaths(ctx context.Context, m object, root string) ([]readPath, er
 					return nil, err
 				}
 				if read != pin {
-					paths = append(paths, readPath{read, "Go module file"})
+					paths = append(paths, ReadPath{read, "Go module file"})
 				}
 			}
 			for _, input := range workspace.Inputs {
-				paths = append(paths, readPath{input, "Go replacement path"})
+				paths = append(paths, ReadPath{input, "Go replacement path"})
 			}
 			// The walk reads where a replacement target is missing too, and a
 			// change there can make it a module of the workspace.
 			for _, missing := range workspace.Missing {
-				paths = append(paths, readPath{missing, "Go replacement target"})
+				paths = append(paths, ReadPath{missing, "Go replacement target"})
 			}
 		}
 	}
 	return paths, nil
 }
 
-// ValidationInputs lists the source paths a nested command needs to load the
-// complete manifest before it applies model selection.
-func ValidationInputs(ctx context.Context, root string) ([]string, error) {
+// ModelInputs is one model's share of ValidationInputs: the model's id and the
+// source paths its manifest entry makes the command read, each with its role.
+type ModelInputs struct {
+	Model string
+	Paths []ReadPath
+}
+
+// ValidationInputsByModel lists, for each model in the manifest's order, the
+// source paths a nested command needs to load the complete manifest. A model
+// always reads its directory, so no Paths is empty.
+func ValidationInputsByModel(ctx context.Context, root string) ([]ModelInputs, error) {
 	m, err := read(root)
 	if err != nil {
 		return nil, err
 	}
-	var inputs []string
+	var byModel []ModelInputs
 	for _, item := range m.models {
 		model, ok := item.(object)
 		if !ok {
@@ -245,10 +258,28 @@ func ValidationInputs(ctx context.Context, root string) ([]string, error) {
 		if err != nil {
 			return nil, err
 		}
+		inputs := ModelInputs{Model: model.text("id"), Paths: make([]ReadPath, 0, len(paths))}
 		for _, path := range paths {
-			if path.role != goModuleDirectory && !(path.role == "fault patch target" && path.path == ".") {
-				inputs = append(inputs, path.path)
+			if path.Role != goModuleDirectory && !(path.Role == "fault patch target" && path.Path == ".") {
+				inputs.Paths = append(inputs.Paths, path)
 			}
+		}
+		byModel = append(byModel, inputs)
+	}
+	return byModel, nil
+}
+
+// ValidationInputs lists the source paths a nested command needs to load the
+// complete manifest before it applies model selection.
+func ValidationInputs(ctx context.Context, root string) ([]string, error) {
+	byModel, err := ValidationInputsByModel(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	var inputs []string
+	for _, model := range byModel {
+		for _, path := range model.Paths {
+			inputs = append(inputs, path.Path)
 		}
 	}
 	return inputs, nil
