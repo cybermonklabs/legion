@@ -4,15 +4,28 @@ Derivations of `.github/workflows/ci-job-envoy-go-build.yaml`.
 The citations that point here name the sections below.
 The harness pool itself, its wait and its record, is .github/ci-notes/ci.md#the-harness-pool.
 
+## Which job runs which unit, and why the two run beside each other
+
+`.github/workflows/ci.yaml#envoy-go-build` calls the file, and the file's two jobs run beside each other, each on an `ubuntu-24.04` runner and a Bazel server of its own.
+The job envoy-go-build runs every step but two, with the units `envoy-go-build`, `services` and `vet-darwin`.
+The job envoy-go-build-production-vet runs the other two: "Vet the production build untagged" (unit `production-vet`, `//packages/envoy:go_vet_production`) and "Check dispatchd-test's OpenAPI documents are generated from the route table" (`bazel build --config=ci --config=testhooks //packages/envoy/cmd/dispatch:dispatch`, then that binary's `openapi --check`).
+One Bazel server runs one command at a time, so each step of a job that runs bazel waits for the one before it.
+With all four units in envoy-go-build, that job took 1,448 s in run 47984429760 and 1,503 s in run 48001661794 against its 25 minutes (1,500 s), every step passing.
+In the second (job 147264908552) the darwin vet took 671 s, and the untagged vet (262 s) and the OpenAPI check (75 s) ran after it.
+In a job of their own those two run in their own Bazel server, beside the darwin vet, and envoy-go-build keeps its 25 minutes for the rest: that run's steps less their 337 s come to about 1,166 s.
+envoy-go-build-production-vet sets up what its two steps read and nothing else: setup-go and the go-envoy restore for the host `go vet ./...` the vet's target runs, and setup-bazel with envoy-go-build's disk cache, kept per ci.yaml job and runner, and with the host go's GOCACHE, GOMODCACHE and GOROOT exported for the vet.
+Its 15 minutes is the two steps' 5.6 minutes twice over and nearly 4 more for that setup and for the first Bazel command's start of the server, which no run of the job has measured yet.
+Each of the two jobs ends with its own ci-ok report for envoy-go-build (.github/actions/ci-ok-report): the report posts the failing ci-ok of a merge-group run only for its own job's failure or cancellation, so a failure of envoy-go-build-production-vet reaches the queue at once only through a report of its own.
+
 ## Which steps run in the pool, and in what order
 
-The job's tests, its service and helper builds and its vets are targets of four Bazel units (`envoy-go-build`, `services`, `vet-darwin` and `production-vet`), and each Bazel step runs its unit's reached targets beside each other.
+envoy-go-build's tests, its service and helper builds and its darwin vet are targets of three Bazel units (`envoy-go-build`, `services` and `vet-darwin`), and each Bazel step runs its unit's reached targets beside each other.
 Three commands are no Bazel target, and the job queues them through the harness pool, so that they run beside each other and beside the Bazel steps: the pack of the release's listener archives, the format check and the pmdoc differential.
 Each is the body of an exported shell function, `pooled_<entry>`, that `bash -e -c` runs where its script is more than one command (.github/ci-notes/ci.md#the-harness-pool says why).
 The pack and the format check are queued right after the go-envoy and go-envoy-darwin-vet cache restores, longest first: the pack builds `./cmd/listener` for each release architecture with the host go, which reads the go-envoy entry, and no pooled command may write a path a restore extracts into.
 The pmdoc differential (`--minutes 3`) is queued right after the plain step that runs `.github/scripts/edited-migrations-base.sh` and writes its `base` output.
 That step is the job's one fetch with a depth, and a pooled command cannot write `GITHUB_OUTPUT`.
-Every step that runs bazel stays a plain step, the two OpenAPI checks, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
+Every step that runs bazel stays a plain step, the public OpenAPI check, the spec-check guard and the edited-migrations check among them: one Bazel server runs one command at a time, so a pooled bazel command would wait for the Bazel step running beside it rather than run with it.
 The setup, cache-restore and base steps stay plain steps too: each pooled command takes the PATH and caches left before it.
 The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writes those archives in the pool.
 
@@ -21,7 +34,8 @@ The wait comes before the `legion-envoy-binaries-pr` upload, since the pack writ
 The test unit and `vet-darwin` select `--config=testhooks`.
 The Darwin target still vets every tag set `go_build_tags.py` generates, including sets without `testhooks` that compile the `!testhooks` twins.
 Its generated host-Go flags are the existing exception to the base-tag rule.
-`services` builds the production commands untagged, and `production-vet` runs the untagged Linux vet of the module and its tests.
-The first `openapi --check` builds `//packages/envoy/cmd/dispatch:dispatch` untagged and checks the two public documents.
-The second builds that same target with `--config=testhooks` and checks those documents and `dispatch-openapi-test-hooks.json`.
+`services` builds the production commands untagged, and `production-vet`, in envoy-go-build-production-vet, runs the untagged Linux vet of the module and its tests.
+The first `openapi --check`, in envoy-go-build, builds `//packages/envoy/cmd/dispatch:dispatch` untagged and checks the two public documents.
+The second, in envoy-go-build-production-vet, builds that same target with `--config=testhooks` and checks those documents and `dispatch-openapi-test-hooks.json`.
 The graph's workflow inventory in `.github/scripts/ci-bazel-jobs.test.sh` names the production units and the first OpenAPI step, and refuses a stale exemption or one selecting `testhooks`.
+`.github/scripts/ci-bazel-jobs.test.sh#OPENAPI_BAZEL_STEPS` holds each OpenAPI step to its workflow, its job, its name, its directory and its whole script.

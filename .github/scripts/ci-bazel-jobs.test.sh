@@ -323,7 +323,7 @@ OPENAPI_BAZEL_STEPS = {
 bazel build --config=ci //packages/envoy/cmd/dispatch:dispatch
 bin="$(bazel info execution_root)/$(bazel cquery --config=ci --output=files //packages/envoy/cmd/dispatch:dispatch)"
 "$bin" openapi --check"""),
-    (".github/workflows/ci-job-envoy-go-build.yaml", "envoy-go-build",
+    (".github/workflows/ci-job-envoy-go-build.yaml", "envoy-go-build-production-vet",
      "Check dispatchd-test's OpenAPI documents are generated from the route table"): (".", """\
 bazel build --config=ci --config=testhooks //packages/envoy/cmd/dispatch:dispatch
 bin="$(bazel info execution_root)/$(bazel cquery --config=ci --config=testhooks --output=files //packages/envoy/cmd/dispatch:dispatch)"

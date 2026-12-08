@@ -1517,10 +1517,12 @@ envoy-go's build and checks (envoy-go-build: the format and generated-code check
 the migration check and the build and pack of the envoy commands), split out so they come back
 on every push: no lane term, only the every-job one,
 `steps.scope.outputs.every_job && 'true'`.
-So a `ci_check` of the format, generated-code, OpenAPI, pmdoc or migration steps
-names `envoy-go-build / envoy-go-build`, which runs without a lane label when Bazel reaches one of
-its targets, rather than `envoy-go-checks`, the held-back suite that runs Envoy's script tests and
-none of those steps.
+So a `ci_check` of the format, generated-code, public OpenAPI, pmdoc or migration steps
+names `envoy-go-build / envoy-go-build`, and one of the untagged production vet or of
+dispatchd-test's OpenAPI check names `envoy-go-build / envoy-go-build-production-vet`, the job
+of the same file that runs those two beside it. Both run without a lane label when Bazel reaches
+one of their targets, rather than `envoy-go-checks`, the held-back suite that runs Envoy's script
+tests and none of those steps.
 
 ## The two-build job builds the previous release and runs both halves against
 
