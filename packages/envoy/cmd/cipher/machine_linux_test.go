@@ -149,7 +149,9 @@ func TestMachineListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 // person, waits for approval.
 func TestGrantListAndRevokeUnderTheMachinesLogin(t *testing.T) {
 	t.Parallel()
-	rig := ciphertest.NewRig(t)
+	// The helper writes an operator file of its own (serveRealHelperWith), so the rig's, its page
+	// and its listener token go unused.
+	rig := ciphertest.NewRig(t, ciphertest.WithAPIOnly())
 	binary := buildAgentSecrets(t)
 	h := serveLoginHelper(t, rig.URL, rig.Operator, 5*time.Second, nil)
 	if code, exit, stderr := machineLoginAround(t, rig, binary, h, "approve", nil); exit != 0 {

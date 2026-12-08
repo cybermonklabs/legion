@@ -288,14 +288,25 @@ func newTestServerFrom(t *testing.T, file string, clk clock.Clock, parts serverP
 		Audience:   srv.URL, Skew: time.Minute, Replay: enr.Replay, Subjects: enr.Subjects,
 	}
 	reqMachine.Chain = requests.NewChainVerifier(st, srv.URL, time.Minute, reqMachine.Policy)
-	var provider *oauth.Provider
+	// The provider takes the caller's options and then the one the provider choice adds, in a
+	// slice of their own allocated once, so the caller's slice is never appended to; the default
+	// exchangeProvider takes the caller's slice as it is.
+	var extra ciphertest.ProviderOption
 	switch parts.provider {
-	case exchangeProvider:
-		provider = ciphertest.NewOAuthProvider(t, st, issuer, providerOptions...)
 	case sharedKeysProvider:
-		provider = ciphertest.NewOAuthProvider(t, st, issuer, append(slices.Clone(providerOptions), ciphertest.WithIssuerKeys(keys))...)
+		extra = ciphertest.WithIssuerKeys(keys)
 	case deviceProvider:
-		provider = ciphertest.NewOAuthProvider(t, st, issuer, append(slices.Clone(providerOptions), ciphertest.WithoutExchangeIdentities())...)
+		extra = ciphertest.WithoutExchangeIdentities()
+	}
+	var provider *oauth.Provider
+	if parts.provider != noProvider {
+		options := providerOptions
+		if extra != nil {
+			options = make([]ciphertest.ProviderOption, len(providerOptions), len(providerOptions)+1)
+			copy(options, providerOptions)
+			options = append(options, extra)
+		}
+		provider = ciphertest.NewOAuthProvider(t, st, issuer, options...)
 	}
 	mach := &machine.Service{
 		Store: st, Enroll: enr, Policy: cur,

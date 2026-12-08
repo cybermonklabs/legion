@@ -173,7 +173,7 @@ type Rig struct {
 	UIToken string
 	// ListenerToken is ListenerAccount's own token, minted the same way: a listed caller that may
 	// introspect and nothing else, for a test driving what a caller's powers refuse; "" for a rig
-	// built WithAPIOnly.
+	// built WithAPIOnly or WithoutPageOrListener.
 	ListenerToken string
 	Store         *store.Store
 	// Secrets is the memory store the broker reads, which a test writes to as a person would,
@@ -248,8 +248,9 @@ type rigConfig struct {
 	secretStore secretstore.Store
 	storeName   string
 	storeFields map[string]string
-	// apiOnly is WithAPIOnly: no operator file, ListenerToken or approval page.
-	apiOnly bool
+	// noPage, noOperatorFile and noListenerToken leave out the approval page, the operator file
+	// and ListenerToken (WithAPIOnly, WithoutPageOrListener).
+	noPage, noOperatorFile, noListenerToken bool
 }
 
 // EdgeMachineLoginURL is the page a device authorization made at a Rig's edge sends its person
@@ -463,7 +464,17 @@ func WithSecretStore(name string, store secretstore.Store, fields map[string]str
 // the store, the identity registry, the OAuth provider and its lifetimes, the verifiers and
 // UIToken.
 func WithAPIOnly() Option {
-	return func(c *rigConfig) { c.apiOnly = true }
+	return func(c *rigConfig) { c.noPage, c.noOperatorFile, c.noListenerToken = true, true, true }
+}
+
+// WithoutPageOrListener is a rig for a test that signs nobody in on the approval page and calls
+// nothing as the listener: it builds no approval page, so /approve and /signin/ are not mounted,
+// no answer names a page and Decide is refused, and it mints no ListenerToken (""). Unlike
+// WithAPIOnly it keeps OperatorFile, for a test whose helper or CLI reads it. Everything else is
+// as NewRig builds it: the store, the identity registry, the OAuth provider and its lifetimes and
+// hooks, the verifiers and UIToken.
+func WithoutPageOrListener() Option {
+	return func(c *rigConfig) { c.noPage, c.noListenerToken = true, true }
 }
 
 // NewRig holds two secrets the person ada@example.com owns, in a memory store (Rig.Secrets):
@@ -648,7 +659,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		Policy: cur, SecretsStore: storeName, SecretsPrefix: policytest.Prefix, SettingsFields: storeFields,
 		Hold: gate,
 	}
-	if !config.apiOnly {
+	if !config.noPage {
 		deps.Approval = NewApprovalPage(t, SignIn(issuer, podKey), srv.URL, st, reqMachine, WithApprovalHold(gate))
 	}
 	api.Register(mux, deps)
@@ -658,7 +669,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 	}
 
 	var operatorFile string
-	if !config.apiOnly {
+	if !config.noOperatorFile {
 		operatorFile = filepath.Join(t.TempDir(), "operator")
 		if err := os.WriteFile(operatorFile, []byte(operator), 0o600); err != nil {
 			t.Fatal(err)
@@ -676,7 +687,7 @@ func NewRig(t *testing.T, options ...Option) *Rig {
 		deps: deps, providerOptions: providerOptions,
 	}
 	rig.UIToken = rig.MintAccountToken(t, APIAccount, time.Hour)
-	if !config.apiOnly {
+	if !config.noListenerToken {
 		rig.ListenerToken = rig.MintAccountToken(t, ListenerAccount, time.Hour)
 	}
 	return rig

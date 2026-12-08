@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
 	"github.com/sjawhar/envoy/internal/cipher/proof"
 	"github.com/sjawhar/envoy/internal/cipher/record"
 )
@@ -22,7 +23,9 @@ import (
 // the same proof is refused.
 func TestEnrollSessionKeyEnrollsAndRevokesAnExternalKey(t *testing.T) {
 	t.Parallel()
-	cr := newContractRig(t)
+	// The helper reads the rig's operator file (startContractHelper), and the login is decided over
+	// JSON, so the rig builds no page and mints no listener token.
+	cr := newContractRig(t, ciphertest.WithoutPageOrListener())
 	cr.login(t)
 
 	key, err := proof.NewKey()
