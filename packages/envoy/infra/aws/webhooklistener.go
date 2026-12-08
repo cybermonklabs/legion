@@ -429,8 +429,7 @@ func NewWebhookListener(ctx *pulumi.Context, name string, args *WebhookListenerA
 	comp.LogGroupName = logGroup.Name
 	comp.TaskDefinitionArn = task.Arn
 	comp.InternalUrl = pulumi.Sprintf("http://%s.%s:%d", cloudMap.Name, ns.name, rendering.ListenerPort)
-	comp.VpcId = network.vpcId
-	comp.SubnetIds = pulumi.StringArray(network.subnets).ToStringArrayOutput()
+	comp.VpcId, comp.SubnetIds = network.exported()
 	comp.SecurityGroupId = taskGroup
 	comp.ClusterArn = cluster
 	comp.CloudMapNamespaceId, comp.CloudMapNamespaceName = ns.id, ns.name
@@ -459,6 +458,9 @@ func (args *WebhookListenerArgs) resolve(name string) (listenerSettings, error) 
 		return listenerSettings{}, err
 	}
 	if err := checkRoleNames(name, madeRoles(args.ExecutionRoleArn == nil, args.TaskRoleArn == nil), args.NamePrefix); err != nil {
+		return listenerSettings{}, err
+	}
+	if err := checkCloudMapNames(name, or(args.CloudMapServiceName, name), args.CloudMapNamespaceId == nil); err != nil {
 		return listenerSettings{}, err
 	}
 	return listenerSettings{

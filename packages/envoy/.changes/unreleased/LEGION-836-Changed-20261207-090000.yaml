@@ -18,8 +18,11 @@ body: |-
   `platformVersion`. New outputs `vpcId`,
   `subnetIds`, `securityGroupId`, `clusterArn`, `cloudMapNamespaceId`, `cloudMapNamespaceName`,
   `executionRoleArn` and `taskRoleArn` on both, and `apiTokenSecretArn` and `alarmTopicArn` on the
-  listener, let a second component take the first one's network and subscribe to its alarms. A
-  program that names every piece registers exactly what it registered before. In Go, the fields
+  listener, let a second component take the first one's network and subscribe to its alarms; on a
+  network a component made, `vpcId` and `subnetIds` carry its egress, so a second component waits for
+  it. A program that names every piece registers the same resources with the same inputs as before,
+  and its NATS service also waits for the NFS rules of its file systems. A component name too long for
+  a role or a Cloud Map name is refused before anything is registered. In Go, the fields
   `LogRetentionDays` and `NatsReplicas` are now `*int` rather than `int`, so a direct Go consumer
   of the package writes `pulumi.IntRef(7)` where it wrote `7`; a program that reaches the
   components through the provider's schema passes the same numbers as before.

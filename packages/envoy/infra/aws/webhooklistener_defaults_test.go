@@ -1,6 +1,7 @@
 package aws_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/pulumi/pulumi-random/sdk/v4/go/random"
@@ -452,7 +453,7 @@ func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) 
 			"vpcId": l.VpcId, "subnetIds": l.SubnetIds, "securityGroupId": l.SecurityGroupId, "clusterArn": l.ClusterArn,
 			"cloudMapNamespaceId": l.CloudMapNamespaceId, "cloudMapNamespaceName": l.CloudMapNamespaceName,
 			"executionRoleArn": l.ExecutionRoleArn, "taskRoleArn": l.TaskRoleArn, "apiTokenSecretArn": l.ApiTokenSecretArn,
-			"internalUrl": l.InternalUrl,
+			"internalUrl": l.InternalUrl, "alarmTopicArn": l.AlarmTopicArn,
 		})
 		return err
 	})
@@ -466,10 +467,69 @@ func TestWebhookListenerWithTheRequiredInputsAloneMakesEverything(t *testing.T) 
 		"executionRoleArn": "arn:example:role/example-listener-execution-role", "taskRoleArn": "arn:example:role/example-listener-task-role",
 		"apiTokenSecretArn": "arn:example:example-listener-api-token",
 		"internalUrl":       "http://example-listener.example-listener.internal:9020",
+		"alarmTopicArn":     "arn:example:example-listener-alarms",
 	}, outputs)
 	env := listenerEnv(t, children)
 	require.Equal(t, "0.0.0.0", env["ENVOY_LISTEN_HOST"])
 	require.NotContains(t, env, "ENVOY_WEBHOOKS")
+}
+
+// A listener given a NATS service's own network, and not ordered after that service, still waits
+// for that network's egress: the vpcId and subnetIds outputs of a network a component made carry
+// it, so its first task can pull its image.
+func TestWebhookListenerOnAnotherComponentsNetworkWaitsForItsEgress(t *testing.T) {
+	m := newMocks()
+	require.NoError(t, m.Run(func(ctx *pulumi.Context) error {
+		prov, err := newAWSProvider(ctx)
+		if err != nil {
+			return err
+		}
+		rnd, err := random.NewProvider(ctx, "example-random", nil)
+		if err != nil {
+			return err
+		}
+		nats, err := envoyaws.NewNatsService(ctx, "example-nats", minimalNatsArgs(), pulumi.Providers(prov))
+		if err != nil {
+			return err
+		}
+		args := minimalListenerArgs()
+		args.VpcId = nats.VpcId
+		args.SubnetIds = []pulumi.StringInput{nats.SubnetIds.Index(pulumi.Int(0)), nats.SubnetIds.Index(pulumi.Int(1))}
+		_, err = envoyaws.NewWebhookListener(ctx, "example-listener", args, pulumi.Providers(prov, rnd))
+		return err
+	}))
+	deps := childrenOf(t, m)["example-listener-service"].RPC.GetDependencies()
+	for _, egress := range []string{
+		natGatewayType + "::example-nats-nat", routeTableAssociationType + "::example-nats-private-0-routes",
+		routeTableAssociationType + "::example-nats-public-0-routes",
+	} {
+		require.Contains(t, deps, "urn:pulumi:s::p::"+natsServiceType+"$"+egress)
+	}
+}
+
+// A listener's name too long for the roles it makes is refused, as a NATS service's is
+// (TestNatsServiceRefusesANameTooLongForItsRoles), and one too long for a Cloud Map name too, which
+// namePrefix does not shorten.
+func TestWebhookListenerRefusesANameTooLongForItsRolesOrItsCloudMapNames(t *testing.T) {
+	for _, row := range []struct {
+		name, input string
+		args        func() *envoyaws.WebhookListenerArgs
+	}{
+		{strings.Repeat("l", 42), "namePrefix", minimalListenerArgs},
+		{strings.Repeat("l", 64), "cloudMapServiceName", func() *envoyaws.WebhookListenerArgs {
+			a := minimalListenerArgs()
+			a.NamePrefix = "example-"
+			return a
+		}},
+	} {
+		m := newMocks()
+		err := m.Run(func(ctx *pulumi.Context) error {
+			_, err := envoyaws.NewWebhookListener(ctx, row.name, row.args())
+			return err
+		})
+		requireInputError(t, err, row.input)
+		require.Empty(t, m.Registrations(), "a refused component registers nothing")
+	}
 }
 
 // The listener's subnets may be another resource's outputs, unknown under preview: the VPC read
