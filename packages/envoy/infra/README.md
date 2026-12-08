@@ -3457,7 +3457,7 @@ rows are registered only when the input they stand in for is unset:
 | `<N>-cluster` | `aws:ecs/cluster:Cluster` | Without `clusterArn`. |
 | `<N>-namespace` | `aws:servicediscovery/privateDnsNamespace:PrivateDnsNamespace` | `<N>.internal`, without the namespace inputs. |
 | `<N>-execution-role`, `<N>-execution-role-policy-0`, `<N>-execution-tailnet-oauth-read` | `aws:iam/role:Role`, `aws:iam/rolePolicyAttachment:RolePolicyAttachment`, `aws:iam/rolePolicy:RolePolicy` | Without `executionRoleArn`: the role, `AmazonECSTaskExecutionRolePolicy`, and `secretsmanager:GetSecretValue` on `tailnetClientSecretArn`, the one secret the task injects. |
-| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. The volumes mount with IAM authorization off and the file systems carry no policy, so EFS checks none of those three actions: what reaches the file systems is the NFS rules and the access points, and the task role's EFS actions take effect only under a file system policy that requires IAM. |
+| `<N>-task-role`, `<N>-task-efs-write`, `<N>-task-ecs-exec` | `aws:iam/role:Role`, `aws:iam/rolePolicy:RolePolicy` | Without `taskRoleArn`: the role, `elasticfilesystem:ClientMount`, `ClientWrite` and `ClientRootAccess` on the service's two file systems alone, and the four `ssmmessages` channel actions ECS Exec needs. EFS checks those three actions only on a mount that uses IAM authorization, which these volumes turn off, so what reaches the file systems is the NFS rules and the access points; a file system policy that requires IAM would refuse the task's mounts. |
 | `<N>-efs` | `aws:efs/fileSystem:FileSystem` | JetStream's store: encrypted, `generalPurpose`, `elastic` throughput. |
 | `<N>-efs-sg` | `aws:ec2/securityGroup:SecurityGroup` | Its mount targets' group, in `vpcId`. |
 | `<N>-efs-ingress`, `<N>-nfs-egress` | `aws:ec2/securityGroupRule:SecurityGroupRule` | NFS (TCP 2049) from `securityGroupId` into that group, and out of `securityGroupId` to it. |
@@ -4040,9 +4040,10 @@ lines and targets. It needs an `aws`, a `command` and a `random` provider in its
 
 Unlike the Envoy components, it runs commands on the machine that runs Pulumi: the asset copy, the
 database bootstrap, the census and the first backup each start an ECS task and wait for it, the
-start command starts the service once, and `<N>-roll-on-new-login` starts a new deployment. Each is
-a `command:local:Command` that runs `/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`,
-`ecs wait`, `ecs describe-tasks`, `ecs list-tasks`, `ecs update-service`, `logs get-log-events`).
+start command sets the service's desired count to 1 when it is 0, at each new task definition, and
+`<N>-roll-on-new-login` starts a new deployment. Each is a `command:local:Command` that runs
+`/bin/bash -c` there with the AWS CLI v2 (`aws ecs run-task`, `ecs wait`, `ecs describe-tasks`,
+`ecs list-tasks`, `ecs describe-services`, `ecs update-service`, `logs get-log-events`).
 The CLI takes its credentials from that machine's environment, not from the `aws` provider, and the
 region from the component, so that environment must reach the same account as the provider, with
 those actions and `iam:PassRole` on the tasks' roles. A provider that assumes a role into another
@@ -4131,7 +4132,8 @@ and the nightly backup with its schedule, first run and alarm. The next apply wi
 true` registers them. While they are held back, `serviceName`, `censusReport` and the backup's
 three outputs are empty strings. It is for a first apply: on a running deployment it deletes the
 service, the backup schedule and the service's, the census's and the backup's log groups with
-their logs, as the preview shows. To stop a running Dispatch, scale its service to zero.
+their logs, as the preview shows. To stop a running Dispatch, scale its service to zero; the next
+apply that changes its task definition, as a new `image` does, starts it again.
 
 ### Outputs
 
