@@ -4163,8 +4163,9 @@ digest; a missing `natsUrl`, `envoyUrl` or `envoyApiTokenSecretArn`; `vpcId` or 
 group in your VPC; `tailnet` with them, since its node state's file system needs the component's
 own subnets; `githubAppPemSecretArn` or `githubAppClientId` alone, or a client id of neither GitHub
 shape; `privateDns` without `listener`; `signInClientSecretArn` without `signIn`; an empty
-`signIn.group`; a `broker.url` not on https; a peer key repeated, `database` or `https` (the
-task's own HTTPS egress is `<N>-task-egress-https`), or with no group or port; a database name,
+`signIn.group`; a `broker.url` not on https; a peer key that is not lowercase letters, digits and
+hyphens starting with a letter or digit, or that is repeated, `database` or `https` (the task's own
+HTTPS egress is `<N>-task-egress-https`), or a peer with no group or port; a database name,
 user or master user that is not a PostgreSQL identifier; a `databaseUser` that is the server's
 master login (`masterUsername`, or `dispatch_admin` on the database the component makes), whose
 password the bootstrap would replace; `secretAdministrators` without `secretDeployers`; a capacity range Aurora does not take; a name too long for a
