@@ -18,6 +18,9 @@ where every one of these comments first stood.
 It copies every row of `.github/ci-images.yaml` that ghcr.io/cybermonklabs/legion/ci does not hold, and every tool asset of `.github/ci-tools.yaml` (#what-the-changes-job-copies-and-why-the-order-is-the-point).
 A fork's run skips the copy, since GitHub gives it no `packages: write`.
 Then it runs `bazel run //tools/bazelci/cmd/bazel-shards -- plan` over `.github/ci/configurations.json`, with 6 x86-64 and 5 arm64 shard entries (#the-plan-places-each-shard-label-by-its-cold-seconds says why five), and writes `$RUNNER_TEMP/shard-plan.json` and its label files.
+Its `.github/actions/setup-bazel` step passes `restore-go-caches: 'false'`: neither the planner nor the cache helpers read host-Go caches, since Bazel builds them with rules_go and the plan runs Bazel's queries.
+The job restores neither go-modules nor main's go-notices entry, including the module fallback.
+It still restores the repository caches and Bun's install cache, which the plan's queries can read when they fetch `@bun_deps`, and puts the Go SDK on PATH as every job that builds does (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
 
 The configuration file holds one configuration for each distinct set of flags: its runner architecture, its job (shard, browser or lint), its command (`test`, or `build` for targets that only compile), its startup flags and flags, and the target patterns of the units it was made from.
 The package doc of `tools/bazelci/cmd/bazel-shards` says what each field is.
@@ -100,14 +103,16 @@ Each configuration group of a job is one Bazel command, and its `Elapsed time` i
 - A label with no time in either run has no row.
 
 That gave 819 rows: 377 shares of a group's Elapsed time by test seconds, 17 equal shares of the three `x86-64-build` groups, 392 #6877 times of labels the run did not time, and 33 passing #6877 times of rows that failed in the run.
-Six of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), and the four airlock targets that the `arm64-formal-models` configuration replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), so their rows are gone.
-The five targets of `arm64-formal-models` take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps` takes 0.4, the median of the other 48 steps targets' rows.
-So the file holds 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
+Six of those labels are gone since: `//.github/scripts:check_workflow_secrets`, `//bazel:bazel_select_test` (11.7 s, with the path-filter selector), and the four airlock targets that the formal models' targets replaced (`proxyrules_airlock_test`, `proxyrules_fuzz_test`, `airlock_model` and `airlock-lean_steps`, 99.8 s in all), so their rows are gone.
+The five formal-models targets take the times of the steps they replace in main's run 47727114855 (#7284's formal-models jobs): `airlock_ci_test` 157.0 s, the one target of `arm64-formal-models-airlock`, and of `arm64-formal-models` `fixture_ci_test` 17.0, `fixture_sim_test` 3.0 and `validate_test` 1.0, the step times' resolution; `formal-models_steps`, of `arm64-formal-models` too, takes 0.4, the median of the other 48 steps targets' rows.
+At that point the file held 818 rows, and the arm64 labels cost 66.9 s more than in the prediction below, which was read before the formal models became targets and the selector test left: about 13 s more on each of five arm64 entries.
 The 16 labels with no time in either run cost their configuration's median: eight of the `arm64` group that failed analysis in `shard (arm64-1)`, which #6877's head did not define (`//.github/actions/setup-bazel:remote_cache_test`, `//.github/ci/jobs:proof_sdk_offline_test`, `//.github/ci/jobs:tool_fallback_arm_test`, `//.github/scripts:check_workflow_secrets_test`, gone since with the checker, `//.github/scripts:dispatch_browser_report_test`, `//.github/scripts:dispatch_browser_target_test`, `//bazel/bun:tool_row_test`, `//bazel/dispatch:source_digest_mismatch_test`), `//packages/envoy/infra:provider_schema_test` of arm64-race-1800, also new since #6877, and seven of arm64-envoy that no #6877 summary read lists (`proxyrulestest_test`, `backends_listing_test` and `secretstoretest_test` under `packages/envoy/internal/cipher`; `seed-issue-shape_test`, `githubapptest_test`, `independent_test` and `specgraphtest_test` under `packages/envoy/internal/dispatch`).
 Thirteen groups, 1,735.5 s of Elapsed time, gave it to no label: the browser groups of `alone`, `multiprocess` and `visual`, `x86-64-browser-full`, `x86-64-two-builds-browser`, `x86-64-heldport-image`, `x86-64-smoke` and `x86-64-smoke-image`, and arm64-4's `arm64-envoy-stacks` and arm64-1's `arm64-base`, each of whose rows failed and passed in #6877; and the three that failed analysis, arm64-1's `arm64` and `arm64-timeout-900` and arm64-4's `arm64-forced-order`.
 A label added later costs its configuration's median until a cold run's logs give it a row, by the same method.
 Four rows are of another method: `//.github/scripts:go_release_notices`, which moved from `lint` to `x86-64-go-release-notices`, is four targets of that configuration now, one part of `.github/scripts/go-release-notices.sh` each, and its one row, its own 1,095.4 s in run 47846105895, a cold run of the lint job, left for a row of each part.
-A part's row is its own test body in run 47931159252, which ran the script's 28 builds and notices with every cache off on an x86-64 runner (dispatch://INFRA-7803/artifact/notices-uncached-baseline-47931159252-txt): the elapsed seconds of the part's rows of that run summed, and for each part but `legion-linux`, whose rows hold the run's go-licenses build and its first module download, the go-licenses build's 2.969 s and, where that run built the part's module first in another part, the seconds that build ran before its first compile, which hold the module download (13.842 s of legion's linux/amd64 build for `legion-darwin`, 5.277 s of envoy-infra's for `envoy-infra-darwin`).
+A part's row is an estimate from run 47931159252, which ran all 28 builds and notices together with every cache off on an x86-64 runner (dispatch://INFRA-7803/artifact/notices-uncached-baseline-47931159252-txt): the elapsed seconds of the part's rows of that run summed, and for each part but `legion-linux`, whose rows hold the run's go-licenses build and its first module download, the go-licenses build's 2.969 s and, where that run built the part's module first in another part, the seconds that build ran before its first compile (13.842 s of legion's linux/amd64 build for `legion-darwin`, 5.277 s of envoy-infra's for `envoy-infra-darwin`).
+Those pre-compile intervals include module downloads but do not measure every download a part needs when run alone.
+Separate cache-off runs must measure each complete part, including its setup and teardown, before either the 480-second per-part bound or the 1,095.4-second sum is proven.
 So the file holds 821 rows.
 
 What it predicts for a run with no cache, with the plan's own placement over this commit's configurations and the run's labels (the 835, less `//.github/scripts:check_workflow_secrets` and its test, which are gone, with `//scripts:typecheck_guide_layout`, which the `arm64` configuration now names, and with the four parts of `go_release_notices` in its place: 837 labels, 16 with no row), each entry taking 2.5 minutes before its first group (1.49 to 2.53 in run 47736009707) and then its Bazel seconds:
@@ -210,8 +215,10 @@ The fetch with no blob makes origin the checkout's promisor remote: git fetches 
 The other base-reading checks fetch the base themselves where the checkout lacks it, as in a run outside CI, and in CI find it fetched.
 The move registry's test (`arm64-registry`) also fetches the commits from the base to the checked-out commit itself, with `.github/scripts/edited-migrations-base.sh --require-ancestor`, so a base that is no ancestor of that commit fails that test alone.
 An entry whose groups' `git_reads` hold `stamp`, as `x86-64-worker-image`'s do, then reads that commit's contract-order stamp, and its run step passes the stamp as LEGION_CONTRACT_ORDER, which only `//packages/daemon:worker_image` inherits (.github/ci-notes/ci-job-worker-image.md#where-the-image-targets-contract-order-stamp-comes-from).
-`restores` is a field a shard configuration of `.github/ci/configurations.json` declares, holding `go-notices`, and the plan copies it, once, into each shard entry that holds a group of that configuration, as `x86-64-go-release-notices` declares it; `tools/bazelci/configurations/configurations.go#Read` refuses any other value, a value named twice, and the field on a browser or lint configuration.
-The shard job's `.github/actions/setup-bazel` step runs before the plan is downloaded, so it reads the field off its matrix entry, and passes `go-notices: always` where the field holds `go-notices` and `fallback`, the action's default, elsewhere; the step names no configuration (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
+`restores` is a field a shard configuration of `.github/ci/configurations.json` declares, holding `airlock-fuzz`, `go-notices` or both, and the plan copies it, once and sorted, into each shard entry that holds a group of that configuration, as `x86-64-go-release-notices` declares `go-notices` and `arm64-formal-models-airlock` declares `airlock-fuzz`; `tools/bazelci/configurations/configurations.go#Read` refuses any other value, a value named twice, and the field on a browser or lint configuration.
+The shard job's `.github/actions/setup-bazel` step runs before the plan is downloaded, so it reads the field off its matrix entry, and passes `go-notices: always` where the field holds `go-notices` and `fallback`, the action's default, elsewhere (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
+Its two fuzz corpus steps, which name the corpus's path and restore it, run only where the field holds `airlock-fuzz`, on the one entry that holds `//tests/models:airlock_ci_test`, the target that reads the corpus, and on no other arm64 entry (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
+None of these steps names a configuration.
 `run` runs each configuration group of the entry, one after another, as `bazel <startup flags> <test|build> --config=ci <flags> --target_pattern_file=<label file>`, with CI_BASE_SHA in each command's environment, after it writes a dispatched previous build into `packages/envoy/scripts/dispatch-previous-build-commit.txt`; its package doc says the rest.
 A group whose command fails leaves the others to run, so one entry reports every target it holds, and the job fails at the end naming each failed group.
 Each invocation is collected with `bep.Bundle` before the next group runs, after a failure too.
@@ -463,7 +470,9 @@ A flag is a fixed string, the same in every run, so a target has one key in each
 check-workflow-files.sh (rules 12 to 19 in `.github/scripts/ci_workflow_rules.py`) refuses a job whose `if:` tests an output of `changes`, and holds the report step to every job, the ci-ok job's `needs:` to every job of the file but the exempt ones, and the re-run term to every job but `ci-ok` and `pr-title`: each of those two is named for a check main's ruleset requires, where a skip is a passing required check, so each refuses such an attempt in a step of its own instead.
 
 Caches: no step of this workflow saves an Actions cache entry.
-Its jobs restore only `setup-bazel`'s families: `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches), and main's newest `go-notices` entry of the runner's architecture, which that workflow's `notices` job fills: the shard entry whose groups' configurations declare the restore `go-notices` restores it on every run, with no end condition, and every other job only while main holds no `go-modules` entry, in its place (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
+Its jobs restore `setup-bazel`'s families: `bazel-repository` (the repository and repository contents caches), `go-modules` and `bun-cache`, which `.github/workflows/ci-caches.yaml` fills on a push to main (.github/ci-notes/ci-caches.md#the-bazel-caches), and main's newest `go-notices` entry of the runner's architecture, which that workflow's `notices` job fills: the shard entry whose groups' configurations declare the restore `go-notices` restores it on every run, with no end condition, and every other job only while main holds no `go-modules` entry, in its place (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
+`changes`, whose planner and cache helpers read no host-Go caches, restores neither `go-modules` nor `go-notices` (#what-the-changes-job-does-the-image-copy-and-the-shard-plan).
+The one other restore is the shard job's, of the airlock's fuzz corpus, which the deep legs of ci-job-formal-models.yaml save, on the shard entry whose restores name `airlock-fuzz` (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families).
 The other Go families that ci-caches.yaml fills, go-envoy and go-envoy-test, serve the release and results workflows and the nightly's re-record job, which restore them, and no job of this workflow.
 A build or test result comes from the remote cache (#the-remote-cache-each-bazel-job-reads).
 
@@ -1793,15 +1802,18 @@ requests the formal models' targets, which are no held-back suite, as it request
 required target but two kinds: the held-back suites an ordinary pull request's lanes do not
 enable, and the worker image's set on any pull request's run, an approval's included
 (#a-lane-label-turns-on-one-slow-suite-on-a-pull-request); the remote cache decides which run
-again. They are the pattern sets `formal-models/<unit>` of the
-configuration `arm64-formal-models` (.github/ci/configurations.json), each a step of the
-formal-models job that ran on main:
+again. They are the pattern sets `formal-models/<unit>` of the configurations
+`arm64-formal-models` and `arm64-formal-models-airlock` (.github/ci/configurations.json), each a
+step of the formal-models job that ran on main:
 - `formal-models/formal-models`: `//tests/models:validate_test`, `models validate`, and
   `//tests/models:fixture_sim_test`, the fixture's simulation as a pod runs it
   (`models run fixture --depth sim --seed 0x51a7 --samples 10000 --steps 12`), with
   `//.github/ci/jobs:formal-models_steps`, the step files of the deep job;
 - `formal-models/fixture`: `//tests/models:fixture_ci_test`, the fixture's leg at the depth ci;
-- `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci.
+- `formal-models/airlock`: `//tests/models:airlock_ci_test`, the airlock's leg at the depth ci,
+  alone in `arm64-formal-models-airlock`, whose flags are the other's and which declares the
+  restore `airlock-fuzz`, so the shard job restores the airlock's fuzz corpus on the entry that
+  holds this target and on no other (#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 Each runs the models command from the checkout through tests/models/models.sh, and its data is
 what the command reads, which the comment above the targets in tests/models/BUILD.bazel lists:
 the manifest and each model's files, every model's manifest-validation inputs, the Go packages a
@@ -1820,12 +1832,12 @@ At the depth ci, in the shard jobs, each leg target runs `models run <model> --d
 --enforce-limit`, as each leg of the formal-models job ran it on a runner of its own, with its
 report, the go test -json events, and its Markdown summary among the test's undeclared outputs.
 The legs are exclusive, so Bazel runs each alone on its arm64 entry, the runner each model's limit
-was measured on, and the configuration's `--test_timeout=1500` is the leg's 25 minutes.
+was measured on, and the configurations' `--test_timeout=1500` is the leg's 25 minutes.
 The tools come from Bazel, so the run downloads none: Quint, its evaluator, the Temurin Java runtime
 and Apalache from ci_tool repositories, which models.sh lays out as install-model-tools installs
 them, markers and all, so the installer finds each installed; Lean's lake from the lean_toolchain
 repository; Go from the Go SDK.
-The airlock's leg fuzzes from the corpus the shard job restores
+The airlock's leg fuzzes from the corpus the shard job restores on its entry
 (.github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families): @airlock_fuzz_corpus
 (bazel/go/fuzz_corpus.bzl) copies it in, so a cached result is keyed on the corpus it ran with.
 Where no corpus was restored, the repository holds an empty corpus, zero inputs, which is as much

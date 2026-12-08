@@ -154,6 +154,9 @@ jobs:
           cache-bucket: ${{ secrets.LEGION_CACHE_BUCKET }}
           cache-region: ${{ secrets.LEGION_CACHE_REGION }}
           cache-reader-role: ${{ secrets.LEGION_CACHE_READER_ROLE }}
+          # Neither the planner nor the cache helpers read host-Go caches.
+          # why: .github/ci-notes/ci.md#what-the-changes-job-does-the-image-copy-and-the-shard-plan
+          restore-go-caches: 'false'
       # Event policy changes membership alone; base and normalized mode reach the plan as flags.
       # why: .github/ci-notes/ci.md#a-lane-label-turns-on-one-slow-suite-on-a-pull-request
       # why: .github/ci-notes/ci.md#the-plan-places-each-shard-label-by-its-cold-seconds
@@ -356,19 +359,18 @@ jobs:
         env:
           JOB_TOKEN: ${{ github.token }}
         run: umask 077 && mkdir -p /var/tmp/legion-ci && printf '%s' "$JOB_TOKEN" > /var/tmp/legion-ci/github-token
-      # The airlock's Go fuzz corpus, which //tests/models:airlock_ci_test holds through
-      # @airlock_fuzz_corpus (bazel/go/fuzz_corpus.bzl): restored on each arm64 entry, the formal
-      # models' architecture, before Bazel fetches it. The path is the text the deep legs save it
-      # from, `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then
-      # go-build) and /fuzz, which setup-bazel's GOCACHE leaves as it is.
+      # Restore the Go fuzz corpus before its consumer runs, only where the entry's declared
+      # restores name airlock-fuzz. Use the same path text as the deep legs' save:
+      # `go env GOCACHE` with GOCACHE unset (Go's $XDG_CACHE_HOME, else $HOME/.cache, then go-build)
+      # and /fuzz, which setup-bazel's GOCACHE leaves as it is.
       # why: .github/ci-notes/ci-caches.md#the-two-fuzz-corpus-families
       - name: Name the path the Go fuzz corpus is saved from
         id: fuzz-cache
-        if: matrix.entry.architecture == 'arm64'
+        if: contains(matrix.entry.restores, 'airlock-fuzz')
         run: printf 'path=%s/go-build/fuzz\n' "${XDG_CACHE_HOME:-$HOME/.cache}" >> "$GITHUB_OUTPUT"
       # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
       - name: Restore the Go fuzz corpus
-        if: matrix.entry.architecture == 'arm64'
+        if: contains(matrix.entry.restores, 'airlock-fuzz')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ steps.fuzz-cache.outputs.path }}

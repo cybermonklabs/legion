@@ -1526,9 +1526,10 @@ go_srcs(
 # setup-bazel moves in from main's go-notices entry on every run of each shard entry that holds one
 # of them, since their configuration, x86-64-go-release-notices, declares that restore
 # (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry),
-# and fetches from the proxy any module the job's module cache lacks. Cold, a part takes 186.8 to
-# 299.2 s (.github/ci/cold-seconds.tsv, from run 47931159252), so each is long, whose 900 s its
-# configuration's --test_timeout keeps (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
+# and fetches from the proxy any module the job's module cache lacks. The estimated test body is
+# 186.8 to 299.2 s per part (.github/ci/cold-seconds.tsv, derived from run 47931159252).
+# Each target is long (900 s). Separate cold runs must prove the complete parts' acceptance bounds
+# (.github/ci-notes/ci.md#the-shard-browser-and-lint-jobs-run-the-plans-entries).
 [
     step_test(
         name = "go_release_notices_" + part.replace("-", "_"),

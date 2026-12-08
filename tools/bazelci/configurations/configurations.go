@@ -38,10 +38,10 @@ type Configuration struct {
 	// one of gitReads once. Each group of the configuration in the shard plan carries it, and
 	// ci.yaml's history step reads it there.
 	GitReads []string `json:"git_reads,omitempty"`
-	// Restores is what the configuration's tests read of the Actions caches that
-	// .github/actions/setup-bazel restores only where its job asks, each one of restores once, on a
-	// shard configuration. Each shard entry of the plan that holds a group of the configuration
-	// carries it, and ci.yaml's shard job reads it there.
+	// Restores is what the configuration's tests read of the Actions caches that ci.yaml's shard
+	// job restores only where its entry asks, each one of restores once, on a shard configuration.
+	// Each shard entry of the plan that holds a group of the configuration carries it, and the
+	// shard job reads it there.
 	Restores []string `json:"restores,omitempty"`
 	// DatabaseSkips names the database skip report of bazel-shards report-skips that counts the
 	// skips of the configuration's Go tests: one of DatabaseSkipReports, on one shard
@@ -74,13 +74,15 @@ var tags = []string{"memory", "multiprocess", "serverchange", "natslive", "twobu
 // fetches, which the step writes as its output stamp.
 var gitReads = []string{"order", "stamp"}
 
-// restores are what a configuration's restores may name, each a restore of
-// .github/actions/setup-bazel that ci.yaml's shard job asks for where its entry carries it:
-// go-notices, main's newest go-notices entry on every run (the action's input go-notices set to
-// always), the build cache each part of .github/scripts/go-release-notices.sh compiles from, in
-// whichever shard entry the plan puts it. The shard job's setup step runs before it downloads the
-// plan, so it reads the entry, not the groups.
-var restores = []string{"go-notices"}
+// restores are what a configuration's restores may name, each an Actions cache restore that
+// ci.yaml's shard job runs only where its entry carries it: airlock-fuzz, the airlock model's Go
+// fuzz corpus, which //tests/models:airlock_ci_test copies in through @airlock_fuzz_corpus and the
+// job restores before Bazel runs; and go-notices, main's newest go-notices entry on every run
+// (.github/actions/setup-bazel's input go-notices set to always), the build cache each part of
+// .github/scripts/go-release-notices.sh compiles from, in whichever shard entry the plan puts it.
+// The job reads them off its matrix entry, not the plan's groups: its setup step runs before it
+// downloads the plan.
+var restores = []string{"airlock-fuzz", "go-notices"}
 
 // The database skip reports of bazel-shards report-skips, each the value of database_skips on
 // the shard configuration whose Go test logs it reads.
@@ -265,7 +267,7 @@ func (c Configuration) validate(shardJobSeconds int) error {
 			return fmt.Errorf("names the restore %q twice", restore)
 		}
 		if c.Job != "shard" {
-			return fmt.Errorf("names the restore %q and runs in the job %s: only the shard job's setup step reads an entry's restores", restore, c.Job)
+			return fmt.Errorf("names the restore %q and runs in the job %s: only the shard job reads an entry's restores", restore, c.Job)
 		}
 	}
 	if c.DatabaseSkips != "" {

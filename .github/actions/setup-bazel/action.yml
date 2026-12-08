@@ -26,14 +26,15 @@ description: >-
   of them is a new key for every test, and one that changes none keeps every key.
   It restores from the Actions cache, never where `restore-cache` is 'false' or the pull request's
   head repository differs from this repository: the repository and contents caches
-  (bazel-repository), and the Go module cache (go-modules) and Bun's install cache (bun-cache)
-  unless `restore-fills` is 'false'. Under those conditions, a job that puts the Go SDK on PATH
-  also restores main's newest go-notices entry of its runner's architecture, which
-  ci-caches.yaml's notices job saves: on every run where `go-notices` is 'always', as ci.yaml's
-  shard job asks for an entry whose groups' configurations restore go-notices, with no end
-  condition; else only where the go-modules lookup finds none, which is every run until main holds
-  a go-modules entry. It moves that entry's build cache to GOCACHE, and its module cache to
-  GOMODCACHE where the go-modules lookup found none
+  (bazel-repository), and, unless `restore-fills` is 'false', the Go module cache (go-modules) and
+  Bun's install cache (bun-cache). `restore-go-caches: 'false'` skips go-modules and go-notices
+  together. Otherwise, when `restore-fills` is enabled and the job puts the Go SDK on PATH, it
+  also restores main's newest go-notices entry of its runner's architecture, which ci-caches.yaml's
+  notices job saves: on every run where `go-notices` is 'always', as ci.yaml's shard job asks for
+  an entry whose groups' configurations restore go-notices, with no end condition; else only
+  where the go-modules lookup finds none, which is every run until main holds a go-modules entry.
+  It moves that entry's build cache to GOCACHE, and its module cache to GOMODCACHE where the
+  go-modules lookup found none
   (.github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry).
   It restores and never saves: the caches
   are saved only by .github/workflows/ci-caches.yaml, on a push to main, or a dispatch of it on a
@@ -78,6 +79,14 @@ inputs:
       .github/workflows/ci-caches.yaml jobs that fill them from nothing.
     required: false
     default: "true"
+  restore-go-caches:
+    description: >-
+      'false' to skip both the Go module cache (go-modules) and main's go-notices entry where no
+      step or target reads those caches, as in ci.yaml's changes job. Both restores must be gated:
+      skipping only go-modules would trigger the go-notices fallback. Repository and Bun
+      restoration, Go SDK setup, helper construction and remote-cache behavior are unchanged.
+    required: false
+    default: "true"
   go-notices:
     description: >-
       When the job restores main's newest go-notices entry. 'fallback', the default: only where the
@@ -85,7 +94,7 @@ inputs:
       run, for a ci.yaml shard entry whose groups' configurations declare the restore go-notices:
       each entry that runs one of the four //.github/scripts:go_release_notices_* targets, which
       compile from that entry's build cache. Neither restores it in a fork's run, or where
-      `restore-cache` or `restore-fills` is 'false'.
+      `restore-cache`, `restore-fills` or `restore-go-caches` is 'false'.
     required: false
     default: fallback
   restore-cache:
@@ -274,8 +283,10 @@ runs:
     # and of golangci-lint's boundary check. The key holds their pins; a miss takes the newest prefix.
     # In a job whose `go-notices` is 'fallback', a lookup that finds neither the key nor the prefix
     # (every run while main holds no go-modules entry) has the go-notices restore below take main's
-    # go-notices entry in its place.
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
+    # go-notices entry in its place. A job whose `restore-go-caches` is 'false' reads neither cache
+    # and restores neither entry.
+    # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository)
       id: go-modules
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
@@ -339,8 +350,10 @@ runs:
     # Every other job (`go-notices: fallback`) restores it only where the go-modules lookup above
     # found neither its key nor its prefix, in place of the go-modules entry main does not hold
     # yet: every run until a push to main has filled go-modules (the first push after this change
-    # merges), and from then on never. Pull request U, which shrinks the upload job after the reuse
-    # pull request, deletes that fallback and keeps the restore of 'always'. actions/cache takes an
+    # merges), and from then on never. A job whose `restore-go-caches` is 'false' reads neither
+    # host-Go cache and skips both restores, rather than triggering this fallback. Pull request U,
+    # which shrinks the upload job after the reuse pull request, deletes that fallback and keeps
+    # the restore of 'always'. actions/cache takes an
     # entry only where the paths are the ones its save named, so the path list is the notices
     # job's, in its order, and the key is that job's: the architecture, the OS, the version of the
     # Go SDK Bazel fetched (the step above, as that job takes it), then this run's commit, which no
@@ -349,7 +362,7 @@ runs:
     # it names.
     # why: .github/ci-notes/ci-caches.md#mains-go-notices-entry-where-a-configuration-restores-it-and-in-place-of-a-go-modules-entry
     # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
-    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.go-notices == 'always' || steps.go-modules.outputs.cache-matched-key == '') && steps.go-sdk.outputs.go-version != ''
+    - if: inputs.restore-cache != 'false' && inputs.restore-fills != 'false' && inputs.restore-go-caches != 'false' && (github.event.pull_request.head.repo.full_name == '' || github.event.pull_request.head.repo.full_name == github.repository) && (inputs.go-notices == 'always' || steps.go-modules.outputs.cache-matched-key == '') && steps.go-sdk.outputs.go-version != ''
       id: go-notices
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:

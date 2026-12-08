@@ -709,6 +709,64 @@ func TestPlanCarriesRestoresIntoTheShardEntriesThatNeedThem(t *testing.T) {
 	}
 }
 
+// TestPlanCarriesTheAirlockFuzzRestoreIntoTheEntryThatHoldsItsConfiguration: both arm64 entries
+// hold other model labels, but only the entry holding the airlock configuration restores its
+// corpus. The plan and label files are written and read through the plan CLI.
+func TestPlanCarriesTheAirlockFuzzRestoreIntoTheEntryThatHoldsItsConfiguration(t *testing.T) {
+	root, _ := gitRepo(t, "base", "head")
+	shard := func(name, architecture string, restores ...string) configurations.Configuration {
+		return configurations.Configuration{Name: name, Architecture: architecture, Job: "shard", Command: "test", Flags: []string{"--test_timeout=1500"}, Restores: restores,
+			PatternSets: []configurations.PatternSet{{From: name + "/unit", Patterns: []string{"//" + name + "/..."}}}}
+	}
+	file := configurations.File{Configurations: []configurations.Configuration{
+		shard("formal-models", "arm64"), shard("formal-models-airlock", "arm64", "airlock-fuzz"), shard("y", "arm64"), shard("x", "x86-64"),
+		{Name: "lint", Architecture: "arm64", Job: "lint", Command: "test", Flags: []string{},
+			PatternSets: []configurations.PatternSet{{From: "lint/lint", Patterns: []string{"//lint:a"}}}},
+	}}
+	configs := filepath.Join(t.TempDir(), "configurations.json")
+	writeJSON(t, configs, file)
+	held := map[string][]string{
+		"formal-models": {"//m:fixture", "//m:sim", "//m:validate"}, "formal-models-airlock": {"//tests/models:airlock_ci_test"},
+		"y": {"//y:a", "//y:b"}, "x": {"//x:a"}, "lint": {"//lint:a"},
+	}
+	answers := map[string][]target{}
+	for _, c := range file.Configurations {
+		var got []target
+		for _, label := range held[c.Name] {
+			got = append(got, target{Label: label})
+		}
+		answers[c.Expression()] = got
+	}
+	// Longest first: the airlock (157) goes to arm64-1, //y:a (100) and //y:b (60) to arm64-2,
+	// //m:fixture (17) to arm64-1, then //m:sim (3) and //m:validate (1) to arm64-2. Each entry
+	// holds a formal-models group; arm64-1 alone holds the airlock's.
+	cold := writeColdSeconds(t, t.TempDir(),
+		"formal-models\t//m:fixture\t17", "formal-models\t//m:sim\t3", "formal-models\t//m:validate\t1",
+		"formal-models-airlock\t//tests/models:airlock_ci_test\t157", "y\t//y:a\t100", "y\t//y:b\t60", "x\t//x:a\t10", "lint\t//lint:a\t15")
+	out := filepath.Join(t.TempDir(), "shard-plan.json")
+	var stdout, stderr bytes.Buffer
+	if status := runWith([]string{"plan", "--root", root, "--configurations", configs, "--workflow", writeWorkflow(t), "--cold-seconds", cold, "--shards-x64", "1", "--shards-arm64", "2", "--base", "HEAD^", "--registry-mode", "head", "--out", out}, &stdout, &stderr, deps{query: (&fakeQuery{answers: answers}).query}); status != 0 {
+		t.Fatalf("exit %d: %s", status, &stderr)
+	}
+	p, err := readPlan(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	groups, restores := map[string][]string{}, map[string][]string{}
+	for _, e := range p.Shard {
+		for _, g := range e.Groups {
+			groups[e.Entry] = append(groups[e.Entry], g.Configuration)
+		}
+		restores[e.Entry] = e.Restores
+	}
+	if want := map[string][]string{"arm64-1": {"formal-models", "formal-models-airlock"}, "arm64-2": {"formal-models", "y"}, "x86-64-1": {"x"}}; !reflect.DeepEqual(groups, want) {
+		t.Fatalf("the shard entries' groups are %v, want %v", groups, want)
+	}
+	if want := map[string][]string{"arm64-1": {"airlock-fuzz"}, "arm64-2": nil, "x86-64-1": nil}; !reflect.DeepEqual(restores, want) {
+		t.Errorf("the shard entries read back with the restores %v, want %v", restores, want)
+	}
+}
+
 // TestColdSecondsCostAnUnlistedLabelItsConfigurationsMedian: a label with a row costs its row; one
 // without costs its configuration's median row (the mean of the middle two of an even number), or
 // its architecture's where the configuration has no row.

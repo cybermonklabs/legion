@@ -430,10 +430,10 @@ arm64-forced-order	//packages/envoy/scripts:forced_order_test	6.0	#6877 run 4773
 arm64-forced-order	//packages/envoy/scripts:forced_order_v2_10_29_test	23.3	#6877 run 47738906071, job 146369381177: its row (line 862) PASSED in 32.3 s, times arm64's ratio 0.720
 arm64-forced-order	//packages/envoy/scripts:forced_order_v2_15_3_test	47.2	#6877 run 47738906071, job 146369381177: its row (line 864) PASSED in 65.5 s, times arm64's ratio 0.720
 arm64-formal-models	//.github/ci/jobs:formal-models_steps	0.4	the median of the other 48 steps targets' rows (//.github/ci/jobs:*_steps), which run no command of their own
-arm64-formal-models	//tests/models:airlock_ci_test	157.0	main's run 47727114855, job 146329068291 (#7284's formal-models (airlock) leg at ci depth): its step "Run the formal models", 01:15:02Z to 01:17:39Z
 arm64-formal-models	//tests/models:fixture_ci_test	17.0	main's run 47727114855, job 146329068236 (#7284's formal-models (fixture) leg at ci depth): its step "Run the formal models", 01:13:08Z to 01:13:25Z
 arm64-formal-models	//tests/models:fixture_sim_test	3.0	main's run 47727114855, job 146328692864: its step "Run the fixture simulation as in a pod", 01:12:38Z to 01:12:41Z
 arm64-formal-models	//tests/models:validate_test	1.0	main's run 47727114855, job 146328692864: its step "Validate the model manifest" started and ended at 01:12:38Z; one second, the step times' resolution
+arm64-formal-models-airlock	//tests/models:airlock_ci_test	157.0	main's run 47727114855, job 146329068291 (#7284's formal-models (airlock) leg at ci depth): its step "Run the formal models", 01:15:02Z to 01:17:39Z
 arm64-memory	//.github/ci/jobs:dispatch-memory_steps	2.0	run 47736009707, job 146359454257: its row (line 1740) PASSED in 0.5 s of the group's 0.5 test s, Elapsed 2.039 s (line 1736)
 arm64-memory	//packages/envoy/cmd/dispatch:dispatch_test	257.0	#6877 run 47738906071, job 146369381171: its row (line 1064) PASSED in 356.8 s, times arm64's ratio 0.720
 arm64-memory	//packages/envoy/internal/cistore:cistore_test	51.5	#6877 run 47738906071, job 146369381171: its row (line 1065) PASSED in 71.5 s, times arm64's ratio 0.720

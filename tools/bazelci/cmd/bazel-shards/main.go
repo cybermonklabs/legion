@@ -119,11 +119,13 @@
 //     scripts/daemon-contract-order.sh --stamp prints it from the history order fetches. Each
 //     group of the configuration carries it into the shard plan, where ci.yaml's history step
 //     (.github/scripts/ci-entry-history.sh) reads it beside the groups' flags.
-//   - restores names, each once, go-notices, main's newest go-notices entry, which
-//     .github/actions/setup-bazel restores on every run where its input go-notices is always, on
-//     a shard configuration. Each shard entry that holds a group of the configuration carries it
-//     once, where ci.yaml's shard job reads it off the entry's matrix entry: the job's setup
-//     step runs before the plan is downloaded.
+//   - restores names, each once, on a shard configuration, the Actions cache restores of ci.yaml's
+//     shard job that its tests read: airlock-fuzz, the airlock model's Go fuzz corpus, which the
+//     job restores before Bazel runs, and go-notices, main's newest go-notices entry, which
+//     .github/actions/setup-bazel restores on every run where its input go-notices is always. Each
+//     shard entry that holds a group of the configuration carries it once, where the shard job
+//     reads it off the entry's matrix entry: the job's setup step runs before the plan is
+//     downloaded. An entry whose restores name no airlock-fuzz restores no fuzz corpus.
 //   - database_skips names the report of report-skips (below) that reads the configuration's Go
 //     test logs, broker or dispatch-api, on a shard configuration, and each report on one
 //     configuration at most.
