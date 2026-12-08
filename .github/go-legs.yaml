@@ -501,6 +501,7 @@ packages/envoy:
       - testparallel
       - testpool
       - testexec
+      - sourcecheck
       - programfile
       - lockwaittest
       - fileerr
