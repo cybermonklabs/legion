@@ -170,7 +170,7 @@ func TestInterestAndClaimWritesKeepFieldsThisBuildDoesNotKnow(t *testing.T) {
 	if _, err := roles.Put("keeper", []byte(`{"holder_session_id":"ses_before","claimed_at":1,"future_claim_field":"kept"}`)); err != nil {
 		t.Fatalf("store a newer build's claim: %v", err)
 	}
-	pollMatch(t, a, "box-a", "notifications.team.gone", 1, 5*time.Second)
+	waitForMatches(t, a, "the watcher to deliver the newer build's interest", "box-a", "notifications.team.gone", 1)
 
 	if _, err := a.Upsert(Interest{SessionID: sessionID, MachineID: "box-a"}, []string{"notifications.team.new"}); err != nil {
 		t.Fatalf("heartbeat: %v", err)
@@ -273,7 +273,7 @@ func (kv *beforeDeleteKeyValue) Delete(key string, opts ...natsgo.DeleteOpt) err
 // meantime is kept rather than deleted with the one the reaper judged.
 func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
 	_, unreadable := testnats.LegacyKeys(bus.RoleClaimBucket, "r")
-	stale := time.Now().Add(-time.Hour).UnixMilli()
+	stale := registryClockStart.Add(-time.Hour).UnixMilli()
 	claim := func(holder string, at int64) []byte {
 		value, err := json.Marshal(RoleClaim{HolderSessionID: holder, ClaimedAt: at})
 		if err != nil {
@@ -287,7 +287,7 @@ func TestTheRoleReaperDeletesAClaimItCannotReadAtItsRevision(t *testing.T) {
 		}
 	})
 	registry.roleKV = bus.NewKeyValue(&beforeDeleteKeyValue{KeyValue: rawRoles, before: func() {
-		if _, err := rawRoles.Put(unreadable, claim("ses_fresh", time.Now().UnixMilli())); err != nil {
+		if _, err := rawRoles.Put(unreadable, claim("ses_fresh", registry.now().UnixMilli())); err != nil {
 			t.Fatalf("rewrite the claim between the reaper's scan and its delete: %v", err)
 		}
 	}}, registry.roleKV.WatchHandle(), registry.roleKV.Streams())
