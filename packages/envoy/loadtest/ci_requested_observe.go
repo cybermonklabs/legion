@@ -352,7 +352,7 @@ func newCrStreamObserver(name string, stream jetstream.Stream, contiguous bool, 
 	return o
 }
 
-func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, streamName, filter string, contiguous bool, out *crJSONL,
+func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, streamName, filter string, out *crJSONL,
 	decode func(seq uint64, stored time.Time, subject string, header nats.Header, data []byte) any) (*crStreamObserver, error) {
 	stream, err := js.Stream(ctx, streamName)
 	if err != nil {
@@ -365,7 +365,7 @@ func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, st
 	if err != nil {
 		return nil, fmt.Errorf("%s: consumer on %s: %w", name, streamName, err)
 	}
-	o := newCrStreamObserver(name, stream, contiguous, out, decode)
+	o := newCrStreamObserver(name, stream, false, out, decode)
 	o.consumer = consumer
 	cc, err := consumer.Consume(o.handle, jetstream.PullMaxMessages(4096), jetstream.ConsumeErrHandler(func(_ jetstream.ConsumeContext, err error) {
 		o.note("consume: " + err.Error())
@@ -390,8 +390,9 @@ func startCrStreamObserver(ctx context.Context, js jetstream.JetStream, name, st
 // nothing, and flushes, so the server holds the subscription before the stream's config gains the
 // RePublish that sends there: the first message the stream stores, and every one after it,
 // reaches the subscription, in sequence order. Nothing else of the bucket the listener made
-// changes, its history included, and a Dispatch process's open of the bucket rewrites no config
-// of a bucket it finds at one replica (bus.EnsureKeyValue), so the RePublish lasts the run.
+// changes, its history included. A Dispatch process opens the bucket by lookup alone
+// (cistore.OpenWriter, bus.OpenKeyValue), and the listener's bus.EnsureKeyValue and its keeper
+// raise copies from the live config, so the RePublish lasts the run.
 func startCrKVObserver(ctx context.Context, nc *nats.Conn, js jetstream.JetStream, out *crJSONL) (*crStreamObserver, error) {
 	stream, err := js.Stream(ctx, crKVStream)
 	if err != nil {

@@ -192,8 +192,8 @@ func TestTheKVObserverRecordsARevisionThatANewerWriteReplacesAtOnce(t *testing.T
 	}
 }
 
-// observedRecord is the record of fixture head n as the listener's two writes of a new head carry
-// it: the second with the head's webhook mark too.
+// observedRecord is a synthetic record of fixture head n. Its two forms, with and without the
+// webhook mark, differ in bytes, so a revision paired with the wrong write fails the comparison.
 func observedRecord(t *testing.T, n int, webhook bool) []byte {
 	t.Helper()
 	b, err := json.Marshal(cistore.State{Owner: crOwner, Repo: crRepo, Number: strconv.Itoa(n), SHA: crHeadSHA(n), Generation: 1, Webhook: webhook})

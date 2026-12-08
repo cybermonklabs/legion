@@ -514,7 +514,7 @@ func crExecute(o crOptions, record *crRunRecord) (err error) {
 	}
 	stream := kv.stream
 	record.KVIdentity = stream.CachedInfo().Created.UnixNano()
-	notifications, err = startCrStreamObserver(ctx, js, bus.Stream, bus.Stream, crSettlementSubjects(), false, notificationLog,
+	notifications, err = startCrStreamObserver(ctx, js, bus.Stream, bus.Stream, crSettlementSubjects(), notificationLog,
 		func(seq uint64, t time.Time, subject string, header nats.Header, b []byte) any {
 			return crDecodeNotification(seq, t, subject, header, b)
 		})

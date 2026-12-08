@@ -408,7 +408,7 @@ A warm Dispatch makes the run `INVALID`.
 Missing resources, absent request kinds, a wrong holder or missing takeover, an early child exit, lost observer revisions, malformed/truncated evidence or a truncated interval prevent a full-scenario pass.
 The KV observer attaches to the actual CI stream before events and refuses gaps rather than reconstructing missing requests.
 The bucket uses JetStream's default history of 1, so a new write removes the preceding revision of that key.
-The listener writes most new heads' records twice back-to-back, which can remove the first write before a stream consumer reads it.
+Consecutive writes to the same key can replace a revision before a stream consumer reads it.
 The observer subscribes to a harness-only core subject, then adds RePublish to the existing bucket stream without changing its history.
 RePublish sends every stored message in revision order, including its original key subject, revision and stored time in headers.
 A Dispatch process's open of the bucket preserves RePublish.
