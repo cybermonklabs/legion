@@ -342,6 +342,13 @@ for (const fixture of [
     passed: "options={options}",
     condition: "props.options.enabled",
   },
+  {
+    name: "Object.assign changes a local object's field",
+    receiver: "",
+    host: "const options = { enabled: true }; Object.assign(options, { enabled: globalThis.liveEnabled });",
+    passed: "options={options}",
+    condition: "props.options.enabled",
+  },
 ]) {
   test(`constant pruning retains branches after ${fixture.name}`, () => {
     const walked = fixtureWalk(`
