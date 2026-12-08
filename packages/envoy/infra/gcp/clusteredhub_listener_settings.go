@@ -5,8 +5,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/sjawhar/envoy/infra/core"
-	"github.com/sjawhar/envoy/natsgrant"
+	"github.com/cybermonklabs/legion/packages/envoy/infra/core"
+	"github.com/cybermonklabs/legion/packages/envoy/natsgrant"
 )
 
 // clusteredHubListener is the resolved session listener the hub runs as a workload of its own,

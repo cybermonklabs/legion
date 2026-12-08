@@ -5,7 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/envoy"
 )
 
 // A session that follows an issue in the form naming the issue's project

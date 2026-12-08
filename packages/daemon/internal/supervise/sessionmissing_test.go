@@ -14,8 +14,8 @@ import (
 	"fmt"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/runtime"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/runtime/fake"
 )
 
 // podLocator is a Sandbox role process's locator for the test claim: what a daemon that ran the

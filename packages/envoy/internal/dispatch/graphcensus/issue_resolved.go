@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/refs"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/store"
 )
 
 // IssueResolvedRow is one issue's row of issue_resolved, or what the walks resolve for it: its

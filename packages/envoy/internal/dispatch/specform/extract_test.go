@@ -10,7 +10,7 @@ import (
 
 	"github.com/reearth/ygo/crdt"
 
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/pmdoc"
 )
 
 // everyForm holds each form of a text of The Spec that ExtractDocument reads, and a term-shaped

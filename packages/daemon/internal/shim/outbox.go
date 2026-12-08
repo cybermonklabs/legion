@@ -5,7 +5,7 @@ import (
 	"net"
 	"sync"
 
-	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/cybermonklabs/legion/packages/daemon/internal/shimwire"
 )
 
 // outbox is every frame bound for the daemon: written to the connection when one is attached,

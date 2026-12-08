@@ -9,7 +9,7 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/model"
 )
 
 // The kinds of the objects Dispatch holds that a project or a conversation owns, as the graph

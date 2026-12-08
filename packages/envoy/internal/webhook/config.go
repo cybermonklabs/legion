@@ -8,9 +8,9 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/sjawhar/envoy/internal/envconf"
-	"github.com/sjawhar/envoy/internal/ghrename"
-	"github.com/sjawhar/envoy/internal/normalize"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/envconf"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/ghrename"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/normalize"
 )
 
 // BodyBudgetEnvVar sets the listener's webhook body budget (WebhookConfig.BodyBudget).

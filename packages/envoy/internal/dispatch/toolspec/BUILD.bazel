@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "toolspec",
     srcs = ["dispatch_tools_generated.go"],
-    importpath = "github.com/sjawhar/envoy/internal/dispatch/toolspec",
+    importpath = "github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/toolspec",
     visibility = ["//packages/envoy:__subpackages__"],
 )
 

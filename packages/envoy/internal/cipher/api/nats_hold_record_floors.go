@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/sjawhar/envoy/internal/cipher/natshold"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/cipher/natshold"
 )
 
 // recordFloors is a broker process's floor of each hold record: the highest gen of it the routes

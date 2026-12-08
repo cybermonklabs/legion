@@ -10,7 +10,7 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/internal/dispatch/deliveryaudit"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/deliveryaudit"
 )
 
 // deliveryAuditUsage is what `envoy-dispatch delivery-audit -h` prints: both modes and their

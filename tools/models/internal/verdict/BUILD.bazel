@@ -9,7 +9,7 @@ go_library(
         "search.go",
         "verdict.go",
     ],
-    importpath = "github.com/sjawhar/legion/tools/models/internal/verdict",
+    importpath = "github.com/cybermonklabs/legion/tools/models/internal/verdict",
     visibility = ["//tools/models:__subpackages__"],
     deps = [
         "//tools/models/internal/checker",

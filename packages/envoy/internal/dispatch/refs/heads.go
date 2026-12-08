@@ -1,8 +1,8 @@
 package refs
 
 import (
-	"github.com/sjawhar/envoy/internal/dispatch/text"
-	"github.com/sjawhar/envoy/internal/normalize"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/dispatch/text"
+	"github.com/cybermonklabs/legion/packages/envoy/internal/normalize"
 )
 
 // The heads of stored text that Dispatch sends a reader to draw with its references: a first
