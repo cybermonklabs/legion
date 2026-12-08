@@ -7,13 +7,13 @@ import (
 
 // searchKnown uses the same alternatives, priority and dense-search cutoff as
 // knownCredentialRuns. Its cache contains only the next position of each anchor
-// in one native piece. A trial may invalidate that piece, but never these logical
-// offsets. The next loop reacquires the borrowed data before inspecting it.
+// in one logical native piece, reused across successful searches of the scalar.
+// A trial may invalidate borrowed data, but never these logical offsets.
+// The next loop reacquires the borrowed data before inspecting it.
 func (p *Projection) searchKnown(scalar *projectionScalar) (int64, int64) {
 	r := &p.matchReader
 	// More anchors than this fixed workspace can hold use the original regexp.
-	var next [16]int64
-	piece := int64(-1)
+	next := &scalar.anchorNext
 	for at := scalar.matches.known.from; at < r.descriptor.length; {
 		// This is the original regexp, not another classifier. The trial count
 		// is cumulative for the scalar, as in knownCredentialRuns, not reset
@@ -34,8 +34,8 @@ func (p *Projection) searchKnown(scalar *projectionScalar) (int64, int64) {
 		}
 		current := at / int64(r.descriptor.pieceBytes)
 		base := current * int64(r.descriptor.pieceBytes)
-		if current != piece {
-			piece = current
+		if current+1 != scalar.anchorPiece {
+			scalar.anchorPiece = current + 1
 			for i := range next {
 				next[i] = -2
 			}

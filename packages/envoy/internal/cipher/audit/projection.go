@@ -80,6 +80,10 @@ type projectionScalar struct {
 	redact     bool
 	number     numberLex
 	matches    scalarMatches
+	// anchorPiece is the native piece index plus one. Zero means no cached piece.
+	// anchorNext holds logical offsets, with -2 unknown and -1 absent, for this scalar.
+	anchorPiece int64
+	anchorNext  [16]int64
 	// lookaheads counts bounded known-shape searches, including failed searches,
 	// but not ready-cache or scalar-end returns. trials counts actual anchored
 	// regexp calls separately. scanFrom is the last bounded search's origin.
@@ -130,7 +134,8 @@ type projectionContinuation struct {
 // Projection is not safe for concurrent use. It retains O(structural depth) small
 // frames, three 16-span native batches, an 8-KiB lookahead workspace and KMP
 // tables for given release values, not a scalar, row, or payload history.
-// Known-shape searches add only a fixed array of anchor offsets on the stack.
+// Known-shape searches retain only a fixed array of anchor offsets and its native
+// piece tag in private scalar state.
 type Projection struct {
 	source       projectionSource
 	state        projectionContinuation

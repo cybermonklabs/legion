@@ -286,14 +286,15 @@ The corpus has twenty distinct cells: the fifteen per-row cells, the block's two
 Only actual native statements count: `projectionFill.readSpans` answers replays inside its last FETCH window without SQL, so a same-window replay is neither a rewind MOVE nor a post-rewind FETCH.
 The first FETCH, the mid-scalar FETCH and the header FETCH keep their coordinate placements in all three states, and the unfinished PEM header keeps its rewind MOVE ABSOLUTE and post-rewind FETCH inside its candidate.
 `Projection.writeScalar` skips a confirmed match's bytes after its mark instead of reading them back, so the AWS-shaped token's and the unterminated block's rewind pair is placed in 8 MiB of plain text before the candidate, in the same string: a 1-MiB token followed by ` stop` (the `confirmed-token` rewind cells) and a 6-MiB block that ends the string (the `confirmed-block` rewind cells).
-Those four cells require the real backward MOVE outside the last FETCH window, and the FETCH after it, after the candidate's one confirming scan, and record the fill's native statements.
+Those four cells require the real backward MOVE outside the last FETCH window, and the FETCH after it, after the candidate's one confirming native read run, and record the fill's native statements.
 The block's two more cells put its own mark across the header FETCH's fill, and a later fill's first FETCH in that plain prefix.
 A failed per-row fill's `audit projection fill` line holds the redaction state the pure projection kept where the error left it (`audit.Projection.RedactionState`): whether the current scalar's match bounds are ready, their start and end offsets, the number of bounded known-shape searches and the last search's origin, and a separate count of actual anchored regexp trials.
+The search and trial observations contain only offsets and counts, never scalar bytes.
 The bounded search skips to the shared credential literals in native pieces and tries the unchanged anchored regexp, including at a piece suffix that may complete a literal in the next piece.
 Failed trials resume after their start, not their furthest read, so a failed header cannot hide a later token.
 Dense candidates use the original unanchored regexp within the same bounded search.
-Offsets and counts are the only observations. A source-error search counts, and no trial is relabelled as an unanchored search.
-Each cached cell requires those bounds ready and equal to its candidate's: one scan, from offset 0, for a block that ends its string, and two for the token, the second from the match's end, one match ahead, reading only the text after it.
+A source-error search counts, and no trial is relabelled as an unanchored search.
+Each cached cell requires those bounds ready and equal to its candidate's: one bounded search, from offset 0, for a block that ends its string, and two searches for the token, the second from the match's end, one match ahead, reading only the text after it.
 The stand's count of created objects when the fault fires must not grow before the failed round settles, so no part or manifest was published after the failed read.
 `confirmed-match-no-rewind` judges every backward MOVE ABSOLUTE of those twenty cells' injection runs and retries by its target native row, to+1: a row wholly inside a confirmed AWS-token or PEM-block match (`exportCandidateRows`' pieces) fails it, a row crossing the match's start or end and the rows of the FETCH after the MOVE are not judged, and an unfinished PEM header is no match.
 A run cell judges the run's own trace, FETCH FORWARD with no MOVE, and a per-row fill of its candidate row should one occur.

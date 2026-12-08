@@ -547,9 +547,9 @@ func exportUnterminatedBlock() exportStateElement {
 
 // exportTrailingToken is an AWS-shaped token of 1 MiB near its string's end, with only " stop"
 // after it: knownCredential matches AKIA[A-Z0-9]{16,} greedily (credentialTokens in
-// internal/cipher/audit/redact.go), so findKnown's one FindReaderIndex scan reads through the
-// token to the space in the string's last piece, which is the confirming scan exportPrefixTrace
-// counts.
+// internal/cipher/audit/redact.go). findKnown's bounded search locates the literal anchor, then an
+// anchored regexp trial reads through the token to the space in the string's last piece.
+// exportPrefixTrace counts that confirming native read run.
 func exportTrailingToken() exportStateElement {
 	return exportStateElement{parts: []auditFixturePart{{"AKIA", 1}, {"A", 1 << 20}, {" stop", 1}}, end: 4 + 1<<20, state: true}
 }

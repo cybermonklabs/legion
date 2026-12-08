@@ -96,9 +96,9 @@ func exportAbsolute(sql, prefix, suffix string) (int64, bool) {
 // fill's statements and first FETCH row, which a replay compares.
 //
 // A cached target instead fails reads of the plain prefix before a confirmed match, and only after
-// the match's confirming scan: one run of reads, with no MOVE between them, from scanFrom, the
-// string's piece 0 row, through scanTo, its last piece row. Only the match reader reads a match's
-// bytes, so such a run is findKnown's scan from offset 0 through the match's end.
+// the match's confirming native read run: no MOVE between reads, from scanFrom, the string's piece
+// 0 row, through scanTo, its last piece row. Only the match reader reads a match's bytes, so this run
+// belongs to findKnown's bounded search from offset 0 through the match's end.
 type exportSiteTarget struct {
 	site             string
 	candidates       map[int64]exportCandidateRow
@@ -130,7 +130,7 @@ func newExportSiteTarget(site string, candidates map[int64]exportCandidateRow, h
 		conns: map[int]*exportCursorState{}, statements: map[[2]int]string{}, firstRows: map[int]int64{}}
 }
 
-// cache makes the target fail reads of prefix rows after one confirming scan.
+// cache makes the target fail reads of prefix rows after one confirming native read run.
 func (s *exportSiteTarget) cache(prefix map[int64]bool, scanFrom, scanTo int64) {
 	s.cached, s.prefix, s.scanFrom, s.scanTo = true, prefix, scanFrom, scanTo
 }
@@ -349,9 +349,10 @@ func exportRunMatch(state string) exportStateElement {
 }
 
 // exportCachedBounds is the source by which a confirmed match's bounds stay cached from its
-// confirming scan until its mark is complete.
-const exportCachedBounds = "audit/streamredact.go:findKnown confirms a match in one FindReaderIndex scan that reads " +
-	"through the match's end and sets the bounds ready; nextRedaction returns at once while matches.ready; " +
+// confirming bounded search until its mark is complete.
+const exportCachedBounds = "audit/streamanchors.go:searchKnown uses native-piece literal search and shared anchored regexp trials, " +
+	"with original-regexp fallback at the dense cutoff, reading through the match's end; " +
+	"audit/streamredact.go:findKnown stores the confirmed bounds ready; nextRedaction returns at once while matches.ready; " +
 	"audit/projection.go:Projection.Window clears the readers and lookahead, never p.state.scalar.matches, " +
 	"which carry to later windows and fills; writeScalar clears matches.ready only after the match's mark; " +
 	"scalarByte reads plain bytes before matches.start from the lookahead and then the outputReader; " +
@@ -440,9 +441,9 @@ func exportFailedFillRedaction(log string, id int64, fill int) exportRedactionSt
 }
 
 // exportCachedRedaction is the redaction state a cached cell's error must meet: the cached
-// element's confirmed match ready with its candidate's bounds, after exportKnownScans scans, the
-// last from the offset it names. The cached element is the prefixed string, or the block whose own
-// mark crosses the header FETCH's fill.
+// element's confirmed match ready with its candidate's bounds, after exportKnownScans bounded
+// searches, the last from the offset it names. The cached element is the prefixed string, or the
+// block whose own mark crosses the header FETCH's fill.
 func exportCachedRedaction(l exportErrorLayout) exportRedactionState {
 	element := l.prefixed
 	if l.ownMark {
@@ -456,10 +457,10 @@ func exportCachedRedaction(l exportErrorLayout) exportRedactionState {
 // exportKnownScans is how many bounded known-shape searches the pure projection has run
 // for a string whose one confirmed match is e's candidate, once that match's bounds are cached, and
 // the scalar offset the last of them started from (audit/streamredact.go): nextRedaction's first
-// findKnown scans from offset 0 through the match, then it searches one match ahead from the
-// match's end, and findKnown scans for that search only when it starts before the string's end.
-// So a match to the string's end takes one scan, from 0, and a match with text after it two, the
-// second from the match's end, reading only that text and never the candidate again.
+// findKnown searches from offset 0 through the match, then nextRedaction asks for one match ahead
+// from the match's end. findKnown runs a bounded search only when its origin precedes scalar EOF.
+// So a match to the string's end takes one search, from 0, and a match with text after it takes two.
+// The second starts at the match's end, reads only that text and never reads the candidate again.
 func exportKnownScans(e exportStateElement) (int, int64) {
 	if e.end < exportPartsBytes(e.parts) {
 		return 2, e.end
@@ -676,8 +677,8 @@ func exportNativeErrorCell(t *testing.T, x *exportRun, state, site string, cache
 	expected, reason := exportExpectedState(state, site, cached)
 	placement["expected_state"], placement["state_source"] = expected, reason
 	// A cached cell's error meets its candidate's confirmed bounds, ready in the failed fill's line,
-	// after exportKnownScans scans, the last from the offset it names: no scan of the candidate ran
-	// after its confirming one.
+	// after exportKnownScans bounded searches, the last from the offset it names: no search of the
+	// candidate ran after its confirming one.
 	retained := true
 	if cached {
 		want := exportCachedRedaction(layout)
