@@ -371,8 +371,8 @@ func callsCIResults(path, repository string) bool {
 		strings.HasPrefix(path[len(repository):], "/"+contracts.CIResultsPath+"@")
 }
 
-// mainsCall is the uses: of the one job rule 19 (p) holds CIResultsPushPath to, for repository:
-// its CIResultsPath at main.
+// mainsCall is the uses: the legacy CI-results reader accepts in CIResultsPushPath's one job:
+// repository's CIResultsPath at main (callerShape).
 func mainsCall(repository string) string {
 	return repository + "/" + contracts.CIResultsPath + "@" + ciResultsBranch
 }

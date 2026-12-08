@@ -803,14 +803,17 @@ the commit that check run names, its head_sha. Those files are the events
 test.log into `$RUNNER_TEMP/go-test-events/`, one `*.jsonl` per target, with the host go the job
 sets up, the go the action builds spec-check and ci-report with. Its `if:` is `!cancelled()`, so
 a job whose tests failed still writes its failures and its passes.
-formal-models-legs has no such step, since `models run --report` writes no go test report;
-neither has envoy-go-race-forced-order, whose targets are harnesses that run go test themselves
-and so are no Go test targets, nor step-models-chain, whose test runs with `-test.v` (its
-target's args), under which a test can print a line that reads as its own pass.
+formal-models-legs currently has no results step; its `models run --report` file contains Go
+test events that the reporter can read for checks with runner `models`.
+envoy-go-race-forced-order also has no results step: its targets are harnesses that run go test
+themselves and so are no Go test targets.
+Neither has step-models-chain, whose test runs with `-test.v` (its target's args), under which a
+test can print a line that reads as its own pass.
 
-It is `continue-on-error: true`: a write Dispatch refuses, a tailnet that does not answer or a
-secret that is not set shows as a red step on the run, and never fails the job or blocks a
-merge, since the job's verdict is its tests'. The calling jobs of ci.yaml grant `id-token: write`
+It is `continue-on-error: true`: a write Dispatch refuses or a secret that is not set shows as a
+red step on the run, and never fails the job or blocks a merge, since the job's verdict is its
+tests'. The Tailscale join is best effort: if it fails, the action prints a notice and still
+reports to the configured URL. The calling jobs of ci.yaml grant `id-token: write`
 for the token and pass the secret DISPATCH_RESULTS, the action's config, never `secrets:
 inherit`. Their scopes and the secret are one YAML anchor each, `go_test_permissions` and
 `dispatch_results_secret` on daemon-go, the first of them, which the others name as aliases: 17
@@ -3450,9 +3453,9 @@ and restart), recreate-live (both shapes) and refuse.
 Runs three workflow and repository checks as Bazel targets of the `ci-filters/ci-filters` unit
 (`.github/workflows/ci-job-ci-filters.yaml`):
 
-- `.github/scripts/check-workflow-files.sh` (rules 1 to 19, including `.github/scripts/ci_workflow_rules.py`),
+- `.github/scripts/check-workflow-files.sh` (rules 1 to 17, including `.github/scripts/ci_workflow_rules.py`),
   holding every workflow file to 64,000 bytes, valid YAML, and the router, cache, merge-group,
-  `ci-ok`, browser-binaries and CI-results rules; `.github/workflows/workflow-files.yaml` runs it
+  `ci-ok` and browser-binaries rules; `.github/workflows/workflow-files.yaml` runs it
   a second time in a file small enough to start when `ci.yaml` is too large to.
 - `actionlint` 1.7.12 (with `.github/actionlint.yaml` and ShellCheck at warning severity).
 - `.github/scripts/testcontainers_links.py`, listing the commands and self-starting test binaries

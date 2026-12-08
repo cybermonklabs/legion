@@ -17,12 +17,12 @@ description: >-
   run tests its head merged into code the default branch does not hold, and in a job the runner
   gives no token (a fork's pull request, whose secrets are empty too), it prints why as a notice
   and stops before it reads `config` and before it asks GitHub for a token. Otherwise it masks
-  each string value of `config`, then refuses a field the run's event needs that is missing or
-  empty, naming the field
+  each string value of `config` and its URL without trailing slashes, then refuses a field the
+  run's event needs that is missing or empty, naming the field
   and never its value. Where `report` matches no file, it prints a warning and stops. It asks
-  GitHub for the job's token, for the audience `config` names, the one Dispatch's results route
-  takes (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL), masks it, prints one notice
-  that names the run the token names (its event_name, ref, base_ref, sha, workflow_ref,
+  GitHub for the job's token, for the audience `config` names, Dispatch's canonical URL or one
+  of its currently served origins, masks it, prints one notice that names the run the token
+  names (its event_name, ref, base_ref, sha, workflow_ref,
   job_workflow_ref, job_workflow_sha and check_run_id, and never the token), reads the token's
   check_run_id, job_workflow_ref and job_workflow_sha, and on pull_request_review its
   workflow_ref and workflow_sha too,
@@ -34,9 +34,9 @@ description: >-
   pull_request_review. Where no
   check names the job, it prints why as a notice and stops before it installs Bun or joins the
   tailnet. Each of these stops writes nothing and succeeds. Otherwise it installs Bun and the
-  workspace, joins the tailnet as tag:dispatch-results, with the federated identity of the run's
-  event, and runs ci-report, with the same --caller-workflow, whose dispatch command presents the
-  token as its bearer. It writes one
+  workspace and tries to join the tailnet as tag:dispatch-results, with the federated identity of
+  the run's event. A failed join prints a notice and still runs ci-report against config's url,
+  with the same --caller-workflow, whose dispatch command presents the token as its bearer. It writes one
   JSON line for each check of the job to $RUNNER_TEMP/dispatch-results.jsonl and to the log, prints
   each write Dispatch refused, or that failed, as an error annotation that names the check and the
   answer, and fails after every write was tried.
@@ -146,6 +146,12 @@ runs:
         # field is the string at the path $1 of the config, and nothing where the path holds none.
         field() { jq -r --arg event "$GITHUB_EVENT_NAME" "(try ($1) catch null) | strings" <<<"$CONFIG" 2>/dev/null; }
         project=$(field .project) url=$(field .url) audience=$(field .audience)
+        # The dispatch client removes trailing slashes and may print that URL on a failed write.
+        masked_url=$url
+        while [[ $masked_url == */ ]]; do masked_url=${masked_url%/}; done
+        if [ -n "$masked_url" ] && [ "$masked_url" != "$url" ]; then
+          printf '::add-mask::%s\n' "$(command_text "$masked_url")"
+        fi
         client=$(field '.tailnet[$event].client_id') tailnet_audience=$(field '.tailnet[$event].audience')
         for setting in "project=$project" "url=$url" "audience=$audience" \
           "tailnet.$GITHUB_EVENT_NAME.client_id=$client" "tailnet.$GITHUB_EVENT_NAME.audience=$tailnet_audience"; do
@@ -253,12 +259,12 @@ runs:
       shell: bash
       run: bun install --frozen-lockfile
 
-    # It joins the tailnet as tag:dispatch-results with the federated identity of its run's event,
-    # which the step plan picked, since Dispatch is on the tailnet. No job restores or saves a
-    # cache entry for a binary it downloads in seconds.
+    # Try the tailnet, but still post to the configured URL if the join fails: the runner may
+    # already reach Dispatch. The report step names the failed join in a notice.
     - id: tailnet
       name: Join the tailnet as tag:dispatch-results
       if: steps.plan.outputs.join == 'true'
+      continue-on-error: true
       uses: tailscale/github-action@99a8333667fff04fdd6cffb46dfd409f8329a7bf # v4.3.0
       with:
         oauth-client-id: ${{ steps.plan.outputs.tailnet-client-id }}
@@ -283,7 +289,11 @@ runs:
       env:
         OUTCOMES: ${{ inputs.outcomes }}
         CONFIG: ${{ inputs.config }}
+        TAILNET_OUTCOME: ${{ steps.tailnet.outcome }}
       run: |
+        if [ "$TAILNET_OUTCOME" = failure ]; then
+          echo "::notice title=Dispatch tailnet join failed::The Tailscale join failed; still reporting results to the configured url"
+        fi
         work=$RUNNER_TEMP/dispatch-results
         project=$(jq -r '.project' <<<"$CONFIG")
         audience=$(jq -r '.audience' <<<"$CONFIG")

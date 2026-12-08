@@ -832,8 +832,8 @@ var (
 	// REPOSITORY_NOT_THE_PROJECTS, CHECK_RUN_NOT_THE_RUNS, CHECK_RUN_NOT_SHOWN, SPEC_FILES_REFUSED,
 	// CHECK_NOT_IN_FILES, CHECK_NOT_THIS_JOBS, WORKFLOW_NOT_SHOWN and the three 503s.
 	//
-	// ActionsTokenAudience refuses a GitHub Actions token minted for another audience than
-	// Dispatch's (DISPATCH_RESULTS_OIDC_AUDIENCE, else Dispatch's own URL).
+	// ActionsTokenAudience refuses a GitHub Actions token minted for neither Dispatch's canonical
+	// URL nor one of its currently served origins. A former origin admits no token.
 	ActionsTokenAudience = v1Only("ACTIONS_TOKEN_AUDIENCE", http.StatusUnauthorized)
 	// ActionsTokenExpired refuses a GitHub Actions token whose exp has passed.
 	ActionsTokenExpired = v1Only("ACTIONS_TOKEN_EXPIRED", http.StatusUnauthorized)

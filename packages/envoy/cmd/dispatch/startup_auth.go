@@ -85,29 +85,26 @@ func serviceTokenVerifier(boot bootConfig) *oidc.LazyVerifier {
 	return oidc.NewLazyVerifier(boot.OIDCIssuer, boot.OIDCAudience, oidcDiscoveryRetry(boot)...)
 }
 
-// resultsAudience is the audience a CI job's own GitHub Actions OIDC token carries for the results
-// route to take it: boot's DISPATCH_RESULTS_OIDC_AUDIENCE where it is set, else serverURL,
-// Dispatch's own URL as DISPATCH_SERVER_URL or envoy.json's dispatch.serverUrl holds it, so a
-// deployment that names its URL needs no setting of its own for it. Empty, with neither, Dispatch
-// takes no such token. It is never DISPATCH_OIDC_AUDIENCE, the audience of the projected
-// service-account tokens, a credential of another kind.
-func resultsAudience(boot bootConfig, serverURL string) string {
-	if boot.ResultsOIDCAudience != "" {
-		return boot.ResultsOIDCAudience
+// resultsAudiences is the canonical server URL and each currently served origin, taken once.
+// Former origins and proof-only origins admit no GitHub Actions token.
+func resultsAudiences(boot bootConfig, serverURL string) []string {
+	audiences := proofOrigins(serverURL, boot.ServedOrigins)
+	if audiences[0] == "" {
+		audiences = audiences[1:]
 	}
-	return serverURL
+	return audiences
 }
 
-// actionsTokenVerifier is the verifier of the OIDC tokens GitHub Actions' issuer
-// (oidc.GitHubActionsIssuer) mints for audience (resultsAudience), a CI job's own credential for
-// the results route, nil for no audience. It reads nothing at boot: GitHub's discovery document
-// and keys are read by the first such token, and until they are read, a token is answered 503
+// actionsTokenVerifier builds the results route's GitHub Actions verifier from the same resolved
+// URL and boot configuration the server uses. No audience means no verifier. Discovery and keys
+// are lazy and shared across audiences; until they can be read, a token is answered 503
 // ACTIONS_ISSUER_UNAVAILABLE.
-func actionsTokenVerifier(audience string) *oidc.LazyVerifier {
-	if audience == "" {
-		return nil
+func actionsTokenVerifier(boot bootConfig, serverURL string) (*oidc.LazyVerifier, error) {
+	audiences := resultsAudiences(boot, serverURL)
+	if len(audiences) == 0 {
+		return nil, nil
 	}
-	return oidc.NewLazyVerifier(oidc.GitHubActionsIssuer, audience)
+	return oidc.NewLazyVerifierFor(oidc.GitHubActionsIssuer, audiences)
 }
 
 // oidcDiscoveryRetry is the discovery options both of boot's issuers take: the one wait

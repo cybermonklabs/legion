@@ -43,6 +43,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/sjawhar/envoy/internal/githubtest"
+	"github.com/sjawhar/envoy/internal/testport"
+	"github.com/sjawhar/envoy/testcheckout"
 	"github.com/sjawhar/envoy/testexec"
 )
 
@@ -185,12 +187,13 @@ const resultsActionDefaultBranch = "main"
 
 // resultsActionStep is one step of a composite action, as this test reads it.
 type resultsActionStep struct {
-	ID   string            `yaml:"id"`
-	If   string            `yaml:"if"`
-	Uses string            `yaml:"uses"`
-	With map[string]string `yaml:"with"`
-	Env  map[string]string `yaml:"env"`
-	Run  string            `yaml:"run"`
+	ID              string            `yaml:"id"`
+	If              string            `yaml:"if"`
+	Uses            string            `yaml:"uses"`
+	ContinueOnError bool              `yaml:"continue-on-error"`
+	With            map[string]string `yaml:"with"`
+	Env             map[string]string `yaml:"env"`
+	Run             string            `yaml:"run"`
 }
 
 // resultsAction is the part of the action file this test reads.
@@ -506,8 +509,8 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	if install := steps[2]; install.Uses != "" || strings.TrimSpace(install.Run) != "bun install --frozen-lockfile" || install.If != resultsActionJoin {
 		t.Fatalf("step install is %+v, want the run: bun install --frozen-lockfile under the if: %s", install, resultsActionJoin)
 	}
-	if tailnet := steps[3]; tailnet.Uses != resultsActionTailnet || tailnet.If != resultsActionJoin || tailnet.With["tags"] != "tag:dispatch-results" {
-		t.Fatalf("step tailnet is %+v, want %s with tag:dispatch-results, under the if: %s", tailnet, resultsActionTailnet, resultsActionJoin)
+	if tailnet := steps[3]; tailnet.Uses != resultsActionTailnet || tailnet.If != resultsActionJoin || tailnet.With["tags"] != "tag:dispatch-results" || !tailnet.ContinueOnError {
+		t.Fatalf("step tailnet is %+v, want best-effort %s with tag:dispatch-results, under the if: %s", tailnet, resultsActionTailnet, resultsActionJoin)
 	}
 	if report := steps[4]; report.Uses != "" || report.If != resultsActionJoin {
 		t.Fatalf("step report is %+v, want a run: under the if: %s", report, resultsActionJoin)
@@ -634,7 +637,7 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	}
 	bin := t.TempDir()
 	build := exec.Command("go", "build", "-o", bin+string(filepath.Separator), "./cmd/spec-check", "./cmd/ci-report")
-	build.Dir = filepath.Join("..", "..", "..")
+	build.Dir = testcheckout.In(t, filepath.Join("..", "..", ".."))
 	if out, err := build.CombinedOutput(); err != nil {
 		t.Fatalf("go build spec-check and ci-report: %v\n%s", err, out)
 	}
@@ -653,9 +656,10 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	// the token's base_ref, as the runner sets it from the same run, and GITHUB_EVENT_PATH a
 	// payload that names resultsActionDefaultBranch the repository's default branch and, on a pull
 	// request event, pullBase the pull request's base. A step whose if: is resultsActionJoin runs
-	// only where plan's output join is true; the steps bun and tailnet are recorded and not run;
-	// and a step that fails ends the run, as the runner skips the later steps of a failed one.
-	runActionInto := func(t *testing.T, rig *actionsResultsRig, checkout, event, pullBase string, claims []func(map[string]any), inputs map[string]string, withToken bool) resultsActionRun {
+	// only where plan's output join is true; the steps bun and tailnet are recorded and not run.
+	// tailnetOutcomes can make the join fail; continue-on-error decides whether later steps run,
+	// as on a runner. Any other failed step ends the run.
+	runActionInto := func(t *testing.T, rig *actionsResultsRig, checkout, event, pullBase string, claims []func(map[string]any), inputs map[string]string, withToken bool, tailnetOutcomes ...string) resultsActionRun {
 		t.Helper()
 		token := rig.actionsToken(t, actionsProbeCalledClaims, claims...)
 		minted := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)
@@ -705,6 +709,12 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 				if output, ok := strings.CutPrefix(name, "steps.plan.outputs."); ok {
 					return run.outputs[output]
 				}
+				if name == "steps.tailnet.outcome" {
+					if run.codes["tailnet"] != 0 {
+						return "failure"
+					}
+					return "success"
+				}
 				if name == "github.token" {
 					return resultsActionGitHubToken
 				}
@@ -724,6 +734,13 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 				run.joined = map[string]string{}
 				for name, value := range step.With {
 					run.joined[name] = resolve(value)
+				}
+				run.codes[step.ID] = 0
+				if len(tailnetOutcomes) != 0 && tailnetOutcomes[0] == "failure" {
+					run.codes[step.ID] = 1
+					if !step.ContinueOnError {
+						break
+					}
 				}
 				continue
 			}
@@ -824,13 +841,13 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 	}
 	// runAction is runActionInto of a pull request into the base the token's base_ref names, or
 	// into the default branch where it names none, as on pull_request_review.
-	runAction := func(t *testing.T, rig *actionsResultsRig, checkout, event string, claims []func(map[string]any), inputs map[string]string, withToken bool) resultsActionRun {
+	runAction := func(t *testing.T, rig *actionsResultsRig, checkout, event string, claims []func(map[string]any), inputs map[string]string, withToken bool, tailnetOutcomes ...string) resultsActionRun {
 		t.Helper()
 		pullBase, _ := rig.actionsClaims(t, actionsProbeCalledClaims, claims...)["base_ref"].(string)
 		if pullBase == "" {
 			pullBase = resultsActionDefaultBranch
 		}
-		return runActionInto(t, rig, checkout, event, pullBase, claims, inputs, withToken)
+		return runActionInto(t, rig, checkout, event, pullBase, claims, inputs, withToken, tailnetOutcomes...)
 	}
 
 	// The legs' check runs, and a job's that no check names, each of a run of ci.yaml that
@@ -986,6 +1003,51 @@ func TestTheResultsActionWritesTheChecksOfItsCheckRunsJob(t *testing.T) {
 		if !slices.Equal(run.built, []string{"spec-check", "ci-report"}) {
 			t.Errorf("the run built %q, want spec-check, then ci-report", run.built)
 		}
+	})
+
+	t.Run("a failed Tailscale join still posts each result to the configured url and prints a notice", func(t *testing.T) {
+		rig, served := newRig(t)
+		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun), inputsOf(served, actionsProject, map[string]string{"report": report}), true, "failure")
+		if run.codes["tailnet"] != 1 {
+			t.Fatalf("tailnet exited %d, want the failed join", run.codes["tailnet"])
+		}
+		wrote(t, rig, run, "merge_group", repo.queue, legs("leg 3"))
+		want := "::notice title=Dispatch tailnet join failed::The Tailscale join failed; still reporting results to the configured url"
+		if notices := run.annotations("::notice"); !slices.Equal(notices, []string{want}) {
+			t.Errorf("the notices are %q, want the one %q", notices, want)
+		}
+		if run.tokens != 2 {
+			t.Errorf("the action asked for %d tokens, want the plan's and the reporter's", run.tokens)
+		}
+	})
+
+	t.Run("a failed write masks both the raw url and the normalized url its error prints", func(t *testing.T) {
+		rig, _ := newRig(t)
+		normalized := "http://" + testport.Refused(t)
+		raw := normalized + "///"
+		run := runAction(t, rig, repo.checkout(t, "queue"), "merge_group", queueRunOf(legCheckRun),
+			inputsOf(raw, actionsProject, map[string]string{"outcomes": legPassCheck + "=success"}), true)
+		if code, ran := run.codes["report"]; !ran || code != 1 {
+			t.Fatalf("report ran=%t exit=%d, want a failed write\n%s%s", ran, code, run.stdout["report"], run.stderr["report"])
+		}
+		errors := run.annotations("::error")
+		if len(errors) != 1 || !strings.Contains(errors[0], normalized) {
+			t.Fatalf("the failed write did not print its normalized URL in one error annotation: %q", errors)
+		}
+		masks := run.leadingMasks()
+		for _, value := range []string{raw, normalized} {
+			if !slices.Contains(masks, value) {
+				t.Errorf("the action did not mask the URL variant %q before the failed write", value)
+			}
+		}
+		masked := errors[0]
+		for _, value := range masks {
+			masked = strings.ReplaceAll(masked, value, "***")
+		}
+		if strings.Contains(masked, normalized) {
+			t.Errorf("the failed write's annotation still exposes its URL after the emitted masks: %s", masked)
+		}
+		rig.holds(t, 0)
 	})
 
 	// R4: success gives pass, failure fail, and any other outcome could_not_run; a listed check of

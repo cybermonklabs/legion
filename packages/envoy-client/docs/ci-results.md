@@ -85,9 +85,10 @@ write may be stored, so it is asked again under its key within the bound, and en
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
 the run's token
 (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
+anything is stored is asked again after the answer's `Retry-After`, or a second.
+Broker-proxied CI writes reach Dispatch from a broker pod's address, so concurrent jobs using
+that proxy share the check's address bucket; jobs presenting their own GitHub Actions token
+post directly. The whole call has one bound, 60 s from its start
 (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
 the signal every await of it runs under (`ResultBound`). The write
 client's deadline is that signal, its asks again under the key and the command's rounds start no
@@ -154,14 +155,16 @@ what Dispatch answers of each read it recorded.
 
 `.github/actions/dispatch-results`, a step at the end of a job, just before its ci-ok report
 step, asks GitHub for the job's own OIDC token, for the audience Dispatch's results route takes
-(Dispatch's `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL), and gives it to each
+(Dispatch's resolved canonical URL or a `DISPATCH_SERVED_ORIGINS` entry, never a
+`DISPATCH_FORMER_ORIGINS` entry), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
 `merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
 `large-pr-lanes.yaml`, which runs a large pull request's slow jobs of `ci.yaml` at its approval:
 it holds the result to the token's check run, its `head_sha` the result's commit, and to the
-checks whose job that check run's name maps to. The
-action's own description says what it reads and when it joins no network and writes nothing.
+checks whose job that check run's name maps to.
+A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
+The action's own description says what it reads and when it joins no network and writes nothing.
 
 ## The Go producer and the broker's grant
 

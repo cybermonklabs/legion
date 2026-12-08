@@ -96,10 +96,13 @@ func (startup *startupState) configureRuntime() {
 	mergeWindow := startup.mergeWindow
 	// No audience, nil: the router takes no GitHub Actions token, and such a bearer is answered as
 	// any other JWT bearer.
-	actionsAudience := resultsAudience(boot, serverURL)
-	actionsTokens := actionsTokenVerifier(actionsAudience)
+	actionsTokens, err := actionsTokenVerifier(boot, serverURL)
+	if err != nil {
+		slog.Error("dispatch: build the GitHub Actions token verifier", "error", err)
+		os.Exit(1)
+	}
 	if actionsTokens != nil {
-		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", actionsAudience)
+		slog.Info("dispatch: taking CI jobs' own GitHub Actions tokens on the results route", "issuer", oidc.GitHubActionsIssuer, "audience", serverURL, "served_origins", boot.ServedOrigins)
 	}
 
 	// embedder is nil (meaning search off, search answers keyword-only and says so) when Bedrock,

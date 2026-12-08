@@ -22,9 +22,8 @@ import (
 )
 
 const (
-	// actionsAudience is the audience Dispatch takes a GitHub Actions token for in these tests
-	// (DISPATCH_RESULTS_OIDC_AUDIENCE).
-	actionsAudience = "dispatch-results-test"
+	// actionsAudience is a served Dispatch origin for the job's token in these tests.
+	actionsAudience = "https://dispatch.example.test"
 	// actionsProject is the project whose default repository is the probe run's.
 	actionsProject    = "LEGION"
 	actionsRepository = "cybermonklabs/legion"
