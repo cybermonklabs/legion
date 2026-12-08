@@ -128,7 +128,7 @@ def program_variable():
 
 
 def running_images(pod):
-    """Each container's running imageID by name, from the first status that names it; None where it has none."""
+    """Each container's running imageID by name, from the first status that names it."""
     running = {}
     for status in (pod.get("status") or {}).get("containerStatuses") or []:
         running.setdefault(status.get("name"), status.get("imageID"))
