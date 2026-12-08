@@ -846,12 +846,10 @@ type commentSideRows struct {
 // a comment's scopes, which only scopedCommentSideTablesQuery answers. Then it reads the row as
 // that kind: a mention's comment id, target, delivery and resolved session id from
 // commentMentionColumns, an attempt by scanCommentDelivery, or a comment's id and its two scopes,
-// from the columns it finds by the names body_scope and block_scope, refusing a row of scopes where
-// either name is missing. For a mention and an attempt, the nil destinations after
-// commentDeliveryColumns' places skip the kind and every column after it. pgx's Scan decodes the
-// row Next read each time it is called and skips a nil destination, so one row is scanned twice.
-// The destinations of each kind are built once, before the first row, and the variables a mention
-// and a row of scopes are read into are zeroed before each row is scanned into them.
+// from the columns it finds by the names body_scope and block_scope. For a mention and an attempt,
+// the nil destinations after commentDeliveryColumns' places skip the kind and every column after
+// it. pgx's Scan decodes the row Next read each time it is called and skips a nil destination, so
+// one row is scanned twice.
 func scanCommentSideTables(rows pgx.Rows) (map[string]commentSideRows, error) {
 	fields := rows.FieldDescriptions()
 	named := func(name string) int {

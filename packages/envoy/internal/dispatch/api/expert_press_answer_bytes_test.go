@@ -15,11 +15,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-// The response_body values, including their final newlines, of the trace captured at the
-// baseline's head, before the expert requests' database work was cut. Only generated strings
-// are marked for substitution: the UUIDs and timestamps the trace holds, and the
-// question_document member each read now gives its ask's or comment's text, marked at the
-// place the read writes it, whose value is the issue's spec.
+// The response_body values the baseline holds, including their final newlines. Only generated
+// strings are marked for substitution: the UUIDs and timestamps, and the question_document
+// member of each ask's or comment's text, marked where the read writes it, whose value is the
+// issue's spec.
 //
 //go:embed testdata/expert_press_baseline.json
 var expertPressBaselineJSON []byte
