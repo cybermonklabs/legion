@@ -2130,7 +2130,7 @@ ENV_ALLOWED = frozenset({
     "SUMMARY_FILE",
     "DATABASE_URL",
     "DISPATCH_E2E_FILE_STORE_BUCKET", "DISPATCH_E2E_FILE_STORE_ENDPOINT", "DISPATCH_FIRST_ROLLOUT_BUILD",
-    "DISPATCH_PREVIOUS_BUILD", "DISPATCH_TEST_DATABASE_URL",
+    "DISPATCH_PREVIOUS_BUILD", "DISPATCH_RANK_FIRST_BUILD", "DISPATCH_TEST_DATABASE_URL",
     # Read at run time by storetest's xid window rig (XidRequireGapsEnv): it turns a run that
     # cannot judge gaps from shape alone into a failure, and go compiles the same files and runs
     # the same tests with it set as without.
@@ -2177,6 +2177,7 @@ ENV_ALLOWED = frozenset({
     # These inputs select model checks or locate pinned tools, and do not change a Go build.
     "MODEL", "MODEL_LEG", "MODEL_IDS", "MODELS_DEPTH", "MODELS_JAVA", "MODELS_TOOLS_DIR",
     "PREVIOUS_COMMIT",
+    "RANK_FIRST_COMMIT",
     # postgres-roundtrips.sh selects measurements with these, not what go builds.
     "ROUND_TRIPS_EVERY",
     "ROUND_TRIPS_MODE",

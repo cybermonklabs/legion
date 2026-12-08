@@ -234,7 +234,9 @@ var (
 	rowLockSQL     = regexp.MustCompile(`\bfor (?:no key update|key share|update|share)\b`)
 	calledFunction = regexp.MustCompile(`\b(?:public\.)?([a-z_][a-z_0-9]*)\s*\(`)
 
-	boardRankLock            = normalizedSQL(advisorystore.IssueRank.Statements[0].SQL())
+	boardRankLock = normalizedSQL(advisorystore.IssueRank.Statements[0].SQL())
+	// The equal path tries the distinct numeric rank keys of several projects.
+	boardRanksLock           = normalizedSQL(RankTrySQL())
 	priorityRankLock         = normalizedSQL(advisorystore.PriorityRank.Statements[0].SQL())
 	projectDependencyLock    = normalizedTake(advisorystore.LockProjectIssueDependencies(""))
 	deploymentDependencyLock = normalizedTake(advisorystore.LockDeploymentIssueDependencies())
@@ -270,6 +272,17 @@ func ClassifyStatement(s TracedStatement) StatementEffect {
 		return StatementEffect{Class: DependencyLock, Keys: []string{"dependency:deployment"}}
 	case boardRankLock:
 		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.IssueRank.Key.First.Text + statementArg(s.Args, 0)}}
+	case boardRanksLock:
+		// One key per bound project. PostgreSQL tries numeric keys in the order its plan proves.
+		var projects []string
+		if len(s.Args) > 0 {
+			projects, _ = s.Args[0].([]string)
+		}
+		effect := StatementEffect{Class: RankLock}
+		for _, project := range projects {
+			effect.Keys = append(effect.Keys, "hashtext:"+advisorystore.IssueRank.Key.First.Text+project)
+		}
+		return effect
 	case priorityRankLock:
 		return StatementEffect{Class: RankLock, Keys: []string{"hashtext:" + advisorystore.PriorityRank.Key.First.Text}}
 	case specTermsLock:

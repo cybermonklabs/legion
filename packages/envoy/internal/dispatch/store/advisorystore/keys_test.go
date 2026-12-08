@@ -6,6 +6,7 @@ package advisorystore
 import (
 	"bufio"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"regexp"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/sjawhar/envoy/internal/explaintest"
 	"github.com/sjawhar/envoy/internal/testpg/testdb"
 )
 
@@ -181,6 +183,9 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies()
 	case &IssueRank:
+		if statement.Mode == Tried {
+			return TryLockIssueRanks([]string{in["project"]})
+		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
 		return LockSpecTerms(in["root"])
@@ -289,6 +294,8 @@ func TestEveryRowTakesItsKeyAtTheBase(t *testing.T) {
 				name += "/trigger-function"
 			} else if statement.sql == pullRequestLinkReadsSQL {
 				name += "/park"
+			} else if statement.sql == issueRanksSQL {
+				name += "/projects"
 			}
 			t.Run(name, func(t *testing.T) { checkBaseTake(t, pool, row, statement, want) })
 		}
@@ -351,6 +358,14 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 			}
 			rows.Close()
 			must(t, rows.Err())
+		case row == &IssueRank && statement.Mode == Tried:
+			var project string
+			var key int64
+			var granted bool
+			must(t, take.Scan(ctx, q, &project, &key, &granted))
+			if !granted || project != want.input["project"] {
+				t.Fatal("uncontended rank try did not grant its project")
+			}
 		case statement.Mode == Tried:
 			granted, err := take.Try(ctx, q)
 			must(t, err)
@@ -442,5 +457,94 @@ func TestTheKeyCheckNamesAPlantedDuplicate(t *testing.T) {
 	must(t, err)
 	if len(problems) != 1 || !strings.Contains(problems[0], "issue-rank and planted-rank give one key") {
 		t.Fatalf("duplicate check returned %v, want one problem naming issue-rank and planted-rank", problems)
+	}
+}
+
+// Nonblocking tries cannot prove acquisition order with a wait deadline. The actual PostgreSQL
+// plan must number the deduplicated numeric keys in ascending order and call the volatile try
+// function on each next key only after the one before it was granted.
+func TestTheIssueRanksTryTakesEachKeyOnceInKeyOrder(t *testing.T) {
+	t.Parallel()
+	pool := testPool(t, false)
+	ctx := t.Context()
+	var high, low string
+	must(t, pool.QueryRow(ctx, `
+		with names as (select 'R' || g as p, hashtext('issue-rank:R' || g)::bigint as k from generate_series(1, 64) as g)
+		select a.p, b.p from names a join names b on a.p collate "C" < b.p collate "C" and a.k > b.k
+		order by a.p collate "C", b.p collate "C" limit 1`).Scan(&high, &low))
+	sql, args := TryLockIssueRanks([]string{high, low, high}).SQL()
+	var plan json.RawMessage
+	must(t, pool.QueryRow(ctx, "explain (verbose, format json) "+sql, args...).Scan(&plan))
+	// The full JSON is retained in verbose test output as PostgreSQL-version evidence.
+	t.Logf("PostgreSQL try-lock plan: %s", plan)
+	// Check the structural order below, rather than relying on the returned row order alone.
+	requireRankTryPlan(t, plan)
+	type grant struct {
+		Project string
+		Key     int64
+		Granted bool
+	}
+	read := func(tx pgx.Tx, projects []string) []grant {
+		rows, err := TryLockIssueRanks(projects).Query(ctx, tx)
+		must(t, err)
+		got, err := pgx.CollectRows(rows, pgx.RowToStructByPos[grant])
+		must(t, err)
+		return got
+	}
+	for _, blocked := range []string{high, low} {
+		t.Run("held-"+blocked, func(t *testing.T) {
+			holder, err := pool.Begin(ctx)
+			must(t, err)
+			defer holder.Rollback(context.Background())
+			_, err = LockIssueRank(blocked).Exec(ctx, holder)
+			must(t, err)
+			tx, err := pool.Begin(ctx)
+			must(t, err)
+			defer tx.Rollback(context.Background())
+			got := read(tx, []string{high, low, high})
+			// The try stops at the held key: holding the higher key, it gets the lower one first;
+			// holding the lower key, it never tries the higher one.
+			want := []grant{{Project: low, Granted: blocked != low}}
+			if blocked == high {
+				want = append(want, grant{Project: high})
+			}
+			if len(got) != len(want) || len(got) == 2 && got[0].Key >= got[1].Key {
+				t.Fatalf("held %s: tries = %+v, want ascending numeric keys up to the held one", blocked, got)
+			}
+			for i := range got {
+				if got[i].Project != want[i].Project || got[i].Granted != want[i].Granted {
+					t.Fatalf("held %s: tries = %+v, want %+v", blocked, got, want)
+				}
+			}
+			var locks int
+			must(t, pool.QueryRow(ctx, `select count(*) from pg_locks
+				where pid = $1 and database = (select oid from pg_database where datname = current_database())
+					and locktype = 'advisory'`, tx.Conn().PgConn().PID()).Scan(&locks))
+			if locks != len(got)-1 {
+				t.Fatalf("held %s: the try holds %d advisory locks, want the %d it was granted", blocked, locks, len(got)-1)
+			}
+		})
+	}
+	var shared []string
+	must(t, pool.QueryRow(ctx, `
+		select array_agg(p order by p collate "C") from (
+			select 'K' || g as p, hashtext('issue-rank:K' || g) as k from generate_series(1, 300000) as g
+		) as names group by k having count(*) > 1 limit 1`).Scan(&shared))
+	tx, err := pool.Begin(ctx)
+	must(t, err)
+	defer tx.Rollback(context.Background())
+	got := read(tx, shared)
+	if len(got) != 1 || got[0].Project != shared[0] || !got[0].Granted {
+		t.Fatalf("colliding projects %v: %+v, want one granted representative", shared, got)
+	}
+}
+
+// requireRankTryPlan holds the try-lock plan to taking each distinct numeric key once, in
+// ascending order, up to its first refused key.
+func requireRankTryPlan(t *testing.T, raw []byte) {
+	t.Helper()
+	plan := explaintest.OnePlan(t, raw)
+	if problem := explaintest.RankTryPlanProblem(t, plan, IssueRank.Key.First.Text, "pg_try_advisory_xact_lock"); problem != "" {
+		t.Fatalf("the try-lock plan does not take each distinct numeric key in ascending order up to the first refused one: %s: %s", problem, raw)
 	}
 }

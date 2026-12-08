@@ -1139,6 +1139,7 @@ type IssueSummaryPage struct {
 	Total  int            `json:"total"`
 	Limit  int            `json:"limit"`
 	Offset int            `json:"offset"`
+	Order  string         `json:"order,omitempty" enum:"status,rank"`
 }
 
 // SearchOwner identifies the issue or standalone project document that owns a search result.
@@ -3011,6 +3012,13 @@ type AskAnsweredEventPayload struct {
 // near-copy refusal would have stopped it: Past names the issues that refusal named, and is the
 // empty list when the check did not answer. A forced create the refusal would not have stopped
 // carries no Forced at all, so the three states are told apart (dispatch://INFRA-1160/spec#b-r3).
+//
+// Cause is on an issue.updated that another issue's write appended on this one, naming that write:
+// a board move between equal neighbours rewrites the rank of each issue of their run, in any
+// project, and appends one issue.updated on each, whose Changed is ["rank"], whose actor is the
+// move's writer and whose Cause is {kind: "rank", issue: <the moved issue>}. Such an event keeps
+// the issue's place and asks nobody anything, so events.Quiet answers true for it. Every other
+// event carries no Cause.
 type IssueEventPayload struct {
 	Issue
 	ReferenceChangesPayload
@@ -3019,7 +3027,19 @@ type IssueEventPayload struct {
 	ThreadLogins []string      `json:"thread_logins,omitzero"`
 	Forced       *ForcedCreate `json:"forced,omitempty"`
 	// P0Role is present only on the main event of a write that needed the controller's authority.
-	P0Role string `json:"p0_role,omitempty"`
+	P0Role string           `json:"p0_role,omitempty"`
+	Cause  *IssueEventCause `json:"cause,omitempty"`
+}
+
+// IssueEventCauseRank is the kind of the cause of an issue.updated that a board move between equal
+// neighbours appended on an issue of their run whose rank it rewrote.
+const IssueEventCauseRank = "rank"
+
+// IssueEventCause is IssueEventPayload.Cause: the kind of write that changed the issue, and the
+// issue that write was of.
+type IssueEventCause struct {
+	Kind  string `json:"kind"`
+	Issue string `json:"issue"`
 }
 
 // ForcedCreate is IssueEventPayload.Forced: what the near-copy refusal named when a create went

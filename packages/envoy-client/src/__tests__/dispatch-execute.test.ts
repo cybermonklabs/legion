@@ -36,7 +36,7 @@ import { routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { gatedWrite, uploadIsDocument } from "../askgate-marker";
 import { bearerCredential } from "../bearer";
-import { cliRefusals } from "../dispatch-cli";
+import { cliRefusals, runDispatchCli } from "../dispatch-cli";
 import { linkFor } from "../dispatch-commands/links";
 import { edgeLine, inboundWords } from "../dispatch-commands/render-graph";
 import type { ExecFn } from "../dispatch-cwd";
@@ -3269,6 +3269,178 @@ describe("executeDispatchTool", () => {
     expect(stalled.text).not.toContain("not running");
   });
 
+  describe("dispatch_issues across projects", () => {
+    const rows = [
+      { key: "ACME-1", title: "First", status: "todo" },
+      { key: "CORE-2", title: "Second", status: "testing" },
+    ].map((row) => ({
+      ...row,
+      priority: 1,
+      parent: null,
+      labels: [],
+      open_asks: 0,
+      claim: null,
+      route: null,
+      route_status: null,
+    }));
+    const run = (args: Record<string, unknown>, page: unknown, requests: URL[] = []) =>
+      executeDispatchTool({
+        tool: "dispatch_issues",
+        args,
+        cwd: "/workspace",
+        host: "omp",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: (async (url: RequestInfo | URL) => {
+          requests.push(new URL(String(url)));
+          return response(page);
+        }) as typeof fetch,
+      });
+
+    test("defaults to a rank page and keeps each row's project key", async () => {
+      const requests: URL[] = [];
+      const result = await run(
+        {},
+        { issues: rows, total: 2, limit: 50, offset: 0, order: "rank" },
+        requests
+      );
+      expect(requests.map((url) => `${url.pathname}${url.search}`)).toEqual([
+        "/api/v1/issues?limit=50&offset=0&order=rank",
+      ]);
+      // Every nonempty cross-project page shows its range, even a complete listing.
+      expect(result.text).toBe(
+        "2 issues across projects, in board order (showing 1-2 of 2)\n" +
+          "ACME-1 [todo] P1 First\nCORE-2 [testing] P1 Second"
+      );
+    });
+
+    test("keeps every filter and the requested page bounds", async () => {
+      const requests: URL[] = [];
+      const result = await run(
+        {
+          status: "todo",
+          parent: "ACME-9",
+          label: "bug",
+          priority: [0, 1, null],
+          updated_since: "2026-09-01T00:00:00Z",
+          route_status: "no_holder",
+          limit: 3,
+          offset: 3,
+        },
+        { issues: rows, total: 7, limit: 3, offset: 3, order: "rank" },
+        requests
+      );
+      expect([...(requests[0]?.searchParams ?? [])]).toEqual([
+        ["status", "todo"],
+        ["parent", "ACME-9"],
+        ["label", "bug"],
+        ["priority", "0"],
+        ["priority", "1"],
+        ["priority", "none"],
+        ["updated_since", "2026-09-01T00:00:00Z"],
+        ["route_status", "no_holder"],
+        ["limit", "3"],
+        ["offset", "3"],
+        ["order", "rank"],
+      ]);
+      expect(result.text.split("\n")[0]).toBe(
+        "2 issues across projects, in board order (showing 4-5 of 7)"
+      );
+      expect(result.text).toContain("ACME-1 [todo]");
+      expect(result.text).toContain("CORE-2 [testing]");
+    });
+
+    test.each([
+      [[], 0, 0, "No issues across projects."],
+      [[], 2, 2, "No issues across projects. (showing 0-0 of 2)"],
+      [[rows[0]], 1, 0, "1 issue across projects, in board order (showing 1-1 of 1)"],
+    ])("renders an empty or single-issue page (%#)", async (issues, total, offset, header) => {
+      const result = await run({ offset }, { issues, total, limit: 50, offset, order: "rank" });
+      expect(result.text.split("\n")[0]).toBe(header);
+    });
+
+    test("JSON derives each row's project from its key", async () => {
+      const result = await run(
+        { json: true },
+        { issues: rows, total: 2, limit: 50, offset: 0, order: "rank" }
+      );
+      expect(JSON.parse(result.text).issues).toMatchObject([
+        { key: "ACME-1", project: "ACME" },
+        { key: "CORE-2", project: "CORE" },
+      ]);
+    });
+
+    test.each([undefined, "status"])("refuses an older server's order %s", async (order) => {
+      const error = await run({}, { issues: rows, total: 2, limit: 50, offset: 0, order }).catch(
+        (error: unknown) => error
+      );
+      expect(error).toBeInstanceOf(Error);
+      expect(error).not.toBeInstanceOf(ToolInputError);
+      expect((error as Error).message).toBe(
+        "this Dispatch is older than the order across projects: it lists in status order"
+      );
+    });
+
+    test("refuses --all without a project as a usage error before any request", async () => {
+      const requests: URL[] = [];
+      await expect(run({ all: true }, {}, requests)).rejects.toMatchObject({
+        name: "ToolInputError",
+        problems: [
+          "--all needs --project; read every project a page at a time with --limit and --offset",
+        ],
+      });
+      expect(requests).toEqual([]);
+    });
+
+    test.each([
+      [undefined, [], 1],
+      ["status", [], 1],
+      ["rank", ["--all"], 2],
+    ] as const)("CLI exits with the refusal's status (%#)", async (order, flags, expected) => {
+      const dir = makeDirectory();
+      const requests: string[] = [];
+      let stdout = "";
+      const code = await runDispatchCli(
+        ["issues", ...flags],
+        {
+          HOME: dir,
+          DISPATCH_STATE_DIR: dir,
+          DISPATCH_HOST: "omp",
+          DISPATCH_SESSION_ID: "ses-board",
+          DISPATCH_URL: "http://dispatch.test",
+          DISPATCH_TOKEN: "secret",
+        },
+        {
+          cwd: dir,
+          stdout: (text) => {
+            stdout += text;
+          },
+          stderr: () => {},
+          readText: () => {
+            throw new Error("no file argument was given");
+          },
+          fetchImpl: (async (url: RequestInfo | URL) => {
+            requests.push(String(url));
+            return response({ issues: rows, total: 2, limit: 50, offset: 0, order });
+          }) as typeof fetch,
+        }
+      );
+      expect(code).toBe(expected);
+      if (expected === 1) {
+        expect(stdout).toBe(
+          "this Dispatch is older than the order across projects: it lists in status order\n"
+        );
+        expect(requests).toHaveLength(1);
+      } else {
+        expect(stdout).toContain(
+          "--all needs --project; read every project a page at a time with --limit and --offset"
+        );
+        expect(requests).toEqual([]);
+      }
+    });
+  });
+
   test("dispatch_issues passes each optional filter through, omits absent ones, and returns the documented row shape", async () => {
     const requests: URL[] = [];
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
@@ -3345,6 +3517,7 @@ describe("executeDispatchTool", () => {
       ["limit", "50"],
       ["offset", "0"],
     ]);
+    expect(result.text.split("\n")[0]).toBe("1 issue in ACME");
     // A route that reaches nobody is what the owner audit reads, so the row says so; the
     // labels come before the asks, and the progress after the claim, each part only when the
     // server counted it.
@@ -3358,6 +3531,7 @@ describe("executeDispatchTool", () => {
       issues: [
         {
           key: "ACME-1",
+          project: "ACME",
           title: "First",
           status: "todo",
           priority: 1,

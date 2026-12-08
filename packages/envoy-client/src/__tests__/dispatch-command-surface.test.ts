@@ -672,6 +672,11 @@ const refusals: readonly RefusalCase[] = [
     args: { project: "PROJ", all: true, limit: 50, offset: 100 },
   },
   {
+    tool: "dispatch_issues",
+    call: "all without a project",
+    args: { all: true },
+  },
+  {
     tool: "dispatch_pointer",
     call: "retarget with no from",
     args: { issue: ISSUE, node: LENS, kind: "has_kind", action: "retarget", to: "botec" },

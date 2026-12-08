@@ -2321,10 +2321,14 @@ a move that makes the issue or a descendant inherit P0 follows the same scope ru
 `route`,
 and `external_links`: a non-empty list merges into the issue's existing links by URL rather than
 replacing them, and an explicit empty list (`--clear-external-links`) clears every link instead;
-`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue on its project's board —
-above that issue, below it, or between the two — and go as the server's `rank` field on the same
-PATCH only when a neighbour is named, since a `rank` with neither neighbour ranks the issue last
-in its project. Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
+`before` and `after` (`--before <KEY>` / `--after <KEY>`) move the issue in the board order across
+projects — above that issue, below it, or between the two.
+A neighbour may be an issue of any project the caller may see.
+A key that does not exist or that the caller may not see gets the same refusal.
+An equal-rank move may answer `409 RANK_CONTENDED`: nothing was applied and the caller may retry.
+The command sends the server's `rank` field on the same PATCH only when a neighbour is named,
+since a `rank` with neither neighbour ranks the issue last in its project.
+Closing an issue (`status: "done"`) requires `reason`, which it posts as an issue
 message before the PATCH, so the close carries its note; an issue already closed when it is read
 is refused `ISSUE_CLOSED` before anything is posted. A failed post sends no PATCH, and
 a PATCH that fails after the post names the posted message. The result is one line —
@@ -2384,9 +2388,23 @@ A build older than the route answers no route: the
 write asks again as every write does, then the command refuses naming the route and sends no
 PATCH, since a PATCH would write the status without the option. The CLI's `--dry-run` prints the
 arguments and asks Dispatch nothing.
-`dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its status, its
-own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch older
-than that walk), parent and labels, as one JSON object and nothing else.
+`dispatch issues` without `--project` lists issues across every project in board order:
+rank bytes, then creation time, then key.
+It sends `order=rank` and reads one page with `--limit` (default 50, max 250) and `--offset`
+(default 0).
+Each text row's issue key names its project.
+A nonempty page always prints its range, including a complete page:
+`2 issues across projects, in board order (showing 1-2 of 2)`.
+An empty listing prints `No issues across projects.`; an empty page past the end adds
+`(showing 0-0 of N)`.
+A page without `order: "rank"` is refused with exit 1:
+`this Dispatch is older than the order across projects: it lists in status order`.
+With `--project`, requests and text keep their status-first order.
+`--all` requires `--project`; across projects, walk the pages with `--limit` and `--offset`.
+As with any offset walk, changes between pages can repeat or omit rows.
+`dispatch issues --json` prints `{issues, total, offset, limit}`, each issue with its project,
+status, own `priority`, `resolved_priority` and `priority_from` (neither of the two from a Dispatch
+older than that walk), parent and labels, as one JSON object and nothing else.
 `dispatch request-approval` refuses, before it sends anything, while the version the request would
 name (the document's latest, `approval.latest_version`) holds an ask block open. It reads the
 live document's `ask` blocks (`GET /api/v1/artifacts/{id}/blocks`), then that version's markdown

@@ -35,6 +35,7 @@ type rankRequest struct {
 	path           string
 	body           map[string]any
 	project        string
+	rankProjects   []string
 	owners         []string
 	locks          []string
 	rowLock        bool
@@ -51,7 +52,7 @@ type rankOrderRow struct {
 
 func rankOrderRows() []rankOrderRow {
 	createWriters := []string{"api.createIssueFrom", "api.newIssueRank"}
-	patchWriters := []string{"api.writeIssue", "api.rankForInput"}
+	patchWriters := []string{"api.writeIssue", "api.readBoardPlacement"}
 	priorityCreateWriters := []string{"prioritystore.RankAt", "prioritystore.allocateRank"}
 	priorityPatchWriters := []string{"api.patchPriorityFrom", "prioritystore.allocateRank"}
 	create := func(name, version string, options testServerOptions, branch func(*testing.T, http.Handler, map[string]any) []string) rankOrderRow {
@@ -114,6 +115,19 @@ func rankOrderRows() []rankOrderRow {
 				return rankRequest{path: alias + moved, body: map[string]any{"rank": rank}, project: rankTestProject, owners: owners}
 			}})
 		}
+		rows = append(rows, rankOrderRow{"issue_patch_" + version + "_equal", "PATCH " + alias + "{key}", patchWriters, testServerOptions{}, func(t *testing.T, h http.Handler, database *store.Store) rankRequest {
+			createTestProject(t, h, rankTestProject, "OTHER", "CC")
+			a := seedPriorityIssue(t, h, rankTestProject, "Before run", "", "", nil)
+			b := seedPriorityIssue(t, h, "OTHER", "Run first", "", "", nil)
+			// c is in the run and no neighbour: its owner lock comes from the run alone.
+			c := seedPriorityIssue(t, h, "CC", "Run after the neighbour", "", "", nil)
+			moved := seedPriorityIssue(t, h, rankTestProject, "Moved", "", "", nil)
+			seedExec(t, database, "equal neighbours", `update issues set rank = 'M', created_at = '2026-01-01'::timestamptz + number * interval '1 second' where key = any($1)`, []string{a, b, c})
+			seedExec(t, database, "order the equal neighbours", `update issues set created_at = '2026-01-01T00:00:02Z' where key = $1`, b)
+			seedExec(t, database, "order the run after the neighbour", `update issues set created_at = '2026-01-01T00:00:03Z' where key = $1`, c)
+			return rankRequest{path: alias + moved, body: map[string]any{"rank": map[string]string{"after": a, "before": b}},
+				project: rankTestProject, rankProjects: []string{rankTestProject, "CC", "OTHER"}, owners: []string{a, b, c, moved}}
+		}})
 	}
 	patch := func(name string, options testServerOptions, ready func(*testing.T, http.Handler, *store.Store) (string, rankRequest)) rankOrderRow {
 		return rankOrderRow{"issue_patch_" + name, "PATCH /api/v1/issues/{key}", patchWriters, options, func(t *testing.T, h http.Handler, database *store.Store) rankRequest {
@@ -357,12 +371,19 @@ func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, nam
 	if rankCount != 1 {
 		t.Fatalf("rank lock statements = %d, want exactly one:%s", rankCount, listing.String())
 	}
-	wantRank := "hashtext:priority-rank"
+	wantRanks := []string{"hashtext:priority-rank"}
 	if request.project != "" {
-		wantRank = "hashtext:issue-rank:" + request.project
+		projects := request.rankProjects
+		if len(projects) == 0 {
+			projects = []string{request.project}
+		}
+		wantRanks = nil
+		for _, project := range projects {
+			wantRanks = append(wantRanks, "hashtext:issue-rank:"+project)
+		}
 	}
-	if found := storetest.ClassifyStatement(rankTx[rankIndex]).Keys; !slices.Equal(found, []string{wantRank}) {
-		t.Errorf("statement %d: rank lock keys = %v, want %s", rankIndex, found, wantRank)
+	if found := storetest.ClassifyStatement(rankTx[rankIndex]).Keys; !slices.Equal(found, wantRanks) {
+		t.Errorf("statement %d: rank lock keys = %v, want %v", rankIndex, found, wantRanks)
 	}
 
 	// Keep each key's first index, not its last: an event can repeat an owner lock
@@ -433,6 +454,21 @@ func assertRankStatementOrder(t *testing.T, trace *storetest.StatementTrace, nam
 		owner := store.IssueOwner(key).LockKey()
 		if i, ok := owners[owner]; !ok || i >= rankIndex {
 			t.Errorf("(c) %s lock at %d (seen=%t), want before rank lock at %d", owner, i, ok, rankIndex)
+		}
+	}
+	if len(request.rankProjects) > 1 {
+		first := -1
+		for _, key := range request.owners {
+			at, ok := owners[store.IssueOwner(key).LockKey()]
+			if !ok {
+				continue
+			}
+			if first < 0 {
+				first = at
+			}
+			if first != at {
+				t.Errorf("equal run owner %s first locked at %d, want the one canonical call at %d", key, at, first)
+			}
 		}
 	}
 	for _, key := range request.locks {
@@ -511,7 +547,7 @@ func TestEveryRankWriterHasALockOrderRow(t *testing.T) {
 	}
 	for _, writer := range slices.Sorted(maps.Keys(coveredWriters)) {
 		if !foundWriters[writer] {
-			t.Errorf("%s: no such caller of rankorder.Lock, rankorder.Allocate or rankorder.AllocateNewIssue", writer)
+			t.Errorf("%s: no such caller of a rank allocator entry (rankAllocatorEntry)", writer)
 		}
 	}
 	for _, writer := range slices.Sorted(maps.Keys(foundWriters)) {
@@ -656,7 +692,7 @@ func rankWriterGraph(t *testing.T) (map[rankCallable]bool, map[rankCallable][]ra
 }
 
 func rankAllocatorEntry(name string) bool {
-	return name == "Lock" || name == "Allocate" || name == "AllocateNewIssue"
+	return slices.Contains([]string{"Lock", "Allocate", "AllocateNewIssue", "PlaceOnBoard", "LockPlacement", "WaitRankLock", "AllocateMove", "WriteRun"}, name)
 }
 
 func TestAChildCreateAndARankMoveOfItsParentBothCommit(t *testing.T) {

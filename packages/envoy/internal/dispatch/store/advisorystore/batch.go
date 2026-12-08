@@ -45,7 +45,7 @@ func (b *Batch) Track(q *pgx.QueuedQuery, t Take) QueuedTake {
 			return err
 		}
 		if t.statement.Mode == Tried {
-			if t.owners {
+			if t.triesEachKey() {
 				rows, err := item.Query(results)
 				if err != nil {
 					return err

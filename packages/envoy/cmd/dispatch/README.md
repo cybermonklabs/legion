@@ -2572,6 +2572,11 @@ So for each surface the two builds share, this is what build N+1 may change whil
   This build takes them through the `issue-rank` and `priority-rank` rows in `advisorystore`.
   While the last release serves, two board PATCHes, one on each build, can deadlock if they both take the owner lock of one issue: the moved issue, a neighbour, the parent that a status change or a reparent appends to, or an issue under it that takes its priority from it.
   The last release takes the rank lock before the issues' owner locks, and this build takes them in the opposite order.
+  This build registers `rank_lock_order = 1` in `server_process_rank_lock_order`, keyed by its instance (migration `20261208092733_server_process_rank_lock_order`).
+  Admission writes the companion and `server_processes` row atomically; deregistration and prune delete both in one statement.
+  The companion has no foreign key or default, so its migration takes no lock on `server_processes`.
+  While a parent whose heartbeat is within `processes.LiveWindow` has no companion row or one at 0, as every earlier release registers, a board move of this build next to equal ranks answers retryable `409 RANK_CONTENDED` before any lock, with nothing applied.
+  On an equal-rank rewrite, this build tries the rank locks without waiting once it holds the owner locks, in ascending key order up to the first one it does not get: a failed try rolls the whole attempt back, and the move waits for that rank lock alone in a transaction of its own before it tries again.
   A board PATCH that reparents into a root of The Spec takes the spec terms lock: the last release takes it after the rank lock, and this build takes it before the rank lock.
   Two such PATCHes still cannot deadlock on that pair: a reparent is a dependency write on both builds, so each takes its projects' dependency locks and the deployment's first, before the rank lock and the spec terms lock, and the second waits there holding nothing.
   The last release's own create, board PATCH and `/api/v1` read mark can also deadlock: the create takes the project's owner lock before the rank lock, the PATCH takes the rank lock before the issue's owner lock, and the read mark takes the issue's owner lock before the project's.
@@ -2604,6 +2609,9 @@ Beside the previous release, a page of this tree is admitted by that release's n
 For the refusal rows `build-dispatch-build.sh` also builds the protocol-0 release `legion-envoy-v30.20.2` with `--commit edb69e0d7588ec037847182e74a04a343a0664c9`: the tests require its publish and its registration to fail on a migrated database, and require this build's migration to refuse while that release still serves.
 The test ages the build's departure time past the hour after that release stops, then starts this build and requires a new boot of the protocol-0 release to be refused at publication.
 That tag is lightweight and can move, so the commit is the pin: the test fails a first-rollout build of another commit (`firstRolloutRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`FIRST_ROLLOUT_COMMIT`).
+For the rank rows across projects (`twobuild_ranks_across_projects_test.go`), `build-dispatch-build.sh` also builds `legion-envoy-v35.129.0` with `--commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461`, a release that takes its project's rank lock before the issues' owner locks.
+Beside it, the tests require this build's move between equal neighbours to be refused `409 RANK_CONTENDED` while that release's row is live, before any lock, and both builds' moves to finish with no deadlock when that release registers during the move or serves with a lapsed row; two such moves of this build alone, whose runs cross two projects in opposite directions, both finish.
+The test fails a rank-first build of another commit (`rankFirstRelease` in `twobuild_harness_test.go`), and the CI job fails when the tag names another commit (`RANK_FIRST_COMMIT`).
 The same CI job runs the browser suite's `cross-build.multiprocess` beside the previous release alone, each build's page against the other build's server, and expects the document writable or read-only as the live registry's numbers admit it (`packages/dispatch/e2e/cross-build.multiprocess.e2e.ts`, `pageWritable`).
 
 Generations and holds protect from the release after the first one that carries them.
@@ -10686,8 +10694,10 @@ go test -tags memory -count=1 -timeout 60m ./cmd/dispatch        # resident memo
 go test -tags multiprocess -count=1 -timeout 30m ./cmd/dispatch  # two servers, one database
 bash scripts/build-dispatch-build.sh --previous-release --out "$TMPDIR/dispatch-previous"
 bash scripts/build-dispatch-build.sh --commit edb69e0d7588ec037847182e74a04a343a0664c9 --out "$TMPDIR/dispatch-first-rollout"
+bash scripts/build-dispatch-build.sh --commit 4cf2bd80d2bb68ead8850588867fa1cc707a0461 --out "$TMPDIR/dispatch-rank-first"
 DISPATCH_PREVIOUS_BUILD="$TMPDIR/dispatch-previous" DISPATCH_FIRST_ROLLOUT_BUILD="$TMPDIR/dispatch-first-rollout" \
-  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # rolling releases and protocol-0 refusals
+  DISPATCH_RANK_FIRST_BUILD="$TMPDIR/dispatch-rank-first" \
+  go test -tags twobuild -count=1 -timeout 30m ./cmd/dispatch   # rolling releases, protocol-0 refusals, ranks across projects
 ```
 
-"Two builds at once", above, says what the two-build test runs and why it needs the first-rollout build.
+"Two builds at once", above, says what the two-build test runs and why it needs the first-rollout and rank-first builds.

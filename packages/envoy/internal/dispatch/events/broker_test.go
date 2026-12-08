@@ -59,6 +59,10 @@ func TestAnchorRefreshEventsDoNotWakeAgents(t *testing.T) {
 // from, it moved (dispatch://INFRA-5793/spec#b-j-events): quiet whoever wrote it, in the typed
 // payload the append holds and in the map the outbox decodes. A changed that also names another
 // field, or names none, is an ordinary edit.
+//
+// An issue.updated whose cause is of kind rank is the event a board move between equal neighbours
+// appends on each issue of their run whose rank it rewrote: quiet in both payload shapes. The same
+// update with no cause, or with a cause of another kind, is an ordinary edit of the rank.
 func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 	t.Parallel()
 	broker := NewBroker()
@@ -163,6 +167,25 @@ func TestQuietSeparatesAnAgentsActivityFromBookkeeping(t *testing.T) {
 		cases = append(cases,
 			quietCase{name: what, event: model.Event{Type: "issue.updated", Actor: person, Payload: typed}, quiet: resolved.quiet},
 			quietCase{name: what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person, Payload: mapped}, quiet: resolved.quiet},
+		)
+	}
+	for _, rewrite := range []struct {
+		what  string
+		cause *model.IssueEventCause
+		quiet bool
+	}{
+		{"a rank update a move between equal neighbours caused", &model.IssueEventCause{Kind: model.IssueEventCauseRank, Issue: "P-1"}, true},
+		{"a rank update caused by a write of another kind", &model.IssueEventCause{Kind: "priority", Issue: "P-1"}, false},
+		{"a rank update with no cause", nil, false},
+	} {
+		typed := model.IssueEventPayload{Issue: model.Issue{Key: "T-3", Rank: "Uk"}, Changed: []string{"rank"}, Cause: rewrite.cause}
+		mapped := map[string]any{"key": "T-3", "rank": "Uk", "changed": []any{"rank"}}
+		if rewrite.cause != nil {
+			mapped["cause"] = map[string]any{"kind": rewrite.cause.Kind, "issue": rewrite.cause.Issue}
+		}
+		cases = append(cases,
+			quietCase{name: rewrite.what, event: model.Event{Type: "issue.updated", Actor: agent, Payload: typed}, quiet: rewrite.quiet},
+			quietCase{name: rewrite.what + ", as the outbox scanned it", event: model.Event{Type: "issue.updated", Actor: person, Payload: mapped}, quiet: rewrite.quiet},
 		)
 	}
 	for _, tc := range cases {

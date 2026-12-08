@@ -262,6 +262,46 @@ func TestTheHoldTable(t *testing.T) {
 			r.counts(&OwnerIssue, 1, 0)
 			r.counts(&OwnerProject, 1, 1)
 		}},
+		{"rank tries time only granted keys", func(r timerTest) {
+			// ACME's key is below OTHER's, and the try stops at the first key it does not get, so
+			// the holder holds OTHER's for the try to get ACME's and then be refused.
+			holder, tx := r.tx(), r.tx()
+			sql, args := LockIssueRank("OTHER").SQL()
+			r.sql(holder, sql, args...)
+			rows, err := TryLockIssueRanks([]string{"ACME", "OTHER"}).Query(r.ctx, tx)
+			must(r.t, err)
+			grants := map[string]bool{}
+			for rows.Next() {
+				var project string
+				var granted bool
+				must(r.t, rows.Scan(&project, nil, &granted))
+				grants[project] = granted
+			}
+			must(r.t, rows.Err())
+			if len(grants) != 2 || !grants["ACME"] || grants["OTHER"] {
+				r.t.Fatalf("rank try grants = %v", grants)
+			}
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 1, 1)
+		}},
+		{"failed rank try starts no hold", func(r timerTest) {
+			holder, tx := r.tx(), r.tx()
+			sql, args := LockIssueRank("ACME").SQL()
+			r.sql(holder, sql, args...)
+			rows, err := TryLockIssueRanks([]string{"ACME"}).Query(r.ctx, tx)
+			must(r.t, err)
+			for rows.Next() {
+				var granted bool
+				must(r.t, rows.Scan(nil, nil, &granted))
+				if granted {
+					r.t.Fatal("rank try granted a held key")
+				}
+			}
+			must(r.t, rows.Err())
+			must(r.t, tx.Rollback(r.ctx))
+			r.counts(&IssueRank, 1, 0)
+		}},
 		{"closing a multi-row owner try records unread grants", func(r timerTest) {
 			tx := r.tx()
 			rows, err := OwnerLocks(Tried, []string{"issue:ACME-1", "project:ACME"}).Query(r.ctx, tx)
@@ -273,6 +313,16 @@ func TestTheHoldTable(t *testing.T) {
 			must(r.t, tx.Commit(r.ctx))
 			r.counts(&OwnerIssue, 1, 1)
 			r.counts(&OwnerProject, 1, 1)
+		}},
+		{"closing a multi-row rank try records unread grants", func(r timerTest) {
+			tx := r.tx()
+			rows, err := TryLockIssueRanks([]string{"ACME", "OTHER"}).Query(r.ctx, tx)
+			must(r.t, err)
+			rows.Close()
+			must(r.t, rows.Err())
+			r.counts(&IssueRank, 1, 0)
+			must(r.t, tx.Commit(r.ctx))
+			r.counts(&IssueRank, 1, 1)
 		}},
 		{"session hold ends at unlock", func(r timerTest) {
 			conn := r.conn()

@@ -1393,9 +1393,9 @@ docs/solutions/github/join-a-job-to-the-ci-router.md walks through it.
 
 Caches: no pull request or merge queue job saves an Actions cache entry.
 On dispatch or on a scheduled run, setup-bun, architecture-check and spec-check can save one.
-The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the two
+The formal-models deep fuzz legs can save one on main. dispatch-two-builds restores the three
 earlier Dispatch builds it runs (ci-job-dispatch-two-builds.yaml) and builds one on a miss;
-ci-caches.yaml's dispatch-builds job fills both on main (the two-build section below says why).
+ci-caches.yaml's dispatch-builds job fills each on main (the two-build section below says why).
 setup-go caches nothing here (`cache: false` on every step, the two check actions'
 included). The jobs that cache Go restore, in steps of their own, one of the families below with
 actions/cache/restore: go-daemon (typecheck, daemon-go, plugin-pack — which compiles internal/daemon's
@@ -4363,7 +4363,9 @@ the whole repository, 3,242 branches and 3,710 tags on 2026-11-23, took the chec
 2-minute budget in three merge groups that day (the workflow's comment has the numbers).
 The Go refusal rows use the protocol-0 build: the job pins the first-rollout build by its commit
 (FIRST_ROLLOUT_COMMIT), the resolve step fails when its tag, legion-envoy-v30.20.2, names another
-commit, and the job builds it the same way.
+commit, and the job builds it the same way. The rank rows across projects use the rank-first
+build, legion-envoy-v35.129.0, a release that takes its project's rank lock before the
+issues' owner locks, pinned (RANK_FIRST_COMMIT), checked and built the same way.
 Each build is cached by its commit and the hash of the script that built it. The script removes
 the archive it built in (src/) once it has copied the parts out, since the test reads only those
 parts, so the entry holds the build alone. The `!<dir>/src` line the cache steps' path lists
@@ -4371,7 +4373,7 @@ carried before left nothing out: actions/cache resolves its list with @actions/g
 `implicitDescendants: false`, so `<dir>` yields that one directory and tar archives it whole (a
 round trip of a `!` line under a listed directory kept every file it named: run 45722872215, job
 139585272669). The job restores each and
-saves neither: .github/workflows/ci-caches.yaml's dispatch-builds job builds both on a push to
+saves none: .github/workflows/ci-caches.yaml's dispatch-builds job builds each on a push to
 main, and again when release-envoy-listener.yaml has tagged a release (it dispatches
 ci-caches.yaml with `only: dispatch-builds`), and saves them in main's scope, which every pull
 request and merge group reads; its dispatch-builds-superseded job then deletes main's older

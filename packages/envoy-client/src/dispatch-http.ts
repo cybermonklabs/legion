@@ -833,10 +833,12 @@ export interface ListIssuesOptions {
   readonly route_status?: IssueRouteStatus;
 }
 
-/** The page `listIssuePage` asks for: `limit` issues from position `offset` of the listing. */
+/** The page `listIssuePage` asks for: `limit` issues from position `offset` of the listing, in
+ *  `order`, the board rank across projects or the default status-first order. */
 export interface IssuePageRequest {
   readonly limit: number;
   readonly offset: number;
+  readonly order?: NonNullable<IssueSummaryPage["order"]>;
 }
 
 /** What the `dispatch search` command narrows by. It carries none of the five members the search
@@ -2009,7 +2011,12 @@ export class DispatchClient {
     read: AsOfRead = {}
   ): Promise<IssueSummaryPage> {
     const path = ["api", "v1", "issues"];
-    const query = { ...options, limit: page.limit, offset: page.offset };
+    const query = {
+      ...options,
+      limit: page.limit,
+      offset: page.offset,
+      ...(page.order === undefined ? {} : { order: page.order }),
+    };
     const answer: unknown = await this.#read(path, query, read);
     const refusal = whyNotAPage(answer);
     if (refusal === undefined) return answer as IssueSummaryPage;

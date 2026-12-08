@@ -171,7 +171,9 @@ var issueListText = fmt.Sprintf("status=, repeatable, keeps the issues standing 
 	"holder_unresponsive, no_holder or unknown keeps the open issues whose route stands so (503 ENVOY_UNAVAILABLE or "+
 	"ENVOY_REFILLING where the listener cannot judge a route); pinned=true the issues the caller pinned, which needs "+
 	"the person scope; moved=true adds moved_at and moved_by to each issue standing in backlog or icebox, when it was "+
-	"moved there and by whom. Issues come in lifecycle order of their status, then by rank, creation time and key. "+
+	"moved there and by whom. sort=status (the default) lists lifecycle status first, then rank, creation time and key; "+
+	"sort=rank lists rank, creation time and key ascending. sort=-status and sort=-rank reverse every part of their "+
+	"ascending order. Any other sort is 400 INVALID_QUERY. "+
 	"Each is one row: its own fields (%s), its route's reach (route_status, route_holder, "+
 	"route_status_reason), closed_at, null while it is open, open_asks, how many open asks it has, and progress "+
 	"{tasks, children}, tasks and children each null when it has none. limit 1 to %d (default %d) and "+
@@ -197,9 +199,10 @@ var (
 // `<field>_to` (R1.5; the route map's D6).
 type issueFiltersV2 struct {
 	pageQuery
-	Status []string `query:"status"`
-	Parent string   `query:"parent"`
-	Label  []string `query:"label"`
+	Sort   querySort `query:"sort" enum:"status,rank" default:"status"`
+	Status []string  `query:"status"`
+	Parent string    `query:"parent"`
+	Label  []string  `query:"label"`
 	// Priority lists issues whose resolved priority is one of these, 0-3: their own, else that of
 	// the nearest issue above them that has one. `none` lists the issues that resolve none.
 	Priority []string `query:"priority"`
@@ -677,6 +680,21 @@ func (s *server) answerIssueListV2(w http.ResponseWriter, r *http.Request, proje
 	inSQL := routeStatus == ""
 	source := s.listingSource(r.Context(), len(advances) > 0 || noAdvances || anyAdvances)
 	listQuery := listingTextsV2.selectText(filters.Pinned, inSQL, source)
+	if filters.Sort.Field == "rank" {
+		scope, direction := rankScope(min(len(projects), int(rankScopeProjects))), 0
+		if filters.Sort.Descending {
+			direction = 1
+		}
+		switch scope {
+		case rankScopeAll:
+			arguments = arguments[1:]
+		case rankScopeOneProject:
+			arguments[0] = projects[0]
+		}
+		listQuery = rankIssueListsV2[direction][scope].query(filters.Pinned, inSQL, source)
+	} else if filters.Sort.Descending {
+		listQuery = reverseStatusIssueListsV2.query(filters.Pinned, inSQL, source)
+	}
 	if inSQL {
 		arguments = append(arguments, filters.Limit, filters.Offset)
 	}

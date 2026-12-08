@@ -231,6 +231,16 @@ export const issueEventChangesFields = {
     .optional(),
   /** Present when the write used the registered controller's authority to make work P0. */
   p0_role: z.literal("controller").optional(),
+  /** On an `issue.updated` that another issue's write appended on this one: the kind of that write
+   *  and the issue it was of. A board move between equal neighbours rewrites the rank of each issue
+   *  of their run, in any project, keeping its place, and appends one such update on each, whose
+   *  `changed` is `["rank"]`, whose actor is the move's writer and whose cause is
+   *  `{kind: "rank", issue: <the moved issue>}`; such an event is quiet, and wakes no session.
+   *  Absent from every other event. */
+  cause: z
+    .strictObject({ kind: z.literal("rank"), issue: z.string() })
+    .readonly()
+    .optional(),
 };
 
 export const IssueEventChangesSchema = z.strictObject(issueEventChangesFields).readonly();
@@ -265,6 +275,8 @@ export const IssueEventPayloadSchema = z.object({
   thread_logins: issueEventChangesFields.thread_logins,
   p0_role: issueEventChangesFields.p0_role,
   forced: z.object({ past: z.array(z.string()) }).optional(),
+  /** Read loosely, as `forced` is: a kind a later Dispatch writes is kept, not refused. */
+  cause: z.object({ kind: z.string(), issue: z.string() }).optional(),
 });
 
 /**

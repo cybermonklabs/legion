@@ -523,7 +523,7 @@ would have to carry the same line or miss.
 
 ## Why a lookup's save takes the lookup's key
 
-go-envoy-infra, elan and the two Dispatch builds are looked up first (`lookup-only`, and no
+go-envoy-infra, elan and the three Dispatch builds are looked up first (`lookup-only`, and no
 `restore-keys`: the question is whether that exact key exists, and the answer downloads nothing),
 and only a miss runs the build and saves what it left. Each of their keys carries a hash of the
 files that choose what the entry holds, and a run that finds its key builds nothing. Each save takes
@@ -570,11 +570,11 @@ refused spec tree on main cannot stop the note check.
 
 ## The entries that are no Go family
 
-Three entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
-whose key is the content of the Lean toolchain the model names rather than a Go version, and the two
-earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the hash of
-the script that builds it, which the dispatch-builds job fills. The changes job's two entries are
-ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
+Four entries ci-caches.yaml fills are no Go family: the elan home the formal-models job restores,
+whose key is the content of the Lean toolchain the model names rather than a Go version, and the
+three earlier Dispatch builds dispatch-two-builds restores, each keyed on a release commit and the
+hash of the script that builds it, which the dispatch-builds job fills. The changes job's two
+entries are ci-caches-changes.yaml's, which runs once per commit rather than one run at a time
 (.github/ci-notes/ci-caches.md#the-two-entries-the-changes-job-restores). Two more went with the
 jobs that read them.
 
@@ -707,7 +707,7 @@ nothing skips its step. Both legs run on ubuntu-24.04-arm: gh and jq need nothin
 
 ## The two Dispatch builds
 
-The two earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
+Two of the earlier Dispatch builds ci.yaml's dispatch-two-builds job runs beside this tree
 (.github/workflows/ci-job-dispatch-two-builds.yaml): the previous build, the newest legion-envoy-v*
 release in main's history, and the first-rollout build, the release that job pins by its commit
 (FIRST_ROLLOUT_COMMIT). That job restores each, builds it on a miss, and saves neither:
@@ -725,9 +725,20 @@ to main and again once release-envoy-listener.yaml has tagged a release (the `on
 pull requests and merge groups resolve after the tag is filled within minutes of it. The
 dispatch-builds job runs on ubuntu-24.04, the runner dispatch-two-builds runs on.
 
+## The rank-first Dispatch build
+
+The third earlier Dispatch build ci.yaml's dispatch-two-builds job runs beside this tree, for its
+Go rows across projects alone: the rank-first build, legion-envoy-v35.129.0, a release that
+takes its project's rank lock before the issues' owner locks, which that job pins by its commit
+(RANK_FIRST_COMMIT) as it pins the first-rollout build, and whose tag its resolve step holds to that
+commit. It is cached as the two above are: the job restores it under the key and path the
+dispatch-builds job saves, builds it on a miss and saves nothing, and dispatch-builds reads the
+commit from that job's env, looks the key up, builds the release on a miss, saves it in main's
+scope and outputs its key, which dispatch-builds-superseded keeps as it keeps the other two.
+
 ## What dispatch-builds-superseded deletes
 
-The dispatch-builds-superseded job deletes the entries of the two Dispatch builds this repository
+The dispatch-builds-superseded job deletes the entries of the three Dispatch builds this repository
 keeps no more, on main, once dispatch-builds has looked its keys up. For each build it keeps main's
 entry under the key dispatch-builds found or saved, and every main entry created after it, which a
 run that resolved a newer release beside this one saved (a release's dispatch-builds run can overlap

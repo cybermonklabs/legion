@@ -287,6 +287,11 @@ function argumentProblems(tool: string, args: ToolArguments): string[] {
     }
     case "dispatch_issues": {
       if (optionalBoolean(args, "all") === true) {
+        if (optionalString(args, "project") === undefined) {
+          problems.push(
+            "--all needs --project; read every project a page at a time with --limit and --offset"
+          );
+        }
         const paging = [
           ...(optionalNumber(args, "limit") === undefined ? [] : ["--limit"]),
           ...(optionalNumber(args, "offset") === undefined ? [] : ["--offset"]),

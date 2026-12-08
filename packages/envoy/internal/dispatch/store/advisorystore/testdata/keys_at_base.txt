@@ -19,6 +19,7 @@ agent-artifacts|exclusive|transaction|session=fixture-session|advisory|429496729
 project-issue-dependencies|exclusive|transaction|project=ACME|advisory|3108714482|3154950384|2|ExclusiveLock
 deployment-issue-dependencies|exclusive|transaction||advisory|3008382501|0|2|ExclusiveLock
 issue-rank|exclusive|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
+issue-rank|tried|transaction|project=ACME|advisory|4294967295|4189522129|1|ExclusiveLock
 spec-terms|exclusive|transaction|root=ACME-2|advisory|0|1373452210|1|ExclusiveLock
 person-marks|exclusive|transaction|login=alice|advisory|1296126539|791529341|2|ExclusiveLock
 person-marks|shared|transaction|login=alice|advisory|1296126539|791529341|2|ShareLock

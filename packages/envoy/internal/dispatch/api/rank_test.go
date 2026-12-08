@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -83,13 +84,16 @@ func TestPatchIssueRankPlacesCardBetweenProjectNeighbors(t *testing.T) {
 		t.Fatalf("rank event = %#v, want issue.updated with rank %q", last, second.Rank)
 	}
 
-	for _, input := range []map[string]any{
-		{"rank": map[string]string{"before": "MISSING-1"}},
-		{"rank": map[string]string{"after": other.Key}},
-	} {
-		response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, input, "alice")
-		if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"RANK_INPUT"`) {
-			t.Fatalf("invalid rank input: status=%d body=%s", response.Code, response.Body.String())
+	response := dispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+first.Key, map[string]any{"rank": map[string]string{"before": "MISSING-1"}}, "alice")
+	if response.Code != http.StatusBadRequest || !strings.Contains(response.Body.String(), `"code":"RANK_INPUT"`) {
+		t.Fatalf("invalid rank input: status=%d body=%s", response.Code, response.Body.String())
+	}
+	first = patchRank(first.Key, map[string]any{"rank": map[string]string{"after": other.Key}})
+	all := decodeBody[[]model.IssueSummary](t, dispatchRequest(t, handler, http.MethodGet, "/api/v1/issues", nil, "alice"))
+	slices.SortFunc(all, compareRankListRows)
+	for index, issue := range all {
+		if issue.Key == other.Key && (index+1 == len(all) || all[index+1].Key != first.Key) {
+			t.Fatalf("cross-project move did not put %s directly after %s: %+v", first.Key, other.Key, all)
 		}
 	}
 }

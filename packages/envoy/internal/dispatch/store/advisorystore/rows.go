@@ -142,7 +142,19 @@ const (
 	deploymentIssueDependenciesSQL = `
 		select pg_advisory_xact_lock(hashtext('dispatch-issue-dependencies-deployment'), 0)
 	`
-	issueRankSQL             = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	issueRankSQL = `select pg_advisory_xact_lock(hashtext('issue-rank:' || $1))`
+	// min(p) keeps a representative project so the separate wait can use the single-project take.
+	issueRanksSQL = `with recursive keys as (
+		select min(p) as p, hashtext('issue-rank:' || p)::bigint as k,
+			row_number() over (order by hashtext('issue-rank:' || p)::bigint) as n
+		from unnest($1::text[]) as p group by k
+	), tries as (
+		select keys.*, pg_try_advisory_xact_lock(k) as granted from keys where n = 1
+		union all
+		select keys.*, pg_try_advisory_xact_lock(keys.k)
+		from tries join keys on keys.n = tries.n + 1 where tries.granted
+	)
+	select p, k, granted from tries order by k`
 	specTermsSQL             = `select pg_advisory_xact_lock(hashtext('spec-terms:' || $1))`
 	lensKindSQL              = `select pg_advisory_xact_lock(hashtext('lens-kind:' || $1))`
 	personMarksShared        = `select pg_advisory_xact_lock_shared($1, hashtext($2::text))`
@@ -269,9 +281,9 @@ var (
 		Statements: []Statement{{Exclusive, Transaction, deploymentIssueDependenciesSQL}},
 	}
 	IssueRank = Row{
-		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,
-		Guards: "Rank allocation and moves within one project's issue board.", ChanceMeeting: chance32,
-		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}},
+		Name: "issue-rank", Key: single(hashInput("issue-rank:")), Modes: Exclusive | Tried, Scopes: Transaction, Extent: PerEntity,
+		Guards: "Rank allocation and moves on one project's issue board, and the equal run of other projects that a move between equal neighbours rewrites.", ChanceMeeting: chance32,
+		Statements: []Statement{{Exclusive, Transaction, issueRankSQL}, {Tried, Transaction, issueRanksSQL}},
 	}
 	SpecTerms = Row{
 		Name: "spec-terms", Key: single(hashInput("spec-terms:")), Modes: Exclusive, Scopes: Transaction, Extent: PerEntity,

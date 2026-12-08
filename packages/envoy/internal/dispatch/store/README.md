@@ -43,6 +43,20 @@ a first line of exactly `-- pgmigrate:non-transactional`, then one `CREATE INDEX
 Each has a `.down.sql`, the `DROP INDEX CONCURRENTLY` an operator runs by hand outside a transaction; nothing depends on any of these indexes, so rolling back past one is an image rollback alone.
 An enabled DDL event trigger voids the exemption, and a UNIQUE build is refused, so a unique key on a table that size needs a stop-the-world migration instead.
 
+**Board-order pages read ordered indexes.**
+`20261206144958_issues_rank_order` adds `issues_rank_order (rank, created_at, key)` for a list across projects.
+`20261206144959_issues_project_rank_order` adds `issues_project_rank_order (project_key, rank, created_at, key)` for a list narrowed to one project.
+Both are non-unique concurrent builds with a `select 0` census, and leave `issues_project_rank` unchanged.
+The rank page reads `issues` directly with its filters, order, limit and offset before resolving the page's rows.
+Its total is a separate count in the same statement, under the same snapshot.
+A one-project text uses equality on `project_key`, rather than an optional predicate or array, so a generic prepared plan can seek the project index.
+The other page filters sit in an `EXISTS` subquery with `OFFSET 0`, which keeps a generic plan from multiplying their unknown selectivities into a one-row estimate and sorting the entire matched set.
+It tests those filters for each index candidate before the page limit; the count keeps the ordinary filter clause.
+A project-free text omits that predicate; a v2 request naming several projects filters the global index.
+v1 selects this order with `order=rank`, and both v2 issue lists with `sort=rank` or its exact reverse, `sort=-rank`.
+The default remains lifecycle status first, and a v1 page reports the selected `order`.
+At a historical cut the v1 listing orders the shadow's ranks, which no present-day index can serve.
+
 **A migration must leave the release before it able to read and write the schema.**
 A Dispatch release rolls, so the old build and the new build run against this schema at once, and nothing at boot refuses a schema newer than the binary knows.
 A change is therefore expand-then-contract across two releases:

@@ -342,6 +342,7 @@ POINTER_INPUT 400 # #4193, invalid input to POST /api/v1/issues/{key}/nodes/{id}
 POST_DELETED 409 # #3512, the author of a comment or an issue message can correct or delete it
 PRIORITY_CHANGED 409 # #4316, a priority write refuses one whose expected title or description is no longer stored
 QUEUED_ON_BUS 404 # #4088, a message to a session the listener knows nothing about is queued
+RANK_CONTENDED 409 # a move between equal neighbours of any project is refused, nothing applied, while its run changes at every attempt or an earlier release serves
 READ_ONLY_TOKEN 403 # #4113, mint a read-only Dispatch token and serve it on the read list alone
 REFERENCES_TIMEOUT 503 # #4554, an issue's reference closure walk runs under a 2 s statement_timeout
 REPLACE_FIELDS 400 # #4610, a doc-edit replace with no with, or a member it does not take, is refused

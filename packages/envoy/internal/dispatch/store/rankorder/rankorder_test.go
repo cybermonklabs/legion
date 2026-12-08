@@ -1,6 +1,7 @@
 package rankorder_test
 
 import (
+	"context"
 	"errors"
 	"os"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/rankorder"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/lockwaittest"
 )
 
 func TestMain(m *testing.M) { os.Exit(storetest.Main(m)) }
@@ -54,6 +57,7 @@ func TestTheAllocatorsLocksKeepTodaysKeys(t *testing.T) {
 			}
 		})
 	}
+	t.Run("equal-placement-contention", testEqualPlacementContention)
 }
 
 func TestAllocateTakesNoLockOfItsOwn(t *testing.T) {
@@ -94,6 +98,46 @@ func TestAllocateTakesNoLockOfItsOwn(t *testing.T) {
 			}
 		})
 	}
+	t.Run("equal-board-run", func(t *testing.T) {
+		ctx := t.Context()
+		if _, err := pool.Exec(ctx, `update issues set rank = 'A',
+			created_at = case when project_key = 'ACME' then '2026-01-01T00:00:01Z'::timestamptz else '2026-01-01T00:00:02Z'::timestamptz end
+			where key in ('ACME-1', 'OTHER-1')`); err != nil {
+			t.Fatal(err)
+		}
+		tx, err := traced.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		place := rankorder.Place{After: new("ACME-1"), Before: new("OTHER-1")}
+		planned, err := rankorder.PlaceOnBoard(ctx, tx, "ACME", "ACME-2", place)
+		if err != nil || !planned.Equal() {
+			t.Fatalf("equal placement = %+v, %v", planned, err)
+		}
+		if len(planned.Run) != 1 || planned.Run[0].Key != "OTHER-1" {
+			t.Fatalf("run = %+v", planned.Run)
+		}
+		held, err := rankorder.LockPlacement(ctx, tx, planned)
+		if err != nil {
+			t.Fatal(err)
+		}
+		move, err := rankorder.AllocateMove(storetest.MarkStatements(ctx, "equal-board-run"), tx, held, "ACME-2", place, planned)
+		if err != nil || len(move.Run) != 1 || !(move.Rank > "A" && move.Rank < move.Run[0].Rank) {
+			t.Fatalf("move = %+v, %v", move, err)
+		}
+		for _, statement := range trace.Statements("equal-board-run") {
+			if class := storetest.ClassifyStatement(statement).Class; class != storetest.PlainRead {
+				t.Errorf("AllocateMove sent %s: %s", class, statement)
+			}
+		}
+		if err := rankorder.WriteRun(ctx, tx, held, move.Run); err != nil {
+			t.Fatal(err)
+		}
+		if err := rankorder.WriteRun(ctx, tx, held, []rankorder.Rewrite{{Key: "MISSING-1", Project: "MISSING", Rank: "Z"}}); err == nil {
+			t.Fatal("WriteRun accepted a project whose rank lock is not held")
+		}
+	})
 }
 
 func TestAllocateOnEachCollection(t *testing.T) {
@@ -116,7 +160,7 @@ func TestAllocateOnEachCollection(t *testing.T) {
 		{"board/self", "ACME-1", board, rankorder.Place{After: id("ACME-1")}, "", rankorder.ErrNeighbourIsSelf},
 		{"board/empty", "new", board, rankorder.Place{Before: id("")}, "", rankorder.ErrNeighbourIsSelf},
 		{"board/missing", "new", board, rankorder.Place{Before: id("ACME-99")}, "", rankorder.ErrNoNeighbour},
-		{"board/other-project", "new", board, rankorder.Place{Before: id("OTHER-1")}, "", rankorder.ErrNeighbourOutside},
+		{"board/other-project", "new", board, rankorder.Place{Before: id("OTHER-1")}, "m", nil},
 		{"priority/append-after-gone", "new", priorities, rankorder.Place{}, "c", nil},
 		{"priority/between", "new", priorities, rankorder.Place{After: id("first"), Before: id("second")}, "C", nil},
 		{"priority/before-first-live-but-after-gone", "new", priorities, rankorder.Place{Before: id("first")}, "7", nil},
@@ -178,5 +222,112 @@ func seedRanks(t *testing.T, pool *store.Pool) {
 		) as fixture(kind, id, state, attributes)
 	`); err != nil {
 		t.Fatalf("seed the ordered collections: %v", err)
+	}
+}
+
+func testEqualPlacementContention(t *testing.T) {
+	pool := storetest.Open(t).Pool
+	seedRanks(t, pool)
+	ctx := t.Context()
+	if _, err := pool.Exec(ctx, `update issues set rank = 'A',
+		created_at = case when project_key = 'ACME' then '2026-01-01T00:00:01Z'::timestamptz else '2026-01-01T00:00:02Z'::timestamptz end
+		where key in ('ACME-1', 'OTHER-1')`); err != nil {
+		t.Fatal(err)
+	}
+	place := rankorder.Place{After: new("ACME-1"), Before: new("OTHER-1")}
+	planned, err := rankorder.PlaceOnBoard(ctx, pool, "ACME", "ACME-2", place)
+	if err != nil || !planned.Equal() {
+		t.Fatalf("equal placement = %+v, %v", planned, err)
+	}
+	var projects []string
+	rows, err := pool.Query(ctx, `select p from unnest($1::text[]) p order by hashtext('issue-rank:' || p)::bigint`, planned.Projects())
+	if err != nil {
+		t.Fatal(err)
+	}
+	projects, err = pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, project := range projects {
+		t.Run("blocked-"+project, func(t *testing.T) {
+			holder, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer holder.Rollback(context.Background())
+			if _, err := rankorder.Lock(ctx, holder, rankorder.Board(project)); err != nil {
+				t.Fatal(err)
+			}
+			tx, err := pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback(context.Background())
+			held, err := rankorder.LockPlacement(ctx, tx, planned)
+			var contended *rankorder.ContendedError
+			if !errors.As(err, &contended) || contended.Project != project {
+				t.Fatalf("LockPlacement = %+v, %v; want contention on %s", held, err, project)
+			}
+			if _, err := rankorder.AllocateMove(ctx, tx, held, "ACME-2", place, planned); err == nil {
+				t.Fatal("a contended lock returned usable Held")
+			}
+			if err := tx.Rollback(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for _, cancelWait := range []bool{true, false} {
+				t.Run(map[bool]string{true: "cancel", false: "acquire"}[cancelWait], func(t *testing.T) {
+					var trace storetest.StatementTrace
+					traced := storetest.Traced(t, pool, &trace, nil)
+					waitCtx, cancel := context.WithCancel(storetest.MarkStatements(ctx, "rank wait"))
+					defer cancel()
+					done := make(chan error, 1)
+					go func() { done <- rankorder.WaitRankLock(waitCtx, traced, contended) }()
+					var pid uint32
+					testwait.Eventually(t, "separate transaction to wait on the contended rank key", func() bool {
+						select {
+						case err := <-done:
+							t.Fatalf("wait returned while rank blocker stays held: %v", err)
+						default:
+						}
+						for _, transaction := range trace.Transactions("rank wait") {
+							if len(transaction) != 2 {
+								continue
+							}
+							pid = transaction[0].PID
+							var waiting bool
+							if err := pool.QueryRow(ctx, `select exists(select 1 from pg_stat_activity a join pg_locks l using(pid)
+								where a.datname = current_database() and a.pid = $1 and a.`+lockwaittest.WaitingOn("advisory")+`
+									and l.database = (select oid from pg_database where datname = current_database())
+									and l.locktype = 'advisory' and not l.granted and l.objsubid = 1
+									and ((l.classid::bigint << 32) | l.objid::bigint) = $2)`, pid, contended.Key).Scan(&waiting); err != nil {
+								t.Fatal(err)
+							}
+							if waiting {
+								return true
+							}
+						}
+						return false
+					})
+					if cancelWait {
+						cancel()
+					} else if err := holder.Rollback(ctx); err != nil {
+						t.Fatal(err)
+					}
+					err := testwait.Receive(t, "separate rank wait to return", done)
+					if cancelWait && !errors.Is(err, context.Canceled) || !cancelWait && err != nil {
+						t.Fatalf("wait returned %v, cancellation=%t", err, cancelWait)
+					}
+					testwait.Until(t, "waiting backend to release every advisory lock and waiter", func() (int, bool) {
+						var locks int
+						if err := pool.QueryRow(ctx, `select count(*) from pg_locks
+							where database = (select oid from pg_database where datname = current_database())
+								and pid = $1 and locktype = 'advisory'`, pid).Scan(&locks); err != nil {
+							t.Fatal(err)
+						}
+						return locks, locks == 0
+					})
+				})
+			}
+		})
 	}
 }

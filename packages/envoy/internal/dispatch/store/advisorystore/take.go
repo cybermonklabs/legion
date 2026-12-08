@@ -55,6 +55,12 @@ func (t Take) Embed(sql string, args ...any) Take {
 // corresponding queued query through Batch.Track.
 func (t Take) SQL() (string, []any) { return t.statement.sql, t.args }
 
+// triesEachKey reports whether t is a try that answers a row per key: an owner try names each
+// key it was granted, and a rank try names each key with its grant.
+func (t *Take) triesEachKey() bool {
+	return t.statement.Mode == Tried && (t.owners || t.row == &IssueRank)
+}
+
 // ExecMode returns a copy of the take whose args lead with pgx.QueryExecModeExec. pgx reads that
 // leading argument as the statement's mode and sends the take's own args after it, so the statement
 // goes unnamed, in one round trip, and is cached in no statement cache of its connection. A caller
@@ -140,6 +146,20 @@ func LockDeploymentIssueDependencies() Take {
 
 func LockIssueRank(project string) Take {
 	return take(&IssueRank, Exclusive, Transaction, project, project)
+}
+
+// TryLockIssueRanks tries the distinct issue-rank keys of projects once each, in ascending numeric
+// key order, and stops at the first key it does not get. Query answers a row for each key it
+// tried, in key order: its representative project, bigint key and grant boolean, a refused key
+// being the last row. rankorder.LockPlacement says what its caller does with a refusal.
+func TryLockIssueRanks(projects []string) Take {
+	keys := projects
+	if keys == nil {
+		keys = []string{}
+	}
+	t := take(&IssueRank, Tried, Transaction, "", keys)
+	t.keys = keys
+	return t
 }
 
 func LockSpecTerms(root string) Take { return take(&SpecTerms, Exclusive, Transaction, root, root) }
@@ -305,8 +325,8 @@ func (t Take) try(ctx context.Context, q RowQuerier, started time.Time) (bool, e
 	return a.granted, err
 }
 
-// Query returns the owner statement's rows. Consume or close them as with pgx.Query. For a try,
-// the returned locked_key column tells the tracker which keys were granted.
+// Query returns a multi-key statement's rows. Consume or close them as with pgx.Query.
+// Owner tries return locked_key; rank tries return a representative project, key and grant.
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
 	a := newAttempt(t)
 	rows, err := q.Query(a.context(ctx), t.statement.sql, t.args...)
@@ -363,23 +383,29 @@ func (r *watchedRows) Next() bool {
 		r.a.untraced()
 		return false
 	}
-	if r.a.traced && r.a.take.owners && r.a.take.statement.Mode == Tried {
+	if r.a.traced && r.a.take.triesEachKey() {
 		a := r.a
-		key := string(r.Rows.RawValues()[0])
-		if a.ownerGrant == "" {
-			a.ownerGrant = key
-		} else {
-			if a.ownerGrants == nil {
-				a.ownerGrants = map[string]struct{}{a.ownerGrant: {}}
+		if a.take.row == &IssueRank {
+			var granted bool
+			if err := r.Rows.Scan(nil, nil, &granted); err != nil || !granted {
+				return true
 			}
-			a.ownerGrants[key] = struct{}{}
+		}
+		key := string(r.Rows.RawValues()[0])
+		if a.keyGrant == "" {
+			a.keyGrant = key
+		} else {
+			if a.keyGrants == nil {
+				a.keyGrants = map[string]struct{}{a.keyGrant: {}}
+			}
+			a.keyGrants[key] = struct{}{}
 		}
 	}
 	return true
 }
 
 func (r *watchedRows) Close() {
-	if r.a.traced && r.a.take.owners && r.a.take.statement.Mode == Tried {
+	if r.a.traced && r.a.take.triesEachKey() {
 		// Closing pgx.Rows discards unread keys before TraceQueryEnd. Read those
 		// grants first so an early close still tracks every lock the server took.
 		for r.Next() {

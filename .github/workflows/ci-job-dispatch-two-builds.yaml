@@ -86,6 +86,11 @@ jobs:
       # The tag is lightweight and can move, so the commit is the pin. See firstRolloutRelease
       # in packages/envoy/cmd/dispatch/twobuild_harness_test.go.
       FIRST_ROLLOUT_COMMIT: edb69e0d7588ec037847182e74a04a343a0664c9
+      # The rank-first build for the Go rows across projects, the release tagged
+      # legion-envoy-v35.129.0: a release that takes its project's rank lock before the issues'
+      # owner locks. The commit is the pin, as above. See rankFirstRelease in
+      # packages/envoy/cmd/dispatch/twobuild_harness_test.go.
+      RANK_FIRST_COMMIT: 4cf2bd80d2bb68ead8850588867fa1cc707a0461
     steps:
       # THIS COMMIT ALONE, THEN THE HISTORY THE BUILD SCRIPT READS, here and in
       # dispatch-two-builds-same below. With fetch-depth 0, actions/checkout fetched every branch
@@ -252,6 +257,32 @@ jobs:
         env:
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
         run: packages/envoy/scripts/build-dispatch-build.sh --commit "$FIRST_ROLLOUT_COMMIT" --out "$DISPATCH_FIRST_ROLLOUT_BUILD"
+      # The rank-first build supplies the release that takes its project's rank lock before the
+      # owner locks, for the Go rows across projects. Pinned and checked as the first-rollout one.
+      - name: Resolve the rank-first build's commit
+        if: inputs.dispatch_two_builds_go == 'true'
+        id: rank-first
+        run: |
+          resolved=$(packages/envoy/scripts/build-dispatch-build.sh --commit legion-envoy-v35.129.0 --resolve)
+          if [[ "$resolved" != "$RANK_FIRST_COMMIT" ]]; then
+            echo "::error::The tag legion-envoy-v35.129.0 names commit $resolved. RANK_FIRST_COMMIT pins the rank-first build to commit $RANK_FIRST_COMMIT, and rankFirstRelease in packages/envoy/cmd/dispatch/twobuild_harness_test.go holds the same commit. Move the tag back to $RANK_FIRST_COMMIT, or change the pin in both places."
+            exit 1
+          fi
+          echo "commit=$RANK_FIRST_COMMIT" >> "$GITHUB_OUTPUT"
+      # Restored only, as the previous build is: ci-caches.yaml's dispatch-builds job fills it on main.
+      # why: .github/ci-notes/ci.md#a-cache-restore-comes-before-every-step-that-can-write-a-path-it-names
+      - name: Restore the rank-first build
+        if: inputs.dispatch_two_builds_go == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ${{ runner.temp }}/dispatch-rank-first
+          key: dispatch-rank-first-build-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/envoy/scripts/build-dispatch-build.sh') }}-${{ steps.rank-first.outputs.commit }}
+      - name: Build the rank-first build
+        if: inputs.dispatch_two_builds_go == 'true'
+        env:
+          DISPATCH_RANK_FIRST_BUILD: ${{ runner.temp }}/dispatch-rank-first
+        run: packages/envoy/scripts/build-dispatch-build.sh --commit "$RANK_FIRST_COMMIT" --out "$DISPATCH_RANK_FIRST_BUILD"
       # The settings the service's command: line asks for, read back from the server; why each one
       # is .github/scripts/postgres-service-settings.sh's header.
       - name: Read the service's settings back
@@ -272,6 +303,7 @@ jobs:
         env:
           DISPATCH_PREVIOUS_BUILD: ${{ runner.temp }}/dispatch-previous
           DISPATCH_FIRST_ROLLOUT_BUILD: ${{ runner.temp }}/dispatch-first-rollout
+          DISPATCH_RANK_FIRST_BUILD: ${{ runner.temp }}/dispatch-rank-first
         run: |
           pattern=$(../../.github/scripts/go-tagged-tests.sh twobuild ./cmd/dispatch)
           gotestsum --jsonfile "$RUNNER_TEMP/go-test-events/dispatch-two-builds.jsonl" --format standard-quiet --raw-command -- go test -json -tags twobuild -count=1 -timeout 30m -run "$pattern" ./cmd/dispatch
@@ -367,7 +399,9 @@ jobs:
   # It runs the whole suite unchanged. Each row that depends on the two builds' numbers decides
   # from what the live fleet registers, not from which commit the previous build is, so a
   # same-build pairing is a case the suite already states. The protocol-0 refusal rows read
-  # DISPATCH_FIRST_ROLLOUT_BUILD, which this job leaves unset, so they run only in the job above.
+  # DISPATCH_FIRST_ROLLOUT_BUILD, since each needs that pinned release, not this tree, as the
+  # earlier build, and the rank rows across projects read DISPATCH_RANK_FIRST_BUILD. This job
+  # leaves both unset, so those rows skip here and run only in the job above.
   # A row that fails only in this job holds a version assumption it never stated: that is a finding
   # for the row's owning tree, which fixes the row, and no ground for a skip.
   #

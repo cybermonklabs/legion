@@ -70,11 +70,25 @@ func releaseRankLaneHolder(t *testing.T, ctx context.Context, holder pgx.Tx) {
 // Unlike queuedBackend, its blockers can be other requests rather than test transactions.
 func rankLaneWaiter(t *testing.T, ctx context.Context, database *store.Store, application, what string, answer <-chan httpAnswer, holders ...uint32) uint32 {
 	t.Helper()
+	return rankLaneWaiterWhere(t, ctx, database, application, what, answer, func(pid uint32) bool {
+		blockers, err := storetest.BackendLockBlockers(ctx, database.Pool, []uint32{pid})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(holders, func(holder uint32) bool { return slices.Contains(blockers[pid], holder) })
+	})
+}
+
+// rankLaneWaiterWhere waits for a backend of application to queue on an advisory lock while waits
+// answers true of it, and answers its pid. A write whose answer comes first fails the test: it
+// never waited where the schedule needs it to.
+func rankLaneWaiterWhere(t *testing.T, ctx context.Context, database *store.Store, application, what string, answer <-chan httpAnswer, waits func(pid uint32) bool) uint32 {
+	t.Helper()
 	var waiter uint32
 	testwait.Eventually(t, what, func() bool {
 		select {
 		case early := <-answer:
-			t.Fatalf("%s: answered before waiting: %s", what, early)
+			t.Fatalf("%s: the write answered before it waited there: %s", what, early)
 		default:
 		}
 		rows, err := database.Pool.Query(ctx, `select pid from pg_stat_activity
@@ -86,21 +100,26 @@ func rankLaneWaiter(t *testing.T, ctx context.Context, database *store.Store, ap
 		if err != nil {
 			t.Fatal(err)
 		}
-		blockers, err := storetest.BackendLockBlockers(ctx, database.Pool, pids)
-		if err != nil {
-			t.Fatal(err)
-		}
 		for _, pid := range pids {
-			for _, holder := range holders {
-				if slices.Contains(blockers[pid], holder) {
-					waiter = pid
-					return true
-				}
+			if waits(pid) {
+				waiter = pid
+				return true
 			}
 		}
 		return false
 	})
 	return waiter
+}
+
+// requireNoDeadlockLogged fails the test for each process whose log names SQLSTATE 40P01, a
+// deadlock Postgres broke by ending one of its transactions.
+func requireNoDeadlockLogged(t *testing.T, builds *twoBuilds, served ...*dispatchProcess) {
+	t.Helper()
+	for _, p := range served {
+		if output := p.Output.String(); strings.Contains(output, "40P01") {
+			t.Errorf("the %s logged a deadlock:\n%s", builds.buildName(p), output)
+		}
+	}
 }
 
 func rankLaneHasOwner(t *testing.T, ctx context.Context, database *store.Store, pid uint32, owner store.Owner, granted bool) bool {
@@ -314,11 +333,7 @@ func TestALastReleaseCreateAndARankMoveNamingItsKeyAndAReadMarkAllFinish(t *test
 			if err := json.Unmarshal(moved.body, &refusal); err != nil || moved.status != http.StatusBadRequest || refusal.Code != row.code || refusal.Error != row.message {
 				t.Errorf("PATCH answered %s (decode %v), want 400 %s: %s", moved, err, row.code, row.message)
 			}
-			for _, p := range []*dispatchProcess{previous, current} {
-				if output := p.Output.String(); strings.Contains(output, "40P01") {
-					t.Errorf("%s logged a deadlock:\n%s", builds.buildName(p), output)
-				}
-			}
+			requireNoDeadlockLogged(t, builds, previous, current)
 			after := rankLaneBoard(t, ctx, database, rankLaneProject)
 			if len(before) != 4 || len(after) != 5 || after[4].Key != rankLaneNew || !slices.Equal(before, after[:4]) {
 				t.Errorf("board before = %+v; after = %+v, want only %s appended", before, after, rankLaneNew)

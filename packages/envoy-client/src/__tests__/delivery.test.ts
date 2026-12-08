@@ -2149,6 +2149,21 @@ describe("renderInbound dispatch events", () => {
       expect(payloadOf("issue.created", { ...issue, forced: null }).forced).toBeUndefined();
     });
 
+    // A board move between equal neighbours appends on each issue of their run an update whose
+    // changed is ["rank"] and whose cause names the moved issue: the card shows the new rank and
+    // the cause, which says why the rank moved.
+    test("an update a rank move caused renders its cause beside its new rank", () => {
+      const rank = "Ukz";
+      const cause = { kind: "rank", issue: "DSP-9" };
+      const decoded = decode(
+        renderInbound(
+          dispatchEvent("issue.updated", { ...issue, changed: ["rank"], rank, cause }),
+          reader
+        ).content
+      ) as { envoy: { dispatch: { payload: Record<string, unknown> } } };
+      expect(decoded.envoy.dispatch.payload).toMatchObject({ changed: ["rank"], rank, cause });
+    });
+
     test("a payload left with no field prints no payload", () => {
       const decoded = decode(
         renderInbound(

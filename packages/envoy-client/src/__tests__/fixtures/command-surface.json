@@ -1,6 +1,6 @@
 {
   "commands": 61,
-  "refusals": 38,
+  "refusals": 39,
   "runs": [
     {
       "tool": "dispatch_answer",
@@ -1486,6 +1486,21 @@
       "text": [
         "dispatch issues was not called: 1 problem",
         "- --all takes every matching issue in one unpaged read, so it cannot be combined with --limit or --offset: name --all on its own, or page with --limit and --offset",
+        "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --clear-priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --json, --no-json, --help, --dry-run",
+        "- Example: dispatch issues --project PROJ --limit 250 --offset 250"
+      ]
+    },
+    {
+      "tool": "dispatch_issues",
+      "call": "refusal: all without a project",
+      "args": {
+        "all": true
+      },
+      "requests": [],
+      "outcome": "error",
+      "text": [
+        "dispatch issues was not called: 1 problem",
+        "- --all needs --project; read every project a page at a time with --limit and --offset",
         "- Allowed flags: --project, --project-file, --status, --status-file, --parent, --parent-file, --label, --label-file, --priority, --clear-priority, --updated-since, --updated-since-file, --route-status, --route-status-file, --limit, --offset, --all, --no-all, --json, --no-json, --help, --dry-run",
         "- Example: dispatch issues --project PROJ --limit 250 --offset 250"
       ]

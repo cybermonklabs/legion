@@ -113,6 +113,35 @@ func TestEachShadowReadsEveryPayloadShapeProductionHolds(t *testing.T) {
 	}
 }
 
+// A board move between equal neighbours appends on each issue of their run an issue.updated whose
+// payload is the whole issue at its new rank, its changed ["rank"] and a cause naming the moved
+// issue (model.IssueEventPayload.Cause), a member no shape production holds carries yet. The issues
+// shadow reads such a payload as it reads every whole-issue payload: each field it takes, the new
+// rank among them, is the payload's, and the cause changes none of them. The payload is the newest
+// captured issue.updated shape with those three members written into it.
+func TestTheIssuesShadowReadsTheRankOfAnUpdateAMoveCaused(t *testing.T) {
+	var newest payloadShape
+	for _, shape := range readPayloadShapes(t) {
+		if shape.eventType == "issue.updated" && shape.firstID > newest.firstID {
+			newest = shape
+		}
+	}
+	if newest.firstID == 0 {
+		t.Fatal("the shape list holds no issue.updated")
+	}
+	event := readCapturedEvent(t, newest)
+	event.payload["rank"] = "Ukz"
+	event.payload["changed"] = []any{"rank"}
+	event.payload["cause"] = map[string]any{"kind": "rank", "issue": "ACME-1"}
+	payload, err := json.Marshal(event.payload)
+	if err != nil {
+		t.Fatalf("encode the payload a move caused: %v", err)
+	}
+	event.Payload = payload
+	w := newWorld(t)
+	readIssueState(seedShape(t, w, &columnDefaults{w: w, values: map[string]any{}}, event))
+}
+
 // eventTypeLiteral is an event type as a SQL string literal: words of lower-case letters and
 // underscores, joined by dots ('issue.created', 'project.updated').
 var eventTypeLiteral = regexp.MustCompile(`'([a-z_]+(?:\.[a-z_]+)+)'`)

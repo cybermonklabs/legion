@@ -10,6 +10,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // IssueDepthCap is the most links an issue may sit below its root: a create or reparent that
@@ -51,6 +52,16 @@ func IssueAncestors(ctx context.Context, q Queryer, key string) ([]string, error
 		return nil, err
 	}
 	return ancestors, nil
+}
+
+// QueueIssueAncestors queues on b the read IssueAncestors makes, by the same statement and scan,
+// and sets *ancestors to key's parent chain, parent first up to the root, when b's Send reads its
+// result: a write that needs the chains of several issues reads them in one round trip (api's
+// queueRankRunEvents).
+func QueueIssueAncestors(b *store.WriteBatch, key string, ancestors *[]string) {
+	b.Queue("", issueAncestorsStatement, key, IssueDepthCap).QueryRow(func(row pgx.Row) error {
+		return scanIssueAncestors(row, key, ancestors)
+	})
 }
 
 func scanIssueAncestors(row pgx.Row, key string, ancestors *[]string) error {
