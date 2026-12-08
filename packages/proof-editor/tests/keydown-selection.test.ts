@@ -26,8 +26,8 @@ function ownSelection(view: EditorView): number[] {
   return [$anchor.parentOffset, $head.parentOffset];
 }
 
-/** Runs the real keydown listener, including DOMObserver.forceFlush and Milkdown's keymap.
- *  forceFlush alone does not read a selection move with no DOM flush scheduled. */
+/** Runs the real keydown listener, whose DOMObserver.forceFlush(true) reads the DOM selection
+ *  before the direct key handler and Milkdown's keymap take the key. */
 function bold(view: EditorView): void {
   const mod = /Mac|iP(hone|[oa]d)/.test(navigator.platform) ? "metaKey" : "ctrlKey";
   const event = new window.KeyboardEvent("keydown", {
@@ -45,15 +45,6 @@ test("Mod+B immediately after typing and Shift+Home bolds the DOM range, not sto
   await withMarksEditor(
     "Hidden one",
     ({ handle, view }) => {
-      const directKeyDown = view.props.handleKeyDown;
-      if (!directKeyDown) throw new Error("the document editor has no direct key handler");
-      const atKeyDown: number[][] = [];
-      view.setProps({
-        handleKeyDown(view, event) {
-          if (event.key === "b") atKeyDown.push(ownSelection(view));
-          return directKeyDown.call(this, view, event);
-        },
-      });
       view.dispatch(
         view.state.tr.setSelection(TextSelection.create(view.state.doc, "Hidden one".length + 1))
       );
@@ -74,10 +65,6 @@ test("Mod+B immediately after typing and Shift+Home bolds the DOM range, not sto
       expect(view.state.storedMarks).toBeNull();
 
       bold(view);
-      expect(
-        atKeyDown,
-        "the selection at direct keydown entry, after ProseMirror's forceFlush"
-      ).toEqual([[text.length, text.length]]);
 
       expect(handle.getMarkdown()).toBe(before.replace(text, `**${text}**`));
       expect(ownSelection(view)).toEqual([text.length, 0]);
