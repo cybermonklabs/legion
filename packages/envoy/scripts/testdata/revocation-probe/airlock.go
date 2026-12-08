@@ -833,7 +833,7 @@ func (w *airlockWorld) revokePhased(ctx context.Context, p pod, s phasedSocket) 
 		return r
 	}
 	r.sent = time.Now()
-	if !(revocation{intended: r.intended, sent: r.sent}).onPhase() {
+	if !r.onPhase() {
 		r.err = fmt.Errorf("revocation not sent: setup or scheduling missed its intended phase by %s; allowed 0 through %s", r.sent.Sub(r.intended), revokeTolerance)
 		r.answered = r.sent
 		return r

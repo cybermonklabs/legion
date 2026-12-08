@@ -699,7 +699,24 @@ func TestABatchLogsTheHoldUncheckableCauseOnce(t *testing.T) {
 	if attrs["person"] != servedBob {
 		t.Errorf("logged person = %q, want %q", attrs["person"], servedBob)
 	}
-	if attrs["error"] == "" || attrs["error"] == results[0].Error.Message {
-		t.Errorf("logged error = %q, want underlying Verdict.Err cause distinct from public words %q", attrs["error"], results[0].Error.Message)
+	if attrs["error"] == "" {
+		t.Fatalf("logged error is empty, want the underlying Verdict.Err cause")
+	}
+	for i, item := range results {
+		if strings.Contains(item.Error.Message, attrs["error"]) {
+			t.Errorf("result[%d] public message %q contains the logged cause %q", i, item.Error.Message, attrs["error"])
+		}
+	}
+
+	for i, token := range []string{first, second} {
+		_, err := b.deps.OAuth.Introspect(testwait.Context(t), token)
+		var uncheckable *oauth.HoldUncheckableError
+		if !errors.As(err, &uncheckable) || uncheckable.Verdict.Err == nil || uncheckable.Verdict.Err.Error() == "" {
+			t.Fatalf("provider result[%d] = %v, want HoldUncheckableError with a nonempty underlying cause", i, err)
+		}
+		cause := uncheckable.Verdict.Err.Error()
+		if strings.Contains(results[i].Error.Message, cause) {
+			t.Errorf("result[%d] public message %q contains its underlying cause %q", i, results[i].Error.Message, cause)
+		}
 	}
 }

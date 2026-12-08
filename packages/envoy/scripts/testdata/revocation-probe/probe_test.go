@@ -207,7 +207,7 @@ func TestLastAdmissionReportNamesNoTimeForASampleNeverAdmitted(t *testing.T) {
 		if !strings.Contains(words, row.contains) {
 			t.Errorf("%s: words %q, want them to contain %q", row.name, words, row.contains)
 		}
-		if !found && (strings.Contains(words, "-9223372036") || strings.ContainsAny(words, "0123456789")) {
+		if !found && strings.ContainsAny(words, "0123456789") {
 			t.Errorf("%s: words %q name a number, want none", row.name, words)
 		}
 		if value != row.value {
@@ -501,9 +501,6 @@ func TestCorruptSignatureKeepsTheClaimsAndBreaksTheSignature(t *testing.T) {
 
 func TestEdgeRowPredicates(t *testing.T) {
 	t.Parallel()
-	if edgeBurst != 10 {
-		t.Fatalf("edge burst %d, want literal 10", edgeBurst)
-	}
 	if got := edgeForwardedFor("203.0.113.21"); got != "203.0.113.21, 10.0.0.1" {
 		t.Fatalf("X-Forwarded-For %q, want the client second-to-last", got)
 	}

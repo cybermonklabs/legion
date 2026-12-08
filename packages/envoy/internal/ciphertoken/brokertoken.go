@@ -811,7 +811,6 @@ func (v *Verifier) known(ctx context.Context, r *http.Request, token string, spe
 // drops what ended by the reading taken before it, and it can wait on the cache's lock past a
 // hit's deadline. Such a hit ran out before it reached this request and is no answer for it, so it
 // is a miss: the outer lookup's request joins the flight, and the flight's own lookup introspects.
-// Both of known's lookups read the cache through it.
 func (v *Verifier) cached(key [sha256.Size]byte) (timedAnswer, time.Duration, bool) {
 	kept, ok := v.cache.lookup(key, v.elapsed())
 	if !ok {

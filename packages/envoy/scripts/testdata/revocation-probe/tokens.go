@@ -1520,7 +1520,7 @@ func (w *tokensWorld) bucketRows(ctx context.Context) {
 	bounded := fmt.Sprintf("0 drain responses from %s were 200; no 200 arrived, so the last-200 span and worst excess have no value or position", drainAddress)
 	var span time.Duration
 	if okCount > 0 {
-		span = slices.Max(drainOK)
+		span = drainOK[len(drainOK)-1]
 		margin := fmt.Sprintf("the smallest headroom, the bound less the count, was %.1f", -worst)
 		if worst > 0 {
 			margin = fmt.Sprintf("the largest excess of the count over the bound was %.1f", worst)
