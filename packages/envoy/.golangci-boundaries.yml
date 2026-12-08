@@ -589,7 +589,7 @@ linters:
           list-mode: lax
           files:
             - '**/packages/envoy/going/**.go'
-            - '**/packages/envoy/internal/contracts/dispatch_tools_generated.go'
+            - '**/packages/envoy/internal/contracts/dispatch_tool*.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
             - '!$test'
@@ -1812,7 +1812,7 @@ linters:
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
-            - '**/packages/envoy/internal/contracts/dispatch_tools_generated.go'
+            - '**/packages/envoy/internal/contracts/dispatch_tool*.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
             - '**/packages/envoy/internal/dispatch/graphstore/**.go'
@@ -1948,7 +1948,7 @@ linters:
             - '**/packages/envoy/dispatchwire/github/**.go'
             - '**/packages/envoy/dispatchwire/events/github.go'
             - '**/packages/envoy/going/**.go'
-            - '**/packages/envoy/internal/contracts/dispatch_tools_generated.go'
+            - '**/packages/envoy/internal/contracts/dispatch_tool*.go'
             - '**/packages/envoy/dispatchwire/going/**.go'
             - '**/packages/envoy/dispatchwire/events/going.go'
             - '**/packages/envoy/internal/dispatch/graphstore/**.go'

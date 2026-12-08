@@ -27,7 +27,7 @@ The web client uses `isEventType` to narrow a frame's `type` (`packages/dispatch
 `src/dispatch-api-issues.ts` holds an issue's fields once, in `issueFields`, which `IssueSchema` and `WrittenIssueEventPayloadSchema` spread, among them `due_date`: the day the issue is due, a string `YYYY-MM-DD`, or null when none is set.
 It is optional there, because a Dispatch older than due dates sends no `due_date`, while the OpenAPI documents require it, null included, on `Issue` and `IssueSummary`, because the server always writes it.
 The `changed` list of an `issue.*` event names `due_date` when a write moves it, and the bus's reading of such an event, `IssueEventPayloadSchema`, does not read the field.
-`dispatch_issue` and `dispatch_issue_update` take `due_date`, a day or null, which clears it; it counts as a field an issue update names, and `bun run gen:go` writes it into `dispatch_tools_generated.go` as a nullable string.
+`dispatch_issue` and `dispatch_issue_update` take `due_date`, a day or null, which clears it. It counts as a field an issue update names. `bun run gen:go` writes it as a nullable string into their `dispatch_tool_*_generated.go` files.
 
 `LegionIssueResponse`, generated from the OpenAPI document into `src/dispatch-api.generated.ts`, is the body of `GET /api/v1/issues/{key}/legion`: `{issue, project, configured, state, read, runs_revision}`, with `configured` a required boolean.
 The same type, generated from the `/api/v2` document into `src/dispatch-api-v2.generated.ts`, is the `legion` member `GET /api/v2/issues/{key}` answers with `include=legion`.
