@@ -21,10 +21,10 @@ func oneTask(id, steps string) Plan {
 }
 
 // defaultSteps is the project's default steps as the configuration ships them (config's
-// defaultStepWords): the tester and the reviewer joined.
+// defaultStepWords): the tester before the reviewer.
 func defaultSteps(t *testing.T) []Step {
 	t.Helper()
-	steps, err := ParseSteps("planner implementer tester+reviewer acceptance:owner")
+	steps, err := ParseSteps("planner implementer tester reviewer acceptance:owner")
 	if err != nil {
 		t.Fatalf("ParseSteps of the default steps: %v", err)
 	}

@@ -5,8 +5,8 @@ package workflow
 // almost always ends its step first. The completion is taken as a run with no plan rows takes it
 // (TestTheReviewEventDecidesAndTheCompletionRecordsItsFindings): it moves nothing, the role's row
 // records it, and its report is written onto the ended step (reportEndedStep). The subtests ask
-// that of the default rows a new issue with no owner's plan is given at its first step (firstStep,
-// planFirstStep's defaultRows), and of an owner's plan `implementer reviewer acceptance:owner`.
+// of explicitly stored joined rows and of an owner's serial plan
+// `implementer reviewer acceptance:owner`.
 // The controls still refuse: a stopped task, the report of a superseded entry, and a duplicate.
 
 import (
@@ -50,13 +50,13 @@ func reviewApprovedNow(t *testing.T, pool *pgxpool.Pool, engine *Engine, key str
 
 }
 
-// defaultAtJoin is LEGION-208 whose owner gave no plan: its first step stores the project's
-// default steps as a new issue's does (firstStep, StartFirstPhase), and it walks planning and
+// defaultAtJoin is LEGION-208 on an explicitly stored joined plan. It walks planning and
 // implementing to testing, the join of tester+reviewer at steps 3 and 4 of task default, where
 // its reviewer's step runs beside the tester's, with its reviewer's claim.
 func defaultAtJoin(t *testing.T, pool *pgxpool.Pool, engine *Engine) (record.Issue, claim.Token) {
 	t.Helper()
 	root := stepRoot(t, pool, phase.Admitted)
+	seedJoinedDefaultPlan(t, pool, root.Key, root.Generation)
 	firstStep(t, pool, engine, root.Key)
 	if task := taskOf(t, pool, engine, root.Key); task.Task != defaultTask {
 		t.Fatalf("the first step of %s with no owner's plan stored task %q, want the default rows", root.Key, task.Task)

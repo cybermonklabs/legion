@@ -445,15 +445,15 @@ contracts gate takes the whole package. The Go the documents are
 emitted from is not named here: a change to it is judged by envoy-go-build's
 `openapi --check`, whose gate declares that Go and both documents.
 
-## guide_layout_files: The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
+## guide_layout_files: The repository guides, every Markdown file under scripts/e2e/docs, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
 
-The repository guides, every docs/testing/*.md rule and every docs/rollbacks/*.md file,
-the README among them, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it
-spawns and the test itself: the guide-layout step's filter, guide_layout, is them, and the
-tooling-checks job's filter names them too, since a job's `if:` tests one changes output and that
-step runs in no job the tooling_checks filter did not select. No other step of the job reads a
-guide, a testing page or a rollback file, so the step's own gate is what keeps it off every other
-change.
+The repository guides, every Markdown file under `scripts/e2e/docs`, every docs/testing/*.md rule
+and every docs/rollbacks/*.md file, the README among them, and every docs/rollbacks/sections/*.md
+page, that scripts/semantic-line-breaks.guides.test.ts reads, the checker it spawns and the test
+itself: the guide-layout step's filter, guide_layout, is them, and the tooling-checks job's filter
+names them too, since a job's `if:` tests one changes output and that step runs in no job the
+tooling_checks filter did not select. No other step of the job reads a guide, a script document,
+a testing page or a rollback file, so the step's own gate is what keeps it off every other change.
 
 ## release_push_test: One filter per `*.test.sh` step of the test job: that
 
@@ -636,7 +636,8 @@ job and in no other, so that read is this gate's (ci_job_reads.py's dispatch_ui)
 
 The browser suite (dispatch-browser), which .github/workflows/dispatch-browser.yaml
 holds: the shards, the three `-alone` projects, the two-process job, the
-fake-embedder job, the visual review and the merge job. Every entry is something a
+fake-embedder job, the ask-card job, the visual review and the merge job.
+Every entry is something a
 browser row reads: the dashboard and its contracts, the Dispatch server its harness
 builds, and the two workflow files that hold the steps. The retired `dispatch` job's
 filter also held three fixture sets whose only readers are the dashboard's and the
@@ -888,8 +889,8 @@ not match.
 ## dispatch_memory: `go test -tags memory ./cmd/dispatch`. memory_profile_test.go
 
 `go test -tags memory ./cmd/dispatch`.
-`packages/envoy/cmd/dispatch/memory_profile_test.go#TestProfileTheColdEditOfTheHeaviestDocuments` reads three guides only
-when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets, so they are
+`packages/envoy/cmd/dispatch/memory_profile_test.go#TestProfileTheColdEditOfTheHeaviestDocuments` reads two guides and every Markdown file under
+`scripts/e2e/docs` only when DISPATCH_EDIT_PROFILE_OUT is set, which CI never sets, so they are
 not here. `packages/envoy/cmd/dispatch/nats_unreachable_test.go#testnats.Start`, which carries no tag, starts the
 in-process NATS.
 
@@ -1067,9 +1068,11 @@ ci.yaml's tool-fallback and tool-fallback-arm jobs, the live proof of the second
 source every tool install reads when the first source does not serve the bytes:
 the manifest that names both sources of each row, the fetch helper every install
 goes through, the filler and the gate beside it, the rig and the fault proxy it
-drives, the ten actions it installs through, and the two files a row's version is
-pinned in that the job itself reads (.bun-version for the bun rows and the
-worker image's Dockerfile for mise, jj and uv).
+drives, the ten actions it installs through, setup-bazel, in which the step that
+prints every row beside its call sites finds the bazelisk and bazel rows', and the
+two files a row's version is pinned in that the job itself reads (.bun-version for
+the bun rows and the worker image's Dockerfile for mise, jj and uv). .bazelversion,
+which check-ci-tools.sh holds the bazel row to, is no file either job reads.
 packages/envoy/infra/internal/pulumitest/pulumitest.go, whose
 `const DockerPluginVersion` the gate holds the pulumi-docker row's version to,
 and packages/envoy/loadtest/cluster/render-nats.sh, whose `HELM=` line the gate
@@ -1480,8 +1483,12 @@ of that Go version), and the ci-caches.yaml job of the action's name fills it on
 action saves only in a push, schedule or workflow_dispatch run, so within this workflow, which
 runs on no push, only a dispatched or a scheduled run can save it (the bypass check dispatches
 one at main), only on a miss of the exact key, and into the scope of the ref it ran
-on. check-ci-filters.sh's cache-family rule reads a workflow's own actions/cache steps and not a
-composite action's, so this paragraph is the one record of the two actions' restores and saves.
+on. check-ci-filters.sh's cache-family rule reads each restore of a composite action once for every
+step that uses the action, with the inputs that step gives it or the action's defaults for them,
+and holds its key and paths to a fill workflow's save of its family. No fill workflow saves either
+of these two families, since each action's own save writes its family, so of these two the rule
+holds only that a save writes each, and this paragraph is the record of when the two actions
+restore and save them.
 
 Runners: a job of this workflow, or of a workflow it calls, runs on ubuntu-24.04-arm unless it
 needs an x86_64 machine, and runs on ubuntu-24.04 then. The two pools queue apart, and both
@@ -1823,6 +1830,11 @@ The ci-ok job's hold and ci-ok's report keep the event's `base_sha`: they are th
 mechanics, not checks of the change. The hold waits until the queue's branch is at the group's
 parent, and the report (.github/actions/ci-ok-report) names the group's parent and the queue's
 branch.
+
+The lint job's Gazelle check reads no merge group's change: it runs on a pull request alone, over
+the first parent of the merge commit the run checked out and that commit, the pull request's own
+change, which the job's base-commits step fetches
+(.github/ci-notes/ci-job-lint.md#the-gazelle-check-of-a-pull-requests-go-packages).
 
 ## The commit main pointed at before the push the bypass check read
 
@@ -3566,7 +3578,8 @@ Every browser row of the Dispatch suite, which .github/workflows/dispatch-browse
 holds: the binaries job that builds the Go commands the lanes run, the dashboard job that
 builds the SPA they serve, the shard legs, the three
 `-alone` projects a machine each, the two-process job, the fake-embedder job that runs on the
-pull-request and full lanes, the containerised visual review, and the merge job that joins the
+pull-request and full lanes, the ask-card job that runs on the pull-request lane alone, the
+containerised visual review, and the merge job that joins the
 shard and alone reports into one and posts its caller's ci-ok report. Three jobs of this file
 call it.
 
@@ -3635,6 +3648,7 @@ a pull request gets only under `lane:dispatch_browser`
 (.github/ci-notes/ci.md#the-browser-suites-two-outputs-one-per-lane). On the pull-request lane
 the alone, multiprocess and visual jobs of the called file are skipped by their own `if:`, as
 jobs of a lane it does not run, and on the references lane those three and the embedder job.
+The ask-card job's `if:` skips it on the full lane, whose shard job runs its rows, and on the references lane.
 No other job of this file passes a lane: a job runs all its steps wherever it runs, and a job
 that held a slow suite beside steps a pull request runs is two jobs now
 (.github/ci-notes/ci.md#the-fast-half-of-a-split-job-comes-back-on-every-push).
@@ -3937,12 +3951,14 @@ judges a document of 1 MB in bounded work
 of the judging thread's CPU time and of the process's heap allocation between a broken document and
 a clean one, which the detector's shadow memory and instrumentation change; and the documents
 package measures the heap a room keeps, which the detector's shadow memory and instrumentation
-move, and holds two regressions at a size that cannot shrink: an upload past the decode cap of
+move, and holds three regressions at a size that cannot shrink: an upload past the decode cap of
 1 << 20 items (TestAnUploadPastTheDecodeCapRebuildsTheDocument), which took 150.3 s and peaked at
-1.6 GiB under the detector, and a settlement that stamps 150,000 blocks, more than ygo's default
-pending queue of 100,000 (TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the
-binary by about 2.7 GB under it. Neither of the two starts a goroutine of its own, and the parallel
-tests of their code stay in the race build. Those are out of the race build altogether
+1.6 GiB under the detector; the decisions step's write past that same cap
+(TestTheDecisionsStepRebuildsASpecWhoseNextWritePassesTheDecodeCap); and a settlement
+that stamps 150,000 blocks, more than ygo's default pending queue of 100,000
+(TestASettlementStampsMoreBlocksThanYgosDefaultQueue), which grew the binary by about 2.7 GB under
+it. None starts a goroutine of its own, and the parallel tests of
+their shared code stay in the race build. Those are out of the race build altogether
 (//go:build !race), and the two render-reuse storms run fewer seeds and fewer edits under it
 (raceEnabled), so this is their full-size run. The API's two tests of the work of the walks of the
 list of terms read raceEnabled too: the race build walks each of their sizes and holds what each
@@ -4040,8 +4056,7 @@ this of go test, go run, go vet and go list). So that one line reaches every go 
 jobs, among them those the skip counter runs (`packages/envoy/scripts/database-skips.sh`), those
 the store-form count runs (`packages/envoy/scripts/backend-count.sh`) and those the skip counter's
 own test runs (`packages/envoy/scripts/database-skips.test.sh`), and no go test line changes: the
-pins of `.github/ci-gates/envoy-go.py` and the hashes
-`.github/scripts/audited_scripts.py` keeps of the audited scripts stay as they are. The wrapper runs
+pins in `.github/ci-gates/envoy-go.py` and the digests in `.github/scripts/audited-scripts/` stay the same. The wrapper runs
 the binary unchanged, writes one JSON row for it into `$RUNNER_TEMP/go-test-events/cpu/`, then
 exits as the binary did; its header says what it passes on and what a row holds.
 `database-skips.test.sh` sets GOFLAGS itself at fourteen call sites, which run 23 times
@@ -4135,7 +4150,7 @@ each run's output is printed whole under its own heading as that run ends, and t
 naming each package that failed. Each go test's -timeout is 25m, which fires before the runner
 cancels this job at its 32 minutes, so a hung test prints the dump that names it. A script and
 not a run: block, because what a script runs cannot be read line by line: one reading of it is
-pinned by its SHA-256 in audited_scripts.AUDITED_SCRIPTS, as envoy-infra-build's race-unit.sh is,
+pinned by its SHA-256 in a file in `.github/scripts/audited-scripts/`, such as `race-unit.sh.json`,
 and both go-test-step-expansion.py and check-ci-filters.sh's TAG_RUNS rule read the step through
 that one reading. The gcp natslive tests pull no image: they install helm,
 nats-server, the config reloader and the exporter with go install, at the versions the clustered

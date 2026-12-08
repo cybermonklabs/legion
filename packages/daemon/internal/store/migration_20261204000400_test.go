@@ -46,9 +46,10 @@ func runTheWaysBackInOrder(t *testing.T, conn *wayBackConn, wayBacks ...releaseW
 // (20261203182606_release_suspends_claims), then the release that keys a pod resume by its claim
 // (20261203182604_pod_resume_claim), then the release that marks a claim's step suspension and
 // records a delivery's agent (20261203131223_step_suspension_and_delivery_agent).
-// Their releases reached main after the older releases and before the two joins.
-// Each caller first runs runTheJoinsWaysBack, then this helper, then the older releases' ways back,
-// whatever their stamps.
+// Their releases reached main after the older releases and before 20261206053940_sign_off_wake's
+// and the two joins'. A rollback past them runs them before the way back of every older release,
+// whatever their stamps: each caller first runs runTheJoinsWaysBack, then the sign-off wake's way
+// back where it runs that one, then this helper, then the older releases' ways back.
 func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,
@@ -62,10 +63,11 @@ func runTheClaimTokenWaysBack(t *testing.T, conn *wayBackConn) {
 // back from the tree run's down to the task copies', as a rollback past them runs them
 // (docs/kubernetes.md): tree run, delivery branch, waited starts, step wait, held task, claim
 // session agent, phase step key, outbox kinds, stacked merge record, branch refusals, pull requests
-// by task, then task copies. Each caller first runs runTheJoinsWaysBack, then
-// runTheClaimTokenWaysBack, before these older releases' ways back, following release order rather
-// than stamp order. The tree run's way back runs before block B of the done-by-checks way back,
-// which drops issues.tree_generation, a column the functions the tree run's migration writes read.
+// by task, then task copies. Each caller first runs runTheJoinsWaysBack, then the sign-off wake's
+// way back where it runs that one, then runTheClaimTokenWaysBack, before these older releases' ways
+// back, following release order rather than stamp order. The tree run's way back runs before block
+// B of the done-by-checks way back, which drops issues.tree_generation, a column the functions the
+// tree run's migration writes read.
 func runTheWaysBackFromTheTreeRunThroughTheTaskCopies(t *testing.T, conn *wayBackConn) {
 	t.Helper()
 	runTheWaysBackInOrder(t, conn,

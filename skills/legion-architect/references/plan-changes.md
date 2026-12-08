@@ -5,21 +5,6 @@ Read it before you stop a task or give a later version of a plan Legion runs, an
 Read it also before you decide something for an agent of a task.
 A plan's text, its steps and when to give it first: `skill://legion-architect/references/plan.md`.
 
-## What Legion refuses
-
-`register_plan` answers `409 PLAN_REFUSED` with `reasons: [{task, reason}]`, a reason for each cause, its `task` empty for a cause of the whole plan.
-Past the first reasons of one kind, it counts the rest of that kind in one more reason, of the whole plan.
-Give each task block an id of lowercase letters, digits and hyphens, starting with a letter or a digit, at most 64 bytes: Legion refuses any other id, since Dispatch records no step of such a task.
-Fix each reason and give a new version; the next refusal names what is left.
-A reason that ends `This release of Legion does not carry it out yet.` names a plan a later release takes: write it again within the table of `skill://legion-architect/references/plan.md`, "The roles and their order".
-
-An issue whose experiment's group runs the project's default steps takes no plan: give it none, and it runs the default steps.
-Once the daemon records such an issue, `register_plan` on it answers `409 PLAN_NOT_TAKEN`, which is no fault of the plan.
-The one exception is a version that changes only the text of its running task `default`, which Legion takes as for any issue.
-`read_record` shows such an issue: one of its `assignments` has `plan` `default`.
-
-The reasons a version gets for where its task stands are in "Stopping and changing a task", below.
-
 ## Stopping and changing a task
 
 Your role prompt says what `stop_task` does, what holds a stopped task and what starts it again, and what each refusal of `stop_task` or of a plan's version means.
@@ -60,4 +45,4 @@ This reference does not repeat them.
   Its reason names the version, who gave it, and the plan the first step runs: yours or the default steps.
   To run the earlier plan, `stop_task` the task that runs now, then give the earlier plan again with `register_plan` as your own.
   In the second, the reason names the issue's group, whose issues run the project's default steps.
-  Start nothing for it: that issue takes no plan ("What Legion refuses", above).
+  Start nothing for it: that issue takes no plan (`skill://legion-architect/references/plan.md`, "What Legion refuses").

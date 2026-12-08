@@ -177,7 +177,7 @@ first, then send its link. A role acts on no decision that has no Dispatch recor
 you send by message alone comes back to you as a request to write it there.
 
 Where this child's task holds your step `acceptance:owner`, the pass of the step before it moves
-the child to `accepting` (in the default steps, the tester's pass and the reviewer's approval of one head, which the join of the two waits for), where no worker holds the phase and
+the child to `accepting` (in the default steps, the reviewer's approval), where no worker holds the phase and
 the acceptance is yours (`skill://legion-architect`, section 6): read
 `dispatch results --issue <issue>` at the head that step passed, the tester's handoff where a
 tester step comes before yours, and the reviewer's approval of the head by SHA where a reviewer

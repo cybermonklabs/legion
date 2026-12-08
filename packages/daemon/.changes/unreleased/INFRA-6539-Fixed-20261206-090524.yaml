@@ -24,8 +24,8 @@ body: |-
   current-generation launch evidence proves isolation, including while background jobs run.
   Workspace reads use the shared-workspace launcher path. Clone cleanup waits for every claim
   of the issue to retire and finishes validated .removing siblings after interrupted cleanup.
-  Rollback, slot, retro, review-round and status instructions now describe the stored run and
-  planned steps rather than assuming sequential defaults.
+  Rollback, slot, retro, review-round and status handling follow the stored run and planned
+  steps. Public joins remain refused and the default steps remain serial.
 time: 2026-12-06T09:05:24Z
 custom:
   Issue: INFRA-6539

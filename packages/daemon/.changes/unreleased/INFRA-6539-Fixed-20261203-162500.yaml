@@ -1,6 +1,0 @@
-kind: Fixed
-body: |-
-  A task queued for the tester's or the reviewer's step of a join (`tester+reviewer`, the default steps) holds only while that step runs. Once a step has reported, the issue stays in testing for the other one, and a task still queued for the step that reported, one a provider error took back and the ladder would send again among them, is dropped instead of being sent to its agent again (`record.TaskHolds`, asked by the daemon's `phaseHolds`). A start that brings a claim back names its phase and run alone and is judged by the phase as before.
-time: 2026-12-03T16:25:00Z
-custom:
-    Issue: INFRA-6539

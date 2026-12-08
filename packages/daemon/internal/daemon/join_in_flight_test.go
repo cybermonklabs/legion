@@ -1,9 +1,6 @@
-// A run on the default steps of the release before keeps the tester before the reviewer. The
-// store is the one that release leaves: every embedded migration but this release's two
-// (joinMigrations), applied by hand, and two issues written in that schema's columns with plain
-// SQL, each on that release's default steps `planner implementer tester reviewer
-// acceptance:owner`. This release's two migrations then run on it, as a deploy runs them, and the
-// whole daemon boots on it (stepRecordsRig's boot) over the real Dispatch of this package's tests.
+// A staged release keeps both the serial steps written by the release before and the serial
+// default of an issue admitted after its boot. The fixture leaves the join migrations pending:
+// the whole daemon applies them at boot over the real scratch services.
 package daemon
 
 import (
@@ -13,7 +10,6 @@ import (
 	"os"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/api"
@@ -39,84 +35,60 @@ type oldDefaultStepsRig struct {
 	later walkIssue
 }
 
-// Each of two issues that the release before left on its default steps, one in testing and one in
-// implementing, walks the tester, then the reviewer, then the owner's acceptance, as on that
-// release, and reaches done: while its tester works, its reviewer has not started, and the
-// tester's pass moves it to reviewing, where its reviewer starts. An issue the admission pass
-// admits after the boot takes this release's default steps at its first step and runs the tester
-// and the reviewer together: the implementer's pass starts both, and the issue stands in testing
-// while both work. The control, every run, is that later issue under the check the two old runs
-// pass: it must say the reviewer started at the implementer's pass.
-//
-// The fault it catches is a run of the release before walked on this release's default steps (its
-// control: the stored steps of the two issues read as this release's default steps, under which
-// the reviewer of the issue left in implementing starts at its implementer's pass).
-func TestARunOnTheOldDefaultStepsKeepsTheTesterBeforeTheReviewer(t *testing.T) {
+// The two old-store runs and the post-boot admission all keep the reviewer behind the tester.
+// Reading the old reviewer rows as joined must fail at testerBeforeReviewer, not during setup.
+func TestAStoredSerialRunKeepsTheTesterBeforeTheReviewerOnTheStagedRelease(t *testing.T) {
 	t.Parallel()
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Fatal("LEGION_TEST_PG_DSN is required for the staged old-store proof")
+	}
 	r := newOldDefaultStepsRig(t)
-	tested, implemented := r.walks[0], r.walks[1]
+	var migrated int
+	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version in (20261203062644, 20261203095600)`).Scan(&migrated); err != nil {
+		t.Fatal(err)
+	}
+	if migrated != 2 {
+		t.Fatalf("daemon boot recorded %d join migrations, want both pending migrations applied by boot", migrated)
+	}
 
-	// The issue left in implementing: its implementer's pass starts its tester alone.
-	r.on(implemented.key)
+	tested, implemented := r.walks[0], r.walks[1]
+	for _, issue := range []*inFlightIssue{implemented, tested} {
+		r.on(issue.key)
+		if issue.stands == phase.Implementing {
+			r.implement()
+		}
+		if err := r.testerBeforeReviewer(); err != nil {
+			t.Fatalf("stored serial walk: %v", err)
+		}
+		r.test()
+		r.review("APPROVED", phase.Accepting)
+		r.accept()
+		r.retro()
+		r.merge()
+		r.waitPhaseOf(issue.key, phase.Done)
+	}
+
+	r.on(r.later.key)
+	r.plan()
 	r.implement()
 	if err := r.testerBeforeReviewer(); err != nil {
-		t.Fatal(err)
+		t.Fatalf("post-boot serial walk: %v", err)
 	}
 	r.test()
 	r.review("APPROVED", phase.Accepting)
 	r.accept()
 	r.retro()
 	r.merge()
+	r.waitPhaseOf(r.later.key, phase.Done)
 
-	// The issue left in testing: its tester goes on alone, and its pass starts its reviewer.
-	r.on(tested.key)
-	if err := r.testerBeforeReviewer(); err != nil {
-		t.Fatal(err)
-	}
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.retro()
-	r.merge()
-
-	// merge returns once the issue has left merging, into verifying or done, and an issue whose
-	// close waits for nothing closes at the read of its checks after its merge, so each issue is
-	// waited for until it stands in done, within the rig's bound (waitPhaseOf).
-	keys := []string{tested.key, implemented.key}
-	for _, key := range keys {
-		r.waitPhaseOf(key, phase.Done)
-	}
+	keys := []string{tested.key, implemented.key, r.later.key}
 	var joined int
 	if err := r.st.Pool().QueryRow(context.Background(), `select count(*) from plan_steps where issue = any($1) and together`, keys).Scan(&joined); err != nil {
 		t.Fatal(err)
 	}
 	if joined != 0 {
-		t.Fatalf("%d steps of the runs the release before left read as run together at done, want none: each keeps the steps it stored", joined)
+		t.Fatalf("%d steps of the serial runs read as joined at done, want none", joined)
 	}
-
-	// The issue admitted after the boot: its implementer's pass starts its tester and its reviewer
-	// together, and the same check must say so.
-	r.on(r.later.key)
-	r.plan()
-	r.implement()
-	r.awaitLaunch(r.token(claim.RoleTester))
-	r.awaitLaunch(r.token(claim.RoleReviewer))
-	err := r.testerBeforeReviewer()
-	if want := "started at the implementer's pass"; err == nil || !strings.Contains(err.Error(), want) {
-		t.Fatalf("control: the check of %s, admitted after the boot, says %v, want it to say its reviewer %s", r.later.key, err, want)
-	}
-	t.Logf("control: %v", err)
-	if got := string(r.d.state().Issues[r.later.key].Phase); got != string(phase.Testing) {
-		t.Fatalf("%s stands in %s while its tester and its reviewer work, want testing, the phase of the first of the two", r.later.key, got)
-	}
-	if tester := r.phaseOf(claim.RoleTester); tester.Completed() || tester.Entry == 0 {
-		t.Fatalf("%s's tester row = entry %d, completed %v, want a tester at work while its reviewer works", r.later.key, tester.Entry, tester.Completed())
-	}
-	r.test()
-	r.review("APPROVED", phase.Accepting)
-	r.accept()
-	r.retro()
-	r.merge()
 }
 
 // testerBeforeReviewer says whether the walk's issue, standing in testing with its tester at work,
@@ -150,11 +122,10 @@ func (r *stepRecordsRig) testerBeforeReviewer() error {
 // newOldDefaultStepsRig is the store the release before leaves (storeBefore, every embedded
 // migration but joinMigrations),
 // seeded with an issue in testing and an issue in implementing, each on that release's default
-// steps (seedInFlight, seedOldDefaultSteps), migrated to this release's schema, and then seeded
-// with a third issue at admitted with no plan rows, which the admission pass admits after the boot
-// (stepRecordsRig.seed). The daemon is booted on it at the real Dispatch of this package's tests,
-// the recorded claims of the two issues are resumed in their sessions, and the third issue's
-// architect is met at the boot's relaunch.
+// steps (seedInFlight, seedOldDefaultSteps), with this release's two migrations still pending.
+// A third issue at admitted has no plan rows and starts after the boot (stepRecordsRig.seed).
+// The daemon applies the pending migrations, the old claims resume in their sessions, and the
+// third issue's architect is met at the boot's relaunch.
 func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 	t.Helper()
 	proof := newLiveProofOn(t, workflowNATS(t))
@@ -194,12 +165,16 @@ func newOldDefaultStepsRig(t *testing.T) *oldDefaultStepsRig {
 		r.seedOldDefaultSteps(issue)
 		r.walks = append(r.walks, issue)
 	}
-	if _, err := st.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the store the release before left to this release's schema: %v", err)
+	var migrated int
+	if err := st.Pool().QueryRow(context.Background(), `select count(*) from schema_version where version in (20261203062644, 20261203095600)`).Scan(&migrated); err != nil {
+		t.Fatal(err)
 	}
-	created, spec := r.approvedIssue("Later issue joins steps")
+	if migrated != 0 {
+		t.Fatalf("fixture applied %d join migrations before daemon boot, want both pending", migrated)
+	}
+	created, spec := r.approvedIssue("Later issue keeps serial steps")
 	r.person(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]any{"status": "in_progress", "labels": []string{"legion"}}, http.StatusOK, &created)
-	r.later = walkIssue{key: created.Key, title: "Later issue joins steps", number: int(number) + 3}
+	r.later = walkIssue{key: created.Key, title: "Later issue keeps serial steps", number: int(number) + 3}
 	r.issues = append(r.issues, r.later)
 	r.on(r.later.key)
 	r.github.open("legion/"+r.key, r.number)

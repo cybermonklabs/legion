@@ -80,8 +80,7 @@ Your role prompt gives the workspace, the push, the handoff, `handoff_complete`,
   `Fast-follow:` reads `none` or names cleanup in files the pull request does not touch.
 
 - The merge gate follows the task's `Steps:` line: each named step runs in order, then the merger with the retro beside it (before it, on a run that started before this release).
-  Steps joined with ` + ` run together on one head, and the task moves on once each of them has reported.
-  The default task has the tester's pass and the reviewer's approval of one head together, then architect acceptance.
+  The default task has tester evidence, reviewer approval and architect acceptance.
   With no tester step, the implementer's evidence serves;
   with no reviewer step, no Legion approval is awaited; without `acceptance:owner`, the last step starts both.
   Only the merger runs `gh pr merge`; nobody turns auto-merge on.

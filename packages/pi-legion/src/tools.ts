@@ -1005,17 +1005,10 @@ export function createLegionTool(deps: {
         "`planner:a implementer:a tester reviewer`, of lowercase letters, digits and hyphens, starting with a letter, at most 32 bytes: " +
         "acceptance carries `owner` and no other, any other role any key but `owner` or none, " +
         "and a `tester` or `reviewer` step that reads the work of a task gets a key that no step of the type implementation in that task " +
-        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. " +
-        "This release stores each key and the name of its agent. A key keeps the name it held in an earlier version. " +
-        "Any other agent takes the name of its first step's role, or `<role>-<n>` with the first free number from 2. " +
-        "A collision of agent names does not cause PLAN_REFUSED. " +
-        "A step uses its stored agent's claim and session when that agent belongs to its role, including numbered agents. " +
-        "Cross-role reuse is not executed: a step whose stored agent belongs to another role uses its own role's claim. A " +
-        "`+` with no space around it joins the tester and the " +
-        "reviewer, in either order (`tester+reviewer`), the one join Legion takes: its two steps run together on one head, in the " +
-        "phase of the first, and the issue moves once each has reported. A " +
-        "task that names none runs the project's default steps, `planner implementer tester+reviewer acceptance:owner` unless the project sets " +
-        "others. Legion runs the merge and the retro itself: the pass of the task's last " +
+        "holds, since an agent passes no work that it wrote: that rule is yours to keep, and Legion does not check it. This release stores " +
+        "each key and the name of its agent, a key keeping the name " +
+        "it held and any other agent taking the name of its first step's role, but still runs each step in the agent of its role. A " +
+        "task that names none runs the project's default steps. Legion runs the merge and the retro itself: the pass of the task's last " +
         "step starts the merger and the retro together, and the retro moves no work back, holds neither the merge nor the close and, " +
         "where the task has no acceptance:owner step, reports a requirement it finds unmet as a defect; a run that started before this " +
         "release keeps the retro before the merge. Give it before the issue's " +
@@ -1026,7 +1019,8 @@ export function createLegionTool(deps: {
         "that is for it now. Legion records nothing when it refuses a " +
         "plan it does not carry out, with a reason for each cause, the first reasons of each kind and one more that counts the rest of " +
         "that kind (PLAN_REFUSED, which also refuses a version that removes a running task " +
-        "or changes more of it than its text: stop it with stop_task first; and a plan of an issue " +
+        "or changes more of it than its text: stop it with stop_task first; a version that needs a name that another agent or key " +
+        "of the plan holds, a key's from an earlier version among them; and a plan of an issue " +
         "that started its work before Legion took plans), a version Dispatch does " +
         "not have (VERSION_NOT_IN_DISPATCH), a version Dispatch serves as a stored file's bytes rather than Markdown: give a " +
         "version of the plan written as Markdown (PLAN_VERSION_STORED_FILE), a version below the plan in force " +

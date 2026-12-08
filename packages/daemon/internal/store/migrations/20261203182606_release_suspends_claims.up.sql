@@ -29,7 +29,8 @@
 -- claim. So every daemon on the database upgrades, and rolls back, together (docs/kubernetes.md).
 --
 -- At a rollback, run 20261203095600_join_reports and then 20261203062644_plan_step_together,
--- which stand below it and ship after it, first, then this way back, then
+-- which stand below it and ship after it, first, then 20261206053940_sign_off_wake only when the
+-- rollback runs that recorded migration's way back. Next run this way back, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
 -- the rollback runs them.
 -- Next run 20261207001429_production_check_of_each_merge, 20261205212853_claim_launch_failure_times,

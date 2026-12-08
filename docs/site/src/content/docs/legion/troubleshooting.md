@@ -1081,9 +1081,11 @@ waiting its turn. One wake has its session read its whole context again, which t
 as uncached input — a mean of 576,083 tokens, a median of 493,636 and a ninetieth percentile of
 1,327,888 — and the pacing is what spreads that over the minutes after a restart. A wave sustains
 about two thirds of the rate, about 5 a minute at the default, so a hundred claims take about
-twenty minutes. A wake for a role that has an Envoy message waiting, and the relaunch of a role
-whose own process died, wait in a first queue that the pacing lets out ahead of the rest, which
-keep one turn in four ([legion.yaml](/legion/legion/running-legion/#legionyaml)). A restart
+twenty minutes. A wake for a role that has an Envoy message waiting, the relaunch of a role whose
+own process died, and the merger's start after an architect signs off an issue wait in a first
+queue that the pacing lets out ahead of the rest, which keep one turn in four
+([legion.yaml](/legion/legion/running-legion/#legionyaml)); the line `supervise: wake ran` of a
+wake that queue let out names why in `reason` (`message`, `death` or `sign-off`). A restart
 forgets each waiting wake's place. The launches it finds unfinished, a
 claim launching with no process, and the relaunches of processes the previous daemon found dead go
 back into the pacing's two queues, each queue in one order, the order their tasks were queued, the
@@ -1145,6 +1147,16 @@ A claim whose process the daemon found dead before the restart is on that list a
 Its record says the death was charged, and the boot raises the relaunch that death raised again, in
 the restart's own wave and in the pacing's first queue, ahead of the launches the previous daemon
 did not finish, without waiting for the runtime to report the death a second time.
+A merger started after an architect's sign-off whose launch had not run before the restart is on
+that list too, in the first queue: the daemon keeps that sign-off's mark on the merger's claim
+until the merger's session is ready or takes a turn, a later start of the merger runs, or the
+marked launch fails, its issue leaves the start or the claim retires, so a restart and a pause
+keep it there, while a later start of the merger in `merging`, for a merge forward, a CI
+settlement or a held merge's retry, waits in the second queue.
+A merger whose sign-off an earlier release made, which the store's records could not prove owed,
+gets no sign-off priority, though a waiting message or a charged death still puts it first, and
+the daemon names its start at Warn with the reason (`workflow: the merger's start has no proved
+sign-off priority: ...`); each boot logs how many such sign-offs still stand.
 A claim whose pod something outside it ended is on that list too: its record says that end was
 charged nothing, so it is relaunched charged nothing, in its own session, whichever of the boot's
 relaunch and the runtime's report of the ended pod reaches it first.
@@ -1319,7 +1331,7 @@ issue has the token `legion-<project>-<issue, lowercased>-<role>`, as `legion cl
   catch-up of its tree once it is ready, so the tree carries on at the generation and phase it
   stands at. The daemon drops every notice it could
   not deliver to the failed architect, the one that moved an issue into `accepting` among them (in
-  the default steps, the tester's pass and the reviewer's approval), so the catch-up's reason names each issue of the tree
+  the default steps, the reviewer's approval), so the catch-up's reason names each issue of the tree
   waiting in `accepting` for the architect's acceptance. No worker holds that phase, and nothing
   else would wake the architect for it:
 
@@ -1406,7 +1418,7 @@ That is why the daemon clears a worker's report when it launches the worker agai
 
 The issue stands in `accepting`, and its architect writes nothing on it.
 The acceptance is the step of the issue's own architect, never of an architect above it: the record of the step names that architect, and the notice `owner-step` goes to it alone.
-The move into `accepting` tells it the step once, beside the `phase-finished` of each step before it (on the default steps, the tester's and the reviewer's), and so does a parent's return from `awaiting_children` to its acceptance.
+The move into `accepting` tells it the step once, beside the reviewer's `phase-finished`, and so does a parent's return from `awaiting_children` to its acceptance.
 
 One notice can reach no turn: it can be dropped, refused by the listener, or reach an agent that died, or reach a pod the idle release then took.
 So the daemon tells the step again, with one more `owner-step`, while the run of the acceptance is open and no `owner-step` of that run waits to go:
@@ -1982,9 +1994,8 @@ These arrive as messages on the Dispatch issue:
   failed on itself, have the implementer fix code that is at fault, or leave it to GitHub, which
   holds the merge under the base branch's own required checks.
 - **A review round that no review decides.** Legion's reviewer must approve the head or request
-  changes. A plain comment leaves the round open in its standing phase: `testing` on the default
-  tester+reviewer join, or `reviewing` (status `needs_review`) on sequential or reviewer-first steps.
-  The architect asks the reviewer for the decision. Only the review App or an account with write access decides a
+  changes; a plain comment leaves the issue in `needs_review`, and the architect asks the reviewer
+  for the decision. Only the review App or an account with write access to the repository decides a
   round, so an approval or request for changes from anyone else leaves it undecided too. A review
   from the review App decides a round only when it comes from the reviewer's own session: the
   daemon reads the review's Legion footer
@@ -2004,7 +2015,7 @@ These arrive as messages on the Dispatch issue:
   `gh pr view <n> --json headRefOid`. A person's review decides by its webhook on the `commit_id`
   that event carried; read from GitHub's list, where that id has moved, it decides nothing, logged
   as `workflow: a review decides nothing: a person's review read from the list`. A person's
-  approval leaves the round open in that standing phase until the reviewer completes its round, since an
+  approval leaves the issue in `needs_review` until the reviewer completes its round, since an
   agent can approve on a person's account: a review the reviewer submits after it decides the
   round instead, and the reviewer's completion at the approved head with no review of its own ends
   the round on the person's approval. A completion at another head, or at none, leaves the round

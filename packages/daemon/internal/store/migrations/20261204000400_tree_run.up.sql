@@ -30,7 +30,8 @@
 -- this header, its last paragraph (migrations.WayBack). Run it with every project's daemon on that
 -- database stopped, in a rollback to a release that does not hold this migration, after the ways
 -- back of the releases that reached main later, 20261203095600_join_reports and
--- 20261203062644_plan_step_together, which stand below it, 20261203182606_release_suspends_claims,
+-- 20261203062644_plan_step_together, which stand below it, 20261206053940_sign_off_wake, only
+-- when the rollback runs that recorded migration's way back, 20261203182606_release_suspends_claims,
 -- 20261203182604_pod_resume_claim, 20261203131223_step_suspension_and_delivery_agent and the newer
 -- releases above it, and before the way back of each older one below it, since a rollback runs
 -- the ways back newest release first, whatever their stamps. Which ways back run depends on the

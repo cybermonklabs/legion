@@ -110,6 +110,7 @@ const (
 	noImplementer
 	readsBeforeImplementer
 	implementationAfter
+	joinOff
 	joinRole
 	noTaskBlock
 	numberedRole
@@ -140,6 +141,7 @@ var causeWords = [causes]string{
 	noImplementer:          "tasks with no step implementer",
 	readsBeforeImplementer: "steps that read a pull request with no implementer step before them",
 	implementationAfter:    "steps of the type implementation after the step implementer",
+	joinOff:                "joins of steps",
 	joinRole:               "joins of a step of a role but the tester and the reviewer",
 	noTaskBlock:            "plans with no task block",
 	numberedRole:           "roles the plan defines that share a name with an agent of another role",
@@ -640,11 +642,10 @@ var readsPullRequest = map[string]bool{"tester": true, "reviewer": true, "accept
 // step order; each role named at two steps, at its first two; no implementer; each step of a role
 // that reads a pull request with no implementer step before it, in step order, named by its word
 // as the plan writes it; each step after the implementer's whose role d gives the type
-// implementation, in step order; and each join that holds a step of a role runsTogether does not
-// hold, in step order, named by its word as the plan writes it. The owner does the accepting step
-// in this release, so a key on it but owner would name an agent Legion does not run it in. A join
-// of the tester and the reviewer is held to the step causes as each of its steps is: its steps
-// after the implementer's, each role once, and the key owner on acceptance alone.
+// implementation, in step order; and every join, named by its word as the plan writes it, with
+// another reason where a role is outside runsTogether. Public joins are staged off, while the
+// stored engine still needs that role policy. The owner does the accepting step in this release,
+// so a key on it but owner would name an agent Legion does not run it in.
 func stepReasons(t Task, d Deployment, found *reasons) {
 	firstAt := map[string]int{}
 	var roles []string // each role once, in the order of its first step
@@ -700,6 +701,10 @@ func stepReasons(t Task, d Deployment, found *reasons) {
 		}
 	}
 	for _, j := range joins(t.Steps) {
+		found.yet(joinOff, t.ID, func() string {
+			return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d.",
+				t.ID, quoted(j.word()), j.at, j.last())
+		})
 		if slices.ContainsFunc(j.steps, func(step Step) bool { return !runsTogether[step.Role] }) {
 			found.yet(joinRole, t.ID, func() string {
 				return fmt.Sprintf("task %s runs the steps %s together, at steps %d to %d, and this release runs together the steps of the tester and the reviewer alone.",

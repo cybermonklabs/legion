@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -81,9 +82,17 @@ func TestOwnerStepsWalkWaitsForBothJoinedReports(t *testing.T) {
 	} {
 		r.on(r.issues[i].key)
 		t.Logf("%s: %s", r.key, tc.name)
-		if tc.steps[2] == "reviewer" {
-			r.givePlan("planner", "implementer", "reviewer+tester", "acceptance:owner")
+		version := record.PlanVersion{Issue: r.key, Generation: 1, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: r.key, Generation: 1, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+			StepsByDefault: true, State: record.TaskWaiting}
+		reviewerFirst := tc.steps[2] == "reviewer"
+		if reviewerFirst {
+			version.Version, version.Source, version.GivenBy = 1, record.PlanSourceOwner, r.token(claim.RoleArchitect)
+			version.ArtifactID = r.document("plan.md", planOf("planner", "implementer", "reviewer+tester", "acceptance:owner"))
+			task.Task, task.PlanVersion, task.StepsByDefault = "a", 1, false
+			task.BlockText = "Make the change the issue asks for."
 		}
+		seedStoredReviewJoin(t, r.st.Pool(), version, task, reviewerFirst)
 		r.openGate(phase.Planning)
 		answers := []stepAnswer{answerPass, answerPass, answerPass, answerPass}
 		answers[tc.fail] = answerFail

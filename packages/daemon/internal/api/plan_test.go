@@ -1042,3 +1042,35 @@ func TestEachPlanThisReleaseDoesNotCarryOutYetIsRefused(t *testing.T) {
 		t.Fatalf("refused registrations recorded %#v, want nothing", got)
 	}
 }
+
+func TestRegisterPlanRefusesAJoinUntilJoinsAreEnabled(t *testing.T) {
+	if os.Getenv("LEGION_TEST_PG_DSN") == "" {
+		t.Fatal("LEGION_TEST_PG_DSN is required for the staged registration proof")
+	}
+	for _, joined := range []string{"tester+reviewer", "reviewer+tester"} {
+		t.Run(joined, func(t *testing.T) {
+			w := newPlanWorld(t, true)
+			w.h.handoffs.givePlan(childDoc, 1, taskBlock("a", "implementer "+joined+" acceptance:owner"))
+			reason := "task a runs the steps " + joined + " together, at steps 2 to 3. This release of Legion does not carry it out yet."
+			assertPlanRefused(t, registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 1),
+				PlanReason{Task: "a", Reason: reason})
+			if versions, tasks := w.versionsOf(t, 1), w.tasksOf(t, 1); len(versions) != 0 || len(tasks) != 0 {
+				t.Fatalf("refused joined plan persisted versions %+v and tasks %v, want neither", versions, tasks)
+			}
+
+			serial := "implementer " + strings.ReplaceAll(joined, "+", " ") + " acceptance:owner"
+			w.h.handoffs.givePlan(childDoc, 2, taskBlock("a", serial))
+			answer := registerPlan(w.h, w.root.grant(t), "LEGION-209", childDoc, 2)
+			if answer.Code != http.StatusOK {
+				t.Fatalf("otherwise identical serial plan = %d %s, want 200", answer.Code, answer.Body)
+			}
+			wantVersions := []versionRow{ownersVersion(2, w.root)}
+			if got := w.versionsOf(t, 1); !reflect.DeepEqual(got, wantVersions) {
+				t.Fatalf("accepted serial plan versions = %+v, want %+v persisted", got, wantVersions)
+			}
+			if got := w.tasksOf(t, 1); !slices.Equal(got, []string{"a"}) {
+				t.Fatalf("accepted serial plan tasks = %v, want task a persisted", got)
+			}
+		})
+	}
+}

@@ -138,12 +138,10 @@ func projectField(key string, project Project) string {
 }
 
 // defaultStepWords is `default_steps` for a project that names none, as the file would write it:
-// the planner, the implementer, the tester and reviewer joined with `+` (plan.Step.Together),
-// and the owner's acceptance. The join stands in testing. Each worker's task names its own step's
-// phase. A new run merges next, with the retro beside the merge and no retro phase.
-// This is the one definition of the default steps. A run with no plan rows walks the five steps
-// of the release before instead, the tester before the reviewer (the workflow's todaysSteps).
-var defaultStepWords = []string{"planner", "implementer", "tester+reviewer", "acceptance:owner"}
+// the planner, implementer, tester, reviewer and owner's acceptance, one step after another.
+// A new run merges next, with the retro beside the merge and no retro phase.
+// This is the one definition of the default steps.
+var defaultStepWords = []string{"planner", "implementer", "tester", "reviewer", "acceptance:owner"}
 
 // unsetDefaultSteps is defaultStepWords read as steps, once.
 var unsetDefaultSteps = func() []plan.Step {
@@ -405,7 +403,7 @@ func readProject(value *yaml.Node, key string) (Project, []string, error) {
 // grammar (roleWordShape) fits the plan's word for each (plan's nameWord), so the entry is the
 // steps it names. The loader then holds the list to the checks a plan of the one task `default`
 // with those steps passes against Legion's own roles (plan.Refusals), so the steps a task with
-// none runs are steps this release carries out, a join among them. A list that is no list of
+// none runs are steps this release carries out. A list that is no list of
 // non-empty strings, or that names no step, is refused naming the key (readStrings, then the empty
 // list); an entry of white space alone, one of more than one word, or one with a role or key that
 // is no word of the role grammar, a `+` that joins no two steps among them, is refused by its

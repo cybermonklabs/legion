@@ -1,16 +1,16 @@
 package api
 
-// 20261206090929 joined-step-reports: the tester and reviewer steps joined with + start together
+// 20261206090929 joined-step-reports: stored tester and reviewer steps joined with + start together
 // on one head. POST /legion/v1/handoff/complete takes each running step's report at the join's
 // standing phase, keeping the step's own role, handoff word and report. One report moves nothing:
 // both reports must name the current pull request head before the task advances or returns once
 // with both reports. A stale report restarts only that step, discarding its stale return target.
 // A tester's failure alone counts no review round; a request for changes counts one.
 //
-// Settings.default_steps accepts tester+reviewer and reviewer+tester, with or without a following
-// acceptance:owner step. New default runs join tester+reviewer. Stored plans keep their recorded
-// order, including old sequential runs and the no-plan-rows fallback. Unsupported joins remain
-// refused; no previously accepted grammar becomes invalid.
+// Public plan registration and default_steps loading refuse every join through plan.Refusals.
+// New default runs keep planner implementer tester reviewer acceptance:owner, in that order.
+// The parser and serialized grammar still represent joins. Stored plans keep their recorded
+// order, including joined runs, old sequential runs and the no-plan-rows fallback.
 //
 // No request or response field changes, and the entry adds no served table row. Completion still
 // answers HandoffCompleteResponse's empty object. Each Dispatch plan record writes one word per

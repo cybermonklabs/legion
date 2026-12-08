@@ -689,10 +689,9 @@ func (a newsModelAmbiguity) String() string {
 }
 
 // newsModel is one seed's run: the rig, the machines' clock, the two rows and their claims, and
-// what the model says of the gate and of each run. joined says the child walks this release's
-// default steps, whose tester and reviewer start together (`tester+reviewer`), and false the
-// release before's, `planner implementer tester reviewer acceptance:owner`, whose reviewer enters
-// after the tester's pass (newNewsModel).
+// what the model says of the gate and of each run. joined says each new child generation receives
+// stored tester+reviewer rows, and false says it walks serial steps, whose reviewer enters after
+// the tester's pass. The initial no-plan-row run is unchanged in both arms.
 type newsModel struct {
 	t      *testing.T
 	seed   int64
@@ -809,16 +808,12 @@ func (m *newsModel) toldRows() map[record.ToldKey]record.DesignTold {
 // own, at 4 (record.Store.BaselineAgentTold: no step of its task ran before it), and the tester has none.
 // The child's tester and the root's architect have no claim until a step starts one. The review
 // history names, for each version, the one below it: every version of a run is approved when it is
-// saved. Where joined is false, the engine's default steps are the release before's
-// (newsModelStepsBefore), so each run of the child that a re-entry starts walks the tester before
-// the reviewer, whose entry writes its record from the tester's after the tester's turn; where it is
-// true, they are this release's, whose join starts the tester and the reviewer together.
+// saved. The engine keeps serial defaults in both arms. The joined arm seeds each next child
+// generation's expanded stored plan before re-entry starts it; no public input accepts a join.
+// The serial arm's reviewer enters after the tester's pass, inheriting the tester's credit.
 func newNewsModel(t *testing.T, seed int64, joined bool) *newsModel {
 	t.Helper()
-	var defaults []stepplan.Step
-	if !joined {
-		defaults = newsModelStepsBefore
-	}
+	defaults := newsModelStepsBefore
 	r := newNewsPathRigOn(t, defaults, 4, pathMember{key: pathRoot, at: phase.Implementing},
 		pathMember{key: pathChild, parent: pathRoot, at: phase.Testing})
 	r.told(pathRoot, record.AudienceHolder, 4)

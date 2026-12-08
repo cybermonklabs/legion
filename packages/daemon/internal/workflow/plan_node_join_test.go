@@ -4,14 +4,13 @@ import (
 	"slices"
 	"testing"
 
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-// The plan node of a run whose steps join the tester and the reviewer, the default steps of this
-// release, names each step by its own word (plan.Words), one word for each place, and no word with
-// `+`: a Dispatch of the release before takes it, so the daemon can deploy before Dispatch, and a
+// The plan node of a run whose stored steps join the tester and the reviewer names each step by
+// its own word (plan.Words), one word for each place, and no word with `+`: a Dispatch of the
+// release before takes it, so the daemon can deploy before Dispatch, and a
 // Dispatch of this release takes it too. The join stays in the store (record.PlanStep.Together),
 // and the words with `+` are plan.Written's, which this node does not write. The fault it catches
 // is a node that writes the joined word, which a Dispatch of the release before refuses for good,
@@ -19,7 +18,16 @@ import (
 func TestThePlanNodeNamesEachStepOfAJoinByItsOwnWord(t *testing.T) {
 	t.Parallel()
 	issue := record.Issue{Key: "LEGION-208", Generation: 1}
-	steps := planSteps(record.BuiltinDeployment, issue.Key, issue.Generation, defaultTask, config.Project{}.RunsByDefault())
+	steps := []record.PlanStep{
+		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
+		{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
+		{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+	}
+	for i := range steps {
+		steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = issue.Key, issue.Generation, defaultTask, i+1
+	}
 	if joined := slices.IndexFunc(steps, func(step record.PlanStep) bool { return step.Together }); joined < 0 {
 		t.Fatalf("the default steps' rows %+v hold no step run together with the step before it: the fixture holds no join", steps)
 	}

@@ -72,7 +72,8 @@
 -- database stopped, in a rollback to a release that does not hold this migration, through
 -- psql '<postgres_dsn>' -X -v ON_ERROR_STOP=1. A rollback runs the newer releases' ways back first,
 -- whatever their stamps: 20261203095600_join_reports and 20261203062644_plan_step_together, which
--- stand below it and ship after it, then 20261203182606_release_suspends_claims, then
+-- stand below it and ship after it, then 20261206053940_sign_off_wake only when the rollback runs
+-- that recorded migration's way back, then 20261203182606_release_suspends_claims, then
 -- 20261203182604_pod_resume_claim, then 20261203131223_step_suspension_and_delivery_agent, where
 -- the rollback runs them, since their releases reached main later, and then
 -- 20261207001429_production_check_of_each_merge, which stands above it; this one runs next, before

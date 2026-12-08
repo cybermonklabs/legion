@@ -249,7 +249,7 @@ every issue beneath it has left the workflow. Where the project opens a producti
 also waits for that check to pass. That check runs in the tester's own session, on the pull request,
 and asks nothing of you. Your acceptance comes before the merge where the issue's task holds your
 step `acceptance:owner`: the pass of the step before it moves the issue to `accepting` (in the
-default steps, the tester's pass and the reviewer's approval of one head, which the join of the two waits for). That step's notice of it comes to you for the root, and
+default steps, the reviewer's approval). That step's notice of it comes to you for the root, and
 for another issue when neither its own architect nor an architect between it and the root holds its
 role. You then read `dispatch results --issue <issue>` at the head that step passed, the tester's
 handoff where a tester step comes before yours, and the reviewer's approval of the head by SHA

@@ -529,22 +529,29 @@ const testerVerdictLabel = "Tester's verdict"
 // changes_requested, as the reviewer's phases row keeps it (record.ReviewDecision.State).
 const reviewerVerdictLabel = "Reviewer's verdict"
 
-// start starts what a move of issue into the phase it now stands in starts, from being the phase
-// the move left. Its callers are the transition, the return out of awaiting_children
-// (ReturnFromChildren), the start of each ready task at its first step (startReady), the start
-// again of a stopped task there (startAtFirstStep), the start of a retro held for children
-// (StartHeldRetro) and the hand-on of a freed agent (handOn), so a move into a phase starts the
-// same things whichever makes it: a held accepting whose pull request merged during the wait goes
-// back on today's path into accepting.
+// start is startWith with no mark of its caller's.
+func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+	return e.startWith(ctx, tx, s, role, begun, startMarks{})
+}
+
+// startWith starts what a move of issue into the phase it now stands in starts, from being the
+// phase the move left, with marks, its caller's beside the round's sentences every start of a step
+// carries (startMarks.roundNamed). Its callers are startMove, for the transition and the release of
+// a retro held for children (StartHeldRetro), and, through start with no mark, the return out of
+// awaiting_children (ReturnFromChildren), the start of each ready task at its first step
+// (startReady), the start again of a stopped task there (startAtFirstStep) and the hand-on of a
+// freed agent (handOn), so a move into a phase starts the same things whichever makes it: a held
+// accepting whose pull request merged during the wait goes back on today's path into accepting.
 //
 // A phase worker, role, is started on work, the task composed for it, in a start stamped with that
 // phase and with the entry it raises for that role (enter), which keeps work as the task the role
 // was given for that entry and answers the text the worker is sent: work with the daemon's
 // decorations of a send, the base-merge sentence of a testing task of a parent and the reviewer's
-// round sentences. Its start carries one mark, that what it sends, the task enter stored, holds
-// the round's sentences already (startMarks.roundNamed), and no other, a fresh session among
-// them: the operator's `legion claims retry --fresh-session` reaches a retry of a held phase
-// (restart) and never a transition's start.
+// round sentences. Its start carries the mark that what it sends, the task enter stored, holds
+// the round's sentences already (startMarks.roundNamed), and, from startMove alone, the mark of
+// the owner's sign-off; no other, a fresh session among them: the operator's
+// `legion claims retry --fresh-session` reaches a retry of a held phase (restart) and never a
+// transition's start.
 // begun says how the entry is raised, from the phase the move into that phase left
 // (record.WaitedStart.StepWaitFrom) and whether that move was a move back (StartMovedBack), each
 // the caller's, since the issue record already names the phase it moved into by the time a start
@@ -582,7 +589,8 @@ const reviewerVerdictLabel = "Reviewer's verdict"
 // after the wait, which the settle makes once the agent is free (handOnAgents), raises the entry
 // and tells the task this start would have, through this function again. A plan of one task never
 // waits: no other task holds its agent. A run with no plan rows names no agent, and passes no
-// agent's check.
+// agent's check. The start after the wait carries no mark of its caller's; the merge never waits
+// for its agent (Walk.stepAt holds no step of it), so the sign-off's mark is never lost there.
 //
 // The start names the person's re-admission that produced it (startMarks.readmission), which
 // resets each claim it reaches once: the one begun keeps
@@ -599,9 +607,10 @@ const reviewerVerdictLabel = "Reviewer's verdict"
 // role of the join's first step, and each later step starts on its own view of s (stepView), as
 // its own role, with its role's handoff cleared as the transition clears the first's
 // (clearHandoff), so no report of an earlier round stands for it. Each of them names the
-// re-admission begun keeps, so each claim the join reaches resets once. They wait for their agents
-// as one: where the agent of any of them is busy, the join waits, and the hand-on starts it whole.
-func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+// re-admission begun keeps, so each claim the join reaches resets once, and carries marks.
+// They wait for their agents as one: where the agent of any of them is busy, the join waits, and
+// the hand-on starts it whole.
+func (e *Engine) startWith(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	if role == "" {
 		return nil
 	}
@@ -635,7 +644,7 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 				return err
 			}
 		}
-		if err := e.startOne(ctx, tx, step, stepRole, told); err != nil {
+		if err := e.startOne(ctx, tx, step, stepRole, told, marks); err != nil {
 			return err
 		}
 	}
@@ -644,8 +653,8 @@ func (e *Engine) start(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.R
 
 // startOne starts role's worker on the step s's copy stands in, which waits for no agent: the
 // entry it raises (enter), with the task composed from where the work stands and begun
-// (startTaskOf), and the start that sends it (started).
-func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart) error {
+// (startTaskOf), and the start that sends it (started) with marks, startWith's.
+func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role claim.Role, begun record.WaitedStart, marks startMarks) error {
 	at, err := e.standingPart(ctx, tx, s, nil)
 	if err != nil {
 		return err
@@ -654,7 +663,7 @@ func (e *Engine) startOne(ctx context.Context, tx pgx.Tx, s TaskScope, role clai
 	if err != nil {
 		return err
 	}
-	marks := startMarks{roundNamed: true, readmission: begun.Readmission}
+	marks.roundNamed, marks.readmission = true, begun.Readmission
 	if marks.readmission == nil && begun.StepWaitFrom == phase.Admitted {
 		marks.readmission = s.issue.Readmitted()
 	}
@@ -1198,6 +1207,10 @@ type startMarks struct {
 	// raising the entry it hands (enter), and the held phase's retry, which an architect's or an
 	// operator's own request brings (restart).
 	reasserts bool
+	// afterSignOff marks the first move into merging after an owner sign-off (followsSignOff,
+	// record.SuperviseRequest.AfterSignOff). It belongs to that move, not to every start while
+	// the task stays in merging.
+	afterSignOff bool
 	// workers is the issue's phases rows where the caller read them in this fact (the ready of a
 	// claim, sendOwedEntry), from which the start reads the claim of the worker it names
 	// (scopeWorkerNamed), nil for a start that reads them itself.
@@ -1341,7 +1354,8 @@ func startRequest(s TaskScope, role claim.Role, worker claim.Token, task string,
 	return record.SuperviseRequest{Op: "start", Tree: issue.Tree, Role: role, Claim: worker, Task: task, PlanTask: s.pullRequestTask(),
 		Generation: issue.GenerationOf("start", role), Phase: cmp.Or(s.join, issue.Phase), Entry: entry, ResendEntry: marks.resend,
 		ResumeTask: marks.resumeTask, RoundNamed: marks.roundNamed && role == claim.RoleReviewer, RuleResume: marks.ruleResume,
-		FreshSession: marks.freshSession, Agent: stepAgent(view.walk, view.issue), Readmission: marks.readmission}
+		FreshSession: marks.freshSession, AfterSignOff: marks.afterSignOff && role == claim.RoleMerger, Agent: stepAgent(view.walk, view.issue),
+		Readmission: marks.readmission}
 }
 
 // movement says whether a start of a phase worker is news of its issue, which startOrOwe marks

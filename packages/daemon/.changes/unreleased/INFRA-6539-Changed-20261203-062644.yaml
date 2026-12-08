@@ -1,8 +1,0 @@
-kind: Changed
-body: |-
-  A plan's `steps` and a project's `default_steps` can join two or more steps of one task with `+`, as `tester+reviewer`: each joined step keeps its own place and phase, marked as run together with the step before it. `register_plan` and `default_steps` take a join of the tester and the reviewer, and refuse every other join as one this release does not carry out yet. A join in which two steps name one key is refused in every release, naming the task, the join and the key.
-  The default steps are now `planner implementer tester+reviewer acceptance:owner`, and `legion config check` and the settings print a join as the file writes it. A run with no plan rows still walks the five steps of the release before, the tester before the reviewer. The plan record sent to Dispatch still names each step by its own word.
-  Migration `20261203062644_plan_step_together` adds `plan_steps.together`; its way back is in `docs/kubernetes.md` ("Rolling back the release whose owner's plan picks the steps") and its entry in `docs/rollbacks/`. A rollback writes each `default_steps` entry that joins steps as its steps, one entry each, since the release before refuses a `+`.
-time: 2026-12-03T06:26:44Z
-custom:
-    Issue: INFRA-6539

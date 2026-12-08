@@ -1,0 +1,63 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "specform",
+    srcs = [
+        "extract.go",
+        "footnotes.go",
+        "instructions.go",
+        "message.go",
+        "rings.go",
+        "rules.go",
+        "sentences.go",
+        "specform.go",
+        "terms.go",
+    ],
+    embedsrcs = ["instruction-verbs.txt"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/specform",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/specform/ste",
+        "//packages/envoy/internal/dispatch/text",
+        "@org_golang_x_text//cases",
+        "@org_golang_x_text//unicode/norm",
+    ],
+)
+
+go_test(
+    name = "specform_test",
+    srcs = [
+        "boundary_test.go",
+        "check_attributes_test.go",
+        "check_test.go",
+        "counted_work_test.go",
+        "extract_test.go",
+        "findings_test.go",
+        "listing_test.go",
+        "path_class_red_test.go",
+        "procedure_test.go",
+        "race_disabled_test.go",
+        "race_enabled_test.go",
+        "reader_test.go",
+        "remote_target_test.go",
+        "sentences_test.go",
+        "specform_test.go",
+        "terms_test.go",
+        "visible_test.go",
+        "work_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":specform"],
+    # Its tests run the host go, with the runner's module cache.
+    tags = [
+        "no-sandbox",
+        "requires-network",
+    ],  # keep
+    deps = [
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "//packages/envoy/internal/dispatch/text",
+        "//packages/envoy/internal/testwait",
+        "@com_github_reearth_ygo//crdt",
+    ],
+)

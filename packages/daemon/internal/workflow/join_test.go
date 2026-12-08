@@ -18,10 +18,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/reviewround"
 )
 
-// joinRoot is LEGION-208 on the default steps of a project that names none (planner, implementer,
-// tester+reviewer, acceptance:owner; seedDefaultPlan), its pull request #42 open at headOne and its
-// reviewer's claim recording the session ses-reviewer, moved through its planner into
-// implementing, on engine, where the next fact is the implementer's report.
+// joinRoot is LEGION-208 on explicitly stored planner implementer tester+reviewer
+// acceptance:owner steps, its pull request #42 open at headOne and its reviewer's claim recording
+// the session ses-reviewer, moved through its planner into implementing, on engine, where the
+// next fact is the implementer's report.
 func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	t.Helper()
 	pool := migratedPool(t)
@@ -32,7 +32,7 @@ func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 	seedTreeLifecycle(t, pool, root.Key)
 	seedPR(t, pool, record.PullRequest{State: record.PullRequestOpen, Issue: root.Key, Repo: "sjawhar/legion", Number: 42,
 		Branch: claim.IssueBranch(root.Key), HeadSHA: headOne, Failing: []string{}})
-	seedDefaultPlan(t, pool, root.Key, root.Generation)
+	seedJoinedDefaultPlan(t, pool, root.Key, root.Generation)
 	seedClaimSession(t, pool, reviewClaim, "ses-reviewer")
 	move(t, pool, engine, root.Key, TriggerGateOpened, record.TaskPlace{}, record.PhaseRow{})
 	move(t, pool, engine, root.Key, TriggerPlannerCompleted, record.TaskPlace{}, record.PhaseRow{})
@@ -40,6 +40,28 @@ func joinRoot(t *testing.T) (*pgxpool.Pool, *Engine, record.Issue) {
 		t.Fatalf("%s stands in %s after its planner, want implementing", root.Key, got.Phase)
 	}
 	return pool, engine, root
+}
+
+// seedJoinedDefaultPlan writes a stored join without passing through public plan registration.
+// The real default fixture stays tied to the serial project default.
+func seedJoinedDefaultPlan(t *testing.T, pool *pgxpool.Pool, key string, generation uint64) {
+	t.Helper()
+	version := record.PlanVersion{Issue: key, Generation: generation, Source: record.PlanSourceDefault, GivenAt: stepClock}
+	task := record.PlanTask{Issue: key, Generation: generation, Task: plan.DefaultTask, BlockText: "The project's default steps.",
+		StepsByDefault: true, State: record.TaskWaiting}
+	steps := []record.PlanStep{
+		{Role: "planner", Type: plan.TypePlanning, Agent: "planner"},
+		{Role: "implementer", Type: plan.TypeImplementation, Agent: "implementer"},
+		{Role: "tester", Type: plan.TypeTesting, Agent: "tester"},
+		{Role: "reviewer", Type: plan.TypeReview, Agent: "reviewer", Together: true},
+		{Role: "acceptance", Type: plan.TypeReview, AgentKey: "owner"},
+	}
+	for i := range steps {
+		steps[i].Issue, steps[i].Generation, steps[i].Task, steps[i].Position = key, generation, plan.DefaultTask, i+1
+	}
+	seedRecord(t, pool, func(tx pgx.Tx) error {
+		return record.NewStore().PutPlan(t.Context(), tx, version, []record.PlanTask{task}, steps)
+	})
 }
 
 // implementerPasses is the implementer's completion of key's implementing at head, with its
@@ -77,8 +99,8 @@ func runningRoles(t *testing.T, pool *pgxpool.Pool, engine *Engine, key string, 
 	return roles
 }
 
-// When the implementer's step passes at a head, on the default steps of this release, the tester
-// and the reviewer both start on that head, in the move of the implementer's pass: each start names
+// When the implementer's step passes at a head on the stored joined steps, the tester and the
+// reviewer both start on that head, in the move of the implementer's pass: each start names
 // the join's phase, testing, and each task names the head as the implementer's handoff commit,
 // and the reviewer's task names the commit its last run read. While the tester runs, the reviewer
 // runs beside it, and neither waits for the other: the reviewer's start needs no tester pass, and

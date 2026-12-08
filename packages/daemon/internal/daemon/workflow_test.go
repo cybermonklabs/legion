@@ -51,7 +51,7 @@ func TestLingerHoursReachesTheEngineAsItsDuration(t *testing.T) {
 // The engine runs the default steps of its own project (`projects.<KEY>.default_steps`, read
 // through config.Project.RunsByDefault): the steps an issue whose owner gives no plan stores at its
 // first step. A project that names none runs today's line up to the owner's acceptance, the tester
-// and the reviewer joined.
+// before the reviewer.
 func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 	t.Parallel()
 	steps := []planwords.Step{{Role: "implementer"}, {Role: "reviewer"}}
@@ -60,9 +60,9 @@ func TestTheProjectsDefaultStepsReachTheEngine(t *testing.T) {
 		t.Fatalf("the engine's default steps = %+v, want DEMO's %+v", got, steps)
 	}
 	cfg.Project = "ACME"
-	want := []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer", Together: true}, {Role: "acceptance", Key: "owner"}}
+	want := []planwords.Step{{Role: "planner"}, {Role: "implementer"}, {Role: "tester"}, {Role: "reviewer"}, {Role: "acceptance", Key: "owner"}}
 	if got := engineConfig(cfg, "legion-reviewer[bot]", nil).DefaultSteps; !reflect.DeepEqual(got, want) {
-		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want today's line with the tester and the reviewer joined %+v", got, want)
+		t.Fatalf("the engine's default steps for ACME, which names none = %+v, want the five serial steps %+v", got, want)
 	}
 }
 

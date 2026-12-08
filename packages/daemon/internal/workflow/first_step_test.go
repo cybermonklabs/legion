@@ -14,8 +14,8 @@ import (
 
 // todaysStoredSteps is the steps of a project that names no default_steps, as the walk stores
 // them (stepsOfTask): today's line up to the owner's acceptance, each with the type of its role,
-// the reviewer's run together with the tester's.
-var todaysStoredSteps = []string{"planner/planning", "implementer/implementation", "tester/testing", "+reviewer/review", "acceptance:owner/review"}
+// the tester before the reviewer.
+var todaysStoredSteps = []string{"planner/planning", "implementer/implementation", "tester/testing", "reviewer/review", "acceptance:owner/review"}
 
 // engineRunningByDefault is returnEngine for a project whose default_steps are words
 // (config.Project.RunsByDefault, which the daemon wires as Config.DefaultSteps).

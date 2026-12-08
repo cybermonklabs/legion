@@ -513,6 +513,13 @@ func (m *newsModel) reenterChild(holder claim.Role) {
 	if child := readIssue(m.t, m.r.pool, pathChild); child.DispatchStatus != child.Status {
 		m.r.statusEvent(pathChild, child.Status)
 	}
+	if m.joined {
+		generation := m.childGen + 1
+		version := record.PlanVersion{Issue: pathChild, Generation: generation, Source: record.PlanSourceDefault, GivenAt: time.Now()}
+		task := record.PlanTask{Issue: pathChild, Generation: generation, Task: "default", BlockText: "The project's default steps.",
+			StepsByDefault: true, State: record.TaskWaiting}
+		seedStoredReviewJoin(m.t, m.r.pool, version, task, false)
+	}
 	m.r.reenter(pathChild)
 	m.childGen++
 	m.clear(m.child)
