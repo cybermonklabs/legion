@@ -315,13 +315,12 @@ func installProofPlugins(t *testing.T, root, work, home, profile, omp string) {
 		pack.Dir = root
 		tarball, err := pack.Output()
 		if err != nil {
-			// Output keeps the script's stderr on the error, which says why the pack failed.
-			var exit *exec.ExitError
-			detail := ""
-			if errors.As(err, &exit) {
-				detail = string(exit.Stderr)
+			// Output keeps the script's stderr in the exit error alone; it holds the cause.
+			var exited *exec.ExitError
+			if errors.As(err, &exited) {
+				t.Fatalf("pack %s: %v\n%s", pkg, err, exited.Stderr)
 			}
-			t.Fatalf("pack %s: %v\n%s", pkg, err, detail)
+			t.Fatalf("pack %s: %v", pkg, err)
 		}
 		dest := filepath.Join(work, pkg)
 		if err := os.MkdirAll(dest, 0o700); err != nil {
