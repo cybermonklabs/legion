@@ -2,9 +2,11 @@ kind: Fixed
 body: |-
   Both Markdown writers join code-span lines matched by the browser writer's `atBreak` patterns.
   This keeps the code in its paragraph at the top level, in a quote, a list item or a footnote.
-  The browser writer also joins a matching line after another match or a CRLF, rather than
-  skipping it. Code holding a blank line is written as before. Stored renderings are written
-  again with renderer version 5.
+  The closing backticks count as part of a last line holding only spaces and tabs, so code that
+  ends in a line ending ends in a space, and three closing backticks no longer open a fenced code
+  block that takes the blocks after the code. The browser writer also joins a matching line after
+  another match or a CRLF, rather than skipping it. Code holding a blank line is written as
+  before. Stored renderings are written again with renderer version 5.
 time: 2026-12-07T21:33:54Z
 custom:
   Issue: pr7795

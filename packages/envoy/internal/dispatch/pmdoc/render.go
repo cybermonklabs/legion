@@ -26,7 +26,8 @@ import (
 // the renderer writes of it, and raises this number too.
 //
 // Version 5 writes a code span's line ending as a space where one of the browser editor's writer's
-// `atBreak` patterns matches the line after it (codeSpanAsWritten), as that writer does; version 4
+// `atBreak` patterns matches the line after it (codeSpanAsWritten), as that writer does, the span's
+// closing fence counting as text of a last line of spaces and tabs; version 4
 // wrote each such line ending as it was, and a line holding one HTML tag behind its containers'
 // prefix. Since version 4, each blank line between two items of a list is written once; versions 1
 // and 3 wrote two lines for each blank line they counted there, the first carrying its containers'

@@ -1,7 +1,8 @@
 /**
  * How the editor writes a code span's line endings. A line ending before a line matched by the
  * writer's `atBreak` patterns is written as a space, a CRLF as one space, and the span reads back
- * in its paragraph and its containers with a space at each matched line ending.
+ * in its paragraph and its containers with a space at each matched line ending. The span's closing
+ * fence counts as text of a last line of spaces and tabs, which the backtick pattern matches.
  * mdast-util-to-markdown's `inlineCode` scan skipped a line whose line ending a match took as
  * the character after its marker, and a line right after a CRLF it made one space; the root patch
  * of `mdast-util-to-markdown@2.1.2` decides each line ending from the last back instead, as Go's
@@ -109,6 +110,10 @@ type Row = [name: string, value: string, line: string, reads: string];
 const everywhere: Row[] = [
   ["a heading's marker", "b\n# c", "a `b # c`", "b # c"],
   ["a list item's marker", "b\n- c", "a `b - c`", "b - c"],
+  // The closing fence of three backticks, after the padding space, is the line after the last
+  // line ending, and would open a fenced code block there.
+  ["a backtick and two backticks before a last line ending", "`a``\n", "a ``` `a``  ```", "`a`` "],
+  ["a backtick and two backticks before a last CRLF", "`a``\r\n", "a ``` `a``  ```", "`a`` "],
 ];
 
 const inAQuote: Row[] = [
@@ -126,6 +131,8 @@ const atTheTopLevel: Row[] = [
   ["a pipe whose own line ending is joined", "b\n|\n| c", "a `b | | c`", "b | | c"],
   ["a number and a parenthesis", "b\n10) c", "a `b 10) c`", "b 10) c"],
   ["a number and a dot ending the code", "b\n1.", "a `b 1.`", "b 1."],
+  // The closing fence of one backtick is the line after the last line ending.
+  ["a last line ending", "a\n", "a `a `", "a "],
   ["a tag", "b\n<i>\nc", "a `b <i>\nc`", "b <i>\nc"],
   // The space written inside the padded fence is the character after the last `-`.
   ["a dash ending padded code", "`b\n-", "a `` `b - ``", "`b -"],

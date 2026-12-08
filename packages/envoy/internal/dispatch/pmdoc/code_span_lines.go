@@ -19,15 +19,23 @@ import "strings"
 // feed, `- c`), and a line whose own line ending is written as a space can come to match (`|`, a
 // line feed, `| c`).
 //
+// The span's closing fence counts as text of a later line: where only spaces and tabs stand between
+// the last line ending and the end of the text, the line after that line ending holds the fence
+// behind them (and behind the padding space, where the text is padded), and the backtick pattern
+// matches it. A fence of three backticks or more there would open a fenced code block, which ends
+// the paragraph with the span unclosed, so that line ending is written as a space, a CRLF as one
+// space, at the top level and in every container alike.
+//
 // Text holding a blank line - two line endings with only spaces and tabs between - is written as
 // it is, as this writer always wrote it, and the browser editor's writer writes it as it did before
 // that patch, so the two may write it otherwise.
 
 // codeSpanJoinsALine reports whether value, a code span's text, has a line ending the writer
 // writes as a space (codeSpanAsWritten): it holds no blank line, and a line after one of its line
-// endings opens with what joinsCodeLine matches. A line ending written as a space only ever makes
-// more of the text after it match (each after-set holding a line ending holds a space too), so a
-// text none of whose lines matches as it stands is written as it is.
+// endings opens with what joinsCodeLine matches, or is its last line and holds only spaces and
+// tabs, which the closing fence follows. A line ending written as a space only ever makes more of
+// the text after it match (each after-set holding a line ending holds a space too), so a text none
+// of whose lines matches as it stands is written as it is.
 func codeSpanJoinsALine(value string) bool {
 	first := strings.IndexAny(value, "\r\n")
 	if first < 0 {
@@ -84,10 +92,11 @@ func codeSpanAsWritten(value string) string {
 	return string(written[start:])
 }
 
-// joinsCodeLine reports whether line, the text of a code span after one of its line endings,
-// opens with what one of the browser editor's writer's `atBreak` patterns matches
+// joinsCodeLine reports whether line, the text of a code span after one of its line endings to the
+// text's end, opens with what one of the browser editor's writer's `atBreak` patterns matches
 // (codeSpanJoinsALine), the union of them all:
 //
+//   - nothing but spaces and tabs, which the span's closing fence follows, a run of backticks;
 //   - `#`, `=`, `>`, `[`, `_`, a backtick or `~`;
 //   - `*` before a space, tab, line ending or `*`;
 //   - `+` before a space, tab or line ending;
@@ -104,7 +113,7 @@ func codeSpanAsWritten(value string) string {
 func joinsCodeLine[T string | []byte](line T, blank, digits int, padded bool) bool {
 	at := blank
 	if at == len(line) {
-		return false
+		return true
 	}
 	switch line[at] {
 	case '#', '=', '>', '[', '_', '`', '~':

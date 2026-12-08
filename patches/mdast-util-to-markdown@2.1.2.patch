@@ -1,17 +1,19 @@
 diff --git a/lib/handle/inline-code.js b/lib/handle/inline-code.js
-index f2e99d5106908e80831febb6493327942ca416cd..eea6819310b650148aa8df0cd071b14675ceeb47 100644
+index f2e99d5106908e80831febb6493327942ca416cd..e1765870813caa291f041aee78cc76f6e115c4d7 100644
 --- a/lib/handle/inline-code.js
 +++ b/lib/handle/inline-code.js
-@@ -39,6 +39,19 @@ export function inlineCode(node, _, state) {
+@@ -39,6 +39,21 @@ export function inlineCode(node, _, state) {
    // We can’t escape characters in `inlineCode`, but because eols are
    // transformed to spaces when going from markdown to HTML anyway, we can swap
    // them out.
 +  //
 +  // legion: a value that holds a line ending and no blank line is written by
 +  // `joinUnsafeLines`, which decides each line ending once, from the last
-+  // back. The scan below skips a line whose line ending a match took as the
++  // back, and reads the closing fence after a last line of spaces and tabs.
++  // The scan below skips a line whose line ending a match took as the
 +  // character after its marker, and a line right after a CRLF it made one
-+  // space. A value holding a blank line is scanned below as it always was.
++  // space, and never sees the fence. A value holding a blank line is scanned
++  // below as it always was.
 +  if (
 +    /[\r\n]/.test(value) &&
 +    !/\n[\t ]*[\r\n]|\r(?:[\t ]+[\r\n]|\r)/.test(value)
@@ -22,7 +24,7 @@ index f2e99d5106908e80831febb6493327942ca416cd..eea6819310b650148aa8df0cd071b146
    while (++index < state.unsafe.length) {
      const pattern = state.unsafe[index]
      const expression = state.compilePattern(pattern)
-@@ -74,3 +87,78 @@ export function inlineCode(node, _, state) {
+@@ -74,3 +89,85 @@ export function inlineCode(node, _, state) {
  function inlineCodePeek() {
    return '`'
  }
@@ -35,9 +37,14 @@ index f2e99d5106908e80831febb6493327942ca416cd..eea6819310b650148aa8df0cd071b146
 + * as it is written: a line is joined though the match of the line above it
 + * read the line ending between them, and a line whose own line ending is made
 + * a space can come to match (a `|` before a joined line).
++ * The closing fence counts as text of the last line where only spaces and
++ * tabs stand between the last line ending and the end of `value` (the padding
++ * space among them): the fence is a run of backticks, which the backtick
++ * pattern matches, and which would open fenced code there at three or more.
 + * With no blank line, the spaces and tabs a pattern reads after a line ending
 + * stop before the next line ending, so a pattern reads no more than the line
-+ * after it and the first character of the line ending after that.
++ * after it and the first character after that: of the line ending after it,
++ * or of the closing fence.
 + *
 + * @param {string} value
 + * @param {State} state
@@ -75,11 +82,13 @@ index f2e99d5106908e80831febb6493327942ca416cd..eea6819310b650148aa8df0cd071b146
 +        : position
 +    const line =
 +      value.slice(position, following) +
-+      (following === value.length
-+        ? ''
-+        : followingJoined
++      (following < value.length
++        ? followingJoined
 +          ? ' '
-+          : value.charAt(following))
++          : value.charAt(following)
++        : /^[\t ]*$/.test(value.slice(position + 1))
++          ? '`'
++          : '')
 +    let joined = false
 +    index = -1
 +

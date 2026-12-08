@@ -4,13 +4,14 @@ import "testing"
 
 // A code span's line ending before a line that one of the browser editor's writer's `atBreak`
 // patterns matches - a heading's marker or a number sign before text, a list item's marker, a
-// quote's, a fence's, an HTML tag - is written as a space, a CRLF as one space, and the span reads
-// back in its paragraph and its containers with that space in its text. The browser editor's
-// writer writes each row of roundTrips as the same bytes
-// (packages/proof-editor/tests/code-span-lines.test.ts). That writer writes a code span's later
-// line in a container behind the container's prefix, and this one as a lazy continuation line, so
-// the rows that keep a line ending in a container are this writer's alone. Each row's bytes, and
-// the tree they read as, are given as they are, not derived from either writer.
+// quote's, a fence's, an HTML tag, the span's closing fence after a last line of spaces and tabs -
+// is written as a space, a CRLF as one space, and the span reads back in its paragraph and its
+// containers with that space in its text. The browser editor's writer writes each row of
+// roundTrips as the same bytes (packages/proof-editor/tests/code-span-lines.test.ts). That writer
+// writes a code span's later line in a container behind the container's prefix, and this one as a
+// lazy continuation line, so the rows that keep a line ending in a container are this writer's
+// alone. Each row's bytes, and the tree they read as, are given as they are, not derived from
+// either writer.
 func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	t.Parallel()
 	text := func(value string) *Node { return &Node{Type: "text", Text: value} }
@@ -62,6 +63,10 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 	everywhere := []spanRow{
 		{"a heading's marker", "b\n# c", "a `b # c`", "b # c"},
 		{"a list item's marker", "b\n- c", "a `b - c`", "b - c"},
+		// The closing fence of three backticks, after the padding space, is the line after the last
+		// line ending, and would open a fenced code block there.
+		{"a backtick and two backticks before a last line ending", "`a``\n", "a ``` `a``  ```", "`a`` "},
+		{"a backtick and two backticks before a last CRLF", "`a``\r\n", "a ``` `a``  ```", "`a`` "},
 	}
 	type placedSpan struct {
 		place spanPlace
@@ -89,6 +94,8 @@ func TestCodeSpanUnsafeLinesRoundTrip(t *testing.T) {
 		{"a pipe whose own line ending is joined", "b\n|\n| c", "a `b | | c`", "b | | c"},
 		{"a number and a parenthesis", "b\n10) c", "a `b 10) c`", "b 10) c"},
 		{"a number and a dot ending the code", "b\n1.", "a `b 1.`", "b 1."},
+		// The closing fence of one backtick is the line after the last line ending.
+		{"a last line ending", "a\n", "a `a `", "a "},
 		{"a tag", "b\n<i>\nc", "a `b <i>\nc`", "b <i>\nc"},
 		// The space written inside the padded fence is the character after the last `-`.
 		{"a dash ending padded code", "`b\n-", "a `` `b - ``", "`b -"},
