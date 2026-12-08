@@ -55,8 +55,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 		if !typed {
 			return true
 		}
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		id = nulAsReplacement(id)
+		id := nulAsReplacement(node.ID())
 		if id != "" {
 			if _, repeated := held[id]; repeated {
 				return true
@@ -64,7 +63,7 @@ func BlockPointers(tree *Node) []BlockPointer {
 			held[id] = struct{}{}
 		}
 		for _, name := range manifest.pointerAttributes[node.Type] {
-			refs, _ := stringSlice(node.Attrs[name])
+			refs, _ := node.Attrs.Block[name].([]string)
 			for _, ref := range refs {
 				target, canonical := text.CanonicalBlockRef(ref)
 				if !canonical {
@@ -280,8 +279,7 @@ func issueTies(tree *Node) []issueTie {
 		if !typed {
 			return true
 		}
-		id, _ := node.Attrs[BlockIDAttr].(string)
-		id = nulAsReplacement(id)
+		id := nulAsReplacement(node.ID())
 		if id != "" {
 			if _, repeated := held[id]; repeated {
 				return true
@@ -291,12 +289,12 @@ func issueTies(tree *Node) []issueTie {
 		for _, attribute := range typ.Attributes {
 			switch {
 			case attribute.Kind == BlockAttributeBlockList && len(attribute.Targets) == 0:
-				values, _ := stringSlice(node.Attrs[attribute.Name])
+				values, _ := stringSlice(node.Attrs.Block[attribute.Name])
 				for _, value := range values {
 					ties = append(ties, issueTie{block: id, blockType: node.Type, attribute: attribute.Name, value: value})
 				}
 			case attribute.Kind == BlockAttributeAsk:
-				if value, _ := node.Attrs[attribute.Name].(string); value != "" {
+				if value, _ := node.Attrs.Block[attribute.Name].(string); value != "" {
 					ties = append(ties, issueTie{block: id, blockType: node.Type, attribute: attribute.Name, value: value, ask: true})
 				}
 			}

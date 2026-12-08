@@ -576,6 +576,9 @@ func (s *Server) reloadHeld(t testing.TB, srv *natsserver.Server, opts *natsserv
 	t.Helper()
 	for {
 		release, err := s.relay.hold(t, end)
+		// barrier and awaitServed fail t when end comes, which ends this goroutine before the
+		// release below; this one runs then, and is a no-op after it (sync.OnceFunc).
+		defer release()
 		if err == nil {
 			err = s.relay.barrier(t, end)
 		}
@@ -1511,7 +1514,7 @@ func RequestTimeout(t testing.TB) jetstream.JetStreamOpt {
 // is then still ended by the binary's own -timeout. The same wait is the default expiry of a pull
 // subscription's Fetch and the time a KV watcher waits for its initial values, so neither ends
 // early either. A wait that sends a request again when it draws no answer bounds each send by
-// readWait instead (Connect, awaitInfo, awaitBucketOn): with this option a send the server never
+// readWait instead (Connect, awaitInfo, awaitStreamOn): with this option a send the server never
 // answers would hold that wait until its end. openKeyValue's open of a KV handle runs on the
 // JetStream context the handle keeps, one with this option, so it bounds by readWait its wait for
 // each open's answer instead.

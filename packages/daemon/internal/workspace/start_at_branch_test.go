@@ -184,6 +184,39 @@ func TestStartAtBranchMovesTheWorkingCopyToTheMovedBranch(t *testing.T) {
 	}
 }
 
+// A bookmark or a tag named with the branch's commit id, on another commit, takes no part in the
+// start: jj reads a bare word as a tag or a bookmark before it reads it as a commit id. Here the ref
+// stands on main's commit before the squash merge, an ancestor of the branch's commit M, which is
+// main's head after the merge. The start moves the working copy onto M and answers that the base
+// holds nothing M does not (BehindBase false), as it does with no such ref.
+func TestStartAtBranchStartsAtTheBranchsCommitNotARefNamedWithItsID(t *testing.T) {
+	t.Parallel()
+	for _, ref := range []string{"bookmark", "tag"} {
+		t.Run(ref, func(t *testing.T) {
+			t.Parallel()
+			f := newBranchFixture(t)
+			old := f.workingCopy()
+			below := f.read("main")
+			merged := f.squashMerge()
+			f.inWorkspace(ref, "set", merged, "-r", below)
+			if got := f.read(merged); got != below {
+				t.Fatalf("a bare %s reads as %q, want the %s's commit %s", merged, got, ref, below)
+			}
+
+			started, err := f.start()
+			if err != nil {
+				t.Fatalf("StartAtBranch: %v", err)
+			}
+			if want := (runtime.StartedAt{Moved: true, From: old, At: merged}); started != want {
+				t.Errorf("StartAtBranch = %+v, want %+v", started, want)
+			}
+			if got := f.read("parents(@)"); got != merged {
+				t.Errorf("the working copy's parents are %q, want main's head %s, not the %s's commit %s", got, merged, ref, below)
+			}
+		})
+	}
+}
+
 // A move leaves the old working copy as no working copy, and the idle release and the pod update
 // round count only work a working copy or a bookmark reaches (WorkRevset). So a working copy that
 // reaches work no bookmark and no tag holds is refused with that work and its ways out, and does

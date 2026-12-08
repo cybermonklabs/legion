@@ -1,9 +1,11 @@
 # A CI job's result, and its read
 
-These two calls are part of the `dispatch` command, which the package's
-[README](../README.md) ("The `dispatch` command") describes. Each Go test job that `ci.yaml` runs
-makes the first, `dispatch result`, through `.github/actions/dispatch-results` ("A job's own
-GitHub Actions token", below).
+These calls, `dispatch result --project`, and `dispatch results` with `--project` or `--issue`,
+are part of the `dispatch` command, which the package's [README](../README.md)
+("The `dispatch` command") describes. Each job of `ci.yaml` that uploads go test events runs
+`.github/actions/dispatch-results`, which makes `dispatch result --project` for each check that
+names the job ("A job's own GitHub Actions token", below). The one exception is
+`formal-models-legs`: it uploads the Go test events of its model report and has no results step.
 
 `dispatch result --project <KEY> --check <id> --verdict pass|fail|could_not_run --commit <sha>`
 is a CI job's record of its result of a check of the spec files, and the one call that is no
@@ -85,9 +87,10 @@ write may be stored, so it is asked again under its key within the bound, and en
 `{"write_outcome_unknown":"<code>"}` when no answer settles it. A call that Dispatch's check of
 the run's token
 (`429 BROKER_TOKEN_RATE_LIMITED`, `503 BROKER_UNAVAILABLE`, `tokenNotChecked`) turns away before
-anything is stored is asked again after the answer's `Retry-After`, or a second. Every CI write
-reaches Dispatch from a broker pod's address, so the jobs that write at one time share that
-check's bucket of the address. The whole call has one bound, 60 s from its start
+anything is stored is asked again after the answer's `Retry-After`, or a second.
+Broker-proxied CI writes reach Dispatch from a broker pod's address, so concurrent jobs using
+that proxy share the check's address bucket; jobs presenting their own GitHub Actions token
+post directly. The whole call has one bound, 60 s from its start
 (`SPEC_CHECK_RESULT_BOUND_MS` in `@legion/contracts`): one timeout, made where the call starts, is
 the signal every await of it runs under (`ResultBound`). The write
 client's deadline is that signal, its asks again under the key and the command's rounds start no
@@ -120,6 +123,14 @@ the outcome, with a refusal's code and reason or a recorded read's count of resu
 of the read, or one line that says no read is recorded; with `--json` it prints the `run_reads`
 array as JSON (or a one-line notice when an older Dispatch build answered no `run_reads`, in text
 and with `--json` alike).
+`dispatch results --issue <KEY>` escapes each line it prints (`escapeLineText` in
+`dispatch-commands/check-results.ts`): each character `printable` escapes as `\n`, `\uXXXX` or
+`\u{X…}`, and the `[` of every `##[` as `\x5b`. So a result's reading, a CI run's output among
+them, is one line, its line breaks written as `\n`, and no line of it names a workflow command
+or reads as a line of the command's own, such as another check's head line or an
+`A pass stands:` line. A result whose `not_counted` says why it counts for nothing prints
+`It counts for nothing: <reason>` under its reading. The `--json` forms of `dispatch results`
+print by the rule in JSON's escapes (`printableJson`).
 
 ## A run Dispatch reads
 
@@ -151,14 +162,16 @@ what Dispatch answers of each read it recorded.
 
 `.github/actions/dispatch-results`, a step at the end of a job, just before its ci-ok report
 step, asks GitHub for the job's own OIDC token, for the audience Dispatch's results route takes
-(Dispatch's `DISPATCH_RESULTS_OIDC_AUDIENCE`, else Dispatch's own URL), and gives it to each
+(Dispatch's resolved canonical URL or a `DISPATCH_SERVED_ORIGINS` entry, never a
+`DISPATCH_FORMER_ORIGINS` entry), and gives it to each
 `dispatch result --project` that `cmd/ci-report` runs as `DISPATCH_RESULTS_TOKEN`. The command
 presents it as `Bearer <token>`, and Dispatch's results route takes it for a `pull_request`, a
 `merge_group` or a `schedule` run of `ci.yaml`, or a `pull_request_review` run of
 `large-pr-lanes.yaml`, which runs a large pull request's slow jobs of `ci.yaml` at its approval:
 it holds the result to the token's check run, its `head_sha` the result's commit, and to the
-checks whose job that check run's name maps to. The
-action's own description says what it reads and when it joins no network and writes nothing.
+checks whose job that check run's name maps to.
+A failed Tailscale join prints a notice and still runs the reporter against the configured URL.
+The action's own description says what it reads and when it joins no network and writes nothing.
 
 ## The Go producer and the broker's grant
 
@@ -184,6 +197,18 @@ The job needs `id-token: write` and the GitHub runner's `ACTIONS_ID_TOKEN_REQUES
 - `DISPATCH_URL`: the Dispatch HTTPS origin.
 
 A job whose runner writes its signed identity to a file can instead set `AGENT_SECRETS_MACHINE_TOKEN_FILE`. The Go identity source rereads it; no TypeScript metadata client trades this identity. Do not put a bearer, signing key or session login in the command's arguments. A personal `DISPATCH_TOKEN` is not a results credential and cannot replace the placeholder.
+
+The job must be written in the workflow the broker's result entry names, at the repository's default branch. The entry is `<repository>=<workflow path>=<workflow ref>=<ref pattern>=<project>=<person>` in `BROKER_EXCHANGE_RESULT_WORKFLOWS`, its workflow ref the default branch's, such as `refs/heads/main`, and the broker takes a run only where the job's `job_workflow_ref` is exactly that workflow at that ref and the run's `ref` matches the pattern. The workflow on the pushed branch calls it as a reusable workflow (the called file declares `on: workflow_call`):
+
+```yaml
+jobs:
+  results:
+    permissions:
+      id-token: write
+    uses: <owner>/<name>/.github/workflows/ci-results.yaml@main
+```
+
+A job written in the branch's own copy of that workflow, or in the copy at any other ref, is refused `invalid_request`, since a push to that ref changes it. The caller's `inputs` and `secrets` are the branch's to choose, so the called workflow takes none that decides what it records.
 
 The broker needs its result-workflow entry, the existing airlock proxy and certificate configuration, and a profile in its profiles file (`BROKER_PROFILES_FILE`) whose proxy block binds the actual Dispatch host and allows the results write:
 
