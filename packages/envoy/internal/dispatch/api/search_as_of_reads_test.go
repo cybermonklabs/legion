@@ -702,8 +702,8 @@ type cutReadsCorpus struct {
 // take one vector, nearer the query's than any other, before the vector indexes are built, and the
 // creating event of the comment of that project's first comment window becomes an edit's before
 // the keyword table's fill. It then fills the keyword table past the cut (fillTextVersionsPast),
-// builds the vector indexes again (asOfSyntheticFinish), vacuums and analyzes events and
-// search_text_versions, and records the embeddings project_key fill done.
+// builds the vector indexes again (asOfSyntheticFinish), records the embeddings project_key fill
+// done, then vacuums and analyzes every table so later vacuums cannot change index-only scans' reads.
 func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutReadsCorpus {
 	t.Helper()
 	ctx := t.Context()
@@ -746,12 +746,13 @@ func newCutReadsCorpus(t *testing.T, counts asOfSyntheticCounts, ties bool) cutR
 	}
 	fillTextVersionsPast(t, database, cut)
 	asOfSyntheticFinish(t, database, "128MB", 0)
-	for _, table := range []string{"events", "search_text_versions"} {
-		if _, err := database.Pool.Exec(ctx, "vacuum analyze public."+table); err != nil {
-			t.Fatalf("vacuum public.%s: %v", table, err)
-		}
-	}
 	recordEmbeddingProjectKeyFill(t, database, true)
+	// The meaning statements also read tables inherited from the template or written while
+	// deriving the corpus. Settle their visibility maps after the last write, before counting
+	// blocks: a later vacuum can otherwise remove an index-only scan's heap fetches.
+	if _, err := database.Pool.Exec(ctx, "vacuum analyze"); err != nil {
+		t.Fatalf("vacuum the corpus database: %v", err)
+	}
 	return cutReadsCorpus{database: database, cut: cut, project: project, issues: issues}
 }
 
