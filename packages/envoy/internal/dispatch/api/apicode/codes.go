@@ -353,6 +353,7 @@ var (
 	ParentContended       = both("PARENT_CONTENDED", http.StatusConflict)
 	ParentStatusConflict  = both("PARENT_STATUS_CONFLICT", http.StatusConflict)
 	StatusChangeInput     = both("STATUS_CHANGE_INPUT", http.StatusBadRequest)
+	StatusWriteInput      = both("STATUS_WRITE_INPUT", http.StatusBadRequest)
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden)
 	PauseArmed            = both("PAUSE_ARMED", http.StatusConflict)
 	PauseNotArmed         = both("PAUSE_NOT_ARMED", http.StatusNotFound)
@@ -361,6 +362,13 @@ var (
 	PossibleDuplicate     = both("POSSIBLE_DUPLICATE", http.StatusConflict)
 	PostDeleted           = both("POST_DELETED", http.StatusConflict)
 	PreconditionFailed    = both("PRECONDITION_FAILED", http.StatusConflict)
+	// WriteIDTaken refuses a marked status write (POST /api/v2/issues/{key}/status-writes) whose
+	// write_id an event already carries, on that issue or another: Dispatch stores a given UUID on
+	// at most one event (event_write_ids), so the write writes nothing. The Legion daemon names it
+	// too (packages/daemon/internal/dispatch/types.go, WriteIDTaken) and reads the issue's log for
+	// the event that carries its UUID, so the two spellings change together: no mechanism shares a
+	// value between the two Go modules.
+	WriteIDTaken = both("WRITE_ID_TAKEN", http.StatusConflict)
 	// PriorityChanged refuses a patch whose expected title or description is not the one the
 	// priority stores now: somebody else wrote it after the writer's edit began, and the patch
 	// would write over that change unseen (the api package's priorityChangedRefusal).

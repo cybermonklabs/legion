@@ -1134,7 +1134,12 @@ the body the same way, and a retry may succeed, since a proxy or a captive porta
 be got past. Before, its text was handed back as the route's answer, and `dispatch open-asks` read a
 portal's page as no asks at all. Such a 2xx reaches that advice only for a read, a `PUT` or a
 `DELETE`: a keyed write's 2xx, a `POST`'s or a `PATCH`'s, is read by its own table
-(`write-outcome.ts`), which says the write may have landed.
+(`write-outcome.ts`), which says the write may have landed. A 2xx such a read gets that carries
+`Content-Disposition: attachment` is a stored file's bytes, as Dispatch serves a file's version and
+each version a document keeps from the file it was before a Markdown upload made it one, whatever
+their type: it is refused with a plain `Error` before its body is read, never parsed and never
+asked again, since a file saved as JSON can spell any answer, a document version holding `""` among
+them. `docRead` of such a version fails so; `fileVersion` reads its bytes.
 `readRoute` and `sendRoute`, which send the route `dispatch api`'s caller wrote, give every 2xx
 but Dispatch's JSON back as the bytes that came, with its Content-Type (`RouteAnswer`): a file
 version's bytes and a document version's Markdown download are such answers, and an answer that
